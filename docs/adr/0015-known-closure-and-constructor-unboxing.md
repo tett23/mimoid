@@ -1,6 +1,6 @@
 # ADR 0015: 非エスケープクロージャ直接化と既知コンストラクタ消去
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

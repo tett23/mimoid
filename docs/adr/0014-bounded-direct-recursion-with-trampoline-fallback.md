@@ -1,6 +1,6 @@
 # ADR 0014: 有界深さ直接再帰と自動 CPS トランポリンフォールバックの併用
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
