@@ -1,6 +1,6 @@
 # ADR 0017: TailResumptive ハンドラの余剰引数整合、ネイティブ実行権限付与、および Emet ショーケース修復
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
