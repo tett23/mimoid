@@ -54,7 +54,7 @@ git config core.hooksPath .githooks
 ```
 
 The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified.
-CI runs the same check and skips Rust builds and tests when changes touch only `docs/` (excluding build or test inputs) or root documentation files.
+CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, gated by `changes` and `ci`) and skips Rust builds and tests when changes touch only `docs/` (excluding build or test inputs) or root Markdown and documentation files.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
 Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
