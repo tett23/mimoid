@@ -25,6 +25,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Compilation trial of Haskell and Scala 3 OSS libraries](docs/research/oss-libraries-compilation-trial.md) (in Japanese)
 - [Experimental evaluation of IR design, optimizations, and using mold as a library](docs/research/ir-optimization-and-mold-evaluation.md) (in Japanese)
 - [Catalog of unneeded LLVM IR elements and required mimoid-specific optimizations](docs/research/llvm-ir-unneeded-elements.md) (in Japanese)
+- [Summary of mimoid design principles, IR inventory, implemented optimizations, and advantages over LLVM](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md) (in Japanese)
 
 ## Target Languages and Approach
 
