@@ -67,6 +67,18 @@ F# 8 では、`compExpr` 内のモナド展開と不要コンストラクタ除�
 木構造ベンチマークの深さ 10 はすべて `f__direct` で完結するため、ノード単位の `__TrampEnv` 確保とクロージャ呼び出しがゼロになり、Wasm で 75 倍から 281 倍、ARM64 で 20 倍から 32 倍の短縮をもたらした。
 
 次に [ADR 0015](../adr/0015-known-closure-and-constructor-unboxing.md) の最適化統計では、F# 8 で `branches_eliminated: 13` および `inlined_calls: 8`、Koka 3.2.9 で `branches_eliminated: 2` および `inlined_calls: 3` が記録された。
+3 言語における `mimoid compile --stats` の主要統計は以下のとおりである。
+
+| 最適化統計項目 | OCaml 5 (`bench_run`) | F# 8 (`bench_fs`) | Koka 3.2.9 (`bench_koka`) |
+| --- | --- | --- | --- |
+| `tail_resumptive_handlers` / `general_cont_handlers` | `1` / `2` | `0` / `0` | `2` / `2` |
+| `branches_eliminated` / `inlined_calls` | `0` / `1` | `13` / `8` | `2` / `3` |
+| `reuse_allocs` / `loops_lowered` / `tail_calls_emitted` | `5` / `5` / `10` | `5` / `5` / `10` | `6` / `5` / `11` |
+| `licm_hoisted` / `cse_eliminated` | `15` / `33` | `15` / `37` | `15` / `39` |
+| `cps_functions_converted` / `trampolines_lowered` | `4` / `12` | `4` / `13` | `4` / `13` |
+| `scalar_vregs` / `heap_ptr_vregs` / `unknown_vregs` | `192` / `117` / `161` | `222` / `130` / `177` | `224` / `139` / `175` |
+| `rc_drops_emitted` | `40` | `43` | `43` |
+
 F# 8 の `--dump-mcore` を確認すると、`compExpr` から `MaybeBuilder_Bind`、`MaybeBuilder_Return`、`Tuple_2`、`FSharpOption_Some`、`FSharpOption_None`、および継続クロージャ `_lam_30` と `_lam_33` の割り当てがすべて消滅し、整数除算と加算とゼロ判定だけの直線コードへ変換された。
 同様に Koka 3.2.9 の `abort_cross` でも、`__eff_handle_1` のインライン展開と、生成直後のコンストラクタを即座に分解する `Case-of-MakeCon` 縮約（`__EffYield` および `__EffDone` 対象）が起き、ARM64 のエフェクト 100k 時間が `8.171 ms` から `0.776` から `1.203 ms` へ短縮した。
 

@@ -79,3 +79,6 @@ OCaml 5 の標準ランタイムが `caml_perform` によるファイバスタ�
 1. `Handle` 内の `If` / `Case` 分岐および関数越しの一般継続 `Perform` を扱えるようにする ADR を起票し、設計・実装する。
 2. `--emit obj` 有効時の ARM64 CPS トランポリン経路における SIGSEGV（`__mimoid_drop` とトランポリンの整合性）を修正する ADR を起票し、設計・実装する。
 3. 上記 2 件の実装と回帰テストの完了後、Koka および F# の `mcore-ir v1` PoC 実験を実施する。
+
+なお、項目 1 と 2 は [ADR 0012](../adr/0012-general-handle-branches-and-dynamic-effects.md) と [ADR 0013](../adr/0013-aarch64-obj-trampoline-perceus-crash-fix.md) で解消し、項目 3 の結果は [F# 8 と Koka 3.2.9 の PoC 評価](fsharp-and-koka-poc-evaluation.md) に記録した。
+さらに [ADR 0014](../adr/0014-bounded-direct-recursion-with-trampoline-fallback.md) と [ADR 0015](../adr/0015-known-closure-and-constructor-unboxing.md) を統合した後の再計測結果は [ADR 0014 と ADR 0015 統合後の 3 言語 PoC 再計測結果](adr0014-0015-poc-benchmark-comparison.md) に記録した。

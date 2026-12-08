@@ -67,3 +67,5 @@ OCaml 5、F#、Koka の 3 言語いずれにおいても、`tree_bench(10)` を 
 
 [ADR 0011](../adr/0011-frontend-core-ir-boundary.md)、[ADR 0012](../adr/0012-general-handle-branches-and-dynamic-effects.md)、および [ADR 0013](../adr/0013-aarch64-obj-trampoline-perceus-crash-fix.md) の実装により、`mimoid` は OCaml 5、F# 8、Koka 3.2.9 の 3 言語すべてを同一の `mcore-ir v1` 入力契約から Wasm と依存ゼロの ARM64 ネイティブバイナリ（`52K–69K` 規模）へコンパイルし、完全一致の実行結果を出せることが実証された。
 今後の高速化に向けては、二分木などの有界再帰に対する選択的 CPS 化（またはハイブリッドスタック／デプスカウンタ付きトランポリン）と、F# コンピュテーション式のような小規模短命ボックス／非エスケープクロージャの脱仮想化・非ボックス化が次の有力な設計テーマとなる。
+
+なお、上記の 2 課題は [ADR 0014](../adr/0014-bounded-direct-recursion-with-trampoline-fallback.md) および [ADR 0015](../adr/0015-known-closure-and-constructor-unboxing.md) として採択・実装され、統合後の再計測結果と最適化統計は [ADR 0014 と ADR 0015 統合後の 3 言語 PoC 再計測結果](adr0014-0015-poc-benchmark-comparison.md) に記録した。
