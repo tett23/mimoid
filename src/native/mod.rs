@@ -5,9 +5,452 @@ pub mod x86_64;
 
 use crate::EmitKind;
 use crate::TargetTriple;
-use crate::mcore::LowerError;
-use crate::mssa::{SsaInst, SsaProgram};
-use std::collections::BTreeMap;
+use crate::mcore::{LowerError, PrimOp};
+use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegLoc {
+    Reg(u8),
+    Stack(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RegAllocConfig<'a> {
+    pub caller_saved: &'a [u8],
+    pub callee_saved: &'a [u8],
+    pub direct_tail_arg_limit: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegAllocPlan {
+    pub locs: Vec<RegLoc>,
+    pub used_callee: Vec<u8>,
+    pub spill_count: usize,
+}
+
+fn inst_defs_uses(inst: &SsaInst) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) {
+    match inst {
+        SsaInst::ConstInt { dst, .. }
+        | SsaInst::ConstBool { dst, .. }
+        | SsaInst::ConstStr { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
+        SsaInst::UnOp { dst, arg, .. }
+        | SsaInst::LoadTag { dst, src: arg }
+        | SsaInst::LoadField { dst, src: arg, .. }
+        | SsaInst::ClosureFlags { dst, closure: arg }
+        | SsaInst::Copy { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::DropReuse { dst_token, src, .. } => {
+            (Some(*dst_token), vec![*src], Vec::new(), true)
+        }
+        SsaInst::BinOp { dst, op, lhs, rhs } => {
+            let is_call = matches!(op, PrimOp::Append | PrimOp::StrEq);
+            (Some(*dst), vec![*lhs, *rhs], Vec::new(), is_call)
+        }
+        SsaInst::Select {
+            dst,
+            cond,
+            then_val,
+            else_val,
+        } => (
+            Some(*dst),
+            vec![*cond, *then_val, *else_val],
+            Vec::new(),
+            false,
+        ),
+        SsaInst::AllocCon { dst, fields, .. } => (Some(*dst), Vec::new(), fields.clone(), true),
+        SsaInst::AllocReuse {
+            dst, token, fields, ..
+        } => (Some(*dst), vec![*token], fields.clone(), true),
+        SsaInst::Dup { src } | SsaInst::Drop { src } => (None, vec![*src], Vec::new(), true),
+        SsaInst::Call { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
+        SsaInst::MakeClosure { dst, captures, .. } => {
+            (Some(*dst), Vec::new(), captures.clone(), true)
+        }
+        SsaInst::ApplyClosure { dst, closure, args }
+        | SsaInst::ApplyClosureStep { dst, closure, args } => {
+            (Some(*dst), vec![*closure], args.clone(), true)
+        }
+        SsaInst::Builtin { dst, name, args } => {
+            let is_call = matches!(
+                name.as_str(),
+                "List.length" | "List.reverse" | "List.range" | "List.isEmpty"
+            );
+            (Some(*dst), args.clone(), Vec::new(), is_call)
+        }
+    }
+}
+
+fn term_uses_succs(
+    term: &SsaTerm,
+    direct_tail_arg_limit: usize,
+) -> (Vec<VReg>, Vec<VReg>, Vec<BlockId>, bool) {
+    match term {
+        SsaTerm::Return { val } => (vec![*val], Vec::new(), Vec::new(), false),
+        SsaTerm::TailCall { args, .. } => (
+            args.clone(),
+            Vec::new(),
+            Vec::new(),
+            args.len() > direct_tail_arg_limit,
+        ),
+        SsaTerm::TailApplyClosure { closure, args } => {
+            (vec![*closure], args.clone(), Vec::new(), true)
+        }
+        SsaTerm::Br { target, args } => (args.clone(), Vec::new(), vec![*target], false),
+        SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } => {
+            let mut uses = vec![*cond];
+            uses.extend_from_slice(then_args);
+            uses.extend_from_slice(else_args);
+            (uses, Vec::new(), vec![*then_target, *else_target], false)
+        }
+        SsaTerm::Trap => (Vec::new(), Vec::new(), Vec::new(), false),
+    }
+}
+
+/// Allocates physical registers or spill indices for an `SsaFunc` via backward CFG liveness
+/// and call-crossing-aware linear scan.
+#[must_use]
+pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllocPlan {
+    let n = func.num_vregs;
+    if n == 0 {
+        return RegAllocPlan {
+            locs: Vec::new(),
+            used_callee: Vec::new(),
+            spill_count: 0,
+        };
+    }
+
+    let nb = func.blocks.len();
+    let mut blk_uses: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut blk_defs: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut blk_succs: Vec<Vec<BlockId>> = vec![Vec::new(); nb];
+
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for &p in &bb.params {
+            blk_defs[bi].insert(p);
+        }
+        for inst in &bb.insts {
+            let (def, pre_uses, post_uses, _) = inst_defs_uses(inst);
+            for u in pre_uses.into_iter().chain(post_uses) {
+                if !blk_defs[bi].contains(&u) {
+                    blk_uses[bi].insert(u);
+                }
+            }
+            if let Some(d) = def {
+                blk_defs[bi].insert(d);
+            }
+        }
+        let (tuses, tpost, succs, _) = term_uses_succs(&bb.term, cfg.direct_tail_arg_limit);
+        for u in tuses.into_iter().chain(tpost) {
+            if !blk_defs[bi].contains(&u) {
+                blk_uses[bi].insert(u);
+            }
+        }
+        blk_succs[bi] = succs;
+    }
+
+    let mut live_in: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut live_out: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bi in (0..nb).rev() {
+            let mut out = BTreeSet::new();
+            for &s in &blk_succs[bi] {
+                for &v in &live_in[s] {
+                    out.insert(v);
+                }
+            }
+            let mut lin = blk_uses[bi].clone();
+            for &v in &out {
+                if !blk_defs[bi].contains(&v) {
+                    lin.insert(v);
+                }
+            }
+            if out != live_out[bi] || lin != live_in[bi] {
+                live_out[bi] = out;
+                live_in[bi] = lin;
+                changed = true;
+            }
+        }
+    }
+
+    let mut pos = 0usize;
+    let mut blk_start = vec![0usize; nb];
+    let mut blk_end = vec![0usize; nb];
+    let mut start = vec![usize::MAX; n];
+    let mut end = vec![0usize; n];
+    let mut call_positions = Vec::new();
+
+    for &p in &func.params {
+        if p < n {
+            start[p] = 0;
+            end[p] = end[p].max(1);
+        }
+    }
+    pos += 2;
+
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        blk_start[bi] = pos;
+        for &p in &bb.params {
+            if p < n {
+                start[p] = start[p].min(pos);
+                end[p] = end[p].max(pos + 1);
+            }
+        }
+        pos += 1;
+        for inst in &bb.insts {
+            pos += 1;
+            let (def, pre_uses, post_uses, is_call) = inst_defs_uses(inst);
+            for u in pre_uses {
+                if u < n {
+                    start[u] = start[u].min(pos);
+                    end[u] = end[u].max(pos);
+                }
+            }
+            pos += 1;
+            if is_call {
+                call_positions.push(pos);
+            }
+            pos += 1;
+            for u in post_uses {
+                if u < n {
+                    start[u] = start[u].min(pos);
+                    end[u] = end[u].max(pos);
+                }
+            }
+            if let Some(d) = def
+                && d < n
+            {
+                start[d] = start[d].min(pos);
+                end[d] = end[d].max(pos);
+            }
+        }
+        pos += 1;
+        let (tuses, tpost, _, is_call) = term_uses_succs(&bb.term, cfg.direct_tail_arg_limit);
+        for u in tuses {
+            if u < n {
+                start[u] = start[u].min(pos);
+                end[u] = end[u].max(pos);
+            }
+        }
+        pos += 1;
+        if is_call {
+            call_positions.push(pos);
+        }
+        pos += 1;
+        for u in tpost {
+            if u < n {
+                start[u] = start[u].min(pos);
+                end[u] = end[u].max(pos);
+            }
+        }
+        blk_end[bi] = pos;
+    }
+
+    for bi in 0..nb {
+        for &v in &live_in[bi] {
+            if v < n {
+                start[v] = start[v].min(blk_start[bi]);
+                end[v] = end[v].max(blk_start[bi]);
+            }
+        }
+        for &v in &live_out[bi] {
+            if v < n {
+                start[v] = start[v].min(blk_end[bi]);
+                end[v] = end[v].max(blk_end[bi]);
+            }
+        }
+    }
+
+    let mut intervals: Vec<(usize, usize, VReg, bool)> = Vec::with_capacity(n);
+    for v in 0..n {
+        if start[v] == usize::MAX {
+            start[v] = 0;
+            end[v] = 0;
+        }
+        let crosses_call = call_positions
+            .iter()
+            .any(|&cp| start[v] < cp && cp < end[v]);
+        intervals.push((start[v], end[v], v, crosses_call));
+    }
+    intervals.sort_by_key(|&(s, e, v, _)| (s, e, v));
+
+    let mut active_caller: Vec<(usize, VReg, u8)> = Vec::new();
+    let mut active_callee: Vec<(usize, VReg, u8)> = Vec::new();
+    let mut free_caller: Vec<u8> = cfg.caller_saved.iter().copied().rev().collect();
+    let mut free_callee: Vec<u8> = cfg.callee_saved.iter().copied().rev().collect();
+    let mut used_callee_set = BTreeSet::new();
+    let mut reg_of: Vec<Option<u8>> = vec![None; n];
+    let mut spill_idx: Vec<Option<usize>> = vec![None; n];
+    let mut next_spill = 0usize;
+
+    for (s, e, v, crosses_call) in intervals {
+        active_caller.retain(|&(ae, _, r)| {
+            if ae <= s {
+                free_caller.push(r);
+                false
+            } else {
+                true
+            }
+        });
+        active_callee.retain(|&(ae, _, r)| {
+            if ae <= s {
+                free_callee.push(r);
+                false
+            } else {
+                true
+            }
+        });
+
+        let spill_from = |active: &mut Vec<(usize, VReg, u8)>,
+                          reg_of: &mut [Option<u8>],
+                          spill_idx: &mut [Option<usize>],
+                          next_spill: &mut usize|
+         -> Option<u8> {
+            let pos_max = active
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, x)| x.0)
+                .map(|(idx, _)| idx)?;
+            if active[pos_max].0 > e {
+                let (_, victim, vr) = active.swap_remove(pos_max);
+                reg_of[victim] = None;
+                spill_idx[victim] = Some(*next_spill);
+                *next_spill += 1;
+                active.push((e, v, vr));
+                Some(vr)
+            } else {
+                None
+            }
+        };
+
+        let assigned = if !crosses_call && let Some(r) = free_caller.pop() {
+            active_caller.push((e, v, r));
+            Some(r)
+        } else if let Some(r) = free_callee.pop() {
+            active_callee.push((e, v, r));
+            used_callee_set.insert(r);
+            Some(r)
+        } else if !crosses_call && !cfg.caller_saved.is_empty() {
+            spill_from(
+                &mut active_caller,
+                &mut reg_of,
+                &mut spill_idx,
+                &mut next_spill,
+            )
+        } else {
+            spill_from(
+                &mut active_callee,
+                &mut reg_of,
+                &mut spill_idx,
+                &mut next_spill,
+            )
+        };
+
+        if let Some(r) = assigned {
+            reg_of[v] = Some(r);
+        } else {
+            spill_idx[v] = Some(next_spill);
+            next_spill += 1;
+        }
+    }
+
+    let locs = (0..n)
+        .map(|v| {
+            if let Some(r) = reg_of[v] {
+                RegLoc::Reg(r)
+            } else {
+                RegLoc::Stack(spill_idx[v].unwrap())
+            }
+        })
+        .collect();
+
+    RegAllocPlan {
+        locs,
+        used_callee: used_callee_set.into_iter().collect(),
+        spill_count: next_spill,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CopyOp {
+    SaveToTemp { src: RegLoc, tmp_idx: usize },
+    RegMove { dst: u8, src: u8 },
+    LoadStack { dst: u8, slot: usize },
+    StoreTempToStack { slot: usize, tmp_idx: usize },
+}
+
+/// Resolves simultaneous `(dst, src)` transfers (with pairwise distinct `dst`) without clobbering
+/// sources, breaking register cycles with `scratch_reg` and staging stack-to-stack moves via `tmp_idx`.
+pub(crate) fn plan_parallel_copies(pairs: &[(RegLoc, RegLoc)], scratch_reg: u8) -> Vec<CopyOp> {
+    let mut reg_moves: Vec<(u8, u8)> = Vec::new();
+    let mut s2r: Vec<(u8, usize)> = Vec::new();
+    let mut s2s: Vec<(usize, RegLoc)> = Vec::new();
+
+    for &(dst, src) in pairs {
+        if dst == src {
+            continue;
+        }
+        match dst {
+            RegLoc::Reg(dr) => match src {
+                RegLoc::Reg(sr) => reg_moves.push((dr, sr)),
+                RegLoc::Stack(so) => s2r.push((dr, so)),
+            },
+            RegLoc::Stack(doff) => s2s.push((doff, src)),
+        }
+    }
+
+    let mut ops = Vec::with_capacity(pairs.len() * 2);
+    for (i, &(_, src)) in s2s.iter().enumerate() {
+        ops.push(CopyOp::SaveToTemp { src, tmp_idx: i });
+    }
+
+    while !reg_moves.is_empty() {
+        if let Some(idx) = (0..reg_moves.len())
+            .find(|&idx| !reg_moves.iter().any(|&(_, sr)| sr == reg_moves[idx].0))
+        {
+            let (dr, sr) = reg_moves.swap_remove(idx);
+            ops.push(CopyOp::RegMove { dst: dr, src: sr });
+        } else {
+            let (dr, sr) = reg_moves.pop().unwrap();
+            ops.push(CopyOp::RegMove {
+                dst: scratch_reg,
+                src: sr,
+            });
+            let mut cur = sr;
+            while cur != dr {
+                let pos = reg_moves
+                    .iter()
+                    .position(|&(d, _)| d == cur)
+                    .expect("parallel copy cycle must close");
+                let (d, s) = reg_moves.swap_remove(pos);
+                ops.push(CopyOp::RegMove { dst: d, src: s });
+                cur = s;
+            }
+            ops.push(CopyOp::RegMove {
+                dst: dr,
+                src: scratch_reg,
+            });
+        }
+    }
+
+    for (dr, so) in s2r {
+        ops.push(CopyOp::LoadStack { dst: dr, slot: so });
+    }
+    for (i, (doff, _)) in s2s.into_iter().enumerate() {
+        ops.push(CopyOp::StoreTempToStack {
+            slot: doff,
+            tmp_idx: i,
+        });
+    }
+    ops
+}
 
 pub(crate) const TAG_STRING: u32 = 0x5354_5200; // "STR\0"
 pub(crate) const TAG_CLOSURE: u32 = 0x434C_4F53; // "CLOS"

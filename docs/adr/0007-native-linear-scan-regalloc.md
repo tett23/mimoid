@@ -1,6 +1,6 @@
 # ADR 0007: ネイティブ（AArch64 と x86_64）リニアスキャンレジスタ割り付け
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

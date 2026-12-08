@@ -47,6 +47,9 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 | `x86_64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | ELF64 `ET_REL`（`R_X86_64_PLT32`, `.o`） | System V AMD64（`cmovne`, `jmp rel32`）、Linux `syscall`（`write=1`, `mmap=9`, `exit=60`）（[ADR 0003](adr/0003-tier1-build-targets.md)） |
 | `x86_64-unknown-linux-musl` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | ELF64 `ET_REL`（非 PLT `R_X86_64_PC32`, `.o`） | System V AMD64（`cmovne`, `jmp rel32`）、静的ターゲットノート付き（[ADR 0003](adr/0003-tier1-build-targets.md)） |
 
+ネイティブ 4 ターゲットの機械語生成では、[src/native/mod.rs](../src/native/mod.rs) の共通 CFG 生存区間解析とリニアスキャン割り付け器（`allocate_linear_scan`）を用いる（[ADR 0007](adr/0007-native-linear-scan-regalloc.md)）。
+AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-saved）へ、x86_64 は `R10` と `R11` および `RBX` と `R12`–`R15` へ仮想レジスタを割り当て、呼出しを跨ぐ区間や事後参照オペランドは callee-saved またはスピルスロットへ配置し、ブロック遷移および多引数転送は並列コピー解決で整合を保つ。
+
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
 `mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
