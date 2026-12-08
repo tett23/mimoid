@@ -4,9 +4,38 @@ use mimoid::{
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LinkerMode {
+    #[default]
+    Internal,
+    Mold,
+}
+
+impl LinkerMode {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "internal" => Ok(Self::Internal),
+            "mold" => Ok(Self::Mold),
+            _ => Err(format!("unsupported linker '{s}' (expected internal|mold)")),
+        }
+    }
+}
+
+struct TempObjGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempObjGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -17,7 +46,7 @@ fn main() {
 
     if args[1] != "compile" {
         eprintln!(
-            "usage: mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]"
+            "usage: mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]"
         );
         process::exit(2);
     }
@@ -26,6 +55,10 @@ fn main() {
     let mut output_path: Option<String> = None;
     let mut source_path: Option<String> = None;
     let mut parser_path: Option<String> = None;
+    let mut linker_mode = LinkerMode::Internal;
+    let mut link_inputs: Vec<String> = Vec::new();
+    let mut link_args: Vec<String> = Vec::new();
+    let mut mimoid_link_path: Option<PathBuf> = None;
     let mut dump_mcore = false;
     let mut dump_mssa = false;
     let mut show_stats = false;
@@ -68,6 +101,29 @@ fn main() {
                     }
                 }
             }
+            "--linker" => {
+                i += 1;
+                let spec = req_arg(&args, i, "--linker");
+                match LinkerMode::parse(&spec) {
+                    Ok(m) => linker_mode = m,
+                    Err(err) => {
+                        eprintln!("mimoid: {err}");
+                        process::exit(2);
+                    }
+                }
+            }
+            "--link-input" => {
+                i += 1;
+                link_inputs.push(req_arg(&args, i, "--link-input"));
+            }
+            "--link-arg" => {
+                i += 1;
+                link_args.push(req_arg(&args, i, "--link-arg"));
+            }
+            "--mimoid-link" => {
+                i += 1;
+                mimoid_link_path = Some(PathBuf::from(req_arg(&args, i, "--mimoid-link")));
+            }
             "--dump-mcore" => dump_mcore = true,
             "--dump-mssa" => dump_mssa = true,
             "--stats" => show_stats = true,
@@ -91,6 +147,39 @@ fn main() {
         process::exit(2);
     };
 
+    if linker_mode == LinkerMode::Internal && (!link_inputs.is_empty() || !link_args.is_empty()) {
+        eprintln!("mimoid: --link-input and --link-arg require --linker mold");
+        process::exit(2);
+    }
+
+    if linker_mode == LinkerMode::Mold {
+        if cfg!(target_arch = "wasm32") {
+            eprintln!("mimoid: --linker mold is not supported on wasm32 hosts");
+            process::exit(2);
+        }
+        if matches!(
+            opts.target,
+            TargetTriple::Wasm32UnknownUnknown
+                | TargetTriple::Wasm32Wasip1
+                | TargetTriple::Wasm32Wasip2
+        ) {
+            eprintln!(
+                "mimoid: --linker mold does not support wasm32 target '{}'",
+                opts.target.as_str()
+            );
+            process::exit(2);
+        }
+        if opts.emit == EmitKind::Obj {
+            eprintln!("mimoid: --linker mold cannot be combined with --emit obj");
+            process::exit(2);
+        }
+    }
+
+    let mut effective_opts = opts.clone();
+    if linker_mode == LinkerMode::Mold {
+        effective_opts.emit = EmitKind::Obj;
+    }
+
     let json = if in_path == "-" {
         let mut buf = String::new();
         if let Err(e) = io::stdin().read_to_string(&mut buf) {
@@ -110,7 +199,7 @@ fn main() {
 
     let compiled =
         if let (Some(src), Some(parser)) = (source_path.as_deref(), parser_path.as_deref()) {
-            match compile_with_imports(&json, Path::new(src), Path::new(parser), &opts) {
+            match compile_with_imports(&json, Path::new(src), Path::new(parser), &effective_opts) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("mimoid: compile error: {e}");
@@ -118,7 +207,7 @@ fn main() {
                 }
             }
         } else {
-            match compile_ast_json(&json, &opts) {
+            match compile_ast_json(&json, &effective_opts) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("mimoid: compile error: {e}");
@@ -127,9 +216,68 @@ fn main() {
             }
         };
 
-    if let Err(e) = fs::write(&out_path, &compiled.artifact) {
-        eprintln!("mimoid: failed to write '{out_path}': {e}");
-        process::exit(1);
+    match linker_mode {
+        LinkerMode::Internal => {
+            if let Err(e) = fs::write(&out_path, &compiled.artifact) {
+                eprintln!("mimoid: failed to write '{out_path}': {e}");
+                process::exit(1);
+            }
+        }
+        LinkerMode::Mold => {
+            let link_bin = match resolve_mimoid_link(mimoid_link_path.as_deref()) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("mimoid: {e}");
+                    process::exit(1);
+                }
+            };
+            let temp_obj = TempObjGuard {
+                path: unique_temp_obj_path(),
+            };
+            if let Err(e) = fs::write(&temp_obj.path, &compiled.artifact) {
+                eprintln!(
+                    "mimoid: failed to write temporary object '{}': {e}",
+                    temp_obj.path.display()
+                );
+                process::exit(1);
+            }
+
+            let mut cmd = Command::new(&link_bin);
+            cmd.arg("--target")
+                .arg(opts.target.as_str())
+                .arg("-o")
+                .arg(&out_path)
+                .arg(&temp_obj.path);
+            for input in &link_inputs {
+                cmd.arg(input);
+            }
+            for arg in &link_args {
+                cmd.arg("--linker-arg").arg(arg);
+            }
+            let output = match cmd.output() {
+                Ok(o) => o,
+                Err(e) => {
+                    eprintln!(
+                        "mimoid: failed to invoke mimoid-link '{}': {e}",
+                        link_bin.display()
+                    );
+                    drop(temp_obj);
+                    process::exit(1);
+                }
+            };
+            if !output.status.success() {
+                if !output.stderr.is_empty() {
+                    let _ = io::stderr().write_all(&output.stderr);
+                }
+                eprintln!(
+                    "mimoid: mimoid-link '{}' failed with status {}",
+                    link_bin.display(),
+                    output.status
+                );
+                drop(temp_obj);
+                process::exit(output.status.code().unwrap_or(1));
+            }
+        }
     }
 
     if dump_mcore {
@@ -141,6 +289,86 @@ fn main() {
     if show_stats {
         eprintln!("=== stats ===\n{:#?}", compiled.stats);
     }
+}
+
+fn unique_temp_obj_path() -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    env::temp_dir().join(format!("mimoid_obj_{}_{}_{}.o", process::id(), nanos, seq))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn resolve_mimoid_link(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(path) = explicit {
+        if is_executable_file(path) {
+            return Ok(path.to_path_buf());
+        }
+        return Err(format!(
+            "specified --mimoid-link '{}' does not exist or is not executable",
+            path.display()
+        ));
+    }
+
+    if let Some(env_val) = env::var_os("MIMOID_LINK_BIN")
+        && !env_val.is_empty()
+    {
+        let p = PathBuf::from(&env_val);
+        if is_executable_file(&p) {
+            return Ok(p);
+        }
+        return Err(format!(
+            "MIMOID_LINK_BIN '{}' does not exist or is not executable",
+            p.display()
+        ));
+    }
+
+    let bin_name = if cfg!(windows) {
+        "mimoid-link.exe"
+    } else {
+        "mimoid-link"
+    };
+
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if is_executable_file(&sibling) {
+            return Ok(sibling);
+        }
+    }
+
+    if let Some(path_var) = env::var_os("PATH") {
+        for dir in env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if is_executable_file(&candidate) {
+                return Ok(candidate);
+            }
+        }
+    }
+
+    Err(format!(
+        "could not find '{bin_name}' (pass --mimoid-link <path>, set MIMOID_LINK_BIN, place it beside mimoid, or add it to PATH)"
+    ))
 }
 
 fn req_arg(args: &[String], idx: usize, flag: &str) -> String {

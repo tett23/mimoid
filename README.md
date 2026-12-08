@@ -61,9 +61,11 @@ CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
 Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
+To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
 
 ```sh
 cargo test --all-targets
+cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
