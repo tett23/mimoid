@@ -1,0 +1,9 @@
+[package]
+name = "mimoid"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A compiler backend specialized for functional programming languages"
+repository = "https://github.com/tett23/mimoid"
+
+[dependencies]

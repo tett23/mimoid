@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  adr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust_required: ${{ steps.rust.outputs.required }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: tett23/adr-guard@v0.13.1
+        with:
+          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          allow-status: true
+          allow-links: true
+      - name: Select Rust checks
+        id: rust
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if [[ ! -f Cargo.toml ]]; then
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          changes="$RUNNER_TEMP/mimoid-changed-files"
+          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null ||
+             ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changes" ||
+             [[ ! -s "$changes" ]]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              README|README.*|CONTRIBUTING|CONTRIBUTING.*|LICENSE|LICENSE.*)
+                continue ;;
+              docs/adr/*|docs/audit/*|docs/audits/*|docs/benchmark/*|docs/benchmarks/*|docs/research/*)
+                continue ;;
+              docs/specifications.md|docs/roadmap.md|docs/budgets.md|docs/glossary.md)
+                continue ;;
+            esac
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          done < "$changes"
+
+          echo 'required=false' >> "$GITHUB_OUTPUT"
+
+  rust:
+    needs: adr
+    if: needs.adr.outputs.rust_required == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check Rust formatting
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable fmt --all -- --check
+      - name: Run Clippy
+        if: matrix.os == 'ubuntu-latest'
+        run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
+      - name: Build and test native target
+        run: cargo +stable test --workspace --locked --all-targets
+      - name: Check Tier-1 targets
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          targets=(
+            x86_64-unknown-linux-gnu
+            x86_64-unknown-linux-musl
+            aarch64-unknown-linux-gnu
+            aarch64-apple-darwin
+            wasm32-unknown-unknown
+            wasm32-wasip1
+            wasm32-wasip2
+          )
+          rustup target add --toolchain stable "${targets[@]}"
+          for target in "${targets[@]}"; do
+            cargo +stable check --workspace --locked --all-targets --target "$target"
+          done
