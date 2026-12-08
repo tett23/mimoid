@@ -7,7 +7,8 @@
 ## 全体構成
 
 `mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の中間表現、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）を用いた Emet フロントエンドパーサの 2 段構成で動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
-Rust 側クレートは 7 つの第 1 級ターゲットすべてでビルド可能であり、ネイティブバイナリ版（`target/compiler/mimoid`）だけでなく WASI 版コンパイラ（`target/compiler/mimoid.wasm`）としても同一の入力とオプションを受理する。
+Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）だけでなく WASI 版コンパイラ（`target/compiler/mimoid.wasm`）としても同一の入力とオプションを受理する。
+また、`rui314/mold` ライブラリ群を用いて複数オブジェクトや外部ライブラリをリンクしたいネイティブ環境向けに、ルートワークスペースから独立したクレート `linker/`（`mimoid-link`）を備える（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
 
 ## Emet フロントエンド境界（`grammar/Emet.hpeg`、`src/json.rs`、`src/ast.rs`）
 
@@ -53,7 +54,9 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
-`mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
+`mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
+既定の `--linker internal` では外部リンカを使わずに生成し、`--linker mold` を指定した場合は一時 `.o` ファイル（`EmitKind::Obj`）を生成したうえで独立バイナリ `mimoid-link`（`linker/Cargo.toml`、`rui314/mold` 固定リビジョン利用）をサブプロセス起動してリンクする（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
+なお、Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj` との併用、`--linker internal` と `--link-input` や `--link-arg` の併用、および `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
 `--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 `sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
 

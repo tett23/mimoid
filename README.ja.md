@@ -61,9 +61,11 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
 ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
+コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
 
 ```sh
 cargo test --all-targets
+cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
