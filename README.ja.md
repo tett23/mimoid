@@ -20,6 +20,7 @@ README.ja.md はその日本語訳である。
 - [最適化手法の考案と LLVM パスの取捨選択に関する調査](docs/research/optimization-techniques-and-llvm-triage.md)
 - [mimoid 最適化コンパイラバックエンド仕様案](docs/research/backend-specification-draft.md)
 - [Haskell と Scala のコンパイル実現要件と公式コンパイラ調査](docs/research/haskell-and-scala-compilation-survey.md)
+- [Haskell と Scala の PoC 実装による接続方式の実測評価](docs/research/haskell-and-scala-poc-evaluation.md)
 
 ## 対象言語と方針
 
