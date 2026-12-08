@@ -1645,6 +1645,8 @@ mod tests {
                     term: SsaTerm::Return { val: 0 },
                 }],
                 num_vregs: 1,
+                vreg_types: vec![crate::builtins::ValType::Scalar],
+                ret_type: crate::builtins::ValType::Scalar,
             }],
             ctors: Default::default(),
         };

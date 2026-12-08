@@ -1,0 +1,78 @@
+pub sum_loop :: Int -> Int -> Int
+sum_loop n acc = n == 0 ? acc : sum_loop (n - 1) (acc + n)
+
+pub run_sum_loop :: Int -> Int
+run_sum_loop k = sum_loop k 0
+
+pub helper_step :: Int -> Int -> Int -> Int
+helper_step a b x = (x + (a * 3 + b * 7)) - (a * 2 + b * 5)
+
+pub licm_loop :: Int -> Int -> Int -> Int -> Int
+licm_loop n a b acc = n == 0 ? acc : licm_loop (n - 1) a b (helper_step a b acc + (a + b) * (a + b))
+
+pub run_licm_loop :: Int -> Int
+run_licm_loop n = licm_loop n 13 29 0
+
+data Tree = Leaf Int | Node Tree Tree
+
+mk_tree :: Int -> Int -> Tree
+mk_tree d seed = d == 0 ? Leaf seed : Node (mk_tree (d - 1) (seed + 1)) (mk_tree (d - 1) (seed + 2))
+
+inc_tree :: Tree -> Tree
+inc_tree t = case t of {
+  Leaf x -> Leaf (x + 1)
+  Node l r -> Node (inc_tree l) (inc_tree r)
+}
+
+sum_tree :: Tree -> Int
+sum_tree t = case t of {
+  Leaf x -> x
+  Node l r -> sum_tree l + sum_tree r
+}
+
+repeat_inc :: Int -> Tree -> Tree
+repeat_inc n t = n == 0 ? t : repeat_inc (n - 1) (inc_tree t)
+
+pub run_tree_fbip :: Int -> Int
+run_tree_fbip iters = sum_tree (repeat_inc iters (mk_tree 10 1))
+
+small_inc :: Int -> Int
+small_inc x = x + 1
+
+small_mix :: Int -> Int -> Int
+small_mix x y = small_inc x + small_inc y - 2
+
+pub non_tail_mix :: Int -> Int
+non_tail_mix n = n <= 0 ? 0 : small_mix (non_tail_mix (n - 1)) 1
+
+pub run_non_tail :: Int -> Int
+run_non_tail n = non_tail_mix n
+
+pub run_lazy_unused :: Int -> Int
+run_lazy_unused x = x > 0 ? x + 1 : heavy
+  where {
+    heavy = sum_loop 1000000 0
+  }
+
+data IList = INil | ICons Int IList
+
+mk_ilist :: Int -> IList -> IList
+mk_ilist n acc = n == 0 ? acc : mk_ilist (n - 1) (ICons n acc)
+
+rev_inc :: IList -> IList -> IList
+rev_inc xs acc = case xs of {
+  INil -> acc
+  ICons h t -> rev_inc t (ICons (h + 1) acc)
+}
+
+sum_ilist :: IList -> Int -> Int
+sum_ilist xs acc = case xs of {
+  INil -> acc
+  ICons h t -> sum_ilist t (acc + h)
+}
+
+repeat_rev_inc :: Int -> IList -> IList
+repeat_rev_inc n xs = n == 0 ? xs : repeat_rev_inc (n - 1) (rev_inc xs INil)
+
+pub run_list_fbip :: Int -> Int
+run_list_fbip iters = sum_ilist (repeat_rev_inc iters (mk_ilist 1000 INil)) 0

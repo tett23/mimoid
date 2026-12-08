@@ -29,8 +29,9 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 - **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
 `src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
-この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、借用推論、および Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、借用推論、Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入、および半束結合に基づく各仮想レジスタ `VReg` の値種別推論 `ValType`（`Scalar`、`HeapPtr`、`SmallInt`、`Unknown`）を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
 さらに `lower_trampolines` により、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を、`AllocCon` ベースの `Bounce`（`TAG_TRAMP_DONE` と `TAG_TRAMP_MORE`）およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags`、`ApplyClosureStep`）を用いる統一トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
+あわせて `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` から抽出したコンストラクタフィールドと関数引数の `ValType` を `CoreFunc` と `CtorInfo` 経由で `mSSA` へ引き継ぎ、`--dump-mssa` 先頭行および `--stats` へ各値種別の分布を出力する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
 
 ## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
@@ -51,6 +52,12 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 `mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
 `--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 `sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
+
+## 回帰ベンチマーク基盤と静的命令計量
+
+[benchmarks/](../benchmarks) 配下に 7 種類の共通ワークロード（`workloads.emet` および `workloads.json` の 6 種と、循環 `letrec` 未実装のためコンパイル失敗を期待する隔離入力 `cyclic_ones.emet` と `cyclic_ones.json`）、8 段階フリーリスト計測付き C ドライバ `driver.c`、および Node.js 検証ドライバ `driver.js` を備える（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
+`sh scripts/run-benchmarks.sh`（または軽量検証用の `--quick`）で Wasm とホストネイティブの実測値およびコンパイル統計を取得でき、[src/native/mod.rs](../src/native/mod.rs) 公開の `measure_aarch64_text_metrics` で AArch64 機械語セクションの総命令数、ロードおよびストア命令数、分岐命令数を決定的に集計する。
+初期ベースライン記録は `docs/benchmarks/` に保存する。
 
 ## CI 運用と実行時間予算
 

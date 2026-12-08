@@ -64,6 +64,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 ```sh
 cargo test --all-targets
 sh scripts/build-compiler.sh
+sh scripts/run-benchmarks.sh --quick
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
