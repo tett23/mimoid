@@ -25,6 +25,7 @@ README.ja.md はその日本語訳である。
 - [Haskell と Scala 3 の OSS ライブラリを用いたコンパイル検証](docs/research/oss-libraries-compilation-trial.md)
 - [IR 設計と高速化最適化および mold ライブラリ利用の試作評価](docs/research/ir-optimization-and-mold-evaluation.md)
 - [mimoid において不要な LLVM IR 要素と必要な特有最適化の整理](docs/research/llvm-ir-unneeded-elements.md)
+- [mimoid の設計原則、IR 体系、高速化手法、および LLVM への優位性の総括](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md)
 
 ## 対象言語と方針
 
