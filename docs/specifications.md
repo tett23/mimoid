@@ -27,7 +27,9 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 - **型クラスの単相化展開**: 静的型が確定したクラスメソッド呼び出しを対応する `instance` 実装への直接呼び出しへ展開し、実行時の辞書引きを消去する。
 - **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
-- **Algebraic Effect の分類低下と Effect Masking**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、末尾 1 回 `resume` のハンドラは継続クロージャを割り当てずに直接展開する。
+- **Algebraic Effect の分類低下と静的越境降下**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、同一関数内で完結する `TailResumptive` ハンドラは継続クロージャおよびバウンス表現を割り当てずに直接展開する（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
+  `Abortive` または `GeneralCont` を含む同一関数内の `Handle` では、`ret` 節を必要に応じて関数へリフティングしたうえで `If` と `Case` の各分岐へ `Handle` を押し下げ、`Let.body`、`Prim`、`MakeCon`、`App`、`BuiltinCall`、`Closure`、`CallClosure`、`Force` を左から右の評価順で走査して連続 `Perform` を反復展開する。
+  関数境界を越える `Perform` に対しては静的コールグラフ解析で到達可能な操作だけを特定し、`TailResumptive` のみで捕捉される関数群は証拠クロージャ引数渡し、`GeneralCont` または `Abortive` を含む関数群は `__EffDone` と `__EffYield` の単一ショットバウンス表現へ降下して純粋関数を変更せず、未捕捉 `Perform` と同一ハンドラ内 2 回以上の `Resume` は構造化エラーを返す（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
 - **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、非再帰小関数（32 ノード以下）の α 変換付きインライン展開（最大 2 周）、片側分岐や純粋束縛内側への条件付きサンク沈降、需要解析による正格化、定数畳み込み、死滅分岐除去、および手続き間純粋性伝播を行う（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
 - **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
