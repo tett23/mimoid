@@ -47,7 +47,8 @@ git config core.hooksPath .githooks
 ```
 
 pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。
-CI でも同じ検査を行う。
+CI でも同じ検査を行い、ビルドやテストの入力を除く `docs/` 配下またはルートの文書だけを変更した場合は Rust のビルドとテストを省略する。
+通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
 ビルドとテストは Cargo で実行する。
 

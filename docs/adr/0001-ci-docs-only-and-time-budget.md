@@ -1,6 +1,6 @@
 # ADR 0001: docs/ のみ変更時の Rust 検査省略と CI 時間予算 300 秒の導入
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

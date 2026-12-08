@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+case ${MIMOID_CI_STARTED_AT:-} in
+  ''|*[!0-9]*) exit 1 ;;
+esac
+
+previous=${MIMOID_CI_PREVIOUS_SECONDS-0}
+case $previous in
+  ''|*[!0-9]*|0[0-9]*) exit 1 ;;
+esac
+
+now=$(date +%s)
+[ "$now" -ge "$MIMOID_CI_STARTED_AT" ] || exit 1
+printf '%s\n' "$((previous + now - MIMOID_CI_STARTED_AT))"

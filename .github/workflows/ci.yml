@@ -18,8 +18,12 @@ jobs:
     timeout-minutes: 5
     outputs:
       rust_required: ${{ steps.rust.outputs.required }}
+      elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
+      - name: Start CI timer
+        run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: project
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -29,39 +33,62 @@ jobs:
           head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           allow-status: true
           allow-links: true
+      - name: Test CI helper scripts
+        run: |
+          sh scripts/test-ci-docs-only.sh
+          sh scripts/test-ci-budget.sh
       - name: Select Rust checks
         id: rust
         shell: bash
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           if [[ ! -f Cargo.toml ]]; then
             echo 'required=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          changes="$RUNNER_TEMP/mimoid-changed-files"
-          if ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null ||
-             ! git diff --name-only --no-renames -z "$BASE_SHA" HEAD > "$changes" ||
-             [[ ! -s "$changes" ]]; then
+          zero=0000000000000000000000000000000000000000
+          start=
+          if [[ "$EVENT_NAME" == pull_request ]]; then
+            if [[ -n "$BASE_SHA" && "$BASE_SHA" != "$zero" ]]; then
+              start=$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || true)
+            fi
+          else
+            if [[ -n "$BASE_SHA" && "$BASE_SHA" != "$zero" ]]; then
+              start="$BASE_SHA"
+            fi
+          fi
+
+          if [[ -z "$start" ]] ||
+             ! git cat-file -e "$start^{commit}" 2>/dev/null ||
+             ! changed=$(git diff --name-only --no-renames "$start" "$HEAD_SHA") ||
+             [[ -z "$changed" ]]; then
             echo 'required=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          while IFS= read -r -d '' path; do
-            case "$path" in
-              README|README.*|CONTRIBUTING|CONTRIBUTING.*|LICENSE|LICENSE.*)
-                continue ;;
-              docs/adr/*|docs/audit/*|docs/audits/*|docs/benchmark/*|docs/benchmarks/*|docs/research/*)
-                continue ;;
-              docs/specifications.md|docs/roadmap.md|docs/budgets.md|docs/glossary.md)
-                continue ;;
-            esac
+          docs_only=$(printf '%s\n' "$changed" | sh scripts/ci-docs-only.sh)
+          if [[ "$docs_only" == true ]]; then
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+          else
             echo 'required=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          done < "$changes"
-
-          echo 'required=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Check out budget checker
+        id: budget_tool
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          path: .dotfiles
+          persist-credentials: false
+      - name: Check CI budget
+        id: budget
+        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        run: sh bin/check-ci-budget
 
   rust:
     needs: adr
@@ -71,9 +98,14 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
+    timeout-minutes: 5
+    env:
+      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.adr.outputs.elapsed_seconds }}
     steps:
+      - name: Start CI timer
+        run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: project
         with:
           persist-credentials: false
       - name: Set up Rust
@@ -103,3 +135,15 @@ jobs:
           for target in "${targets[@]}"; do
             cargo +stable check --workspace --locked --all-targets --target "$target"
           done
+      - name: Check out budget checker
+        id: budget_tool
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          path: .dotfiles
+          persist-credentials: false
+      - name: Check CI budget
+        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        run: sh bin/check-ci-budget
