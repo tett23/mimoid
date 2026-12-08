@@ -1,6 +1,6 @@
 # ADR 0012: Algebraic Effects 一般継続ハンドラの分岐・複数 Perform・動的呼出対応
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

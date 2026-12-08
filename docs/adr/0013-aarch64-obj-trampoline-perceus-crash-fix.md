@@ -1,6 +1,6 @@
 # ADR 0013: ネイティブ `--emit obj` 出力における CPS トランポリンと Perceus の実行時整合性修正
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
