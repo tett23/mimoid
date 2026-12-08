@@ -29,9 +29,10 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 - **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
 `src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
-この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、借用推論、Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入、および半束結合に基づく各仮想レジスタ `VReg` の値種別推論 `ValType`（`Scalar`、`HeapPtr`、`SmallInt`、`Unknown`）を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
-さらに `lower_trampolines` により、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を、`AllocCon` ベースの `Bounce`（`TAG_TRAMP_DONE` と `TAG_TRAMP_MORE`）およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags`、`ApplyClosureStep`）を用いる統一トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
-あわせて `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` から抽出したコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` を `CoreFunc` と `CtorInfo` 経由で `mSSA` へ引き継ぎ、`--dump-mssa` 先頭行および `--stats` へ各値種別の分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`）を出力する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
+この段階では、循環データ構造を伴う `LetThunk` のフィールド後埋め（`StoreField`）と不死化（`MakeImmortal`）、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、借用推論、および `Case` と `App` と `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
+さらに半束結合に基づく各仮想レジスタ `VReg` の値種別推論 `ValType`（`Scalar`、`HeapPtr`、`SmallInt`、`Unknown`）を用いてスカラー値の参照カウント操作を省略しつつ、Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）およびヘッダオフセット 12 のポインタビットマスク `ptr_mask` とネイティブの `__mimoid_dup` および `__mimoid_drop` による再帰解放を挿入する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
+加えて `lower_trampolines` により、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を、`AllocCon` ベースの `Bounce`（`TAG_TRAMP_DONE`、`TAG_TRAMP_MORE`、`TAG_TRAMP_PACK`）およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags`、`ApplyClosureStep`）を用いる統一トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
+あわせて `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` から抽出したコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` を `CoreFunc` と `CtorInfo` 経由で `mSSA` へ引き継ぎ、`--dump-mssa` 先頭行および `--stats` へ各値種別の分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`、`rc_drops_emitted`、`rc_scalar_skipped`）を出力する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
 
 ## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
@@ -58,7 +59,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## 回帰ベンチマーク基盤と静的命令計量
 
-[benchmarks/](../benchmarks) 配下に 7 種類の共通ワークロード（`workloads.emet` および `workloads.json` の 6 種と、循環 `letrec` 未実装のためコンパイル失敗を期待する隔離入力 `cyclic_ones.emet` と `cyclic_ones.json`）、8 段階フリーリスト計測付き C ドライバ `driver.c`、および Node.js 検証ドライバ `driver.js` を備える（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
+[benchmarks/](../benchmarks) 配下に 7 種類の共通ワークロード（`workloads.emet` および `workloads.json` の 6 種と、循環 `LetThunk` を用いた無限リストワークロード `cyclic_ones.emet` および `cyclic_ones.json`）、8 段階フリーリスト計測付き C ドライバ `driver.c`、および Node.js 検証ドライバ `driver.js` を備える（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
 `sh scripts/run-benchmarks.sh`（または軽量検証用の `--quick`）で Wasm とホストネイティブの実測値およびコンパイル統計を取得でき、[src/native/mod.rs](../src/native/mod.rs) 公開の `measure_aarch64_text_metrics` で AArch64 機械語セクションの総命令数、ロードおよびストア命令数、分岐命令数を決定的に集計する。
 初期ベースライン記録は `docs/benchmarks/` に保存する。
 

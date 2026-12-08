@@ -5,14 +5,15 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef CYCLIC_ONLY
+extern int64_t run_cyclic_ones(int64_t n);
+#else
 extern int64_t run_sum_loop(int64_t k);
 extern int64_t run_licm_loop(int64_t n);
 extern int64_t run_tree_fbip(int64_t iters);
 extern int64_t run_non_tail(int64_t n);
 extern int64_t run_lazy_unused(int64_t x);
 extern int64_t run_list_fbip(int64_t iters);
-#ifdef WITH_CYCLIC_ONES
-extern int64_t run_cyclic_ones(int64_t n);
 #endif
 
 #define ARENA_BYTES (512u * 1024u * 1024u)
@@ -134,24 +135,26 @@ int main(int argc, char **argv) {
         }
     }
     if (quick) {
+#ifdef CYCLIC_ONLY
+        bench_one("cyclic_ones", run_cyclic_ones, 100ll, 100ll, 1);
+#else
         bench_one("sum_loop", run_sum_loop, 10000ll, 50005000ll, 1);
         bench_one("licm_loop", run_licm_loop, 10000ll, 18350000ll, 1);
         bench_one("tree_fbip", run_tree_fbip, 2ll, 16384ll + 2ll * 1024ll, 1);
         bench_one("non_tail", run_non_tail, 100ll, 100ll, 1);
         bench_one("lazy_unused", run_lazy_unused, 1000ll, 1001ll, 1);
         bench_one("list_fbip", run_list_fbip, 5ll, 500500ll + 5ll * 1000ll, 1);
-#ifdef WITH_CYCLIC_ONES
-        bench_one("cyclic_ones", run_cyclic_ones, 100ll, 100ll, 1);
 #endif
     } else {
+#ifdef CYCLIC_ONLY
+        bench_one("cyclic_ones", run_cyclic_ones, 10000ll, 10000ll, 5);
+#else
         bench_one("sum_loop", run_sum_loop, 5000000ll, 12500002500000ll, 5);
         bench_one("licm_loop", run_licm_loop, 5000000ll, 9175000000ll, 5);
         bench_one("tree_fbip", run_tree_fbip, 50ll, 16384ll + 50ll * 1024ll, 5);
         bench_one("non_tail", run_non_tail, 50000ll, 50000ll, 5);
         bench_one("lazy_unused", run_lazy_unused, 100000ll, 100001ll, 5);
         bench_one("list_fbip", run_list_fbip, 200ll, 500500ll + 200ll * 1000ll, 5);
-#ifdef WITH_CYCLIC_ONES
-        bench_one("cyclic_ones", run_cyclic_ones, 10000ll, 10000ll, 5);
 #endif
     }
     return 0;

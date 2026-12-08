@@ -189,6 +189,8 @@ pub struct OptimizationStats {
     pub heap_ptr_vregs: usize,
     pub small_int_vregs: usize,
     pub unknown_vregs: usize,
+    pub rc_drops_emitted: usize,
+    pub rc_scalar_skipped: usize,
 }
 
 #[derive(Debug, Clone)]
