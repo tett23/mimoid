@@ -1,12 +1,13 @@
 use mimoid::builtins::{BuiltinKind, ValType};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
-    FrontendHandler, MCORE_IR_SCHEMA_VERSION, lower_frontend_core, parse_frontend_core_json,
+    FrontendHandler, MCORE_BIN_MAGIC, MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
+    parse_frontend_core_binary,
 };
 use mimoid::mcore::{ConstraintPred, CycleMode, HandlerKind, PrimOp};
 use mimoid::{
     CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_frontend_cores,
-    compile_mcore_json,
+    compile_mcore_binary,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -33,7 +34,7 @@ fn temp_file(name: &str) -> PathBuf {
     ))
 }
 
-fn run_mimoid(args: &[&str], stdin_data: Option<&str>) -> Output {
+fn run_mimoid(args: &[&str], stdin_data: Option<&[u8]>) -> Output {
     let mut cmd = Command::new(mimoid_bin());
     cmd.args(args);
     if stdin_data.is_some() {
@@ -46,7 +47,7 @@ fn run_mimoid(args: &[&str], stdin_data: Option<&str>) -> Output {
             .stdin
             .as_mut()
             .expect("stdin pipe")
-            .write_all(data.as_bytes())
+            .write_all(data)
             .expect("write stdin");
     }
     child.wait_with_output().expect("wait mimoid binary")
@@ -249,8 +250,8 @@ fn adr0011_i1_cargo_and_core_boundary_without_emet_dependency() {
 #[test]
 fn adr0011_i2_mcore_ir_v1_compiles_to_all_targets_and_cli() {
     let module = sample_non_emet_frontend_module();
-    let json = module.to_json_string();
-    let roundtrip = parse_frontend_core_json(&json).expect("roundtrip parse mcore-ir v1");
+    let bytes = module.to_binary_bytes();
+    let roundtrip = parse_frontend_core_binary(&bytes).expect("roundtrip parse mcore-ir v1");
     assert_eq!(roundtrip, module);
 
     let lowered = lower_frontend_core(&module).expect("lower_frontend_core");
@@ -273,18 +274,18 @@ fn adr0011_i2_mcore_ir_v1_compiles_to_all_targets_and_cli() {
             ..CompileOptions::default()
         };
         let out_direct = compile_frontend_core(&module, &opts).expect("compile_frontend_core");
-        let out_json = compile_mcore_json(&json, &opts).expect("compile_mcore_json");
+        let out_bin = compile_mcore_binary(&bytes, &opts).expect("compile_mcore_binary");
         let out_multi =
             compile_frontend_cores(std::slice::from_ref(&module), &opts).expect("multi");
-        assert!(!out_json.artifact.is_empty());
-        assert_eq!(out_direct.artifact, out_json.artifact);
-        assert_eq!(out_multi.artifact, out_json.artifact);
+        assert!(!out_bin.artifact.is_empty());
+        assert_eq!(out_direct.artifact, out_bin.artifact);
+        assert_eq!(out_multi.artifact, out_bin.artifact);
     }
 
-    let in_path = temp_file("i2_module.mcore.json");
+    let in_path = temp_file("i2_module.mcore");
     let out_mcore = temp_file("i2_explicit.wasm");
     let out_auto = temp_file("i2_auto.wasm");
-    fs::write(&in_path, &json).expect("write mcore json");
+    fs::write(&in_path, &bytes).expect("write mcore binary");
 
     let res_mcore = run_mimoid(
         &[
@@ -320,7 +321,7 @@ fn adr0011_i2_mcore_ir_v1_compiles_to_all_targets_and_cli() {
 
     let b_mcore = fs::read(&out_mcore).expect("read out_mcore");
     let b_auto = fs::read(&out_auto).expect("read out_auto");
-    let expected = compile_mcore_json(&json, &CompileOptions::default()).expect("expected");
+    let expected = compile_mcore_binary(&bytes, &CompileOptions::default()).expect("expected");
     assert_eq!(b_mcore, expected.artifact);
     assert_eq!(b_auto, expected.artifact);
 
@@ -331,8 +332,12 @@ fn adr0011_i2_mcore_ir_v1_compiles_to_all_targets_and_cli() {
 
 #[test]
 fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
-    let bad_ver = r#"{"schema_version": 2, "ctors": [], "builtins": [], "funcs": []}"#;
-    let err_ver = compile_mcore_json(bad_ver, &CompileOptions::default())
+    let valid = sample_non_emet_frontend_module().to_binary_bytes();
+
+    let mut bad_ver = valid.clone();
+    bad_ver[4] = 2;
+    bad_ver[5] = 0;
+    let err_ver = compile_mcore_binary(&bad_ver, &CompileOptions::default())
         .expect_err("schema_version 2 must fail");
     assert!(
         err_ver.message.contains("schema_version"),
@@ -340,80 +345,74 @@ fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
         err_ver.message
     );
 
-    let bad_expr = r#"{
-      "schema_version": 1,
-      "ctors": [],
-      "builtins": [],
-      "funcs": [{
-        "name": "main",
-        "is_pub": true,
-        "params": [],
-        "param_types": [],
-        "ret_type": "scalar",
-        "constraints": [],
-        "erased_params": [],
-        "assumes": [],
-        "body": {"kind": "unknown_node_xyz"}
-      }]
-    }"#;
-    assert!(compile_mcore_json(bad_expr, &CompileOptions::default()).is_err());
+    // Unknown FrontendExpr tag in minimal module binary.
+    let bad_expr = [
+        MCORE_BIN_MAGIC.as_slice(),
+        &1u16.to_le_bytes(),
+        &0u16.to_le_bytes(),
+        &[
+            1, 4, b'm', b'a', b'i', b'n', // strings: ["main"]
+            0,    // source_lang: None
+            0, 0, // ctors: 0, builtins: 0
+            1, 0, 1, 0, 0, 0, 0, 0, 0,   // func "main"
+            255, // unknown FrontendExpr tag
+        ],
+    ]
+    .concat();
+    assert!(compile_mcore_binary(&bad_expr, &CompileOptions::default()).is_err());
 
-    let bad_arity = r#"{
-      "schema_version": 1,
-      "ctors": [{"name": "Bad", "tag": 0, "arity": 2, "field_names": ["only_one"], "field_types": ["scalar", "scalar"]}],
-      "builtins": [],
-      "funcs": []
-    }"#;
-    assert!(compile_mcore_json(bad_arity, &CompileOptions::default()).is_err());
+    let bad_arity_mod = FrontendCoreModule {
+        schema_version: MCORE_IR_SCHEMA_VERSION,
+        source_lang: None,
+        ctors: vec![FrontendCtor {
+            name: "Bad".to_owned(),
+            tag: 0,
+            arity: 2,
+            field_names: vec!["only_one".to_owned()],
+            field_types: vec![ValType::Scalar, ValType::Scalar],
+        }],
+        builtins: vec![],
+        funcs: vec![],
+    };
+    assert!(
+        compile_mcore_binary(&bad_arity_mod.to_binary_bytes(), &CompileOptions::default()).is_err()
+    );
 
-    let bad_prim = r#"{
-      "schema_version": 1,
-      "ctors": [],
-      "builtins": [],
-      "funcs": [{
-        "name": "main",
-        "is_pub": true,
-        "params": [],
-        "param_types": [],
-        "ret_type": "scalar",
-        "constraints": [],
-        "erased_params": [],
-        "assumes": [],
-        "body": {"kind": "prim", "op": "bogus_op", "args": []}
-      }]
-    }"#;
-    assert!(compile_mcore_json(bad_prim, &CompileOptions::default()).is_err());
+    // Invalid PrimOp tag (99) inside Prim node (tag 11).
+    let bad_prim = [
+        MCORE_BIN_MAGIC.as_slice(),
+        &1u16.to_le_bytes(),
+        &0u16.to_le_bytes(),
+        &[
+            1, 4, b'm', b'a', b'i', b'n', 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, // func header
+            11, 99, 0, // Prim tag=11, op=99 (invalid), args=0
+        ],
+    ]
+    .concat();
+    assert!(compile_mcore_binary(&bad_prim, &CompileOptions::default()).is_err());
 
-    let bad_cycle = r#"{
-      "schema_version": 1,
-      "ctors": [],
-      "builtins": [],
-      "funcs": [{
-        "name": "main",
-        "is_pub": true,
-        "params": [],
-        "param_types": [],
-        "ret_type": "scalar",
-        "constraints": [],
-        "erased_params": [],
-        "assumes": [],
-        "body": {"kind": "let_thunk", "name": "x", "cycle_mode": "invalid_cycle", "value": {"kind": "int", "value": 1}, "body": {"kind": "var", "name": "x"}}
-      }]
-    }"#;
-    assert!(compile_mcore_json(bad_cycle, &CompileOptions::default()).is_err());
+    // Invalid CycleMode tag (99) inside LetThunk node (tag 7).
+    let bad_cycle = [
+        MCORE_BIN_MAGIC.as_slice(),
+        &1u16.to_le_bytes(),
+        &0u16.to_le_bytes(),
+        &[
+            1, 4, b'm', b'a', b'i', b'n', 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, // func header
+            7, 0, 99, 4,
+            4, // LetThunk tag=7, name=0, cycle_mode=99 (invalid), UnitLit, UnitLit
+        ],
+    ]
+    .concat();
+    assert!(compile_mcore_binary(&bad_cycle, &CompileOptions::default()).is_err());
 
     let ast_path = temp_file("i3_ast.json");
-    let mcore_path = temp_file("i3_mcore.json");
+    let mcore_path = temp_file("i3_mcore.mcore");
     let both_path = temp_file("i3_both.json");
     let neither_path = temp_file("i3_neither.json");
     let out_path = temp_file("i3_out.wasm");
 
     fs::write(&ast_path, r#"{"decls": []}"#).unwrap();
-    fs::write(
-        &mcore_path,
-        sample_non_emet_frontend_module().to_json_string(),
-    )
-    .unwrap();
+    fs::write(&mcore_path, &valid).unwrap();
     fs::write(&both_path, r#"{"schema_version": 1, "decls": []}"#).unwrap();
     fs::write(&neither_path, r#"{"foo": 1}"#).unwrap();
 
@@ -431,7 +430,7 @@ fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
     );
     assert_eq!(res1.status.code(), Some(2));
 
-    // Passing mcore-ir JSON with --input-format ast must fail with exit code 2.
+    // Passing mcore-ir binary with --input-format ast must fail with exit code 2.
     let res2 = run_mimoid(
         &[
             "compile",
@@ -599,7 +598,7 @@ fn adr0011_i4_emet_one_stage_and_two_stage_byte_identical_all_targets() {
         let ast_mod = mimoid::ast::parse_module_json(&ast_json).expect("parse ast");
         let fc = mimoid::emet::lower_modules_to_frontend_core(&[ast_mod])
             .expect("lower_modules_to_frontend_core");
-        let mcore_json = fc.to_json_string();
+        let mcore_bytes = fc.to_binary_bytes();
 
         for target in TargetTriple::all() {
             let opts = CompileOptions {
@@ -618,7 +617,7 @@ fn adr0011_i4_emet_one_stage_and_two_stage_byte_identical_all_targets() {
             };
             let one_stage = mimoid::compile_ast_json(&ast_json, &opts)
                 .unwrap_or_else(|e| panic!("one-stage {label} {target:?} failed: {e}"));
-            let two_stage = compile_mcore_json(&mcore_json, &opts)
+            let two_stage = compile_mcore_binary(&mcore_bytes, &opts)
                 .unwrap_or_else(|e| panic!("two-stage {label} {target:?} failed: {e}"));
             assert_eq!(
                 one_stage.artifact, two_stage.artifact,
@@ -635,7 +634,7 @@ fn adr0011_i4_emet_one_stage_and_two_stage_byte_identical_all_targets() {
 fn adr0011_i5_cli_lower_emet_and_compile_pipeline_matches_one_stage() {
     let root = repo_root();
     let workloads_path = root.join("benchmarks/workloads.json");
-    let mcore_out = temp_file("i5_workloads.mcore.json");
+    let mcore_out = temp_file("i5_workloads.mcore");
     let one_out = temp_file("i5_one.wasm");
     let two_out = temp_file("i5_two.wasm");
 
@@ -689,10 +688,12 @@ fn adr0011_i5_cli_lower_emet_and_compile_pipeline_matches_one_stage() {
     );
 
     // Also verify stdin/stdout pipe (`lower-emet - -o -`).
-    let pipe_lower = run_mimoid(&["lower-emet", "-", "-o", "-"], Some(rich_emet_ast_json()));
+    let pipe_lower = run_mimoid(
+        &["lower-emet", "-", "-o", "-"],
+        Some(rich_emet_ast_json().as_bytes()),
+    );
     assert!(pipe_lower.status.success());
-    let pipe_json = String::from_utf8(pipe_lower.stdout).expect("utf8 mcore json");
-    let parsed = parse_frontend_core_json(&pipe_json).expect("parse piped mcore json");
+    let parsed = parse_frontend_core_binary(&pipe_lower.stdout).expect("parse piped mcore binary");
     assert_eq!(parsed.source_lang.as_deref(), Some("emet"));
 
     let _ = fs::remove_file(&mcore_out);

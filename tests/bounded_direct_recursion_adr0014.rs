@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::PrimOp;
-use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_json};
+use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -554,9 +554,9 @@ fn tail_only_module() -> FrontendCoreModule {
 
 #[test]
 fn adr0014_i1_shallow_non_tail_and_tree_bench_zero_trampoline_allocs() {
-    let json = bounded_test_module().to_json_string();
+    let bin = bounded_test_module().to_binary_bytes();
     let wasm_out =
-        compile_mcore_json(&json, &CompileOptions::default()).expect("wasm compile succeeds");
+        compile_mcore_binary(&bin, &CompileOptions::default()).expect("wasm compile succeeds");
     assert!(wasm_out.mcore_ir.contains("__direct"));
     assert!(wasm_out.mssa_ir.contains("__direct"));
 
@@ -572,8 +572,8 @@ fn adr0014_i1_shallow_non_tail_and_tree_bench_zero_trampoline_allocs() {
     );
 
     if let Some(target) = host_native_target() {
-        let obj_out = compile_mcore_json(
-            &json,
+        let obj_out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -708,9 +708,9 @@ int main(void) {{
 
 #[test]
 fn adr0014_i2_deep_non_tail_and_mutual_fallback_to_cps_trampoline() {
-    let json = bounded_test_module().to_json_string();
+    let bin = bounded_test_module().to_binary_bytes();
     let wasm_out =
-        compile_mcore_json(&json, &CompileOptions::default()).expect("wasm compile succeeds");
+        compile_mcore_binary(&bin, &CompileOptions::default()).expect("wasm compile succeeds");
     assert!(wasm_out.stats.cps_functions_converted >= 6);
     assert!(wasm_out.stats.trampolines_lowered >= 1);
 
@@ -725,8 +725,8 @@ fn adr0014_i2_deep_non_tail_and_mutual_fallback_to_cps_trampoline() {
     run_node_wasm_if_available(&wasm_out.wasm, "f_nt(50000n)", 75_000);
 
     if let Some(target) = host_native_target() {
-        let obj_out = compile_mcore_json(
-            &json,
+        let obj_out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -758,8 +758,8 @@ int main(void) {{
 
 #[test]
 fn adr0014_i3_tail_recursion_keeps_zero_cps_and_no_depth_counter() {
-    let json = tail_only_module().to_json_string();
-    let out = compile_mcore_json(&json, &CompileOptions::default()).expect("tail-only compiles");
+    let bin = tail_only_module().to_binary_bytes();
+    let out = compile_mcore_binary(&bin, &CompileOptions::default()).expect("tail-only compiles");
     assert_eq!(out.stats.cps_functions_converted, 0);
     assert_eq!(out.stats.trampolines_lowered, 0);
     assert!(out.stats.loops_lowered >= 1);
@@ -774,10 +774,10 @@ fn adr0014_i3_tail_recursion_keeps_zero_cps_and_no_depth_counter() {
 
 #[test]
 fn adr0014_i4_all_targets_compile_and_plain_call_preserves_safety() {
-    let json = bounded_test_module().to_json_string();
+    let bin = bounded_test_module().to_binary_bytes();
     for target in TargetTriple::all() {
-        let out = compile_mcore_json(
-            &json,
+        let out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 ..CompileOptions::default()
@@ -787,8 +787,8 @@ fn adr0014_i4_all_targets_compile_and_plain_call_preserves_safety() {
         assert!(!out.artifact.is_empty());
     }
 
-    let plain_out = compile_mcore_json(
-        &json,
+    let plain_out = compile_mcore_binary(
+        &bin,
         &CompileOptions {
             tail_call_mode: TailCallMode::PlainCall,
             ..CompileOptions::default()

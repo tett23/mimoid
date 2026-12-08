@@ -1,6 +1,6 @@
 # ADR 0016: バイナリ形式 mcore-ir の採用、mcore-ir JSON の破棄、およびクレート直接入力 API の整備
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

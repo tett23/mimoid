@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::{PrimOp, Purity};
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_json};
+use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
@@ -55,11 +55,11 @@ fn run_node_wasm_calls_if_available(wasm: &[u8], tag: &str, checks: &[(&str, i64
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-fn run_darwin_exe_json(json: &str, tag: &str, expected: i64) {
+fn run_darwin_exe_binary(bytes: &[u8], tag: &str, expected: i64) {
     use std::os::unix::fs::PermissionsExt;
 
-    let out = compile_mcore_json(
-        json,
+    let out = compile_mcore_binary(
+        bytes,
         &CompileOptions {
             target: TargetTriple::Aarch64AppleDarwin,
             emit: EmitKind::Exe,
@@ -95,17 +95,17 @@ fn run_darwin_exe_json(json: &str, tag: &str, expected: i64) {
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-fn run_darwin_exe_json(_json: &str, _tag: &str, _expected: i64) {}
+fn run_darwin_exe_binary(_bytes: &[u8], _tag: &str, _expected: i64) {}
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn run_darwin_exe_module(module: &FrontendCoreModule, tag: &str, expected: i64) {
-    run_darwin_exe_json(&module.to_json_string(), tag, expected);
+    run_darwin_exe_binary(&module.to_binary_bytes(), tag, expected);
 }
 
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 fn run_darwin_exe_module(_module: &FrontendCoreModule, _tag: &str, _expected: i64) {}
 
-fn assert_all_7_targets_compile_json(json: &str, tag: &str) {
+fn assert_all_7_targets_compile_binary(bytes: &[u8], tag: &str) {
     for target in TargetTriple::all() {
         let emit = match target {
             TargetTriple::Wasm32UnknownUnknown
@@ -113,8 +113,8 @@ fn assert_all_7_targets_compile_json(json: &str, tag: &str) {
             | TargetTriple::Wasm32Wasip2 => EmitKind::Auto,
             _ => EmitKind::Obj,
         };
-        let out = compile_mcore_json(
-            json,
+        let out = compile_mcore_binary(
+            bytes,
             &CompileOptions {
                 target,
                 emit,
@@ -192,156 +192,181 @@ fn make_con(tag: u32, ctor_name: &str, fields: Vec<FrontendExpr>) -> FrontendExp
     }
 }
 
-fn fsharp_maybe_comp_expr_json(main_a: i64, main_b: i64, main_c: i64) -> String {
-    format!(
-        r#"{{
-  "schema_version": 1,
-  "source_lang": "fsharp-poc",
-  "ctors": [
-    {{"name": "None", "tag": 0, "arity": 0, "field_names": [], "field_types": []}},
-    {{"name": "Some", "tag": 1, "arity": 1, "field_names": ["value"], "field_types": ["scalar"]}}
-  ],
-  "builtins": [],
-  "funcs": [
-    {{
-      "name": "safeDiv",
-      "is_pub": false,
-      "params": ["a", "b"],
-      "param_types": ["scalar", "scalar"],
-      "ret_type": "heap_ptr",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "if",
-        "cond": {{"kind": "prim", "op": "eq", "args": [{{"kind": "var", "name": "b"}}, {{"kind": "int", "value": 0}}]}},
-        "then": {{"kind": "make_con", "tag": 0, "ctor_name": "None", "fields": []}},
-        "else": {{"kind": "make_con", "tag": 1, "ctor_name": "Some", "fields": [
-          {{"kind": "prim", "op": "div", "args": [{{"kind": "var", "name": "a"}}, {{"kind": "var", "name": "b"}}]}}
-        ]}}
-      }}
-    }},
-    {{
-      "name": "maybe_return",
-      "is_pub": false,
-      "params": ["x"],
-      "param_types": ["scalar"],
-      "ret_type": "heap_ptr",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{"kind": "make_con", "tag": 1, "ctor_name": "Some", "fields": [{{"kind": "var", "name": "x"}}]}}
-    }},
-    {{
-      "name": "maybe_bind",
-      "is_pub": false,
-      "params": ["m", "f"],
-      "param_types": ["heap_ptr", "heap_ptr"],
-      "ret_type": "heap_ptr",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "case",
-        "scrutinee": {{"kind": "var", "name": "m"}},
-        "alts": [
-          {{"tag": 0, "ctor_name": "None", "bindings": [], "body": {{"kind": "make_con", "tag": 0, "ctor_name": "None", "fields": []}}}},
-          {{"tag": 1, "ctor_name": "Some", "bindings": ["v"], "body": {{
-            "kind": "call_closure",
-            "closure": {{"kind": "var", "name": "f"}},
-            "args": [{{"kind": "var", "name": "v"}}],
-            "is_tail": true
-          }}}}
+fn fn_private_val(
+    name: &str,
+    params: Vec<(&str, ValType)>,
+    ret_type: ValType,
+    body: FrontendExpr,
+) -> FrontendFunc {
+    FrontendFunc {
+        name: name.to_owned(),
+        is_pub: false,
+        params: params.iter().map(|(p, _)| (*p).to_owned()).collect(),
+        param_types: params.iter().map(|(_, t)| *t).collect(),
+        ret_type,
+        constraints: Vec::new(),
+        erased_params: BTreeSet::new(),
+        assumes: Vec::new(),
+        body,
+    }
+}
+
+fn fsharp_maybe_comp_expr_module(main_a: i64, main_b: i64, main_c: i64) -> FrontendCoreModule {
+    FrontendCoreModule {
+        schema_version: MCORE_IR_SCHEMA_VERSION,
+        source_lang: Some("fsharp-poc".to_owned()),
+        ctors: vec![
+            FrontendCtor {
+                name: "None".to_owned(),
+                tag: 0,
+                arity: 0,
+                field_names: Vec::new(),
+                field_types: Vec::new(),
+            },
+            FrontendCtor {
+                name: "Some".to_owned(),
+                tag: 1,
+                arity: 1,
+                field_names: vec!["value".to_owned()],
+                field_types: vec![ValType::Scalar],
+            },
         ],
-        "default": null
-      }}
-    }},
-    {{
-      "name": "comp_cont2",
-      "is_pub": false,
-      "params": ["x", "y"],
-      "param_types": ["scalar", "scalar"],
-      "ret_type": "heap_ptr",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "app",
-        "func": "maybe_return",
-        "args": [{{"kind": "prim", "op": "add", "args": [{{"kind": "var", "name": "x"}}, {{"kind": "var", "name": "y"}}]}}],
-        "is_tail": true
-      }}
-    }},
-    {{
-      "name": "comp_cont1",
-      "is_pub": false,
-      "params": ["c", "x"],
-      "param_types": ["scalar", "scalar"],
-      "ret_type": "heap_ptr",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "app",
-        "func": "maybe_bind",
-        "args": [
-          {{"kind": "app", "func": "safeDiv", "args": [{{"kind": "var", "name": "x"}}, {{"kind": "var", "name": "c"}}], "is_tail": false}},
-          {{"kind": "closure", "func": "comp_cont2", "captures": [{{"kind": "var", "name": "x"}}]}}
+        builtins: Vec::new(),
+        funcs: vec![
+            fn_private_val(
+                "safeDiv",
+                vec![("a", ValType::Scalar), ("b", ValType::Scalar)],
+                ValType::HeapPtr,
+                FrontendExpr::If {
+                    cond: Box::new(prim(PrimOp::Eq, vec![var("b"), int(0)])),
+                    then_br: Box::new(make_con(0, "None", Vec::new())),
+                    else_br: Box::new(make_con(
+                        1,
+                        "Some",
+                        vec![prim(PrimOp::Div, vec![var("a"), var("b")])],
+                    )),
+                },
+            ),
+            fn_private_val(
+                "maybe_return",
+                vec![("x", ValType::Scalar)],
+                ValType::HeapPtr,
+                make_con(1, "Some", vec![var("x")]),
+            ),
+            fn_private_val(
+                "maybe_bind",
+                vec![("m", ValType::HeapPtr), ("f", ValType::HeapPtr)],
+                ValType::HeapPtr,
+                FrontendExpr::Case {
+                    scrutinee: Box::new(var("m")),
+                    alts: vec![
+                        FrontendAlt {
+                            tag: 0,
+                            ctor_name: "None".to_owned(),
+                            bindings: Vec::new(),
+                            body: make_con(0, "None", Vec::new()),
+                        },
+                        FrontendAlt {
+                            tag: 1,
+                            ctor_name: "Some".to_owned(),
+                            bindings: vec!["v".to_owned()],
+                            body: FrontendExpr::CallClosure {
+                                closure: Box::new(var("f")),
+                                args: vec![var("v")],
+                                is_tail: true,
+                            },
+                        },
+                    ],
+                    default: None,
+                },
+            ),
+            fn_private_val(
+                "comp_cont2",
+                vec![("x", ValType::Scalar), ("y", ValType::Scalar)],
+                ValType::HeapPtr,
+                FrontendExpr::App {
+                    func: "maybe_return".to_owned(),
+                    args: vec![prim(PrimOp::Add, vec![var("x"), var("y")])],
+                    is_tail: true,
+                },
+            ),
+            fn_private_val(
+                "comp_cont1",
+                vec![("c", ValType::Scalar), ("x", ValType::Scalar)],
+                ValType::HeapPtr,
+                FrontendExpr::App {
+                    func: "maybe_bind".to_owned(),
+                    args: vec![
+                        FrontendExpr::App {
+                            func: "safeDiv".to_owned(),
+                            args: vec![var("x"), var("c")],
+                            is_tail: false,
+                        },
+                        FrontendExpr::Closure {
+                            func: "comp_cont2".to_owned(),
+                            captures: vec![var("x")],
+                        },
+                    ],
+                    is_tail: true,
+                },
+            ),
+            fn_val(
+                "compExpr",
+                vec![
+                    ("a", ValType::Scalar),
+                    ("b", ValType::Scalar),
+                    ("c", ValType::Scalar),
+                ],
+                ValType::Scalar,
+                let_in(
+                    "res",
+                    FrontendExpr::App {
+                        func: "maybe_bind".to_owned(),
+                        args: vec![
+                            FrontendExpr::App {
+                                func: "safeDiv".to_owned(),
+                                args: vec![var("a"), var("b")],
+                                is_tail: false,
+                            },
+                            FrontendExpr::Closure {
+                                func: "comp_cont1".to_owned(),
+                                captures: vec![var("c")],
+                            },
+                        ],
+                        is_tail: false,
+                    },
+                    FrontendExpr::Case {
+                        scrutinee: Box::new(var("res")),
+                        alts: vec![
+                            FrontendAlt {
+                                tag: 0,
+                                ctor_name: "None".to_owned(),
+                                bindings: Vec::new(),
+                                body: int(-1),
+                            },
+                            FrontendAlt {
+                                tag: 1,
+                                ctor_name: "Some".to_owned(),
+                                bindings: vec!["out".to_owned()],
+                                body: var("out"),
+                            },
+                        ],
+                        default: None,
+                    },
+                ),
+            ),
+            fn_val(
+                "main",
+                Vec::new(),
+                ValType::Scalar,
+                FrontendExpr::App {
+                    func: "compExpr".to_owned(),
+                    args: vec![int(main_a), int(main_b), int(main_c)],
+                    is_tail: true,
+                },
+            ),
         ],
-        "is_tail": true
-      }}
-    }},
-    {{
-      "name": "compExpr",
-      "is_pub": true,
-      "params": ["a", "b", "c"],
-      "param_types": ["scalar", "scalar", "scalar"],
-      "ret_type": "scalar",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "let",
-        "name": "res",
-        "value": {{
-          "kind": "app",
-          "func": "maybe_bind",
-          "args": [
-            {{"kind": "app", "func": "safeDiv", "args": [{{"kind": "var", "name": "a"}}, {{"kind": "var", "name": "b"}}], "is_tail": false}},
-            {{"kind": "closure", "func": "comp_cont1", "captures": [{{"kind": "var", "name": "c"}}]}}
-          ],
-          "is_tail": false
-        }},
-        "body": {{
-          "kind": "case",
-          "scrutinee": {{"kind": "var", "name": "res"}},
-          "alts": [
-            {{"tag": 0, "ctor_name": "None", "bindings": [], "body": {{"kind": "int", "value": -1}}}},
-            {{"tag": 1, "ctor_name": "Some", "bindings": ["out"], "body": {{"kind": "var", "name": "out"}}}}
-          ],
-          "default": null
-        }}
-      }}
-    }},
-    {{
-      "name": "main",
-      "is_pub": true,
-      "params": [],
-      "param_types": [],
-      "ret_type": "scalar",
-      "constraints": [],
-      "erased_params": [],
-      "assumes": [],
-      "body": {{
-        "kind": "app",
-        "func": "compExpr",
-        "args": [{{"kind": "int", "value": {main_a}}}, {{"kind": "int", "value": {main_b}}}, {{"kind": "int", "value": {main_c}}}],
-        "is_tail": true
-      }}
-    }}
-  ]
-}}"#
-    )
+    }
 }
 
 #[test]
@@ -435,7 +460,7 @@ fn adr0015_i1_known_closure_direct_call_and_partial_app() {
         ],
     );
     run_darwin_exe_module(&module, "i1_closure", 42);
-    assert_all_7_targets_compile_json(&module.to_json_string(), "i1_closure");
+    assert_all_7_targets_compile_binary(&module.to_binary_bytes(), "i1_closure");
 }
 
 fn extract_mcore_func<'a>(mcore_ir: &'a str, name: &str) -> &'a str {
@@ -458,8 +483,8 @@ fn extract_mssa_func<'a>(mssa_ir: &'a str, name: &str) -> &'a str {
 
 #[test]
 fn adr0015_i1_i2_fsharp_maybe_comp_expr_unboxed() {
-    let json_ok = fsharp_maybe_comp_expr_json(100, 2, 5);
-    let out_ok = compile_mcore_json(&json_ok, &CompileOptions::default())
+    let bin_ok = fsharp_maybe_comp_expr_module(100, 2, 5).to_binary_bytes();
+    let out_ok = compile_mcore_binary(&bin_ok, &CompileOptions::default())
         .expect("compExpr(100, 2, 5) compiles");
 
     for fn_name in ["compExpr", "main"] {
@@ -491,11 +516,11 @@ fn adr0015_i1_i2_fsharp_maybe_comp_expr_unboxed() {
             ("main()", 60),
         ],
     );
-    run_darwin_exe_json(&json_ok, "i1_i2_comp_ok", 60);
+    run_darwin_exe_binary(&bin_ok, "i1_i2_comp_ok", 60);
 
-    let json_err = fsharp_maybe_comp_expr_json(100, 0, 5);
-    run_darwin_exe_json(&json_err, "i1_i2_comp_err", -1);
-    assert_all_7_targets_compile_json(&json_ok, "i1_i2_comp_expr");
+    let bin_err = fsharp_maybe_comp_expr_module(100, 0, 5).to_binary_bytes();
+    run_darwin_exe_binary(&bin_err, "i1_i2_comp_err", -1);
+    assert_all_7_targets_compile_binary(&bin_ok, "i1_i2_comp_expr");
 }
 
 #[test]
@@ -827,7 +852,7 @@ fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
         ],
     );
     run_darwin_exe_module(&module, "i3_escape_purity", 64);
-    assert_all_7_targets_compile_json(&module.to_json_string(), "i3_escape_purity");
+    assert_all_7_targets_compile_binary(&module.to_binary_bytes(), "i3_escape_purity");
 }
 
 #[cfg(feature = "emet-frontend")]
