@@ -1835,6 +1835,7 @@ mod tests {
                 num_vregs: 1,
                 vreg_types: vec![crate::builtins::ValType::Scalar],
                 ret_type: crate::builtins::ValType::Scalar,
+                purity: crate::mcore::Purity::TotalPure,
             }],
             ctors: Default::default(),
         };
