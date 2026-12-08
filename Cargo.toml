@@ -6,4 +6,8 @@ license = "MIT"
 description = "A compiler backend specialized for functional programming languages"
 repository = "https://github.com/tett23/mimoid"
 
+[features]
+default = ["emet-frontend"]
+emet-frontend = []
+
 [dependencies]

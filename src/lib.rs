@@ -1,13 +1,18 @@
 //! `mimoid`: a compiler backend specialized for functional programming languages.
 
-pub mod ast;
 pub mod builtins;
 pub mod component;
+#[cfg(feature = "emet-frontend")]
+pub mod emet;
+pub mod frontend_ir;
 pub mod json;
 pub mod mcore;
 pub mod mssa;
 pub mod native;
 pub mod wasm;
+
+#[cfg(feature = "emet-frontend")]
+pub use emet::ast;
 
 use std::fmt;
 
@@ -162,36 +167,55 @@ pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Compiles an Emet AST JSON (produced by `peg-hs` over `grammar/Emet.hpeg`) into a WebAssembly module.
-pub fn compile_ast_json(json: &str, opts: &CompileOptions) -> Result<CompileOutput, CompileError> {
-    let module = ast::parse_module_json(json).map_err(|e| CompileError {
-        message: e.to_string(),
-    })?;
-    compile_modules(&[module], opts)
-}
-
-/// Compiles one or more pre-parsed Emet AST modules (imported modules followed by the entry module).
-pub fn compile_modules(
-    modules: &[ast::Module],
+/// Compiles a language-neutral `mcore-ir v1` JSON document into the selected target artifact.
+pub fn compile_mcore_json(
+    json: &str,
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let mut merged_decls = Vec::new();
-    let last_idx = modules.len().saturating_sub(1);
-    for (idx, m) in modules.iter().enumerate() {
-        if idx < last_idx {
-            let scoped = mangle_private_decls(m, idx);
-            merged_decls.extend(scoped.decls);
-        } else {
-            merged_decls.extend(m.decls.iter().cloned());
-        }
-    }
-    let merged = ast::Module {
-        decls: merged_decls,
-    };
-    let (core, mut stats) =
-        mcore::elaborate_and_optimize(&merged, opts.optimize).map_err(|e| CompileError {
+    let module =
+        frontend_ir::parse_frontend_core_json(json).map_err(|message| CompileError { message })?;
+    compile_frontend_core(&module, opts)
+}
+
+/// Compiles a single `FrontendCoreModule` (`mcore-ir v1`) into the selected target artifact.
+pub fn compile_frontend_core(
+    module: &frontend_ir::FrontendCoreModule,
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    let program = frontend_ir::lower_frontend_core(module).map_err(|e| CompileError {
+        message: e.to_string(),
+    })?;
+    compile_core_program(program, opts)
+}
+
+/// Compiles one or more `FrontendCoreModule`s (`mcore-ir v1`) into the selected target artifact.
+pub fn compile_frontend_cores(
+    modules: &[frontend_ir::FrontendCoreModule],
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    let mut merged_funcs = Vec::new();
+    let mut merged_ctors = builtins::default_ctors();
+    for m in modules {
+        let lowered = frontend_ir::lower_frontend_core(m).map_err(|e| CompileError {
             message: e.to_string(),
         })?;
+        merged_ctors.extend(lowered.ctors);
+        merged_funcs.extend(lowered.funcs);
+    }
+    compile_core_program(
+        mcore::CoreProgram {
+            funcs: merged_funcs,
+            ctors: merged_ctors,
+        },
+        opts,
+    )
+}
+
+fn compile_core_program(
+    program: mcore::CoreProgram,
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    let (core, mut stats) = mcore::optimize_core_program(program, opts.optimize);
     let mcore_ir = core.to_string();
     let mut ssa =
         mssa::lower_to_ssa(&core, opts.optimize, &mut stats).map_err(|e| CompileError {
@@ -227,174 +251,25 @@ pub fn compile_modules(
     })
 }
 
-fn mangle_private_decls(module: &ast::Module, mod_idx: usize) -> ast::Module {
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut pub_names = BTreeSet::new();
-    let mut all_fn_names = BTreeSet::new();
-    for d in &module.decls {
-        match d {
-            ast::Decl::Sig(s) => {
-                all_fn_names.insert(s.name.clone());
-                if s.is_pub {
-                    pub_names.insert(s.name.clone());
-                }
-            }
-            ast::Decl::Eq(e) => {
-                all_fn_names.insert(e.name.clone());
-            }
-            _ => {}
-        }
-    }
-    let mut rename_map = BTreeMap::new();
-    for name in all_fn_names {
-        if !pub_names.contains(&name) {
-            rename_map.insert(name.clone(), format!("__m{mod_idx}_{name}"));
-        }
-    }
-    if rename_map.is_empty() {
-        return module.clone();
-    }
-    let decls = module
-        .decls
-        .iter()
-        .map(|d| match d {
-            ast::Decl::Sig(s) => {
-                let mut s2 = s.clone();
-                if let Some(new_name) = rename_map.get(&s2.name) {
-                    s2.name = new_name.clone();
-                }
-                ast::Decl::Sig(s2)
-            }
-            ast::Decl::Eq(e) => ast::Decl::Eq(rename_eq(e, &rename_map)),
-            other => other.clone(),
-        })
-        .collect();
-    ast::Module { decls }
+/// Compiles an Emet AST JSON (produced by `peg-hs` over `grammar/Emet.hpeg`) into a WebAssembly module.
+#[cfg(feature = "emet-frontend")]
+pub fn compile_ast_json(json: &str, opts: &CompileOptions) -> Result<CompileOutput, CompileError> {
+    let module = ast::parse_module_json(json).map_err(|e| CompileError {
+        message: e.to_string(),
+    })?;
+    compile_modules(&[module], opts)
 }
 
-fn rename_eq(
-    eq: &ast::Equation,
-    map: &std::collections::BTreeMap<String, String>,
-) -> ast::Equation {
-    let mut out = eq.clone();
-    if let Some(new_name) = map.get(&out.name) {
-        out.name = new_name.clone();
-    }
-    out.rhs = rename_rhs(&out.rhs, map);
-    out.wheres = out
-        .wheres
-        .iter()
-        .map(|b| match b {
-            ast::Binding::Eq(sub) => {
-                let mut sub2 = sub.clone();
-                sub2.rhs = rename_rhs(&sub2.rhs, map);
-                ast::Binding::Eq(sub2)
-            }
-            other => other.clone(),
-        })
-        .collect();
-    out
-}
-
-fn rename_rhs(rhs: &ast::Rhs, map: &std::collections::BTreeMap<String, String>) -> ast::Rhs {
-    match rhs {
-        ast::Rhs::Plain(e) => ast::Rhs::Plain(rename_expr(e, map)),
-        ast::Rhs::Guarded(gs) => ast::Rhs::Guarded(
-            gs.iter()
-                .map(|g| ast::GuardBranch {
-                    cond: g.cond.as_ref().map(|c| rename_expr(c, map)),
-                    body: rename_expr(&g.body, map),
-                    wheres: g.wheres.clone(),
-                })
-                .collect(),
-        ),
-    }
-}
-
-fn rename_expr(expr: &ast::Expr, map: &std::collections::BTreeMap<String, String>) -> ast::Expr {
-    match expr {
-        ast::Expr::Var { module: None, name } => ast::Expr::Var {
-            module: None,
-            name: map.get(name).cloned().unwrap_or_else(|| name.clone()),
-        },
-        ast::Expr::Neg(e) => ast::Expr::Neg(Box::new(rename_expr(e, map))),
-        ast::Expr::Bin { op, left, right } => ast::Expr::Bin {
-            op: op.clone(),
-            left: Box::new(rename_expr(left, map)),
-            right: Box::new(rename_expr(right, map)),
-        },
-        ast::Expr::App { func, args } => ast::Expr::App {
-            func: Box::new(rename_expr(func, map)),
-            args: args.iter().map(|a| rename_expr(a, map)).collect(),
-        },
-        ast::Expr::Ternary {
-            cond,
-            then_br,
-            else_br,
-        } => ast::Expr::Ternary {
-            cond: Box::new(rename_expr(cond, map)),
-            then_br: Box::new(rename_expr(then_br, map)),
-            else_br: Box::new(rename_expr(else_br, map)),
-        },
-        ast::Expr::Case { scrutinee, alts } => ast::Expr::Case {
-            scrutinee: Box::new(rename_expr(scrutinee, map)),
-            alts: alts
-                .iter()
-                .map(|a| ast::Alt {
-                    pat: a.pat.clone(),
-                    rhs: rename_rhs(&a.rhs, map),
-                    wheres: a.wheres.clone(),
-                })
-                .collect(),
-        },
-        ast::Expr::List(es) => ast::Expr::List(es.iter().map(|e| rename_expr(e, map)).collect()),
-        ast::Expr::Tuple(es) => ast::Expr::Tuple(es.iter().map(|e| rename_expr(e, map)).collect()),
-        ast::Expr::Rec {
-            module,
-            name,
-            fields,
-        } => ast::Expr::Rec {
-            module: module.clone(),
-            name: name.clone(),
-            fields: fields
-                .iter()
-                .map(|(k, e)| (k.clone(), rename_expr(e, map)))
-                .collect(),
-        },
-        ast::Expr::Perform { eff, op, args } => ast::Expr::Perform {
-            eff: eff.clone(),
-            op: op.clone(),
-            args: args.iter().map(|a| rename_expr(a, map)).collect(),
-        },
-        ast::Expr::Handle {
-            body,
-            handlers,
-            ret,
-        } => ast::Expr::Handle {
-            body: Box::new(rename_expr(body, map)),
-            handlers: handlers
-                .iter()
-                .map(|h| ast::HandlerClause {
-                    op: h.op.clone(),
-                    pats: h.pats.clone(),
-                    body: rename_expr(&h.body, map),
-                })
-                .collect(),
-            ret: ret.as_ref().map(|r| {
-                Box::new(ast::ReturnClause {
-                    pat: r.pat.clone(),
-                    body: rename_expr(&r.body, map),
-                })
-            }),
-        },
-        ast::Expr::Resume(e) => ast::Expr::Resume(Box::new(rename_expr(e, map))),
-        ast::Expr::Assume { pred, body } => ast::Expr::Assume {
-            pred: Box::new(rename_expr(pred, map)),
-            body: Box::new(rename_expr(body, map)),
-        },
-        other => other.clone(),
-    }
+/// Compiles one or more pre-parsed Emet AST modules (imported modules followed by the entry module).
+#[cfg(feature = "emet-frontend")]
+pub fn compile_modules(
+    modules: &[ast::Module],
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    let fc = emet::lower_modules_to_frontend_core(modules).map_err(|e| CompileError {
+        message: e.to_string(),
+    })?;
+    compile_frontend_core(&fc, opts)
 }
 
 #[cfg(test)]
