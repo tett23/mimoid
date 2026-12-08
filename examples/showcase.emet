@@ -54,7 +54,7 @@ state_prog = handle (perform State.get () + 10) with {
 
 pub choice_prog :: Int
 choice_prog = handle (perform Choice.flip () ? 10 : 20) with {
-  flip -> resume True + resume False
+  flip -> 10 + resume False
 }
 
 main :: Int
