@@ -9,15 +9,15 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  adr:
+  changes:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      rust_required: ${{ steps.rust.outputs.required }}
+      build: ${{ steps.decide.outputs.build }}
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
@@ -27,18 +27,14 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: tett23/adr-guard@v0.13.1
-        with:
-          base: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          head: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
-          allow-status: true
-          allow-links: true
-      - name: Test CI helper scripts
+      - name: Verify docs references and CI helper scripts
         run: |
+          sh scripts/ci/docs-refs.sh
+          sh scripts/ci/test.sh
           sh scripts/test-ci-docs-only.sh
           sh scripts/test-ci-budget.sh
-      - name: Select Rust checks
-        id: rust
+      - name: Determine whether Rust build and tests are needed
+        id: decide
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -46,36 +42,18 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           if [[ ! -f Cargo.toml ]]; then
-            echo 'required=false' >> "$GITHUB_OUTPUT"
+            echo 'build=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          zero=0000000000000000000000000000000000000000
-          start=
-          if [[ "$EVENT_NAME" == pull_request ]]; then
-            if [[ -n "$BASE_SHA" && "$BASE_SHA" != "$zero" ]]; then
-              start=$(git merge-base "$BASE_SHA" "$HEAD_SHA" 2>/dev/null || true)
-            fi
+          if paths=$(sh scripts/ci/changed-paths.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA"); then
+            printf '%s\n' "$paths"
+            build=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh)
           else
-            if [[ -n "$BASE_SHA" && "$BASE_SHA" != "$zero" ]]; then
-              start="$BASE_SHA"
-            fi
+            build=true
           fi
-
-          if [[ -z "$start" ]] ||
-             ! git cat-file -e "$start^{commit}" 2>/dev/null ||
-             ! changed=$(git diff --name-only --no-renames "$start" "$HEAD_SHA") ||
-             [[ -z "$changed" ]]; then
-            echo 'required=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          docs_only=$(printf '%s\n' "$changed" | sh scripts/ci-docs-only.sh)
-          if [[ "$docs_only" == true ]]; then
-            echo 'required=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'required=true' >> "$GITHUB_OUTPUT"
-          fi
+          echo "build=$build"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -91,8 +69,8 @@ jobs:
         run: sh bin/check-ci-budget
 
   rust:
-    needs: adr
-    if: needs.adr.outputs.rust_required == 'true'
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -100,7 +78,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
-      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.adr.outputs.elapsed_seconds }}
+      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
         run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
@@ -147,3 +125,17 @@ jobs:
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         run: sh bin/check-ci-budget
+
+  ci:
+    needs: [changes, rust]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify required job outcomes
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh

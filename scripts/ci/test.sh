@@ -1,0 +1,130 @@
+#!/bin/sh
+set -eu
+
+repo_root=$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)
+ci_dir="$repo_root/scripts/ci"
+
+assert_eq() {
+  name=$1
+  expected=$2
+  actual=$3
+  if [ "$actual" != "$expected" ]; then
+    printf 'FAIL %s: expected %s, got %s\n' "$name" "$expected" "$actual" >&2
+    exit 1
+  fi
+  printf 'PASS %s\n' "$name"
+}
+
+assert_fail() {
+  name=$1
+  shift
+  if "$@" >/dev/null 2>&1; then
+    printf 'FAIL %s: expected non-zero exit\n' "$name" >&2
+    exit 1
+  fi
+  printf 'PASS %s\n' "$name"
+}
+
+check_needs_build() {
+  name=$1
+  expected=$2
+  input=$3
+  actual=$(printf '%s' "$input" | sh "$ci_dir/needs-build.sh") || {
+    printf 'FAIL %s: needs-build.sh exited non-zero\n' "$name" >&2
+    exit 1
+  }
+  assert_eq "$name" "$expected" "$actual"
+}
+
+# I2 / I3: needs-build.sh
+check_needs_build "ADR 0005 I3: empty input returns true" "true" ""
+check_needs_build "ADR 0005 I2: docs/adr file only returns false" "false" "docs/adr/0005-golem-style-docs-ci-skip.md
+"
+check_needs_build "ADR 0005 I2: non-ASCII docs path returns false" "false" "docs/仕様案.md
+"
+check_needs_build "ADR 0005 I2: docs path with space returns false" "false" "docs/a b.md
+"
+check_needs_build "ADR 0005 I2: root CHANGELOG.md returns false" "false" "CHANGELOG.md
+"
+check_needs_build "ADR 0005 I2: root README and LICENSE return false" "false" "README.md
+README.ja.md
+CONTRIBUTING
+LICENSE.txt
+"
+check_needs_build "ADR 0005 I3: file named docs returns true" "true" "docs
+"
+check_needs_build "ADR 0005 I3: docsx sibling dir returns true" "true" "docsx/a.md
+"
+check_needs_build "ADR 0005 I3: workflow change returns true" "true" ".github/workflows/ci.yml
+"
+check_needs_build "ADR 0005 I3: src change returns true" "true" "src/lib.rs
+"
+check_needs_build "ADR 0005 I3: mixed docs and src returns true" "true" "docs/a.md
+src/a.rs
+"
+
+# I3 / I4: changed-paths.sh in temporary git repo with non-ASCII path and rename
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/gitrepo/docs" "$tmp/gitrepo/src"
+git -C "$tmp/gitrepo" init -q -b main
+git -C "$tmp/gitrepo" config user.name "test"
+git -C "$tmp/gitrepo" config user.email "test@example.com"
+printf 'a\n' > "$tmp/gitrepo/src/lib.rs"
+git -C "$tmp/gitrepo" add src/lib.rs
+git -C "$tmp/gitrepo" commit -q -m "init"
+base_sha=$(git -C "$tmp/gitrepo" rev-parse HEAD)
+
+printf 'doc\n' > "$tmp/gitrepo/docs/日本語.md"
+git -C "$tmp/gitrepo" add "docs/日本語.md"
+git -C "$tmp/gitrepo" commit -q -m "add non-ascii doc"
+doc_sha=$(git -C "$tmp/gitrepo" rev-parse HEAD)
+
+assert_fail "ADR 0005 I3: changed-paths missing args fails" sh "$ci_dir/changed-paths.sh"
+set +e
+sh "$ci_dir/changed-paths.sh" push 0000000000000000000000000000000000000000 "$doc_sha" >/dev/null 2>&1
+rc_zero=$?
+set -e
+assert_eq "ADR 0005 I3: changed-paths zero base exits 3" "3" "$rc_zero"
+
+changed_non_ascii=$(git -C "$tmp/gitrepo" -c core.quotePath=true status --short >/dev/null && cd "$tmp/gitrepo" && sh "$ci_dir/changed-paths.sh" push "$base_sha" "$doc_sha")
+assert_eq "ADR 0005 I2: changed-paths disables quotePath" "docs/日本語.md" "$changed_non_ascii"
+check_needs_build "ADR 0005 I2: changed-paths output on non-ASCII doc returns false" "false" "$changed_non_ascii
+"
+
+# I4: docs-refs.sh
+sh "$ci_dir/docs-refs.sh" "$repo_root"
+printf 'PASS ADR 0005 I4: docs-refs passes on repository\n'
+
+mkdir -p "$tmp/refrepo/src" "$tmp/refrepo/tests" "$tmp/refrepo/scripts/ci" "$tmp/refrepo/docs"
+cp "$ci_dir/needs-build.sh" "$tmp/refrepo/scripts/ci/needs-build.sh"
+cp "$ci_dir/docs-refs.sh" "$tmp/refrepo/scripts/ci/docs-refs.sh"
+printf 'fn x() { let _ = include_str!("../docs/sample.md"); }\n' > "$tmp/refrepo/src/lib.rs"
+assert_fail "ADR 0005 I4: docs-refs fails when docs/sample.md missing from BUILD_DOCS" \
+  sh "$tmp/refrepo/scripts/ci/docs-refs.sh" "$tmp/refrepo"
+
+printf 'fn x() { let p = "docs"; let _ = p; }\n' > "$tmp/refrepo/src/lib.rs"
+assert_fail "ADR 0005 I4: docs-refs fails on bare \"docs\" without annotation" \
+  sh "$tmp/refrepo/scripts/ci/docs-refs.sh" "$tmp/refrepo"
+
+printf 'fn x() { let p = "docs"; let _ = p; } // docs-refs: docs/sample.md\n' > "$tmp/refrepo/src/lib.rs"
+sed 's/^BUILD_DOCS=.*/BUILD_DOCS="docs\/sample.md"/' "$ci_dir/needs-build.sh" > "$tmp/refrepo/scripts/ci/needs-build.sh"
+sh "$tmp/refrepo/scripts/ci/docs-refs.sh" "$tmp/refrepo"
+printf 'PASS ADR 0005 I4: docs-refs passes when BUILD_DOCS lists docs/sample.md\n'
+
+# I5: gate.sh
+printf '{"changes":{"result":"success"},"rust":{"result":"skipped"}}\n' | sh "$ci_dir/gate.sh"
+printf 'PASS ADR 0005 I5: gate passes when rust is skipped\n'
+
+printf '{"changes":{"result":"success"},"rust":{"result":"success"}}\n' | sh "$ci_dir/gate.sh"
+printf 'PASS ADR 0005 I5: gate passes when rust succeeds\n'
+
+assert_fail "ADR 0005 I5: gate fails when rust fails" \
+  sh -c 'printf "{\"changes\":{\"result\":\"success\"},\"rust\":{\"result\":\"failure\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"
+
+assert_fail "ADR 0005 I5: gate fails when rust cancelled" \
+  sh -c 'printf "{\"changes\":{\"result\":\"success\"},\"rust\":{\"result\":\"cancelled\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"
+
+assert_fail "ADR 0005 I5: gate fails when rust missing" \
+  sh -c 'printf "{\"changes\":{\"result\":\"success\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"

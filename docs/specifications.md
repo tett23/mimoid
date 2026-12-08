@@ -54,4 +54,5 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 ## CI 運用と実行時間予算
 
-CI は文書のみの更新時に Rust ビルドとテストを省略し、それ以外の変更では `adr-guard` 検査、フォーマット、Clippy、テスト、全 7 つの第 1 級ターゲットの `cargo check` を [予算一覧](budgets.md) に定めた 300 秒以内で完了する（[ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)）。
+CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md) および [ADR 0005](adr/0005-golem-style-docs-ci-skip.md) に基づき、`.github/workflows/docs.yml`（`adr` ジョブによる `adr-guard` 検査）と `.github/workflows/ci.yml`（`changes`、`rust`、`ci` ゲート）の 2 ワークフローで構成する。
+`scripts/ci/changed-paths.sh`、`scripts/ci/needs-build.sh`、`scripts/ci/docs-refs.sh`、および `scripts/ci/gate.sh` により、ビルドやテストの入力として明示されていない `docs/` 配下およびルート直下の Markdown または文書ファイルだけを変更した場合は `rust` ジョブをスキップして `ci` ゲートを通過させ、それ以外の変更ではフォーマット、Clippy、テスト、全 7 つの第 1 級ターゲットの `cargo check` を [予算一覧](budgets.md) に定めた 300 秒以内で完了する。

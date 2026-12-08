@@ -1,6 +1,6 @@
 # ADR 0005: Golem 方式のドキュメント専用ワークフロー分離と docs-only 判定の導入
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
