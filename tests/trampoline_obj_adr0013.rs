@@ -59,7 +59,13 @@ fn run_obj_with_cc(obj_bytes: &[u8], c_src: &str, cc_flags: &[&str], tag: &str) 
         String::from_utf8_lossy(&cc_out.stderr)
     );
 
-    let run_out = Command::new(&exe_path).output().expect("execute runner");
+    let mut exec_cmd = Command::new(&exe_path);
+    // TAG_CLOSURE captures are intentionally not dropped recursively by __mimoid_drop (ADR 0009),
+    // so disable LSan on Linux ASan while keeping full UAF/OOB/double-free checks enabled.
+    if cc_flags.iter().any(|f| f.contains("sanitize=address")) {
+        exec_cmd.env("ASAN_OPTIONS", "detect_leaks=0");
+    }
+    let run_out = exec_cmd.output().expect("execute runner");
     let _ = fs::remove_dir_all(&dir);
     assert!(
         run_out.status.success(),
