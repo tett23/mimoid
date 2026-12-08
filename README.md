@@ -19,6 +19,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Survey of target languages and backend architecture](docs/research/target-languages-and-backend-architecture.md) (in Japanese)
 - [Survey of optimization techniques and LLVM pass triage](docs/research/optimization-techniques-and-llvm-triage.md) (in Japanese)
 - [Draft specification for the mimoid optimizing compiler backend](docs/research/backend-specification-draft.md) (in Japanese)
+- [Survey of Haskell and Scala compilation requirements and official compilers](docs/research/haskell-and-scala-compilation-survey.md) (in Japanese)
 
 ## Target Languages and Approach
 
