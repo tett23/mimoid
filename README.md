@@ -10,11 +10,15 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-This project is in the research and design stage, with no code generation or optimization passes implemented yet.
-Design decisions are recorded as ADRs in `docs/adr/`, and background studies are placed in `docs/research/`.
+`mimoid` currently implements a pure-Rust optimization and code generation PoC (`mCore`, `mSSA`, and direct code emission with zero external crate dependencies) supporting extended Emet (`class`/`instance`, dependent types, and user-defined Algebraic Effects) across all seven Tier-1 targets.
+Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
+- [Current specification](docs/specifications.md) (in Japanese)
+- [Roadmap](docs/roadmap.md) (in Japanese)
 - [Survey of LLVM optimization techniques, purity, and weakening mutability](docs/research/llvm-optimizations-and-purity.md) (in Japanese)
 - [Survey of target languages and backend architecture](docs/research/target-languages-and-backend-architecture.md) (in Japanese)
+- [Survey of optimization techniques and LLVM pass triage](docs/research/optimization-techniques-and-llvm-triage.md) (in Japanese)
+- [Draft specification for the mimoid optimizing compiler backend](docs/research/backend-specification-draft.md) (in Japanese)
 
 ## Target Languages and Approach
 
@@ -50,10 +54,12 @@ The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to ver
 CI runs the same check and skips Rust builds and tests when changes touch only `docs/` (excluding build or test inputs) or root documentation files.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
-Build and run tests with Cargo.
+Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
 
 ```sh
 cargo test --all-targets
+sh scripts/build-compiler.sh
+./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
 ## License

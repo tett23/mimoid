@@ -1,0 +1,2507 @@
+use crate::ast::{
+    Binding, Constraint, Decl, Equation, Expr, HandlerClause, Module, Pat, Rhs, Signature, TypeExpr,
+};
+use crate::builtins::{BuiltinFnInfo, BuiltinKind, CtorInfo, default_builtins, default_ctors};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Purity {
+    TotalPure,
+    PartialPure,
+    ReadOnlyEffect,
+    MutOrHostEffect,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CycleMode {
+    StrictCycleError,
+    Blackhole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandlerKind {
+    TailResumptive,
+    Abortive,
+    GeneralCont,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Append,
+    StrEq,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConstraintPred {
+    GtZero(String),
+    GeZero(String),
+    NeZero(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum CoreExpr {
+    Var(String),
+    IntLit(i64),
+    BoolLit(bool),
+    StrLit(String),
+    UnitLit,
+    Erased,
+    Let {
+        name: String,
+        value: Box<CoreExpr>,
+        body: Box<CoreExpr>,
+        purity: Purity,
+    },
+    LetThunk {
+        name: String,
+        cycle_mode: CycleMode,
+        value: Box<CoreExpr>,
+        body: Box<CoreExpr>,
+    },
+    Force(Box<CoreExpr>),
+    Join {
+        name: String,
+        params: Vec<String>,
+        body: Box<CoreExpr>,
+        cont: Box<CoreExpr>,
+    },
+    Jump {
+        name: String,
+        args: Vec<CoreExpr>,
+    },
+    Prim {
+        op: PrimOp,
+        args: Vec<CoreExpr>,
+    },
+    MakeCon {
+        tag: u32,
+        ctor_name: String,
+        fields: Vec<CoreExpr>,
+    },
+    Case {
+        scrutinee: Box<CoreExpr>,
+        alts: Vec<CoreAlt>,
+        default: Option<Box<CoreExpr>>,
+    },
+    If {
+        cond: Box<CoreExpr>,
+        then_br: Box<CoreExpr>,
+        else_br: Box<CoreExpr>,
+    },
+    App {
+        func: String,
+        args: Vec<CoreExpr>,
+        is_tail: bool,
+    },
+    BuiltinCall {
+        name: String,
+        args: Vec<CoreExpr>,
+    },
+    Closure {
+        func: String,
+        captures: Vec<CoreExpr>,
+    },
+    CallClosure {
+        closure: Box<CoreExpr>,
+        args: Vec<CoreExpr>,
+    },
+    Perform {
+        eff: Option<String>,
+        op: String,
+        args: Vec<CoreExpr>,
+    },
+    Handle {
+        body: Box<CoreExpr>,
+        handlers: Vec<CoreHandler>,
+        ret: Option<(String, Box<CoreExpr>)>,
+    },
+    Resume(Box<CoreExpr>),
+    Assume {
+        pred: ConstraintPred,
+        body: Box<CoreExpr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreAlt {
+    pub tag: u32,
+    pub ctor_name: String,
+    pub bindings: Vec<String>,
+    pub body: CoreExpr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreHandler {
+    pub op: String,
+    pub params: Vec<String>,
+    pub kind: HandlerKind,
+    pub body: CoreExpr,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreFunc {
+    pub name: String,
+    pub is_pub: bool,
+    pub params: Vec<String>,
+    pub erased_params: BTreeSet<usize>,
+    pub constraints: Vec<Constraint>,
+    pub assumes: Vec<ConstraintPred>,
+    pub purity: Purity,
+    pub body: CoreExpr,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OptimizationStats {
+    pub dicts_eliminated: usize,
+    pub erased_dependent_args: usize,
+    pub tail_resumptive_handlers: usize,
+    pub general_cont_handlers: usize,
+    pub branches_eliminated: usize,
+    pub reuse_allocs: usize,
+    pub loops_lowered: usize,
+    pub tail_calls_emitted: usize,
+    pub thunks_strictified: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct CoreProgram {
+    pub funcs: Vec<CoreFunc>,
+    pub ctors: BTreeMap<String, CtorInfo>,
+}
+
+impl fmt::Display for CoreProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for func in &self.funcs {
+            writeln!(
+                f,
+                "fn {}({}) [purity={:?}, pub={}] =",
+                func.name,
+                func.params.join(", "),
+                func.purity,
+                func.is_pub
+            )?;
+            writeln!(f, "  {:?}", func.body)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LowerError {
+    pub message: String,
+}
+
+impl LowerError {
+    pub fn new(msg: impl Into<String>) -> Self {
+        Self {
+            message: msg.into(),
+        }
+    }
+}
+
+impl fmt::Display for LowerError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for LowerError {}
+
+struct LowerCtx {
+    ctors: BTreeMap<String, CtorInfo>,
+    builtins: BTreeMap<String, BuiltinFnInfo>,
+    sigs: BTreeMap<String, Signature>,
+    classes: BTreeMap<String, Vec<String>>,
+    instances: BTreeMap<(String, String), BTreeMap<String, Equation>>,
+    func_arities: BTreeMap<String, usize>,
+    extra_funcs: Vec<CoreFunc>,
+    generated_builtin_wrappers: BTreeSet<String>,
+    fresh: usize,
+}
+
+impl LowerCtx {
+    fn fresh_name(&mut self, prefix: &str) -> String {
+        let id = self.fresh;
+        self.fresh += 1;
+        format!("_{prefix}_{id}")
+    }
+
+    fn resolve_ctor(&self, module: Option<&str>, name: &str) -> Option<CtorInfo> {
+        if let Some(m) = module
+            && let Some(info) = self.ctors.get(&format!("{m}.{name}"))
+        {
+            return Some(info.clone());
+        }
+        self.ctors.get(name).cloned()
+    }
+
+    fn ensure_builtin_wrapper(&mut self, name: &str, arity: usize) -> String {
+        let wrapper_name = format!("__builtin_{name}");
+        if self.generated_builtin_wrappers.insert(wrapper_name.clone()) {
+            let params: Vec<String> = (0..arity).map(|i| format!("_bp{i}")).collect();
+            let args: Vec<CoreExpr> = params.iter().cloned().map(CoreExpr::Var).collect();
+            let body = if name == "div" && arity == 2 {
+                CoreExpr::Prim {
+                    op: PrimOp::Div,
+                    args,
+                }
+            } else {
+                CoreExpr::BuiltinCall {
+                    name: name.to_owned(),
+                    args,
+                }
+            };
+            self.func_arities.insert(wrapper_name.clone(), arity);
+            self.extra_funcs.push(CoreFunc {
+                name: wrapper_name.clone(),
+                is_pub: false,
+                params,
+                erased_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                purity: Purity::TotalPure,
+                body,
+            });
+        }
+        wrapper_name
+    }
+}
+
+pub fn elaborate_and_optimize(
+    module: &Module,
+    optimize: bool,
+) -> Result<(CoreProgram, OptimizationStats), LowerError> {
+    let mut ctx = LowerCtx {
+        ctors: default_ctors(),
+        builtins: default_builtins(),
+        sigs: BTreeMap::new(),
+        classes: BTreeMap::new(),
+        instances: BTreeMap::new(),
+        func_arities: BTreeMap::new(),
+        extra_funcs: Vec::new(),
+        generated_builtin_wrappers: BTreeSet::new(),
+        fresh: 0,
+    };
+
+    let mut eq_groups: BTreeMap<String, Vec<Equation>> = BTreeMap::new();
+    let mut eq_order: Vec<String> = Vec::new();
+
+    for decl in &module.decls {
+        match decl {
+            Decl::Data { ctors, .. } => {
+                for (idx, c) in ctors.iter().enumerate() {
+                    let field_names: Vec<String> = c
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(fi, f)| f.name.clone().unwrap_or_else(|| format!("f{fi}")))
+                        .collect();
+                    ctx.ctors.insert(
+                        c.name.clone(),
+                        CtorInfo {
+                            tag: idx as u32,
+                            arity: c.fields.len(),
+                            field_names,
+                        },
+                    );
+                }
+            }
+            Decl::Class { name, methods, .. } => {
+                ctx.classes.insert(
+                    name.clone(),
+                    methods.iter().map(|m| m.name.clone()).collect(),
+                );
+            }
+            Decl::Instance {
+                class_name,
+                args,
+                methods,
+                ..
+            } => {
+                let ty_key = args
+                    .first()
+                    .map(type_head_name)
+                    .unwrap_or_else(|| "Unknown".to_owned());
+                let entry = ctx
+                    .instances
+                    .entry((class_name.clone(), ty_key))
+                    .or_default();
+                for eq in methods {
+                    entry.insert(eq.name.clone(), eq.clone());
+                }
+            }
+            Decl::Sig(sig) => {
+                ctx.sigs.insert(sig.name.clone(), sig.clone());
+            }
+            Decl::Eq(eq) => {
+                if !eq_groups.contains_key(&eq.name) {
+                    eq_order.push(eq.name.clone());
+                }
+                ctx.func_arities
+                    .entry(eq.name.clone())
+                    .or_insert(eq.pats.len());
+                eq_groups
+                    .entry(eq.name.clone())
+                    .or_default()
+                    .push(eq.clone());
+            }
+            Decl::Import { .. } | Decl::TypeAlias { .. } | Decl::Effect { .. } => {}
+        }
+    }
+
+    let instance_entries: Vec<((String, String), Vec<Equation>)> = ctx
+        .instances
+        .iter()
+        .map(|(k, m)| (k.clone(), m.values().cloned().collect()))
+        .collect();
+    let mut funcs = Vec::new();
+    for ((cls, ty_key), methods) in instance_entries {
+        for eq in methods {
+            let mangled = format!("{cls}${ty_key}${}", eq.name);
+            ctx.func_arities.insert(mangled.clone(), eq.pats.len());
+            let func = lower_equation_group(&mut ctx, &mangled, false, &[eq], None)?;
+            funcs.push(func);
+        }
+    }
+
+    for name in eq_order {
+        let eqs = &eq_groups[&name];
+        let sig = ctx.sigs.get(&name).cloned();
+        let is_pub = sig.as_ref().is_some_and(|s| s.is_pub) || name == "main";
+        let func = lower_equation_group(&mut ctx, &name, is_pub, eqs, sig.as_ref())?;
+        funcs.push(func);
+    }
+    funcs.extend(std::mem::take(&mut ctx.extra_funcs));
+
+    let mut program = CoreProgram {
+        funcs,
+        ctors: ctx.ctors,
+    };
+    let mut stats = OptimizationStats::default();
+
+    if optimize {
+        run_phase1_passes(&mut program, &mut ctx.fresh, &mut stats);
+    }
+
+    Ok((program, stats))
+}
+
+fn type_head_name(t: &TypeExpr) -> String {
+    match t {
+        TypeExpr::Con { name, .. } => name.clone(),
+        TypeExpr::Var(v) => v.clone(),
+        TypeExpr::Refine { base, .. } => type_head_name(base),
+        _ => "Unknown".to_owned(),
+    }
+}
+
+fn extract_sig_info(sig: Option<&Signature>) -> (Vec<Constraint>, Vec<ConstraintPred>) {
+    let Some(sig) = sig else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut preds = Vec::new();
+    collect_type_refinements(&sig.ty, &mut preds);
+    (sig.constraints.clone(), preds)
+}
+
+fn collect_type_refinements(ty: &TypeExpr, out: &mut Vec<ConstraintPred>) {
+    match ty {
+        TypeExpr::Pi {
+            name,
+            param_ty,
+            ret_ty,
+        } => {
+            if let TypeExpr::Refine {
+                name: rname, pred, ..
+            } = param_ty.as_ref()
+                && let Some(cp) = expr_to_constraint(pred, Some((rname, name)))
+            {
+                out.push(cp);
+            }
+            collect_type_refinements(ret_ty, out);
+        }
+        TypeExpr::Fun { from, to } => {
+            if let TypeExpr::Refine { name, pred, .. } = from.as_ref()
+                && let Some(cp) = expr_to_constraint(pred, Some((name, name)))
+            {
+                out.push(cp);
+            }
+            collect_type_refinements(to, out);
+        }
+        _ => {}
+    }
+}
+
+fn expr_to_constraint(expr: &Expr, rename: Option<(&str, &str)>) -> Option<ConstraintPred> {
+    if let Expr::Bin { op, left, right } = expr
+        && let (Expr::Var { module: None, name }, Expr::Num(n)) = (left.as_ref(), right.as_ref())
+    {
+        let target = match rename {
+            Some((from, to)) if name == from => to.to_owned(),
+            _ => name.clone(),
+        };
+        if n == "0" {
+            return match op.as_str() {
+                ">" => Some(ConstraintPred::GtZero(target)),
+                ">=" => Some(ConstraintPred::GeZero(target)),
+                "/=" => Some(ConstraintPred::NeZero(target)),
+                _ => None,
+            };
+        }
+    }
+    None
+}
+
+fn qname_str(module: Option<&str>, name: &str) -> String {
+    match module {
+        Some(m) => format!("{m}.{name}"),
+        None => name.to_owned(),
+    }
+}
+
+fn lower_equation_group(
+    ctx: &mut LowerCtx,
+    name: &str,
+    is_pub: bool,
+    eqs: &[Equation],
+    sig: Option<&Signature>,
+) -> Result<CoreFunc, LowerError> {
+    let arity = eqs.first().map_or(0, |e| e.pats.len());
+    let (constraints, assumes) = extract_sig_info(sig);
+
+    let mut params = Vec::with_capacity(arity);
+    if eqs.len() == 1
+        && eqs[0].pats.iter().all(|p| matches!(p, Pat::Var(_)))
+        && matches!(eqs[0].rhs, Rhs::Plain(_))
+    {
+        let mut scope = BTreeSet::new();
+        for p in &eqs[0].pats {
+            if let Pat::Var(v) = p {
+                params.push(v.clone());
+                scope.insert(v.clone());
+            }
+        }
+        let mut body = lower_rhs_with_wheres(ctx, &eqs[0].rhs, &eqs[0].wheres, &scope, true, None)?;
+        for pred in assumes.iter().rev() {
+            body = CoreExpr::Assume {
+                pred: pred.clone(),
+                body: Box::new(body),
+            };
+        }
+        let purity = infer_expr_purity(&body);
+        return Ok(CoreFunc {
+            name: name.to_owned(),
+            is_pub,
+            params,
+            erased_params: BTreeSet::new(),
+            constraints,
+            assumes,
+            purity,
+            body,
+        });
+    }
+
+    for i in 0..arity {
+        let p_name = eqs
+            .first()
+            .and_then(|e| e.pats.get(i))
+            .and_then(|p| match p {
+                Pat::Var(v) => Some(v.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| ctx.fresh_name("arg"));
+        params.push(p_name);
+    }
+
+    let base_scope: BTreeSet<String> = params.iter().cloned().collect();
+    let mut body = CoreExpr::IntLit(0);
+    for (idx, eq) in eqs.iter().rev().enumerate() {
+        let mut eq_scope = base_scope.clone();
+        for p in &eq.pats {
+            collect_pat_vars(p, &mut eq_scope);
+        }
+        let use_join = idx > 0 || matches!(eq.rhs, Rhs::Guarded(_));
+        if use_join {
+            let fail_j = ctx.fresh_name("arm_fail");
+            let fail_expr = CoreExpr::Jump {
+                name: fail_j.clone(),
+                args: Vec::new(),
+            };
+            let branch_body =
+                lower_rhs_with_wheres(ctx, &eq.rhs, &eq.wheres, &eq_scope, true, Some(&fail_expr))?;
+            let matched = wrap_pat_match(ctx, &params, &eq.pats, branch_body, fail_expr)?;
+            body = CoreExpr::Join {
+                name: fail_j,
+                params: Vec::new(),
+                body: Box::new(body),
+                cont: Box::new(matched),
+            };
+        } else {
+            let branch_body =
+                lower_rhs_with_wheres(ctx, &eq.rhs, &eq.wheres, &eq_scope, true, Some(&body))?;
+            body = wrap_pat_match(ctx, &params, &eq.pats, branch_body, body)?;
+        }
+    }
+
+    for pred in assumes.iter().rev() {
+        body = CoreExpr::Assume {
+            pred: pred.clone(),
+            body: Box::new(body),
+        };
+    }
+
+    let purity = infer_expr_purity(&body);
+    Ok(CoreFunc {
+        name: name.to_owned(),
+        is_pub,
+        params,
+        erased_params: BTreeSet::new(),
+        constraints,
+        assumes,
+        purity,
+        body,
+    })
+}
+
+fn collect_pat_vars(pat: &Pat, out: &mut BTreeSet<String>) {
+    match pat {
+        Pat::Var(v) => {
+            out.insert(v.clone());
+        }
+        Pat::Con { args, .. } | Pat::List(args) | Pat::Tuple(args) => {
+            for a in args {
+                collect_pat_vars(a, out);
+            }
+        }
+        Pat::Cons(h, t) => {
+            collect_pat_vars(h, out);
+            collect_pat_vars(t, out);
+        }
+        Pat::Rec { fields, .. } => {
+            for (_, p) in fields {
+                collect_pat_vars(p, out);
+            }
+        }
+        Pat::Wild | Pat::Num(_) | Pat::Str(_) | Pat::Char(_) => {}
+    }
+}
+
+fn lower_rhs_with_wheres(
+    ctx: &mut LowerCtx,
+    rhs: &Rhs,
+    wheres: &[Binding],
+    outer_scope: &BTreeSet<String>,
+    is_tail: bool,
+    guard_fallback: Option<&CoreExpr>,
+) -> Result<CoreExpr, LowerError> {
+    let mut scope = outer_scope.clone();
+    let mut local_fn_arities: BTreeMap<String, usize> = BTreeMap::new();
+    for b in wheres {
+        if let Binding::Eq(eq) = b {
+            if eq.pats.is_empty() {
+                scope.insert(eq.name.clone());
+            } else {
+                local_fn_arities.insert(eq.name.clone(), eq.pats.len());
+            }
+        }
+    }
+
+    let inner = match rhs {
+        Rhs::Plain(e) => lower_expr(ctx, e, &scope, is_tail)?,
+        Rhs::Guarded(branches) => {
+            let mut acc = guard_fallback.cloned().unwrap_or(CoreExpr::IntLit(0));
+            for b in branches.iter().rev() {
+                let b_expr = lower_expr(ctx, &b.body, &scope, is_tail)?;
+                let br_body = lower_bindings(ctx, &b.wheres, &scope, b_expr)?;
+                acc = match &b.cond {
+                    None => br_body,
+                    Some(c) => CoreExpr::If {
+                        cond: Box::new(lower_expr(ctx, c, &scope, false)?),
+                        then_br: Box::new(br_body),
+                        else_br: Box::new(acc),
+                    },
+                };
+            }
+            acc
+        }
+    };
+    lower_bindings_with_arities(ctx, wheres, outer_scope, &local_fn_arities, inner)
+}
+
+fn lower_bindings(
+    ctx: &mut LowerCtx,
+    wheres: &[Binding],
+    outer_scope: &BTreeSet<String>,
+    body: CoreExpr,
+) -> Result<CoreExpr, LowerError> {
+    let mut local_fn_arities = BTreeMap::new();
+    for b in wheres {
+        if let Binding::Eq(eq) = b
+            && !eq.pats.is_empty()
+        {
+            local_fn_arities.insert(eq.name.clone(), eq.pats.len());
+        }
+    }
+    lower_bindings_with_arities(ctx, wheres, outer_scope, &local_fn_arities, body)
+}
+
+fn lower_bindings_with_arities(
+    ctx: &mut LowerCtx,
+    wheres: &[Binding],
+    outer_scope: &BTreeSet<String>,
+    local_fn_arities: &BTreeMap<String, usize>,
+    mut body: CoreExpr,
+) -> Result<CoreExpr, LowerError> {
+    let mut val_scope = outer_scope.clone();
+    for b in wheres {
+        if let Binding::Eq(eq) = b
+            && eq.pats.is_empty()
+        {
+            val_scope.insert(eq.name.clone());
+        }
+    }
+
+    let mut lifted_renames: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut where_fn_groups: BTreeMap<String, Vec<Equation>> = BTreeMap::new();
+    let mut where_fn_order: Vec<String> = Vec::new();
+
+    for b in wheres {
+        if let Binding::Eq(eq) = b
+            && !eq.pats.is_empty()
+        {
+            if !where_fn_groups.contains_key(&eq.name) {
+                where_fn_order.push(eq.name.clone());
+            }
+            where_fn_groups
+                .entry(eq.name.clone())
+                .or_default()
+                .push(eq.clone());
+        }
+    }
+
+    for fn_name in &where_fn_order {
+        let lifted_name = ctx.fresh_name(fn_name);
+        let arity = local_fn_arities[fn_name];
+        ctx.func_arities.insert(lifted_name.clone(), arity);
+        lifted_renames.push((fn_name.clone(), lifted_name, Vec::new()));
+    }
+
+    for (orig_name, lifted_name, _) in &mut lifted_renames {
+        let eqs = &where_fn_groups[orig_name];
+        let mut lifted = lower_equation_group(ctx, lifted_name, false, eqs, None)?;
+        let mut fv = BTreeSet::new();
+        collect_free_vars(&lifted.body, &mut fv);
+        for p in &lifted.params {
+            fv.remove(p);
+        }
+        let captures: Vec<String> = fv
+            .into_iter()
+            .filter(|v| outer_scope.contains(v) || val_scope.contains(v))
+            .collect();
+        if !captures.is_empty() {
+            let mut new_params = captures.clone();
+            new_params.extend(lifted.params);
+            lifted.params = new_params;
+            ctx.func_arities
+                .insert(lifted_name.clone(), lifted.params.len());
+        }
+        ctx.extra_funcs.push(lifted);
+    }
+
+    // Rewrite references to lifted where functions in both body and lifted where functions.
+    let mut rename_map = BTreeMap::new();
+    for (orig, lifted, _) in &lifted_renames {
+        let total_arity = ctx.func_arities[lifted];
+        let orig_arity = local_fn_arities[orig];
+        let cap_count = total_arity.saturating_sub(orig_arity);
+        let cap_names = if cap_count > 0 {
+            ctx.extra_funcs
+                .iter()
+                .find(|f| &f.name == lifted)
+                .map(|f| f.params[..cap_count].to_vec())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        rename_map.insert(orig.clone(), (lifted.clone(), orig_arity, cap_names));
+    }
+
+    if !rename_map.is_empty() {
+        body = rewrite_where_fn_refs(body, &rename_map);
+        for f in &mut ctx.extra_funcs {
+            if rename_map.values().any(|(l, _, _)| l == &f.name) {
+                f.body = rewrite_where_fn_refs(
+                    std::mem::replace(&mut f.body, CoreExpr::UnitLit),
+                    &rename_map,
+                );
+            }
+        }
+    }
+
+    let mut thunk_items: Vec<(String, CoreExpr)> = Vec::new();
+    for b in wheres {
+        if let Binding::Eq(eq) = b
+            && eq.pats.is_empty()
+        {
+            let val = lower_rhs_with_wheres(ctx, &eq.rhs, &eq.wheres, &val_scope, false, None)?;
+            let val = rewrite_where_fn_refs(val, &rename_map);
+            thunk_items.push((eq.name.clone(), val));
+        }
+    }
+
+    // Order 0-arg where bindings topologically so references to bindings declared later stay in scope.
+    let ordered_thunks = topo_order_thunks(thunk_items);
+    for (tname, mut tval) in ordered_thunks.into_iter().rev() {
+        for other_name in wheres.iter().filter_map(|b| match b {
+            Binding::Eq(eq) if eq.pats.is_empty() && eq.name != tname => Some(eq.name.as_str()),
+            _ => None,
+        }) {
+            tval = replace_var_with_force(other_name, tval);
+        }
+        body = replace_var_with_force(&tname, body);
+        body = CoreExpr::LetThunk {
+            name: tname,
+            cycle_mode: CycleMode::StrictCycleError,
+            value: Box::new(tval),
+            body: Box::new(body),
+        };
+    }
+    Ok(body)
+}
+
+fn topo_order_thunks(items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> {
+    let names: BTreeSet<String> = items.iter().map(|(n, _)| n.clone()).collect();
+    let mut deps: Vec<BTreeSet<String>> = items
+        .iter()
+        .map(|(n, val)| {
+            let mut fv = BTreeSet::new();
+            collect_free_vars(val, &mut fv);
+            fv.into_iter()
+                .filter(|v| v != n && names.contains(v))
+                .collect()
+        })
+        .collect();
+    let mut placed = vec![false; items.len()];
+    let mut out = Vec::with_capacity(items.len());
+    while out.len() < items.len() {
+        let mut progressed = false;
+        for i in 0..items.len() {
+            if !placed[i] && deps[i].is_empty() {
+                placed[i] = true;
+                let (name, val) = items[i].clone();
+                for d in &mut deps {
+                    d.remove(&name);
+                }
+                out.push((name, val));
+                progressed = true;
+            }
+        }
+        if !progressed {
+            for i in 0..items.len() {
+                if !placed[i] {
+                    placed[i] = true;
+                    out.push(items[i].clone());
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn rewrite_where_fn_refs(
+    expr: CoreExpr,
+    renames: &BTreeMap<String, (String, usize, Vec<String>)>,
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => {
+            if let Some((lifted, orig_arity, caps)) = renames.get(&func) {
+                let mut all_args: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+                all_args.extend(args);
+                if all_args.len() < *orig_arity + caps.len() {
+                    CoreExpr::Closure {
+                        func: lifted.clone(),
+                        captures: all_args,
+                    }
+                } else {
+                    CoreExpr::App {
+                        func: lifted.clone(),
+                        args: all_args,
+                        is_tail,
+                    }
+                }
+            } else {
+                CoreExpr::App {
+                    func,
+                    args,
+                    is_tail,
+                }
+            }
+        }
+        CoreExpr::Var(ref n) => {
+            if let Some((lifted, _, caps)) = renames.get(n) {
+                CoreExpr::Closure {
+                    func: lifted.clone(),
+                    captures: caps.iter().cloned().map(CoreExpr::Var).collect(),
+                }
+            } else {
+                CoreExpr::Var(n.clone())
+            }
+        }
+        other => other,
+    })
+}
+
+fn replace_var_with_force(target: &str, expr: CoreExpr) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Var(ref n) if n == target => CoreExpr::Force(Box::new(CoreExpr::Var(n.clone()))),
+        other => other,
+    })
+}
+
+fn wrap_pat_match(
+    ctx: &mut LowerCtx,
+    params: &[String],
+    pats: &[Pat],
+    success: CoreExpr,
+    fallback: CoreExpr,
+) -> Result<CoreExpr, LowerError> {
+    let mut cur = success;
+    for (param, pat) in params.iter().zip(pats.iter()).rev() {
+        cur = wrap_single_pat(ctx, param, pat, cur, fallback.clone())?;
+    }
+    Ok(cur)
+}
+
+fn expand_pat(ctx: &LowerCtx, pat: &Pat) -> Result<Pat, LowerError> {
+    match pat {
+        Pat::List(elems) => {
+            let mut acc = Pat::Con {
+                module: None,
+                name: "Nil".to_owned(),
+                args: Vec::new(),
+            };
+            for p in elems.iter().rev() {
+                acc = Pat::Cons(Box::new(expand_pat(ctx, p)?), Box::new(acc));
+            }
+            Ok(acc)
+        }
+        Pat::Rec {
+            module,
+            name,
+            fields,
+        } => {
+            let info = ctx
+                .resolve_ctor(module.as_deref(), name)
+                .ok_or_else(|| LowerError::new(format!("unknown record '{name}'")))?;
+            let mut args = Vec::with_capacity(info.field_names.len());
+            for fname in &info.field_names {
+                if let Some((_, p)) = fields.iter().find(|(k, _)| k == fname) {
+                    args.push(expand_pat(ctx, p)?);
+                } else {
+                    args.push(Pat::Wild);
+                }
+            }
+            Ok(Pat::Con {
+                module: module.clone(),
+                name: name.clone(),
+                args,
+            })
+        }
+        other => Ok(other.clone()),
+    }
+}
+
+fn wrap_single_pat(
+    ctx: &mut LowerCtx,
+    scrut_var: &str,
+    pat: &Pat,
+    success: CoreExpr,
+    fallback: CoreExpr,
+) -> Result<CoreExpr, LowerError> {
+    let expanded = expand_pat(ctx, pat)?;
+    match &expanded {
+        Pat::Wild => Ok(success),
+        Pat::Var(v) => {
+            if v == scrut_var {
+                Ok(success)
+            } else {
+                Ok(CoreExpr::Let {
+                    name: v.clone(),
+                    value: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                    body: Box::new(success),
+                    purity: Purity::TotalPure,
+                })
+            }
+        }
+        Pat::Num(n) => {
+            if let Ok(val) = n.parse::<i64>() {
+                Ok(CoreExpr::If {
+                    cond: Box::new(CoreExpr::Prim {
+                        op: PrimOp::Eq,
+                        args: vec![CoreExpr::Var(scrut_var.to_owned()), CoreExpr::IntLit(val)],
+                    }),
+                    then_br: Box::new(success),
+                    else_br: Box::new(fallback),
+                })
+            } else {
+                Ok(CoreExpr::If {
+                    cond: Box::new(CoreExpr::Prim {
+                        op: PrimOp::StrEq,
+                        args: vec![
+                            CoreExpr::Var(scrut_var.to_owned()),
+                            CoreExpr::StrLit(n.clone()),
+                        ],
+                    }),
+                    then_br: Box::new(success),
+                    else_br: Box::new(fallback),
+                })
+            }
+        }
+        Pat::Char(c) => {
+            let code = c.chars().next().map_or(0, |ch| ch as u32 as i64);
+            Ok(CoreExpr::If {
+                cond: Box::new(CoreExpr::Prim {
+                    op: PrimOp::Eq,
+                    args: vec![CoreExpr::Var(scrut_var.to_owned()), CoreExpr::IntLit(code)],
+                }),
+                then_br: Box::new(success),
+                else_br: Box::new(fallback),
+            })
+        }
+        Pat::Str(s) => Ok(CoreExpr::If {
+            cond: Box::new(CoreExpr::Prim {
+                op: PrimOp::StrEq,
+                args: vec![
+                    CoreExpr::Var(scrut_var.to_owned()),
+                    CoreExpr::StrLit(s.clone()),
+                ],
+            }),
+            then_br: Box::new(success),
+            else_br: Box::new(fallback),
+        }),
+        Pat::Con { module, name, args } => {
+            if name == "True" || name == "False" {
+                let expected = name == "True";
+                return Ok(CoreExpr::If {
+                    cond: Box::new(CoreExpr::Prim {
+                        op: PrimOp::Eq,
+                        args: vec![
+                            CoreExpr::Var(scrut_var.to_owned()),
+                            CoreExpr::BoolLit(expected),
+                        ],
+                    }),
+                    then_br: Box::new(success),
+                    else_br: Box::new(fallback),
+                });
+            }
+            if name == "Unit" && module.is_none() {
+                return Ok(success);
+            }
+            let info = ctx
+                .resolve_ctor(module.as_deref(), name)
+                .ok_or_else(|| LowerError::new(format!("unknown constructor '{name}'")))?;
+            let mut bindings = Vec::with_capacity(args.len());
+            let mut nested = Vec::with_capacity(args.len());
+            for a in args {
+                match a {
+                    Pat::Var(v) => {
+                        bindings.push(v.clone());
+                        nested.push((v.clone(), a.clone()));
+                    }
+                    _ => {
+                        let tmp = ctx.fresh_name("pat");
+                        bindings.push(tmp.clone());
+                        nested.push((tmp, a.clone()));
+                    }
+                }
+            }
+            let mut inner = success;
+            for (v, p) in nested.into_iter().rev() {
+                if !matches!(p, Pat::Var(_)) {
+                    inner = wrap_single_pat(ctx, &v, &p, inner, fallback.clone())?;
+                }
+            }
+            Ok(CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                alts: vec![CoreAlt {
+                    tag: info.tag,
+                    ctor_name: name.clone(),
+                    bindings,
+                    body: inner,
+                }],
+                default: Some(Box::new(fallback)),
+            })
+        }
+        Pat::Cons(h, t) => {
+            let h_var = ctx.fresh_name("hd");
+            let t_var = ctx.fresh_name("tl");
+            let tail_body = wrap_single_pat(ctx, &t_var, t, success, fallback.clone())?;
+            let body = wrap_single_pat(ctx, &h_var, h, tail_body, fallback.clone())?;
+            Ok(CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                alts: vec![CoreAlt {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    bindings: vec![h_var, t_var],
+                    body,
+                }],
+                default: Some(Box::new(fallback)),
+            })
+        }
+        Pat::Tuple(elems) => {
+            let mut bindings = Vec::with_capacity(elems.len());
+            let mut pairs = Vec::with_capacity(elems.len());
+            for _ in elems {
+                let v = ctx.fresh_name("tup");
+                bindings.push(v.clone());
+                pairs.push(v);
+            }
+            let mut inner = success;
+            for (v, p) in pairs.into_iter().zip(elems.iter()).rev() {
+                inner = wrap_single_pat(ctx, &v, p, inner, fallback.clone())?;
+            }
+            Ok(CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                alts: vec![CoreAlt {
+                    tag: 0,
+                    ctor_name: format!("Tuple{}", elems.len()),
+                    bindings,
+                    body: inner,
+                }],
+                default: Some(Box::new(fallback)),
+            })
+        }
+        Pat::List(_) | Pat::Rec { .. } => unreachable!("expanded above"),
+    }
+}
+
+fn is_simple_case_pat(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild | Pat::Var(_) => true,
+        Pat::Con { args, .. } => args.iter().all(|a| matches!(a, Pat::Var(_) | Pat::Wild)),
+        _ => false,
+    }
+}
+
+fn lower_expr(
+    ctx: &mut LowerCtx,
+    expr: &Expr,
+    scope: &BTreeSet<String>,
+    is_tail: bool,
+) -> Result<CoreExpr, LowerError> {
+    match expr {
+        Expr::Var { module, name } => {
+            let q = qname_str(module.as_deref(), name);
+            if module.is_none() && scope.contains(name) {
+                return Ok(CoreExpr::Var(name.clone()));
+            }
+            if let Some(binfo) = ctx.builtins.get(&q).cloned() {
+                let wrapper = ctx.ensure_builtin_wrapper(&q, binfo.arity);
+                return Ok(CoreExpr::Closure {
+                    func: wrapper,
+                    captures: Vec::new(),
+                });
+            }
+            if let Some(&arity) = ctx.func_arities.get(&q)
+                && arity > 0
+            {
+                return Ok(CoreExpr::Closure {
+                    func: q,
+                    captures: Vec::new(),
+                });
+            }
+            Ok(CoreExpr::Var(q))
+        }
+        Expr::Con { module, name } => match name.as_str() {
+            "True" if module.is_none() => Ok(CoreExpr::BoolLit(true)),
+            "False" if module.is_none() => Ok(CoreExpr::BoolLit(false)),
+            "Unit" if module.is_none() => Ok(CoreExpr::UnitLit),
+            _ => {
+                let info = ctx
+                    .resolve_ctor(module.as_deref(), name)
+                    .ok_or_else(|| LowerError::new(format!("unknown constructor '{name}'")))?;
+                Ok(CoreExpr::MakeCon {
+                    tag: info.tag,
+                    ctor_name: name.clone(),
+                    fields: Vec::new(),
+                })
+            }
+        },
+        Expr::Num(n) => {
+            if let Ok(v) = n.parse::<i64>() {
+                Ok(CoreExpr::IntLit(v))
+            } else {
+                Ok(CoreExpr::StrLit(n.clone()))
+            }
+        }
+        Expr::Str(s) => Ok(CoreExpr::StrLit(s.clone())),
+        Expr::Symbol(s) => Ok(CoreExpr::StrLit(format!(":{s}"))),
+        Expr::Char(s) => {
+            let code = s.chars().next().map_or(0, |c| c as u32 as i64);
+            Ok(CoreExpr::IntLit(code))
+        }
+        Expr::Neg(inner) => {
+            let sub = lower_expr(ctx, inner, scope, false)?;
+            if let CoreExpr::IntLit(v) = sub {
+                Ok(CoreExpr::IntLit(v.wrapping_neg()))
+            } else {
+                Ok(CoreExpr::Prim {
+                    op: PrimOp::Neg,
+                    args: vec![sub],
+                })
+            }
+        }
+        Expr::Bin { op, left, right } => {
+            if op == "&&" {
+                let l = lower_expr(ctx, left, scope, false)?;
+                let r = lower_expr(ctx, right, scope, is_tail)?;
+                return Ok(CoreExpr::If {
+                    cond: Box::new(l),
+                    then_br: Box::new(r),
+                    else_br: Box::new(CoreExpr::BoolLit(false)),
+                });
+            }
+            if op == "||" {
+                let l = lower_expr(ctx, left, scope, false)?;
+                let r = lower_expr(ctx, right, scope, is_tail)?;
+                return Ok(CoreExpr::If {
+                    cond: Box::new(l),
+                    then_br: Box::new(CoreExpr::BoolLit(true)),
+                    else_br: Box::new(r),
+                });
+            }
+            if op == ":" {
+                let h = lower_expr(ctx, left, scope, false)?;
+                let t = lower_expr(ctx, right, scope, false)?;
+                return Ok(CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    fields: vec![h, t],
+                });
+            }
+            if op == "++" {
+                let l = lower_expr(ctx, left, scope, false)?;
+                let r = lower_expr(ctx, right, scope, false)?;
+                if let (CoreExpr::StrLit(a), CoreExpr::StrLit(b)) = (&l, &r) {
+                    return Ok(CoreExpr::StrLit(format!("{a}{b}")));
+                }
+                return Ok(CoreExpr::Prim {
+                    op: PrimOp::Append,
+                    args: vec![l, r],
+                });
+            }
+            let has_str_lit =
+                matches!(left.as_ref(), Expr::Str(_)) || matches!(right.as_ref(), Expr::Str(_));
+            let l = lower_expr(ctx, left, scope, false)?;
+            let r = lower_expr(ctx, right, scope, false)?;
+            if has_str_lit && (op == "==" || op == "/=") {
+                let eq = CoreExpr::Prim {
+                    op: PrimOp::StrEq,
+                    args: vec![l, r],
+                };
+                return if op == "==" {
+                    Ok(eq)
+                } else {
+                    Ok(CoreExpr::If {
+                        cond: Box::new(eq),
+                        then_br: Box::new(CoreExpr::BoolLit(false)),
+                        else_br: Box::new(CoreExpr::BoolLit(true)),
+                    })
+                };
+            }
+            let prim_op = match op.as_str() {
+                "+" => PrimOp::Add,
+                "-" => PrimOp::Sub,
+                "*" => PrimOp::Mul,
+                "/" => PrimOp::Div,
+                "%" => PrimOp::Mod,
+                "**" => PrimOp::Mul,
+                "==" => PrimOp::Eq,
+                "/=" => PrimOp::Ne,
+                "<" => PrimOp::Lt,
+                "<=" => PrimOp::Le,
+                ">" => PrimOp::Gt,
+                ">=" => PrimOp::Ge,
+                other => return Err(LowerError::new(format!("unsupported binary op '{other}'"))),
+            };
+            Ok(CoreExpr::Prim {
+                op: prim_op,
+                args: vec![l, r],
+            })
+        }
+        Expr::Ternary {
+            cond,
+            then_br,
+            else_br,
+        } => Ok(CoreExpr::If {
+            cond: Box::new(lower_expr(ctx, cond, scope, false)?),
+            then_br: Box::new(lower_expr(ctx, then_br, scope, is_tail)?),
+            else_br: Box::new(lower_expr(ctx, else_br, scope, is_tail)?),
+        }),
+        Expr::App { func, args } => {
+            let mut lowered_args = Vec::with_capacity(args.len());
+            for a in args {
+                lowered_args.push(lower_expr(ctx, a, scope, false)?);
+            }
+            match func.as_ref() {
+                Expr::Con { module, name } => {
+                    let info = ctx
+                        .resolve_ctor(module.as_deref(), name)
+                        .ok_or_else(|| LowerError::new(format!("unknown constructor '{name}'")))?;
+                    Ok(CoreExpr::MakeCon {
+                        tag: info.tag,
+                        ctor_name: name.clone(),
+                        fields: lowered_args,
+                    })
+                }
+                Expr::Var { module, name } => {
+                    let q = qname_str(module.as_deref(), name);
+                    if module.is_none() && scope.contains(name) {
+                        return Ok(CoreExpr::CallClosure {
+                            closure: Box::new(CoreExpr::Var(name.clone())),
+                            args: lowered_args,
+                        });
+                    }
+                    if let Some(binfo) = ctx.builtins.get(&q).cloned() {
+                        if binfo.kind == BuiltinKind::Div && lowered_args.len() == 2 {
+                            return Ok(CoreExpr::Prim {
+                                op: PrimOp::Div,
+                                args: lowered_args,
+                            });
+                        }
+                        if lowered_args.len() < binfo.arity {
+                            let wrapper = ctx.ensure_builtin_wrapper(&q, binfo.arity);
+                            return Ok(CoreExpr::Closure {
+                                func: wrapper,
+                                captures: lowered_args,
+                            });
+                        }
+                        return Ok(CoreExpr::BuiltinCall {
+                            name: q,
+                            args: lowered_args,
+                        });
+                    }
+                    if let Some(&arity) = ctx.func_arities.get(&q)
+                        && lowered_args.len() < arity
+                    {
+                        return Ok(CoreExpr::Closure {
+                            func: q,
+                            captures: lowered_args,
+                        });
+                    }
+                    Ok(CoreExpr::App {
+                        func: q,
+                        args: lowered_args,
+                        is_tail,
+                    })
+                }
+                other => {
+                    let f_expr = lower_expr(ctx, other, scope, false)?;
+                    Ok(CoreExpr::CallClosure {
+                        closure: Box::new(f_expr),
+                        args: lowered_args,
+                    })
+                }
+            }
+        }
+        Expr::Case { scrutinee, alts } => {
+            let s_expr = lower_expr(ctx, scrutinee, scope, false)?;
+            let s_var = ctx.fresh_name("scrut");
+
+            let all_simple = alts
+                .iter()
+                .all(|a| is_simple_case_pat(&a.pat) && matches!(a.rhs, Rhs::Plain(_)));
+
+            if all_simple {
+                let mut case_alts = Vec::new();
+                let mut fallback: Option<CoreExpr> = None;
+                for alt in alts {
+                    let mut alt_scope = scope.clone();
+                    collect_pat_vars(&alt.pat, &mut alt_scope);
+                    let raw_alt_body = lower_rhs_with_wheres(
+                        ctx,
+                        &alt.rhs,
+                        &alt.wheres,
+                        &alt_scope,
+                        is_tail,
+                        None,
+                    )?;
+                    match &alt.pat {
+                        Pat::Wild => {
+                            fallback = Some(raw_alt_body);
+                        }
+                        Pat::Var(v) => {
+                            fallback = Some(CoreExpr::Let {
+                                name: v.clone(),
+                                value: Box::new(CoreExpr::Var(s_var.clone())),
+                                body: Box::new(raw_alt_body),
+                                purity: Purity::TotalPure,
+                            });
+                        }
+                        Pat::Con { module, name, args } => {
+                            let info = ctx
+                                .resolve_ctor(module.as_deref(), name)
+                                .ok_or_else(|| LowerError::new(format!("unknown ctor '{name}'")))?;
+                            let mut bindings = Vec::new();
+                            for (idx, p) in args.iter().enumerate() {
+                                match p {
+                                    Pat::Var(v) => bindings.push(v.clone()),
+                                    Pat::Wild => bindings.push(ctx.fresh_name("wild")),
+                                    _ => bindings.push(ctx.fresh_name(&format!("f{idx}"))),
+                                }
+                            }
+                            case_alts.push(CoreAlt {
+                                tag: info.tag,
+                                ctor_name: name.clone(),
+                                bindings,
+                                body: raw_alt_body,
+                            });
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                if case_alts.is_empty() {
+                    return Ok(CoreExpr::Let {
+                        name: s_var,
+                        value: Box::new(s_expr),
+                        body: Box::new(fallback.unwrap_or(CoreExpr::IntLit(0))),
+                        purity: Purity::TotalPure,
+                    });
+                }
+                return Ok(CoreExpr::Let {
+                    name: s_var.clone(),
+                    value: Box::new(s_expr),
+                    body: Box::new(CoreExpr::Case {
+                        scrutinee: Box::new(CoreExpr::Var(s_var)),
+                        alts: case_alts,
+                        default: fallback.map(Box::new),
+                    }),
+                    purity: Purity::TotalPure,
+                });
+            }
+
+            let mut acc = CoreExpr::IntLit(0);
+            for (idx, alt) in alts.iter().rev().enumerate() {
+                let mut alt_scope = scope.clone();
+                collect_pat_vars(&alt.pat, &mut alt_scope);
+                if idx > 0 || matches!(alt.rhs, Rhs::Guarded(_)) {
+                    let fail_j = ctx.fresh_name("case_fail");
+                    let fail_expr = CoreExpr::Jump {
+                        name: fail_j.clone(),
+                        args: Vec::new(),
+                    };
+                    let alt_body = lower_rhs_with_wheres(
+                        ctx,
+                        &alt.rhs,
+                        &alt.wheres,
+                        &alt_scope,
+                        is_tail,
+                        Some(&fail_expr),
+                    )?;
+                    let matched = wrap_single_pat(ctx, &s_var, &alt.pat, alt_body, fail_expr)?;
+                    acc = CoreExpr::Join {
+                        name: fail_j,
+                        params: Vec::new(),
+                        body: Box::new(acc),
+                        cont: Box::new(matched),
+                    };
+                } else {
+                    let alt_body = lower_rhs_with_wheres(
+                        ctx,
+                        &alt.rhs,
+                        &alt.wheres,
+                        &alt_scope,
+                        is_tail,
+                        Some(&acc),
+                    )?;
+                    acc = wrap_single_pat(ctx, &s_var, &alt.pat, alt_body, acc)?;
+                }
+            }
+            Ok(CoreExpr::Let {
+                name: s_var,
+                value: Box::new(s_expr),
+                body: Box::new(acc),
+                purity: Purity::TotalPure,
+            })
+        }
+        Expr::List(elems) => {
+            let mut acc = CoreExpr::MakeCon {
+                tag: 0,
+                ctor_name: "Nil".to_owned(),
+                fields: Vec::new(),
+            };
+            for e in elems.iter().rev() {
+                acc = CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    fields: vec![lower_expr(ctx, e, scope, false)?, acc],
+                };
+            }
+            Ok(acc)
+        }
+        Expr::Tuple(elems) => {
+            let mut fields = Vec::with_capacity(elems.len());
+            for e in elems {
+                fields.push(lower_expr(ctx, e, scope, false)?);
+            }
+            Ok(CoreExpr::MakeCon {
+                tag: 0,
+                ctor_name: format!("Tuple{}", elems.len()),
+                fields,
+            })
+        }
+        Expr::Rec {
+            module,
+            name,
+            fields,
+        } => {
+            let info = ctx
+                .resolve_ctor(module.as_deref(), name)
+                .ok_or_else(|| LowerError::new(format!("unknown record '{name}'")))?;
+            let mut ordered = Vec::with_capacity(info.field_names.len());
+            for fname in &info.field_names {
+                if let Some((_, e)) = fields.iter().find(|(k, _)| k == fname) {
+                    ordered.push(lower_expr(ctx, e, scope, false)?);
+                } else {
+                    ordered.push(CoreExpr::UnitLit);
+                }
+            }
+            Ok(CoreExpr::MakeCon {
+                tag: info.tag,
+                ctor_name: name.clone(),
+                fields: ordered,
+            })
+        }
+        Expr::Perform { eff, op, args } => {
+            let mut lowered = Vec::with_capacity(args.len());
+            for a in args {
+                lowered.push(lower_expr(ctx, a, scope, false)?);
+            }
+            Ok(CoreExpr::Perform {
+                eff: eff.clone(),
+                op: op.clone(),
+                args: lowered,
+            })
+        }
+        Expr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let lowered_body = lower_expr(ctx, body, scope, false)?;
+            let mut lowered_handlers = Vec::with_capacity(handlers.len());
+            for h in handlers {
+                lowered_handlers.push(lower_handler(ctx, h, scope)?);
+            }
+            let lowered_ret = match ret {
+                Some(r) => {
+                    let mut rscope = scope.clone();
+                    collect_pat_vars(&r.pat, &mut rscope);
+                    let v = match &r.pat {
+                        Pat::Var(n) => n.clone(),
+                        _ => ctx.fresh_name("ret"),
+                    };
+                    Some((v, Box::new(lower_expr(ctx, &r.body, &rscope, is_tail)?)))
+                }
+                None => None,
+            };
+            Ok(CoreExpr::Handle {
+                body: Box::new(lowered_body),
+                handlers: lowered_handlers,
+                ret: lowered_ret,
+            })
+        }
+        Expr::Resume(arg) => Ok(CoreExpr::Resume(Box::new(lower_expr(
+            ctx, arg, scope, false,
+        )?))),
+        Expr::Assume { pred, body } => {
+            let lowered_body = lower_expr(ctx, body, scope, is_tail)?;
+            if let Some(cp) = expr_to_constraint(pred, None) {
+                Ok(CoreExpr::Assume {
+                    pred: cp,
+                    body: Box::new(lowered_body),
+                })
+            } else {
+                Ok(lowered_body)
+            }
+        }
+    }
+}
+
+fn lower_handler(
+    ctx: &mut LowerCtx,
+    h: &HandlerClause,
+    outer_scope: &BTreeSet<String>,
+) -> Result<CoreHandler, LowerError> {
+    let mut hscope = outer_scope.clone();
+    let mut params = Vec::new();
+    for p in &h.pats {
+        match p {
+            Pat::Var(v) => {
+                hscope.insert(v.clone());
+                params.push(v.clone());
+            }
+            _ => {
+                let tmp = ctx.fresh_name("hp");
+                hscope.insert(tmp.clone());
+                params.push(tmp);
+            }
+        }
+    }
+    let body = lower_expr(ctx, &h.body, &hscope, false)?;
+    let kind = classify_handler_body(&body);
+    Ok(CoreHandler {
+        op: h.op.clone(),
+        params,
+        kind,
+        body,
+    })
+}
+
+fn classify_handler_body(body: &CoreExpr) -> HandlerKind {
+    let count = count_resumes(body);
+    if count == 0 {
+        HandlerKind::Abortive
+    } else if count == 1 && matches!(body, CoreExpr::Resume(_)) {
+        HandlerKind::TailResumptive
+    } else {
+        HandlerKind::GeneralCont
+    }
+}
+
+fn count_resumes(expr: &CoreExpr) -> usize {
+    match expr {
+        CoreExpr::Resume(e) => 1 + count_resumes(e),
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            count_resumes(value) + count_resumes(body)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. } => args.iter().map(count_resumes).sum(),
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => count_resumes(cond) + count_resumes(then_br) + count_resumes(else_br),
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            count_resumes(scrutinee)
+                + alts.iter().map(|a| count_resumes(&a.body)).sum::<usize>()
+                + default.as_ref().map_or(0, |d| count_resumes(d))
+        }
+        _ => 0,
+    }
+}
+
+fn infer_expr_purity(expr: &CoreExpr) -> Purity {
+    match expr {
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Closure { .. } => Purity::TotalPure,
+        CoreExpr::Prim { op, args } => {
+            let mut p = if matches!(op, PrimOp::Div | PrimOp::Mod) {
+                Purity::PartialPure
+            } else {
+                Purity::TotalPure
+            };
+            for a in args {
+                p = p.max(infer_expr_purity(a));
+            }
+            p
+        }
+        CoreExpr::Let { value, body, .. } => infer_expr_purity(value).max(infer_expr_purity(body)),
+        CoreExpr::LetThunk { value, body, .. } => Purity::PartialPure
+            .max(infer_expr_purity(value))
+            .max(infer_expr_purity(body)),
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => infer_expr_purity(e),
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => infer_expr_purity(cond)
+            .max(infer_expr_purity(then_br))
+            .max(infer_expr_purity(else_br)),
+        CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => fields
+            .iter()
+            .fold(Purity::TotalPure, |acc, f| acc.max(infer_expr_purity(f))),
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let mut p = infer_expr_purity(scrutinee);
+            for a in alts {
+                p = p.max(infer_expr_purity(&a.body));
+            }
+            if let Some(d) = default {
+                p = p.max(infer_expr_purity(d));
+            }
+            p
+        }
+        CoreExpr::App { .. } | CoreExpr::CallClosure { .. } => Purity::PartialPure,
+        CoreExpr::Perform { .. } => Purity::MutOrHostEffect,
+        CoreExpr::Handle { handlers, ret, .. } => {
+            let mut p = Purity::TotalPure;
+            for h in handlers {
+                p = p.max(infer_expr_purity(&h.body));
+            }
+            if let Some((_, r)) = ret {
+                p = p.max(infer_expr_purity(r));
+            }
+            p
+        }
+        CoreExpr::Join { body, cont, .. } => infer_expr_purity(body).max(infer_expr_purity(cont)),
+        CoreExpr::Jump { args, .. } => args
+            .iter()
+            .fold(Purity::TotalPure, |acc, a| acc.max(infer_expr_purity(a))),
+        CoreExpr::Assume { body, .. } => infer_expr_purity(body),
+    }
+}
+
+fn run_phase1_passes(program: &mut CoreProgram, fresh: &mut usize, stats: &mut OptimizationStats) {
+    specialize_typeclasses(program, stats);
+    lower_algebraic_effects(program, fresh, stats);
+
+    for func in &mut program.funcs {
+        func.body = strictify_thunks(std::mem::replace(&mut func.body, CoreExpr::UnitLit), stats);
+    }
+
+    let mut erased_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for func in &mut program.funcs {
+        let mut known = BTreeMap::new();
+        func.body = simplify_core(
+            std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+            &mut known,
+            stats,
+        );
+        erase_unused_dependent_params(func, stats);
+        if !func.erased_params.is_empty() {
+            erased_map.insert(func.name.clone(), func.erased_params.clone());
+        }
+        func.purity = infer_expr_purity(&func.body);
+    }
+    if !erased_map.is_empty() {
+        for func in &mut program.funcs {
+            if let Some(erased) = erased_map.get(&func.name) {
+                let mut new_params = Vec::new();
+                for (i, p) in func.params.iter().enumerate() {
+                    if !erased.contains(&i) {
+                        new_params.push(p.clone());
+                    }
+                }
+                func.params = new_params;
+            }
+            func.body = strip_erased_call_args(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                &erased_map,
+            );
+        }
+    }
+}
+
+fn strip_erased_call_args(
+    expr: CoreExpr,
+    erased_map: &BTreeMap<String, BTreeSet<usize>>,
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => {
+            if let Some(erased) = erased_map.get(&func) {
+                let filtered = args
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, a)| if erased.contains(&i) { None } else { Some(a) })
+                    .collect();
+                CoreExpr::App {
+                    func,
+                    args: filtered,
+                    is_tail,
+                }
+            } else {
+                CoreExpr::App {
+                    func,
+                    args,
+                    is_tail,
+                }
+            }
+        }
+        other => other,
+    })
+}
+
+fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut OptimizationStats) {
+    let instance_methods: BTreeMap<String, String> = program
+        .funcs
+        .iter()
+        .filter_map(|f| {
+            let parts: Vec<&str> = f.name.split('$').collect();
+            if parts.len() == 3 {
+                Some((parts[2].to_owned(), f.name.clone()))
+            } else {
+                None
+            }
+        })
+        .collect();
+
+    if instance_methods.is_empty() {
+        return;
+    }
+
+    let constrained_names: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| !f.constraints.is_empty())
+        .map(|f| f.name.clone())
+        .collect();
+
+    let mut new_specs = Vec::new();
+    for cname in &constrained_names {
+        if let Some(orig) = program.funcs.iter().find(|f| &f.name == cname) {
+            let mut spec = orig.clone();
+            spec.name = format!("{cname}__spec_Int");
+            spec.constraints.clear();
+            spec.body = rewrite_method_calls(spec.body, &instance_methods);
+            stats.dicts_eliminated += 1;
+            new_specs.push(spec);
+        }
+    }
+
+    for func in &mut program.funcs {
+        func.body = rewrite_constrained_calls(func.body.clone(), &constrained_names);
+        func.body = rewrite_method_calls(func.body.clone(), &instance_methods);
+    }
+
+    program
+        .funcs
+        .retain(|f| !constrained_names.contains(&f.name));
+    program.funcs.extend(new_specs);
+}
+
+fn rewrite_method_calls(expr: CoreExpr, methods: &BTreeMap<String, String>) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => {
+            let target = methods.get(&func).cloned().unwrap_or(func);
+            CoreExpr::App {
+                func: target,
+                args,
+                is_tail,
+            }
+        }
+        other => other,
+    })
+}
+
+fn rewrite_constrained_calls(expr: CoreExpr, constrained: &BTreeSet<String>) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } if constrained.contains(&func) => CoreExpr::App {
+            func: format!("{func}__spec_Int"),
+            args,
+            is_tail,
+        },
+        other => other,
+    })
+}
+
+fn lower_algebraic_effects(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+    stats: &mut OptimizationStats,
+) {
+    let mut lifted_conts = Vec::new();
+    for func in &mut program.funcs {
+        func.body = lower_handles_in_expr(
+            std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+            fresh,
+            &mut lifted_conts,
+            stats,
+        );
+    }
+    program.funcs.extend(lifted_conts);
+}
+
+fn lower_handles_in_expr(
+    expr: CoreExpr,
+    fresh: &mut usize,
+    lifted: &mut Vec<CoreFunc>,
+    stats: &mut OptimizationStats,
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            if handlers
+                .iter()
+                .all(|h| h.kind == HandlerKind::TailResumptive)
+            {
+                stats.tail_resumptive_handlers += 1;
+                let mut res = inline_tail_resumptive(*body, &handlers);
+                if let Some((rvar, rbody)) = ret {
+                    res = CoreExpr::Let {
+                        name: rvar,
+                        value: Box::new(res),
+                        body: rbody,
+                        purity: Purity::TotalPure,
+                    };
+                }
+                res
+            } else {
+                stats.general_cont_handlers += 1;
+                lower_general_handle(*body, &handlers, ret, fresh, lifted)
+            }
+        }
+        other => other,
+    })
+}
+
+fn inline_tail_resumptive(expr: CoreExpr, handlers: &[CoreHandler]) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Perform { op, args, .. } => {
+            if let Some(h) = handlers.iter().find(|h| h.op == op)
+                && let CoreExpr::Resume(val) = &h.body
+            {
+                let mut out = (**val).clone();
+                for (p, a) in h.params.iter().zip(args).rev() {
+                    out = CoreExpr::Let {
+                        name: p.clone(),
+                        value: Box::new(a),
+                        body: Box::new(out),
+                        purity: Purity::TotalPure,
+                    };
+                }
+                return out;
+            }
+            CoreExpr::Perform {
+                eff: None,
+                op,
+                args,
+            }
+        }
+        other => other,
+    })
+}
+
+fn lower_general_handle(
+    body: CoreExpr,
+    handlers: &[CoreHandler],
+    ret: Option<(String, Box<CoreExpr>)>,
+    fresh: &mut usize,
+    lifted: &mut Vec<CoreFunc>,
+) -> CoreExpr {
+    let id = *fresh;
+    *fresh += 1;
+    let k_param = format!("_karg_{id}");
+    let Some((op, args, cont_body)) = split_first_perform(&body, &k_param) else {
+        return match ret {
+            Some((rvar, rbody)) => CoreExpr::Let {
+                name: rvar,
+                value: Box::new(body),
+                body: rbody,
+                purity: Purity::TotalPure,
+            },
+            None => body,
+        };
+    };
+
+    let cont_final = match ret {
+        Some((rvar, rbody)) => CoreExpr::Let {
+            name: rvar,
+            value: Box::new(cont_body),
+            body: rbody,
+            purity: Purity::TotalPure,
+        },
+        None => cont_body,
+    };
+
+    let mut free_vars = BTreeSet::new();
+    collect_free_vars(&cont_final, &mut free_vars);
+    free_vars.remove(&k_param);
+    let captures: Vec<String> = free_vars.into_iter().collect();
+
+    let cont_fn_name = format!("_kcont_{id}");
+    let mut cont_params = captures.clone();
+    cont_params.push(k_param);
+    lifted.push(CoreFunc {
+        name: cont_fn_name.clone(),
+        is_pub: false,
+        params: cont_params,
+        erased_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: infer_expr_purity(&cont_final),
+        body: cont_final,
+    });
+
+    if let Some(h) = handlers.iter().find(|h| h.op == op) {
+        let cap_exprs: Vec<CoreExpr> = captures.into_iter().map(CoreExpr::Var).collect();
+        let mut h_body = replace_resume_with_cont(h.body.clone(), &cont_fn_name, &cap_exprs);
+        for (p, a) in h.params.iter().zip(args).rev() {
+            h_body = CoreExpr::Let {
+                name: p.clone(),
+                value: Box::new(a),
+                body: Box::new(h_body),
+                purity: Purity::TotalPure,
+            };
+        }
+        h_body
+    } else {
+        CoreExpr::Perform {
+            eff: None,
+            op,
+            args,
+        }
+    }
+}
+
+fn split_first_perform(
+    expr: &CoreExpr,
+    hole_var: &str,
+) -> Option<(String, Vec<CoreExpr>, CoreExpr)> {
+    match expr {
+        CoreExpr::Perform { op, args, .. } => {
+            Some((op.clone(), args.clone(), CoreExpr::Var(hole_var.to_owned())))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            if let Some((op, args, new_cond)) = split_first_perform(cond, hole_var) {
+                return Some((
+                    op,
+                    args,
+                    CoreExpr::If {
+                        cond: Box::new(new_cond),
+                        then_br: then_br.clone(),
+                        else_br: else_br.clone(),
+                    },
+                ));
+            }
+            None
+        }
+        CoreExpr::Prim { op, args } => {
+            for (idx, a) in args.iter().enumerate() {
+                if let Some((pop, pargs, new_a)) = split_first_perform(a, hole_var) {
+                    let mut new_args = args.clone();
+                    new_args[idx] = new_a;
+                    return Some((
+                        pop,
+                        pargs,
+                        CoreExpr::Prim {
+                            op: *op,
+                            args: new_args,
+                        },
+                    ));
+                }
+            }
+            None
+        }
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            if let Some((op, args, new_val)) = split_first_perform(value, hole_var) {
+                return Some((
+                    op,
+                    args,
+                    CoreExpr::Let {
+                        name: name.clone(),
+                        value: Box::new(new_val),
+                        body: body.clone(),
+                        purity: *purity,
+                    },
+                ));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn replace_resume_with_cont(expr: CoreExpr, cont_fn: &str, captures: &[CoreExpr]) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Resume(arg) => {
+            let mut call_args = captures.to_vec();
+            call_args.push(*arg);
+            CoreExpr::App {
+                func: cont_fn.to_owned(),
+                args: call_args,
+                is_tail: false,
+            }
+        }
+        other => other,
+    })
+}
+
+fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
+    match expr {
+        CoreExpr::Var(v) => {
+            out.insert(v.clone());
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            collect_free_vars(value, out);
+            let mut inner = BTreeSet::new();
+            collect_free_vars(body, &mut inner);
+            inner.remove(name);
+            out.extend(inner);
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_free_vars(a, out);
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_free_vars(cond, out);
+            collect_free_vars(then_br, out);
+            collect_free_vars(else_br, out);
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            collect_free_vars(e, out);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_free_vars(scrutinee, out);
+            for alt in alts {
+                let mut afv = BTreeSet::new();
+                collect_free_vars(&alt.body, &mut afv);
+                for b in &alt.bindings {
+                    afv.remove(b);
+                }
+                out.extend(afv);
+            }
+            if let Some(d) = default {
+                collect_free_vars(d, out);
+            }
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let mut bfv = BTreeSet::new();
+            collect_free_vars(body, &mut bfv);
+            for p in params {
+                bfv.remove(p);
+            }
+            out.extend(bfv);
+            collect_free_vars(cont, out);
+        }
+        CoreExpr::CallClosure { closure, args } => {
+            collect_free_vars(closure, out);
+            for a in args {
+                collect_free_vars(a, out);
+            }
+        }
+        CoreExpr::Closure { captures, .. } => {
+            for c in captures {
+                collect_free_vars(c, out);
+            }
+        }
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Handle { .. } => {}
+    }
+}
+
+fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::LetThunk {
+            name,
+            value,
+            body,
+            cycle_mode,
+        } => {
+            let mut fv = BTreeSet::new();
+            collect_free_vars(&value, &mut fv);
+            if !fv.contains(&name) && infer_expr_purity(&value) <= Purity::PartialPure {
+                stats.thunks_strictified += 1;
+                let unforced_body = unforce_var(&name, *body);
+                CoreExpr::Let {
+                    name,
+                    value,
+                    body: Box::new(unforced_body),
+                    purity: Purity::TotalPure,
+                }
+            } else {
+                CoreExpr::LetThunk {
+                    name,
+                    cycle_mode,
+                    value,
+                    body,
+                }
+            }
+        }
+        other => other,
+    })
+}
+
+fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Force(inner) => match *inner {
+            CoreExpr::Var(ref n) if n == target => CoreExpr::Var(n.clone()),
+            other => CoreExpr::Force(Box::new(other)),
+        },
+        other => other,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct IntFact {
+    gt_zero: bool,
+    ge_zero: bool,
+    ne_zero: bool,
+    const_val: Option<i64>,
+}
+
+fn simplify_core(
+    expr: CoreExpr,
+    facts: &mut BTreeMap<String, IntFact>,
+    stats: &mut OptimizationStats,
+) -> CoreExpr {
+    match expr {
+        CoreExpr::Assume { pred, body } => {
+            match &pred {
+                ConstraintPred::GtZero(v) => {
+                    facts.insert(
+                        v.clone(),
+                        IntFact {
+                            gt_zero: true,
+                            ge_zero: true,
+                            ne_zero: true,
+                            const_val: None,
+                        },
+                    );
+                }
+                ConstraintPred::GeZero(v) => {
+                    facts.insert(
+                        v.clone(),
+                        IntFact {
+                            gt_zero: false,
+                            ge_zero: true,
+                            ne_zero: false,
+                            const_val: None,
+                        },
+                    );
+                }
+                ConstraintPred::NeZero(v) => {
+                    facts.insert(
+                        v.clone(),
+                        IntFact {
+                            gt_zero: false,
+                            ge_zero: false,
+                            ne_zero: true,
+                            const_val: None,
+                        },
+                    );
+                }
+            }
+            simplify_core(*body, facts, stats)
+        }
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            let val = simplify_core(*value, facts, stats);
+            if let CoreExpr::IntLit(c) = val {
+                facts.insert(
+                    name.clone(),
+                    IntFact {
+                        gt_zero: c > 0,
+                        ge_zero: c >= 0,
+                        ne_zero: c != 0,
+                        const_val: Some(c),
+                    },
+                );
+            }
+            let body = simplify_core(*body, facts, stats);
+            CoreExpr::Let {
+                name,
+                value: Box::new(val),
+                body: Box::new(body),
+                purity,
+            }
+        }
+        CoreExpr::Prim { op, args } => {
+            let sargs: Vec<CoreExpr> = args
+                .into_iter()
+                .map(|a| simplify_core(a, facts, stats))
+                .collect();
+            if op == PrimOp::Gt
+                && sargs.len() == 2
+                && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
+                && facts.get(v).is_some_and(|f| f.gt_zero)
+            {
+                return CoreExpr::BoolLit(true);
+            }
+            if op == PrimOp::Ge
+                && sargs.len() == 2
+                && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
+                && facts.get(v).is_some_and(|f| f.ge_zero)
+            {
+                return CoreExpr::BoolLit(true);
+            }
+            if sargs.len() == 2
+                && let (CoreExpr::IntLit(l), CoreExpr::IntLit(r)) = (&sargs[0], &sargs[1])
+            {
+                return match op {
+                    PrimOp::Add => CoreExpr::IntLit(l.wrapping_add(*r)),
+                    PrimOp::Sub => CoreExpr::IntLit(l.wrapping_sub(*r)),
+                    PrimOp::Mul => CoreExpr::IntLit(l.wrapping_mul(*r)),
+                    PrimOp::Eq => CoreExpr::BoolLit(l == r),
+                    PrimOp::Ne => CoreExpr::BoolLit(l != r),
+                    PrimOp::Lt => CoreExpr::BoolLit(l < r),
+                    PrimOp::Le => CoreExpr::BoolLit(l <= r),
+                    PrimOp::Gt => CoreExpr::BoolLit(l > r),
+                    PrimOp::Ge => CoreExpr::BoolLit(l >= r),
+                    _ => CoreExpr::Prim { op, args: sargs },
+                };
+            }
+            CoreExpr::Prim { op, args: sargs }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let scond = simplify_core(*cond, facts, stats);
+            match scond {
+                CoreExpr::BoolLit(true) => {
+                    stats.branches_eliminated += 1;
+                    simplify_core(*then_br, facts, stats)
+                }
+                CoreExpr::BoolLit(false) => {
+                    stats.branches_eliminated += 1;
+                    simplify_core(*else_br, facts, stats)
+                }
+                other => CoreExpr::If {
+                    cond: Box::new(other),
+                    then_br: Box::new(simplify_core(*then_br, facts, stats)),
+                    else_br: Box::new(simplify_core(*else_br, facts, stats)),
+                },
+            }
+        }
+        other => map_expr_children(other, &mut |child| simplify_core(child, facts, stats)),
+    }
+}
+
+fn erase_unused_dependent_params(func: &mut CoreFunc, stats: &mut OptimizationStats) {
+    if func.assumes.is_empty() {
+        return;
+    }
+    let mut fv = BTreeSet::new();
+    collect_free_vars(&func.body, &mut fv);
+    for (idx, p) in func.params.iter().enumerate() {
+        if !fv.contains(p)
+            && func.assumes.iter().any(|a| match a {
+                ConstraintPred::GtZero(v)
+                | ConstraintPred::GeZero(v)
+                | ConstraintPred::NeZero(v) => v == p,
+            })
+            && func.erased_params.insert(idx)
+        {
+            stats.erased_dependent_args += 1;
+        }
+    }
+}
+
+fn map_expr_children<F>(expr: CoreExpr, f: &mut F) -> CoreExpr
+where
+    F: FnMut(CoreExpr) -> CoreExpr,
+{
+    match expr {
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => CoreExpr::Let {
+            name,
+            value: Box::new(f(*value)),
+            body: Box::new(f(*body)),
+            purity,
+        },
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value: Box::new(f(*value)),
+            body: Box::new(f(*body)),
+        },
+        CoreExpr::Force(e) => CoreExpr::Force(Box::new(f(*e))),
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => CoreExpr::Join {
+            name,
+            params,
+            body: Box::new(f(*body)),
+            cont: Box::new(f(*cont)),
+        },
+        CoreExpr::Jump { name, args } => CoreExpr::Jump {
+            name,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::Prim { op, args } => CoreExpr::Prim {
+            op,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } => CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields: fields.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => CoreExpr::Case {
+            scrutinee: Box::new(f(*scrutinee)),
+            alts: alts
+                .into_iter()
+                .map(|a| CoreAlt {
+                    tag: a.tag,
+                    ctor_name: a.ctor_name,
+                    bindings: a.bindings,
+                    body: f(a.body),
+                })
+                .collect(),
+            default: default.map(|d| Box::new(f(*d))),
+        },
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => CoreExpr::If {
+            cond: Box::new(f(*cond)),
+            then_br: Box::new(f(*then_br)),
+            else_br: Box::new(f(*else_br)),
+        },
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => CoreExpr::App {
+            func,
+            args: args.into_iter().map(&mut *f).collect(),
+            is_tail,
+        },
+        CoreExpr::BuiltinCall { name, args } => CoreExpr::BuiltinCall {
+            name,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::Closure { func, captures } => CoreExpr::Closure {
+            func,
+            captures: captures.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::CallClosure { closure, args } => CoreExpr::CallClosure {
+            closure: Box::new(f(*closure)),
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::Perform { eff, op, args } => CoreExpr::Perform {
+            eff,
+            op,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => CoreExpr::Handle {
+            body: Box::new(f(*body)),
+            handlers: handlers
+                .into_iter()
+                .map(|h| CoreHandler {
+                    op: h.op,
+                    params: h.params,
+                    kind: h.kind,
+                    body: f(h.body),
+                })
+                .collect(),
+            ret: ret.map(|(v, b)| (v, Box::new(f(*b)))),
+        },
+        CoreExpr::Resume(e) => CoreExpr::Resume(Box::new(f(*e))),
+        CoreExpr::Assume { pred, body } => CoreExpr::Assume {
+            pred,
+            body: Box::new(f(*body)),
+        },
+        leaf => leaf,
+    }
+}
+
+fn rewrite_bottom_up<F>(expr: CoreExpr, f: &mut F) -> CoreExpr
+where
+    F: FnMut(CoreExpr) -> CoreExpr,
+{
+    let mapped = map_expr_children(expr, &mut |child| rewrite_bottom_up(child, f));
+    f(mapped)
+}

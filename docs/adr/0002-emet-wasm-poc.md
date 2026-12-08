@@ -1,6 +1,6 @@
 # ADR 0002: `peg-hs` と純粋 Rust バックエンドによる Emet 拡張言語から WebAssembly への PoC 実装
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

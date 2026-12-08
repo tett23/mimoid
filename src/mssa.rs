@@ -1,0 +1,954 @@
+use crate::builtins::CtorInfo;
+use crate::mcore::{CoreExpr, CoreFunc, CoreProgram, LowerError, OptimizationStats, PrimOp};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+pub type BlockId = usize;
+pub type VReg = usize;
+
+#[derive(Debug, Clone)]
+pub struct SsaProgram {
+    pub funcs: Vec<SsaFunc>,
+    pub ctors: BTreeMap<String, CtorInfo>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsaFunc {
+    pub name: String,
+    pub is_pub: bool,
+    pub params: Vec<VReg>,
+    pub borrowed_params: BTreeSet<usize>,
+    pub blocks: Vec<SsaBlock>,
+    pub num_vregs: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsaBlock {
+    pub id: BlockId,
+    pub params: Vec<VReg>,
+    pub insts: Vec<SsaInst>,
+    pub term: SsaTerm,
+}
+
+#[derive(Debug, Clone)]
+pub enum SsaInst {
+    ConstInt {
+        dst: VReg,
+        val: i64,
+    },
+    ConstBool {
+        dst: VReg,
+        val: bool,
+    },
+    ConstStr {
+        dst: VReg,
+        text: String,
+    },
+    BinOp {
+        dst: VReg,
+        op: PrimOp,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    UnOp {
+        dst: VReg,
+        op: PrimOp,
+        arg: VReg,
+    },
+    Select {
+        dst: VReg,
+        cond: VReg,
+        then_val: VReg,
+        else_val: VReg,
+    },
+    AllocCon {
+        dst: VReg,
+        tag: u32,
+        fields: Vec<VReg>,
+    },
+    DropReuse {
+        dst_token: VReg,
+        src: VReg,
+        arity: usize,
+    },
+    AllocReuse {
+        dst: VReg,
+        token: VReg,
+        tag: u32,
+        fields: Vec<VReg>,
+    },
+    Dup {
+        src: VReg,
+    },
+    Drop {
+        src: VReg,
+    },
+    LoadTag {
+        dst: VReg,
+        src: VReg,
+    },
+    LoadField {
+        dst: VReg,
+        src: VReg,
+        index: usize,
+    },
+    Call {
+        dst: VReg,
+        func: String,
+        args: Vec<VReg>,
+    },
+    MakeClosure {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+    },
+    ApplyClosure {
+        dst: VReg,
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    Builtin {
+        dst: VReg,
+        name: String,
+        args: Vec<VReg>,
+    },
+    Copy {
+        dst: VReg,
+        src: VReg,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum SsaTerm {
+    Br {
+        target: BlockId,
+        args: Vec<VReg>,
+    },
+    CondBr {
+        cond: VReg,
+        then_target: BlockId,
+        then_args: Vec<VReg>,
+        else_target: BlockId,
+        else_args: Vec<VReg>,
+    },
+    TailCall {
+        func: String,
+        args: Vec<VReg>,
+    },
+    Return {
+        val: VReg,
+    },
+    Trap,
+}
+
+impl fmt::Display for SsaProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for func in &self.funcs {
+            let params: Vec<String> = func.params.iter().map(|r| format!("v{r}")).collect();
+            writeln!(f, "ssa fn {}({}) {{", func.name, params.join(", "))?;
+            for bb in &func.blocks {
+                let bparams: Vec<String> = bb.params.iter().map(|r| format!("v{r}")).collect();
+                writeln!(f, "  bb{}({}):", bb.id, bparams.join(", "))?;
+                for inst in &bb.insts {
+                    writeln!(f, "    {inst:?}")?;
+                }
+                writeln!(f, "    {:?}", bb.term)?;
+            }
+            writeln!(f, "}}")?;
+        }
+        Ok(())
+    }
+}
+
+pub fn lower_to_ssa(
+    core: &CoreProgram,
+    optimize: bool,
+    stats: &mut OptimizationStats,
+) -> Result<SsaProgram, LowerError> {
+    let mut func_arities = BTreeMap::new();
+    let mut zero_arity_funcs = BTreeSet::new();
+    for f in &core.funcs {
+        func_arities.insert(f.name.clone(), f.params.len());
+        if f.params.is_empty() {
+            zero_arity_funcs.insert(f.name.clone());
+        }
+    }
+
+    let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
+    for func in &core.funcs {
+        let mut ssa = lower_func(func, &zero_arity_funcs, &func_arities, stats)?;
+        if optimize {
+            if_convert_diamonds(&mut ssa, stats);
+        }
+        ssa_funcs.push(ssa);
+    }
+    Ok(SsaProgram {
+        funcs: ssa_funcs,
+        ctors: core.ctors.clone(),
+    })
+}
+
+struct FuncBuilder<'a> {
+    func_name: &'a str,
+    zero_arity_funcs: &'a BTreeSet<String>,
+    func_arities: &'a BTreeMap<String, usize>,
+    next_vreg: usize,
+    blocks: Vec<SsaBlock>,
+    cur_bb: BlockId,
+    loop_header: Option<BlockId>,
+    joins: BTreeMap<String, BlockId>,
+    stats: &'a mut OptimizationStats,
+}
+
+impl<'a> FuncBuilder<'a> {
+    fn fresh_vreg(&mut self) -> VReg {
+        let r = self.next_vreg;
+        self.next_vreg += 1;
+        r
+    }
+
+    fn new_block(&mut self, params: Vec<VReg>) -> BlockId {
+        let id = self.blocks.len();
+        self.blocks.push(SsaBlock {
+            id,
+            params,
+            insts: Vec::new(),
+            term: SsaTerm::Trap,
+        });
+        id
+    }
+
+    fn emit(&mut self, inst: SsaInst) {
+        self.blocks[self.cur_bb].insts.push(inst);
+    }
+
+    fn set_term(&mut self, term: SsaTerm) {
+        self.blocks[self.cur_bb].term = term;
+    }
+}
+
+fn lower_func(
+    func: &CoreFunc,
+    zero_arity_funcs: &BTreeSet<String>,
+    func_arities: &BTreeMap<String, usize>,
+    stats: &mut OptimizationStats,
+) -> Result<SsaFunc, LowerError> {
+    let has_self_tail = contains_self_tail_call(&func.body, &func.name);
+    let mut builder = FuncBuilder {
+        func_name: &func.name,
+        zero_arity_funcs,
+        func_arities,
+        next_vreg: 0,
+        blocks: Vec::new(),
+        cur_bb: 0,
+        loop_header: None,
+        joins: BTreeMap::new(),
+        stats,
+    };
+
+    let mut params = Vec::with_capacity(func.params.len());
+    let mut env = BTreeMap::new();
+    for p in &func.params {
+        let r = builder.fresh_vreg();
+        params.push(r);
+        env.insert(p.clone(), r);
+    }
+
+    let entry = builder.new_block(Vec::new());
+    builder.cur_bb = entry;
+
+    if has_self_tail {
+        let mut loop_params = Vec::with_capacity(func.params.len());
+        let mut loop_env = BTreeMap::new();
+        for p in &func.params {
+            let lr = builder.fresh_vreg();
+            loop_params.push(lr);
+            loop_env.insert(p.clone(), lr);
+        }
+        let header = builder.new_block(loop_params);
+        builder.set_term(SsaTerm::Br {
+            target: header,
+            args: params.clone(),
+        });
+        builder.cur_bb = header;
+        builder.loop_header = Some(header);
+        builder.stats.loops_lowered += 1;
+        lower_tail_expr(&mut builder, &func.body, &loop_env)?;
+    } else {
+        lower_tail_expr(&mut builder, &func.body, &env)?;
+    }
+
+    let mut borrowed_params = BTreeSet::new();
+    for (idx, &r) in params.iter().enumerate() {
+        if !is_vreg_reused(&builder.blocks, r) {
+            borrowed_params.insert(idx);
+        }
+    }
+
+    Ok(SsaFunc {
+        name: func.name.clone(),
+        is_pub: func.is_pub,
+        params,
+        borrowed_params,
+        blocks: builder.blocks,
+        num_vregs: builder.next_vreg,
+    })
+}
+
+fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
+    blocks.iter().any(|b| {
+        b.insts
+            .iter()
+            .any(|i| matches!(i, SsaInst::DropReuse { src, .. } if *src == reg))
+    })
+}
+
+fn contains_self_tail_call(expr: &CoreExpr, func_name: &str) -> bool {
+    match expr {
+        CoreExpr::App { func, is_tail, .. } => *is_tail && func == func_name,
+        CoreExpr::Let { body, .. }
+        | CoreExpr::LetThunk { body, .. }
+        | CoreExpr::Assume { body, .. } => contains_self_tail_call(body, func_name),
+        CoreExpr::If {
+            then_br, else_br, ..
+        } => {
+            contains_self_tail_call(then_br, func_name)
+                || contains_self_tail_call(else_br, func_name)
+        }
+        CoreExpr::Case { alts, default, .. } => {
+            alts.iter()
+                .any(|a| contains_self_tail_call(&a.body, func_name))
+                || default
+                    .as_ref()
+                    .is_some_and(|d| contains_self_tail_call(d, func_name))
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            contains_self_tail_call(body, func_name) || contains_self_tail_call(cont, func_name)
+        }
+        _ => false,
+    }
+}
+
+fn lower_tail_expr(
+    b: &mut FuncBuilder<'_>,
+    expr: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+) -> Result<(), LowerError> {
+    match expr {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail: true,
+        } => {
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            if func == b.func_name
+                && let Some(header) = b.loop_header
+            {
+                b.set_term(SsaTerm::Br {
+                    target: header,
+                    args: arg_regs,
+                });
+                return Ok(());
+            }
+            b.stats.tail_calls_emitted += 1;
+            b.set_term(SsaTerm::TailCall {
+                func: func.clone(),
+                args: arg_regs,
+            });
+            Ok(())
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let c_reg = lower_val_expr(b, cond, env, None)?;
+            let then_bb = b.new_block(Vec::new());
+            let else_bb = b.new_block(Vec::new());
+            b.set_term(SsaTerm::CondBr {
+                cond: c_reg,
+                then_target: then_bb,
+                then_args: Vec::new(),
+                else_target: else_bb,
+                else_args: Vec::new(),
+            });
+            b.cur_bb = then_bb;
+            lower_tail_expr(b, then_br, env)?;
+            b.cur_bb = else_bb;
+            lower_tail_expr(b, else_br, env)?;
+            Ok(())
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            let v_reg = lower_val_expr(b, value, env, None)?;
+            let mut next_env = env.clone();
+            next_env.insert(name.clone(), v_reg);
+            lower_tail_expr(b, body, &next_env)
+        }
+        CoreExpr::Assume { body, .. } => lower_tail_expr(b, body, env),
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => {
+            let mut j_regs = Vec::with_capacity(params.len());
+            let mut j_env = env.clone();
+            for p in params {
+                let r = b.fresh_vreg();
+                j_regs.push(r);
+                j_env.insert(p.clone(), r);
+            }
+            let j_bb = b.new_block(j_regs);
+            b.joins.insert(name.clone(), j_bb);
+            let saved = b.cur_bb;
+            b.cur_bb = j_bb;
+            lower_tail_expr(b, body, &j_env)?;
+            b.cur_bb = saved;
+            lower_tail_expr(b, cont, env)
+        }
+        CoreExpr::Jump { name, args } => {
+            let Some(j_bb) = b.joins.get(name).copied() else {
+                return Err(LowerError::new(format!("unknown join point '{name}'")));
+            };
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            b.set_term(SsaTerm::Br {
+                target: j_bb,
+                args: arg_regs,
+            });
+            Ok(())
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let s_reg = lower_val_expr(b, scrutinee, env, None)?;
+            let tag_reg = b.fresh_vreg();
+            b.emit(SsaInst::LoadTag {
+                dst: tag_reg,
+                src: s_reg,
+            });
+            let mut cur_bb = b.cur_bb;
+            for alt in alts {
+                let alt_bb = b.new_block(Vec::new());
+                let next_bb = b.new_block(Vec::new());
+                let expected_tag = b.fresh_vreg();
+                let cond_reg = b.fresh_vreg();
+                b.cur_bb = cur_bb;
+                b.emit(SsaInst::ConstInt {
+                    dst: expected_tag,
+                    val: alt.tag as i64,
+                });
+                b.emit(SsaInst::BinOp {
+                    dst: cond_reg,
+                    op: PrimOp::Eq,
+                    lhs: tag_reg,
+                    rhs: expected_tag,
+                });
+                b.set_term(SsaTerm::CondBr {
+                    cond: cond_reg,
+                    then_target: alt_bb,
+                    then_args: Vec::new(),
+                    else_target: next_bb,
+                    else_args: Vec::new(),
+                });
+
+                b.cur_bb = alt_bb;
+                let mut alt_env = env.clone();
+                for (idx, binding) in alt.bindings.iter().enumerate() {
+                    let f_reg = b.fresh_vreg();
+                    b.emit(SsaInst::LoadField {
+                        dst: f_reg,
+                        src: s_reg,
+                        index: idx,
+                    });
+                    alt_env.insert(binding.clone(), f_reg);
+                }
+                let reuse = maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body);
+                if let Some((tok, arity)) = reuse {
+                    let res = lower_val_expr(b, &alt.body, &alt_env, Some((tok, arity)))?;
+                    b.set_term(SsaTerm::Return { val: res });
+                } else {
+                    lower_tail_expr(b, &alt.body, &alt_env)?;
+                }
+                cur_bb = next_bb;
+            }
+
+            b.cur_bb = cur_bb;
+            if let Some(def) = default {
+                lower_tail_expr(b, def, env)?;
+            } else {
+                let zero = b.fresh_vreg();
+                b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+                b.set_term(SsaTerm::Return { val: zero });
+            }
+            Ok(())
+        }
+        other => {
+            let val = lower_val_expr(b, other, env, None)?;
+            b.set_term(SsaTerm::Return { val });
+            Ok(())
+        }
+    }
+}
+
+fn maybe_emit_reuse(
+    b: &mut FuncBuilder<'_>,
+    scrut_reg: VReg,
+    arity: usize,
+    body: &CoreExpr,
+) -> Option<(VReg, usize)> {
+    if arity > 0 && contains_matching_alloc(body, arity) {
+        let tok = b.fresh_vreg();
+        b.emit(SsaInst::DropReuse {
+            dst_token: tok,
+            src: scrut_reg,
+            arity,
+        });
+        Some((tok, arity))
+    } else {
+        None
+    }
+}
+
+fn contains_matching_alloc(expr: &CoreExpr, arity: usize) -> bool {
+    match expr {
+        CoreExpr::MakeCon { fields, .. } => fields.len() <= arity && !fields.is_empty(),
+        CoreExpr::Let { body, .. } | CoreExpr::Assume { body, .. } => {
+            contains_matching_alloc(body, arity)
+        }
+        CoreExpr::If {
+            then_br, else_br, ..
+        } => contains_matching_alloc(then_br, arity) || contains_matching_alloc(else_br, arity),
+        _ => false,
+    }
+}
+
+fn lower_val_expr(
+    b: &mut FuncBuilder<'_>,
+    expr: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+    reuse_token: Option<(VReg, usize)>,
+) -> Result<VReg, LowerError> {
+    match expr {
+        CoreExpr::Var(name) => {
+            if let Some(&r) = env.get(name) {
+                Ok(r)
+            } else if b.zero_arity_funcs.contains(name) {
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::Call {
+                    dst,
+                    func: name.clone(),
+                    args: Vec::new(),
+                });
+                Ok(dst)
+            } else if b.func_arities.get(name).is_some_and(|&a| a > 0) {
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::MakeClosure {
+                    dst,
+                    func: name.clone(),
+                    captures: Vec::new(),
+                });
+                Ok(dst)
+            } else {
+                Err(LowerError::new(format!("unbound variable '{name}'")))
+            }
+        }
+        CoreExpr::IntLit(v) => {
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::ConstInt { dst, val: *v });
+            Ok(dst)
+        }
+        CoreExpr::BoolLit(v) => {
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::ConstBool { dst, val: *v });
+            Ok(dst)
+        }
+        CoreExpr::StrLit(s) => {
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::ConstStr {
+                dst,
+                text: s.clone(),
+            });
+            Ok(dst)
+        }
+        CoreExpr::UnitLit | CoreExpr::Erased => {
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::ConstInt { dst, val: 0 });
+            Ok(dst)
+        }
+        CoreExpr::Force(inner) | CoreExpr::Assume { body: inner, .. } => {
+            lower_val_expr(b, inner, env, reuse_token)
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            let v_reg = lower_val_expr(b, value, env, None)?;
+            let mut next_env = env.clone();
+            next_env.insert(name.clone(), v_reg);
+            lower_val_expr(b, body, &next_env, reuse_token)
+        }
+        CoreExpr::Prim { op, args } => {
+            if *op == PrimOp::Neg && args.len() == 1 {
+                let a = lower_val_expr(b, &args[0], env, None)?;
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::UnOp {
+                    dst,
+                    op: PrimOp::Neg,
+                    arg: a,
+                });
+                return Ok(dst);
+            }
+            if args.len() != 2 {
+                return Err(LowerError::new("binary prim expects 2 args"));
+            }
+            let lhs = lower_val_expr(b, &args[0], env, None)?;
+            let rhs = lower_val_expr(b, &args[1], env, None)?;
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::BinOp {
+                dst,
+                op: *op,
+                lhs,
+                rhs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::MakeCon { tag, fields, .. } => {
+            let mut fregs = Vec::with_capacity(fields.len());
+            for f in fields {
+                fregs.push(lower_val_expr(b, f, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            if let Some((tok, max_arity)) = reuse_token
+                && fregs.len() <= max_arity
+                && !fregs.is_empty()
+            {
+                b.stats.reuse_allocs += 1;
+                b.emit(SsaInst::AllocReuse {
+                    dst,
+                    token: tok,
+                    tag: *tag,
+                    fields: fregs,
+                });
+                return Ok(dst);
+            }
+            b.emit(SsaInst::AllocCon {
+                dst,
+                tag: *tag,
+                fields: fregs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::App { func, args, .. } => {
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::Call {
+                dst,
+                func: func.clone(),
+                args: arg_regs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::BuiltinCall { name, args } => {
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::Builtin {
+                dst,
+                name: name.clone(),
+                args: arg_regs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::Closure { func, captures } => {
+            let mut cap_regs = Vec::with_capacity(captures.len());
+            for c in captures {
+                cap_regs.push(lower_val_expr(b, c, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::MakeClosure {
+                dst,
+                func: func.clone(),
+                captures: cap_regs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::CallClosure { closure, args } => {
+            let c_reg = lower_val_expr(b, closure, env, None)?;
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::ApplyClosure {
+                dst,
+                closure: c_reg,
+                args: arg_regs,
+            });
+            Ok(dst)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let c_reg = lower_val_expr(b, cond, env, None)?;
+            let res_reg = b.fresh_vreg();
+            let then_bb = b.new_block(Vec::new());
+            let else_bb = b.new_block(Vec::new());
+            let join_bb = b.new_block(vec![res_reg]);
+
+            b.set_term(SsaTerm::CondBr {
+                cond: c_reg,
+                then_target: then_bb,
+                then_args: Vec::new(),
+                else_target: else_bb,
+                else_args: Vec::new(),
+            });
+
+            b.cur_bb = then_bb;
+            let t_reg = lower_val_expr(b, then_br, env, reuse_token)?;
+            b.set_term(SsaTerm::Br {
+                target: join_bb,
+                args: vec![t_reg],
+            });
+
+            b.cur_bb = else_bb;
+            let e_reg = lower_val_expr(b, else_br, env, reuse_token)?;
+            b.set_term(SsaTerm::Br {
+                target: join_bb,
+                args: vec![e_reg],
+            });
+
+            b.cur_bb = join_bb;
+            Ok(res_reg)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let s_reg = lower_val_expr(b, scrutinee, env, None)?;
+            let tag_reg = b.fresh_vreg();
+            b.emit(SsaInst::LoadTag {
+                dst: tag_reg,
+                src: s_reg,
+            });
+            let res_reg = b.fresh_vreg();
+            let join_bb = b.new_block(vec![res_reg]);
+            let mut cur_bb = b.cur_bb;
+
+            for alt in alts {
+                let alt_bb = b.new_block(Vec::new());
+                let next_bb = b.new_block(Vec::new());
+                let expected_tag = b.fresh_vreg();
+                let cond_reg = b.fresh_vreg();
+                b.cur_bb = cur_bb;
+                b.emit(SsaInst::ConstInt {
+                    dst: expected_tag,
+                    val: alt.tag as i64,
+                });
+                b.emit(SsaInst::BinOp {
+                    dst: cond_reg,
+                    op: PrimOp::Eq,
+                    lhs: tag_reg,
+                    rhs: expected_tag,
+                });
+                b.set_term(SsaTerm::CondBr {
+                    cond: cond_reg,
+                    then_target: alt_bb,
+                    then_args: Vec::new(),
+                    else_target: next_bb,
+                    else_args: Vec::new(),
+                });
+
+                b.cur_bb = alt_bb;
+                let mut alt_env = env.clone();
+                for (idx, binding) in alt.bindings.iter().enumerate() {
+                    let f_reg = b.fresh_vreg();
+                    b.emit(SsaInst::LoadField {
+                        dst: f_reg,
+                        src: s_reg,
+                        index: idx,
+                    });
+                    alt_env.insert(binding.clone(), f_reg);
+                }
+                let reuse = maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body);
+                let val = lower_val_expr(b, &alt.body, &alt_env, reuse)?;
+                b.set_term(SsaTerm::Br {
+                    target: join_bb,
+                    args: vec![val],
+                });
+                cur_bb = next_bb;
+            }
+
+            b.cur_bb = cur_bb;
+            let def_val = if let Some(d) = default {
+                lower_val_expr(b, d, env, None)?
+            } else {
+                let z = b.fresh_vreg();
+                b.emit(SsaInst::ConstInt { dst: z, val: 0 });
+                z
+            };
+            b.set_term(SsaTerm::Br {
+                target: join_bb,
+                args: vec![def_val],
+            });
+            b.cur_bb = join_bb;
+            Ok(res_reg)
+        }
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => {
+            let mut j_regs = Vec::with_capacity(params.len());
+            let mut j_env = env.clone();
+            for p in params {
+                let r = b.fresh_vreg();
+                j_regs.push(r);
+                j_env.insert(p.clone(), r);
+            }
+            let j_bb = b.new_block(j_regs);
+            let res_reg = b.fresh_vreg();
+            let after_bb = b.new_block(vec![res_reg]);
+            b.joins.insert(name.clone(), j_bb);
+
+            let saved = b.cur_bb;
+            b.cur_bb = j_bb;
+            let j_val = lower_val_expr(b, body, &j_env, None)?;
+            b.set_term(SsaTerm::Br {
+                target: after_bb,
+                args: vec![j_val],
+            });
+
+            b.cur_bb = saved;
+            let c_val = lower_val_expr(b, cont, env, reuse_token)?;
+            b.set_term(SsaTerm::Br {
+                target: after_bb,
+                args: vec![c_val],
+            });
+
+            b.cur_bb = after_bb;
+            Ok(res_reg)
+        }
+        CoreExpr::Jump { name, args } => {
+            let Some(j_bb) = b.joins.get(name).copied() else {
+                return Err(LowerError::new(format!("unknown join point '{name}'")));
+            };
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            b.set_term(SsaTerm::Br {
+                target: j_bb,
+                args: arg_regs,
+            });
+            let dead_bb = b.new_block(Vec::new());
+            b.cur_bb = dead_bb;
+            Ok(b.fresh_vreg())
+        }
+        CoreExpr::Perform { op, .. } => Err(LowerError::new(format!(
+            "unhandled algebraic effect operation '{op}'"
+        ))),
+        CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
+            "unlowered algebraic effect handle/resume reached mSSA",
+        )),
+    }
+}
+
+fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationStats) {
+    for bb_idx in 0..func.blocks.len() {
+        let SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } = func.blocks[bb_idx].term.clone()
+        else {
+            continue;
+        };
+        if !then_args.is_empty() || !else_args.is_empty() || then_target == else_target {
+            continue;
+        }
+        let then_bb = &func.blocks[then_target];
+        let else_bb = &func.blocks[else_target];
+        let (
+            SsaTerm::Br {
+                target: jt1,
+                args: ja1,
+            },
+            SsaTerm::Br {
+                target: jt2,
+                args: ja2,
+            },
+        ) = (&then_bb.term, &else_bb.term)
+        else {
+            continue;
+        };
+        if jt1 != jt2 || ja1.len() != 1 || ja2.len() != 1 {
+            continue;
+        }
+        if !is_pure_inline_block(&then_bb.insts) || !is_pure_inline_block(&else_bb.insts) {
+            continue;
+        }
+        let then_insts = then_bb.insts.clone();
+        let else_insts = else_bb.insts.clone();
+        let then_val = ja1[0];
+        let else_val = ja2[0];
+        let join_target = *jt1;
+        let dst = func.num_vregs;
+        func.num_vregs += 1;
+
+        let cur = &mut func.blocks[bb_idx];
+        cur.insts.extend(then_insts);
+        cur.insts.extend(else_insts);
+        cur.insts.push(SsaInst::Select {
+            dst,
+            cond,
+            then_val,
+            else_val,
+        });
+        cur.term = SsaTerm::Br {
+            target: join_target,
+            args: vec![dst],
+        };
+        stats.branches_eliminated += 1;
+    }
+}
+
+fn is_pure_inline_block(insts: &[SsaInst]) -> bool {
+    insts.len() <= 2
+        && insts.iter().all(|i| {
+            matches!(
+                i,
+                SsaInst::ConstInt { .. }
+                    | SsaInst::ConstBool { .. }
+                    | SsaInst::BinOp { .. }
+                    | SsaInst::UnOp { .. }
+                    | SsaInst::Select { .. }
+                    | SsaInst::Copy { .. }
+            )
+        })
+}

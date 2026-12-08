@@ -1,6 +1,6 @@
 # ADR 0003: 第 1 級ターゲット 7 環境向けコード生成の順次実装
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

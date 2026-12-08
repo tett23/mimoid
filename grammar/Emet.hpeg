@@ -1,0 +1,763 @@
+# Extended Emet grammar for mimoid PoC (based on tett23/golem Emet.hpeg).
+# Adds provisional syntax for type classes, dependent types, and user-defined
+# algebraic effects, and emits JSON AST using only GHC boot libraries.
+
+%module Emet.Parser
+%language OverloadedStrings, LambdaCase
+
+%{
+import Data.Char (chr, isHexDigit, ord)
+import Data.Text (Text)
+import Data.Text qualified as T
+import Numeric (readHex, showHex)
+
+newtype JsonOut = JsonOut Text
+
+instance Show JsonOut where
+  show (JsonOut t) = T.unpack t
+
+jStr :: Text -> Text
+jStr t = "\"" <> T.concatMap esc t <> "\""
+  where
+    esc '"' = "\\\""
+    esc '\\' = "\\\\"
+    esc '\n' = "\\n"
+    esc '\t' = "\\t"
+    esc '\r' = "\\r"
+    esc c
+      | ord c < 0x20 = let h = showHex (ord c) "" in "\\u" <> T.pack (replicate (4 - length h) '0' <> h)
+      | otherwise = T.singleton c
+
+jBool :: Bool -> Text
+jBool True = "true"
+jBool False = "false"
+
+jNull :: (a -> Text) -> Maybe a -> Text
+jNull _ Nothing = "null"
+jNull f (Just x) = f x
+
+jArr :: [Text] -> Text
+jArr xs = "[" <> T.intercalate "," xs <> "]"
+
+jObj :: [(Text, Text)] -> Text
+jObj fs = "{" <> T.intercalate "," [jStr k <> ":" <> v | (k, v) <- fs] <> "}"
+
+reservedWords :: [Text]
+reservedWords =
+  [ "pub", "inline", "block", "filter", "fn", "data", "type", "import", "as",
+    "where", "case", "of", "otherwise", "if", "then", "else", "for", "while",
+    "let", "in", "lazy", "class", "instance", "deriving", "default",
+    "effect", "perform", "handle", "with", "resume", "return", "assume"
+  ]
+
+data QName = QName (Maybe Text) Text
+
+data TyParam = TyParam Text (Maybe TypeE)
+
+data ConstraintE = ConstraintE Text [TypeE]
+
+data TypeE
+  = TVar Text
+  | TCon QName [TypeE]
+  | TFun TypeE (Maybe RowE) TypeE
+  | TPi Text TypeE TypeE
+  | TRefine Text TypeE Expr
+  | TTuple [TypeE]
+  | TNamed Text TypeE
+  | TExpr Expr
+
+data RowE = RowE [ReqE] (Maybe Text)
+
+data ReqE = ReqE Text [Text]
+
+data FieldDecl = FieldDecl (Maybe Text) TypeE
+
+data ConDecl = ConDecl Text [FieldDecl] (Maybe TypeE)
+
+data MethodSig = MethodSig Text [ConstraintE] (Maybe RowE) TypeE
+
+data Decl
+  = DImport Text
+  | DData Bool Text [TyParam] [ConDecl]
+  | DType Bool Text [TyParam] TypeE
+  | DClass Bool Text [TyParam] [MethodSig]
+  | DInstance Text [TypeE] [ConstraintE] [Equation]
+  | DEffect Bool Text [TyParam] [MethodSig]
+  | DSig Bool Text [ConstraintE] (Maybe RowE) TypeE
+  | DEq Equation
+
+data Equation = Equation Text [Pat] Rhs [Binding]
+
+data Rhs
+  = Plain Expr
+  | Guarded [(Maybe Expr, Expr, [Binding])]
+
+data Binding
+  = BSig Bool Text [ConstraintE] (Maybe RowE) TypeE
+  | BEq Equation
+
+data Pat
+  = PWild
+  | PVar Text
+  | PNum Text
+  | PStr Text
+  | PChar Char
+  | PCon QName [Pat]
+  | PCons Pat Pat
+  | PList [Pat]
+  | PTuple [Pat]
+  | PRec QName [(Text, Pat)]
+
+data Alt = Alt Pat Rhs [Binding]
+
+data HandlerClause = HandlerClause Text [Pat] Expr
+
+data ReturnClause = ReturnClause Pat Expr
+
+data Expr
+  = EVar QName
+  | ECon QName
+  | ENum Text
+  | EStr Text
+  | EChar Char
+  | ESymbol Text
+  | ENeg Expr
+  | EBin Text Expr Expr
+  | EApp Expr [Expr]
+  | ETernary Expr Expr Expr
+  | ECase Expr [Alt]
+  | EList [Expr]
+  | ETuple [Expr]
+  | ERecord QName [(Text, Expr)]
+  | EPerform (Maybe Text) Text [Expr]
+  | EHandle Expr [HandlerClause] (Maybe ReturnClause)
+  | EResume Expr
+  | EAssume Expr Expr
+
+apps :: Expr -> [Expr] -> Expr
+apps f [] = f
+apps f as = EApp f as
+
+leftAssoc :: Expr -> [(Text, Expr)] -> Expr
+leftAssoc = foldl (\l (o, r) -> EBin o l r)
+
+tupleOr :: ([a] -> b) -> (a -> b) -> a -> [a] -> b
+tupleOr _ one x [] = one x
+tupleOr many _ x xs = many (x : xs)
+
+decodeEscapes :: Text -> Text
+decodeEscapes = T.pack . go . T.unpack
+  where
+    go = \case
+      '\\' : 'u' : '{' : rest ->
+        let (h, rest') = span isHexDigit rest
+         in case readHex h of
+              [(n, "")] | n <= 0x10FFFF && (n < 0xD800 || n > 0xDFFF) -> chr n : go (drop 1 rest')
+              _ -> go (drop 1 rest')
+      '\\' : c : rest -> esc c : go rest
+      c : rest -> c : go rest
+      [] -> []
+    esc = \case
+      'n' -> '\n'
+      't' -> '\t'
+      c -> c
+
+charFromRaw :: Text -> Char
+charFromRaw t = case T.unpack (decodeEscapes t) of
+  [c] -> c
+  _ -> '\xFFFD'
+
+encTyParam :: TyParam -> Text
+encTyParam (TyParam n mt) = jObj [("name", jStr n), ("ty", jNull encType mt)]
+
+encConstraint :: ConstraintE -> Text
+encConstraint (ConstraintE c args) = jObj [("class", jStr c), ("args", jArr (map encType args))]
+
+encReq :: ReqE -> Text
+encReq (ReqE k args) = jObj [("kind", jStr k), ("args", jArr (map jStr args))]
+
+encRow :: RowE -> Text
+encRow (RowE rs t) = jObj [("reqs", jArr (map encReq rs)), ("tail", jNull jStr t)]
+
+encType :: TypeE -> Text
+encType = \case
+  TVar v -> jObj [("kind", jStr "var"), ("name", jStr v)]
+  TCon (QName _ c) args -> jObj [("kind", jStr "con"), ("name", jStr c), ("args", jArr (map encType args))]
+  TFun a mr b -> jObj [("kind", jStr "fun"), ("from", encType a), ("row", jNull encRow mr), ("to", encType b)]
+  TPi n p r -> jObj [("kind", jStr "pi"), ("name", jStr n), ("param_ty", encType p), ("ret_ty", encType r)]
+  TRefine n b p -> jObj [("kind", jStr "refine"), ("name", jStr n), ("base", encType b), ("pred", encExpr p)]
+  TTuple ts -> jObj [("kind", jStr "tuple"), ("elems", jArr (map encType ts))]
+  TNamed n t -> jObj [("kind", jStr "named"), ("name", jStr n), ("ty", encType t)]
+  TExpr e -> jObj [("kind", jStr "texpr"), ("expr", encExpr e)]
+
+encFieldDecl :: FieldDecl -> Text
+encFieldDecl (FieldDecl mn t) = jObj [("name", jNull jStr mn), ("ty", encType t)]
+
+encConDecl :: ConDecl -> Text
+encConDecl (ConDecl n fs ret) = jObj [("name", jStr n), ("fields", jArr (map encFieldDecl fs)), ("ret", jNull encType ret)]
+
+encMethodSig :: MethodSig -> Text
+encMethodSig (MethodSig n _ _ t) = jObj [("name", jStr n), ("ty", encType t)]
+
+encPat :: Pat -> Text
+encPat = \case
+  PWild -> jObj [("kind", jStr "wild")]
+  PVar n -> jObj [("kind", jStr "var"), ("name", jStr n)]
+  PNum v -> jObj [("kind", jStr "num"), ("val", jStr v)]
+  PStr s -> jObj [("kind", jStr "str"), ("val", jStr s)]
+  PChar c -> jObj [("kind", jStr "char"), ("val", jStr (T.singleton c))]
+  PCon (QName m c) ps -> jObj [("kind", jStr "con"), ("mod", jNull jStr m), ("name", jStr c), ("args", jArr (map encPat ps))]
+  PCons h t -> jObj [("kind", jStr "cons"), ("head", encPat h), ("tail", encPat t)]
+  PList ps -> jObj [("kind", jStr "list"), ("elems", jArr (map encPat ps))]
+  PTuple ps -> jObj [("kind", jStr "tuple"), ("elems", jArr (map encPat ps))]
+  PRec (QName m c) fs -> jObj [("kind", jStr "rec"), ("mod", jNull jStr m), ("name", jStr c), ("fields", jArr [jObj [("name", jStr k), ("pat", encPat p)] | (k, p) <- fs])]
+
+encBinding :: Binding -> Text
+encBinding = \case
+  BSig p n cs r t -> jObj [("kind", jStr "sig"), ("pub", jBool p), ("name", jStr n), ("constraints", jArr (map encConstraint cs)), ("row", jNull encRow r), ("ty", encType t)]
+  BEq q -> encEq q
+
+encRhs :: Rhs -> Text
+encRhs = \case
+  Plain e -> jObj [("kind", jStr "plain"), ("expr", encExpr e)]
+  Guarded gs -> jObj [("kind", jStr "guarded"), ("guards", jArr [jObj [("cond", jNull encExpr mc), ("body", encExpr b), ("wheres", jArr (map encBinding ws))] | (mc, b, ws) <- gs])]
+
+encEq :: Equation -> Text
+encEq (Equation n ps r ws) =
+  jObj [("kind", jStr "eq"), ("name", jStr n), ("pats", jArr (map encPat ps)), ("rhs", encRhs r), ("wheres", jArr (map encBinding ws))]
+
+encAlt :: Alt -> Text
+encAlt (Alt p r ws) =
+  jObj [("pat", encPat p), ("rhs", encRhs r), ("wheres", jArr (map encBinding ws))]
+
+encHandler :: HandlerClause -> Text
+encHandler (HandlerClause op ps body) =
+  jObj [("op", jStr op), ("pats", jArr (map encPat ps)), ("body", encExpr body)]
+
+encRetClause :: ReturnClause -> Text
+encRetClause (ReturnClause p b) =
+  jObj [("pat", encPat p), ("body", encExpr b)]
+
+encExpr :: Expr -> Text
+encExpr = \case
+  EVar (QName m n) -> jObj [("kind", jStr "var"), ("mod", jNull jStr m), ("name", jStr n)]
+  ECon (QName m c) -> jObj [("kind", jStr "con"), ("mod", jNull jStr m), ("name", jStr c)]
+  ENum v -> jObj [("kind", jStr "num"), ("val", jStr v)]
+  EStr s -> jObj [("kind", jStr "str"), ("val", jStr s)]
+  EChar c -> jObj [("kind", jStr "char"), ("val", jStr (T.singleton c))]
+  ESymbol s -> jObj [("kind", jStr "symbol"), ("val", jStr s)]
+  ENeg e -> jObj [("kind", jStr "neg"), ("expr", encExpr e)]
+  EBin op l r -> jObj [("kind", jStr "bin"), ("op", jStr op), ("left", encExpr l), ("right", encExpr r)]
+  EApp f as -> jObj [("kind", jStr "app"), ("fn", encExpr f), ("args", jArr (map encExpr as))]
+  ETernary c a b -> jObj [("kind", jStr "ternary"), ("cond", encExpr c), ("then", encExpr a), ("else", encExpr b)]
+  ECase s as -> jObj [("kind", jStr "case"), ("scrutinee", encExpr s), ("alts", jArr (map encAlt as))]
+  EList es -> jObj [("kind", jStr "list"), ("elems", jArr (map encExpr es))]
+  ETuple es -> jObj [("kind", jStr "tuple"), ("elems", jArr (map encExpr es))]
+  ERecord (QName m c) fs -> jObj [("kind", jStr "rec"), ("mod", jNull jStr m), ("name", jStr c), ("fields", jArr [jObj [("name", jStr k), ("expr", encExpr e)] | (k, e) <- fs])]
+  EPerform me op as -> jObj [("kind", jStr "perform"), ("eff", jNull jStr me), ("op", jStr op), ("args", jArr (map encExpr as))]
+  EHandle b hs mr -> jObj [("kind", jStr "handle"), ("body", encExpr b), ("handlers", jArr (map encHandler hs)), ("ret", jNull encRetClause mr)]
+  EResume e -> jObj [("kind", jStr "resume"), ("arg", encExpr e)]
+  EAssume p b -> jObj [("kind", jStr "assume"), ("pred", encExpr p), ("body", encExpr b)]
+
+encDecl :: Decl -> Text
+encDecl = \case
+  DImport p -> jObj [("kind", jStr "import"), ("path", jStr p)]
+  DData p n ps cs -> jObj [("kind", jStr "data"), ("pub", jBool p), ("name", jStr n), ("params", jArr (map encTyParam ps)), ("ctors", jArr (map encConDecl cs))]
+  DType p n ps t -> jObj [("kind", jStr "type"), ("pub", jBool p), ("name", jStr n), ("params", jArr (map encTyParam ps)), ("ty", encType t)]
+  DClass p n ps ms -> jObj [("kind", jStr "class"), ("pub", jBool p), ("name", jStr n), ("params", jArr (map encTyParam ps)), ("methods", jArr (map encMethodSig ms))]
+  DInstance c ts cs ms -> jObj [("kind", jStr "instance"), ("class", jStr c), ("args", jArr (map encType ts)), ("constraints", jArr (map encConstraint cs)), ("methods", jArr (map encEq ms))]
+  DEffect p n ps os -> jObj [("kind", jStr "effect"), ("pub", jBool p), ("name", jStr n), ("params", jArr (map encTyParam ps)), ("ops", jArr (map encMethodSig os))]
+  DSig p n cs r t -> jObj [("kind", jStr "sig"), ("pub", jBool p), ("name", jStr n), ("constraints", jArr (map encConstraint cs)), ("row", jNull encRow r), ("ty", encType t)]
+  DEq q -> encEq q
+
+encModule :: [Decl] -> JsonOut
+encModule ds = JsonOut (jObj [("decls", jArr (map encDecl ds))])
+}%
+
+Module :: JsonOut
+Module <- SpH ds:Items<Decl> !. { encModule ds }
+
+Items<p :: a> :: [a]
+Items<p> <- Sep? x:p xs:(Sep p)* Sep? { x : xs }
+          / Sep? { [] }
+
+Sep :: ()
+Sep <- (SepNl SpH)+ { () }
+
+SepNl :: ()
+SepNl <- '\n' { () }
+
+Decl :: Decl
+Decl <- Import
+      / Data
+      / TypeAlias
+      / ClassDecl
+      / InstanceDecl
+      / EffectDecl
+      / Signature
+      / q:Equation { DEq q }
+
+Import :: Decl
+Import <- KS<'import'>(False) p:StrLit(False) { DImport p }
+
+Data :: Decl
+Data <- p:PubOpt KS<'data'>(False) n:ConName(False) ps:TyParam(False)* EqS c:ConDecl cs:(DataBarS ConDecl)* { DData p n ps (c : cs) }
+
+PubOpt :: Bool
+PubOpt <- KS<'pub'>(False) { True } / '' { False }
+
+TyParam(nl :: Bool) :: TyParam
+TyParam <- OpenParenS n:VarName(True) DColonS t:Type(True) CloseParenS(nl) { TyParam n (Just t) }
+         / n:VarName(nl) { TyParam n Nothing }
+
+TypeAlias :: Decl
+TypeAlias <- p:PubOpt KS<'type'>(False) n:ConName(False) ps:TyParam(False)* EqS t:Type(False) { DType p n ps t }
+
+ClassDecl :: Decl
+ClassDecl <- p:PubOpt KS<'class'>(False) n:ConName(False) ps:TyParam(False)* WhereOpt OpenBlockS ms:Items<MethodSig> CloseBlockS(False) { DClass p n ps ms }
+
+WhereOpt :: ()
+WhereOpt <- KS<'where'>(False) { () } / '' { () }
+
+MethodSig :: MethodSig
+MethodSig <- n:VarName(False) DColonS cs:ConstraintsOpt r:LeadRow t:Type(False) { MethodSig n cs r t }
+
+InstanceDecl :: Decl
+InstanceDecl <- KS<'instance'>(False) cs:ConstraintsOpt c:ConName(False) ts:AType(False)+ WhereOpt OpenBlockS ms:Items<Equation> CloseBlockS(False) { DInstance c ts cs ms }
+
+EffectDecl :: Decl
+EffectDecl <- p:PubOpt KS<'effect'>(False) n:ConName(False) ps:TyParam(False)* WhereOpt OpenBlockS os:Items<MethodSig> CloseBlockS(False) { DEffect p n ps os }
+
+ConDecl :: ConDecl
+ConDecl <- n:ConName(False) OpenRecS f:FieldDecl fs:(CommaS FieldDecl)* CloseRecS(False) r:ConRetOpt { ConDecl n (f : fs) r }
+         / n:ConName(False) ts:AType(False)* r:ConRetOpt { ConDecl n (map (FieldDecl Nothing) ts) r }
+
+ConRetOpt :: Maybe TypeE
+ConRetOpt <- DColonS t:Type(False) { Just t } / '' { Nothing }
+
+FieldDecl :: FieldDecl
+FieldDecl <- n:VarName(True) DColonS t:Type(True) { FieldDecl (Just n) t }
+
+Signature :: Decl
+Signature <- p:SigPub n:VarName(False) DColonS cs:ConstraintsOpt r:LeadRow t:Type(False) { DSig p n cs r t }
+
+SigPub :: Bool
+SigPub <- KS<'pub'>(False) KindWordOpt StrLitOpt { True }
+        / '' { False }
+
+KindWordOpt :: ()
+KindWordOpt <- (KS<'inline'>(False) / KS<'block'>(False) / KS<'filter'>(False) / KS<'fn'>(False)) { () }
+             / '' { () }
+
+StrLitOpt :: ()
+StrLitOpt <- StrLit(False) { () } / '' { () }
+
+ConstraintsOpt :: [ConstraintE]
+ConstraintsOpt <- OpenParenS c:Constraint cs:(CommaS Constraint)* CloseParenS(False) FatArrowS { c : cs }
+                / c:Constraint FatArrowS { [c] }
+                / '' { [] }
+
+Constraint :: ConstraintE
+Constraint <- c:ConName(True) as:AType(True)+ { ConstraintE c as }
+
+LocalSignature :: Binding
+LocalSignature <- n:VarName(False) DColonS cs:ConstraintsOpt r:LeadRow t:Type(False) { BSig False n cs r t }
+
+Equation :: Equation
+Equation <- n:VarName(False) ps:APat(False)* r:Rhs ws:Where* { Equation n ps r (concat ws) }
+
+Rhs :: Rhs
+Rhs <- EqS e:Expr(False) { Plain e }
+     / gs:GuardEq+ { Guarded gs }
+
+GuardEq :: (Maybe Expr, Expr, [Binding])
+GuardEq <- GuardBarS c:GuardCond EqS e:Expr(False) ws:Where* { (c, e, concat ws) }
+
+GuardCond :: Maybe Expr
+GuardCond <- KS<'otherwise'>(False) { Nothing }
+           / e:Expr(False) { Just e }
+
+Where :: [Binding]
+Where <- WhereS OpenBlockS bs:Items<Binding> CloseBlockS(False) { bs }
+
+Binding :: Binding
+Binding <- LocalSignature
+         / q:Equation { BEq q }
+
+# --- types (extended with Pi types, refinements, and type-level exprs)
+
+Type(nl :: Bool) :: TypeE
+Type <- OpenParenS n:VarName(True) DColonS pt:Type(True) CloseParenS(nl) ArrowS rt:Type(nl) { TPi n pt rt }
+      / a:BType(nl) ArrowS r:ArrowRow(nl) b:Type(nl) { TFun a r b }
+      / BType(nl)
+
+LeadRow :: Maybe RowE
+LeadRow <- r:Row(False) { Just r }
+         / '' { Nothing }
+
+ArrowRow(nl :: Bool) :: Maybe RowE
+ArrowRow <- r:Row(nl) { Just r }
+          / v:VarName(nl) &AType(nl) { Just (RowE [] (Just v)) }
+          / '' { Nothing }
+
+Row(nl :: Bool) :: RowE
+Row <- RowOpen SpN rs:CommaList<Req> t:RowTail RowClose Sp(nl) { RowE rs t }
+
+RowOpen :: ()
+RowOpen <- '<' { () }
+
+RowClose :: ()
+RowClose <- '>' { () }
+
+RowTail :: Maybe Text
+RowTail <- '|' SpN v:VarName(True) { Just v }
+         / '' { Nothing }
+
+Req :: ReqE
+Req <- k:ConOrVarName(True) as:StrLit(True)* { ReqE k as }
+
+ConOrVarName(nl :: Bool) :: Text
+ConOrVarName <- ConName(nl) / VarName(nl)
+
+BType(nl :: Bool) :: TypeE
+BType <- c:TyCon(nl) as:AType(nl)+ { TCon c as }
+       / AType(nl)
+
+AType(nl :: Bool) :: TypeE
+AType <- OpenParenS CloseParenS(nl) { TCon (QName Nothing "Unit") [] }
+       / OpenRecS n:VarName(True) DColonS b:Type(True) GuardBarS p:Expr(True) CloseRecS(nl) { TRefine n b p }
+       / OpenParenS n:ArgNameE DColonS t:Type(True) DefaultOpt CloseParenS(nl) { TNamed n t }
+       / c:TyCon(nl) { TCon c [] }
+       / v:VarName(nl) { TVar v }
+       / n:NumLit(nl) { TExpr (ENum n) }
+       / OpenParenS e:TypeLevelBin CloseParenS(nl) { TExpr e }
+       / OpenParenS t:Type(True) ts:(CommaS Type(True))* CloseParenS(nl) { tupleOr TTuple id t ts }
+
+TypeLevelBin :: Expr
+TypeLevelBin <- l:Atom(True) o:TypeBinOp r:AddE(True) { EBin o l r }
+
+TypeBinOp :: Text
+TypeBinOp <- SpN '+' !'+' SpN { "+" }
+           / SpN '-' !('-' / '>') SpN { "-" }
+           / SpN '*' !'*' SpN { "*" }
+
+TyCon(nl :: Bool) :: QName
+TyCon <- q:QualCon Sp(nl) { q }
+       / c:ConName(nl) { QName Nothing c }
+
+ArgNameE :: Text
+ArgNameE <- VarName(True) / StrLit(True)
+
+DefaultOpt :: ()
+DefaultOpt <- EqS Expr(True) { () } / '' { () }
+
+# --- patterns
+
+Pat(nl :: Bool) :: Pat
+Pat <- h:PApp(nl) ColonS t:Pat(nl) { PCons h t }
+     / PApp(nl)
+
+PApp(nl :: Bool) :: Pat
+PApp <- c:ConRef(nl) as:APat(nl)+ { PCon c as }
+      / APat(nl)
+
+APat(nl :: Bool) :: Pat
+APat <- OpenParenS CloseParenS(nl) { PCon (QName Nothing "Unit") [] }
+      / WildS(nl) { PWild }
+      / n:VarName(nl) { PVar n }
+      / n:NumLit(nl) { PNum n }
+      / MinusS(False) n:NumLit(nl) { PNum ("-" <> n) }
+      / s:StrLit(nl) { PStr s }
+      / c:CharLit(nl) { PChar c }
+      / OpenBracketS ps:CommaList<Pat(True)> CloseBracketS(nl) { PList ps }
+      / c:ConRef(False) OpenRecS fs:CommaList<FieldPat> CloseRecS(nl) { PRec c fs }
+      / c:ConRef(nl) { PCon c [] }
+      / OpenParenS p:Pat(True) ps:(CommaS Pat(True))* CloseParenS(nl) { tupleOr PTuple id p ps }
+
+FieldPat :: (Text, Pat)
+FieldPat <- n:VarName(True) EqS p:Pat(True) { (n, p) }
+
+CommaList<p :: a> :: [a]
+CommaList<p> <- x:p xs:(CommaS p)* { x : xs }
+              / '' { [] }
+
+# --- expressions
+
+Expr(nl :: Bool) :: Expr
+Expr <- Handle(nl)
+      / Assume(nl)
+      / Case(nl)
+      / Ternary(nl)
+
+Handle(nl :: Bool) :: Expr
+Handle <- KS<'handle'>(nl) b:Expr(True) KS<'with'>(False) OpenBlockS cs:Items<HandlerItem> CloseBlockS(nl) { EHandle b [h | Left h <- cs] (case [r | Right r <- cs] of { (r:_) -> Just r; [] -> Nothing }) }
+
+HandlerItem :: Either HandlerClause ReturnClause
+HandlerItem <- KS<'return'>(False) p:APat(False) ArrowS e:Expr(False) { Right (ReturnClause p e) }
+             / op:VarName(False) ps:APat(False)* ArrowS e:Expr(False) { Left (HandlerClause op ps e) }
+
+Assume(nl :: Bool) :: Expr
+Assume <- KS<'assume'>(nl) p:Or(True, True) KS<'in'>(False) b:Expr(nl) { EAssume p b }
+
+Case(nl :: Bool) :: Expr
+Case <- KS<'case'>(nl) e:Expr(nl) KS<'of'>(False) OpenBlockS as:Items<Alt> CloseBlockS(nl) { ECase e as }
+
+Alt :: Alt
+Alt <- p:Pat(False) r:AltRhs ws:Where* { Alt p r (concat ws) }
+
+AltRhs :: Rhs
+AltRhs <- ArrowS e:Expr(False) { Plain e }
+        / gs:GuardAlt+ { Guarded gs }
+
+GuardAlt :: (Maybe Expr, Expr, [Binding])
+GuardAlt <- GuardBarS c:GuardCond ArrowS e:Expr(False) ws:Where* { (c, e, concat ws) }
+
+Ternary(nl :: Bool) :: Expr
+Ternary <- c:Or(nl, True) QuestionS a:TrueBranch(nl) ColonS b:Expr(nl) { ETernary c a b }
+         / Or(nl, True)
+
+TrueBranch(nl :: Bool) :: Expr
+TrueBranch <- Case(nl)
+            / Or(nl, False)
+
+Or(nl :: Bool, cons :: Bool) :: Expr
+Or <- l:And(nl, cons) OrOpS r:Or(nl, cons) { EBin "||" l r }
+    / And(nl, cons)
+
+And(nl :: Bool, cons :: Bool) :: Expr
+And <- l:Cmp(nl, cons) AndOpS r:And(nl, cons) { EBin "&&" l r }
+     / Cmp(nl, cons)
+
+Cmp(nl :: Bool, cons :: Bool) :: Expr
+Cmp <- l:Append(nl, cons) o:CmpOp r:Append(nl, cons) { EBin o l r }
+     / Append(nl, cons)
+
+Append(nl :: Bool, cons :: Bool) :: Expr
+Append <- l:AddE(nl) o:AppendOp(cons) r:Append(nl, cons) { EBin o l r }
+        / AddE(nl)
+
+AppendOp(cons :: Bool) :: Text
+AppendOp <- AppendOpS { "++" }
+          / &{ cons } ColonS { ":" }
+
+AddE(nl :: Bool) :: Expr
+AddE <- l:MulE(nl) rs:AddTail(nl)* { leftAssoc l rs }
+
+AddTail(nl :: Bool) :: (Text, Expr)
+AddTail <- o:AddOp e:MulE(nl) { (o, e) }
+
+AddOp :: Text
+AddOp <- SpN '+' !'+' SpN { "+" }
+       / '-' !('-' / '>') SpN { "-" }
+
+MulE(nl :: Bool) :: Expr
+MulE <- l:Unary(nl) rs:MulTail(nl)* { leftAssoc l rs }
+
+MulTail(nl :: Bool) :: (Text, Expr)
+MulTail <- o:MulOp e:Unary(nl) { (o, e) }
+
+MulOp :: Text
+MulOp <- SpN '*' !'*' SpN { "*" }
+       / SpN '/' !'=' SpN { "/" }
+       / SpN '%' SpN { "%" }
+
+Unary(nl :: Bool) :: Expr
+Unary <- MinusS(nl) e:Unary(nl) { ENeg e }
+       / PowE(nl)
+
+PowE(nl :: Bool) :: Expr
+PowE <- b:App(nl) PowOpS e:Unary(nl) { EBin "**" b e }
+      / App(nl)
+
+CmpOp :: Text
+CmpOp <- SpN '==' SpN { "==" }
+       / SpN '/=' SpN { "/=" }
+       / SpN '<=' SpN { "<=" }
+       / SpN '>=' SpN { ">=" }
+       / SpN '<' SpN { "<" }
+       / SpN '>' SpN { ">" }
+
+App(nl :: Bool) :: Expr
+App <- KS<'perform'>(nl) q:QualVar(nl) as:Atom(nl)* { let QName m n = q in EPerform m n as }
+     / KS<'perform'>(nl) op:VarName(nl) as:Atom(nl)* { EPerform Nothing op as }
+     / KS<'resume'>(nl) e:Atom(nl) { EResume e }
+     / s:SymbolLit(nl) { ESymbol s }
+     / f:Atom(nl) as:Atom(nl)* { apps f as }
+
+Atom(nl :: Bool) :: Expr
+Atom <- OpenParenS CloseParenS(nl) { ECon (QName Nothing "Unit") }
+      / OpenParenS e:Expr(True) es:(CommaS Expr(True))* CloseParenS(nl) { tupleOr ETuple id e es }
+      / OpenBracketS es:CommaList<Expr(True)> CloseBracketS(nl) { EList es }
+      / n:NumLit(nl) { ENum n }
+      / s:StrLit(nl) { EStr s }
+      / c:CharLit(nl) { EChar c }
+      / v:QualVar(nl) { EVar v }
+      / v:VarName(nl) { EVar (QName Nothing v) }
+      / c:ConRef(False) OpenRecS fs:CommaList<FieldExpr> CloseRecS(nl) { ERecord c fs }
+      / c:ConRef(nl) { ECon c }
+
+FieldExpr :: (Text, Expr)
+FieldExpr <- n:VarName(True) EqS e:Expr(True) { (n, e) }
+
+# --- names
+
+IdChar :: ()
+IdChar <- [A-Za-z0-9_] { () }
+
+VarName(nl :: Bool) :: Text
+VarName <- w:VarTok Sp(nl) { w }
+
+VarTok :: Text
+VarTok <- w:$([a-z_] IdChar*) &{ w /= "_" && w `notElem` reservedWords } { w }
+
+ConName(nl :: Bool) :: Text
+ConName <- c:ConTok Sp(nl) { c }
+
+ConTok :: Text
+ConTok <- w:$([A-Z] IdChar*) !'.' { w }
+
+ConRef(nl :: Bool) :: QName
+ConRef <- q:QualCon Sp(nl) { q }
+        / c:ConName(nl) { QName Nothing c }
+
+QualCon :: QName
+QualCon <- m:$([A-Z] IdChar*) '.' c:$([A-Z] IdChar*) { QName (Just m) c }
+
+QualVar(nl :: Bool) :: QName
+QualVar <- q:QualVarTok Sp(nl) { q }
+
+QualVarTok :: QName
+QualVarTok <- m:$([A-Z] IdChar*) '.' v:$([a-z_] IdChar*) &{ v /= "_" && v `notElem` reservedWords } { QName (Just m) v }
+
+# --- literals
+
+NumLit(nl :: Bool) :: Text
+NumLit <- n:NumTok Sp(nl) { n }
+
+NumTok :: Text
+NumTok <- t:$([0-9]+ ('.' [0-9]+)? ('e' [+\-]? [0-9]+)?) !IdChar { t }
+
+SymbolLit(nl :: Bool) :: Text
+SymbolLit <- s:SymbolTok Sp(nl) { s }
+
+SymbolTok :: Text
+SymbolTok <- ':' s:StrTok { s }
+           / ':' n:$([a-zA-Z_] [a-zA-Z0-9_\-]*) { n }
+
+StrLit(nl :: Bool) :: Text
+StrLit <- s:StrTok Sp(nl) { s }
+
+StrTok :: Text
+StrTok <- '"' cs:$StrChar* '"' { decodeEscapes cs }
+
+StrChar :: ()
+StrChar <- Escape
+         / !["\\\n] . { () }
+
+Escape :: ()
+Escape <- '\\' ["'\\nt] { () }
+        / '\\u{' [0-9A-Fa-f]+ '}' { () }
+
+CharLit(nl :: Bool) :: Char
+CharLit <- c:CharTok Sp(nl) { c }
+
+CharTok :: Char
+CharTok <- '\'' c:$(Escape / !['\\\n] .) '\'' { charFromRaw c }
+
+# --- symbols, each followed by white space
+
+KS<w>(nl :: Bool) :: ()
+KS<w> <- w !IdChar Sp(nl) { () }
+
+WhereS :: ()
+WhereS <- SpN 'where' !IdChar SpH { () }
+
+OpenBlockS :: ()
+OpenBlockS <- '{' SpH { () }
+
+CloseBlockS(nl :: Bool) :: ()
+CloseBlockS <- '}' Sp(nl) { () }
+
+OpenRecS :: ()
+OpenRecS <- '{' SpN { () }
+
+CloseRecS(nl :: Bool) :: ()
+CloseRecS <- '}' Sp(nl) { () }
+
+GuardBarS :: ()
+GuardBarS <- SpN '|' !'|' SpH { () }
+
+DataBarS :: ()
+DataBarS <- SpN '|' !'|' SpH { () }
+
+OpenParenS :: ()
+OpenParenS <- '(' SpN { () }
+
+CloseParenS(nl :: Bool) :: ()
+CloseParenS <- ')' Sp(nl) { () }
+
+OpenBracketS :: ()
+OpenBracketS <- '[' SpN { () }
+
+CloseBracketS(nl :: Bool) :: ()
+CloseBracketS <- ']' Sp(nl) { () }
+
+CommaS :: ()
+CommaS <- ',' SpN { () }
+
+EqS :: ()
+EqS <- '=' !('=' / '>') SpN { () }
+
+FatArrowS :: ()
+FatArrowS <- SpN '=>' SpN { () }
+
+DColonS :: ()
+DColonS <- '::' SpN { () }
+
+ColonS :: ()
+ColonS <- SpN ':' !':' SpN { () }
+
+QuestionS :: ()
+QuestionS <- SpN '?' SpN { () }
+
+ArrowS :: ()
+ArrowS <- SpN '->' SpN { () }
+
+MinusS(nl :: Bool) :: ()
+MinusS <- '-' !('-' / '>') Sp(nl) { () }
+
+WildS(nl :: Bool) :: ()
+WildS <- '_' !IdChar Sp(nl) { () }
+
+OrOpS :: ()
+OrOpS <- SpN '||' SpN { () }
+
+AndOpS :: ()
+AndOpS <- SpN '&&' SpN { () }
+
+AppendOpS :: ()
+AppendOpS <- SpN '++' SpN { () }
+
+PowOpS :: ()
+PowOpS <- SpN '**' SpN { () }
+
+# --- white space
+
+Sp(nl :: Bool) :: ()
+Sp <- &{ nl } SpN { () }
+    / SpH { () }
+
+SpH :: ()
+SpH <- (Ws / Comment)* { () }
+
+SpN :: ()
+SpN <- (Ws / Nl / Comment)* { () }
+
+Ws :: ()
+Ws <- [ \t]+ { () }
+
+Nl :: ()
+Nl <- '\n' { () }
+
+Comment :: ()
+Comment <- '--' (!'\n' .)* { () }

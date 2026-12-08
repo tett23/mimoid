@@ -1,0 +1,1460 @@
+use super::{
+    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RelocKind, RelocTarget, RodataPool,
+    TAG_CLOSURE, TAG_STRING,
+};
+use crate::mcore::{LowerError, PrimOp};
+use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+use std::collections::BTreeMap;
+
+const RAX: u8 = 0;
+const RCX: u8 = 1;
+const RDX: u8 = 2;
+const RSP: u8 = 4;
+const RBP: u8 = 5;
+const RSI: u8 = 6;
+const RDI: u8 = 7;
+const R8: u8 = 8;
+const R9: u8 = 9;
+const R10: u8 = 10;
+const R11: u8 = 11;
+
+const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+
+#[derive(Debug, Clone, Copy)]
+enum Cc {
+    E = 0x04,
+    Ne = 0x05,
+    B = 0x02,
+    A = 0x07,
+    L = 0x0C,
+    Ge = 0x0D,
+    Le = 0x0E,
+    G = 0x0F,
+}
+
+#[derive(Default)]
+struct X64Asm {
+    code: Vec<u8>,
+    relocs: Vec<NativeReloc>,
+    labels: BTreeMap<usize, usize>,
+    fixups: Vec<(usize, usize)>,
+    next_label: usize,
+}
+
+impl X64Asm {
+    fn pos(&self) -> usize {
+        self.code.len()
+    }
+
+    fn new_label(&mut self) -> usize {
+        let id = self.next_label;
+        self.next_label += 1;
+        id
+    }
+
+    fn bind(&mut self, label: usize) {
+        self.labels.insert(label, self.code.len());
+    }
+
+    fn resolve_fixups(&mut self) -> Result<(), LowerError> {
+        for (disp_off, label) in &self.fixups {
+            let target = *self
+                .labels
+                .get(label)
+                .ok_or_else(|| LowerError::new("unresolved x86_64 label"))?;
+            let rel = (target as isize) - (*disp_off as isize + 4);
+            self.code[*disp_off..*disp_off + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+        }
+        self.fixups.clear();
+        Ok(())
+    }
+
+    fn rex(&mut self, w: u8, r: u8, x: u8, b: u8) {
+        let byte = 0x40 | (w << 3) | ((r >> 3) << 2) | ((x >> 3) << 1) | (b >> 3);
+        if byte != 0x40 {
+            self.code.push(byte);
+        }
+    }
+
+    fn rex_w(&mut self, r: u8, b: u8) {
+        self.rex(1, r, 0, b);
+    }
+
+    fn prologue(&mut self, frame_size: u32) {
+        self.code.push(0x55); // push rbp
+        self.code.extend_from_slice(&[0x48, 0x89, 0xE5]); // mov rbp, rsp
+        if frame_size > 0 {
+            self.code.extend_from_slice(&[0x48, 0x81, 0xEC]); // sub rsp, imm32
+            self.code.extend_from_slice(&frame_size.to_le_bytes());
+        }
+    }
+
+    fn epilogue(&mut self) {
+        self.code.extend_from_slice(&[0x48, 0x89, 0xEC]); // mov rsp, rbp
+        self.code.push(0x5D); // pop rbp
+    }
+
+    fn ret(&mut self) {
+        self.code.push(0xC3);
+    }
+
+    fn ud2(&mut self) {
+        self.code.extend_from_slice(&[0x0F, 0x0B]);
+    }
+
+    fn syscall(&mut self) {
+        self.code.extend_from_slice(&[0x0F, 0x05]);
+    }
+
+    fn mov_rr(&mut self, dst: u8, src: u8) {
+        self.rex_w(src, dst);
+        self.code.push(0x89);
+        self.code.push(0xC0 | ((src & 7) << 3) | (dst & 7));
+    }
+
+    fn mov_ri64(&mut self, dst: u8, val: i64) {
+        if let Ok(v32) = i32::try_from(val) {
+            self.rex_w(0, dst);
+            self.code.push(0xC7);
+            self.code.push(0xC0 | (dst & 7));
+            self.code.extend_from_slice(&v32.to_le_bytes());
+        } else {
+            self.rex_w(0, dst);
+            self.code.push(0xB8 | (dst & 7));
+            self.code.extend_from_slice(&(val as u64).to_le_bytes());
+        }
+    }
+
+    fn alu_rr(&mut self, opcode: u8, dst: u8, src: u8) {
+        self.rex_w(src, dst);
+        self.code.push(opcode);
+        self.code.push(0xC0 | ((src & 7) << 3) | (dst & 7));
+    }
+
+    fn add_rr(&mut self, dst: u8, src: u8) {
+        self.alu_rr(0x01, dst, src);
+    }
+
+    fn sub_rr(&mut self, dst: u8, src: u8) {
+        self.alu_rr(0x29, dst, src);
+    }
+
+    fn cmp_rr(&mut self, lhs: u8, rhs: u8) {
+        self.alu_rr(0x39, lhs, rhs);
+    }
+
+    fn and_rr(&mut self, dst: u8, src: u8) {
+        self.alu_rr(0x21, dst, src);
+    }
+
+    fn add_ri32(&mut self, dst: u8, imm: i32) {
+        self.rex_w(0, dst);
+        self.code.push(0x81);
+        self.code.push(0xC0 | (dst & 7));
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn sub_ri32(&mut self, dst: u8, imm: i32) {
+        self.rex_w(0, dst);
+        self.code.push(0x81);
+        self.code.push(0xE8 | (dst & 7));
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn cmp_ri32(&mut self, lhs: u8, imm: i32) {
+        self.rex_w(0, lhs);
+        self.code.push(0x81);
+        self.code.push(0xF8 | (lhs & 7));
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn test_rr(&mut self, a: u8, b: u8) {
+        self.rex_w(b, a);
+        self.code.push(0x85);
+        self.code.push(0xC0 | ((b & 7) << 3) | (a & 7));
+    }
+
+    fn neg_r(&mut self, dst: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xF7);
+        self.code.push(0xD8 | (dst & 7));
+    }
+
+    fn shl_ri(&mut self, dst: u8, shift: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xC1);
+        self.code.push(0xE0 | (dst & 7));
+        self.code.push(shift);
+    }
+
+    fn shr_ri(&mut self, dst: u8, shift: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xC1);
+        self.code.push(0xE8 | (dst & 7));
+        self.code.push(shift);
+    }
+
+    fn imul_rr(&mut self, dst: u8, src: u8) {
+        self.rex_w(dst, src);
+        self.code.extend_from_slice(&[0x0F, 0xAF]);
+        self.code.push(0xC0 | ((dst & 7) << 3) | (src & 7));
+    }
+
+    fn idiv_r(&mut self, src: u8) {
+        self.code.extend_from_slice(&[0x48, 0x99]); // cqo
+        self.rex_w(0, src);
+        self.code.push(0xF7);
+        self.code.push(0xF8 | (src & 7));
+    }
+
+    fn udiv_r(&mut self, src: u8) {
+        self.code.extend_from_slice(&[0x31, 0xD2]); // xor edx, edx
+        self.rex_w(0, src);
+        self.code.push(0xF7);
+        self.code.push(0xF0 | (src & 7));
+    }
+
+    fn setcc_rax(&mut self, cc: Cc) {
+        self.code
+            .extend_from_slice(&[0x0F, 0x90 | (cc as u8), 0xC0]); // setcc al
+        self.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+    }
+
+    fn cmovne_rr(&mut self, dst: u8, src: u8) {
+        self.rex_w(dst, src);
+        self.code.extend_from_slice(&[0x0F, 0x45]);
+        self.code.push(0xC0 | ((dst & 7) << 3) | (src & 7));
+    }
+
+    fn emit_modrm_disp32(&mut self, reg: u8, base: u8, disp: i32) {
+        self.code.push(0x80 | ((reg & 7) << 3) | (base & 7));
+        if (base & 7) == 4 {
+            self.code.push(0x24); // SIB for RSP/R12
+        }
+        self.code.extend_from_slice(&disp.to_le_bytes());
+    }
+
+    fn load_m64(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex_w(dst, base);
+        self.code.push(0x8B);
+        self.emit_modrm_disp32(dst, base, disp);
+    }
+
+    fn store_m64(&mut self, base: u8, disp: i32, src: u8) {
+        self.rex_w(src, base);
+        self.code.push(0x89);
+        self.emit_modrm_disp32(src, base, disp);
+    }
+
+    fn load_m32s_to_64(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex_w(dst, base);
+        self.code.push(0x63); // movsxd
+        self.emit_modrm_disp32(dst, base, disp);
+    }
+
+    fn load_m32z_to_64(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(0, dst, 0, base);
+        self.code.push(0x8B);
+        self.emit_modrm_disp32(dst, base, disp);
+    }
+
+    fn store_m32(&mut self, base: u8, disp: i32, src: u8) {
+        self.rex(0, src, 0, base);
+        self.code.push(0x89);
+        self.emit_modrm_disp32(src, base, disp);
+    }
+
+    fn load_m8z_idx(&mut self, dst: u8, base: u8, idx: u8) {
+        self.rex(0, dst, idx, base);
+        self.code.extend_from_slice(&[0x0F, 0xB6]); // movzx r32, byte [base + idx]
+        self.code.push(0x04 | ((dst & 7) << 3));
+        self.code.push(((idx & 7) << 3) | (base & 7));
+    }
+
+    fn store_m8_idx(&mut self, base: u8, idx: u8, src: u8) {
+        // Force REX if src >= 4 so SIL/DIL encode cleanly instead of AH/CH/DH/BH!
+        let mut r = 0x40;
+        if src >= 8 {
+            r |= 4;
+        }
+        if idx >= 8 {
+            r |= 2;
+        }
+        if base >= 8 {
+            r |= 1;
+        }
+        if r != 0x40 || src >= 4 {
+            self.code.push(r);
+        }
+        self.code.push(0x88);
+        self.code.push(0x04 | ((src & 7) << 3));
+        self.code.push(((idx & 7) << 3) | (base & 7));
+    }
+
+    fn store_m8_disp(&mut self, base: u8, disp: i32, src: u8) {
+        let mut r = 0x40;
+        if src >= 8 {
+            r |= 4;
+        }
+        if base >= 8 {
+            r |= 1;
+        }
+        if r != 0x40 || src >= 4 {
+            self.code.push(r);
+        }
+        self.code.push(0x88);
+        self.emit_modrm_disp32(src, base, disp);
+    }
+
+    fn jmp_label(&mut self, label: usize) {
+        self.code.push(0xE9);
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.fixups.push((disp_off, label));
+    }
+
+    fn jcc_label(&mut self, cc: Cc, label: usize) {
+        self.code.extend_from_slice(&[0x0F, 0x80 | (cc as u8)]);
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.fixups.push((disp_off, label));
+    }
+
+    fn call_sym(&mut self, sym: &str) {
+        self.code.push(0xE8);
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.relocs.push(NativeReloc {
+            offset: disp_off,
+            kind: RelocKind::X86CallRel32,
+            target: RelocTarget::Func(sym.to_owned()),
+        });
+    }
+
+    fn jmp_sym(&mut self, sym: &str) {
+        self.code.push(0xE9);
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.relocs.push(NativeReloc {
+            offset: disp_off,
+            kind: RelocKind::X86JmpRel32,
+            target: RelocTarget::Func(sym.to_owned()),
+        });
+    }
+
+    fn lea_rip(&mut self, dst: u8, target: RelocTarget) {
+        self.rex_w(dst, 0);
+        self.code.push(0x8D);
+        self.code.push(0x05 | ((dst & 7) << 3));
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.relocs.push(NativeReloc {
+            offset: disp_off,
+            kind: RelocKind::X86LeaRipRel32,
+            target,
+        });
+    }
+}
+
+pub fn emit_x86_64_program(
+    program: &SsaProgram,
+    _os: NativeOsKind,
+    as_exe: bool,
+) -> Result<NativeObject, LowerError> {
+    let rodata = RodataPool::collect(program);
+    let mut asm = X64Asm::default();
+    let mut symbols = Vec::new();
+
+    let mut fn_arities: BTreeMap<String, usize> = BTreeMap::new();
+    let mut adapter_indices: BTreeMap<String, usize> = BTreeMap::new();
+    let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
+    for f in &program.funcs {
+        fn_arities.insert(f.name.clone(), f.params.len());
+        if !f.params.is_empty() {
+            let id = adapter_funcs.len();
+            adapter_indices.insert(f.name.clone(), id);
+            adapter_funcs.push(f);
+        }
+    }
+
+    let user_sym = |name: &str| -> String {
+        if as_exe && name == "_start" {
+            "__emet_user_start".to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+
+    emit_rt_helpers(&mut asm, &mut symbols, &rodata, as_exe);
+
+    for func in &program.funcs {
+        symbols.push(NativeSymbol {
+            name: user_sym(&func.name),
+            offset: asm.pos(),
+            is_global: func.is_pub || func.name == "main",
+        });
+        emit_ssa_func(
+            &mut asm,
+            func,
+            &rodata,
+            &fn_arities,
+            &adapter_indices,
+            &user_sym,
+        )?;
+    }
+
+    for (idx, func) in adapter_funcs.iter().enumerate() {
+        symbols.push(NativeSymbol {
+            name: format!("__mimoid_adapter_{idx}"),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_closure_adapter(&mut asm, func, &user_sym(&func.name));
+    }
+    symbols.push(NativeSymbol {
+        name: "__mimoid_dispatch".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    emit_closure_dispatch(&mut asm, adapter_funcs.len());
+
+    let mut extern_imports = Vec::new();
+    let entry_offset = if as_exe {
+        let off = asm.pos();
+        symbols.push(NativeSymbol {
+            name: "_start".to_owned(),
+            offset: off,
+            is_global: true,
+        });
+        let main_zero = program
+            .funcs
+            .iter()
+            .find(|f| f.name == "main" && f.params.is_empty())
+            .map(|f| user_sym(&f.name));
+        emit_exe_entry(&mut asm, main_zero.as_deref());
+        Some(off)
+    } else {
+        extern_imports.push("calloc".to_owned());
+        None
+    };
+
+    asm.resolve_fixups()?;
+
+    Ok(NativeObject {
+        text: asm.code,
+        rodata: rodata.bytes,
+        data_size: 32,
+        symbols,
+        relocs: asm.relocs,
+        extern_imports,
+        entry_offset,
+    })
+}
+
+fn emit_rt_helpers(
+    asm: &mut X64Asm,
+    symbols: &mut Vec<NativeSymbol>,
+    rodata: &RodataPool,
+    as_exe: bool,
+) {
+    // 1. __mimoid_alloc(size: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_alloc".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.add_ri32(RDI, 7);
+    asm.shr_ri(RDI, 3);
+    asm.shl_ri(RDI, 3);
+    if !as_exe {
+        asm.mov_rr(RSI, RDI);
+        asm.mov_ri64(RDI, 1);
+        asm.jmp_sym("calloc");
+    } else {
+        asm.prologue(32);
+        asm.store_m64(RBP, -8, RDI); // save size
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RAX, R8, 8); // heap_cur
+        asm.load_m64(RCX, R8, 16); // heap_end
+        let slow = asm.new_label();
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, slow);
+        asm.mov_rr(RDX, RAX);
+        asm.add_rr(RDX, RDI);
+        asm.cmp_rr(RDX, RCX);
+        asm.jcc_label(Cc::G, slow);
+        asm.store_m64(R8, 8, RDX);
+        asm.epilogue();
+        asm.ret();
+
+        asm.bind(slow);
+        asm.mov_rr(RSI, RDI);
+        asm.mov_ri64(RCX, 16 * 1024 * 1024);
+        asm.cmp_rr(RSI, RCX);
+        let size_ok = asm.new_label();
+        asm.jcc_label(Cc::G, size_ok);
+        asm.mov_rr(RSI, RCX);
+        asm.bind(size_ok);
+        asm.store_m64(RBP, -16, RSI); // save chunk
+        asm.mov_ri64(RAX, 9); // __NR_mmap
+        asm.mov_ri64(RDI, 0);
+        asm.mov_ri64(RDX, 3); // PROT_READ | PROT_WRITE
+        asm.mov_ri64(R10, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+        asm.mov_ri64(R8, -1);
+        asm.mov_ri64(R9, 0);
+        asm.syscall();
+
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RCX, R8, 0);
+        let has_base = asm.new_label();
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::Ne, has_base);
+        asm.store_m64(R8, 0, RAX);
+        asm.bind(has_base);
+
+        asm.load_m64(RCX, RBP, -8); // size
+        asm.load_m64(RDX, RBP, -16); // chunk
+        asm.mov_rr(R9, RAX);
+        asm.add_rr(R9, RCX);
+        asm.store_m64(R8, 8, R9);
+        asm.mov_rr(R9, RAX);
+        asm.add_rr(R9, RDX);
+        asm.store_m64(R8, 16, R9);
+        asm.epilogue();
+        asm.ret();
+    }
+
+    // 2. __mimoid_is_string(val: rdi) -> rax (1 or 0)
+    symbols.push(NativeSymbol {
+        name: "__mimoid_is_string".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let not_str = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, not_str);
+    asm.mov_rr(RAX, RDI);
+    asm.mov_ri64(RCX, 7);
+    asm.and_rr(RAX, RCX);
+    asm.jcc_label(Cc::Ne, not_str);
+
+    let check_tag = asm.new_label();
+    if !rodata.bytes.is_empty() {
+        asm.lea_rip(RAX, RelocTarget::Rodata(0));
+        asm.mov_ri64(RCX, rodata.bytes.len().saturating_sub(12) as i64);
+        asm.add_rr(RCX, RAX);
+        let try_heap = asm.new_label();
+        asm.cmp_rr(RDI, RAX);
+        asm.jcc_label(Cc::B, try_heap);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::A, try_heap);
+        asm.jmp_label(check_tag);
+        asm.bind(try_heap);
+    }
+    if as_exe {
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RAX, R8, 0);
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, not_str);
+        asm.load_m64(RCX, R8, 8);
+        asm.cmp_rr(RDI, RAX);
+        asm.jcc_label(Cc::L, not_str);
+        asm.mov_rr(RDX, RDI);
+        asm.add_ri32(RDX, 16);
+        asm.cmp_rr(RDX, RCX);
+        asm.jcc_label(Cc::G, not_str);
+    } else {
+        asm.mov_ri64(RAX, 0x10000);
+        asm.cmp_rr(RDI, RAX);
+        asm.jcc_label(Cc::L, not_str);
+    }
+    asm.bind(check_tag);
+    asm.load_m32z_to_64(RAX, RDI, 4);
+    asm.mov_ri64(RCX, i64::from(TAG_STRING));
+    asm.cmp_rr(RAX, RCX);
+    asm.setcc_rax(Cc::E);
+    asm.ret();
+    asm.bind(not_str);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+
+    // 3. __mimoid_drop_reuse(src: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_drop_reuse".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let ret_zero = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, ret_zero);
+    asm.load_m32z_to_64(RAX, RDI, 0);
+    asm.cmp_ri32(RAX, 1);
+    let not_one = asm.new_label();
+    asm.jcc_label(Cc::Ne, not_one);
+    asm.mov_rr(RAX, RDI);
+    asm.ret();
+    asm.bind(not_one);
+    asm.cmp_ri32(RAX, i32::MAX);
+    asm.jcc_label(Cc::E, ret_zero);
+    asm.sub_ri32(RAX, 1);
+    asm.store_m32(RDI, 0, RAX);
+    asm.bind(ret_zero);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+
+    // 4. __mimoid_str_eq(lhs: rdi, rhs: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_str_eq".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let eq_true = asm.new_label();
+    let eq_false = asm.new_label();
+    asm.cmp_rr(RDI, RSI);
+    asm.jcc_label(Cc::E, eq_true);
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, eq_false);
+    asm.test_rr(RSI, RSI);
+    asm.jcc_label(Cc::E, eq_false);
+    asm.load_m32z_to_64(RAX, RDI, 8);
+    asm.load_m32z_to_64(RCX, RSI, 8);
+    asm.cmp_rr(RAX, RCX);
+    asm.jcc_label(Cc::Ne, eq_false);
+    asm.add_ri32(RDI, 16);
+    asm.add_ri32(RSI, 16);
+    asm.mov_ri64(RDX, 0);
+    let eq_loop = asm.new_label();
+    asm.bind(eq_loop);
+    asm.cmp_rr(RDX, RAX);
+    asm.jcc_label(Cc::Ge, eq_true);
+    asm.load_m8z_idx(R8, RDI, RDX);
+    asm.load_m8z_idx(R9, RSI, RDX);
+    asm.cmp_rr(R8, R9);
+    asm.jcc_label(Cc::Ne, eq_false);
+    asm.add_ri32(RDX, 1);
+    asm.jmp_label(eq_loop);
+    asm.bind(eq_true);
+    asm.mov_ri64(RAX, 1);
+    asm.ret();
+    asm.bind(eq_false);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+
+    // 5. __mimoid_append(lhs: rdi, rhs: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_append".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(48);
+    let lp_nz = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::Ne, lp_nz);
+    asm.mov_rr(RAX, RSI);
+    asm.epilogue();
+    asm.ret();
+    asm.bind(lp_nz);
+    asm.store_m64(RBP, -8, RDI);
+    asm.store_m64(RBP, -16, RSI);
+    asm.load_m32z_to_64(RAX, RDI, 4);
+    asm.mov_ri64(RCX, i64::from(TAG_STRING));
+    asm.cmp_rr(RAX, RCX);
+    let list_app = asm.new_label();
+    asm.jcc_label(Cc::Ne, list_app);
+    // String append
+    asm.load_m32z_to_64(RAX, RDI, 8);
+    asm.store_m64(RBP, -24, RAX);
+    let r_nz = asm.new_label();
+    let r_done = asm.new_label();
+    asm.test_rr(RSI, RSI);
+    asm.jcc_label(Cc::Ne, r_nz);
+    asm.mov_ri64(RCX, 0);
+    asm.jmp_label(r_done);
+    asm.bind(r_nz);
+    asm.load_m32z_to_64(RCX, RSI, 8);
+    asm.bind(r_done);
+    asm.store_m64(RBP, -32, RCX);
+    asm.mov_rr(RDI, RAX);
+    asm.add_rr(RDI, RCX);
+    asm.add_ri32(RDI, 16);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_STRING));
+    asm.store_m32(RAX, 4, RCX);
+    asm.load_m64(R8, RBP, -24);
+    asm.load_m64(R9, RBP, -32);
+    asm.mov_rr(RCX, R8);
+    asm.add_rr(RCX, R9);
+    asm.store_m32(RAX, 8, RCX);
+    // Copy lhs bytes
+    asm.load_m64(RDI, RBP, -8);
+    asm.add_ri32(RDI, 16);
+    asm.mov_rr(RSI, RAX);
+    asm.add_ri32(RSI, 16);
+    asm.mov_ri64(RDX, 0);
+    let cp1 = asm.new_label();
+    let cp1_done = asm.new_label();
+    asm.bind(cp1);
+    asm.cmp_rr(RDX, R8);
+    asm.jcc_label(Cc::Ge, cp1_done);
+    asm.load_m8z_idx(R10, RDI, RDX);
+    asm.store_m8_idx(RSI, RDX, R10);
+    asm.add_ri32(RDX, 1);
+    asm.jmp_label(cp1);
+    asm.bind(cp1_done);
+    // Copy rhs bytes
+    asm.load_m64(RDI, RBP, -16);
+    let cp2_done = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, cp2_done);
+    asm.add_ri32(RDI, 16);
+    asm.add_rr(RSI, R8);
+    asm.mov_ri64(RDX, 0);
+    let cp2 = asm.new_label();
+    asm.bind(cp2);
+    asm.cmp_rr(RDX, R9);
+    asm.jcc_label(Cc::Ge, cp2_done);
+    asm.load_m8z_idx(R10, RDI, RDX);
+    asm.store_m8_idx(RSI, RDX, R10);
+    asm.add_ri32(RDX, 1);
+    asm.jmp_label(cp2);
+    asm.bind(cp2_done);
+    asm.epilogue();
+    asm.ret();
+
+    // List append
+    asm.bind(list_app);
+    let is_nil = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, is_nil);
+    asm.mov_ri64(RDI, 32);
+    asm.call_sym("__mimoid_alloc");
+    asm.store_m64(RBP, -40, RAX);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, 2);
+    asm.store_m32(RAX, 8, RCX);
+    asm.load_m64(RCX, RBP, -8);
+    asm.load_m64(RDX, RCX, 16);
+    asm.store_m64(RAX, 16, RDX);
+    asm.load_m64(RDI, RCX, 24);
+    asm.load_m64(RSI, RBP, -16);
+    asm.call_sym("__mimoid_append");
+    asm.load_m64(RCX, RBP, -40);
+    asm.store_m64(RCX, 24, RAX);
+    asm.mov_rr(RAX, RCX);
+    asm.epilogue();
+    asm.ret();
+    asm.bind(is_nil);
+    asm.load_m64(RAX, RBP, -16);
+    asm.epilogue();
+    asm.ret();
+
+    // 6. __mimoid_apply1(clo: rdi, arg: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_apply1".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(32);
+    let clo_ok = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::Ne, clo_ok);
+    asm.mov_ri64(RAX, 0);
+    asm.epilogue();
+    asm.ret();
+    asm.bind(clo_ok);
+    asm.load_m32z_to_64(RAX, RDI, 8);
+    asm.load_m32z_to_64(RCX, RDI, 12);
+    asm.mov_rr(RDX, RAX);
+    asm.add_ri32(RDX, 1);
+    asm.cmp_rr(RDX, RCX);
+    let partial = asm.new_label();
+    asm.jcc_label(Cc::L, partial);
+    // Tail dispatch: __mimoid_dispatch(fn_id: rdi, clo: rsi, arg: rdx)
+    asm.mov_rr(RDX, RSI);
+    asm.mov_rr(RSI, RDI);
+    asm.load_m32z_to_64(RDI, RDI, 16);
+    asm.epilogue();
+    asm.jmp_sym("__mimoid_dispatch");
+    asm.bind(partial);
+    asm.store_m64(RBP, -8, RDI);
+    asm.store_m64(RBP, -16, RSI);
+    asm.store_m64(RBP, -24, RAX);
+    asm.mov_rr(RDI, RDX);
+    asm.shl_ri(RDI, 3);
+    asm.add_ri32(RDI, 24);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
+    asm.store_m32(RAX, 4, RCX);
+    asm.load_m64(R8, RBP, -24);
+    asm.mov_rr(RCX, R8);
+    asm.add_ri32(RCX, 1);
+    asm.store_m32(RAX, 8, RCX);
+    asm.load_m64(R9, RBP, -8);
+    asm.load_m32z_to_64(RCX, R9, 12);
+    asm.store_m32(RAX, 12, RCX);
+    asm.load_m32z_to_64(RCX, R9, 16);
+    asm.store_m32(RAX, 16, RCX);
+    asm.mov_ri64(RDX, 0);
+    let cpy = asm.new_label();
+    let cpy_done = asm.new_label();
+    asm.bind(cpy);
+    asm.cmp_rr(RDX, R8);
+    asm.jcc_label(Cc::Ge, cpy_done);
+    asm.mov_rr(R10, RDX);
+    asm.shl_ri(R10, 3);
+    asm.add_ri32(R10, 24);
+    asm.mov_rr(R11, R9);
+    asm.add_rr(R11, R10);
+    asm.load_m64(RCX, R11, 0);
+    asm.mov_rr(R11, RAX);
+    asm.add_rr(R11, R10);
+    asm.store_m64(R11, 0, RCX);
+    asm.add_ri32(RDX, 1);
+    asm.jmp_label(cpy);
+    asm.bind(cpy_done);
+    asm.mov_rr(R10, R8);
+    asm.shl_ri(R10, 3);
+    asm.add_ri32(R10, 24);
+    asm.add_rr(R10, RAX);
+    asm.load_m64(RCX, RBP, -16);
+    asm.store_m64(R10, 0, RCX);
+    asm.epilogue();
+    asm.ret();
+
+    // 7. __mimoid_list_length(xs: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_list_length".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.mov_ri64(RAX, 0);
+    let ll_loop = asm.new_label();
+    let ll_done = asm.new_label();
+    asm.bind(ll_loop);
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, ll_done);
+    asm.load_m32z_to_64(RCX, RDI, 4);
+    asm.test_rr(RCX, RCX);
+    asm.jcc_label(Cc::E, ll_done);
+    asm.add_ri32(RAX, 1);
+    asm.load_m64(RDI, RDI, 24);
+    asm.jmp_label(ll_loop);
+    asm.bind(ll_done);
+    asm.ret();
+
+    // 8. __mimoid_list_reverse(xs: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_list_reverse".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(32);
+    asm.store_m64(RBP, -8, RDI);
+    asm.mov_ri64(RDI, 16);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.store_m64(RBP, -16, RAX);
+    let lr_loop = asm.new_label();
+    let lr_done = asm.new_label();
+    asm.bind(lr_loop);
+    asm.load_m64(R8, RBP, -8);
+    asm.test_rr(R8, R8);
+    asm.jcc_label(Cc::E, lr_done);
+    asm.load_m32z_to_64(RCX, R8, 4);
+    asm.test_rr(RCX, RCX);
+    asm.jcc_label(Cc::E, lr_done);
+    asm.mov_ri64(RDI, 32);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, 2);
+    asm.store_m32(RAX, 8, RCX);
+    asm.load_m64(R8, RBP, -8);
+    asm.load_m64(RCX, R8, 16);
+    asm.store_m64(RAX, 16, RCX);
+    asm.load_m64(RDX, RBP, -16);
+    asm.store_m64(RAX, 24, RDX);
+    asm.store_m64(RBP, -16, RAX);
+    asm.load_m64(RCX, R8, 24);
+    asm.store_m64(RBP, -8, RCX);
+    asm.jmp_label(lr_loop);
+    asm.bind(lr_done);
+    asm.load_m64(RAX, RBP, -16);
+    asm.epilogue();
+    asm.ret();
+
+    // 9. __mimoid_list_range(a: rdi, b: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_list_range".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(32);
+    asm.store_m64(RBP, -8, RDI);
+    asm.store_m64(RBP, -16, RSI);
+    asm.mov_ri64(RDI, 16);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.store_m64(RBP, -24, RAX);
+    let rg_loop = asm.new_label();
+    let rg_done = asm.new_label();
+    asm.bind(rg_loop);
+    asm.load_m64(RCX, RBP, -16); // cur
+    asm.load_m64(RDX, RBP, -8); // a
+    asm.cmp_rr(RCX, RDX);
+    asm.jcc_label(Cc::L, rg_done);
+    asm.mov_ri64(RDI, 32);
+    asm.call_sym("__mimoid_alloc");
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, 2);
+    asm.store_m32(RAX, 8, RCX);
+    asm.load_m64(RCX, RBP, -16);
+    asm.store_m64(RAX, 16, RCX);
+    asm.load_m64(RDX, RBP, -24);
+    asm.store_m64(RAX, 24, RDX);
+    asm.store_m64(RBP, -24, RAX);
+    asm.sub_ri32(RCX, 1);
+    asm.store_m64(RBP, -16, RCX);
+    asm.jmp_label(rg_loop);
+    asm.bind(rg_done);
+    asm.load_m64(RAX, RBP, -24);
+    asm.epilogue();
+    asm.ret();
+}
+
+fn emit_closure_adapter(asm: &mut X64Asm, target: &SsaFunc, target_sym: &str) {
+    // fn(clo: rdi, arg: rsi) -> rax
+    let arity = target.params.len();
+    asm.mov_rr(R10, RDI);
+    asm.mov_rr(R11, RSI);
+    for (i, &reg) in ARG_REGS.iter().enumerate().take(arity.saturating_sub(1)) {
+        asm.load_m64(reg, R10, (24 + i * 8) as i32);
+    }
+    if arity - 1 < 6 {
+        asm.mov_rr(ARG_REGS[arity - 1], R11);
+    }
+    asm.jmp_sym(target_sym);
+}
+
+fn emit_closure_dispatch(asm: &mut X64Asm, count: usize) {
+    // fn(fn_id: rdi, clo: rsi, arg: rdx) -> rax
+    for idx in 0..count {
+        let next = asm.new_label();
+        asm.cmp_ri32(RDI, idx as i32);
+        asm.jcc_label(Cc::Ne, next);
+        asm.mov_rr(RDI, RSI);
+        asm.mov_rr(RSI, RDX);
+        asm.jmp_sym(&format!("__mimoid_adapter_{idx}"));
+        asm.bind(next);
+    }
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+}
+
+fn emit_exe_entry(asm: &mut X64Asm, main_sym: Option<&str>) {
+    asm.prologue(64);
+    if let Some(m) = main_sym {
+        asm.call_sym(m);
+        asm.store_m64(RBP, -8, RAX);
+        asm.mov_rr(RDI, RAX);
+        asm.call_sym("__mimoid_is_string");
+        let int_branch = asm.new_label();
+        let after_print = asm.new_label();
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, int_branch);
+
+        // String branch
+        asm.load_m64(R8, RBP, -8);
+        asm.mov_rr(RSI, R8);
+        asm.add_ri32(RSI, 16);
+        asm.load_m32z_to_64(RDX, R8, 8);
+        asm.mov_ri64(RDI, 1);
+        asm.mov_ri64(RAX, 1); // sys_write
+        asm.syscall();
+        asm.mov_ri64(RCX, 10);
+        asm.store_m8_disp(RSP, 0, RCX);
+        asm.mov_ri64(RAX, 1);
+        asm.mov_ri64(RDI, 1);
+        asm.mov_rr(RSI, RSP);
+        asm.mov_ri64(RDX, 1);
+        asm.syscall();
+        asm.jmp_label(after_print);
+
+        // Decimal integer branch
+        asm.bind(int_branch);
+        asm.load_m64(RAX, RBP, -8);
+        asm.mov_ri64(RCX, 10);
+        asm.store_m8_disp(RSP, 63, RCX);
+        asm.mov_rr(R8, RSP);
+        asm.add_ri32(R8, 63);
+        asm.mov_ri64(R9, 0);
+        asm.cmp_ri32(RAX, 0);
+        let non_neg = asm.new_label();
+        asm.jcc_label(Cc::Ge, non_neg);
+        asm.mov_ri64(R9, 1);
+        asm.neg_r(RAX);
+        asm.bind(non_neg);
+
+        let loop_lbl = asm.new_label();
+        asm.mov_ri64(R10, 10);
+        asm.bind(loop_lbl);
+        asm.sub_ri32(R8, 1);
+        asm.udiv_r(R10); // rax = q, rdx = rem
+        asm.add_ri32(RDX, 48);
+        asm.store_m8_disp(R8, 0, RDX);
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::Ne, loop_lbl);
+
+        let no_minus = asm.new_label();
+        asm.test_rr(R9, R9);
+        asm.jcc_label(Cc::E, no_minus);
+        asm.sub_ri32(R8, 1);
+        asm.mov_ri64(RCX, 45);
+        asm.store_m8_disp(R8, 0, RCX);
+        asm.bind(no_minus);
+
+        asm.mov_rr(RDX, RSP);
+        asm.add_ri32(RDX, 64);
+        asm.sub_rr(RDX, R8);
+        asm.mov_rr(RSI, R8);
+        asm.mov_ri64(RDI, 1);
+        asm.mov_ri64(RAX, 1); // sys_write
+        asm.syscall();
+
+        asm.bind(after_print);
+    }
+    asm.mov_ri64(RAX, 60); // sys_exit
+    asm.mov_ri64(RDI, 0);
+    asm.syscall();
+}
+
+fn emit_ssa_func<F>(
+    asm: &mut X64Asm,
+    func: &SsaFunc,
+    rodata: &RodataPool,
+    fn_arities: &BTreeMap<String, usize>,
+    adapter_indices: &BTreeMap<String, usize>,
+    user_sym: &F,
+) -> Result<(), LowerError>
+where
+    F: Fn(&str) -> String,
+{
+    let outgoing_extra = max_call_extra_args(func);
+    let max_bargs = max_block_arg_count(func);
+    let vreg_count = func.num_vregs.max(1);
+    let total_slots = vreg_count + max_bargs.max(4) + outgoing_extra;
+    let frame_size = (((total_slots * 8) + 15) & !15) as u32;
+
+    let slot_disp = |v: VReg| -> i32 { -(((v + 1) * 8) as i32) };
+    let tmp_disp = |idx: usize| -> i32 { -(((vreg_count + 1 + idx) * 8) as i32) };
+
+    asm.prologue(frame_size);
+
+    for (idx, &v) in func.params.iter().enumerate() {
+        if idx < 6 {
+            asm.store_m64(RBP, slot_disp(v), ARG_REGS[idx]);
+        } else {
+            asm.load_m64(RAX, RBP, (16 + (idx - 6) * 8) as i32);
+            asm.store_m64(RBP, slot_disp(v), RAX);
+        }
+    }
+
+    let mut block_labels = Vec::with_capacity(func.blocks.len());
+    for _ in &func.blocks {
+        block_labels.push(asm.new_label());
+    }
+
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        asm.bind(block_labels[bb_idx]);
+        for inst in &bb.insts {
+            emit_ssa_inst(
+                asm,
+                inst,
+                &slot_disp,
+                rodata,
+                fn_arities,
+                adapter_indices,
+                user_sym,
+            )?;
+        }
+        emit_ssa_term(
+            asm,
+            func,
+            &bb.term,
+            &block_labels,
+            &slot_disp,
+            &tmp_disp,
+            user_sym,
+        )?;
+    }
+    Ok(())
+}
+
+fn emit_ssa_inst<F, S>(
+    asm: &mut X64Asm,
+    inst: &SsaInst,
+    slot_disp: &S,
+    rodata: &RodataPool,
+    fn_arities: &BTreeMap<String, usize>,
+    adapter_indices: &BTreeMap<String, usize>,
+    user_sym: &F,
+) -> Result<(), LowerError>
+where
+    F: Fn(&str) -> String,
+    S: Fn(VReg) -> i32,
+{
+    match inst {
+        SsaInst::ConstInt { dst, val } => {
+            asm.mov_ri64(RAX, *val);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::ConstBool { dst, val } => {
+            asm.mov_ri64(RAX, i64::from(*val));
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::ConstStr { dst, text } => {
+            let off = rodata
+                .offsets
+                .get(text)
+                .copied()
+                .ok_or_else(|| LowerError::new(format!("missing string literal '{text}'")))?;
+            asm.lea_rip(RAX, RelocTarget::Rodata(off));
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::UnOp { dst, op, arg } => {
+            asm.load_m64(RAX, RBP, slot_disp(*arg));
+            match op {
+                PrimOp::Neg => asm.neg_r(RAX),
+                _ => return Err(LowerError::new("invalid unary op")),
+            }
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::BinOp { dst, op, lhs, rhs } => {
+            asm.load_m64(RAX, RBP, slot_disp(*lhs));
+            asm.load_m64(RCX, RBP, slot_disp(*rhs));
+            match op {
+                PrimOp::Add => asm.add_rr(RAX, RCX),
+                PrimOp::Sub => asm.sub_rr(RAX, RCX),
+                PrimOp::Mul => asm.imul_rr(RAX, RCX),
+                PrimOp::Div => asm.idiv_r(RCX),
+                PrimOp::Mod => {
+                    asm.idiv_r(RCX);
+                    asm.mov_rr(RAX, RDX);
+                }
+                PrimOp::Eq => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::E);
+                }
+                PrimOp::Ne => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::Ne);
+                }
+                PrimOp::Lt => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::L);
+                }
+                PrimOp::Le => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::Le);
+                }
+                PrimOp::Gt => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::G);
+                }
+                PrimOp::Ge => {
+                    asm.cmp_rr(RAX, RCX);
+                    asm.setcc_rax(Cc::Ge);
+                }
+                PrimOp::Append => {
+                    asm.mov_rr(RDI, RAX);
+                    asm.mov_rr(RSI, RCX);
+                    asm.call_sym("__mimoid_append");
+                }
+                PrimOp::StrEq => {
+                    asm.mov_rr(RDI, RAX);
+                    asm.mov_rr(RSI, RCX);
+                    asm.call_sym("__mimoid_str_eq");
+                }
+                PrimOp::Neg => return Err(LowerError::new("neg in binop")),
+            }
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::Select {
+            dst,
+            cond,
+            then_val,
+            else_val,
+        } => {
+            asm.load_m64(RAX, RBP, slot_disp(*else_val));
+            asm.load_m64(RCX, RBP, slot_disp(*then_val));
+            asm.load_m64(RDX, RBP, slot_disp(*cond));
+            asm.test_rr(RDX, RDX);
+            asm.cmovne_rr(RAX, RCX);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::AllocCon { dst, tag, fields } => {
+            asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
+            asm.call_sym("__mimoid_alloc");
+            emit_init_con_fields(asm, *tag, fields, slot_disp);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::DropReuse { dst_token, src, .. } => {
+            asm.load_m64(RDI, RBP, slot_disp(*src));
+            asm.call_sym("__mimoid_drop_reuse");
+            asm.store_m64(RBP, slot_disp(*dst_token), RAX);
+        }
+        SsaInst::AllocReuse {
+            dst,
+            token,
+            tag,
+            fields,
+        } => {
+            asm.load_m64(RAX, RBP, slot_disp(*token));
+            let have_tok = asm.new_label();
+            asm.test_rr(RAX, RAX);
+            asm.jcc_label(Cc::Ne, have_tok);
+            asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
+            asm.call_sym("__mimoid_alloc");
+            asm.bind(have_tok);
+            emit_init_con_fields(asm, *tag, fields, slot_disp);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+        SsaInst::LoadTag { dst, src } => {
+            asm.load_m64(RCX, RBP, slot_disp(*src));
+            asm.load_m32s_to_64(RAX, RCX, 4);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::LoadField { dst, src, index } => {
+            asm.load_m64(RCX, RBP, slot_disp(*src));
+            asm.load_m64(RAX, RCX, (16 + index * 8) as i32);
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::Call { dst, func, args } => {
+            for (idx, a) in args.iter().enumerate() {
+                if idx < 6 {
+                    asm.load_m64(ARG_REGS[idx], RBP, slot_disp(*a));
+                } else {
+                    asm.load_m64(RAX, RBP, slot_disp(*a));
+                    asm.store_m64(RSP, ((idx - 6) * 8) as i32, RAX);
+                }
+            }
+            asm.call_sym(&user_sym(func));
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::MakeClosure {
+            dst,
+            func,
+            captures,
+        } => {
+            let fn_id = *adapter_indices
+                .get(func)
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let total_arity = fn_arities[func];
+            asm.mov_ri64(RDI, (24 + captures.len() * 8) as i64);
+            asm.call_sym("__mimoid_alloc");
+            asm.mov_ri64(RCX, 1);
+            asm.store_m32(RAX, 0, RCX);
+            asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
+            asm.store_m32(RAX, 4, RCX);
+            asm.mov_ri64(RCX, captures.len() as i64);
+            asm.store_m32(RAX, 8, RCX);
+            asm.mov_ri64(RCX, total_arity as i64);
+            asm.store_m32(RAX, 12, RCX);
+            asm.mov_ri64(RCX, fn_id as i64);
+            asm.store_m32(RAX, 16, RCX);
+            for (i, c) in captures.iter().enumerate() {
+                asm.load_m64(RCX, RBP, slot_disp(*c));
+                asm.store_m64(RAX, (24 + i * 8) as i32, RCX);
+            }
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::ApplyClosure { dst, closure, args } => {
+            asm.load_m64(RAX, RBP, slot_disp(*closure));
+            for a in args {
+                asm.mov_rr(RDI, RAX);
+                asm.load_m64(RSI, RBP, slot_disp(*a));
+                asm.call_sym("__mimoid_apply1");
+            }
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+        SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
+            ("List.length", [xs]) => {
+                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                asm.call_sym("__mimoid_list_length");
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+            ("List.reverse", [xs]) => {
+                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                asm.call_sym("__mimoid_list_reverse");
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+            ("List.range", [a0, a1]) => {
+                asm.load_m64(RDI, RBP, slot_disp(*a0));
+                asm.load_m64(RSI, RBP, slot_disp(*a1));
+                asm.call_sym("__mimoid_list_range");
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+            ("List.isEmpty", [xs]) => {
+                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                asm.call_sym("__mimoid_list_length");
+                asm.test_rr(RAX, RAX);
+                asm.setcc_rax(Cc::E);
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+            ("String.length", [s]) => {
+                asm.load_m64(RCX, RBP, slot_disp(*s));
+                asm.load_m32z_to_64(RAX, RCX, 8);
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+            _ => {
+                asm.mov_ri64(RAX, 0);
+                asm.store_m64(RBP, slot_disp(*dst), RAX);
+            }
+        },
+        SsaInst::Copy { dst, src } => {
+            asm.load_m64(RAX, RBP, slot_disp(*src));
+            asm.store_m64(RBP, slot_disp(*dst), RAX);
+        }
+    }
+    Ok(())
+}
+
+fn emit_init_con_fields<S: Fn(VReg) -> i32>(
+    asm: &mut X64Asm,
+    tag: u32,
+    fields: &[VReg],
+    slot_disp: &S,
+) {
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(tag));
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, fields.len() as i64);
+    asm.store_m32(RAX, 8, RCX);
+    for (idx, f) in fields.iter().enumerate() {
+        asm.load_m64(RCX, RBP, slot_disp(*f));
+        asm.store_m64(RAX, (16 + idx * 8) as i32, RCX);
+    }
+}
+
+fn emit_ssa_term<F, S, T>(
+    asm: &mut X64Asm,
+    func: &SsaFunc,
+    term: &SsaTerm,
+    block_labels: &[usize],
+    slot_disp: &S,
+    tmp_disp: &T,
+    user_sym: &F,
+) -> Result<(), LowerError>
+where
+    F: Fn(&str) -> String,
+    S: Fn(VReg) -> i32,
+    T: Fn(usize) -> i32,
+{
+    match term {
+        SsaTerm::Return { val } => {
+            asm.load_m64(RAX, RBP, slot_disp(*val));
+            asm.epilogue();
+            asm.ret();
+        }
+        SsaTerm::TailCall { func: callee, args } => {
+            if args.len() <= 6 {
+                for (i, a) in args.iter().enumerate() {
+                    asm.load_m64(ARG_REGS[i], RBP, slot_disp(*a));
+                }
+                asm.epilogue();
+                asm.jmp_sym(&user_sym(callee));
+            } else {
+                for (i, a) in args.iter().enumerate() {
+                    if i < 6 {
+                        asm.load_m64(ARG_REGS[i], RBP, slot_disp(*a));
+                    } else {
+                        asm.load_m64(RAX, RBP, slot_disp(*a));
+                        asm.store_m64(RSP, ((i - 6) * 8) as i32, RAX);
+                    }
+                }
+                asm.call_sym(&user_sym(callee));
+                asm.epilogue();
+                asm.ret();
+            }
+        }
+        SsaTerm::Br { target, args } => {
+            emit_branch_assign(asm, func, *target, args, slot_disp, tmp_disp);
+            asm.jmp_label(block_labels[*target]);
+        }
+        SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } => {
+            asm.load_m64(RAX, RBP, slot_disp(*cond));
+            asm.test_rr(RAX, RAX);
+            let else_lbl = asm.new_label();
+            asm.jcc_label(Cc::E, else_lbl);
+            emit_branch_assign(asm, func, *then_target, then_args, slot_disp, tmp_disp);
+            asm.jmp_label(block_labels[*then_target]);
+            asm.bind(else_lbl);
+            emit_branch_assign(asm, func, *else_target, else_args, slot_disp, tmp_disp);
+            asm.jmp_label(block_labels[*else_target]);
+        }
+        SsaTerm::Trap => {
+            asm.ud2();
+        }
+    }
+    Ok(())
+}
+
+fn emit_branch_assign<S: Fn(VReg) -> i32, T: Fn(usize) -> i32>(
+    asm: &mut X64Asm,
+    func: &SsaFunc,
+    target: BlockId,
+    args: &[VReg],
+    slot_disp: &S,
+    tmp_disp: &T,
+) {
+    for (i, a) in args.iter().enumerate() {
+        asm.load_m64(RAX, RBP, slot_disp(*a));
+        asm.store_m64(RBP, tmp_disp(i), RAX);
+    }
+    for (i, p) in func.blocks[target].params.iter().enumerate() {
+        asm.load_m64(RAX, RBP, tmp_disp(i));
+        asm.store_m64(RBP, slot_disp(*p), RAX);
+    }
+}
+
+fn max_block_arg_count(func: &SsaFunc) -> usize {
+    func.blocks
+        .iter()
+        .map(|b| b.params.len())
+        .max()
+        .unwrap_or(0)
+}
+
+fn max_call_extra_args(func: &SsaFunc) -> usize {
+    let mut best = 0usize;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::Call { args, .. } = inst {
+                best = best.max(args.len().saturating_sub(6));
+            }
+        }
+        if let SsaTerm::TailCall { args, .. } = &bb.term {
+            best = best.max(args.len().saturating_sub(6));
+        }
+    }
+    best
+}

@@ -10,11 +10,15 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は調査および構想の段階であり、コード生成や最適化の実装はまだない。
-設計判断は `docs/adr/` に ADR として記録し、調査のまとめは `docs/research/` に置く。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）と、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）から第 1 級ターゲット全 7 環境への直接コード生成 PoC が動作している。
+設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
+- [仕様書](docs/specifications.md)
+- [ロードマップ](docs/roadmap.md)
 - [LLVM の最適化手法と純粋性と可変性制限による高速化の調査](docs/research/llvm-optimizations-and-purity.md)
 - [対象言語とバックエンド構成の調査](docs/research/target-languages-and-backend-architecture.md)
+- [最適化手法の考案と LLVM パスの取捨選択に関する調査](docs/research/optimization-techniques-and-llvm-triage.md)
+- [mimoid 最適化コンパイラバックエンド仕様案](docs/research/backend-specification-draft.md)
 
 ## 対象言語と方針
 
@@ -50,10 +54,12 @@ pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使�
 CI でも同じ検査を行い、ビルドやテストの入力を除く `docs/` 配下またはルートの文書だけを変更した場合は Rust のビルドとテストを省略する。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
-ビルドとテストは Cargo で実行する。
+ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
 
 ```sh
 cargo test --all-targets
+sh scripts/build-compiler.sh
+./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
 ## License

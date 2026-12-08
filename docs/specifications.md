@@ -1,0 +1,54 @@
+# mimoid 仕様書
+
+本文書は、`mimoid` の現在実装されている振る舞いを定める仕様書である。
+未実装および今後の課題は [ロードマップ](roadmap.md) に記載し、設計判断の根拠と不変条件は各 ADR に記載する。
+本文書の記述と ADR が食い違う場合は ADR を正とする。
+
+## 全体構成
+
+`mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の中間表現、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）を用いた Emet フロントエンドパーサの 2 段構成で動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+Rust 側クレートは 7 つの第 1 級ターゲットすべてでビルド可能であり、ネイティブバイナリ版（`target/compiler/mimoid`）だけでなく WASI 版コンパイラ（`target/compiler/mimoid.wasm`）としても同一の入力とオプションを受理する。
+
+## Emet フロントエンド境界（`grammar/Emet.hpeg`、`src/json.rs`、`src/ast.rs`）
+
+構文解析は [grammar/Emet.hpeg](../grammar/Emet.hpeg) を `peg-hs` で処理し、モジュール AST を純粋 JSON として標準出力へ出力する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+`tett23/golem` 既存の Emet 構文（`import`、`data`、`type`、型署名、等式、`where`、`case ... of`、ガード、三項演算子、`++`、レコード、文字列・文字・リスト・数値リテラル、組み込みデータ型、組み込み関数名）に加え、`class` と `instance`（型クラス）、`(n :: Int) -> ...` と `{n :: Int | n > 0}`（依存型と精製制約）、および `effect`、`perform`、`handle ... with`、`resume`（ユーザー定義 Algebraic Effect）を受理する。
+
+Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべての外部副作用およびユーザー定義効果は関数シグネチャの効果行（`<Eff | r>`）と Algebraic Effect 境界で表す。
+また、再帰的な `import` 宣言は `mimoid` 側の `--source` と `--parser` オプション、またはドライバ `emetc` によりトポロジカル順に解決され、非 `pub` のトップレベル宣言は取り込みモジュール単位で名前を修飾して衝突を防ぐ。
+
+## 中間表現と最適化パイプライン（`src/mcore.rs`、`src/mssa.rs`）
+
+`src/mcore.rs` は AST から ANF と Join Point（`Join` と `Jump`）を核とする `mCore` へ変換し、4 段階純粋性階層（`TotalPure`、`PartialPure`、`ReadOnlyEffect`、`MutOrHostEffect`）を推論する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+`mCore` 上では以下の変換と最適化を行う。
+
+- **型クラスの単相化展開**: 静的型が確定したクラスメソッド呼び出しを対応する `instance` 実装への直接呼び出しへ展開し、実行時の辞書引きを消去する。
+- **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
+- **Algebraic Effect の分類低下と Effect Masking**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、末尾 1 回 `resume` のハンドラは継続クロージャを割り当てずに直接展開する。
+- **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、需要解析による正格化、定数畳み込み、および死滅分岐除去を行う。
+
+`src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
+この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、借用推論、および Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+
+## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
+
+`mimoid` は外部 C コンパイラ、リンカ、および署名ツールに頼らず、単体バイナリおよび `mimoid.wasm` から以下の 7 つの第 1 級ターゲットへ出力を生成する（[ADR 0003](adr/0003-tier1-build-targets.md)）。
+
+| `--target` | 既定（`--emit auto` / `exe`）の出力形式 | `--emit obj` の出力形式 | 実行時 ABI とランタイム境界 |
+| --- | --- | --- | --- |
+| `wasm32-unknown-unknown` | コア Wasm モジュール（`.wasm`） | （未対応） | 線形メモリ RC、`return_call`、クロージャテーブル（[ADR 0002](adr/0002-emet-wasm-poc.md)） |
+| `wasm32-wasip1` | WASI Preview 1 コア Wasm（`.wasm`） | （未対応） | `wasi_snapshot_preview1`（`fd_write`, `proc_exit`）と `_start`（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+| `wasm32-wasip2` | WebAssembly Component Model（`.wasm`） | （未対応） | `\0asm\x0d\x00\x01\x00`、`wasi:cli/stdout@0.2.0` と `wasi:cli/run@0.2.0`（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+| `aarch64-apple-darwin` | アドホック署名付き Mach-O 64bit `MH_EXECUTE` | Mach-O `MH_OBJECT`（`.o`） | ARM64（`csel`, `b`）、`LC_DYLD_CHAINED_FIXUPS`、SHA-256 `LC_CODE_SIGNATURE`（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+| `aarch64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_AARCH64`） | ELF64 `ET_REL`（`.o`） | ARM64（`csel`, `b`）、Linux `svc #0` システムコール（`write=64`, `mmap=222`, `exit=93`）（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+| `x86_64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | ELF64 `ET_REL`（`R_X86_64_PLT32`, `.o`） | System V AMD64（`cmovne`, `jmp rel32`）、Linux `syscall`（`write=1`, `mmap=9`, `exit=60`）（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+| `x86_64-unknown-linux-musl` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | ELF64 `ET_REL`（非 PLT `R_X86_64_PC32`, `.o`） | System V AMD64（`cmovne`, `jmp rel32`）、静的ターゲットノート付き（[ADR 0003](adr/0003-tier1-build-targets.md)） |
+
+## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
+
+`mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
+`sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
+
+## CI 運用と実行時間予算
+
+CI は文書のみの更新時に Rust ビルドとテストを省略し、それ以外の変更では `adr-guard` 検査、フォーマット、Clippy、テスト、全 7 つの第 1 級ターゲットの `cargo check` を [予算一覧](budgets.md) に定めた 300 秒以内で完了する（[ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)）。

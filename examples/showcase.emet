@@ -1,0 +1,68 @@
+-- Extended Emet showcase for mimoid PoC:
+-- type classes, dependent types, user-defined algebraic effects, ADT, and mutual TCO.
+
+data Vec (n :: Int) a = VNil :: Vec 0 a | VCons a (Vec (n - 1) a)
+
+data Boxed = Wrap Int
+
+class Eq a where {
+  eq :: a -> a -> Bool
+}
+
+instance Eq Int where {
+  eq x y = x == y
+}
+
+effect State s {
+  get :: () -> s
+  put :: s -> ()
+}
+
+effect Choice {
+  flip :: () -> Bool
+}
+
+same :: Eq a => a -> a -> Bool
+same x y = eq x y
+
+pub safe_head :: (n :: {k :: Int | k > 0}) -> Vec n Int -> Int
+safe_head n (VCons x xs) = n > 0 ? x : -1
+
+inc_box :: Boxed -> Boxed
+inc_box b = case b of {
+  Wrap x -> Wrap (x + 1)
+}
+
+unbox :: Boxed -> Int
+unbox b = case b of {
+  Wrap x -> x
+}
+
+pub is_even :: Int -> Int
+is_even n = n == 0 ? 1 : is_odd (n - 1)
+
+is_odd :: Int -> Int
+is_odd n = n == 0 ? 0 : is_even (n - 1)
+
+pub sum_down :: Int -> Int -> Int
+sum_down n acc = n == 0 ? acc : sum_down (n - 1) (acc + n)
+
+pub state_prog :: Int
+state_prog = handle (perform State.get () + 10) with {
+  get -> resume 32
+}
+
+pub choice_prog :: Int
+choice_prog = handle (perform Choice.flip () ? 10 : 20) with {
+  flip -> resume True + resume False
+}
+
+main :: Int
+main = a + b + c + d + e
+  where {
+    a = same 7 7 ? 1 : 0
+    b = safe_head 2 (VCons 5 (VCons 6 VNil))
+    c = unbox (inc_box (Wrap 9))
+    d = is_even 100000
+    e = state_prog + choice_prog
+  }
