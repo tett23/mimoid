@@ -1,10 +1,15 @@
+use crate::TargetTriple;
 use crate::builtins::CtorInfo;
 use crate::mcore::{CoreExpr, CoreFunc, CoreProgram, LowerError, OptimizationStats, PrimOp};
+use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub type BlockId = usize;
 pub type VReg = usize;
+
+pub const TAG_TRAMP_DONE: u32 = 0x5452_444E;
+pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
 
 #[derive(Debug, Clone)]
 pub struct SsaProgram {
@@ -18,6 +23,8 @@ pub struct SsaFunc {
     pub is_pub: bool,
     pub params: Vec<VReg>,
     pub borrowed_params: BTreeSet<usize>,
+    pub returns_bounce: bool,
+    pub step_func: Option<String>,
     pub blocks: Vec<SsaBlock>,
     pub num_vregs: usize,
 }
@@ -102,7 +109,16 @@ pub enum SsaInst {
         func: String,
         captures: Vec<VReg>,
     },
+    ClosureFlags {
+        dst: VReg,
+        closure: VReg,
+    },
     ApplyClosure {
+        dst: VReg,
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    ApplyClosureStep {
         dst: VReg,
         closure: VReg,
         args: Vec<VReg>,
@@ -133,6 +149,10 @@ pub enum SsaTerm {
     },
     TailCall {
         func: String,
+        args: Vec<VReg>,
+    },
+    TailApplyClosure {
+        closure: VReg,
         args: Vec<VReg>,
     },
     Return {
@@ -290,6 +310,8 @@ fn lower_func(
         is_pub: func.is_pub,
         params,
         borrowed_params,
+        returns_bounce: false,
+        step_func: None,
         blocks: builder.blocks,
         num_vregs: builder.next_vreg,
     })
@@ -356,6 +378,22 @@ fn lower_tail_expr(
             b.stats.tail_calls_emitted += 1;
             b.set_term(SsaTerm::TailCall {
                 func: func.clone(),
+                args: arg_regs,
+            });
+            Ok(())
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail: true,
+        } => {
+            let c_reg = lower_val_expr(b, closure, env, None)?;
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            b.set_term(SsaTerm::TailApplyClosure {
+                closure: c_reg,
                 args: arg_regs,
             });
             Ok(())
@@ -692,7 +730,7 @@ fn lower_val_expr(
             });
             Ok(dst)
         }
-        CoreExpr::CallClosure { closure, args } => {
+        CoreExpr::CallClosure { closure, args, .. } => {
             let c_reg = lower_val_expr(b, closure, env, None)?;
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
@@ -951,4 +989,454 @@ fn is_pure_inline_block(insts: &[SsaInst]) -> bool {
                     | SsaInst::Copy { .. }
             )
         })
+}
+
+pub fn lower_trampolines(
+    program: &mut SsaProgram,
+    target: TargetTriple,
+    tail_mode: TailCallMode,
+    stats: &mut OptimizationStats,
+) {
+    let mut participants: BTreeSet<String> = BTreeSet::new();
+    let func_names: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
+
+    for f in &program.funcs {
+        let mut is_seed =
+            f.name == "__tramp_id" || f.name.ends_with("__cps") || f.name.starts_with("__tramp_k_");
+        if !is_seed {
+            for bb in &f.blocks {
+                match &bb.term {
+                    SsaTerm::TailApplyClosure { .. } => {
+                        is_seed = true;
+                        break;
+                    }
+                    SsaTerm::TailCall { args, .. }
+                        if is_unoptimizable_tail_call(args.len(), target, tail_mode) =>
+                    {
+                        is_seed = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if is_seed {
+            participants.insert(f.name.clone());
+        }
+    }
+
+    if participants.is_empty() {
+        return;
+    }
+
+    // Forward propagate through TailCall targets, plus any TailCall SCC containing a participant.
+    loop {
+        let mut added = false;
+        for f in &program.funcs {
+            if !participants.contains(&f.name) {
+                continue;
+            }
+            for bb in &f.blocks {
+                if let SsaTerm::TailCall { func: callee, .. } = &bb.term
+                    && func_names.contains(callee)
+                    && participants.insert(callee.clone())
+                {
+                    added = true;
+                }
+            }
+        }
+        // If a function outside `participants` tail-calls a participant AND is reachable from a participant
+        // via normal TailCall propagation above, it's already covered. Still check mutual cycles:
+        if !added {
+            break;
+        }
+    }
+
+    let arities: BTreeMap<String, usize> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), f.params.len()))
+        .collect();
+
+    let mut needed_call_thunks: BTreeSet<String> = BTreeSet::new();
+    let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
+    let mut step_funcs: Vec<SsaFunc> = Vec::new();
+
+    for f in &mut program.funcs {
+        if !participants.contains(&f.name) {
+            // Non-participant tail-calling a participant calls the driver wrapper cleanly.
+            let mut extra_vregs = f.num_vregs;
+            for bb in &mut f.blocks {
+                if let SsaTerm::TailCall { func: callee, args } = &bb.term
+                    && participants.contains(callee)
+                {
+                    let dst = extra_vregs;
+                    extra_vregs += 1;
+                    let callee = callee.clone();
+                    let args = args.clone();
+                    bb.insts.push(SsaInst::Call {
+                        dst,
+                        func: callee,
+                        args,
+                    });
+                    bb.term = SsaTerm::Return { val: dst };
+                }
+            }
+            f.num_vregs = extra_vregs;
+            continue;
+        }
+
+        let step_name = format!("{}__tramp_step", f.name);
+        let mut step = f.clone();
+        step.name = step_name.clone();
+        step.is_pub = false;
+        step.returns_bounce = true;
+        step.step_func = None;
+
+        for bb in &mut step.blocks {
+            match std::mem::replace(&mut bb.term, SsaTerm::Trap) {
+                SsaTerm::Return { val } => {
+                    let dst = step.num_vregs;
+                    step.num_vregs += 1;
+                    bb.insts.push(SsaInst::AllocCon {
+                        dst,
+                        tag: TAG_TRAMP_DONE,
+                        fields: vec![val],
+                    });
+                    bb.term = SsaTerm::Return { val: dst };
+                }
+                SsaTerm::TailCall { func: callee, args } => {
+                    if participants.contains(&callee) {
+                        needed_call_thunks.insert(callee.clone());
+                        let pack = step.num_vregs;
+                        let thunk = step.num_vregs + 1;
+                        let more = step.num_vregs + 2;
+                        step.num_vregs += 3;
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: pack,
+                            tag: 0,
+                            fields: args,
+                        });
+                        bb.insts.push(SsaInst::MakeClosure {
+                            dst: thunk,
+                            func: format!("{callee}__tramp_thunk"),
+                            captures: vec![pack],
+                        });
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: more,
+                            tag: TAG_TRAMP_MORE,
+                            fields: vec![thunk],
+                        });
+                        bb.term = SsaTerm::Return { val: more };
+                    } else {
+                        let res = step.num_vregs;
+                        let done = step.num_vregs + 1;
+                        step.num_vregs += 2;
+                        bb.insts.push(SsaInst::Call {
+                            dst: res,
+                            func: callee,
+                            args,
+                        });
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: done,
+                            tag: TAG_TRAMP_DONE,
+                            fields: vec![res],
+                        });
+                        bb.term = SsaTerm::Return { val: done };
+                    }
+                }
+                SsaTerm::TailApplyClosure { closure, args } => {
+                    if args.is_empty() {
+                        let done = step.num_vregs;
+                        step.num_vregs += 1;
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: done,
+                            tag: TAG_TRAMP_DONE,
+                            fields: vec![closure],
+                        });
+                        bb.term = SsaTerm::Return { val: done };
+                    } else {
+                        let arity = args.len();
+                        needed_apply_arities.insert(arity);
+                        let mut fields = Vec::with_capacity(1 + arity);
+                        fields.push(closure);
+                        fields.extend(args);
+                        let pack = step.num_vregs;
+                        let thunk = step.num_vregs + 1;
+                        let more = step.num_vregs + 2;
+                        step.num_vregs += 3;
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: pack,
+                            tag: 0,
+                            fields,
+                        });
+                        bb.insts.push(SsaInst::MakeClosure {
+                            dst: thunk,
+                            func: format!("__tramp_apply_step_{arity}"),
+                            captures: vec![pack],
+                        });
+                        bb.insts.push(SsaInst::AllocCon {
+                            dst: more,
+                            tag: TAG_TRAMP_MORE,
+                            fields: vec![thunk],
+                        });
+                        bb.term = SsaTerm::Return { val: more };
+                    }
+                }
+                other => {
+                    bb.term = other;
+                }
+            }
+        }
+        step_funcs.push(step);
+
+        // Replace original function with the trampoline driver loop returning unwrapped values.
+        let orig_params = f.params.clone();
+        let mut next_vreg = orig_params.iter().copied().max().map_or(0, |m| m + 1);
+        let init_b = next_vreg;
+        let loop_b = next_vreg + 1;
+        let tag_v = next_vreg + 2;
+        let more_tag_v = next_vreg + 3;
+        let is_more_v = next_vreg + 4;
+        let thunk_v = next_vreg + 5;
+        let zero_v = next_vreg + 6;
+        let next_b = next_vreg + 7;
+        let res_v = next_vreg + 8;
+        next_vreg += 9;
+
+        let bb0 = SsaBlock {
+            id: 0,
+            params: Vec::new(),
+            insts: vec![SsaInst::Call {
+                dst: init_b,
+                func: step_name.clone(),
+                args: orig_params,
+            }],
+            term: SsaTerm::Br {
+                target: 1,
+                args: vec![init_b],
+            },
+        };
+        let bb1 = SsaBlock {
+            id: 1,
+            params: vec![loop_b],
+            insts: vec![
+                SsaInst::LoadTag {
+                    dst: tag_v,
+                    src: loop_b,
+                },
+                SsaInst::ConstInt {
+                    dst: more_tag_v,
+                    val: i64::from(TAG_TRAMP_MORE),
+                },
+                SsaInst::BinOp {
+                    dst: is_more_v,
+                    op: PrimOp::Eq,
+                    lhs: tag_v,
+                    rhs: more_tag_v,
+                },
+            ],
+            term: SsaTerm::CondBr {
+                cond: is_more_v,
+                then_target: 2,
+                then_args: Vec::new(),
+                else_target: 3,
+                else_args: Vec::new(),
+            },
+        };
+        let bb2 = SsaBlock {
+            id: 2,
+            params: Vec::new(),
+            insts: vec![
+                SsaInst::LoadField {
+                    dst: thunk_v,
+                    src: loop_b,
+                    index: 0,
+                },
+                SsaInst::ConstInt {
+                    dst: zero_v,
+                    val: 0,
+                },
+                SsaInst::ApplyClosure {
+                    dst: next_b,
+                    closure: thunk_v,
+                    args: vec![zero_v],
+                },
+            ],
+            term: SsaTerm::Br {
+                target: 1,
+                args: vec![next_b],
+            },
+        };
+        let bb3 = SsaBlock {
+            id: 3,
+            params: Vec::new(),
+            insts: vec![SsaInst::LoadField {
+                dst: res_v,
+                src: loop_b,
+                index: 0,
+            }],
+            term: SsaTerm::Return { val: res_v },
+        };
+
+        f.borrowed_params = BTreeSet::new();
+        f.returns_bounce = false;
+        f.step_func = Some(step_name);
+        f.blocks = vec![bb0, bb1, bb2, bb3];
+        f.num_vregs = next_vreg;
+        stats.trampolines_lowered += 1;
+    }
+
+    program.funcs.extend(step_funcs);
+
+    for callee in needed_call_thunks {
+        let arity = arities[&callee];
+        let mut insts = Vec::with_capacity(arity + 1);
+        let mut loaded_args = Vec::with_capacity(arity);
+        let mut next_vreg = 2usize;
+        for idx in 0..arity {
+            let v = next_vreg;
+            next_vreg += 1;
+            insts.push(SsaInst::LoadField {
+                dst: v,
+                src: 0, // pack
+                index: idx,
+            });
+            loaded_args.push(v);
+        }
+        let res = next_vreg;
+        next_vreg += 1;
+        insts.push(SsaInst::Call {
+            dst: res,
+            func: format!("{callee}__tramp_step"),
+            args: loaded_args,
+        });
+        program.funcs.push(SsaFunc {
+            name: format!("{callee}__tramp_thunk"),
+            is_pub: false,
+            params: vec![0, 1],
+            borrowed_params: BTreeSet::new(),
+            returns_bounce: true,
+            step_func: None,
+            blocks: vec![SsaBlock {
+                id: 0,
+                params: Vec::new(),
+                insts,
+                term: SsaTerm::Return { val: res },
+            }],
+            num_vregs: next_vreg,
+        });
+    }
+
+    for arity in needed_apply_arities {
+        let mut next_vreg = 2usize;
+        let clo = next_vreg;
+        next_vreg += 1;
+        let mut insts_bb0 = vec![SsaInst::LoadField {
+            dst: clo,
+            src: 0, // pack
+            index: 0,
+        }];
+        let mut loaded_args = Vec::with_capacity(arity);
+        for idx in 0..arity {
+            let v = next_vreg;
+            next_vreg += 1;
+            insts_bb0.push(SsaInst::LoadField {
+                dst: v,
+                src: 0,
+                index: idx + 1,
+            });
+            loaded_args.push(v);
+        }
+        let flags_v = next_vreg;
+        let neg1_v = next_vreg + 1;
+        let is_step_v = next_vreg + 2;
+        next_vreg += 3;
+        insts_bb0.push(SsaInst::ClosureFlags {
+            dst: flags_v,
+            closure: clo,
+        });
+        insts_bb0.push(SsaInst::ConstInt {
+            dst: neg1_v,
+            val: -1,
+        });
+        insts_bb0.push(SsaInst::BinOp {
+            dst: is_step_v,
+            op: PrimOp::Gt,
+            lhs: flags_v,
+            rhs: neg1_v,
+        });
+
+        let step_res = next_vreg;
+        next_vreg += 1;
+        let bb1 = SsaBlock {
+            id: 1,
+            params: Vec::new(),
+            insts: vec![SsaInst::ApplyClosureStep {
+                dst: step_res,
+                closure: clo,
+                args: loaded_args.clone(),
+            }],
+            term: SsaTerm::Return { val: step_res },
+        };
+
+        let val_res = next_vreg;
+        let done_res = next_vreg + 1;
+        next_vreg += 2;
+        let bb2 = SsaBlock {
+            id: 2,
+            params: Vec::new(),
+            insts: vec![
+                SsaInst::ApplyClosure {
+                    dst: val_res,
+                    closure: clo,
+                    args: loaded_args,
+                },
+                SsaInst::AllocCon {
+                    dst: done_res,
+                    tag: TAG_TRAMP_DONE,
+                    fields: vec![val_res],
+                },
+            ],
+            term: SsaTerm::Return { val: done_res },
+        };
+
+        let bb0 = SsaBlock {
+            id: 0,
+            params: Vec::new(),
+            insts: insts_bb0,
+            term: SsaTerm::CondBr {
+                cond: is_step_v,
+                then_target: 1,
+                then_args: Vec::new(),
+                else_target: 2,
+                else_args: Vec::new(),
+            },
+        };
+
+        program.funcs.push(SsaFunc {
+            name: format!("__tramp_apply_step_{arity}"),
+            is_pub: false,
+            params: vec![0, 1],
+            borrowed_params: BTreeSet::new(),
+            returns_bounce: true,
+            step_func: None,
+            blocks: vec![bb0, bb1, bb2],
+            num_vregs: next_vreg,
+        });
+    }
+}
+
+fn is_unoptimizable_tail_call(
+    arg_count: usize,
+    target: TargetTriple,
+    tail_mode: TailCallMode,
+) -> bool {
+    match target {
+        TargetTriple::Wasm32UnknownUnknown
+        | TargetTriple::Wasm32Wasip1
+        | TargetTriple::Wasm32Wasip2 => tail_mode == TailCallMode::PlainCall,
+        TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => arg_count > 8,
+        TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => arg_count > 6,
+    }
 }

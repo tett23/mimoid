@@ -1,6 +1,6 @@
 # ADR 0004: 末尾再帰最適化不可時の自動トランポリン変換
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

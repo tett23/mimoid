@@ -10,7 +10,7 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）と、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）から第 1 級ターゲット全 7 環境への直接コード生成 PoC が動作している。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、末尾最適化不可時の自動 CPS とトランポリン変換、および拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）から第 1 級ターゲット全 7 環境への直接コード生成 PoC が動作している。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
 - [仕様書](docs/specifications.md)

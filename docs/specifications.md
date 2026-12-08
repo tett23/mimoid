@@ -26,9 +26,11 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 - **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
 - **Algebraic Effect の分類低下と Effect Masking**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、末尾 1 回 `resume` のハンドラは継続クロージャを割り当てずに直接展開する。
 - **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、需要解析による正格化、定数畳み込み、および死滅分岐除去を行う。
+- **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
 `src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
 この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、借用推論、および Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+さらに `lower_trampolines` により、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を、`AllocCon` ベースの `Bounce`（`TAG_TRAMP_DONE` と `TAG_TRAMP_MORE`）およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags`、`ApplyClosureStep`）を用いる統一トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
 ## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
@@ -47,6 +49,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
 `mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
+`--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 `sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
 
 ## CI 運用と実行時間予算

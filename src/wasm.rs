@@ -1,5 +1,5 @@
 use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, VReg};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -34,6 +34,7 @@ struct RtFns {
     list_length: u32,
     list_reverse: u32,
     list_range: u32,
+    apply1_step: u32,
 }
 
 impl RtFns {
@@ -47,11 +48,12 @@ impl RtFns {
             list_length: base + 5,
             list_reverse: base + 6,
             list_range: base + 7,
+            apply1_step: base + 8,
         }
     }
 }
 
-const RT_HELPER_COUNT: u32 = 8;
+const RT_HELPER_COUNT: u32 = 9;
 
 pub fn emit_wasm(program: &SsaProgram, tail_mode: TailCallMode) -> Result<Vec<u8>, LowerError> {
     emit_wasm_with_flavor(program, tail_mode, WasmFlavor::UnknownUnknown).map(|(b, _)| b)
@@ -170,6 +172,7 @@ fn emit_wasm_with_flavor(
         ty_i64_to_i64,     // $rt_list_length
         ty_i64_to_i64,     // $rt_list_reverse
         ty_i64_i64_to_i64, // $rt_list_range
+        ty_i64_i64_to_i64, // $rt_apply1_step
     ];
     for func in &program.funcs {
         let params = vec![VALTYPE_I64; func.params.len()];
@@ -333,6 +336,7 @@ fn emit_wasm_with_flavor(
         build_rt_list_length(),
         build_rt_list_reverse(rt),
         build_rt_list_range(rt),
+        build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt),
     ];
     for h in helpers {
         write_u32_leb(&mut sec_code, h.len() as u32);
@@ -340,20 +344,31 @@ fn emit_wasm_with_flavor(
     }
 
     let mut fn_arities = BTreeMap::new();
+    let mut fn_step_ids = BTreeMap::new();
     for func in &program.funcs {
         fn_arities.insert(func.name.clone(), func.params.len());
+        let step_id = if func.returns_bounce {
+            adapter_indices.get(&func.name).map_or(-1, |&id| id as i32)
+        } else if let Some(sf) = &func.step_func {
+            adapter_indices.get(sf).map_or(-1, |&id| id as i32)
+        } else {
+            -1
+        };
+        fn_step_ids.insert(func.name.clone(), step_id);
     }
 
+    let mod_env = WasmEmitEnv {
+        fn_indices: &fn_indices,
+        fn_arities: &fn_arities,
+        adapter_indices: &adapter_indices,
+        fn_step_ids: &fn_step_ids,
+        string_addrs: &string_addrs,
+        rt,
+        tail_mode,
+    };
+
     for func in &program.funcs {
-        let body = build_ssa_func_body(
-            func,
-            &fn_indices,
-            &fn_arities,
-            &adapter_indices,
-            &string_addrs,
-            rt,
-            tail_mode,
-        )?;
+        let body = build_ssa_func_body(func, &mod_env)?;
         write_u32_leb(&mut sec_code, body.len() as u32);
         sec_code.extend_from_slice(&body);
     }
@@ -968,17 +983,77 @@ fn build_rt_str_eq() -> Vec<u8> {
 }
 
 fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
+    build_rt_apply1_impl(has_table, ty_adapter, rt, false)
+}
+
+fn build_rt_apply1_step(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
+    build_rt_apply1_impl(has_table, ty_adapter, rt, true)
+}
+
+fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u32) {
+    // Allocate 24-byte TAG_TRAMP_DONE constructor holding val_local, leave i64 ptr on stack.
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x10);
+    write_u32_leb(b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(b, ptr_local);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x36); // rc = 1
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 0);
+    b.push(0x20);
+    write_u32_leb(b, ptr_local);
+    b.push(0x41);
+    write_i32_leb(b, TAG_TRAMP_DONE as i32);
+    b.push(0x36); // tag = TAG_TRAMP_DONE
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 4);
+    b.push(0x20);
+    write_u32_leb(b, ptr_local);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x36); // arity = 1
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8);
+    b.push(0x20);
+    write_u32_leb(b, ptr_local);
+    b.push(0x20);
+    write_u32_leb(b, val_local);
+    b.push(0x37); // field 0 = val
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 16);
+    b.push(0x20);
+    write_u32_leb(b, ptr_local);
+    b.push(0xAD); // i64.extend_i32_u
+}
+
+fn build_rt_apply1_impl(has_table: bool, ty_adapter: u32, rt: RtFns, is_step: bool) -> Vec<u8> {
     // param 0: clo (i64), param 1: arg (i64) -> i64
-    // closure layout: [0: rc, 4: TAG_CLOSURE, 8: cap_count, 12: total_arity, 16: fn_id(i32), 24+: caps(i64)]
-    // local 2: ptr, local 3: cap_count, local 4: total_arity, local 5: new_ptr, local 6: i
+    // closure layout: [0: rc, 4: TAG_CLOSURE, 8: cap_count, 12: total_arity, 16: fn_id(i32), 20: step_fn_id(i32), 24+: caps(i64)]
+    // locals: 2(ptr:i32), 3(cap_count:i32), 4(total_arity:i32), 5(new_ptr:i32), 6(i:i32), 7(step_or_done:i32), 8(tmp_val:i64)
     let mut b = Vec::new();
-    write_u32_leb(&mut b, 1);
-    write_u32_leb(&mut b, 5);
-    b.push(VALTYPE_I32);
+    if is_step {
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 6);
+        b.push(VALTYPE_I32);
+        write_u32_leb(&mut b, 1);
+        b.push(VALTYPE_I64);
+    } else {
+        write_u32_leb(&mut b, 1);
+        write_u32_leb(&mut b, 5);
+        b.push(VALTYPE_I32);
+    }
 
     if !has_table {
         b.push(0x42);
         write_i64_leb(&mut b, 0);
+        if is_step {
+            b.push(0x21);
+            write_u32_leb(&mut b, 8);
+            emit_wrap_tramp_done(&mut b, rt, 8, 7);
+        }
         b.push(0x0B);
         return b;
     }
@@ -993,6 +1068,11 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x42);
     write_i64_leb(&mut b, 0);
+    if is_step {
+        b.push(0x21);
+        write_u32_leb(&mut b, 8);
+        emit_wrap_tramp_done(&mut b, rt, 8, 7);
+    }
     b.push(0x0F);
     b.push(0x0B);
 
@@ -1013,7 +1093,7 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     b.push(0x21);
     write_u32_leb(&mut b, 4);
 
-    // if cap_count + 1 >= total_arity -> call_indirect(ptr, arg, fn_id)
+    // if cap_count + 1 >= total_arity -> call_indirect
     b.push(0x20);
     write_u32_leb(&mut b, 3);
     b.push(0x41);
@@ -1024,19 +1104,62 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     b.push(0x4F); // i32.ge_u
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    b.push(0x20);
-    write_u32_leb(&mut b, 2);
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x20);
-    write_u32_leb(&mut b, 2);
-    b.push(0x28);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 16); // fn_id
-    b.push(0x11); // call_indirect
-    write_u32_leb(&mut b, ty_adapter);
-    write_u32_leb(&mut b, 0); // table 0
-    b.push(0x0F);
+    if is_step {
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 20); // step_fn_id
+        b.push(0x22);
+        write_u32_leb(&mut b, 7);
+        b.push(0x41);
+        write_i32_leb(&mut b, 0);
+        b.push(0x4E); // i32.ge_s
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 7);
+        b.push(0x11);
+        write_u32_leb(&mut b, ty_adapter);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0F);
+        b.push(0x0B);
+
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 16); // fn_id
+        b.push(0x11);
+        write_u32_leb(&mut b, ty_adapter);
+        write_u32_leb(&mut b, 0);
+        b.push(0x21);
+        write_u32_leb(&mut b, 8);
+        emit_wrap_tramp_done(&mut b, rt, 8, 7);
+        b.push(0x0F);
+    } else {
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 16); // fn_id
+        b.push(0x11); // call_indirect
+        write_u32_leb(&mut b, ty_adapter);
+        write_u32_leb(&mut b, 0); // table 0
+        b.push(0x0F);
+    }
     b.push(0x0B);
 
     // Partial application: allocate new closure with cap_count + 1 captures
@@ -1055,7 +1178,7 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     write_u32_leb(&mut b, rt.alloc);
     b.push(0x22);
     write_u32_leb(&mut b, 5);
-    // rc = 1, tag = TAG_CLOSURE, cap_count + 1, total_arity, fn_id
+    // rc = 1, tag = TAG_CLOSURE, cap_count + 1, total_arity, fn_id, step_fn_id
     b.push(0x41);
     write_i32_leb(&mut b, 1);
     b.push(0x36);
@@ -1095,6 +1218,17 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 16);
+    // copy step_fn_id at offset 20
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 20);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 20);
 
     // copy cap_count i64 fields from ptr+24 to new_ptr+24
     b.push(0x41);
@@ -1164,6 +1298,11 @@ fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
     b.push(0x20);
     write_u32_leb(&mut b, 5);
     b.push(0xAD);
+    if is_step {
+        b.push(0x21);
+        write_u32_leb(&mut b, 8);
+        emit_wrap_tramp_done(&mut b, rt, 8, 7);
+    }
     b.push(0x0B);
     b
 }
@@ -1483,10 +1622,21 @@ fn build_rt_list_range(rt: RtFns) -> Vec<u8> {
     b
 }
 
+struct WasmEmitEnv<'a> {
+    fn_indices: &'a BTreeMap<String, u32>,
+    fn_arities: &'a BTreeMap<String, usize>,
+    adapter_indices: &'a BTreeMap<String, u32>,
+    fn_step_ids: &'a BTreeMap<String, i32>,
+    string_addrs: &'a BTreeMap<String, i32>,
+    rt: RtFns,
+    tail_mode: TailCallMode,
+}
+
 struct EmitCtx<'a> {
     fn_indices: &'a BTreeMap<String, u32>,
     fn_arities: &'a BTreeMap<String, usize>,
     adapter_indices: &'a BTreeMap<String, u32>,
+    fn_step_ids: &'a BTreeMap<String, i32>,
     string_addrs: &'a BTreeMap<String, i32>,
     rt: RtFns,
     tail_mode: TailCallMode,
@@ -1502,15 +1652,7 @@ impl<'a> EmitCtx<'a> {
     }
 }
 
-fn build_ssa_func_body(
-    func: &SsaFunc,
-    fn_indices: &BTreeMap<String, u32>,
-    fn_arities: &BTreeMap<String, usize>,
-    adapter_indices: &BTreeMap<String, u32>,
-    string_addrs: &BTreeMap<String, i32>,
-    rt: RtFns,
-    tail_mode: TailCallMode,
-) -> Result<Vec<u8>, LowerError> {
+fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>, LowerError> {
     let mut vreg_to_local = BTreeMap::new();
     let mut next_local = 0u32;
     for &p in &func.params {
@@ -1533,12 +1675,13 @@ fn build_ssa_func_body(
     let tmp_i32_local = next_local + 1;
 
     let ctx = EmitCtx {
-        fn_indices,
-        fn_arities,
-        adapter_indices,
-        string_addrs,
-        rt,
-        tail_mode,
+        fn_indices: env.fn_indices,
+        fn_arities: env.fn_arities,
+        adapter_indices: env.adapter_indices,
+        fn_step_ids: env.fn_step_ids,
+        string_addrs: env.string_addrs,
+        rt: env.rt,
+        tail_mode: env.tail_mode,
         vreg_to_local,
         pc_local,
         tmp_i32_local,
@@ -1602,6 +1745,41 @@ fn max_block_arg_count(func: &SsaFunc) -> usize {
         .map(|b| b.params.len())
         .max()
         .unwrap_or(0)
+}
+
+fn emit_apply_closure_seq(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    dst: VReg,
+    closure: VReg,
+    args: &[VReg],
+    last_is_step: bool,
+) {
+    if args.is_empty() {
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(closure));
+        b.push(0x21);
+        write_u32_leb(b, ctx.local_of(dst));
+        return;
+    }
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(closure));
+    let last = args.len() - 1;
+    for (idx, a) in args.iter().enumerate() {
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(*a));
+        b.push(0x10);
+        write_u32_leb(
+            b,
+            if last_is_step && idx == last {
+                ctx.rt.apply1_step
+            } else {
+                ctx.rt.apply1
+            },
+        );
+    }
+    b.push(0x21);
+    write_u32_leb(b, ctx.local_of(dst));
 }
 
 fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), LowerError> {
@@ -1848,6 +2026,14 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x36);
             write_u32_leb(b, 2);
             write_u32_leb(b, 16);
+            let step_fn_id = ctx.fn_step_ids.get(func).copied().unwrap_or(-1);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, step_fn_id);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
             for (idx, c) in captures.iter().enumerate() {
                 b.push(0x20);
                 write_u32_leb(b, ctx.tmp_i32_local);
@@ -1863,24 +2049,33 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
+        SsaInst::ClosureFlags { dst, closure } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*closure));
+            b.push(0xA7);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x45);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x42);
+            write_i64_leb(b, -1);
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
+            b.push(0xAC); // i64.extend_i32_s
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
         SsaInst::ApplyClosure { dst, closure, args } => {
-            if args.is_empty() {
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*closure));
-                b.push(0x21);
-                write_u32_leb(b, ctx.local_of(*dst));
-            } else {
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*closure));
-                for a in args {
-                    b.push(0x20);
-                    write_u32_leb(b, ctx.local_of(*a));
-                    b.push(0x10);
-                    write_u32_leb(b, ctx.rt.apply1);
-                }
-                b.push(0x21);
-                write_u32_leb(b, ctx.local_of(*dst));
-            }
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, false);
+        }
+        SsaInst::ApplyClosureStep { dst, closure, args } => {
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, true);
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
@@ -2015,6 +2210,17 @@ fn emit_term(
                     b.push(0x0F);
                 }
             }
+        }
+        SsaTerm::TailApplyClosure { closure, args } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*closure));
+            for a in args {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.apply1);
+            }
+            b.push(0x0F);
         }
         SsaTerm::Br { target, args } => {
             let depth = loop_depth.ok_or_else(|| LowerError::new("Br in single-block fn"))?;
