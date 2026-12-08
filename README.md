@@ -1,29 +1,34 @@
 # mimoid
 
-`mimoid` は、関数型言語に特化した Rust 製のコンパイラバックエンドである。
-LLVM に依存せず、LLVM の最適化手法を取り入れながら、純粋関数と不変データを前提にした最適化を突き詰めることを目指す。
+`mimoid` is a Rust compiler backend specialized for functional programming languages.
+Rather than depending on LLVM, it adopts LLVM optimization techniques while specializing in optimizations built around pure functions and immutable data.
 
-## 状態
+[日本語の README](README.ja.md)
 
-現在は調査および構想の段階であり、コード生成や最適化の実装はまだない。
-設計判断は `docs/adr/` に ADR として記録し、調査のまとめは `docs/research/` に置く。
+This English version is canonical.
+README.ja.md is a Japanese translation of it.
 
-- [LLVM の最適化手法と純粋性と可変性制限による高速化の調査](docs/research/llvm-optimizations-and-purity.md)
-- [対象言語とバックエンド構成の調査](docs/research/target-languages-and-backend-architecture.md)
+## Status
 
-## 対象言語と方針
+This project is in the research and design stage, with no code generation or optimization passes implemented yet.
+Design decisions are recorded as ADRs in `docs/adr/`, and background studies are placed in `docs/research/`.
 
-初期のビルド対象は、次の 3 言語である。
+- [Survey of LLVM optimization techniques, purity, and weakening mutability](docs/research/llvm-optimizations-and-purity.md) (in Japanese)
+- [Survey of target languages and backend architecture](docs/research/target-languages-and-backend-architecture.md) (in Japanese)
 
-- Emet（[tett23/golem](https://github.com/tett23/golem) 内の関数型言語）
+## Target Languages and Approach
+
+The initial target languages are:
+
+- Emet (the functional language inside [tett23/golem](https://github.com/tett23/golem))
 - Haskell
 - Scala
 
-これらの言語に対し、可変性のサポートを弱めて純粋関数の割合と不変性の保証を高めることで、不要な分岐や投機的実行を抑えた高速化を狙う。
+For these languages, `mimoid` weakens support for mutability to maximize guarantees of purity and immutability, aiming for faster execution by reducing unnecessary branches and speculative execution.
 
-## 第 1 級ターゲット
+## Tier-1 Targets
 
-`mimoid` は、次の 7 つのターゲットを第 1 級として扱う。
+`mimoid` treats the following seven targets as Tier-1:
 
 - `x86_64-unknown-linux-gnu`
 - `x86_64-unknown-linux-musl`
@@ -33,18 +38,18 @@ LLVM に依存せず、LLVM の最適化手法を取り入れながら、純粋�
 - `wasm32-wasip1`
 - `wasm32-wasip2`
 
-## 開発
+## Development
 
-クローン後、Git のフックを有効化する。
+After cloning the repository, enable the Git hooks.
 
 ```sh
 git config core.hooksPath .githooks
 ```
 
-pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。
-CI でも同じ検査を行う。
+The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified.
+CI runs the same check.
 
-ビルドとテストは Cargo で実行する。
+Build and run tests with Cargo.
 
 ```sh
 cargo test --all-targets
