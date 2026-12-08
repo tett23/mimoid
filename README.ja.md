@@ -21,6 +21,7 @@ README.ja.md はその日本語訳である。
 - [mimoid 最適化コンパイラバックエンド仕様案](docs/research/backend-specification-draft.md)
 - [Haskell と Scala のコンパイル実現要件と公式コンパイラ調査](docs/research/haskell-and-scala-compilation-survey.md)
 - [Haskell と Scala の PoC 実装による接続方式の実測評価](docs/research/haskell-and-scala-poc-evaluation.md)
+- [公式コンパイラテストスイートを用いた GHC と Scala 3 のコンパイル検証](docs/research/official-testsuite-compilation-trial.md)
 
 ## 対象言語と方針
 
