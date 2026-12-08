@@ -5605,6 +5605,8 @@ where
     f(mapped)
 }
 
+const DIRECT_DEPTH_LIMIT: i64 = 512;
+
 fn rewrite_non_tail_recursion(
     program: &mut CoreProgram,
     fresh: &mut usize,
@@ -5617,8 +5619,23 @@ fn rewrite_non_tail_recursion(
 
     ensure_trampoline_id_cont(program);
 
+    let direct_targets: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| cps_targets.contains(&f.name) && !contains_non_tail_closure(&f.body))
+        .map(|f| f.name.clone())
+        .collect();
+
+    let mut direct_bodies: BTreeMap<String, CoreExpr> = BTreeMap::new();
+    for func in &program.funcs {
+        if direct_targets.contains(&func.name) {
+            direct_bodies.insert(func.name.clone(), func.body.clone());
+        }
+    }
+
     let mut lifted_joins = Vec::new();
     let mut lifted_conts = Vec::new();
+    let mut direct_funcs = Vec::new();
     let mut cps_funcs = Vec::new();
     let mut joined_targets = cps_targets.clone();
 
@@ -5640,10 +5657,17 @@ fn rewrite_non_tail_recursion(
     }
     program.funcs.extend(lifted_joins);
 
+    if !direct_targets.is_empty() {
+        ensure_trampoline_id_closure(program);
+    }
+
     let mut known_top_fns: BTreeSet<String> =
         program.funcs.iter().map(|f| f.name.clone()).collect();
     for t in &joined_targets {
         known_top_fns.insert(format!("{t}__cps"));
+    }
+    for t in &direct_targets {
+        known_top_fns.insert(format!("{t}__direct"));
     }
 
     for func in &mut program.funcs {
@@ -5681,22 +5705,130 @@ fn rewrite_non_tail_recursion(
             body: cps_body,
         });
 
-        let mut wrapper_args: Vec<CoreExpr> =
-            func.params.iter().cloned().map(CoreExpr::Var).collect();
-        wrapper_args.push(CoreExpr::Closure {
-            func: "__tramp_id".to_owned(),
-            captures: Vec::new(),
-        });
-        func.body = CoreExpr::App {
-            func: cps_name,
-            args: wrapper_args,
-            is_tail: true,
-        };
+        if let Some(raw_direct_body) = direct_bodies.remove(&func.name) {
+            let direct_name = format!("{name}__direct", name = func.name);
+            let depth_var = format!("__depth_rem_{}", *fresh);
+            *fresh += 1;
+            let rewritten_direct =
+                rewrite_calls_for_direct(raw_direct_body, &direct_targets, &depth_var);
+
+            let mut fallback_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            fallback_args.push(CoreExpr::App {
+                func: "__tramp_id_closure".to_owned(),
+                args: Vec::new(),
+                is_tail: false,
+            });
+            let direct_res = format!("__direct_res_{}", *fresh);
+            *fresh += 1;
+            let direct_body = CoreExpr::Let {
+                name: direct_res.clone(),
+                value: Box::new(CoreExpr::If {
+                    cond: Box::new(CoreExpr::Prim {
+                        op: PrimOp::Lt,
+                        args: vec![CoreExpr::Var(depth_var.clone()), CoreExpr::IntLit(1)],
+                    }),
+                    then_br: Box::new(CoreExpr::App {
+                        func: cps_name,
+                        args: fallback_args,
+                        is_tail: true,
+                    }),
+                    else_br: Box::new(rewritten_direct),
+                }),
+                body: Box::new(CoreExpr::Var(direct_res)),
+                purity: func.purity,
+            };
+
+            let mut direct_params = func.params.clone();
+            direct_params.push(depth_var);
+            let mut direct_param_types = func.param_types.clone();
+            direct_param_types.push(ValType::Scalar);
+            direct_funcs.push(CoreFunc {
+                name: direct_name.clone(),
+                is_pub: false,
+                params: direct_params,
+                param_types: direct_param_types,
+                ret_type: func.ret_type,
+                erased_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                purity: func.purity,
+                body: direct_body,
+            });
+
+            let mut wrapper_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            wrapper_args.push(CoreExpr::IntLit(DIRECT_DEPTH_LIMIT));
+            func.body = CoreExpr::App {
+                func: direct_name,
+                args: wrapper_args,
+                is_tail: true,
+            };
+        } else {
+            let mut wrapper_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            wrapper_args.push(CoreExpr::Closure {
+                func: "__tramp_id".to_owned(),
+                captures: Vec::new(),
+            });
+            func.body = CoreExpr::App {
+                func: cps_name,
+                args: wrapper_args,
+                is_tail: true,
+            };
+        }
         stats.cps_functions_converted += 1;
     }
 
+    program.funcs.extend(direct_funcs);
     program.funcs.extend(cps_funcs);
     program.funcs.extend(lifted_conts);
+}
+
+fn rewrite_calls_for_direct(
+    expr: CoreExpr,
+    direct_targets: &BTreeSet<String>,
+    depth_var: &str,
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            mut args,
+            is_tail,
+        } if direct_targets.contains(&func) => {
+            args.push(CoreExpr::Prim {
+                op: PrimOp::Sub,
+                args: vec![CoreExpr::Var(depth_var.to_owned()), CoreExpr::IntLit(1)],
+            });
+            CoreExpr::App {
+                func: format!("{func}__direct"),
+                args,
+                is_tail,
+            }
+        }
+        other => other,
+    })
+}
+
+fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
+    if program.funcs.iter().any(|f| f.name == "__tramp_id_closure") {
+        return;
+    }
+    program.funcs.push(CoreFunc {
+        name: "__tramp_id_closure".to_owned(),
+        is_pub: false,
+        params: Vec::new(),
+        param_types: Vec::new(),
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: CoreExpr::Closure {
+            func: "__tramp_id".to_owned(),
+            captures: Vec::new(),
+        },
+    });
 }
 
 fn ensure_trampoline_id_cont(program: &mut CoreProgram) {

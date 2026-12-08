@@ -1,6 +1,6 @@
 # ADR 0009: 循環 LetThunk、テール保持 FBIP 再利用、および Perceus 参照カウント解放
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I4 における tree_fbip のフリーリストヒット検証","by":["docs/adr/0014-bounded-direct-recursion-with-trampoline-fallback.md"],"kind":"replace"}]
 
 ## 文脈
 
