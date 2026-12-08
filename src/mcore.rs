@@ -483,6 +483,17 @@ fn lower_equation_group(
     eqs: &[Equation],
     sig: Option<&Signature>,
 ) -> Result<CoreFunc, LowerError> {
+    lower_equation_group_with_outer(ctx, name, is_pub, eqs, sig, &BTreeSet::new())
+}
+
+fn lower_equation_group_with_outer(
+    ctx: &mut LowerCtx,
+    name: &str,
+    is_pub: bool,
+    eqs: &[Equation],
+    sig: Option<&Signature>,
+    outer_scope: &BTreeSet<String>,
+) -> Result<CoreFunc, LowerError> {
     let arity = eqs.first().map_or(0, |e| e.pats.len());
     let (constraints, assumes) = extract_sig_info(sig);
 
@@ -491,7 +502,7 @@ fn lower_equation_group(
         && eqs[0].pats.iter().all(|p| matches!(p, Pat::Var(_)))
         && matches!(eqs[0].rhs, Rhs::Plain(_))
     {
-        let mut scope = BTreeSet::new();
+        let mut scope = outer_scope.clone();
         for p in &eqs[0].pats {
             if let Pat::Var(v) = p {
                 params.push(v.clone());
@@ -530,7 +541,11 @@ fn lower_equation_group(
         params.push(p_name);
     }
 
-    let base_scope: BTreeSet<String> = params.iter().cloned().collect();
+    let base_scope: BTreeSet<String> = outer_scope
+        .iter()
+        .cloned()
+        .chain(params.iter().cloned())
+        .collect();
     let mut body = CoreExpr::IntLit(0);
     for (idx, eq) in eqs.iter().rev().enumerate() {
         let mut eq_scope = base_scope.clone();
@@ -618,6 +633,7 @@ fn lower_rhs_with_wheres(
             if eq.pats.is_empty() {
                 scope.insert(eq.name.clone());
             } else {
+                scope.remove(&eq.name);
                 local_fn_arities.insert(eq.name.clone(), eq.pats.len());
             }
         }
@@ -703,24 +719,76 @@ fn lower_bindings_with_arities(
         lifted_renames.push((fn_name.clone(), lifted_name, Vec::new()));
     }
 
-    for (orig_name, lifted_name, _) in &mut lifted_renames {
+    let mut outer_fn_scope = val_scope.clone();
+    for fn_name in where_fn_groups.keys() {
+        outer_fn_scope.remove(fn_name);
+    }
+
+    let mut lifted_funcs: Vec<CoreFunc> = Vec::with_capacity(lifted_renames.len());
+    let mut direct_caps: Vec<BTreeSet<String>> = Vec::with_capacity(lifted_renames.len());
+    let mut own_params: Vec<BTreeSet<String>> = Vec::with_capacity(lifted_renames.len());
+    let mut dep_siblings: Vec<Vec<usize>> = Vec::with_capacity(lifted_renames.len());
+    let orig_to_idx: BTreeMap<String, usize> = lifted_renames
+        .iter()
+        .enumerate()
+        .map(|(idx, (orig, _, _))| (orig.clone(), idx))
+        .collect();
+
+    for (orig_name, lifted_name, _) in &lifted_renames {
         let eqs = &where_fn_groups[orig_name];
-        let mut lifted = lower_equation_group(ctx, lifted_name, false, eqs, None)?;
+        let lifted =
+            lower_equation_group_with_outer(ctx, lifted_name, false, eqs, None, &outer_fn_scope)?;
         let mut fv = BTreeSet::new();
-        collect_free_vars(&lifted.body, &mut fv);
-        for p in &lifted.params {
-            fv.remove(p);
-        }
-        let captures: Vec<String> = fv
-            .into_iter()
-            .filter(|v| outer_scope.contains(v) || val_scope.contains(v))
+        let mut app_fns = BTreeSet::new();
+        collect_free_vars_and_calls(&lifted.body, &mut fv, &mut app_fns);
+        let pset: BTreeSet<String> = lifted.params.iter().cloned().collect();
+        let caps: BTreeSet<String> = fv
+            .iter()
+            .filter(|v| !pset.contains(*v) && outer_fn_scope.contains(*v))
+            .cloned()
             .collect();
+        let deps: Vec<usize> = fv
+            .iter()
+            .chain(app_fns.iter())
+            .filter_map(|n| orig_to_idx.get(n).copied())
+            .collect();
+        lifted_funcs.push(lifted);
+        direct_caps.push(caps);
+        own_params.push(pset);
+        dep_siblings.push(deps);
+    }
+
+    // Propagate captures across sibling where-function calls to a fixed point.
+    loop {
+        let mut changed = false;
+        for i in 0..lifted_funcs.len() {
+            let deps = dep_siblings[i].clone();
+            for j in deps {
+                if i == j {
+                    continue;
+                }
+                let j_caps: Vec<String> = direct_caps[j].iter().cloned().collect();
+                for c in j_caps {
+                    if !own_params[i].contains(&c) && direct_caps[i].insert(c) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for (i, lifted) in lifted_funcs.into_iter().enumerate() {
+        let mut lifted = lifted;
+        let captures: Vec<String> = direct_caps[i].iter().cloned().collect();
         if !captures.is_empty() {
-            let mut new_params = captures.clone();
+            let mut new_params = captures;
             new_params.extend(lifted.params);
             lifted.params = new_params;
             ctx.func_arities
-                .insert(lifted_name.clone(), lifted.params.len());
+                .insert(lifted.name.clone(), lifted.params.len());
         }
         ctx.extra_funcs.push(lifted);
     }
@@ -2158,12 +2226,129 @@ fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
                 collect_free_vars(c, out);
             }
         }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_free_vars(body, out);
+            for h in handlers {
+                let mut hfv = BTreeSet::new();
+                collect_free_vars(&h.body, &mut hfv);
+                for p in &h.params {
+                    hfv.remove(p);
+                }
+                out.extend(hfv);
+            }
+            if let Some((var, ret_body)) = ret {
+                let mut rfv = BTreeSet::new();
+                collect_free_vars(ret_body, &mut rfv);
+                rfv.remove(var);
+                out.extend(rfv);
+            }
+        }
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
         | CoreExpr::UnitLit
-        | CoreExpr::Erased
-        | CoreExpr::Handle { .. } => {}
+        | CoreExpr::Erased => {}
+    }
+}
+
+fn collect_free_vars_and_calls(
+    expr: &CoreExpr,
+    fv: &mut BTreeSet<String>,
+    calls: &mut BTreeSet<String>,
+) {
+    collect_free_vars(expr, fv);
+    collect_app_targets(expr, calls);
+}
+
+fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
+    match expr {
+        CoreExpr::App { func, args, .. } => {
+            calls.insert(func.clone());
+            for a in args {
+                collect_app_targets(a, calls);
+            }
+        }
+        CoreExpr::Closure { func, captures } => {
+            calls.insert(func.clone());
+            for c in captures {
+                collect_app_targets(c, calls);
+            }
+        }
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            collect_app_targets(value, calls);
+            collect_app_targets(body, calls);
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_app_targets(a, calls);
+            }
+        }
+        CoreExpr::MakeCon { fields, .. } => {
+            for a in fields {
+                collect_app_targets(a, calls);
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_app_targets(cond, calls);
+            collect_app_targets(then_br, calls);
+            collect_app_targets(else_br, calls);
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            collect_app_targets(e, calls);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_app_targets(scrutinee, calls);
+            for alt in alts {
+                collect_app_targets(&alt.body, calls);
+            }
+            if let Some(d) = default {
+                collect_app_targets(d, calls);
+            }
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            collect_app_targets(body, calls);
+            collect_app_targets(cont, calls);
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            collect_app_targets(closure, calls);
+            for a in args {
+                collect_app_targets(a, calls);
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_app_targets(body, calls);
+            for h in handlers {
+                collect_app_targets(&h.body, calls);
+            }
+            if let Some((_, ret_body)) = ret {
+                collect_app_targets(ret_body, calls);
+            }
+        }
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => {}
     }
 }
 

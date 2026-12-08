@@ -453,3 +453,373 @@ fn adr0002_i5_self_tail_recursion_lowers_to_loop() {
         "self tail recursion must lower to a loop"
     );
 }
+
+#[test]
+fn nested_alt_wheres_captures_closure_and_outer_var() {
+    let json = r#"{
+      "decls": [
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "apply_outer",
+          "constraints": [],
+          "row": null,
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {
+              "kind": "fun",
+              "from": {
+                "kind": "fun",
+                "from": {"kind": "con", "name": "Int", "args": []},
+                "row": null,
+                "to": {"kind": "con", "name": "Int", "args": []}
+              },
+              "row": null,
+              "to": {
+                "kind": "fun",
+                "from": {"kind": "con", "name": "Int", "args": []},
+                "row": null,
+                "to": {"kind": "con", "name": "Int", "args": []}
+              }
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "apply_outer",
+          "pats": [
+            {"kind": "var", "name": "k"},
+            {"kind": "var", "name": "f"},
+            {"kind": "var", "name": "x"}
+          ],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "case",
+              "scrutinee": {"kind": "var", "mod": null, "name": "x"},
+              "alts": [
+                {
+                  "pat": {"kind": "var", "name": "n"},
+                  "rhs": {
+                    "kind": "plain",
+                    "expr": {
+                      "kind": "app",
+                      "fn": {"kind": "var", "mod": null, "name": "inner"},
+                      "args": [{"kind": "var", "mod": null, "name": "n"}]
+                    }
+                  },
+                  "wheres": [
+                    {
+                      "kind": "eq",
+                      "name": "inner",
+                      "pats": [{"kind": "var", "name": "y"}],
+                      "rhs": {
+                        "kind": "plain",
+                        "expr": {
+                          "kind": "app",
+                          "fn": {"kind": "var", "mod": null, "name": "leaf"},
+                          "args": [{"kind": "var", "mod": null, "name": "y"}]
+                        }
+                      },
+                      "wheres": [
+                        {
+                          "kind": "eq",
+                          "name": "leaf",
+                          "pats": [{"kind": "var", "name": "z"}],
+                          "rhs": {
+                            "kind": "plain",
+                            "expr": {
+                              "kind": "app",
+                              "fn": {"kind": "var", "mod": null, "name": "f"},
+                              "args": [
+                                {
+                                  "kind": "bin",
+                                  "op": "+",
+                                  "left": {"kind": "var", "mod": null, "name": "k"},
+                                  "right": {"kind": "var", "mod": null, "name": "z"}
+                                }
+                              ]
+                            }
+                          },
+                          "wheres": []
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "wheres": []
+        },
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "add_one",
+          "constraints": [],
+          "row": null,
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {"kind": "con", "name": "Int", "args": []}
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "add_one",
+          "pats": [{"kind": "var", "name": "u"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "bin",
+              "op": "+",
+              "left": {"kind": "var", "mod": null, "name": "u"},
+              "right": {"kind": "num", "val": "1"}
+            }
+          },
+          "wheres": []
+        },
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "main",
+          "constraints": [],
+          "row": null,
+          "ty": {"kind": "con", "name": "Int", "args": []}
+        },
+        {
+          "kind": "eq",
+          "name": "main",
+          "pats": [],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "app",
+              "fn": {"kind": "var", "mod": null, "name": "apply_outer"},
+              "args": [
+                {"kind": "num", "val": "10"},
+                {"kind": "var", "mod": null, "name": "add_one"},
+                {"kind": "num", "val": "31"}
+              ]
+            }
+          },
+          "wheres": []
+        }
+      ]
+    }"#;
+    let out = compile_ast_json(json, &CompileOptions::default())
+        .expect("2-level nested Alt.wheres with outer closure and outer var must compile");
+    assert!(out.wasm.starts_with(b"\0asm\x01\x00\x00\x00"));
+    run_node_wasm_if_available(&out.wasm, "main()", 42);
+}
+
+#[test]
+fn sibling_wheres_propagates_transitive_capture() {
+    let json = r#"{
+      "decls": [
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "outer",
+          "constraints": [],
+          "row": null,
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {
+              "kind": "fun",
+              "from": {"kind": "con", "name": "Int", "args": []},
+              "row": null,
+              "to": {"kind": "con", "name": "Int", "args": []}
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "outer",
+          "pats": [
+            {"kind": "var", "name": "c"},
+            {"kind": "var", "name": "x"}
+          ],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "app",
+              "fn": {"kind": "var", "mod": null, "name": "first"},
+              "args": [{"kind": "var", "mod": null, "name": "x"}]
+            }
+          },
+          "wheres": [
+            {
+              "kind": "eq",
+              "name": "first",
+              "pats": [{"kind": "var", "name": "y"}],
+              "rhs": {
+                "kind": "plain",
+                "expr": {
+                  "kind": "app",
+                  "fn": {"kind": "var", "mod": null, "name": "second"},
+                  "args": [{"kind": "var", "mod": null, "name": "y"}]
+                }
+              },
+              "wheres": []
+            },
+            {
+              "kind": "eq",
+              "name": "second",
+              "pats": [{"kind": "var", "name": "z"}],
+              "rhs": {
+                "kind": "plain",
+                "expr": {
+                  "kind": "bin",
+                  "op": "+",
+                  "left": {"kind": "var", "mod": null, "name": "z"},
+                  "right": {"kind": "var", "mod": null, "name": "c"}
+                }
+              },
+              "wheres": []
+            }
+          ]
+        }
+      ]
+    }"#;
+    let out = compile_ast_json(json, &CompileOptions::default())
+        .expect("sibling where calling another capture-using sibling must compile");
+    assert!(out.wasm.starts_with(b"\0asm\x01\x00\x00\x00"));
+    run_node_wasm_if_available(&out.wasm, "outer(10n, 32n)", 42);
+}
+
+#[test]
+fn where_fn_captures_free_vars_inside_handle() {
+    let json = r#"{
+      "decls": [
+        {
+          "kind": "effect",
+          "pub": false,
+          "name": "Ask",
+          "params": [],
+          "ops": [
+            {
+              "name": "ask",
+              "ty": {
+                "kind": "fun",
+                "from": {"kind": "con", "name": "Unit", "args": []},
+                "row": null,
+                "to": {"kind": "con", "name": "Int", "args": []}
+              }
+            }
+          ]
+        },
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "with_ask",
+          "constraints": [],
+          "row": null,
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {
+              "kind": "fun",
+              "from": {"kind": "con", "name": "Int", "args": []},
+              "row": null,
+              "to": {"kind": "con", "name": "Int", "args": []}
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "with_ask",
+          "pats": [
+            {"kind": "var", "name": "c"},
+            {"kind": "var", "name": "x"}
+          ],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "app",
+              "fn": {"kind": "var", "mod": null, "name": "helper"},
+              "args": [{"kind": "var", "mod": null, "name": "x"}]
+            }
+          },
+          "wheres": [
+            {
+              "kind": "eq",
+              "name": "helper",
+              "pats": [{"kind": "var", "name": "y"}],
+              "rhs": {
+                "kind": "plain",
+                "expr": {
+                  "kind": "handle",
+                  "body": {"kind": "perform", "eff": "Ask", "op": "ask", "args": []},
+                  "handlers": [
+                    {
+                      "op": "ask",
+                      "params": [],
+                      "body": {
+                        "kind": "resume",
+                        "arg": {
+                          "kind": "bin",
+                          "op": "+",
+                          "left": {"kind": "var", "mod": null, "name": "c"},
+                          "right": {"kind": "var", "mod": null, "name": "y"}
+                        }
+                      }
+                    }
+                  ],
+                  "ret": null
+                }
+              },
+              "wheres": []
+            }
+          ]
+        }
+      ]
+    }"#;
+    let out = compile_ast_json(json, &CompileOptions::default())
+        .expect("where function capturing outer var inside handle clause must compile");
+    assert!(out.wasm.starts_with(b"\0asm\x01\x00\x00\x00"));
+    run_node_wasm_if_available(&out.wasm, "with_ask(10n, 32n)", 42);
+}
+
+fn run_node_wasm_if_available(wasm: &[u8], expr: &str, expected: i64) {
+    use std::fs;
+    use std::process::Command;
+
+    if Command::new("node")
+        .arg("--version")
+        .output()
+        .is_err_and(|_| true)
+    {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!(
+        "mimoid_poc_adr0002_node_{}_{}.wasm",
+        std::process::id(),
+        wasm.len()
+    ));
+    fs::write(&path, wasm).expect("write temp wasm");
+    let script = format!(
+        "const fs=require('fs');const b=fs.readFileSync(process.argv[1]);\
+         if(!WebAssembly.validate(b))throw new Error('invalid wasm');\
+         WebAssembly.instantiate(b).then(({{instance}})=>{{const r=instance.exports.{expr};\
+         if(r!=={expected}n)throw new Error('got '+r+' expected {expected}');}});"
+    );
+    let out = Command::new("node")
+        .arg("-e")
+        .arg(&script)
+        .arg(&path)
+        .output()
+        .expect("run node");
+    let _ = fs::remove_file(&path);
+    assert!(
+        out.status.success(),
+        "node wasm execution failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
