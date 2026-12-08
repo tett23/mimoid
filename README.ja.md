@@ -23,6 +23,7 @@ README.ja.md はその日本語訳である。
 - [Haskell と Scala の PoC 実装による接続方式の実測評価](docs/research/haskell-and-scala-poc-evaluation.md)
 - [公式コンパイラテストスイートを用いた GHC と Scala 3 のコンパイル検証](docs/research/official-testsuite-compilation-trial.md)
 - [Haskell と Scala 3 の OSS ライブラリを用いたコンパイル検証](docs/research/oss-libraries-compilation-trial.md)
+- [IR 設計と高速化最適化および mold ライブラリ利用の試作評価](docs/research/ir-optimization-and-mold-evaluation.md)
 
 ## 対象言語と方針
 
