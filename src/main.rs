@@ -528,6 +528,21 @@ fn run_compile(args: &[String]) {
                 eprintln!("mimoid: failed to write '{out_path}': {e}");
                 process::exit(1);
             }
+            #[cfg(unix)]
+            if matches!(
+                effective_opts.target,
+                TargetTriple::Aarch64AppleDarwin
+                    | TargetTriple::Aarch64UnknownLinuxGnu
+                    | TargetTriple::X86_64UnknownLinuxGnu
+                    | TargetTriple::X86_64UnknownLinuxMusl
+            ) && matches!(effective_opts.emit, EmitKind::Auto | EmitKind::Exe)
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if let Err(e) = fs::set_permissions(&out_path, fs::Permissions::from_mode(0o755)) {
+                    eprintln!("mimoid: failed to set permissions on '{out_path}': {e}");
+                    process::exit(1);
+                }
+            }
         }
         LinkerMode::Mold => {
             let link_bin = match resolve_mimoid_link(mimoid_link_path.as_deref()) {

@@ -721,6 +721,7 @@ const TAG_EFF_ARGS: u32 = 0x4546_4152;
 
 struct EffectProgramInfo {
     eff_ops: BTreeMap<String, BTreeSet<String>>,
+    tr_op_arities: BTreeMap<String, usize>,
     tail_resumptive_funcs: BTreeSet<String>,
     bounce_funcs: BTreeSet<String>,
     op_ids: BTreeMap<String, i64>,
@@ -854,6 +855,7 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         .map(|f| (f.name.clone(), BTreeSet::new()))
         .collect();
     let mut op_kinds: BTreeMap<String, BTreeSet<HandlerKind>> = BTreeMap::new();
+    let mut op_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut all_handled_ops = BTreeSet::new();
 
     for f in &program.funcs {
@@ -865,6 +867,7 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
             &closure_ops,
             &mut reachable,
             &mut op_kinds,
+            &mut op_arities,
             &mut all_handled_ops,
         );
     }
@@ -909,6 +912,7 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
             op_kinds
                 .get(op)
                 .is_some_and(|ks| ks.iter().any(|k| *k != HandlerKind::TailResumptive))
+                || op_arities.get(op).is_some_and(|arities| arities.len() > 1)
         });
         if needs_bounce {
             bounce_funcs.insert(fname.clone());
@@ -951,8 +955,20 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         .map(|(i, op)| (op, i as i64))
         .collect();
 
+    let tr_op_arities: BTreeMap<String, usize> = op_arities
+        .into_iter()
+        .filter_map(|(op, arities)| {
+            if arities.len() == 1 {
+                arities.into_iter().next().map(|arity| (op, arity))
+            } else {
+                None
+            }
+        })
+        .collect();
+
     EffectProgramInfo {
         eff_ops,
+        tr_op_arities,
         tail_resumptive_funcs,
         bounce_funcs,
         op_ids,
@@ -1142,6 +1158,7 @@ fn collect_handle_reachability(
     closure_ops: &BTreeSet<String>,
     reachable: &mut BTreeMap<String, BTreeSet<String>>,
     op_kinds: &mut BTreeMap<String, BTreeSet<HandlerKind>>,
+    op_arities: &mut BTreeMap<String, BTreeSet<usize>>,
     all_handled_ops: &mut BTreeSet<String>,
 ) {
     match expr {
@@ -1158,6 +1175,10 @@ fn collect_handle_reachability(
                 all_handled_ops.insert(h.op.clone());
                 inner_caught.insert(h.op.clone());
                 let eff_kind = if is_single_shot_tr_handler(h) {
+                    op_arities
+                        .entry(h.op.clone())
+                        .or_default()
+                        .insert(h.params.len());
                     HandlerKind::TailResumptive
                 } else {
                     h.kind
@@ -1171,6 +1192,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1182,6 +1204,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
             if let Some((_, r)) = ret {
@@ -1193,6 +1216,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1221,6 +1245,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1246,6 +1271,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
             for a in args {
@@ -1257,6 +1283,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1274,6 +1301,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
             collect_handle_reachability(
@@ -1284,6 +1312,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
         }
@@ -1296,6 +1325,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
         }
@@ -1313,6 +1343,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1331,6 +1362,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1348,6 +1380,7 @@ fn collect_handle_reachability(
                 closure_ops,
                 reachable,
                 op_kinds,
+                op_arities,
                 all_handled_ops,
             );
             for a in alts {
@@ -1359,6 +1392,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1371,6 +1405,7 @@ fn collect_handle_reachability(
                     closure_ops,
                     reachable,
                     op_kinds,
+                    op_arities,
                     all_handled_ops,
                 );
             }
@@ -1764,7 +1799,8 @@ fn lower_tail_resumptive_cross_fn(
         let mut ev_map = BTreeMap::new();
         if info.tail_resumptive_funcs.contains(&func.name) {
             for op in &info.eff_ops[&func.name] {
-                ev_map.insert(op.clone(), CoreExpr::Var(format!("__ev_{op}")));
+                let param_len = info.tr_op_arities.get(op).copied().unwrap_or(0);
+                ev_map.insert(op.clone(), (CoreExpr::Var(format!("__ev_{op}")), param_len));
             }
         }
         func.body = rewrite_tr_evidence(
@@ -1781,7 +1817,7 @@ fn lower_tail_resumptive_cross_fn(
 
 fn rewrite_tr_evidence(
     expr: CoreExpr,
-    ev_map: &BTreeMap<String, CoreExpr>,
+    ev_map: &BTreeMap<String, (CoreExpr, usize)>,
     info: &EffectProgramInfo,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
@@ -1834,7 +1870,7 @@ fn rewrite_tr_evidence(
             for h in &rewritten_handlers {
                 if is_single_shot_tr_handler(h) {
                     let ev_clo = lift_tr_evidence_closure(h, fresh, lifted, top_fns);
-                    inner_ev.insert(h.op.clone(), ev_clo);
+                    inner_ev.insert(h.op.clone(), (ev_clo, h.params.len()));
                 }
             }
             let mut rewritten_body =
@@ -1844,7 +1880,7 @@ fn rewrite_tr_evidence(
             let calls_bounce = expr_calls_any_in_set(&rewritten_body, &info.bounce_funcs);
             if all_tr && !calls_bounce {
                 stats.tail_resumptive_handlers += 1;
-                rewritten_body = inline_tail_resumptive(rewritten_body, &rewritten_handlers);
+                rewritten_body = inline_tail_resumptive(rewritten_body, &rewritten_handlers, fresh);
                 return wrap_ret(rewritten_body, rewritten_ret);
             }
             CoreExpr::Handle {
@@ -1858,17 +1894,8 @@ fn rewrite_tr_evidence(
                 .into_iter()
                 .map(|a| rewrite_tr_evidence(a, ev_map, info, fresh, lifted, top_fns, stats))
                 .collect();
-            if let Some(ev_clo) = ev_map.get(&op) {
-                let call_args = if new_args.is_empty() {
-                    vec![CoreExpr::UnitLit]
-                } else {
-                    new_args
-                };
-                CoreExpr::CallClosure {
-                    closure: Box::new(ev_clo.clone()),
-                    args: call_args,
-                    is_tail: false,
-                }
+            if let Some((ev_clo, param_len)) = ev_map.get(&op).cloned() {
+                lower_tr_evidence_perform(eff, op, new_args, ev_clo, param_len, fresh)
             } else {
                 CoreExpr::Perform {
                     eff,
@@ -1894,7 +1921,8 @@ fn rewrite_tr_evidence(
                     args: Vec::new(),
                 };
             }
-            let mut full_args: Vec<CoreExpr> = needed.iter().map(|op| ev_map[op].clone()).collect();
+            let mut full_args: Vec<CoreExpr> =
+                needed.iter().map(|op| ev_map[op].0.clone()).collect();
             full_args.extend(new_args);
             CoreExpr::App {
                 func,
@@ -1915,7 +1943,8 @@ fn rewrite_tr_evidence(
                     args: Vec::new(),
                 };
             }
-            let mut full_caps: Vec<CoreExpr> = needed.iter().map(|op| ev_map[op].clone()).collect();
+            let mut full_caps: Vec<CoreExpr> =
+                needed.iter().map(|op| ev_map[op].0.clone()).collect();
             full_caps.extend(new_caps);
             CoreExpr::Closure {
                 func,
@@ -1926,6 +1955,85 @@ fn rewrite_tr_evidence(
             rewrite_tr_evidence(child, ev_map, info, fresh, lifted, top_fns, stats)
         }),
     }
+}
+
+fn lower_tr_evidence_perform(
+    eff: Option<String>,
+    op: String,
+    args: Vec<CoreExpr>,
+    ev_clo: CoreExpr,
+    param_len: usize,
+    fresh: &mut usize,
+) -> CoreExpr {
+    if args.len() < param_len {
+        return CoreExpr::Perform { eff, op, args };
+    }
+    if param_len == 0 {
+        if args.is_empty() {
+            return CoreExpr::CallClosure {
+                closure: Box::new(ev_clo),
+                args: vec![CoreExpr::UnitLit],
+                is_tail: false,
+            };
+        }
+        if args.len() == 1 {
+            return CoreExpr::CallClosure {
+                closure: Box::new(ev_clo),
+                args,
+                is_tail: false,
+            };
+        }
+        let mut out = CoreExpr::CallClosure {
+            closure: Box::new(ev_clo),
+            args: vec![CoreExpr::UnitLit],
+            is_tail: false,
+        };
+        for a in args.into_iter().rev() {
+            let id = *fresh;
+            *fresh += 1;
+            out = CoreExpr::Let {
+                name: format!("__tr_unused_{id}"),
+                value: Box::new(a),
+                body: Box::new(out),
+                purity: Purity::TotalPure,
+            };
+        }
+        return out;
+    }
+    if args.len() == param_len {
+        return CoreExpr::CallClosure {
+            closure: Box::new(ev_clo),
+            args,
+            is_tail: false,
+        };
+    }
+    let mut bindings = Vec::with_capacity(args.len());
+    let mut head_vars = Vec::with_capacity(param_len);
+    for (idx, a) in args.into_iter().enumerate() {
+        let id = *fresh;
+        *fresh += 1;
+        if idx < param_len {
+            let v = format!("__tr_arg_{id}");
+            head_vars.push(CoreExpr::Var(v.clone()));
+            bindings.push((v, a));
+        } else {
+            bindings.push((format!("__tr_unused_{id}"), a));
+        }
+    }
+    let mut out = CoreExpr::CallClosure {
+        closure: Box::new(ev_clo),
+        args: head_vars,
+        is_tail: false,
+    };
+    for (name, val) in bindings.into_iter().rev() {
+        out = CoreExpr::Let {
+            name,
+            value: Box::new(val),
+            body: Box::new(out),
+            purity: Purity::TotalPure,
+        };
+    }
+    out
 }
 
 fn lift_tr_evidence_closure(
@@ -2104,7 +2212,7 @@ fn lower_handles_in_expr(
             }
             if handlers.iter().all(is_single_shot_tr_handler) {
                 stats.tail_resumptive_handlers += 1;
-                let res = inline_tail_resumptive(*body, &handlers);
+                let res = inline_tail_resumptive(*body, &handlers, fresh);
                 wrap_ret(res, ret)
             } else {
                 stats.general_cont_handlers += 1;
@@ -2116,7 +2224,7 @@ fn lower_handles_in_expr(
                 let pre_inlined = if tr_only.is_empty() {
                     *body
                 } else {
-                    inline_tail_resumptive(*body, &tr_only)
+                    inline_tail_resumptive(*body, &tr_only, fresh)
                 };
                 lower_general_handle(pre_inlined, &handlers, ret, fresh, lifted, top_fns)
             }
@@ -2137,18 +2245,44 @@ fn wrap_ret(expr: CoreExpr, ret: Option<(String, Box<CoreExpr>)>) -> CoreExpr {
     }
 }
 
-fn inline_tail_resumptive(expr: CoreExpr, handlers: &[CoreHandler]) -> CoreExpr {
+fn inline_tail_resumptive(expr: CoreExpr, handlers: &[CoreHandler], fresh: &mut usize) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::Perform { eff, op, args } => {
             if let Some(h) = handlers.iter().find(|h| h.op == op)
                 && let CoreExpr::Resume(val) = &h.body
-                && h.params.len() == args.len()
+                && h.params.len() <= args.len()
             {
                 let mut out = (**val).clone();
-                for (p, a) in h.params.iter().zip(args).rev() {
+                let mut avoid = BTreeSet::new();
+                for a in &args {
+                    collect_free_vars(a, &mut avoid);
+                }
+                let mut renamed_params = Vec::with_capacity(h.params.len());
+                for p in &h.params {
+                    if avoid.contains(p) {
+                        let id = *fresh;
+                        *fresh += 1;
+                        let np = format!("{p}__tr_{id}");
+                        out = rename_var_in_expr(out, p, &np);
+                        renamed_params.push(np);
+                    } else {
+                        renamed_params.push(p.clone());
+                    }
+                }
+                let mut bindings = Vec::with_capacity(args.len());
+                for (idx, a) in args.into_iter().enumerate() {
+                    if let Some(p) = renamed_params.get(idx) {
+                        bindings.push((p.clone(), a));
+                    } else {
+                        let id = *fresh;
+                        *fresh += 1;
+                        bindings.push((format!("__tr_unused_{id}"), a));
+                    }
+                }
+                for (name, val_expr) in bindings.into_iter().rev() {
                     out = CoreExpr::Let {
-                        name: p.clone(),
-                        value: Box::new(a),
+                        name,
+                        value: Box::new(val_expr),
                         body: Box::new(out),
                         purity: Purity::TotalPure,
                     };
