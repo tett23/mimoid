@@ -26,12 +26,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
     let rodata_align = 8;
     let data_align = 8;
 
-    let mut text = obj.text.clone();
-    // Collect symbols and undefined externs.
-    let mut sym_map: BTreeMap<String, usize> = BTreeMap::new();
-    for s in &obj.symbols {
-        sym_map.insert(s.name.clone(), s.offset);
-    }
+    let text = &obj.text;
 
     // Build Mach-O relocs for __TEXT,__text.
     #[derive(Clone)]
@@ -142,21 +137,18 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
         nsyms[idx as usize].n_value = data_vm;
     }
 
-    // Resolve internal relocations or emit Mach-O reloc entries.
+    // Emit Mach-O reloc entries for all symbol references (required with MH_SUBSECTIONS_VIA_SYMBOLS).
     let mut macho_relocs: Vec<(u32, u32)> = Vec::new();
     for r in &obj.relocs {
         match r.kind {
             RelocKind::Aarch64Call26 | RelocKind::Aarch64Jump26 => {
-                if let RelocTarget::Func(name) = &r.target {
-                    if let Some(&target_off) = sym_map.get(name) {
-                        let diff_words = (target_off as isize - r.offset as isize) >> 2;
-                        patch_arm64_b26(&mut text, r.offset, diff_words as i32);
-                    } else if let Some(&sym_idx) = nsym_index.get(name) {
-                        // ARM64_RELOC_BRANCH26 (type=2), length=2 (4 bytes), pcrel=1, extern=1
-                        let info =
-                            (sym_idx & 0x00FF_FFFF) | (1 << 24) | (2 << 25) | (1 << 27) | (2 << 28);
-                        macho_relocs.push((r.offset as u32, info));
-                    }
+                if let RelocTarget::Func(name) = &r.target
+                    && let Some(&sym_idx) = nsym_index.get(name)
+                {
+                    // ARM64_RELOC_BRANCH26 (type=2), length=2 (4 bytes), pcrel=1, extern=1
+                    let info =
+                        (sym_idx & 0x00FF_FFFF) | (1 << 24) | (2 << 25) | (1 << 27) | (2 << 28);
+                    macho_relocs.push((r.offset as u32, info));
                 }
             }
             RelocKind::Aarch64AdrpAddPage21 => {
@@ -299,7 +291,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
     write_u32_le(&mut out, lc + 24, nlocalsym + nextdefsym); // iundefsym
     write_u32_le(&mut out, lc + 28, nundefsym);
 
-    out[text_off..text_off + text.len()].copy_from_slice(&text);
+    out[text_off..text_off + text.len()].copy_from_slice(text);
     if has_rodata {
         out[rodata_off..rodata_off + obj.rodata.len()].copy_from_slice(&obj.rodata);
     }
