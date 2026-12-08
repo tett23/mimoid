@@ -1,6 +1,7 @@
 use super::{
-    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RelocKind, RelocTarget, RodataPool,
-    TAG_CLOSURE, TAG_STRING,
+    CopyOp, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan,
+    RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan,
+    plan_parallel_copies,
 };
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, VReg};
@@ -1162,6 +1163,90 @@ struct ArmEmitEnv<'a, F> {
     user_sym: &'a F,
 }
 
+const AARCH64_REGALLOC_CFG: RegAllocConfig<'static> = RegAllocConfig {
+    caller_saved: &[T4, T5], // x13, x14 (T0..T2 and T6=x15 reserved as scratch)
+    callee_saved: &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+    direct_tail_arg_limit: 8,
+};
+
+fn load_loc(asm: &mut ArmAsm, loc: RegLoc, scratch: u8, slot_off: &impl Fn(usize) -> usize) -> u8 {
+    match loc {
+        RegLoc::Reg(r) => r,
+        RegLoc::Stack(slot) => {
+            asm.ldr_sp_off(scratch, slot_off(slot));
+            scratch
+        }
+    }
+}
+
+fn dst_loc_reg(loc: RegLoc, scratch: u8) -> u8 {
+    match loc {
+        RegLoc::Reg(r) => r,
+        RegLoc::Stack(_) => scratch,
+    }
+}
+
+fn store_loc(asm: &mut ArmAsm, loc: RegLoc, reg: u8, slot_off: &impl Fn(usize) -> usize) {
+    match loc {
+        RegLoc::Reg(r) => {
+            if r != reg {
+                asm.mov_reg(r, reg);
+            }
+        }
+        RegLoc::Stack(slot) => asm.str_sp_off(reg, slot_off(slot)),
+    }
+}
+
+fn emit_restore_callee(asm: &mut ArmAsm, plan: &RegAllocPlan, save_base: usize) {
+    for (idx, &r) in plan.used_callee.iter().enumerate() {
+        asm.ldr_sp_off(r, save_base + idx * 8);
+    }
+}
+
+fn emit_parallel_copies(
+    asm: &mut ArmAsm,
+    pairs: &[(RegLoc, RegLoc)],
+    slot_off: &impl Fn(usize) -> usize,
+    tmp_slot: &impl Fn(usize) -> usize,
+) {
+    for op in plan_parallel_copies(pairs, T0) {
+        match op {
+            CopyOp::SaveToTemp { src, tmp_idx } => {
+                let r = load_loc(asm, src, T0, slot_off);
+                asm.str_sp_off(r, tmp_slot(tmp_idx));
+            }
+            CopyOp::RegMove { dst, src } => asm.mov_reg(dst, src),
+            CopyOp::LoadStack { dst, slot } => asm.ldr_sp_off(dst, slot_off(slot)),
+            CopyOp::StoreTempToStack { slot, tmp_idx } => {
+                asm.ldr_sp_off(T0, tmp_slot(tmp_idx));
+                asm.str_sp_off(T0, slot_off(slot));
+            }
+        }
+    }
+}
+
+fn emit_call_args<L>(
+    asm: &mut ArmAsm,
+    args: &[VReg],
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
+    tmp_slot: &impl Fn(usize) -> usize,
+) where
+    L: Fn(VReg) -> RegLoc,
+{
+    for (idx, a) in args.iter().enumerate().skip(8) {
+        let ra = load_loc(asm, loc_of(*a), T0, slot_off);
+        asm.str_sp_off(ra, (idx - 8) * 8);
+    }
+    let pairs: Vec<(RegLoc, RegLoc)> = args
+        .iter()
+        .take(8)
+        .enumerate()
+        .map(|(idx, a)| (RegLoc::Reg(idx as u8), loc_of(*a)))
+        .collect();
+    emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
+}
+
 fn emit_ssa_func<F>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
@@ -1173,24 +1258,32 @@ where
     let outgoing_extra = max_call_extra_args(func);
     let outgoing_bytes = outgoing_extra * 8;
     let max_bargs = max_block_arg_count(func);
-    let vreg_base = outgoing_bytes;
-    let tmp_base = vreg_base + func.num_vregs * 8;
+    let plan = allocate_linear_scan(func, &AARCH64_REGALLOC_CFG);
+    let spill_base = outgoing_bytes;
+    let save_base = spill_base + plan.spill_count * 8;
+    let tmp_base = save_base + plan.used_callee.len() * 8;
     let raw_frame = tmp_base + max_bargs.max(4) * 8;
     let frame_size = (raw_frame + 15) & !15;
 
-    let slot_of = |v: VReg| -> usize { vreg_base + v * 8 };
+    let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
+    let slot_off = |slot: usize| -> usize { spill_base + slot * 8 };
     let tmp_slot = |idx: usize| -> usize { tmp_base + idx * 8 };
 
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(frame_size as u32);
 
-    // Spill incoming parameters to their VReg slots.
+    for (idx, &r) in plan.used_callee.iter().enumerate() {
+        asm.str_sp_off(r, save_base + idx * 8);
+    }
+
     for (idx, &v) in func.params.iter().enumerate() {
+        let dst_loc = loc_of(v);
         if idx < 8 {
-            asm.str_sp_off(idx as u8, slot_of(v));
+            store_loc(asm, dst_loc, idx as u8, &slot_off);
         } else {
-            asm.ldr_base(T0, REG_FRAME, 16 + (idx - 8) * 8);
-            asm.str_sp_off(T0, slot_of(v));
+            let rd = dst_loc_reg(dst_loc, T0);
+            asm.ldr_base(rd, REG_FRAME, 16 + (idx - 8) * 8);
+            store_loc(asm, dst_loc, rd, &slot_off);
         }
     }
 
@@ -1202,39 +1295,48 @@ where
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
-            emit_ssa_inst(asm, inst, &slot_of, env)?;
+            emit_ssa_inst(asm, inst, &loc_of, &slot_off, &tmp_slot, env)?;
         }
         emit_ssa_term(
             asm,
             func,
             &bb.term,
             &block_labels,
-            &slot_of,
+            &loc_of,
+            &slot_off,
             &tmp_slot,
+            &plan,
+            save_base,
             env.user_sym,
         )?;
     }
     Ok(())
 }
 
-fn emit_ssa_inst<F, S>(
+fn emit_ssa_inst<F, L>(
     asm: &mut ArmAsm,
     inst: &SsaInst,
-    slot_of: &S,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
+    tmp_slot: &impl Fn(usize) -> usize,
     env: &ArmEmitEnv<'_, F>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
-    S: Fn(VReg) -> usize,
+    L: Fn(VReg) -> RegLoc,
 {
     match inst {
         SsaInst::ConstInt { dst, val } => {
-            asm.mov_imm64(T0, *val as u64);
-            asm.str_sp_off(T0, slot_of(*dst));
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.mov_imm64(rd, *val as u64);
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::ConstBool { dst, val } => {
-            asm.mov_imm64(T0, u64::from(*val));
-            asm.str_sp_off(T0, slot_of(*dst));
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.mov_imm64(rd, u64::from(*val));
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::ConstStr { dst, text } => {
             let off = env
@@ -1243,71 +1345,87 @@ where
                 .get(text)
                 .copied()
                 .ok_or_else(|| LowerError::new(format!("missing string literal '{text}'")))?;
-            asm.adrp_add(T0, RelocTarget::Rodata(off));
-            asm.str_sp_off(T0, slot_of(*dst));
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.adrp_add(rd, RelocTarget::Rodata(off));
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::UnOp { dst, op, arg } => {
-            asm.ldr_sp_off(T0, slot_of(*arg));
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            let ra = load_loc(asm, loc_of(*arg), T0, slot_off);
             match op {
                 PrimOp::Neg => {
                     asm.mov_imm64(T1, 0);
-                    asm.sub_reg(T0, T1, T0);
+                    asm.sub_reg(rd, T1, ra);
                 }
                 _ => return Err(LowerError::new("invalid unary op")),
             }
-            asm.str_sp_off(T0, slot_of(*dst));
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
-            asm.ldr_sp_off(T0, slot_of(*lhs));
-            asm.ldr_sp_off(T1, slot_of(*rhs));
+            let dl = loc_of(*dst);
             match op {
-                PrimOp::Add => asm.add_reg(T0, T0, T1),
-                PrimOp::Sub => asm.sub_reg(T0, T0, T1),
-                PrimOp::Mul => asm.mul_reg(T0, T0, T1),
-                PrimOp::Div => asm.sdiv_reg(T0, T0, T1),
+                PrimOp::Append | PrimOp::StrEq => {
+                    let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
+                    if r0 != 0 {
+                        asm.mov_reg(0, r0);
+                    }
+                    let r1 = load_loc(asm, loc_of(*rhs), 1, slot_off);
+                    if r1 != 1 {
+                        asm.mov_reg(1, r1);
+                    }
+                    let helper = if matches!(op, PrimOp::Append) {
+                        "__mimoid_append"
+                    } else {
+                        "__mimoid_str_eq"
+                    };
+                    asm.bl_sym(helper);
+                    store_loc(asm, dl, 0, slot_off);
+                    return Ok(());
+                }
+                _ => {}
+            }
+            let rl = load_loc(asm, loc_of(*lhs), T0, slot_off);
+            let rr = load_loc(asm, loc_of(*rhs), T1, slot_off);
+            let rd = dst_loc_reg(dl, T0);
+            match op {
+                PrimOp::Add => asm.add_reg(rd, rl, rr),
+                PrimOp::Sub => asm.sub_reg(rd, rl, rr),
+                PrimOp::Mul => asm.mul_reg(rd, rl, rr),
+                PrimOp::Div => asm.sdiv_reg(rd, rl, rr),
                 PrimOp::Mod => {
-                    asm.sdiv_reg(T2, T0, T1);
-                    asm.msub_reg(T0, T2, T1, T0);
+                    asm.sdiv_reg(T2, rl, rr);
+                    asm.msub_reg(rd, T2, rr, rl);
                 }
                 PrimOp::Eq => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Eq);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Eq);
                 }
                 PrimOp::Ne => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Ne);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Ne);
                 }
                 PrimOp::Lt => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Lt);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Lt);
                 }
                 PrimOp::Gt => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Gt);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Gt);
                 }
                 PrimOp::Le => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Le);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Le);
                 }
                 PrimOp::Ge => {
-                    asm.cmp_reg(T0, T1);
-                    asm.cset(T0, Cond::Ge);
+                    asm.cmp_reg(rl, rr);
+                    asm.cset(rd, Cond::Ge);
                 }
-                PrimOp::Append => {
-                    asm.mov_reg(0, T0);
-                    asm.mov_reg(1, T1);
-                    asm.bl_sym("__mimoid_append");
-                    asm.mov_reg(T0, 0);
-                }
-                PrimOp::StrEq => {
-                    asm.mov_reg(0, T0);
-                    asm.mov_reg(1, T1);
-                    asm.bl_sym("__mimoid_str_eq");
-                    asm.mov_reg(T0, 0);
-                }
+                PrimOp::Append | PrimOp::StrEq => unreachable!(),
                 PrimOp::Neg => return Err(LowerError::new("neg in binop")),
             }
-            asm.str_sp_off(T0, slot_of(*dst));
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::Select {
             dst,
@@ -1315,23 +1433,28 @@ where
             then_val,
             else_val,
         } => {
-            asm.ldr_sp_off(T0, slot_of(*cond));
-            asm.ldr_sp_off(T1, slot_of(*then_val));
-            asm.ldr_sp_off(T2, slot_of(*else_val));
-            asm.cmp_imm12(T0, 0);
-            asm.csel(T0, T1, T2, Cond::Ne);
-            asm.str_sp_off(T0, slot_of(*dst));
+            let rc = load_loc(asm, loc_of(*cond), T0, slot_off);
+            let rt = load_loc(asm, loc_of(*then_val), T1, slot_off);
+            let re = load_loc(asm, loc_of(*else_val), T2, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.cmp_imm12(rc, 0);
+            asm.csel(rd, rt, re, Cond::Ne);
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::AllocCon { dst, tag, fields } => {
             asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
-            emit_init_con_fields(asm, *tag, fields, slot_of);
-            asm.str_sp_off(0, slot_of(*dst));
+            emit_init_con_fields(asm, *tag, fields, loc_of, slot_off);
+            store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::DropReuse { dst_token, src, .. } => {
-            asm.ldr_sp_off(0, slot_of(*src));
+            let rs = load_loc(asm, loc_of(*src), 0, slot_off);
+            if rs != 0 {
+                asm.mov_reg(0, rs);
+            }
             asm.bl_sym("__mimoid_drop_reuse");
-            asm.str_sp_off(0, slot_of(*dst_token));
+            store_loc(asm, loc_of(*dst_token), 0, slot_off);
         }
         SsaInst::AllocReuse {
             dst,
@@ -1339,37 +1462,37 @@ where
             tag,
             fields,
         } => {
-            asm.ldr_sp_off(0, slot_of(*token));
+            let rt = load_loc(asm, loc_of(*token), 0, slot_off);
+            if rt != 0 {
+                asm.mov_reg(0, rt);
+            }
             let have_tok = asm.new_label();
             asm.cbnz_label(0, have_tok);
             asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
             asm.bind(have_tok);
-            emit_init_con_fields(asm, *tag, fields, slot_of);
-            asm.str_sp_off(0, slot_of(*dst));
+            emit_init_con_fields(asm, *tag, fields, loc_of, slot_off);
+            store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
         SsaInst::LoadTag { dst, src } => {
-            asm.ldr_sp_off(T0, slot_of(*src));
-            asm.ldrsw_base(T0, T0, 4);
-            asm.str_sp_off(T0, slot_of(*dst));
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.ldrsw_base(rd, rs, 4);
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::LoadField { dst, src, index } => {
-            asm.ldr_sp_off(T0, slot_of(*src));
-            asm.ldr_base(T0, T0, 16 + index * 8);
-            asm.str_sp_off(T0, slot_of(*dst));
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.ldr_base(rd, rs, 16 + index * 8);
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::Call { dst, func, args } => {
-            for (idx, a) in args.iter().enumerate() {
-                if idx < 8 {
-                    asm.ldr_sp_off(idx as u8, slot_of(*a));
-                } else {
-                    asm.ldr_sp_off(T0, slot_of(*a));
-                    asm.str_sp_off(T0, (idx - 8) * 8);
-                }
-            }
+            emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
             asm.bl_sym(&(env.user_sym)(func));
-            asm.str_sp_off(0, slot_of(*dst));
+            store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::MakeClosure {
             dst,
@@ -1397,76 +1520,113 @@ where
             asm.mov_imm64(T0, step_id as i64 as u64);
             asm.strw_base(T0, 0, 20);
             for (i, c) in captures.iter().enumerate() {
-                asm.ldr_sp_off(T0, slot_of(*c));
-                asm.str_base(T0, 0, 24 + i * 8);
+                let rc = load_loc(asm, loc_of(*c), T0, slot_off);
+                asm.str_base(rc, 0, 24 + i * 8);
             }
-            asm.str_sp_off(0, slot_of(*dst));
+            store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::ClosureFlags { dst, closure } => {
-            asm.ldr_sp_off(T0, slot_of(*closure));
+            let rc = load_loc(asm, loc_of(*closure), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            if rc != rd {
+                asm.mov_reg(rd, rc);
+            }
             let non_null = asm.new_label();
             let done = asm.new_label();
-            asm.cbnz_label(T0, non_null);
-            asm.mov_imm64(T0, (-1_i64) as u64);
+            asm.cbnz_label(rd, non_null);
+            asm.mov_imm64(rd, (-1_i64) as u64);
             asm.b_label(done);
             asm.bind(non_null);
-            asm.ldrsw_base(T0, T0, 20);
+            asm.ldrsw_base(rd, rd, 20);
             asm.bind(done);
-            asm.str_sp_off(T0, slot_of(*dst));
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::ApplyClosure { dst, closure, args } => {
-            emit_apply_closure_seq(asm, *dst, *closure, args, slot_of, false);
+            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_off, false);
         }
         SsaInst::ApplyClosureStep { dst, closure, args } => {
-            emit_apply_closure_seq(asm, *dst, *closure, args, slot_of, true);
+            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_off, true);
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
-                asm.ldr_sp_off(0, slot_of(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), 0, slot_off);
+                if rxs != 0 {
+                    asm.mov_reg(0, rxs);
+                }
                 asm.bl_sym("__mimoid_list_length");
-                asm.str_sp_off(0, slot_of(*dst));
+                store_loc(asm, loc_of(*dst), 0, slot_off);
             }
             ("List.reverse", [xs]) => {
-                asm.ldr_sp_off(0, slot_of(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), 0, slot_off);
+                if rxs != 0 {
+                    asm.mov_reg(0, rxs);
+                }
                 asm.bl_sym("__mimoid_list_reverse");
-                asm.str_sp_off(0, slot_of(*dst));
+                store_loc(asm, loc_of(*dst), 0, slot_off);
             }
             ("List.range", [a0, a1]) => {
-                asm.ldr_sp_off(0, slot_of(*a0));
-                asm.ldr_sp_off(1, slot_of(*a1));
+                let r0 = load_loc(asm, loc_of(*a0), 0, slot_off);
+                if r0 != 0 {
+                    asm.mov_reg(0, r0);
+                }
+                let r1 = load_loc(asm, loc_of(*a1), 1, slot_off);
+                if r1 != 1 {
+                    asm.mov_reg(1, r1);
+                }
                 asm.bl_sym("__mimoid_list_range");
-                asm.str_sp_off(0, slot_of(*dst));
+                store_loc(asm, loc_of(*dst), 0, slot_off);
             }
             ("List.isEmpty", [xs]) => {
-                asm.ldr_sp_off(0, slot_of(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), 0, slot_off);
+                if rxs != 0 {
+                    asm.mov_reg(0, rxs);
+                }
                 asm.bl_sym("__mimoid_list_length");
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, T0);
                 asm.cmp_imm12(0, 0);
-                asm.cset(T0, Cond::Eq);
-                asm.str_sp_off(T0, slot_of(*dst));
+                asm.cset(rd, Cond::Eq);
+                store_loc(asm, dl, rd, slot_off);
             }
             ("String.length", [s]) => {
-                asm.ldr_sp_off(T0, slot_of(*s));
-                asm.ldrw_base(T0, T0, 8);
-                asm.str_sp_off(T0, slot_of(*dst));
+                let rs = load_loc(asm, loc_of(*s), T0, slot_off);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, T0);
+                asm.ldrw_base(rd, rs, 8);
+                store_loc(asm, dl, rd, slot_off);
             }
             _ => {
-                asm.mov_imm64(T0, 0);
-                asm.str_sp_off(T0, slot_of(*dst));
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, T0);
+                asm.mov_imm64(rd, 0);
+                store_loc(asm, dl, rd, slot_off);
             }
         },
         SsaInst::Copy { dst, src } => {
-            asm.ldr_sp_off(T0, slot_of(*src));
-            asm.str_sp_off(T0, slot_of(*dst));
+            let dl = loc_of(*dst);
+            let sl = loc_of(*src);
+            if dl != sl {
+                match (dl, sl) {
+                    (RegLoc::Reg(rd), RegLoc::Stack(so)) => asm.ldr_sp_off(rd, slot_off(so)),
+                    (RegLoc::Reg(rd), RegLoc::Reg(rs)) => asm.mov_reg(rd, rs),
+                    (RegLoc::Stack(doff), _) => {
+                        let rs = load_loc(asm, sl, T0, slot_off);
+                        asm.str_sp_off(rs, slot_off(doff));
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn emit_init_con_fields<S: Fn(VReg) -> usize>(
+fn emit_init_con_fields<L: Fn(VReg) -> RegLoc>(
     asm: &mut ArmAsm,
     tag: u32,
     fields: &[VReg],
-    slot_of: &S,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
 ) {
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
@@ -1475,63 +1635,69 @@ fn emit_init_con_fields<S: Fn(VReg) -> usize>(
     asm.mov_imm64(T0, fields.len() as u64);
     asm.strw_base(T0, 0, 8);
     for (idx, f) in fields.iter().enumerate() {
-        asm.ldr_sp_off(T0, slot_of(*f));
-        asm.str_base(T0, 0, 16 + idx * 8);
+        let rf = load_loc(asm, loc_of(*f), T0, slot_off);
+        asm.str_base(rf, 0, 16 + idx * 8);
     }
 }
 
-fn emit_ssa_term<F, S, T>(
+#[allow(clippy::too_many_arguments)]
+fn emit_ssa_term<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
     term: &SsaTerm,
     block_labels: &[usize],
-    slot_of: &S,
-    tmp_slot: &T,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
+    tmp_slot: &impl Fn(usize) -> usize,
+    plan: &RegAllocPlan,
+    save_base: usize,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
-    S: Fn(VReg) -> usize,
-    T: Fn(usize) -> usize,
+    L: Fn(VReg) -> RegLoc,
 {
     match term {
         SsaTerm::Return { val } => {
-            asm.ldr_sp_off(0, slot_of(*val));
+            let rv = load_loc(asm, loc_of(*val), 0, slot_off);
+            if rv != 0 {
+                asm.mov_reg(0, rv);
+            }
+            emit_restore_callee(asm, plan, save_base);
             asm.ldp_fp_lr_post();
             asm.ret();
         }
         SsaTerm::TailCall { func: callee, args } => {
+            emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
             if args.len() <= 8 {
-                for (i, a) in args.iter().enumerate() {
-                    asm.ldr_sp_off(i as u8, slot_of(*a));
-                }
+                emit_restore_callee(asm, plan, save_base);
                 asm.ldp_fp_lr_post();
                 asm.b_sym(&user_sym(callee));
             } else {
-                for (i, a) in args.iter().enumerate() {
-                    if i < 8 {
-                        asm.ldr_sp_off(i as u8, slot_of(*a));
-                    } else {
-                        asm.ldr_sp_off(T0, slot_of(*a));
-                        asm.str_sp_off(T0, (i - 8) * 8);
-                    }
-                }
                 asm.bl_sym(&user_sym(callee));
+                emit_restore_callee(asm, plan, save_base);
                 asm.ldp_fp_lr_post();
                 asm.ret();
             }
         }
         SsaTerm::TailApplyClosure { closure, args } => {
-            asm.ldr_sp_off(0, slot_of(*closure));
+            let rc = load_loc(asm, loc_of(*closure), 0, slot_off);
+            if rc != 0 {
+                asm.mov_reg(0, rc);
+            }
             for a in args {
-                asm.ldr_sp_off(1, slot_of(*a));
+                let ra = load_loc(asm, loc_of(*a), 1, slot_off);
+                if ra != 1 {
+                    asm.mov_reg(1, ra);
+                }
                 asm.bl_sym("__mimoid_apply1");
             }
+            emit_restore_callee(asm, plan, save_base);
             asm.ldp_fp_lr_post();
             asm.ret();
         }
         SsaTerm::Br { target, args } => {
-            emit_branch_assign(asm, func, *target, args, slot_of, tmp_slot);
+            emit_branch_assign(asm, func, *target, args, loc_of, slot_off, tmp_slot);
             asm.b_label(block_labels[*target]);
         }
         SsaTerm::CondBr {
@@ -1541,13 +1707,29 @@ where
             else_target,
             else_args,
         } => {
-            asm.ldr_sp_off(T0, slot_of(*cond));
+            let rc = load_loc(asm, loc_of(*cond), T0, slot_off);
             let else_lbl = asm.new_label();
-            asm.cbz_label(T0, else_lbl);
-            emit_branch_assign(asm, func, *then_target, then_args, slot_of, tmp_slot);
+            asm.cbz_label(rc, else_lbl);
+            emit_branch_assign(
+                asm,
+                func,
+                *then_target,
+                then_args,
+                loc_of,
+                slot_off,
+                tmp_slot,
+            );
             asm.b_label(block_labels[*then_target]);
             asm.bind(else_lbl);
-            emit_branch_assign(asm, func, *else_target, else_args, slot_of, tmp_slot);
+            emit_branch_assign(
+                asm,
+                func,
+                *else_target,
+                else_args,
+                loc_of,
+                slot_off,
+                tmp_slot,
+            );
             asm.b_label(block_labels[*else_target]);
         }
         SsaTerm::Trap => {
@@ -1557,19 +1739,25 @@ where
     Ok(())
 }
 
-fn emit_apply_closure_seq<S: Fn(VReg) -> usize>(
+fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     asm: &mut ArmAsm,
     dst: VReg,
     closure: VReg,
     args: &[VReg],
-    slot_of: &S,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
     last_is_step: bool,
 ) {
-    asm.ldr_sp_off(0, slot_of(closure));
+    let rc = load_loc(asm, loc_of(closure), 0, slot_off);
+    if rc != 0 {
+        asm.mov_reg(0, rc);
+    }
     let last = args.len().saturating_sub(1);
     for (idx, a) in args.iter().enumerate() {
-        asm.str_sp_off(0, slot_of(dst));
-        asm.ldr_sp_off(1, slot_of(*a));
+        let ra = load_loc(asm, loc_of(*a), 1, slot_off);
+        if ra != 1 {
+            asm.mov_reg(1, ra);
+        }
         let helper = if last_is_step && idx == last {
             "__mimoid_apply1_step"
         } else {
@@ -1577,25 +1765,25 @@ fn emit_apply_closure_seq<S: Fn(VReg) -> usize>(
         };
         asm.bl_sym(helper);
     }
-    asm.str_sp_off(0, slot_of(dst));
+    store_loc(asm, loc_of(dst), 0, slot_off);
 }
 
-fn emit_branch_assign<S: Fn(VReg) -> usize, T: Fn(usize) -> usize>(
+fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
     target: BlockId,
     args: &[VReg],
-    slot_of: &S,
-    tmp_slot: &T,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
+    tmp_slot: &impl Fn(usize) -> usize,
 ) {
-    for (i, a) in args.iter().enumerate() {
-        asm.ldr_sp_off(T0, slot_of(*a));
-        asm.str_sp_off(T0, tmp_slot(i));
-    }
-    for (i, p) in func.blocks[target].params.iter().enumerate() {
-        asm.ldr_sp_off(T0, tmp_slot(i));
-        asm.str_sp_off(T0, slot_of(*p));
-    }
+    let params = &func.blocks[target].params;
+    let pairs: Vec<(RegLoc, RegLoc)> = args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (loc_of(params[i]), loc_of(*a)))
+        .collect();
+    emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }
 
 fn max_block_arg_count(func: &SsaFunc) -> usize {

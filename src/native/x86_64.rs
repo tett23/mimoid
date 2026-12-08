@@ -1,6 +1,7 @@
 use super::{
-    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RelocKind, RelocTarget, RodataPool,
-    TAG_CLOSURE, TAG_STRING,
+    CopyOp, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan,
+    RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan,
+    plan_parallel_copies,
 };
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, VReg};
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 const RAX: u8 = 0;
 const RCX: u8 = 1;
 const RDX: u8 = 2;
+const RBX: u8 = 3;
 const RSP: u8 = 4;
 const RBP: u8 = 5;
 const RSI: u8 = 6;
@@ -17,6 +19,10 @@ const R8: u8 = 8;
 const R9: u8 = 9;
 const R10: u8 = 10;
 const R11: u8 = 11;
+const R12: u8 = 12;
+const R13: u8 = 13;
+const R14: u8 = 14;
+const R15: u8 = 15;
 
 const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 
@@ -215,9 +221,18 @@ impl X64Asm {
     }
 
     fn setcc_rax(&mut self, cc: Cc) {
+        self.setcc_r(RAX, cc);
+    }
+
+    fn setcc_r(&mut self, dst: u8, cc: Cc) {
+        if dst >= 4 {
+            self.code.push(0x40 | (dst >> 3));
+        }
         self.code
-            .extend_from_slice(&[0x0F, 0x90 | (cc as u8), 0xC0]); // setcc al
-        self.code.extend_from_slice(&[0x48, 0x0F, 0xB6, 0xC0]); // movzx rax, al
+            .extend_from_slice(&[0x0F, 0x90 | (cc as u8), 0xC0 | (dst & 7)]);
+        self.rex_w(dst, dst);
+        self.code
+            .extend_from_slice(&[0x0F, 0xB6, 0xC0 | ((dst & 7) << 3) | (dst & 7)]);
     }
 
     fn cmovne_rr(&mut self, dst: u8, src: u8) {
@@ -1125,6 +1140,90 @@ struct X64EmitEnv<'a, F> {
     user_sym: &'a F,
 }
 
+const X86_64_REGALLOC_CFG: RegAllocConfig<'static> = RegAllocConfig {
+    caller_saved: &[R10, R11],
+    callee_saved: &[RBX, R12, R13, R14, R15],
+    direct_tail_arg_limit: 6,
+};
+
+fn load_loc(asm: &mut X64Asm, loc: RegLoc, scratch: u8, slot_disp: &impl Fn(usize) -> i32) -> u8 {
+    match loc {
+        RegLoc::Reg(r) => r,
+        RegLoc::Stack(slot) => {
+            asm.load_m64(scratch, RBP, slot_disp(slot));
+            scratch
+        }
+    }
+}
+
+fn dst_loc_reg(loc: RegLoc, scratch: u8) -> u8 {
+    match loc {
+        RegLoc::Reg(r) => r,
+        RegLoc::Stack(_) => scratch,
+    }
+}
+
+fn store_loc(asm: &mut X64Asm, loc: RegLoc, reg: u8, slot_disp: &impl Fn(usize) -> i32) {
+    match loc {
+        RegLoc::Reg(r) => {
+            if r != reg {
+                asm.mov_rr(r, reg);
+            }
+        }
+        RegLoc::Stack(slot) => asm.store_m64(RBP, slot_disp(slot), reg),
+    }
+}
+
+fn emit_restore_callee(asm: &mut X64Asm, plan: &RegAllocPlan, save_base: usize) {
+    for (idx, &r) in plan.used_callee.iter().enumerate() {
+        asm.load_m64(r, RBP, -((save_base + idx * 8) as i32));
+    }
+}
+
+fn emit_parallel_copies(
+    asm: &mut X64Asm,
+    pairs: &[(RegLoc, RegLoc)],
+    slot_disp: &impl Fn(usize) -> i32,
+    tmp_disp: &impl Fn(usize) -> i32,
+) {
+    for op in plan_parallel_copies(pairs, RAX) {
+        match op {
+            CopyOp::SaveToTemp { src, tmp_idx } => {
+                let r = load_loc(asm, src, RAX, slot_disp);
+                asm.store_m64(RBP, tmp_disp(tmp_idx), r);
+            }
+            CopyOp::RegMove { dst, src } => asm.mov_rr(dst, src),
+            CopyOp::LoadStack { dst, slot } => asm.load_m64(dst, RBP, slot_disp(slot)),
+            CopyOp::StoreTempToStack { slot, tmp_idx } => {
+                asm.load_m64(RAX, RBP, tmp_disp(tmp_idx));
+                asm.store_m64(RBP, slot_disp(slot), RAX);
+            }
+        }
+    }
+}
+
+fn emit_call_args<L>(
+    asm: &mut X64Asm,
+    args: &[VReg],
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
+    tmp_disp: &impl Fn(usize) -> i32,
+) where
+    L: Fn(VReg) -> RegLoc,
+{
+    for (idx, a) in args.iter().enumerate().skip(6) {
+        let ra = load_loc(asm, loc_of(*a), RAX, slot_disp);
+        asm.store_m64(RSP, ((idx - 6) * 8) as i32, ra);
+    }
+    let pairs: Vec<(RegLoc, RegLoc)> = args
+        .iter()
+        .take(6)
+        .enumerate()
+        .map(|(idx, a)| (RegLoc::Reg(ARG_REGS[idx]), loc_of(*a)))
+        .collect();
+    emit_parallel_copies(asm, &pairs, slot_disp, tmp_disp);
+}
+
 fn emit_ssa_func<F>(
     asm: &mut X64Asm,
     func: &SsaFunc,
@@ -1135,21 +1234,30 @@ where
 {
     let outgoing_extra = max_call_extra_args(func);
     let max_bargs = max_block_arg_count(func);
-    let vreg_count = func.num_vregs.max(1);
-    let total_slots = vreg_count + max_bargs.max(4) + outgoing_extra;
+    let plan = allocate_linear_scan(func, &X86_64_REGALLOC_CFG);
+    let save_base = (plan.spill_count + 1) * 8;
+    let tmp_base = save_base + plan.used_callee.len() * 8;
+    let total_slots = plan.spill_count + plan.used_callee.len() + max_bargs.max(4) + outgoing_extra;
     let frame_size = (((total_slots * 8) + 15) & !15) as u32;
 
-    let slot_disp = |v: VReg| -> i32 { -(((v + 1) * 8) as i32) };
-    let tmp_disp = |idx: usize| -> i32 { -(((vreg_count + 1 + idx) * 8) as i32) };
+    let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
+    let slot_disp = |slot: usize| -> i32 { -(((slot + 1) * 8) as i32) };
+    let tmp_disp = |idx: usize| -> i32 { -((tmp_base + idx * 8) as i32) };
 
     asm.prologue(frame_size);
 
+    for (idx, &r) in plan.used_callee.iter().enumerate() {
+        asm.store_m64(RBP, -((save_base + idx * 8) as i32), r);
+    }
+
     for (idx, &v) in func.params.iter().enumerate() {
+        let dst_loc = loc_of(v);
         if idx < 6 {
-            asm.store_m64(RBP, slot_disp(v), ARG_REGS[idx]);
+            store_loc(asm, dst_loc, ARG_REGS[idx], &slot_disp);
         } else {
-            asm.load_m64(RAX, RBP, (16 + (idx - 6) * 8) as i32);
-            asm.store_m64(RBP, slot_disp(v), RAX);
+            let rd = dst_loc_reg(dst_loc, RAX);
+            asm.load_m64(rd, RBP, (16 + (idx - 6) * 8) as i32);
+            store_loc(asm, dst_loc, rd, &slot_disp);
         }
     }
 
@@ -1161,39 +1269,48 @@ where
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
-            emit_ssa_inst(asm, inst, &slot_disp, env)?;
+            emit_ssa_inst(asm, inst, &loc_of, &slot_disp, &tmp_disp, env)?;
         }
         emit_ssa_term(
             asm,
             func,
             &bb.term,
             &block_labels,
+            &loc_of,
             &slot_disp,
             &tmp_disp,
+            &plan,
+            save_base,
             env.user_sym,
         )?;
     }
     Ok(())
 }
 
-fn emit_ssa_inst<F, S>(
+fn emit_ssa_inst<F, L>(
     asm: &mut X64Asm,
     inst: &SsaInst,
-    slot_disp: &S,
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
+    tmp_disp: &impl Fn(usize) -> i32,
     env: &X64EmitEnv<'_, F>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
-    S: Fn(VReg) -> i32,
+    L: Fn(VReg) -> RegLoc,
 {
     match inst {
         SsaInst::ConstInt { dst, val } => {
-            asm.mov_ri64(RAX, *val);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.mov_ri64(rd, *val);
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::ConstBool { dst, val } => {
-            asm.mov_ri64(RAX, i64::from(*val));
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.mov_ri64(rd, i64::from(*val));
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::ConstStr { dst, text } => {
             let off = env
@@ -1202,66 +1319,99 @@ where
                 .get(text)
                 .copied()
                 .ok_or_else(|| LowerError::new(format!("missing string literal '{text}'")))?;
-            asm.lea_rip(RAX, RelocTarget::Rodata(off));
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.lea_rip(rd, RelocTarget::Rodata(off));
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::UnOp { dst, op, arg } => {
-            asm.load_m64(RAX, RBP, slot_disp(*arg));
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            let ra = load_loc(asm, loc_of(*arg), RAX, slot_disp);
             match op {
-                PrimOp::Neg => asm.neg_r(RAX),
+                PrimOp::Neg => {
+                    if rd != ra {
+                        asm.mov_rr(rd, ra);
+                    }
+                    asm.neg_r(rd);
+                }
                 _ => return Err(LowerError::new("invalid unary op")),
             }
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
-            asm.load_m64(RAX, RBP, slot_disp(*lhs));
-            asm.load_m64(RCX, RBP, slot_disp(*rhs));
+            let dl = loc_of(*dst);
             match op {
-                PrimOp::Add => asm.add_rr(RAX, RCX),
-                PrimOp::Sub => asm.sub_rr(RAX, RCX),
-                PrimOp::Mul => asm.imul_rr(RAX, RCX),
-                PrimOp::Div => asm.idiv_r(RCX),
-                PrimOp::Mod => {
-                    asm.idiv_r(RCX);
-                    asm.mov_rr(RAX, RDX);
+                PrimOp::Append | PrimOp::StrEq => {
+                    let r0 = load_loc(asm, loc_of(*lhs), RDI, slot_disp);
+                    if r0 != RDI {
+                        asm.mov_rr(RDI, r0);
+                    }
+                    let r1 = load_loc(asm, loc_of(*rhs), RSI, slot_disp);
+                    if r1 != RSI {
+                        asm.mov_rr(RSI, r1);
+                    }
+                    let helper = if matches!(op, PrimOp::Append) {
+                        "__mimoid_append"
+                    } else {
+                        "__mimoid_str_eq"
+                    };
+                    asm.call_sym(helper);
+                    store_loc(asm, dl, RAX, slot_disp);
                 }
-                PrimOp::Eq => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::E);
+                PrimOp::Div | PrimOp::Mod => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    if rl != RAX {
+                        asm.mov_rr(RAX, rl);
+                    }
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    asm.idiv_r(rr);
+                    let res = if matches!(op, PrimOp::Div) { RAX } else { RDX };
+                    store_loc(asm, dl, res, slot_disp);
                 }
-                PrimOp::Ne => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::Ne);
+                PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    asm.cmp_rr(rl, rr);
+                    let cc = match op {
+                        PrimOp::Eq => Cc::E,
+                        PrimOp::Ne => Cc::Ne,
+                        PrimOp::Lt => Cc::L,
+                        PrimOp::Le => Cc::Le,
+                        PrimOp::Gt => Cc::G,
+                        PrimOp::Ge => Cc::Ge,
+                        _ => unreachable!(),
+                    };
+                    let rd = dst_loc_reg(dl, RAX);
+                    asm.setcc_r(rd, cc);
+                    store_loc(asm, dl, rd, slot_disp);
                 }
-                PrimOp::Lt => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::L);
-                }
-                PrimOp::Le => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::Le);
-                }
-                PrimOp::Gt => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::G);
-                }
-                PrimOp::Ge => {
-                    asm.cmp_rr(RAX, RCX);
-                    asm.setcc_rax(Cc::Ge);
-                }
-                PrimOp::Append => {
-                    asm.mov_rr(RDI, RAX);
-                    asm.mov_rr(RSI, RCX);
-                    asm.call_sym("__mimoid_append");
-                }
-                PrimOp::StrEq => {
-                    asm.mov_rr(RDI, RAX);
-                    asm.mov_rr(RSI, RCX);
-                    asm.call_sym("__mimoid_str_eq");
+                PrimOp::Add | PrimOp::Sub | PrimOp::Mul => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let work = if let RegLoc::Reg(rd) = dl
+                        && (rd == rl || rd != rr)
+                    {
+                        if rd != rl {
+                            asm.mov_rr(rd, rl);
+                        }
+                        rd
+                    } else {
+                        if rl != RAX {
+                            asm.mov_rr(RAX, rl);
+                        }
+                        RAX
+                    };
+                    match op {
+                        PrimOp::Add => asm.add_rr(work, rr),
+                        PrimOp::Sub => asm.sub_rr(work, rr),
+                        PrimOp::Mul => asm.imul_rr(work, rr),
+                        _ => unreachable!(),
+                    }
+                    store_loc(asm, dl, work, slot_disp);
                 }
                 PrimOp::Neg => return Err(LowerError::new("neg in binop")),
             }
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
         }
         SsaInst::Select {
             dst,
@@ -1269,23 +1419,48 @@ where
             then_val,
             else_val,
         } => {
-            asm.load_m64(RAX, RBP, slot_disp(*else_val));
-            asm.load_m64(RCX, RBP, slot_disp(*then_val));
-            asm.load_m64(RDX, RBP, slot_disp(*cond));
-            asm.test_rr(RDX, RDX);
-            asm.cmovne_rr(RAX, RCX);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let r_else = load_loc(asm, loc_of(*else_val), RAX, slot_disp);
+            let r_then = load_loc(asm, loc_of(*then_val), RCX, slot_disp);
+            let r_cond = load_loc(asm, loc_of(*cond), RDX, slot_disp);
+            let dl = loc_of(*dst);
+            let work = if let RegLoc::Reg(rd) = dl
+                && rd < 8
+                && rd != r_then
+                && rd != r_cond
+            {
+                if rd != r_else {
+                    asm.mov_rr(rd, r_else);
+                }
+                rd
+            } else {
+                if r_else != RAX {
+                    asm.mov_rr(RAX, r_else);
+                }
+                RAX
+            };
+            let src_then = if r_then >= 8 {
+                asm.mov_rr(RCX, r_then);
+                RCX
+            } else {
+                r_then
+            };
+            asm.test_rr(r_cond, r_cond);
+            asm.cmovne_rr(work, src_then);
+            store_loc(asm, dl, work, slot_disp);
         }
         SsaInst::AllocCon { dst, tag, fields } => {
             asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
             asm.call_sym("__mimoid_alloc");
-            emit_init_con_fields(asm, *tag, fields, slot_disp);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            emit_init_con_fields(asm, *tag, fields, loc_of, slot_disp);
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::DropReuse { dst_token, src, .. } => {
-            asm.load_m64(RDI, RBP, slot_disp(*src));
+            let rs = load_loc(asm, loc_of(*src), RDI, slot_disp);
+            if rs != RDI {
+                asm.mov_rr(RDI, rs);
+            }
             asm.call_sym("__mimoid_drop_reuse");
-            asm.store_m64(RBP, slot_disp(*dst_token), RAX);
+            store_loc(asm, loc_of(*dst_token), RAX, slot_disp);
         }
         SsaInst::AllocReuse {
             dst,
@@ -1293,38 +1468,38 @@ where
             tag,
             fields,
         } => {
-            asm.load_m64(RAX, RBP, slot_disp(*token));
+            let rt = load_loc(asm, loc_of(*token), RAX, slot_disp);
+            if rt != RAX {
+                asm.mov_rr(RAX, rt);
+            }
             let have_tok = asm.new_label();
             asm.test_rr(RAX, RAX);
             asm.jcc_label(Cc::Ne, have_tok);
             asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
             asm.call_sym("__mimoid_alloc");
             asm.bind(have_tok);
-            emit_init_con_fields(asm, *tag, fields, slot_disp);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            emit_init_con_fields(asm, *tag, fields, loc_of, slot_disp);
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
         SsaInst::LoadTag { dst, src } => {
-            asm.load_m64(RCX, RBP, slot_disp(*src));
-            asm.load_m32s_to_64(RAX, RCX, 4);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let rs = load_loc(asm, loc_of(*src), RCX, slot_disp);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.load_m32s_to_64(rd, rs, 4);
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::LoadField { dst, src, index } => {
-            asm.load_m64(RCX, RBP, slot_disp(*src));
-            asm.load_m64(RAX, RCX, (16 + index * 8) as i32);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let rs = load_loc(asm, loc_of(*src), RCX, slot_disp);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.load_m64(rd, rs, (16 + index * 8) as i32);
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::Call { dst, func, args } => {
-            for (idx, a) in args.iter().enumerate() {
-                if idx < 6 {
-                    asm.load_m64(ARG_REGS[idx], RBP, slot_disp(*a));
-                } else {
-                    asm.load_m64(RAX, RBP, slot_disp(*a));
-                    asm.store_m64(RSP, ((idx - 6) * 8) as i32, RAX);
-                }
-            }
+            emit_call_args(asm, args, loc_of, slot_disp, tmp_disp);
             asm.call_sym(&(env.user_sym)(func));
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::MakeClosure {
             dst,
@@ -1352,77 +1527,113 @@ where
             asm.mov_ri64(RCX, i64::from(step_id));
             asm.store_m32(RAX, 20, RCX);
             for (i, c) in captures.iter().enumerate() {
-                asm.load_m64(RCX, RBP, slot_disp(*c));
-                asm.store_m64(RAX, (24 + i * 8) as i32, RCX);
+                let rc = load_loc(asm, loc_of(*c), RCX, slot_disp);
+                asm.store_m64(RAX, (24 + i * 8) as i32, rc);
             }
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::ClosureFlags { dst, closure } => {
-            asm.load_m64(RCX, RBP, slot_disp(*closure));
+            let rc = load_loc(asm, loc_of(*closure), RCX, slot_disp);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
             let non_null = asm.new_label();
             let done = asm.new_label();
-            asm.test_rr(RCX, RCX);
+            asm.test_rr(rc, rc);
             asm.jcc_label(Cc::Ne, non_null);
-            asm.mov_ri64(RAX, -1);
+            asm.mov_ri64(rd, -1);
             asm.jmp_label(done);
             asm.bind(non_null);
-            asm.load_m32s_to_64(RAX, RCX, 20);
+            asm.load_m32s_to_64(rd, rc, 20);
             asm.bind(done);
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::ApplyClosure { dst, closure, args } => {
-            emit_apply_closure_seq(asm, *dst, *closure, args, slot_disp, false);
+            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_disp, false);
         }
         SsaInst::ApplyClosureStep { dst, closure, args } => {
-            emit_apply_closure_seq(asm, *dst, *closure, args, slot_disp, true);
+            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_disp, true);
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
-                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), RDI, slot_disp);
+                if rxs != RDI {
+                    asm.mov_rr(RDI, rxs);
+                }
                 asm.call_sym("__mimoid_list_length");
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                store_loc(asm, loc_of(*dst), RAX, slot_disp);
             }
             ("List.reverse", [xs]) => {
-                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), RDI, slot_disp);
+                if rxs != RDI {
+                    asm.mov_rr(RDI, rxs);
+                }
                 asm.call_sym("__mimoid_list_reverse");
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                store_loc(asm, loc_of(*dst), RAX, slot_disp);
             }
             ("List.range", [a0, a1]) => {
-                asm.load_m64(RDI, RBP, slot_disp(*a0));
-                asm.load_m64(RSI, RBP, slot_disp(*a1));
+                let r0 = load_loc(asm, loc_of(*a0), RDI, slot_disp);
+                if r0 != RDI {
+                    asm.mov_rr(RDI, r0);
+                }
+                let r1 = load_loc(asm, loc_of(*a1), RSI, slot_disp);
+                if r1 != RSI {
+                    asm.mov_rr(RSI, r1);
+                }
                 asm.call_sym("__mimoid_list_range");
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                store_loc(asm, loc_of(*dst), RAX, slot_disp);
             }
             ("List.isEmpty", [xs]) => {
-                asm.load_m64(RDI, RBP, slot_disp(*xs));
+                let rxs = load_loc(asm, loc_of(*xs), RDI, slot_disp);
+                if rxs != RDI {
+                    asm.mov_rr(RDI, rxs);
+                }
                 asm.call_sym("__mimoid_list_length");
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, RAX);
                 asm.test_rr(RAX, RAX);
-                asm.setcc_rax(Cc::E);
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                asm.setcc_r(rd, Cc::E);
+                store_loc(asm, dl, rd, slot_disp);
             }
             ("String.length", [s]) => {
-                asm.load_m64(RCX, RBP, slot_disp(*s));
-                asm.load_m32z_to_64(RAX, RCX, 8);
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                let rs = load_loc(asm, loc_of(*s), RCX, slot_disp);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, RAX);
+                asm.load_m32z_to_64(rd, rs, 8);
+                store_loc(asm, dl, rd, slot_disp);
             }
             _ => {
-                asm.mov_ri64(RAX, 0);
-                asm.store_m64(RBP, slot_disp(*dst), RAX);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, RAX);
+                asm.mov_ri64(rd, 0);
+                store_loc(asm, dl, rd, slot_disp);
             }
         },
         SsaInst::Copy { dst, src } => {
-            asm.load_m64(RAX, RBP, slot_disp(*src));
-            asm.store_m64(RBP, slot_disp(*dst), RAX);
+            let dl = loc_of(*dst);
+            let sl = loc_of(*src);
+            if dl != sl {
+                match (dl, sl) {
+                    (RegLoc::Reg(rd), RegLoc::Stack(so)) => {
+                        asm.load_m64(rd, RBP, slot_disp(so));
+                    }
+                    (RegLoc::Reg(rd), RegLoc::Reg(rs)) => asm.mov_rr(rd, rs),
+                    (RegLoc::Stack(doff), _) => {
+                        let rs = load_loc(asm, sl, RAX, slot_disp);
+                        asm.store_m64(RBP, slot_disp(doff), rs);
+                    }
+                }
+            }
         }
     }
     Ok(())
 }
 
-fn emit_init_con_fields<S: Fn(VReg) -> i32>(
+fn emit_init_con_fields<L: Fn(VReg) -> RegLoc>(
     asm: &mut X64Asm,
     tag: u32,
     fields: &[VReg],
-    slot_disp: &S,
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
 ) {
     asm.mov_ri64(RCX, 1);
     asm.store_m32(RAX, 0, RCX);
@@ -1431,64 +1642,70 @@ fn emit_init_con_fields<S: Fn(VReg) -> i32>(
     asm.mov_ri64(RCX, fields.len() as i64);
     asm.store_m32(RAX, 8, RCX);
     for (idx, f) in fields.iter().enumerate() {
-        asm.load_m64(RCX, RBP, slot_disp(*f));
-        asm.store_m64(RAX, (16 + idx * 8) as i32, RCX);
+        let rf = load_loc(asm, loc_of(*f), RCX, slot_disp);
+        asm.store_m64(RAX, (16 + idx * 8) as i32, rf);
     }
 }
 
-fn emit_ssa_term<F, S, T>(
+#[allow(clippy::too_many_arguments)]
+fn emit_ssa_term<F, L>(
     asm: &mut X64Asm,
     func: &SsaFunc,
     term: &SsaTerm,
     block_labels: &[usize],
-    slot_disp: &S,
-    tmp_disp: &T,
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
+    tmp_disp: &impl Fn(usize) -> i32,
+    plan: &RegAllocPlan,
+    save_base: usize,
     user_sym: &F,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
-    S: Fn(VReg) -> i32,
-    T: Fn(usize) -> i32,
+    L: Fn(VReg) -> RegLoc,
 {
     match term {
         SsaTerm::Return { val } => {
-            asm.load_m64(RAX, RBP, slot_disp(*val));
+            let rv = load_loc(asm, loc_of(*val), RAX, slot_disp);
+            if rv != RAX {
+                asm.mov_rr(RAX, rv);
+            }
+            emit_restore_callee(asm, plan, save_base);
             asm.epilogue();
             asm.ret();
         }
         SsaTerm::TailCall { func: callee, args } => {
+            emit_call_args(asm, args, loc_of, slot_disp, tmp_disp);
             if args.len() <= 6 {
-                for (i, a) in args.iter().enumerate() {
-                    asm.load_m64(ARG_REGS[i], RBP, slot_disp(*a));
-                }
+                emit_restore_callee(asm, plan, save_base);
                 asm.epilogue();
                 asm.jmp_sym(&user_sym(callee));
             } else {
-                for (i, a) in args.iter().enumerate() {
-                    if i < 6 {
-                        asm.load_m64(ARG_REGS[i], RBP, slot_disp(*a));
-                    } else {
-                        asm.load_m64(RAX, RBP, slot_disp(*a));
-                        asm.store_m64(RSP, ((i - 6) * 8) as i32, RAX);
-                    }
-                }
                 asm.call_sym(&user_sym(callee));
+                emit_restore_callee(asm, plan, save_base);
                 asm.epilogue();
                 asm.ret();
             }
         }
         SsaTerm::TailApplyClosure { closure, args } => {
-            asm.load_m64(RAX, RBP, slot_disp(*closure));
+            let rc = load_loc(asm, loc_of(*closure), RAX, slot_disp);
+            if rc != RAX {
+                asm.mov_rr(RAX, rc);
+            }
             for a in args {
                 asm.mov_rr(RDI, RAX);
-                asm.load_m64(RSI, RBP, slot_disp(*a));
+                let ra = load_loc(asm, loc_of(*a), RSI, slot_disp);
+                if ra != RSI {
+                    asm.mov_rr(RSI, ra);
+                }
                 asm.call_sym("__mimoid_apply1");
             }
+            emit_restore_callee(asm, plan, save_base);
             asm.epilogue();
             asm.ret();
         }
         SsaTerm::Br { target, args } => {
-            emit_branch_assign(asm, func, *target, args, slot_disp, tmp_disp);
+            emit_branch_assign(asm, func, *target, args, loc_of, slot_disp, tmp_disp);
             asm.jmp_label(block_labels[*target]);
         }
         SsaTerm::CondBr {
@@ -1498,14 +1715,30 @@ where
             else_target,
             else_args,
         } => {
-            asm.load_m64(RAX, RBP, slot_disp(*cond));
-            asm.test_rr(RAX, RAX);
+            let rc = load_loc(asm, loc_of(*cond), RAX, slot_disp);
+            asm.test_rr(rc, rc);
             let else_lbl = asm.new_label();
             asm.jcc_label(Cc::E, else_lbl);
-            emit_branch_assign(asm, func, *then_target, then_args, slot_disp, tmp_disp);
+            emit_branch_assign(
+                asm,
+                func,
+                *then_target,
+                then_args,
+                loc_of,
+                slot_disp,
+                tmp_disp,
+            );
             asm.jmp_label(block_labels[*then_target]);
             asm.bind(else_lbl);
-            emit_branch_assign(asm, func, *else_target, else_args, slot_disp, tmp_disp);
+            emit_branch_assign(
+                asm,
+                func,
+                *else_target,
+                else_args,
+                loc_of,
+                slot_disp,
+                tmp_disp,
+            );
             asm.jmp_label(block_labels[*else_target]);
         }
         SsaTerm::Trap => {
@@ -1515,19 +1748,26 @@ where
     Ok(())
 }
 
-fn emit_apply_closure_seq<S: Fn(VReg) -> i32>(
+fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     asm: &mut X64Asm,
     dst: VReg,
     closure: VReg,
     args: &[VReg],
-    slot_disp: &S,
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
     last_is_step: bool,
 ) {
-    asm.load_m64(RAX, RBP, slot_disp(closure));
+    let rc = load_loc(asm, loc_of(closure), RAX, slot_disp);
+    if rc != RAX {
+        asm.mov_rr(RAX, rc);
+    }
     let last = args.len().saturating_sub(1);
     for (idx, a) in args.iter().enumerate() {
         asm.mov_rr(RDI, RAX);
-        asm.load_m64(RSI, RBP, slot_disp(*a));
+        let ra = load_loc(asm, loc_of(*a), RSI, slot_disp);
+        if ra != RSI {
+            asm.mov_rr(RSI, ra);
+        }
         let helper = if last_is_step && idx == last {
             "__mimoid_apply1_step"
         } else {
@@ -1535,25 +1775,25 @@ fn emit_apply_closure_seq<S: Fn(VReg) -> i32>(
         };
         asm.call_sym(helper);
     }
-    asm.store_m64(RBP, slot_disp(dst), RAX);
+    store_loc(asm, loc_of(dst), RAX, slot_disp);
 }
 
-fn emit_branch_assign<S: Fn(VReg) -> i32, T: Fn(usize) -> i32>(
+fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
     asm: &mut X64Asm,
     func: &SsaFunc,
     target: BlockId,
     args: &[VReg],
-    slot_disp: &S,
-    tmp_disp: &T,
+    loc_of: &L,
+    slot_disp: &impl Fn(usize) -> i32,
+    tmp_disp: &impl Fn(usize) -> i32,
 ) {
-    for (i, a) in args.iter().enumerate() {
-        asm.load_m64(RAX, RBP, slot_disp(*a));
-        asm.store_m64(RBP, tmp_disp(i), RAX);
-    }
-    for (i, p) in func.blocks[target].params.iter().enumerate() {
-        asm.load_m64(RAX, RBP, tmp_disp(i));
-        asm.store_m64(RBP, slot_disp(*p), RAX);
-    }
+    let params = &func.blocks[target].params;
+    let pairs: Vec<(RegLoc, RegLoc)> = args
+        .iter()
+        .enumerate()
+        .map(|(i, a)| (loc_of(params[i]), loc_of(*a)))
+        .collect();
+    emit_parallel_copies(asm, &pairs, slot_disp, tmp_disp);
 }
 
 fn max_block_arg_count(func: &SsaFunc) -> usize {
@@ -1577,4 +1817,46 @@ fn max_call_extra_args(func: &SsaFunc) -> usize {
         }
     }
     best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rex_and_sib_encoding_for_r12_to_r15() {
+        let mut a = X64Asm::default();
+        a.mov_rr(R12, R13);
+        a.add_rr(R14, R15);
+        a.imul_rr(R12, R15);
+        a.cmp_rr(R13, R14);
+        a.cmovne_rr(R15, R12);
+        a.load_m64(R13, R12, 16);
+        a.store_m64(R12, -8, R14);
+        a.load_m32s_to_64(R15, R12, 4);
+        a.load_m32z_to_64(R12, R13, 8);
+        a.store_m32(R12, 0, R15);
+
+        assert_eq!(
+            a.code,
+            vec![
+                // mov r12, r13: REX.WRB=0x4D, 89, C0|(5<<3)|4=EC
+                0x4D, 0x89, 0xEC, // add r14, r15: REX.WRB=0x4D, 01, C0|(7<<3)|6=FE
+                0x4D, 0x01, 0xFE, // imul r12, r15: REX.WRB=0x4D, 0F AF, C0|(4<<3)|7=E7
+                0x4D, 0x0F, 0xAF, 0xE7, // cmp r13, r14: REX.WRB=0x4D, 39, C0|(6<<3)|5=F5
+                0x4D, 0x39, 0xF5, // cmovne r15, r12: REX.WRB=0x4D, 0F 45, C0|(7<<3)|4=FC
+                0x4D, 0x0F, 0x45, 0xFC,
+                // mov r13, [r12 + 16]: REX.WRB=0x4D, 8B, ModRM=0xAC, SIB=0x24, disp32=16
+                0x4D, 0x8B, 0xAC, 0x24, 16, 0, 0, 0,
+                // mov [r12 - 8], r14: REX.WRB=0x4D, 89, ModRM=0xB4, SIB=0x24, disp32=-8
+                0x4D, 0x89, 0xB4, 0x24, 0xF8, 0xFF, 0xFF, 0xFF,
+                // movsxd r15, [r12 + 4]: REX.WRB=0x4D, 63, ModRM=0xBC, SIB=0x24, disp32=4
+                0x4D, 0x63, 0xBC, 0x24, 4, 0, 0, 0,
+                // mov r12d, [r13 + 8]: REX.RB=0x45, 8B, ModRM=0xA5, disp32=8
+                0x45, 0x8B, 0xA5, 8, 0, 0, 0,
+                // mov [r12 + 0], r15d: REX.RB=0x45, 89, ModRM=0xBC, SIB=0x24, disp32=0
+                0x45, 0x89, 0xBC, 0x24, 0, 0, 0, 0,
+            ]
+        );
+    }
 }
