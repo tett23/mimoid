@@ -23,6 +23,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Empirical evaluation of Haskell and Scala PoC integration approaches](docs/research/haskell-and-scala-poc-evaluation.md) (in Japanese)
 - [Compilation trial of official GHC and Scala 3 test suites](docs/research/official-testsuite-compilation-trial.md) (in Japanese)
 - [Compilation trial of Haskell and Scala 3 OSS libraries](docs/research/oss-libraries-compilation-trial.md) (in Japanese)
+- [Experimental evaluation of IR design, optimizations, and using mold as a library](docs/research/ir-optimization-and-mold-evaluation.md) (in Japanese)
 
 ## Target Languages and Approach
 
