@@ -1,7 +1,9 @@
 use crate::ast::{
     Binding, Constraint, Decl, Equation, Expr, HandlerClause, Module, Pat, Rhs, Signature, TypeExpr,
 };
-use crate::builtins::{BuiltinFnInfo, BuiltinKind, CtorInfo, default_builtins, default_ctors};
+use crate::builtins::{
+    BuiltinFnInfo, BuiltinKind, CtorInfo, ValType, default_builtins, default_ctors,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -157,6 +159,8 @@ pub struct CoreFunc {
     pub name: String,
     pub is_pub: bool,
     pub params: Vec<String>,
+    pub param_types: Vec<ValType>,
+    pub ret_type: ValType,
     pub erased_params: BTreeSet<usize>,
     pub constraints: Vec<Constraint>,
     pub assumes: Vec<ConstraintPred>,
@@ -177,6 +181,10 @@ pub struct OptimizationStats {
     pub thunks_strictified: usize,
     pub cps_functions_converted: usize,
     pub trampolines_lowered: usize,
+    pub scalar_vregs: usize,
+    pub heap_ptr_vregs: usize,
+    pub small_int_vregs: usize,
+    pub unknown_vregs: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -226,6 +234,8 @@ impl std::error::Error for LowerError {}
 struct LowerCtx {
     ctors: BTreeMap<String, CtorInfo>,
     builtins: BTreeMap<String, BuiltinFnInfo>,
+    data_names: BTreeSet<String>,
+    type_aliases: BTreeMap<String, (Vec<String>, TypeExpr)>,
     sigs: BTreeMap<String, Signature>,
     classes: BTreeMap<String, Vec<String>>,
     instances: BTreeMap<(String, String), BTreeMap<String, Equation>>,
@@ -267,11 +277,19 @@ impl LowerCtx {
                     args,
                 }
             };
+            let param_types = vec![ValType::Unknown; params.len()];
+            let ret_type = if name == "div" && arity == 2 {
+                ValType::Scalar
+            } else {
+                ValType::Unknown
+            };
             self.func_arities.insert(wrapper_name.clone(), arity);
             self.extra_funcs.push(CoreFunc {
                 name: wrapper_name.clone(),
                 is_pub: false,
                 params,
+                param_types,
+                ret_type,
                 erased_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
@@ -290,6 +308,8 @@ pub fn elaborate_and_optimize(
     let mut ctx = LowerCtx {
         ctors: default_ctors(),
         builtins: default_builtins(),
+        data_names: BTreeSet::new(),
+        type_aliases: BTreeMap::new(),
         sigs: BTreeMap::new(),
         classes: BTreeMap::new(),
         instances: BTreeMap::new(),
@@ -298,6 +318,23 @@ pub fn elaborate_and_optimize(
         generated_builtin_wrappers: BTreeSet::new(),
         fresh: 0,
     };
+
+    for decl in &module.decls {
+        match decl {
+            Decl::Data { name, .. } => {
+                ctx.data_names.insert(name.clone());
+            }
+            Decl::TypeAlias {
+                name, params, ty, ..
+            } => {
+                ctx.type_aliases.insert(
+                    name.clone(),
+                    (params.iter().map(|p| p.name.clone()).collect(), ty.clone()),
+                );
+            }
+            _ => {}
+        }
+    }
 
     let mut eq_groups: BTreeMap<String, Vec<Equation>> = BTreeMap::new();
     let mut eq_order: Vec<String> = Vec::new();
@@ -312,12 +349,20 @@ pub fn elaborate_and_optimize(
                         .enumerate()
                         .map(|(fi, f)| f.name.clone().unwrap_or_else(|| format!("f{fi}")))
                         .collect();
+                    let field_types: Vec<ValType> = c
+                        .fields
+                        .iter()
+                        .map(|f| {
+                            type_expr_to_val_type(&f.ty, &ctx.data_names, &ctx.type_aliases, 0)
+                        })
+                        .collect();
                     ctx.ctors.insert(
                         c.name.clone(),
                         CtorInfo {
                             tag: idx as u32,
                             arity: c.fields.len(),
                             field_names,
+                            field_types,
                         },
                     );
                 }
@@ -401,6 +446,168 @@ pub fn elaborate_and_optimize(
     rewrite_non_tail_recursion(&mut program, &mut ctx.fresh, &mut stats);
 
     Ok((program, stats))
+}
+
+const TYPE_ALIAS_MAX_DEPTH: usize = 16;
+
+fn subst_type_expr(ty: &TypeExpr, env: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+    if env.is_empty() {
+        return ty.clone();
+    }
+    match ty {
+        TypeExpr::Var(v) => env
+            .get(v)
+            .cloned()
+            .unwrap_or_else(|| TypeExpr::Var(v.clone())),
+        TypeExpr::Con { name, args } => TypeExpr::Con {
+            name: name.clone(),
+            args: args.iter().map(|a| subst_type_expr(a, env)).collect(),
+        },
+        TypeExpr::Fun { from, to } => TypeExpr::Fun {
+            from: Box::new(subst_type_expr(from, env)),
+            to: Box::new(subst_type_expr(to, env)),
+        },
+        TypeExpr::Pi {
+            name,
+            param_ty,
+            ret_ty,
+        } => {
+            let mut inner_env = env.clone();
+            inner_env.remove(name);
+            TypeExpr::Pi {
+                name: name.clone(),
+                param_ty: Box::new(subst_type_expr(param_ty, env)),
+                ret_ty: Box::new(subst_type_expr(ret_ty, &inner_env)),
+            }
+        }
+        TypeExpr::Refine { name, base, pred } => TypeExpr::Refine {
+            name: name.clone(),
+            base: Box::new(subst_type_expr(base, env)),
+            pred: pred.clone(),
+        },
+        TypeExpr::Tuple(items) => {
+            TypeExpr::Tuple(items.iter().map(|i| subst_type_expr(i, env)).collect())
+        }
+        TypeExpr::Named { name, ty } => TypeExpr::Named {
+            name: name.clone(),
+            ty: Box::new(subst_type_expr(ty, env)),
+        },
+        TypeExpr::Expr(e) => TypeExpr::Expr(e.clone()),
+    }
+}
+
+fn expand_alias_once(
+    ty: &TypeExpr,
+    type_aliases: &BTreeMap<String, (Vec<String>, TypeExpr)>,
+) -> Option<TypeExpr> {
+    if let TypeExpr::Con { name, args } = ty
+        && let Some((params, rhs)) = type_aliases.get(name)
+    {
+        let mut env = BTreeMap::new();
+        for (p, a) in params.iter().zip(args.iter()) {
+            env.insert(p.clone(), a.clone());
+        }
+        return Some(subst_type_expr(rhs, &env));
+    }
+    None
+}
+
+fn type_expr_to_val_type(
+    ty: &TypeExpr,
+    data_names: &BTreeSet<String>,
+    type_aliases: &BTreeMap<String, (Vec<String>, TypeExpr)>,
+    depth: usize,
+) -> ValType {
+    if depth >= TYPE_ALIAS_MAX_DEPTH {
+        return ValType::Unknown;
+    }
+    match ty {
+        TypeExpr::Con { name, .. } => match name.as_str() {
+            "Int" | "Bool" | "Char" | "()" | "Unit" => ValType::Scalar,
+            "ExactInt" | "ExactRat" => ValType::SmallInt,
+            "String" => ValType::HeapPtr,
+            _ => {
+                if let Some(expanded) = expand_alias_once(ty, type_aliases) {
+                    type_expr_to_val_type(&expanded, data_names, type_aliases, depth + 1)
+                } else if data_names.contains(name) {
+                    ValType::HeapPtr
+                } else {
+                    ValType::Unknown
+                }
+            }
+        },
+        TypeExpr::Fun { .. } | TypeExpr::Pi { .. } | TypeExpr::Tuple(_) => ValType::HeapPtr,
+        TypeExpr::Refine { base, .. } => {
+            type_expr_to_val_type(base, data_names, type_aliases, depth)
+        }
+        TypeExpr::Named { ty, .. } => type_expr_to_val_type(ty, data_names, type_aliases, depth),
+        TypeExpr::Var(_) | TypeExpr::Expr(_) => ValType::Unknown,
+    }
+}
+
+fn extract_sig_val_types(
+    sig: Option<&Signature>,
+    arity: usize,
+    data_names: &BTreeSet<String>,
+    type_aliases: &BTreeMap<String, (Vec<String>, TypeExpr)>,
+) -> (Vec<ValType>, ValType) {
+    let Some(sig) = sig else {
+        return (vec![ValType::Unknown; arity], ValType::Unknown);
+    };
+    let mut param_types = Vec::with_capacity(arity);
+    let mut cur = sig.ty.clone();
+    let mut exhausted = false;
+    for _ in 0..arity {
+        let mut depth = 0usize;
+        loop {
+            if depth >= TYPE_ALIAS_MAX_DEPTH {
+                break;
+            }
+            match cur {
+                TypeExpr::Named { ty, .. } => {
+                    cur = *ty;
+                }
+                TypeExpr::Refine { base, .. } => {
+                    cur = *base;
+                }
+                _ => {
+                    if let Some(expanded) = expand_alias_once(&cur, type_aliases) {
+                        cur = expanded;
+                        depth += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        match cur {
+            TypeExpr::Fun { from, to } => {
+                param_types.push(type_expr_to_val_type(&from, data_names, type_aliases, 0));
+                cur = *to;
+            }
+            TypeExpr::Pi {
+                param_ty, ret_ty, ..
+            } => {
+                param_types.push(type_expr_to_val_type(
+                    &param_ty,
+                    data_names,
+                    type_aliases,
+                    0,
+                ));
+                cur = *ret_ty;
+            }
+            _ => {
+                exhausted = true;
+                break;
+            }
+        }
+    }
+    if exhausted {
+        param_types.resize(arity, ValType::Unknown);
+        return (param_types, ValType::Unknown);
+    }
+    let ret_type = type_expr_to_val_type(&cur, data_names, type_aliases, 0);
+    (param_types, ret_type)
 }
 
 fn type_head_name(t: &TypeExpr) -> String {
@@ -496,6 +703,8 @@ fn lower_equation_group_with_outer(
 ) -> Result<CoreFunc, LowerError> {
     let arity = eqs.first().map_or(0, |e| e.pats.len());
     let (constraints, assumes) = extract_sig_info(sig);
+    let (param_types, ret_type) =
+        extract_sig_val_types(sig, arity, &ctx.data_names, &ctx.type_aliases);
 
     let mut params = Vec::with_capacity(arity);
     if eqs.len() == 1
@@ -521,6 +730,8 @@ fn lower_equation_group_with_outer(
             name: name.to_owned(),
             is_pub,
             params,
+            param_types,
+            ret_type,
             erased_params: BTreeSet::new(),
             constraints,
             assumes,
@@ -587,6 +798,8 @@ fn lower_equation_group_with_outer(
         name: name.to_owned(),
         is_pub,
         params,
+        param_types,
+        ret_type,
         erased_params: BTreeSet::new(),
         constraints,
         assumes,
@@ -784,6 +997,9 @@ fn lower_bindings_with_arities(
         let mut lifted = lifted;
         let captures: Vec<String> = direct_caps[i].iter().cloned().collect();
         if !captures.is_empty() {
+            let mut new_param_types = vec![ValType::Unknown; captures.len()];
+            new_param_types.extend(lifted.param_types);
+            lifted.param_types = new_param_types;
             let mut new_params = captures;
             new_params.extend(lifted.params);
             lifted.params = new_params;
@@ -1801,12 +2017,16 @@ fn run_phase1_passes(program: &mut CoreProgram, fresh: &mut usize, stats: &mut O
         for func in &mut program.funcs {
             if let Some(erased) = erased_map.get(&func.name) {
                 let mut new_params = Vec::new();
+                let mut new_param_types = Vec::new();
                 for (i, p) in func.params.iter().enumerate() {
                     if !erased.contains(&i) {
                         new_params.push(p.clone());
+                        new_param_types
+                            .push(func.param_types.get(i).copied().unwrap_or(ValType::Unknown));
                     }
                 }
                 func.params = new_params;
+                func.param_types = new_param_types;
             }
             func.body = strip_erased_call_args(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
@@ -2050,10 +2270,13 @@ fn lower_general_handle(
     let cont_fn_name = format!("_kcont_{id}");
     let mut cont_params = captures.clone();
     cont_params.push(k_param);
+    let cont_param_types = vec![ValType::Unknown; cont_params.len()];
     lifted.push(CoreFunc {
         name: cont_fn_name.clone(),
         is_pub: false,
         params: cont_params,
+        param_types: cont_param_types,
+        ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
@@ -2780,10 +3003,14 @@ fn rewrite_non_tail_recursion(
 
         let mut cps_params = func.params.clone();
         cps_params.push(k_var);
+        let mut cps_param_types = func.param_types.clone();
+        cps_param_types.push(ValType::HeapPtr);
         cps_funcs.push(CoreFunc {
             name: cps_name.clone(),
             is_pub: false,
             params: cps_params,
+            param_types: cps_param_types,
+            ret_type: func.ret_type,
             erased_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
@@ -2817,6 +3044,8 @@ fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
         name: "__tramp_id".to_owned(),
         is_pub: false,
         params: vec!["__tramp_x".to_owned()],
+        param_types: vec![ValType::Unknown],
+        ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
@@ -3189,10 +3418,13 @@ fn lift_joins_for_cps(
             *fresh += 1;
             let mut fn_params = caps.clone();
             fn_params.extend(params);
+            let fn_param_types = vec![ValType::Unknown; fn_params.len()];
             out_funcs.push(CoreFunc {
                 name: fn_name.clone(),
                 is_pub: false,
                 params: fn_params,
+                param_types: fn_param_types,
+                ret_type: ValType::Unknown,
                 erased_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
@@ -3650,10 +3882,13 @@ fn make_cps_cont(
     if caps.len() <= 1 {
         let mut params = caps.clone();
         params.push(hole_var.to_owned());
+        let param_types = vec![ValType::Unknown; params.len()];
         lifted_conts.push(CoreFunc {
             name: cont_fn_name.clone(),
             is_pub: false,
             params,
+            param_types,
+            ret_type: ValType::Unknown,
             erased_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
@@ -3681,6 +3916,8 @@ fn make_cps_cont(
             name: cont_fn_name.clone(),
             is_pub: false,
             params: vec![env_var, hole_var.to_owned()],
+            param_types: vec![ValType::HeapPtr, ValType::Unknown],
+            ret_type: ValType::Unknown,
             erased_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),

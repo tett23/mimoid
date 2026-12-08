@@ -12,6 +12,47 @@ use std::collections::BTreeMap;
 pub(crate) const TAG_STRING: u32 = 0x5354_5200; // "STR\0"
 pub(crate) const TAG_CLOSURE: u32 = 0x434C_4F53; // "CLOS"
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeCodeMetrics {
+    pub total_insns: usize,
+    pub mem_insns: usize,
+    pub branch_insns: usize,
+}
+
+/// Counts total, load/store, and branch instructions in an AArch64 4-byte fixed-width `.text` section.
+#[must_use]
+pub fn measure_aarch64_text_metrics(text: &[u8]) -> NativeCodeMetrics {
+    let mut metrics = NativeCodeMetrics::default();
+    for &chunk in text.as_chunks::<4>().0 {
+        let insn = u32::from_le_bytes(chunk);
+        metrics.total_insns += 1;
+        if is_aarch64_mem_insn(insn) {
+            metrics.mem_insns += 1;
+        } else if is_aarch64_branch_insn(insn) {
+            metrics.branch_insns += 1;
+        }
+    }
+    metrics
+}
+
+fn is_aarch64_mem_insn(insn: u32) -> bool {
+    // A64 Loads and Stores occupy op0 bits [27:25] == x1x0 (bit 27 set, bit 25 clear).
+    (insn & 0x0A00_0000) == 0x0800_0000
+}
+
+fn is_aarch64_branch_insn(insn: u32) -> bool {
+    // B / BL (unconditional immediate)
+    (insn & 0x7C00_0000) == 0x1400_0000
+        // B.cond (conditional immediate)
+        || (insn & 0xFE00_0000) == 0x5400_0000
+        // CBZ / CBNZ (compare and branch)
+        || (insn & 0x7E00_0000) == 0x3400_0000
+        // TBZ / TBNZ (test and branch)
+        || (insn & 0x7E00_0000) == 0x3600_0000
+        // BR / BLR / RET (unconditional register)
+        || (insn & 0xFE00_0000) == 0xD600_0000
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NativeOsKind {
     Darwin,

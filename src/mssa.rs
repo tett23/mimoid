@@ -1,5 +1,5 @@
 use crate::TargetTriple;
-use crate::builtins::CtorInfo;
+use crate::builtins::{CtorInfo, ValType};
 use crate::mcore::{CoreExpr, CoreFunc, CoreProgram, LowerError, OptimizationStats, PrimOp};
 use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +27,8 @@ pub struct SsaFunc {
     pub step_func: Option<String>,
     pub blocks: Vec<SsaBlock>,
     pub num_vregs: usize,
+    pub vreg_types: Vec<ValType>,
+    pub ret_type: ValType,
 }
 
 #[derive(Debug, Clone)]
@@ -165,7 +167,20 @@ impl fmt::Display for SsaProgram {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         for func in &self.funcs {
             let params: Vec<String> = func.params.iter().map(|r| format!("v{r}")).collect();
-            writeln!(f, "ssa fn {}({}) {{", func.name, params.join(", "))?;
+            let vtypes: Vec<String> = func
+                .vreg_types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("v{i}:{t:?}"))
+                .collect();
+            writeln!(
+                f,
+                "ssa fn {}({}) -> {:?} [{}] {{",
+                func.name,
+                params.join(", "),
+                func.ret_type,
+                vtypes.join(", ")
+            )?;
             for bb in &func.blocks {
                 let bparams: Vec<String> = bb.params.iter().map(|r| format!("v{r}")).collect();
                 writeln!(f, "  bb{}({}):", bb.id, bparams.join(", "))?;
@@ -196,23 +211,27 @@ pub fn lower_to_ssa(
 
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     for func in &core.funcs {
-        let mut ssa = lower_func(func, &zero_arity_funcs, &func_arities, stats)?;
+        let mut ssa = lower_func(func, &core.ctors, &zero_arity_funcs, &func_arities, stats)?;
         if optimize {
             if_convert_diamonds(&mut ssa, stats);
         }
         ssa_funcs.push(ssa);
     }
-    Ok(SsaProgram {
+    let mut program = SsaProgram {
         funcs: ssa_funcs,
         ctors: core.ctors.clone(),
-    })
+    };
+    infer_vreg_types(&mut program, stats);
+    Ok(program)
 }
 
 struct FuncBuilder<'a> {
     func_name: &'a str,
+    ctors: &'a BTreeMap<String, CtorInfo>,
     zero_arity_funcs: &'a BTreeSet<String>,
     func_arities: &'a BTreeMap<String, usize>,
     next_vreg: usize,
+    seed_vreg_types: Vec<Option<ValType>>,
     blocks: Vec<SsaBlock>,
     cur_bb: BlockId,
     loop_header: Option<BlockId>,
@@ -224,7 +243,15 @@ impl<'a> FuncBuilder<'a> {
     fn fresh_vreg(&mut self) -> VReg {
         let r = self.next_vreg;
         self.next_vreg += 1;
+        self.seed_vreg_types.push(None);
         r
+    }
+
+    fn set_seed_type(&mut self, reg: VReg, ty: ValType) {
+        if reg >= self.seed_vreg_types.len() {
+            self.seed_vreg_types.resize(reg + 1, None);
+        }
+        self.seed_vreg_types[reg] = Some(ty);
     }
 
     fn new_block(&mut self, params: Vec<VReg>) -> BlockId {
@@ -249,6 +276,7 @@ impl<'a> FuncBuilder<'a> {
 
 fn lower_func(
     func: &CoreFunc,
+    ctors: &BTreeMap<String, CtorInfo>,
     zero_arity_funcs: &BTreeSet<String>,
     func_arities: &BTreeMap<String, usize>,
     stats: &mut OptimizationStats,
@@ -256,9 +284,11 @@ fn lower_func(
     let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
     let mut builder = FuncBuilder {
         func_name: &func.name,
+        ctors,
         zero_arity_funcs,
         func_arities,
         next_vreg: 0,
+        seed_vreg_types: Vec::new(),
         blocks: Vec::new(),
         cur_bb: 0,
         loop_header: None,
@@ -268,8 +298,14 @@ fn lower_func(
 
     let mut params = Vec::with_capacity(func.params.len());
     let mut env = BTreeMap::new();
-    for p in &func.params {
+    for (idx, p) in func.params.iter().enumerate() {
         let r = builder.fresh_vreg();
+        let pty = func
+            .param_types
+            .get(idx)
+            .copied()
+            .unwrap_or(ValType::Unknown);
+        builder.set_seed_type(r, pty);
         params.push(r);
         env.insert(p.clone(), r);
     }
@@ -280,8 +316,14 @@ fn lower_func(
     if has_self_tail {
         let mut loop_params = Vec::with_capacity(func.params.len());
         let mut loop_env = BTreeMap::new();
-        for p in &func.params {
+        for (idx, p) in func.params.iter().enumerate() {
             let lr = builder.fresh_vreg();
+            let pty = func
+                .param_types
+                .get(idx)
+                .copied()
+                .unwrap_or(ValType::Unknown);
+            builder.set_seed_type(lr, pty);
             loop_params.push(lr);
             loop_env.insert(p.clone(), lr);
         }
@@ -305,6 +347,15 @@ fn lower_func(
         }
     }
 
+    let mut vreg_types = vec![ValType::Unknown; builder.next_vreg];
+    for (idx, seed) in builder.seed_vreg_types.into_iter().enumerate() {
+        if let Some(ty) = seed
+            && idx < vreg_types.len()
+        {
+            vreg_types[idx] = ty;
+        }
+    }
+
     Ok(SsaFunc {
         name: func.name.clone(),
         is_pub: func.is_pub,
@@ -314,6 +365,8 @@ fn lower_func(
         step_func: None,
         blocks: builder.blocks,
         num_vregs: builder.next_vreg,
+        vreg_types,
+        ret_type: func.ret_type,
     })
 }
 
@@ -510,8 +563,14 @@ fn lower_tail_expr(
 
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
+                let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
                 for (idx, binding) in alt.bindings.iter().enumerate() {
                     let f_reg = b.fresh_vreg();
+                    let field_ty = ctor_fields
+                        .and_then(|ft| ft.get(idx))
+                        .copied()
+                        .unwrap_or(ValType::Unknown);
+                    b.set_seed_type(f_reg, field_ty);
                     b.emit(SsaInst::LoadField {
                         dst: f_reg,
                         src: s_reg,
@@ -827,8 +886,14 @@ fn lower_val_expr(
 
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
+                let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
                 for (idx, binding) in alt.bindings.iter().enumerate() {
                     let f_reg = b.fresh_vreg();
+                    let field_ty = ctor_fields
+                        .and_then(|ft| ft.get(idx))
+                        .copied()
+                        .unwrap_or(ValType::Unknown);
+                    b.set_seed_type(f_reg, field_ty);
                     b.emit(SsaInst::LoadField {
                         dst: f_reg,
                         src: s_reg,
@@ -964,6 +1029,7 @@ fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationStats) {
         let join_target = *jt1;
         let dst = func.num_vregs;
         func.num_vregs += 1;
+        func.vreg_types.push(ValType::Unknown);
 
         let cur = &mut func.blocks[bb_idx];
         cur.insts.extend(then_insts);
@@ -1098,6 +1164,7 @@ pub fn lower_trampolines(
         step.is_pub = false;
         step.returns_bounce = true;
         step.step_func = None;
+        step.ret_type = ValType::HeapPtr;
 
         for bb in &mut step.blocks {
             match std::mem::replace(&mut bb.term, SsaTerm::Trap) {
@@ -1194,10 +1261,15 @@ pub fn lower_trampolines(
                 }
             }
         }
+        step.vreg_types.resize(step.num_vregs, ValType::Unknown);
         step_funcs.push(step);
 
         // Replace original function with the trampoline driver loop returning unwrapped values.
         let orig_params = f.params.clone();
+        let orig_param_types: Vec<ValType> = orig_params
+            .iter()
+            .map(|r| f.vreg_types.get(*r).copied().unwrap_or(ValType::Unknown))
+            .collect();
         let mut next_vreg = orig_params.iter().copied().max().map_or(0, |m| m + 1);
         let init_b = next_vreg;
         let loop_b = next_vreg + 1;
@@ -1290,6 +1362,15 @@ pub fn lower_trampolines(
         f.step_func = Some(step_name);
         f.blocks = vec![bb0, bb1, bb2, bb3];
         f.num_vregs = next_vreg;
+        f.vreg_types = vec![ValType::Unknown; next_vreg];
+        for (idx, r) in f.params.iter().enumerate() {
+            if *r < f.vreg_types.len() {
+                f.vreg_types[*r] = orig_param_types
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(ValType::Unknown);
+            }
+        }
         stats.trampolines_lowered += 1;
     }
 
@@ -1331,6 +1412,14 @@ pub fn lower_trampolines(
                 term: SsaTerm::Return { val: res },
             }],
             num_vregs: next_vreg,
+            vreg_types: {
+                let mut vt = vec![ValType::Unknown; next_vreg];
+                if !vt.is_empty() {
+                    vt[0] = ValType::HeapPtr;
+                }
+                vt
+            },
+            ret_type: ValType::HeapPtr,
         });
     }
 
@@ -1429,8 +1518,195 @@ pub fn lower_trampolines(
             step_func: None,
             blocks: vec![bb0, bb1, bb2],
             num_vregs: next_vreg,
+            vreg_types: {
+                let mut vt = vec![ValType::Unknown; next_vreg];
+                if !vt.is_empty() {
+                    vt[0] = ValType::HeapPtr;
+                }
+                vt
+            },
+            ret_type: ValType::HeapPtr,
         });
     }
+
+    infer_vreg_types(program, stats);
+}
+
+pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats) {
+    let func_ret_types: BTreeMap<String, ValType> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), f.ret_type))
+        .collect();
+
+    for func in &mut program.funcs {
+        infer_func_vreg_types(func, &func_ret_types);
+    }
+
+    stats.scalar_vregs = 0;
+    stats.heap_ptr_vregs = 0;
+    stats.small_int_vregs = 0;
+    stats.unknown_vregs = 0;
+    for func in &program.funcs {
+        for ty in &func.vreg_types {
+            match ty {
+                ValType::Scalar => stats.scalar_vregs += 1,
+                ValType::HeapPtr => stats.heap_ptr_vregs += 1,
+                ValType::SmallInt => stats.small_int_vregs += 1,
+                ValType::Unknown => stats.unknown_vregs += 1,
+            }
+        }
+    }
+}
+
+fn join_val_type(cur: Option<ValType>, incoming: Option<ValType>) -> Option<ValType> {
+    match (cur, incoming) {
+        (None, other) => other,
+        (other, None) => other,
+        (Some(a), Some(b)) => {
+            if a == b {
+                Some(a)
+            } else {
+                Some(ValType::Unknown)
+            }
+        }
+    }
+}
+
+fn update_vreg_type(types: &mut [Option<ValType>], reg: VReg, incoming: Option<ValType>) -> bool {
+    let Some(slot) = types.get_mut(reg) else {
+        return false;
+    };
+    let next = join_val_type(*slot, incoming);
+    if next != *slot {
+        *slot = next;
+        true
+    } else {
+        false
+    }
+}
+
+fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, ValType>) {
+    let n = func.num_vregs;
+    let mut types: Vec<Option<ValType>> = vec![None; n];
+
+    for &r in &func.params {
+        if r < n {
+            let pty = func.vreg_types.get(r).copied().unwrap_or(ValType::Unknown);
+            update_vreg_type(&mut types, r, Some(pty));
+        }
+    }
+
+    loop {
+        let mut changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::ConstInt { dst, .. }
+                    | SsaInst::ConstBool { dst, .. }
+                    | SsaInst::BinOp { dst, .. }
+                    | SsaInst::UnOp { dst, .. }
+                    | SsaInst::LoadTag { dst, .. }
+                    | SsaInst::ClosureFlags { dst, .. }
+                    | SsaInst::DropReuse { dst_token: dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
+                    }
+                    SsaInst::AllocCon { dst, .. }
+                    | SsaInst::AllocReuse { dst, .. }
+                    | SsaInst::MakeClosure { dst, .. }
+                    | SsaInst::ConstStr { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                    }
+                    SsaInst::Builtin { dst, name, .. } => {
+                        let ty = match name.as_str() {
+                            "List.range" | "List.reverse" => ValType::HeapPtr,
+                            "List.length" | "List.isEmpty" | "String.length" => ValType::Scalar,
+                            _ => ValType::Unknown,
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::Call {
+                        dst, func: callee, ..
+                    } => {
+                        let ty = func_ret_types
+                            .get(callee)
+                            .copied()
+                            .unwrap_or(ValType::Unknown);
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::LoadField { dst, .. } => {
+                        let ty = func
+                            .vreg_types
+                            .get(*dst)
+                            .copied()
+                            .unwrap_or(ValType::Unknown);
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::ApplyClosure { dst, .. } | SsaInst::ApplyClosureStep { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    }
+                    SsaInst::Copy { dst, src } => {
+                        let incoming = types.get(*src).copied().flatten();
+                        changed |= update_vreg_type(&mut types, *dst, incoming);
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } => {
+                        let t_ty = types.get(*then_val).copied().flatten();
+                        let e_ty = types.get(*else_val).copied().flatten();
+                        let joined = join_val_type(t_ty, e_ty);
+                        changed |= update_vreg_type(&mut types, *dst, joined);
+                    }
+                    SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+                }
+            }
+            match &bb.term {
+                SsaTerm::Br { target, args } => {
+                    if let Some(target_bb) = func.blocks.get(*target) {
+                        for (&p, &a) in target_bb.params.iter().zip(args.iter()) {
+                            let incoming = types.get(a).copied().flatten();
+                            changed |= update_vreg_type(&mut types, p, incoming);
+                        }
+                    }
+                }
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    if let Some(target_bb) = func.blocks.get(*then_target) {
+                        for (&p, &a) in target_bb.params.iter().zip(then_args.iter()) {
+                            let incoming = types.get(a).copied().flatten();
+                            changed |= update_vreg_type(&mut types, p, incoming);
+                        }
+                    }
+                    if let Some(target_bb) = func.blocks.get(*else_target) {
+                        for (&p, &a) in target_bb.params.iter().zip(else_args.iter()) {
+                            let incoming = types.get(a).copied().flatten();
+                            changed |= update_vreg_type(&mut types, p, incoming);
+                        }
+                    }
+                }
+                SsaTerm::TailCall { .. }
+                | SsaTerm::TailApplyClosure { .. }
+                | SsaTerm::Return { .. }
+                | SsaTerm::Trap => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    func.vreg_types = types
+        .into_iter()
+        .map(|t| t.unwrap_or(ValType::Unknown))
+        .collect();
 }
 
 fn is_unoptimizable_tail_call(

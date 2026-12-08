@@ -11,7 +11,9 @@ pub mod wasm;
 
 use std::fmt;
 
+pub use builtins::ValType;
 pub use mcore::OptimizationStats;
+pub use native::{NativeCodeMetrics, measure_aarch64_text_metrics};
 pub use wasm::TailCallMode;
 
 /// Tier-1 compilation targets supported by `mimoid`.

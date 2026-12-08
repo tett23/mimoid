@@ -1,10 +1,19 @@
 use std::collections::BTreeMap;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ValType {
+    Scalar,
+    HeapPtr,
+    SmallInt,
+    Unknown,
+}
+
 #[derive(Debug, Clone)]
 pub struct CtorInfo {
     pub tag: u32,
     pub arity: usize,
     pub field_names: Vec<String>,
+    pub field_types: Vec<ValType>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,31 +28,60 @@ pub struct BuiltinFnInfo {
     pub kind: BuiltinKind,
 }
 
+fn insert_ctor(
+    m: &mut BTreeMap<String, CtorInfo>,
+    qualified: Option<&str>,
+    name: &str,
+    tag: u32,
+    fields: &[&str],
+    types: &[ValType],
+) {
+    debug_assert_eq!(fields.len(), types.len());
+    let info = CtorInfo {
+        tag,
+        arity: fields.len(),
+        field_names: fields.iter().map(|s| (*s).to_owned()).collect(),
+        field_types: types.to_vec(),
+    };
+    if let Some(q) = qualified {
+        m.insert(format!("{q}.{name}"), info.clone());
+    }
+    m.entry(name.to_owned()).or_insert(info);
+}
+
 pub fn default_ctors() -> BTreeMap<String, CtorInfo> {
     let mut m = BTreeMap::new();
 
-    let mut reg = |qualified: Option<&str>, name: &str, tag: u32, fields: &[&str]| {
-        let info = CtorInfo {
-            tag,
-            arity: fields.len(),
-            field_names: fields.iter().map(|s| (*s).to_owned()).collect(),
-        };
-        if let Some(q) = qualified {
-            m.insert(format!("{q}.{name}"), info.clone());
-        }
-        m.entry(name.to_owned()).or_insert(info);
+    let reg_plain = |m: &mut BTreeMap<String, CtorInfo>,
+                     qualified: Option<&str>,
+                     name: &str,
+                     tag: u32,
+                     fields: &[&str]| {
+        let types = vec![ValType::Unknown; fields.len()];
+        insert_ctor(m, qualified, name, tag, fields, &types);
     };
 
     // Core primitives
-    reg(None, "False", 0, &[]);
-    reg(None, "True", 1, &[]);
-    reg(None, "Unit", 0, &[]);
-    reg(None, "Nil", 0, &[]);
-    reg(None, "Cons", 1, &["head", "tail"]);
-    reg(None, "Nothing", 0, &[]);
-    reg(None, "Just", 1, &["value"]);
-    reg(None, "Left", 0, &["left"]);
-    reg(None, "Right", 1, &["right"]);
+    reg_plain(&mut m, None, "False", 0, &[]);
+    reg_plain(&mut m, None, "True", 1, &[]);
+    reg_plain(&mut m, None, "Unit", 0, &[]);
+    reg_plain(&mut m, None, "Nil", 0, &[]);
+    insert_ctor(
+        &mut m,
+        None,
+        "Cons",
+        1,
+        &["head", "tail"],
+        &[ValType::Unknown, ValType::HeapPtr],
+    );
+    reg_plain(&mut m, None, "Nothing", 0, &[]);
+    insert_ctor(&mut m, None, "Just", 1, &["value"], &[ValType::Unknown]);
+    insert_ctor(&mut m, None, "Left", 0, &["left"], &[ValType::Unknown]);
+    insert_ctor(&mut m, None, "Right", 1, &["right"], &[ValType::Unknown]);
+
+    let mut reg = |qualified: Option<&str>, name: &str, tag: u32, fields: &[&str]| {
+        reg_plain(&mut m, qualified, name, tag, fields);
+    };
 
     // Inline (Golem.Emet.Builtins.inlineSource)
     let inline_ctors: &[(&str, &[&str])] = &[

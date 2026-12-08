@@ -1,6 +1,6 @@
 # ADR 0006: 回帰ベンチマーク基盤と mSSA 値種別（ValType）の導入
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

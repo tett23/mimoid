@@ -65,6 +65,7 @@ Build and run tests with Cargo, or build the standalone Emet compiler toolchain 
 ```sh
 cargo test --all-targets
 sh scripts/build-compiler.sh
+sh scripts/run-benchmarks.sh --quick
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
