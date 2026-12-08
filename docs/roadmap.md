@@ -29,5 +29,6 @@
 - **フル機能ネイティブリンカの拡張（`rui314/mold` 参照）**：[ADR 0003](adr/0003-tier1-build-targets.md) の単一オブジェクト向け直接バイナリ生成を拡張し、[rui314/mold](https://github.com/rui314/mold) の `elf/` および `macho/` チャンク構造（GOT、PLT、Chained Fixups、Code Signature、セクション GC、ICF）を参照しながら、複数オブジェクト結合や外部 C ライブラリ動的リンクを統合した純粋 Rust リンカを実装する。
 - **Haskell GHC Core と Scala NIR フロントエンドの接続**：[対象言語とバックエンド構成の調査](research/target-languages-and-backend-architecture.md) と [仕様案](research/backend-specification-draft.md) に従い、Emet に続く初期対象 2 言語の中間表現を `mCore` へ接続する。
   それぞれの外部仕様調査を終えた後に個別の ADR を起こして着手する。
-- **多倍長有理数と一般ループの自動 SIMD ベクトル化**：現在の 64 ビット整数表現を拡張し、任意精度有理数の演算ランタイムと純粋ループに対する NEON、AVX2、および Wasm SIMD の自動ベクトル化を実装する。
+- **多倍長有理数（`ExactRat`）の実装**：[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) で 63 ビット即値と最大 64 ワードの `TAG_BIGINT` による多倍長整数（`ExactInt`）を [仕様書](specifications.md) へ導入済みであり、残課題として任意精度の既約分数および有理数演算ランタイム（現在はホスト効果境界または非対応エラーでフォールバック）を実装する。
+- **一般ループの自動 SIMD ベクトル化**：純粋ループに対する NEON、AVX2、および Wasm SIMD の自動ベクトル化を実装する。
 - **`wasm32-wasip2` 複合 WIT 型の自動マーシャリング**：現在の `wasi:cli/run@0.2.0` スカラー境界を拡張し、任意の `record`、`variant`、`list`、および `string` 型を Canonical ABI で自動変換するコード生成を追加する。

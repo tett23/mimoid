@@ -64,7 +64,7 @@ impl Drop for TempObjGuard {
 
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
     );
     process::exit(2);
 }
@@ -351,8 +351,8 @@ fn run_compile(args: &[String]) {
             );
             process::exit(2);
         }
-        if opts.emit == EmitKind::Obj {
-            eprintln!("mimoid: --linker mold cannot be combined with --emit obj");
+        if !matches!(opts.emit, EmitKind::Auto | EmitKind::Exe) {
+            eprintln!("mimoid: --linker mold cannot be combined with non-executable --emit");
             process::exit(2);
         }
     }

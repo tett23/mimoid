@@ -69,6 +69,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
             arity: 1,
             kind: BuiltinKind::Stub,
         }],
+        host_effects: Vec::new(),
         funcs: vec![
             FrontendFunc {
                 name: "helper_add".to_owned(),
@@ -335,10 +336,10 @@ fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
     let valid = sample_non_emet_frontend_module().to_binary_bytes();
 
     let mut bad_ver = valid.clone();
-    bad_ver[4] = 2;
+    bad_ver[4] = 99;
     bad_ver[5] = 0;
     let err_ver = compile_mcore_binary(&bad_ver, &CompileOptions::default())
-        .expect_err("schema_version 2 must fail");
+        .expect_err("unsupported schema_version must fail");
     assert!(
         err_ver.message.contains("schema_version"),
         "unexpected err: {}",
@@ -372,6 +373,7 @@ fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
             field_types: vec![ValType::Scalar, ValType::Scalar],
         }],
         builtins: vec![],
+        host_effects: Vec::new(),
         funcs: vec![],
     };
     assert!(

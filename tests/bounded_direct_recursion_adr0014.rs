@@ -462,6 +462,7 @@ fn bounded_test_module() -> FrontendCoreModule {
             },
         ],
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs,
     }
 }
@@ -472,6 +473,7 @@ fn tail_only_module() -> FrontendCoreModule {
         source_lang: Some("adr0014-tail-only".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             make_func(
                 "sum_acc",

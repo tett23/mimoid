@@ -270,6 +270,7 @@ pub fn lower_module_to_frontend_core(module: &Module) -> Result<FrontendCoreModu
         source_lang: Some("emet".to_owned()),
         ctors,
         builtins,
+        host_effects: Vec::new(),
         funcs: frontend_funcs,
     })
 }

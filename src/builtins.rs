@@ -5,7 +5,25 @@ pub enum ValType {
     Scalar,
     HeapPtr,
     SmallInt,
+    HostOpaque,
     Unknown,
+}
+
+impl ValType {
+    /// Returns `true` if a value of this type may reference a Perceus heap node at runtime.
+    #[must_use]
+    pub const fn may_be_heap_ptr(self) -> bool {
+        matches!(
+            self,
+            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Unknown
+        )
+    }
+
+    /// Returns `true` if a constructor field of this type should be traced in `ptr_mask`.
+    #[must_use]
+    pub const fn trace_in_ptr_mask(self) -> bool {
+        matches!(self, Self::HeapPtr | Self::SmallInt | Self::HostOpaque)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

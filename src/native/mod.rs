@@ -3,11 +3,10 @@ pub mod elf;
 pub mod macho;
 pub mod x86_64;
 
-use crate::EmitKind;
-use crate::TargetTriple;
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg};
+use crate::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +36,10 @@ fn inst_defs_uses(
     match inst {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
-        | SsaInst::ConstStr { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
+        | SsaInst::ConstStr { dst, .. }
+        | SsaInst::BigIntLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
+        SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
+        SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
         SsaInst::UnOp { dst, arg, .. }
         | SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
@@ -68,7 +70,11 @@ fn inst_defs_uses(
             dst, token, fields, ..
         } => (Some(*dst), vec![*token], fields.clone(), true),
         SsaInst::Dup { src } | SsaInst::Drop { src } => {
-            if vreg_types.get(*src).copied() == Some(ValType::Scalar) {
+            if !vreg_types
+                .get(*src)
+                .copied()
+                .is_some_and(ValType::may_be_heap_ptr)
+            {
                 (None, Vec::new(), Vec::new(), false)
             } else {
                 (None, vec![*src], Vec::new(), true)
@@ -560,35 +566,148 @@ pub struct NativeObject {
 pub struct RodataPool {
     pub bytes: Vec<u8>,
     pub offsets: BTreeMap<String, usize>,
+    pub bigint_offsets: BTreeMap<(bool, Vec<u64>), usize>,
+}
+
+pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
+pub(crate) const DATA_OFF_HEAP_CUR: usize = 8;
+pub(crate) const DATA_OFF_INITED: usize = 24;
+pub(crate) const DATA_OFF_FUEL: usize = 32;
+pub(crate) const DATA_OFF_DEPTH: usize = 40;
+pub(crate) const DATA_OFF_HEAP_USED: usize = 48;
+pub(crate) const DATA_OFF_HEAP_LIMIT: usize = 56;
+pub(crate) const DATA_OFF_ERR: usize = 64;
+pub(crate) const DATA_OFF_HOST_CTX: usize = 72;
+pub(crate) const DATA_OFF_HOST_FN: usize = 80;
+pub(crate) const NATIVE_DATA_SIZE: usize = 96;
+
+pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
+pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;
+pub(crate) const NATIVE_ERR_HEAP_LIMIT: u64 = 4;
+pub(crate) const NATIVE_ERR_HOST_EFFECT: u64 = 5;
+pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
+
+pub(crate) fn host_opaque_type_id(tag: &str) -> u32 {
+    let mut h: u32 = 0x811C_9DC5;
+    for &b in tag.as_bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+pub(crate) fn collect_host_indices(
+    program: &SsaProgram,
+) -> BTreeMap<(Option<String>, String), usize> {
+    let mut map = BTreeMap::new();
+    for h in &program.host_effects {
+        let key = (h.eff.clone(), h.op.clone());
+        let next = map.len();
+        map.entry(key).or_insert(next);
+    }
+    for func in &program.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::HostCall { eff, op, .. } = inst {
+                    let key = (eff.clone(), op.clone());
+                    let next = map.len();
+                    map.entry(key).or_insert(next);
+                }
+            }
+        }
+    }
+    map
+}
+
+pub(crate) fn program_has_exact_ops(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.ret_type == ValType::SmallInt
+            || f.vreg_types.contains(&ValType::SmallInt)
+            || f.blocks.iter().any(|b| {
+                b.insts
+                    .iter()
+                    .any(|i| matches!(i, SsaInst::BigIntLit { .. }))
+            })
+    })
+}
+
+pub(crate) fn small_int_imm_native(neg: bool, trimmed_words: &[u64]) -> Option<i64> {
+    if trimmed_words.is_empty() {
+        return Some(1);
+    }
+    if trimmed_words.len() == 1 {
+        let w = trimmed_words[0];
+        if !neg && w <= 0x3FFF_FFFF_FFFF_FFFF {
+            return Some(((w as i64) << 1) | 1);
+        }
+        if neg && w <= 0x4000_0000_0000_0000 {
+            let signed = if w == 0x4000_0000_0000_0000 {
+                -(1i64 << 62)
+            } else {
+                -(w as i64)
+            };
+            return Some((signed << 1) | 1);
+        }
+    }
+    None
 }
 
 impl RodataPool {
     pub fn collect(program: &SsaProgram) -> Self {
         let mut bytes = Vec::new();
         let mut offsets = BTreeMap::new();
+        let mut bigint_offsets = BTreeMap::new();
         for func in &program.funcs {
             for bb in &func.blocks {
                 for inst in &bb.insts {
-                    if let SsaInst::ConstStr { text, .. } = inst
-                        && !offsets.contains_key(text)
-                    {
-                        let off = bytes.len();
-                        offsets.insert(text.clone(), off);
-                        // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 + 8-byte pad
-                        bytes.extend_from_slice(&i32::MAX.to_le_bytes());
-                        bytes.extend_from_slice(&TAG_STRING.to_le_bytes());
-                        let raw = text.as_bytes();
-                        bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-                        bytes.extend_from_slice(&0u32.to_le_bytes());
-                        bytes.extend_from_slice(raw);
-                        while !bytes.len().is_multiple_of(8) {
-                            bytes.push(0);
+                    match inst {
+                        SsaInst::ConstStr { text, .. } if !offsets.contains_key(text) => {
+                            let off = bytes.len();
+                            offsets.insert(text.clone(), off);
+                            // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 + 8-byte pad
+                            bytes.extend_from_slice(&i32::MAX.to_le_bytes());
+                            bytes.extend_from_slice(&TAG_STRING.to_le_bytes());
+                            let raw = text.as_bytes();
+                            bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
+                            bytes.extend_from_slice(&0u32.to_le_bytes());
+                            bytes.extend_from_slice(raw);
+                            while !bytes.len().is_multiple_of(8) {
+                                bytes.push(0);
+                            }
                         }
+                        SsaInst::BigIntLit { neg, words, .. } => {
+                            let mut trimmed = words.clone();
+                            while let Some(&0) = trimmed.last() {
+                                trimmed.pop();
+                            }
+                            if small_int_imm_native(*neg, &trimmed).is_none() {
+                                let key = (*neg, trimmed.clone());
+                                if let std::collections::btree_map::Entry::Vacant(e) =
+                                    bigint_offsets.entry(key)
+                                {
+                                    let off = bytes.len();
+                                    e.insert(off);
+                                    let hdr = (trimmed.len() as u32) | (u32::from(*neg) << 31);
+                                    bytes.extend_from_slice(&i32::MAX.to_le_bytes());
+                                    bytes.extend_from_slice(&TAG_BIGINT.to_le_bytes());
+                                    bytes.extend_from_slice(&hdr.to_le_bytes());
+                                    bytes.extend_from_slice(&0u32.to_le_bytes());
+                                    for w in trimmed {
+                                        bytes.extend_from_slice(&w.to_le_bytes());
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        Self { bytes, offsets }
+        Self {
+            bytes,
+            offsets,
+            bigint_offsets,
+        }
     }
 }
 
@@ -597,33 +716,68 @@ pub fn emit_native(
     target: TargetTriple,
     emit: EmitKind,
 ) -> Result<Vec<u8>, LowerError> {
-    let as_exe = match emit {
-        EmitKind::Auto | EmitKind::Exe => true,
-        EmitKind::Obj => false,
+    let opts = CompileOptions {
+        target,
+        emit,
+        ..CompileOptions::default()
     };
+    emit_native_with_options(program, &opts, &AbiManifest::default())
+}
+
+pub fn emit_native_with_options(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    _abi: &AbiManifest,
+) -> Result<Vec<u8>, LowerError> {
+    let target = opts.target;
+    let emit = opts.emit;
+    let as_exe = matches!(emit, EmitKind::Auto | EmitKind::Exe);
     match target {
         TargetTriple::Aarch64AppleDarwin => {
-            let obj = aarch64::emit_aarch64_program(program, NativeOsKind::Darwin, as_exe)?;
-            if as_exe {
-                Ok(macho::emit_macho_exe(&obj))
-            } else {
-                Ok(macho::emit_macho_obj(&obj))
+            let obj = aarch64::emit_aarch64_program_with_options(
+                program,
+                NativeOsKind::Darwin,
+                opts,
+                as_exe,
+            )?;
+            match emit {
+                EmitKind::Auto | EmitKind::Exe => Ok(macho::emit_macho_exe(&obj)),
+                EmitKind::Obj => Ok(macho::emit_macho_obj(&obj)),
+                EmitKind::StaticLib => {
+                    let o = macho::emit_macho_obj(&obj);
+                    Ok(build_ar_archive(&o, &obj, true))
+                }
+                EmitKind::SharedLib => Ok(macho::emit_macho_dylib(&obj)),
             }
         }
         TargetTriple::Aarch64UnknownLinuxGnu => {
-            let obj = aarch64::emit_aarch64_program(program, NativeOsKind::LinuxGnu, as_exe)?;
-            if as_exe {
-                Ok(elf::emit_elf_exe(
+            let obj = aarch64::emit_aarch64_program_with_options(
+                program,
+                NativeOsKind::LinuxGnu,
+                opts,
+                as_exe || emit == EmitKind::SharedLib,
+            )?;
+            match emit {
+                EmitKind::Auto | EmitKind::Exe => Ok(elf::emit_elf_exe(
                     &obj,
                     elf::ElfMachine::Aarch64,
                     NativeOsKind::LinuxGnu,
-                ))
-            } else {
-                Ok(elf::emit_elf_obj(
+                )),
+                EmitKind::Obj => Ok(elf::emit_elf_obj(
                     &obj,
                     elf::ElfMachine::Aarch64,
                     NativeOsKind::LinuxGnu,
-                ))
+                )),
+                EmitKind::StaticLib => {
+                    let o =
+                        elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu);
+                    Ok(build_ar_archive(&o, &obj, false))
+                }
+                EmitKind::SharedLib => Ok(elf::emit_elf_dylib(
+                    &obj,
+                    elf::ElfMachine::Aarch64,
+                    NativeOsKind::LinuxGnu,
+                )),
             }
         }
         TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => {
@@ -632,17 +786,104 @@ pub fn emit_native(
             } else {
                 NativeOsKind::LinuxGnu
             };
-            let obj = x86_64::emit_x86_64_program(program, os, as_exe)?;
-            if as_exe {
-                Ok(elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os))
-            } else {
-                Ok(elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os))
+            let obj = x86_64::emit_x86_64_program_with_options(
+                program,
+                os,
+                opts,
+                as_exe || emit == EmitKind::SharedLib,
+            )?;
+            match emit {
+                EmitKind::Auto | EmitKind::Exe => {
+                    Ok(elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os))
+                }
+                EmitKind::Obj => Ok(elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os)),
+                EmitKind::StaticLib => {
+                    let o = elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os);
+                    Ok(build_ar_archive(&o, &obj, false))
+                }
+                EmitKind::SharedLib => Ok(elf::emit_elf_dylib(&obj, elf::ElfMachine::X86_64, os)),
             }
         }
         TargetTriple::Wasm32UnknownUnknown
         | TargetTriple::Wasm32Wasip1
         | TargetTriple::Wasm32Wasip2 => Err(LowerError::new("not a native target")),
     }
+}
+
+fn push_ar_header(out: &mut Vec<u8>, name: &str, size: usize) {
+    let hdr = format!("{name:<16}0           0     0     100644  {size:<10}`\n");
+    debug_assert_eq!(hdr.len(), 60);
+    out.extend_from_slice(hdr.as_bytes());
+}
+
+fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u8> {
+    let globals: Vec<&str> = obj
+        .symbols
+        .iter()
+        .filter(|s| s.is_global)
+        .map(|s| s.name.as_str())
+        .collect();
+    let mut out = Vec::with_capacity(obj_bytes.len() + 256);
+    out.extend_from_slice(b"!<arch>\n");
+
+    let mut symtab_body = Vec::new();
+    let sym_member_name = if darwin { "__.SYMDEF" } else { "/" };
+    let obj_member_name = if darwin {
+        "mimoid_mod.o"
+    } else {
+        "mimoid_mod.o/"
+    };
+
+    if darwin {
+        let mut strtab = Vec::new();
+        let mut str_offs = Vec::with_capacity(globals.len());
+        for g in &globals {
+            str_offs.push(strtab.len() as u32);
+            strtab.extend_from_slice(g.as_bytes());
+            strtab.push(0);
+        }
+        while !strtab.len().is_multiple_of(8) {
+            strtab.push(0);
+        }
+        let table_bytes = (globals.len() * 8) as u32;
+        let sym_body_len = 4 + table_bytes as usize + 4 + strtab.len();
+        let padded_sym_len = (sym_body_len + 7) & !7;
+        let member_hdr_off = (8 + 60 + padded_sym_len) as u32;
+        symtab_body.extend_from_slice(&table_bytes.to_le_bytes());
+        for &so in &str_offs {
+            symtab_body.extend_from_slice(&so.to_le_bytes());
+            symtab_body.extend_from_slice(&member_hdr_off.to_le_bytes());
+        }
+        symtab_body.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
+        symtab_body.extend_from_slice(&strtab);
+    } else {
+        let mut strtab = Vec::new();
+        for g in &globals {
+            strtab.extend_from_slice(g.as_bytes());
+            strtab.push(0);
+        }
+        let sym_body_len = 4 + globals.len() * 4 + strtab.len();
+        let padded_sym_len = (sym_body_len + 1) & !1;
+        let member_hdr_off = (8 + 60 + padded_sym_len) as u32;
+        symtab_body.extend_from_slice(&(globals.len() as u32).to_be_bytes());
+        for _ in &globals {
+            symtab_body.extend_from_slice(&member_hdr_off.to_be_bytes());
+        }
+        symtab_body.extend_from_slice(&strtab);
+    }
+
+    push_ar_header(&mut out, sym_member_name, symtab_body.len());
+    out.extend_from_slice(&symtab_body);
+    if !symtab_body.len().is_multiple_of(2) {
+        out.push(b'\n');
+    }
+
+    push_ar_header(&mut out, obj_member_name, obj_bytes.len());
+    out.extend_from_slice(obj_bytes);
+    if !obj_bytes.len().is_multiple_of(2) {
+        out.push(b'\n');
+    }
+    out
 }
 
 /// Pure-Rust SHA-256 used for ad-hoc Mach-O `LC_CODE_SIGNATURE` CodeDirectory hashes.

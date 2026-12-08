@@ -6,14 +6,17 @@ const CPU_TYPE_ARM64: u32 = 0x0100_000C;
 const CPU_SUBTYPE_ARM64_ALL: u32 = 0x0000_0000;
 const MH_OBJECT: u32 = 1;
 const MH_EXECUTE: u32 = 2;
+const MH_DYLIB: u32 = 6;
 
 const LC_SYMTAB: u32 = 0x02;
 const LC_DYSYMTAB: u32 = 0x0B;
+const LC_ID_DYLIB: u32 = 0x0D;
 const LC_LOAD_DYLINKER: u32 = 0x0E;
 const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1D;
 const LC_MAIN: u32 = 0x8000_0028;
 const LC_LOAD_DYLIB: u32 = 0x0C;
+const LC_UUID: u32 = 0x1B;
 const LC_BUILD_VERSION: u32 = 0x32;
 const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
@@ -312,6 +315,15 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
 
 /// Emits a standalone ad-hoc signed ARM64 Mach-O executable (`MH_EXECUTE`) with zero external tools.
 pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
+    emit_macho_image(obj, false)
+}
+
+/// Emits an ad-hoc signed ARM64 Mach-O dynamic library (`MH_DYLIB`) with zero external tools.
+pub fn emit_macho_dylib(obj: &NativeObject) -> Vec<u8> {
+    emit_macho_image(obj, true)
+}
+
+fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
     let mut text = obj.text.clone();
     let imports = if obj.extern_imports.is_empty() {
         vec!["_exit".to_owned(), "_mmap".to_owned(), "_write".to_owned()]
@@ -319,39 +331,41 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
         obj.extern_imports.clone()
     };
 
-    // Load commands layout:
-    // 0: LC_SEGMENT_64 __PAGEZERO (72)
-    // 1: LC_SEGMENT_64 __TEXT (72 + 80 * n_text_sects) -> __text, __stubs, optional __cstring
-    // 2: LC_SEGMENT_64 __DATA_CONST (72 + 80) -> __got
-    // 3: LC_SEGMENT_64 __DATA (72 + 80) -> __data
-    // 4: LC_SEGMENT_64 __LINKEDIT (72)
-    // 5: LC_DYLD_CHAINED_FIXUPS (16)
-    // 6: LC_DYLD_EXPORTS_TRIE (16)
-    // 7: LC_SYMTAB (24)
-    // 8: LC_DYSYMTAB (80)
-    // 9: LC_LOAD_DYLINKER (32: "/usr/lib/dyld")
-    // 10: LC_BUILD_VERSION (24)
-    // 11: LC_MAIN (24)
-    // 12: LC_LOAD_DYLIB (56: "/usr/lib/libSystem.B.dylib")
-    // 13: LC_CODE_SIGNATURE (16)
     let has_rodata = !obj.rodata.is_empty();
     let n_text_sects = 2 + u32::from(has_rodata);
     let text_seg_cmd_sz = 72 + 80 * n_text_sects;
-    let sizeofcmds: u32 = 72
-        + text_seg_cmd_sz
-        + (72 + 80)
-        + (72 + 80)
-        + 72
-        + 16
-        + 16
-        + 24
-        + 80
-        + 32
-        + 24
-        + 24
-        + 56
-        + 16;
-    let ncmds: u32 = 14;
+    let id_dylib_sz = 40u32; // cmd=0x0D, 24 + "libmimoid.dylib\0"(16)
+    let sizeofcmds: u32 = if as_dylib {
+        text_seg_cmd_sz
+            + (72 + 80) // __DATA_CONST
+            + (72 + 80) // __DATA
+            + 72        // __LINKEDIT
+            + 16        // LC_DYLD_CHAINED_FIXUPS
+            + 16        // LC_DYLD_EXPORTS_TRIE
+            + 24        // LC_SYMTAB
+            + 80        // LC_DYSYMTAB
+            + id_dylib_sz // LC_ID_DYLIB
+            + 24        // LC_UUID
+            + 24        // LC_BUILD_VERSION
+            + 56        // LC_LOAD_DYLIB
+            + 16 // LC_CODE_SIGNATURE
+    } else {
+        72 + text_seg_cmd_sz
+            + (72 + 80)
+            + (72 + 80)
+            + 72
+            + 16
+            + 16
+            + 24
+            + 80
+            + 32
+            + 24
+            + 24
+            + 56
+            + 16
+    };
+    let ncmds: u32 = if as_dylib { 13 } else { 14 };
+    let vm_base: u64 = if as_dylib { 0 } else { TEXT_VM_BASE };
 
     let header_end = 32 + sizeofcmds as usize;
     let text_off = align_up(header_end, 4);
@@ -370,19 +384,16 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
 
     let linkedit_off = data_off + data_seg_size;
 
-    let text_vm = TEXT_VM_BASE + text_off as u64;
-    let stubs_vm = TEXT_VM_BASE + stubs_off as u64;
-    let rodata_vm = TEXT_VM_BASE + rodata_off as u64;
-    let data_const_vm = TEXT_VM_BASE + data_const_off as u64;
-    let data_vm = TEXT_VM_BASE + data_off as u64;
-    let linkedit_vm = TEXT_VM_BASE + linkedit_off as u64;
+    let text_vm = vm_base + text_off as u64;
+    let stubs_vm = vm_base + stubs_off as u64;
+    let rodata_vm = vm_base + rodata_off as u64;
+    let data_const_vm = vm_base + data_const_off as u64;
+    let data_vm = vm_base + data_off as u64;
+    let linkedit_vm = vm_base + linkedit_off as u64;
 
     let mut sym_vm: BTreeMap<String, u64> = BTreeMap::new();
     for s in &obj.symbols {
-        sym_vm.insert(
-            s.name.clone(),
-            TEXT_VM_BASE + text_off as u64 + s.offset as u64,
-        );
+        sym_vm.insert(s.name.clone(), text_vm + s.offset as u64);
     }
     for (idx, imp) in imports.iter().enumerate() {
         sym_vm.insert(imp.clone(), stubs_vm + (idx * 12) as u64);
@@ -429,16 +440,40 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
         stubs.extend_from_slice(&br.to_le_bytes());
     }
 
-    // Build __LINKEDIT payloads: chained fixups, minimal exports trie (empty), symtab, indirectsymtab, codesig.
-    let fixups = build_chained_fixups(data_const_off as u64, &imports);
+    let exported_globals: Vec<(&str, u64)> = if as_dylib {
+        obj.symbols
+            .iter()
+            .filter(|s| s.is_global)
+            .map(|s| (s.name.as_str(), (text_off + s.offset) as u64))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let (seg_count, dc_seg_idx) = if as_dylib { (4, 1) } else { (5, 2) };
+    let fixups = build_chained_fixups(data_const_off as u64, &imports, seg_count, dc_seg_idx);
     let fixups_off = linkedit_off;
     let exports_off = align_up(fixups_off + fixups.len(), 8);
-    let exports_trie = [0u8; 8];
+    let exports_trie = if as_dylib {
+        build_exports_trie(&exported_globals)
+    } else {
+        vec![0u8; 8]
+    };
     let symoff = exports_off + exports_trie.len();
-    let nsyms = 1 + imports.len(); // __mh_execute_header + undefined imports
+    let n_extdef = if as_dylib { exported_globals.len() } else { 1 };
+    let nsyms = n_extdef + imports.len();
     let mut strtab = vec![0u8];
-    let mh_name_off = strtab.len() as u32;
-    strtab.extend_from_slice(b"__mh_execute_header\0");
+    let mut ext_name_offs = Vec::with_capacity(n_extdef);
+    if as_dylib {
+        for (name, _) in &exported_globals {
+            ext_name_offs.push(strtab.len() as u32);
+            strtab.extend_from_slice(name.as_bytes());
+            strtab.push(0);
+        }
+    } else {
+        ext_name_offs.push(strtab.len() as u32);
+        strtab.extend_from_slice(b"__mh_execute_header\0");
+    }
     let mut imp_name_offs = Vec::with_capacity(imports.len());
     for imp in &imports {
         imp_name_offs.push(strtab.len() as u32);
@@ -450,9 +485,12 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     let stroff = indirectsymoff + nindirectsyms * 4;
     let codesig_off = align_up(stroff + strtab.len(), 16);
 
-    // Pre-compute CodeDirectory length so we know final codesig_size & linkedit size.
     let n_code_slots = codesig_off.div_ceil(4096);
-    let ident = b"mimoid.out\0";
+    let ident = if as_dylib {
+        b"libmimoid.dylib\0".as_slice()
+    } else {
+        b"mimoid.out\0".as_slice()
+    };
     let cd_header_len = 88usize;
     let hash_off = cd_header_len + ident.len();
     let cd_len = hash_off + n_code_slots * 32;
@@ -462,39 +500,43 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     let linkedit_vm_size = align_up(linkedit_file_size, PAGE_SIZE);
 
     let mut out = vec![0u8; total_file_size];
-    // Header
     write_u32_le(&mut out, 0, MH_MAGIC_64);
     write_u32_le(&mut out, 4, CPU_TYPE_ARM64);
     write_u32_le(&mut out, 8, CPU_SUBTYPE_ARM64_ALL);
-    write_u32_le(&mut out, 12, MH_EXECUTE);
+    write_u32_le(&mut out, 12, if as_dylib { MH_DYLIB } else { MH_EXECUTE });
     write_u32_le(&mut out, 16, ncmds);
     write_u32_le(&mut out, 20, sizeofcmds);
-    write_u32_le(&mut out, 24, 0x0020_0085); // MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
+    write_u32_le(
+        &mut out,
+        24,
+        if as_dylib { 0x0010_0085 } else { 0x0020_0085 },
+    );
 
     let mut lc = 32;
-    // 0: __PAGEZERO
-    write_seg_cmd(
-        &mut out,
-        lc,
-        72,
-        b"__PAGEZERO",
-        0,
-        TEXT_VM_BASE,
-        0,
-        0,
-        0,
-        0,
-        0,
-    );
-    lc += 72;
+    if !as_dylib {
+        write_seg_cmd(
+            &mut out,
+            lc,
+            72,
+            b"__PAGEZERO",
+            0,
+            TEXT_VM_BASE,
+            0,
+            0,
+            0,
+            0,
+            0,
+        );
+        lc += 72;
+    }
 
-    // 1: __TEXT
+    // __TEXT
     write_seg_cmd(
         &mut out,
         lc,
         text_seg_cmd_sz,
         b"__TEXT",
-        TEXT_VM_BASE,
+        vm_base,
         text_seg_size as u64,
         0,
         text_seg_size as u64,
@@ -548,7 +590,7 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     }
     lc += text_seg_cmd_sz as usize;
 
-    // 2: __DATA_CONST (__got): initprot=RW (3) + SG_READ_ONLY (0x10) so dyld can patch fixups then mprotect RO
+    // __DATA_CONST (__got)
     write_seg_cmd(
         &mut out,
         lc,
@@ -562,7 +604,7 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
         3,
         1,
     );
-    write_u32_le(&mut out, lc + 68, 0x10); // SG_READ_ONLY
+    write_u32_le(&mut out, lc + 68, 0x10);
     write_section_64(
         &mut out,
         lc + 72,
@@ -576,10 +618,10 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
         0,
         0x06,
     );
-    write_u32_le(&mut out, lc + 72 + 68, imports.len() as u32); // reserved1 = start in indirect symtab
+    write_u32_le(&mut out, lc + 72 + 68, imports.len() as u32);
     lc += 72 + 80;
 
-    // 3: __DATA (__data)
+    // __DATA (__data)
     write_seg_cmd(
         &mut out,
         lc,
@@ -608,7 +650,7 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     );
     lc += 72 + 80;
 
-    // 4: __LINKEDIT
+    // __LINKEDIT
     write_seg_cmd(
         &mut out,
         lc,
@@ -624,21 +666,29 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     );
     lc += 72;
 
-    // 5: LC_DYLD_CHAINED_FIXUPS
+    // LC_DYLD_CHAINED_FIXUPS
     write_u32_le(&mut out, lc, LC_DYLD_CHAINED_FIXUPS);
     write_u32_le(&mut out, lc + 4, 16);
     write_u32_le(&mut out, lc + 8, fixups_off as u32);
     write_u32_le(&mut out, lc + 12, fixups.len() as u32);
     lc += 16;
 
-    // 6: LC_DYLD_EXPORTS_TRIE
+    // LC_DYLD_EXPORTS_TRIE
     write_u32_le(&mut out, lc, LC_DYLD_EXPORTS_TRIE);
     write_u32_le(&mut out, lc + 4, 16);
     write_u32_le(&mut out, lc + 8, exports_off as u32);
-    write_u32_le(&mut out, lc + 12, 0);
+    write_u32_le(
+        &mut out,
+        lc + 12,
+        if as_dylib {
+            exports_trie.len() as u32
+        } else {
+            0
+        },
+    );
     lc += 16;
 
-    // 7: LC_SYMTAB
+    // LC_SYMTAB
     write_u32_le(&mut out, lc, LC_SYMTAB);
     write_u32_le(&mut out, lc + 4, 24);
     write_u32_le(&mut out, lc + 8, symoff as u32);
@@ -647,25 +697,42 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     write_u32_le(&mut out, lc + 20, strtab.len() as u32);
     lc += 24;
 
-    // 8: LC_DYSYMTAB
+    // LC_DYSYMTAB
     write_u32_le(&mut out, lc, LC_DYSYMTAB);
     write_u32_le(&mut out, lc + 4, 80);
     write_u32_le(&mut out, lc + 16, 0); // iextdefsym = 0
-    write_u32_le(&mut out, lc + 20, 1); // nextdefsym = 1
-    write_u32_le(&mut out, lc + 24, 1); // iundefsym = 1
-    write_u32_le(&mut out, lc + 28, imports.len() as u32); // nundefsym
+    write_u32_le(&mut out, lc + 20, n_extdef as u32);
+    write_u32_le(&mut out, lc + 24, n_extdef as u32); // iundefsym
+    write_u32_le(&mut out, lc + 28, imports.len() as u32);
     write_u32_le(&mut out, lc + 56, indirectsymoff as u32);
     write_u32_le(&mut out, lc + 60, nindirectsyms as u32);
     lc += 80;
 
-    // 9: LC_LOAD_DYLINKER ("/usr/lib/dyld")
-    write_u32_le(&mut out, lc, LC_LOAD_DYLINKER);
-    write_u32_le(&mut out, lc + 4, 32);
-    write_u32_le(&mut out, lc + 8, 12);
-    out[lc + 12..lc + 26].copy_from_slice(b"/usr/lib/dyld\0");
-    lc += 32;
+    if as_dylib {
+        write_u32_le(&mut out, lc, LC_ID_DYLIB);
+        write_u32_le(&mut out, lc + 4, id_dylib_sz);
+        write_u32_le(&mut out, lc + 8, 24); // name offset
+        write_u32_le(&mut out, lc + 12, 2);
+        write_u32_le(&mut out, lc + 16, 0x0001_0000);
+        write_u32_le(&mut out, lc + 20, 0x0001_0000);
+        out[lc + 24..lc + 40].copy_from_slice(b"libmimoid.dylib\0");
+        lc += id_dylib_sz as usize;
 
-    // 10: LC_BUILD_VERSION
+        // LC_UUID
+        write_u32_le(&mut out, lc, LC_UUID);
+        write_u32_le(&mut out, lc + 4, 24);
+        let uuid_digest = sha256(&text);
+        out[lc + 8..lc + 24].copy_from_slice(&uuid_digest[..16]);
+        lc += 24;
+    } else {
+        write_u32_le(&mut out, lc, LC_LOAD_DYLINKER);
+        write_u32_le(&mut out, lc + 4, 32);
+        write_u32_le(&mut out, lc + 8, 12);
+        out[lc + 12..lc + 26].copy_from_slice(b"/usr/lib/dyld\0");
+        lc += 32;
+    }
+
+    // LC_BUILD_VERSION
     write_u32_le(&mut out, lc, LC_BUILD_VERSION);
     write_u32_le(&mut out, lc + 4, 24);
     write_u32_le(&mut out, lc + 8, 1);
@@ -674,64 +741,75 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     write_u32_le(&mut out, lc + 20, 0);
     lc += 24;
 
-    // 11: LC_MAIN
-    let entryoff = (text_off + obj.entry_offset.unwrap_or(0)) as u64;
-    write_u32_le(&mut out, lc, LC_MAIN);
-    write_u32_le(&mut out, lc + 4, 24);
-    write_u64_le(&mut out, lc + 8, entryoff);
-    write_u64_le(&mut out, lc + 16, 0);
-    lc += 24;
+    if !as_dylib {
+        let entryoff = (text_off + obj.entry_offset.unwrap_or(0)) as u64;
+        write_u32_le(&mut out, lc, LC_MAIN);
+        write_u32_le(&mut out, lc + 4, 24);
+        write_u64_le(&mut out, lc + 8, entryoff);
+        write_u64_le(&mut out, lc + 16, 0);
+        lc += 24;
+    }
 
-    // 12: LC_LOAD_DYLIB ("/usr/lib/libSystem.B.dylib")
+    // LC_LOAD_DYLIB ("/usr/lib/libSystem.B.dylib")
     write_u32_le(&mut out, lc, LC_LOAD_DYLIB);
     write_u32_le(&mut out, lc + 4, 56);
-    write_u32_le(&mut out, lc + 8, 24); // name offset
-    write_u32_le(&mut out, lc + 12, 2); // timestamp
-    write_u32_le(&mut out, lc + 16, 0x054F_0000); // current version
-    write_u32_le(&mut out, lc + 20, 0x0001_0000); // compat version 1.0.0
+    write_u32_le(&mut out, lc + 8, 24);
+    write_u32_le(&mut out, lc + 12, 2);
+    write_u32_le(&mut out, lc + 16, 0x054F_0000);
+    write_u32_le(&mut out, lc + 20, 0x0001_0000);
     out[lc + 24..lc + 51].copy_from_slice(b"/usr/lib/libSystem.B.dylib\0");
     lc += 56;
 
-    // 13: LC_CODE_SIGNATURE
+    // LC_CODE_SIGNATURE
     write_u32_le(&mut out, lc, LC_CODE_SIGNATURE);
     write_u32_le(&mut out, lc + 4, 16);
     write_u32_le(&mut out, lc + 8, codesig_off as u32);
     write_u32_le(&mut out, lc + 12, codesig_size as u32);
 
-    // Copy sections into place.
     out[text_off..text_off + text.len()].copy_from_slice(&text);
     out[stubs_off..stubs_off + stubs.len()].copy_from_slice(&stubs);
     if has_rodata {
         out[rodata_off..rodata_off + obj.rodata.len()].copy_from_slice(&obj.rodata);
     }
 
-    // Write DYLD_CHAINED_PTR_64_BIND entries into __DATA_CONST,__got.
     for idx in 0..imports.len() {
-        let next = if idx + 1 < imports.len() { 2u64 } else { 0u64 }; // stride of 8 = 2*4 bytes
+        let next = if idx + 1 < imports.len() { 2u64 } else { 0u64 };
         let bind_val: u64 = (1u64 << 63) | (next << 51) | (idx as u64);
         write_u64_le(&mut out, data_const_off + idx * 8, bind_val);
     }
 
-    // Write __LINKEDIT sections before hashing for CodeDirectory.
     out[fixups_off..fixups_off + fixups.len()].copy_from_slice(&fixups);
-    // Symbol 0: __mh_execute_header
-    write_u32_le(&mut out, symoff, mh_name_off);
-    out[symoff + 4] = 0x0F; // N_SECT | N_EXT
-    out[symoff + 5] = 1;
-    write_u16_le(&mut out, symoff + 6, 0x0010);
-    write_u64_le(&mut out, symoff + 8, TEXT_VM_BASE);
-    // Undefined import symbols (indices 1..=imports.len())
+    out[exports_off..exports_off + exports_trie.len()].copy_from_slice(&exports_trie);
+    if as_dylib {
+        for (idx, ((_, img_off), &name_off)) in exported_globals
+            .iter()
+            .zip(ext_name_offs.iter())
+            .enumerate()
+        {
+            let base = symoff + idx * 16;
+            write_u32_le(&mut out, base, name_off);
+            out[base + 4] = 0x0F;
+            out[base + 5] = 1;
+            write_u16_le(&mut out, base + 6, 0);
+            write_u64_le(&mut out, base + 8, vm_base + *img_off);
+        }
+    } else {
+        write_u32_le(&mut out, symoff, ext_name_offs[0]);
+        out[symoff + 4] = 0x0F;
+        out[symoff + 5] = 1;
+        write_u16_le(&mut out, symoff + 6, 0x0010);
+        write_u64_le(&mut out, symoff + 8, TEXT_VM_BASE);
+    }
     for (idx, &name_off) in imp_name_offs.iter().enumerate() {
-        let base = symoff + (1 + idx) * 16;
+        let base = symoff + (n_extdef + idx) * 16;
         write_u32_le(&mut out, base, name_off);
         out[base + 4] = 0x01; // N_UNDF | N_EXT
         out[base + 5] = 0;
-        write_u16_le(&mut out, base + 6, 0x0100); // library ordinal 1
+        write_u16_le(&mut out, base + 6, 0x0100);
         write_u64_le(&mut out, base + 8, 0);
     }
-    // Indirect symbol table: stubs[0..n], got[0..n]
     for idx in 0..imports.len() {
-        let sym_idx = (1 + idx) as u32;
+        let sym_idx = (n_extdef + idx) as u32;
         write_u32_le(&mut out, indirectsymoff + idx * 4, sym_idx);
         write_u32_le(
             &mut out,
@@ -741,18 +819,125 @@ pub fn emit_macho_exe(obj: &NativeObject) -> Vec<u8> {
     }
     out[stroff..stroff + strtab.len()].copy_from_slice(&strtab);
 
-    // Build ad-hoc SHA-256 CodeSignature (SuperBlob + CodeDirectory).
-    let sig = build_adhoc_codesig(&out[..codesig_off], ident, text_seg_size as u64);
+    let sig = build_adhoc_codesig(
+        &out[..codesig_off],
+        ident,
+        text_seg_size as u64,
+        u64::from(!as_dylib),
+    );
     debug_assert_eq!(sig.len(), codesig_size);
     out[codesig_off..codesig_off + sig.len()].copy_from_slice(&sig);
     out
 }
 
-fn build_chained_fixups(data_const_off: u64, imports: &[String]) -> Vec<u8> {
+fn build_exports_trie(syms: &[(&str, u64)]) -> Vec<u8> {
+    #[derive(Default)]
+    struct Node {
+        export_off: Option<u64>,
+        edges: Vec<(String, usize)>,
+    }
+
+    fn insert(nodes: &mut Vec<Node>, cur: usize, rest: &str, img_off: u64) {
+        if rest.is_empty() {
+            nodes[cur].export_off = Some(img_off);
+            return;
+        }
+        let first = rest.as_bytes()[0];
+        if let Some(pos) = nodes[cur]
+            .edges
+            .iter()
+            .position(|(edge, _)| edge.as_bytes()[0] == first)
+        {
+            let existing = nodes[cur].edges[pos].0.clone();
+            let child_idx = nodes[cur].edges[pos].1;
+            let lcp = existing
+                .as_bytes()
+                .iter()
+                .zip(rest.as_bytes().iter())
+                .take_while(|(a, b)| a == b)
+                .count();
+            if lcp == existing.len() {
+                insert(nodes, child_idx, &rest[lcp..], img_off);
+            } else {
+                let split = nodes.len();
+                let suffix = existing[lcp..].to_owned();
+                nodes.push(Node {
+                    export_off: None,
+                    edges: vec![(suffix, child_idx)],
+                });
+                nodes[cur].edges[pos].0 = existing[..lcp].to_owned();
+                nodes[cur].edges[pos].1 = split;
+                insert(nodes, split, &rest[lcp..], img_off);
+            }
+        } else {
+            let new_child = nodes.len();
+            nodes.push(Node {
+                export_off: Some(img_off),
+                edges: Vec::new(),
+            });
+            nodes[cur].edges.push((rest.to_owned(), new_child));
+        }
+    }
+
+    fn push_uleb(mut v: u64, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7f) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                break;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    let mut nodes = vec![Node::default()];
+    for &(name, off) in syms {
+        insert(&mut nodes, 0, name, off);
+    }
+
+    let mut offsets = vec![0u64; nodes.len()];
+    let mut bytes = Vec::new();
+    for _ in 0..8 {
+        let prev = offsets.clone();
+        bytes.clear();
+        for (idx, n) in nodes.iter().enumerate() {
+            offsets[idx] = bytes.len() as u64;
+            if let Some(exp) = n.export_off {
+                let mut term = Vec::new();
+                push_uleb(0, &mut term); // EXPORT_SYMBOL_FLAGS_KIND_REGULAR
+                push_uleb(exp, &mut term);
+                push_uleb(term.len() as u64, &mut bytes);
+                bytes.extend_from_slice(&term);
+            } else {
+                bytes.push(0);
+            }
+            bytes.push(n.edges.len() as u8);
+            for (edge, child) in &n.edges {
+                bytes.extend_from_slice(edge.as_bytes());
+                bytes.push(0);
+                push_uleb(prev[*child], &mut bytes);
+            }
+        }
+        if offsets == prev {
+            break;
+        }
+    }
+    while bytes.len() < 8 || !bytes.len().is_multiple_of(8) {
+        bytes.push(0);
+    }
+    bytes
+}
+
+fn build_chained_fixups(
+    data_const_off: u64,
+    imports: &[String],
+    seg_count: usize,
+    data_const_seg_idx: usize,
+) -> Vec<u8> {
     // dyld_chained_fixups_header (28 bytes), aligned to 32 bytes for starts_in_image.
     let starts_offset = 32u32;
-    // 5 segments: __PAGEZERO, __TEXT, __DATA_CONST (idx 2), __DATA, __LINKEDIT
-    let starts_header_len = 4 + 5 * 4; // 24 bytes -> seg 2 starts at offset 24
+    let starts_header_len = 4 + seg_count * 4;
     let seg_info_len = 24usize;
     let imports_offset = starts_offset + (starts_header_len + seg_info_len) as u32;
     let mut syms = vec![0u8];
@@ -778,8 +963,12 @@ fn build_chained_fixups(data_const_off: u64, imports: &[String]) -> Vec<u8> {
 
     // starts_in_image
     let s = starts_offset as usize;
-    write_u32_le(&mut b, s, 5); // seg_count
-    write_u32_le(&mut b, s + 12, starts_header_len as u32); // seg_info_offset[2]
+    write_u32_le(&mut b, s, seg_count as u32);
+    write_u32_le(
+        &mut b,
+        s + 4 + data_const_seg_idx * 4,
+        starts_header_len as u32,
+    );
 
     // dyld_chained_starts_in_segment for __DATA_CONST
     let seg = s + starts_header_len;
@@ -798,7 +987,12 @@ fn build_chained_fixups(data_const_off: u64, imports: &[String]) -> Vec<u8> {
     b
 }
 
-fn build_adhoc_codesig(image: &[u8], ident: &[u8], exec_seg_limit: u64) -> Vec<u8> {
+fn build_adhoc_codesig(
+    image: &[u8],
+    ident: &[u8],
+    exec_seg_limit: u64,
+    exec_seg_flags: u64,
+) -> Vec<u8> {
     let code_limit = image.len();
     let n_code_slots = code_limit.div_ceil(4096);
     let cd_header_len = 88usize;
@@ -832,7 +1026,7 @@ fn build_adhoc_codesig(image: &[u8], ident: &[u8], exec_seg_limit: u64) -> Vec<u
     b.extend_from_slice(&0u64.to_be_bytes()); // codeLimit64
     b.extend_from_slice(&0u64.to_be_bytes()); // execSegBase
     b.extend_from_slice(&exec_seg_limit.to_be_bytes()); // execSegLimit
-    b.extend_from_slice(&1u64.to_be_bytes()); // execSegFlags = CS_EXECSEG_MAIN_BINARY
+    b.extend_from_slice(&exec_seg_flags.to_be_bytes()); // execSegFlags
     b.extend_from_slice(ident);
 
     for slot in 0..n_code_slots {

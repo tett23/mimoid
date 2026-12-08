@@ -314,6 +314,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
                 kind: BuiltinKind::Stub,
             },
         ],
+        host_effects: Vec::new(),
         funcs: vec![
             FrontendFunc {
                 name: "helper".to_owned(),
@@ -361,6 +362,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
             arity: 1,
             kind: BuiltinKind::Stub,
         }],
+        host_effects: Vec::new(),
         funcs: vec![
             FrontendFunc {
                 name: "inc_clo".to_owned(),
@@ -495,6 +497,7 @@ fn adr0016_i1_empty_and_all_23_exprs_roundtrip_and_compile_7_targets() {
         source_lang: None,
         ctors: vec![],
         builtins: vec![],
+        host_effects: Vec::new(),
         funcs: vec![],
     };
     assert_direct_and_binary_match_all_7_targets(&empty, "empty");
@@ -577,6 +580,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
             arity: 2,
             kind: BuiltinKind::Div,
         }],
+        host_effects: Vec::new(),
         funcs: vec![FrontendFunc {
             name: "main".to_owned(),
             is_pub: true,
@@ -672,6 +676,8 @@ fn adr0016_i3_cli_two_stage_binary_pipeline_matches_one_stage_all_targets() {
                 EmitKind::Auto => "auto",
                 EmitKind::Obj => "obj",
                 EmitKind::Exe => "exe",
+                EmitKind::StaticLib => "staticlib",
+                EmitKind::SharedLib => "sharedlib",
             };
             let one_out = temp_file(&format!("i3_{label}_{}.one", target.as_str()));
             let two_out = temp_file(&format!("i3_{label}_{}.two", target.as_str()));
@@ -827,6 +833,7 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
         source_lang: None,
         ctors: vec![],
         builtins: vec![],
+        host_effects: Vec::new(),
         funcs: vec![FrontendFunc {
             name: "main".to_owned(),
             is_pub: true,
@@ -857,9 +864,9 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
     let mut ver0 = valid.clone();
     ver0[4] = 0;
     ver0[5] = 0;
-    let mut ver2 = valid.clone();
-    ver2[4] = 2;
-    ver2[5] = 0;
+    let mut ver99 = valid.clone();
+    ver99[4] = 99;
+    ver99[5] = 0;
     let mut bad_flags = valid.clone();
     bad_flags[6] = 1;
     let truncated = valid[..valid.len() - 1].to_vec();
@@ -891,7 +898,7 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
     for (name, payload) in [
         ("bad_magic", bad_magic),
         ("ver0", ver0),
-        ("ver2", ver2),
+        ("ver99", ver99),
         ("bad_flags", bad_flags),
         ("truncated", truncated),
         ("trailing", trailing),

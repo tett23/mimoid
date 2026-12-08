@@ -1,9 +1,17 @@
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
-    VReg,
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
+    TAG_TRAMP_PACK, VReg,
 };
+use crate::wasm_embed::{
+    HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, build_rt_alloc_checked,
+    build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel, build_rt_enter_call,
+    build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack,
+    build_rt_exact_unpack, build_rt_exit_call, build_rt_last_error, build_rt_list_range_precheck,
+    build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits,
+};
+use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -13,13 +21,13 @@ pub enum TailCallMode {
     PlainCall,
 }
 
-const VALTYPE_I32: u8 = 0x7F;
-const VALTYPE_I64: u8 = 0x7E;
-const BLOCKTYPE_EMPTY: u8 = 0x40;
+pub(crate) const VALTYPE_I32: u8 = 0x7F;
+pub(crate) const VALTYPE_I64: u8 = 0x7E;
+pub(crate) const BLOCKTYPE_EMPTY: u8 = 0x40;
 const TAG_STRING: i32 = 0x5354_5200_u32 as i32; // "STR\0"
 const TAG_CLOSURE: i32 = 0x434C_4F53_u32 as i32; // "CLOS"
 
-const DATA_BASE: i32 = 1024;
+pub(crate) const DATA_BASE: i32 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmFlavor {
@@ -61,41 +69,221 @@ impl RtFns {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct ExtraRtFns {
+    reset_heap: Option<u32>,
+    set_limits: Option<u32>,
+    remaining_fuel: Option<u32>,
+    last_error: Option<u32>,
+    consume_fuel: Option<u32>,
+    enter_call: Option<u32>,
+    exit_call: Option<u32>,
+    box_opaque: Option<u32>,
+    exact_unpack: Option<u32>,
+    exact_pack: Option<u32>,
+    exact_cmp_mag: Option<u32>,
+    exact_cmp: Option<u32>,
+    exact_neg: Option<u32>,
+    exact_arith: Option<u32>,
+}
+
 const RT_HELPER_COUNT: u32 = 11;
 
 pub fn emit_wasm(program: &SsaProgram, tail_mode: TailCallMode) -> Result<Vec<u8>, LowerError> {
-    emit_wasm_with_flavor(program, tail_mode, WasmFlavor::UnknownUnknown).map(|(b, _)| b)
+    let opts = CompileOptions {
+        tail_call_mode: tail_mode,
+        ..CompileOptions::default()
+    };
+    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::UnknownUnknown).map(|(b, _)| b)
 }
 
 pub fn emit_wasm_wasip1(
     program: &SsaProgram,
     tail_mode: TailCallMode,
 ) -> Result<Vec<u8>, LowerError> {
-    emit_wasm_with_flavor(program, tail_mode, WasmFlavor::WasiP1).map(|(b, _)| b)
+    let opts = CompileOptions {
+        tail_call_mode: tail_mode,
+        target: TargetTriple::Wasm32Wasip1,
+        ..CompileOptions::default()
+    };
+    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::WasiP1).map(|(b, _)| b)
+}
+
+pub fn emit_wasm_with_options(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    abi: &AbiManifest,
+) -> Result<Vec<u8>, LowerError> {
+    let flavor = match opts.target {
+        TargetTriple::Wasm32UnknownUnknown => WasmFlavor::UnknownUnknown,
+        TargetTriple::Wasm32Wasip1
+            if opts.emit.is_library() || opts.emit == crate::EmitKind::Obj =>
+        {
+            WasmFlavor::UnknownUnknown
+        }
+        TargetTriple::Wasm32Wasip1 => WasmFlavor::WasiP1,
+        TargetTriple::Wasm32Wasip2 => WasmFlavor::ComponentCore,
+        _ => return Err(LowerError::new("not a wasm target")),
+    };
+    emit_wasm_with_flavor(program, opts, Some(abi), flavor).map(|(b, _)| b)
 }
 
 pub fn emit_wasm_for_component(
     program: &SsaProgram,
     tail_mode: TailCallMode,
 ) -> Result<(Vec<u8>, u32), LowerError> {
-    emit_wasm_with_flavor(program, tail_mode, WasmFlavor::ComponentCore)
+    let opts = CompileOptions {
+        tail_call_mode: tail_mode,
+        target: TargetTriple::Wasm32Wasip2,
+        ..CompileOptions::default()
+    };
+    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::ComponentCore)
+}
+
+type WasmHostImportCollection = (
+    Vec<HostImportSpec>,
+    BTreeMap<(String, String), u32>,
+    BTreeMap<String, u32>,
+);
+
+fn collect_wasm_host_imports(
+    program: &SsaProgram,
+    default_module: &str,
+) -> WasmHostImportCollection {
+    let mut imports: Vec<HostImportSpec> = Vec::new();
+    let mut index_map: BTreeMap<(String, String), u32> = BTreeMap::new();
+    let mut opaque_ids: BTreeMap<String, u32> = BTreeMap::new();
+    let mut next_opaque_id = 1u32;
+
+    for func in &program.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::HostOpaqueLit { type_tag, .. } => {
+                        opaque_ids.entry(type_tag.clone()).or_insert_with(|| {
+                            let id = next_opaque_id;
+                            next_opaque_id += 1;
+                            id
+                        });
+                    }
+                    SsaInst::HostCall {
+                        op,
+                        import_module,
+                        import_name,
+                        args,
+                        metered,
+                        purity,
+                        ..
+                    } => {
+                        let m = import_module
+                            .as_deref()
+                            .unwrap_or(default_module)
+                            .to_owned();
+                        let n = import_name.clone().unwrap_or_else(|| op.replace('.', "_"));
+                        let key = (m.clone(), n.clone());
+                        if let std::collections::btree_map::Entry::Vacant(e) = index_map.entry(key)
+                        {
+                            e.insert(imports.len() as u32);
+                            imports.push(HostImportSpec {
+                                module: m,
+                                name: n,
+                                param_count: args.len(),
+                                metered: *metered,
+                                purity: *purity,
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    (imports, index_map, opaque_ids)
 }
 
 fn emit_wasm_with_flavor(
     program: &SsaProgram,
-    tail_mode: TailCallMode,
+    opts: &CompileOptions,
+    abi: Option<&AbiManifest>,
     flavor: WasmFlavor,
 ) -> Result<(Vec<u8>, u32), LowerError> {
+    let tail_mode = opts.tail_call_mode;
+    let metering_active = opts.limits.metering != MeteringMode::Disabled;
+    let lib_mode = flavor == WasmFlavor::UnknownUnknown;
     let mut out = Vec::new();
     out.extend_from_slice(b"\0asm\x01\x00\x00\x00");
 
-    let import_func_count: u32 = match flavor {
+    let (host_imports, host_import_rel, opaque_type_ids) =
+        collect_wasm_host_imports(program, &opts.host_import_module);
+    let wasi_import_count: u32 = match flavor {
         WasmFlavor::UnknownUnknown => 0,
         WasmFlavor::WasiP1 => 2,
         WasmFlavor::ComponentCore => 3,
     };
+    let mut host_import_indices: BTreeMap<(String, String), u32> = BTreeMap::new();
+    for (k, rel) in &host_import_rel {
+        host_import_indices.insert(k.clone(), wasi_import_count + *rel);
+    }
+    let import_func_count = wasi_import_count + host_imports.len() as u32;
     let rt = RtFns::with_base(import_func_count);
-    let user_fn_base = import_func_count + RT_HELPER_COUNT;
+
+    let needs_opaque_helper = !opaque_type_ids.is_empty()
+        || program.funcs.iter().any(|f| {
+            f.blocks.iter().any(|b| {
+                b.insts.iter().any(|i| {
+                    matches!(
+                        i,
+                        SsaInst::HostCall {
+                            ret_type: ValType::HostOpaque,
+                            ..
+                        }
+                    )
+                })
+            })
+        });
+    let needs_exact_helpers = program.funcs.iter().any(|f| {
+        f.ret_type == ValType::SmallInt
+            || f.vreg_types.contains(&ValType::SmallInt)
+            || f.blocks.iter().any(|b| {
+                b.insts
+                    .iter()
+                    .any(|i| matches!(i, SsaInst::BigIntLit { .. }))
+            })
+    });
+    let needs_heap_check = metering_active || opts.limits.heap_limit_bytes.is_some();
+    let needs_scratch =
+        needs_exact_helpers || (metering_active && host_imports.iter().any(|h| h.metered));
+
+    let mut extra_rt = ExtraRtFns::default();
+    let mut next_rt = import_func_count + RT_HELPER_COUNT;
+    let mut alloc_extra = || {
+        let id = next_rt;
+        next_rt += 1;
+        id
+    };
+    if lib_mode {
+        extra_rt.reset_heap = Some(alloc_extra());
+    }
+    if metering_active {
+        extra_rt.set_limits = Some(alloc_extra());
+        extra_rt.remaining_fuel = Some(alloc_extra());
+        extra_rt.last_error = Some(alloc_extra());
+        extra_rt.consume_fuel = Some(alloc_extra());
+        extra_rt.enter_call = Some(alloc_extra());
+        extra_rt.exit_call = Some(alloc_extra());
+    }
+    if needs_opaque_helper {
+        extra_rt.box_opaque = Some(alloc_extra());
+    }
+    if needs_exact_helpers {
+        extra_rt.exact_unpack = Some(alloc_extra());
+        extra_rt.exact_pack = Some(alloc_extra());
+        extra_rt.exact_cmp_mag = Some(alloc_extra());
+        extra_rt.exact_cmp = Some(alloc_extra());
+        extra_rt.exact_neg = Some(alloc_extra());
+        extra_rt.exact_arith = Some(alloc_extra());
+    }
+    let user_fn_base = next_rt;
 
     let mut fn_indices: BTreeMap<String, u32> = BTreeMap::new();
     for (i, func) in program.funcs.iter().enumerate() {
@@ -116,26 +304,55 @@ fn emit_wasm_with_flavor(
     let entry_fn_idx = adapter_base + adapter_funcs.len() as u32;
 
     // Collect static string/bignum literals into Wasm Data segment starting at DATA_BASE.
-    let mut static_data: Vec<u8> = Vec::new();
+    let mut static_data: Vec<u8> = if needs_scratch {
+        vec![0u8; SCRATCH_RESERVED_BYTES as usize]
+    } else {
+        Vec::new()
+    };
     let mut string_addrs: BTreeMap<String, i32> = BTreeMap::new();
+    let mut bigint_addrs: BTreeMap<(bool, Vec<u64>), i32> = BTreeMap::new();
     for func in &program.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
-                if let SsaInst::ConstStr { text, .. } = inst
-                    && !string_addrs.contains_key(text)
-                {
-                    let addr = DATA_BASE + static_data.len() as i32;
-                    string_addrs.insert(text.clone(), addr);
-                    // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 bytes + 8-byte pad
-                    static_data.extend_from_slice(&i32::MAX.to_le_bytes());
-                    static_data.extend_from_slice(&TAG_STRING.to_le_bytes());
-                    let bytes = text.as_bytes();
-                    static_data.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
-                    static_data.extend_from_slice(&0i32.to_le_bytes());
-                    static_data.extend_from_slice(bytes);
-                    while !static_data.len().is_multiple_of(8) {
-                        static_data.push(0);
+                match inst {
+                    SsaInst::ConstStr { text, .. } if !string_addrs.contains_key(text) => {
+                        let addr = DATA_BASE + static_data.len() as i32;
+                        string_addrs.insert(text.clone(), addr);
+                        // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 bytes + 8-byte pad
+                        static_data.extend_from_slice(&i32::MAX.to_le_bytes());
+                        static_data.extend_from_slice(&TAG_STRING.to_le_bytes());
+                        let bytes = text.as_bytes();
+                        static_data.extend_from_slice(&(bytes.len() as i32).to_le_bytes());
+                        static_data.extend_from_slice(&0i32.to_le_bytes());
+                        static_data.extend_from_slice(bytes);
+                        while !static_data.len().is_multiple_of(8) {
+                            static_data.push(0);
+                        }
                     }
+                    SsaInst::BigIntLit { neg, words, .. } => {
+                        let mut trimmed = words.clone();
+                        while let Some(&0) = trimmed.last() {
+                            trimmed.pop();
+                        }
+                        if small_int_imm_encoding(*neg, &trimmed).is_none() {
+                            let key = (*neg, trimmed.clone());
+                            if let std::collections::btree_map::Entry::Vacant(e) =
+                                bigint_addrs.entry(key)
+                            {
+                                let addr = DATA_BASE + static_data.len() as i32;
+                                e.insert(addr);
+                                let hdr = (trimmed.len() as u32) | (u32::from(*neg) << 31);
+                                static_data.extend_from_slice(&i32::MAX.to_le_bytes());
+                                static_data.extend_from_slice(&TAG_BIGINT.to_le_bytes());
+                                static_data.extend_from_slice(&hdr.to_le_bytes());
+                                static_data.extend_from_slice(&0u32.to_le_bytes());
+                                for w in trimmed {
+                                    static_data.extend_from_slice(&w.to_le_bytes());
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -159,8 +376,39 @@ fn emit_wasm_with_flavor(
     );
     let ty_void = intern_type(&mut types, vec![], vec![]);
     let ty_empty_to_i32 = intern_type(&mut types, vec![], vec![VALTYPE_I32]);
+    let ty_empty_to_i64 = intern_type(&mut types, vec![], vec![VALTYPE_I64]);
     let ty_i32_to_void = intern_type(&mut types, vec![VALTYPE_I32], vec![]);
     let ty_i64_to_void = intern_type(&mut types, vec![VALTYPE_I64], vec![]);
+    let ty_i64_i32_i64_to_void = intern_type(
+        &mut types,
+        vec![VALTYPE_I64, VALTYPE_I32, VALTYPE_I64],
+        vec![],
+    );
+    let ty_i32_i64_to_i64 = intern_type(
+        &mut types,
+        vec![VALTYPE_I32, VALTYPE_I64],
+        vec![VALTYPE_I64],
+    );
+    let ty_i64_i32_to_i32 = intern_type(
+        &mut types,
+        vec![VALTYPE_I64, VALTYPE_I32],
+        vec![VALTYPE_I32],
+    );
+    let ty_i32_i32_i32_to_i64 = intern_type(
+        &mut types,
+        vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
+        vec![VALTYPE_I64],
+    );
+    let ty_i32_x4_to_i32 = intern_type(
+        &mut types,
+        vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
+        vec![VALTYPE_I32],
+    );
+    let ty_i64_i64_i32_to_i64 = intern_type(
+        &mut types,
+        vec![VALTYPE_I64, VALTYPE_I64, VALTYPE_I32],
+        vec![VALTYPE_I64],
+    );
     let ty_fd_write = intern_type(
         &mut types,
         vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
@@ -171,6 +419,15 @@ fn emit_wasm_with_flavor(
         vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
         vec![],
     );
+
+    let mut host_import_types = Vec::with_capacity(host_imports.len());
+    for h in &host_imports {
+        let mut params = vec![VALTYPE_I64; h.param_count];
+        if h.metered && metering_active {
+            params.push(VALTYPE_I32);
+        }
+        host_import_types.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
+    }
 
     let mut func_type_indices = vec![
         ty_i32_to_i32,     // $rt_alloc
@@ -185,6 +442,28 @@ fn emit_wasm_with_flavor(
         ty_i64_to_void,    // $rt_dup
         ty_i64_to_void,    // $rt_drop
     ];
+    if extra_rt.reset_heap.is_some() {
+        func_type_indices.push(ty_void);
+    }
+    if metering_active {
+        func_type_indices.push(ty_i64_i32_i64_to_void); // set_limits
+        func_type_indices.push(ty_empty_to_i64); // remaining_fuel
+        func_type_indices.push(ty_empty_to_i32); // last_error
+        func_type_indices.push(ty_i64_to_void); // consume_fuel
+        func_type_indices.push(ty_i64_to_void); // enter_call
+        func_type_indices.push(ty_void); // exit_call
+    }
+    if extra_rt.box_opaque.is_some() {
+        func_type_indices.push(ty_i32_i64_to_i64);
+    }
+    if extra_rt.exact_arith.is_some() {
+        func_type_indices.push(ty_i64_i32_to_i32); // exact_unpack
+        func_type_indices.push(ty_i32_i32_i32_to_i64); // exact_pack
+        func_type_indices.push(ty_i32_x4_to_i32); // exact_cmp_mag
+        func_type_indices.push(ty_i64_i64_to_i64); // exact_cmp
+        func_type_indices.push(ty_i64_to_i64); // exact_neg
+        func_type_indices.push(ty_i64_i64_i32_to_i64); // exact_arith
+    }
     for func in &program.funcs {
         let params = vec![VALTYPE_I64; func.params.len()];
         func_type_indices.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
@@ -215,46 +494,53 @@ fn emit_wasm_with_flavor(
     }
     emit_section(&mut out, 1, &sec_type);
 
-    // Section 2: Import (for WASI Preview 1 or Component Core)
-    match flavor {
-        WasmFlavor::UnknownUnknown => {}
-        WasmFlavor::WasiP1 => {
-            let mut sec_imp = Vec::new();
-            write_u32_leb(&mut sec_imp, 2);
-            write_import_func(
-                &mut sec_imp,
-                "wasi_snapshot_preview1",
-                "fd_write",
-                ty_fd_write,
-            );
-            write_import_func(
-                &mut sec_imp,
-                "wasi_snapshot_preview1",
-                "proc_exit",
-                ty_i32_to_void,
-            );
-            emit_section(&mut out, 2, &sec_imp);
+    // Section 2: Import (WASI + declared host_effects)
+    let has_mem_import = flavor == WasmFlavor::ComponentCore;
+    let total_imports =
+        wasi_import_count as usize + host_imports.len() + usize::from(has_mem_import);
+    if total_imports > 0 {
+        let mut sec_imp = Vec::new();
+        write_u32_leb(&mut sec_imp, total_imports as u32);
+        match flavor {
+            WasmFlavor::UnknownUnknown => {}
+            WasmFlavor::WasiP1 => {
+                write_import_func(
+                    &mut sec_imp,
+                    "wasi_snapshot_preview1",
+                    "fd_write",
+                    ty_fd_write,
+                );
+                write_import_func(
+                    &mut sec_imp,
+                    "wasi_snapshot_preview1",
+                    "proc_exit",
+                    ty_i32_to_void,
+                );
+            }
+            WasmFlavor::ComponentCore => {
+                write_import_func(&mut sec_imp, "wasi_p2", "get_stdout", ty_empty_to_i32);
+                write_import_func(&mut sec_imp, "wasi_p2", "write_flush", ty_write_flush);
+                write_import_func(&mut sec_imp, "wasi_p2", "drop_stream", ty_i32_to_void);
+            }
         }
-        WasmFlavor::ComponentCore => {
-            let mut sec_imp = Vec::new();
-            write_u32_leb(&mut sec_imp, 4);
-            write_import_func(&mut sec_imp, "wasi_p2", "get_stdout", ty_empty_to_i32);
-            write_import_func(&mut sec_imp, "wasi_p2", "write_flush", ty_write_flush);
-            write_import_func(&mut sec_imp, "wasi_p2", "drop_stream", ty_i32_to_void);
+        for (h, &ty_idx) in host_imports.iter().zip(host_import_types.iter()) {
+            write_import_func(&mut sec_imp, &h.module, &h.name, ty_idx);
+        }
+        if has_mem_import {
             write_str(&mut sec_imp, "env");
             write_str(&mut sec_imp, "memory");
             sec_imp.push(0x02); // mem
             sec_imp.push(0x00); // min only
             write_u32_leb(&mut sec_imp, min_pages);
-            emit_section(&mut out, 2, &sec_imp);
         }
+        emit_section(&mut out, 2, &sec_imp);
     }
 
     // Section 3: Function
     let mut sec_func = Vec::new();
     write_u32_leb(&mut sec_func, func_type_indices.len() as u32);
-    for ty_idx in func_type_indices {
-        write_u32_leb(&mut sec_func, ty_idx);
+    for ty_idx in &func_type_indices {
+        write_u32_leb(&mut sec_func, *ty_idx);
     }
     emit_section(&mut out, 3, &sec_func);
 
@@ -277,14 +563,63 @@ fn emit_wasm_with_flavor(
         emit_section(&mut out, 5, &sec_mem);
     }
 
-    // Section 6: Global ($heap_ptr: mut i32)
+    // Section 6: Global ($heap_ptr + optional metering globals)
     let mut sec_global = Vec::new();
-    write_u32_leb(&mut sec_global, 1);
-    sec_global.push(VALTYPE_I32);
-    sec_global.push(0x01);
-    sec_global.push(0x41);
-    write_i32_leb(&mut sec_global, heap_init);
-    sec_global.push(0x0B);
+    if needs_heap_check {
+        write_u32_leb(&mut sec_global, 7);
+        // 0: $heap_ptr (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, heap_init);
+        sec_global.push(0x0B);
+        // 1: $fuel (mut i64)
+        sec_global.push(VALTYPE_I64);
+        sec_global.push(0x01);
+        sec_global.push(0x42);
+        write_i64_leb(&mut sec_global, opts.limits.default_step_limit);
+        sec_global.push(0x0B);
+        // 2: $depth (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // 3: $depth_limit (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, opts.limits.default_depth_limit as i32);
+        sec_global.push(0x0B);
+        // 4: $heap_limit (mut i64)
+        sec_global.push(VALTYPE_I64);
+        sec_global.push(0x01);
+        sec_global.push(0x42);
+        write_i64_leb(
+            &mut sec_global,
+            opts.limits.heap_limit_bytes.unwrap_or(0) as i64,
+        );
+        sec_global.push(0x0B);
+        // 5: $error (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // 6: $heap_base (const i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x00);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, heap_init);
+        sec_global.push(0x0B);
+    } else {
+        write_u32_leb(&mut sec_global, 1);
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, heap_init);
+        sec_global.push(0x0B);
+    }
     emit_section(&mut out, 6, &sec_global);
 
     // Section 7: Export
@@ -297,6 +632,25 @@ fn emit_wasm_with_flavor(
         WasmFlavor::WasiP1 => exports.push(("_start".to_owned(), 0x00, entry_fn_idx)),
         WasmFlavor::ComponentCore => {
             exports.push(("wasi:cli/run@0.2.0#run".to_owned(), 0x00, entry_fn_idx));
+        }
+    }
+    if lib_mode {
+        exports.push(("__mimoid_alloc".to_owned(), 0x00, rt.alloc));
+        exports.push(("__mimoid_dup".to_owned(), 0x00, rt.dup));
+        exports.push(("__mimoid_drop".to_owned(), 0x00, rt.drop));
+        if let Some(rh) = extra_rt.reset_heap {
+            exports.push(("__mimoid_reset_heap".to_owned(), 0x00, rh));
+        }
+    }
+    if metering_active {
+        if let Some(sl) = extra_rt.set_limits {
+            exports.push(("__mimoid_set_limits".to_owned(), 0x00, sl));
+        }
+        if let Some(rf) = extra_rt.remaining_fuel {
+            exports.push(("__mimoid_remaining_fuel".to_owned(), 0x00, rf));
+        }
+        if let Some(le) = extra_rt.last_error {
+            exports.push(("__mimoid_last_error".to_owned(), 0x00, le));
         }
     }
     for (i, func) in program.funcs.iter().enumerate() {
@@ -331,26 +685,58 @@ fn emit_wasm_with_flavor(
 
     // Section 10: Code
     let has_entry = flavor != WasmFlavor::UnknownUnknown;
-    let total_funcs = RT_HELPER_COUNT as usize
-        + program.funcs.len()
-        + adapter_funcs.len()
-        + usize::from(has_entry);
-    let mut sec_code = Vec::new();
-    write_u32_leb(&mut sec_code, total_funcs as u32);
-
-    let helpers = [
-        build_rt_alloc(),
+    let mut helpers: Vec<Vec<u8>> = vec![
+        if needs_heap_check {
+            build_rt_alloc_checked(metering_active)
+        } else {
+            build_rt_alloc()
+        },
         build_rt_drop_reuse(),
         build_rt_append(rt),
         build_rt_str_eq(),
         build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt),
         build_rt_list_length(),
         build_rt_list_reverse(rt),
-        build_rt_list_range(rt),
+        if let Some(consume_fn) = extra_rt.consume_fuel {
+            build_rt_list_range_precheck(rt.alloc, consume_fn)
+        } else {
+            build_rt_list_range(rt)
+        },
         build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt),
         build_rt_rc_adjust(true),
         build_rt_rc_adjust(false),
     ];
+    if extra_rt.reset_heap.is_some() {
+        helpers.push(build_rt_reset_heap(heap_init, needs_heap_check));
+    }
+    if let Some(consume_fn) = extra_rt.consume_fuel {
+        helpers.push(build_rt_set_limits());
+        helpers.push(build_rt_remaining_fuel());
+        helpers.push(build_rt_last_error());
+        helpers.push(build_rt_consume_fuel());
+        helpers.push(build_rt_enter_call(consume_fn));
+        helpers.push(build_rt_exit_call());
+    }
+    if extra_rt.box_opaque.is_some() {
+        helpers.push(build_rt_box_opaque(rt.alloc));
+    }
+    if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn)) = (
+        extra_rt.exact_unpack,
+        extra_rt.exact_pack,
+        extra_rt.exact_cmp_mag,
+    ) {
+        helpers.push(build_rt_exact_unpack());
+        helpers.push(build_rt_exact_pack(rt.alloc, metering_active));
+        helpers.push(build_rt_cmp_mag());
+        helpers.push(build_rt_exact_cmp(unpack_fn, cmp_mag_fn));
+        helpers.push(build_rt_exact_neg(unpack_fn, pack_fn));
+        helpers.push(build_rt_exact_arith(unpack_fn, pack_fn, cmp_mag_fn));
+    }
+
+    let total_funcs =
+        helpers.len() + program.funcs.len() + adapter_funcs.len() + usize::from(has_entry);
+    let mut sec_code = Vec::new();
+    write_u32_leb(&mut sec_code, total_funcs as u32);
     for h in helpers {
         write_u32_leb(&mut sec_code, h.len() as u32);
         sec_code.extend_from_slice(&h);
@@ -376,8 +762,14 @@ fn emit_wasm_with_flavor(
         adapter_indices: &adapter_indices,
         fn_step_ids: &fn_step_ids,
         string_addrs: &string_addrs,
+        bigint_addrs: &bigint_addrs,
+        host_import_indices: &host_import_indices,
+        opaque_type_ids: &opaque_type_ids,
+        default_host_module: &opts.host_import_module,
         rt,
+        extra_rt,
         tail_mode,
+        metering_active,
     };
 
     for func in &program.funcs {
@@ -420,7 +812,36 @@ fn emit_wasm_with_flavor(
         emit_section(&mut out, 11, &sec_data);
     }
 
+    // Section 0: Custom section "mimoid.abi.v1" in library mode
+    if lib_mode && let Some(abi_manifest) = abi {
+        let mut sec_custom = Vec::new();
+        write_str(&mut sec_custom, "mimoid.abi.v1");
+        sec_custom.extend_from_slice(&abi_manifest.to_custom_section_bytes());
+        emit_section(&mut out, 0, &sec_custom);
+    }
+
     Ok((out, min_pages))
+}
+
+fn small_int_imm_encoding(neg: bool, trimmed_words: &[u64]) -> Option<i64> {
+    if trimmed_words.is_empty() {
+        return Some(1);
+    }
+    if trimmed_words.len() == 1 {
+        let w = trimmed_words[0];
+        if !neg && w <= 0x3FFF_FFFF_FFFF_FFFF {
+            return Some(((w as i64) << 1) | 1);
+        }
+        if neg && w <= 0x4000_0000_0000_0000 {
+            let signed = if w == 0x4000_0000_0000_0000 {
+                -(1i64 << 62)
+            } else {
+                -(w as i64)
+            };
+            return Some((signed << 1) | 1);
+        }
+    }
+    None
 }
 
 fn intern_type(types: &mut Vec<(Vec<u8>, Vec<u8>)>, params: Vec<u8>, results: Vec<u8>) -> u32 {
@@ -467,7 +888,7 @@ pub(crate) fn write_u32_leb(out: &mut Vec<u8>, mut val: u32) {
     }
 }
 
-fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
+pub(crate) fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
     loop {
         let byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -479,7 +900,7 @@ fn write_i32_leb(out: &mut Vec<u8>, mut val: i32) {
     }
 }
 
-fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
+pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
     loop {
         let byte = (val & 0x7F) as u8;
         val >>= 7;
@@ -1734,8 +2155,14 @@ struct WasmEmitEnv<'a> {
     adapter_indices: &'a BTreeMap<String, u32>,
     fn_step_ids: &'a BTreeMap<String, i32>,
     string_addrs: &'a BTreeMap<String, i32>,
+    bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    host_import_indices: &'a BTreeMap<(String, String), u32>,
+    opaque_type_ids: &'a BTreeMap<String, u32>,
+    default_host_module: &'a str,
     rt: RtFns,
+    extra_rt: ExtraRtFns,
     tail_mode: TailCallMode,
+    metering_active: bool,
 }
 
 struct EmitCtx<'a> {
@@ -1744,8 +2171,14 @@ struct EmitCtx<'a> {
     adapter_indices: &'a BTreeMap<String, u32>,
     fn_step_ids: &'a BTreeMap<String, i32>,
     string_addrs: &'a BTreeMap<String, i32>,
+    bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    host_import_indices: &'a BTreeMap<(String, String), u32>,
+    opaque_type_ids: &'a BTreeMap<String, u32>,
+    default_host_module: &'a str,
     rt: RtFns,
+    extra_rt: ExtraRtFns,
     tail_mode: TailCallMode,
+    metering_active: bool,
     vreg_types: &'a [ValType],
     vreg_to_local: BTreeMap<VReg, u32>,
     pc_local: u32,
@@ -1787,8 +2220,14 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         adapter_indices: env.adapter_indices,
         fn_step_ids: env.fn_step_ids,
         string_addrs: env.string_addrs,
+        bigint_addrs: env.bigint_addrs,
+        host_import_indices: env.host_import_indices,
+        opaque_type_ids: env.opaque_type_ids,
+        default_host_module: env.default_host_module,
         rt: env.rt,
+        extra_rt: env.extra_rt,
         tail_mode: env.tail_mode,
+        metering_active: env.metering_active,
         vreg_types: &func.vreg_types,
         vreg_to_local,
         pc_local,
@@ -1803,11 +2242,18 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     write_u32_leb(&mut b, 2);
     b.push(VALTYPE_I32);
 
+    if let Some(consume_fn) = env.extra_rt.consume_fuel {
+        b.push(0x42);
+        write_i64_leb(&mut b, 1);
+        b.push(0x10);
+        write_u32_leb(&mut b, consume_fn);
+    }
+
     if func.blocks.len() == 1 {
         for inst in &func.blocks[0].insts {
             emit_inst(&ctx, &mut b, inst)?;
         }
-        emit_term(&ctx, &mut b, func, &func.blocks[0].term, None)?;
+        emit_term(&ctx, &mut b, func, 0, &func.blocks[0].term, None)?;
         b.push(0x0B);
         return Ok(b);
     }
@@ -1839,7 +2285,7 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
             emit_inst(&ctx, &mut b, inst)?;
         }
         let loop_depth = (n - 1 - bb_idx) as u32;
-        emit_term(&ctx, &mut b, func, &bb.term, Some(loop_depth))?;
+        emit_term(&ctx, &mut b, func, bb_idx, &bb.term, Some(loop_depth))?;
     }
     b.push(0x0B);
     b.push(0x00);
@@ -1911,19 +2357,136 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
+        SsaInst::HostOpaqueLit {
+            dst,
+            type_tag,
+            handle,
+        } => {
+            let box_fn = ctx
+                .extra_rt
+                .box_opaque
+                .ok_or_else(|| LowerError::new("missing box_opaque helper"))?;
+            let tid = *ctx.opaque_type_ids.get(type_tag).unwrap_or(&0) as i32;
+            b.push(0x41);
+            write_i32_leb(b, tid);
+            b.push(0x42);
+            write_i64_leb(b, *handle as i64);
+            b.push(0x10);
+            write_u32_leb(b, box_fn);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BigIntLit { dst, neg, words } => {
+            let mut trimmed = words.clone();
+            while let Some(&0) = trimmed.last() {
+                trimmed.pop();
+            }
+            let val = if let Some(imm) = small_int_imm_encoding(*neg, &trimmed) {
+                imm
+            } else {
+                let key = (*neg, trimmed);
+                ctx.bigint_addrs[&key] as i64
+            };
+            b.push(0x42);
+            write_i64_leb(b, val);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
         SsaInst::UnOp { dst, op, arg } => match op {
             PrimOp::Neg => {
-                b.push(0x42);
-                write_i64_leb(b, 0);
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*arg));
-                b.push(0x7D);
+                if ctx.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                    || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
+                {
+                    let neg_fn = ctx
+                        .extra_rt
+                        .exact_neg
+                        .ok_or_else(|| LowerError::new("missing exact_neg helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, neg_fn);
+                } else {
+                    b.push(0x42);
+                    write_i64_leb(b, 0);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x7D);
+                }
                 b.push(0x21);
                 write_u32_leb(b, ctx.local_of(*dst));
             }
             _ => return Err(LowerError::new("unsupported unary op")),
         },
         SsaInst::BinOp { dst, op, lhs, rhs } => {
+            let is_exact = (ctx.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
+                || ctx.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
+                || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
+                && matches!(
+                    op,
+                    PrimOp::Add
+                        | PrimOp::Sub
+                        | PrimOp::Mul
+                        | PrimOp::Eq
+                        | PrimOp::Ne
+                        | PrimOp::Lt
+                        | PrimOp::Le
+                        | PrimOp::Gt
+                        | PrimOp::Ge
+                );
+            if is_exact {
+                let arith_fn = ctx
+                    .extra_rt
+                    .exact_arith
+                    .ok_or_else(|| LowerError::new("missing exact_arith helper"))?;
+                let cmp_fn = ctx
+                    .extra_rt
+                    .exact_cmp
+                    .ok_or_else(|| LowerError::new("missing exact_cmp helper"))?;
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                match op {
+                    PrimOp::Add => {
+                        b.push(0x41);
+                        write_i32_leb(b, 0);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Sub => {
+                        b.push(0x41);
+                        write_i32_leb(b, 1);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Mul => {
+                        b.push(0x41);
+                        write_i32_leb(b, 2);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Gt | PrimOp::Le | PrimOp::Ge => {
+                        b.push(0x10);
+                        write_u32_leb(b, cmp_fn);
+                        b.push(0x42);
+                        write_i64_leb(b, 0);
+                        b.push(match op {
+                            PrimOp::Eq => 0x51,
+                            PrimOp::Ne => 0x52,
+                            PrimOp::Lt => 0x53,
+                            PrimOp::Gt => 0x55,
+                            PrimOp::Le => 0x57,
+                            PrimOp::Ge => 0x59,
+                            _ => unreachable!(),
+                        });
+                        b.push(0xAC); // i64.extend_i32_s
+                    }
+                    _ => unreachable!(),
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*lhs));
             b.push(0x20);
@@ -2113,6 +2676,12 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 .fn_indices
                 .get(func)
                 .ok_or_else(|| LowerError::new(format!("unknown function '{func}'")))?;
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
             for a in args {
                 b.push(0x20);
                 write_u32_leb(b, ctx.local_of(*a));
@@ -2121,6 +2690,10 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, idx);
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
         }
         SsaInst::MakeClosure {
             dst,
@@ -2219,10 +2792,30 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, ctx.local_of(*dst));
         }
         SsaInst::ApplyClosure { dst, closure, args } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
             emit_apply_closure_seq(ctx, b, *dst, *closure, args, false);
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
         }
         SsaInst::ApplyClosureStep { dst, closure, args } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
             emit_apply_closure_seq(ctx, b, *dst, *closure, args, true);
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
@@ -2281,6 +2874,84 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.local_of(*dst));
             }
         },
+        SsaInst::HostCall {
+            dst,
+            eff,
+            op,
+            import_module,
+            import_name,
+            args,
+            arg_types,
+            ret_type,
+            metered,
+            ..
+        } => {
+            let m = import_module
+                .as_deref()
+                .unwrap_or(ctx.default_host_module)
+                .to_owned();
+            let n = import_name.clone().unwrap_or_else(|| op.replace('.', "_"));
+            let import_idx = ctx.host_import_indices[&(m, n)];
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            for (idx, a) in args.iter().enumerate() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+                if arg_types.get(idx).copied() == Some(ValType::HostOpaque) {
+                    // Unbox [ptr + 16] raw handle (i64) when crossing host ABI
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x29); // i64.load
+                    write_u32_leb(b, 3);
+                    write_u32_leb(b, 16);
+                }
+            }
+            if *metered && ctx.metering_active {
+                b.push(0x41);
+                write_i32_leb(b, SCRATCH_HOST_COST_ADDR);
+            }
+            b.push(0x10);
+            write_u32_leb(b, import_idx);
+            if *ret_type == ValType::HostOpaque {
+                let box_fn = ctx
+                    .extra_rt
+                    .box_opaque
+                    .ok_or_else(|| LowerError::new("missing box_opaque helper"))?;
+                let type_id = eff
+                    .as_ref()
+                    .and_then(|e| ctx.opaque_type_ids.get(e).copied())
+                    .unwrap_or(0) as i32;
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                b.push(0x41);
+                write_i32_leb(b, type_id);
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                b.push(0x10);
+                write_u32_leb(b, box_fn);
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+            if *metered
+                && ctx.metering_active
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x41);
+                write_i32_leb(b, SCRATCH_HOST_COST_ADDR);
+                b.push(0x29); // i64.load
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 0);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+        }
         SsaInst::Copy { dst, src } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*src));
@@ -2316,7 +2987,13 @@ fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[
     let mut ptr_mask: u32 = 0;
     if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE && tag != TAG_TRAMP_PACK {
         for (idx, f) in fields.iter().enumerate() {
-            if idx < 32 && ctx.vreg_types.get(*f).copied() == Some(ValType::HeapPtr) {
+            if idx < 32
+                && ctx
+                    .vreg_types
+                    .get(*f)
+                    .copied()
+                    .is_some_and(ValType::trace_in_ptr_mask)
+            {
                 ptr_mask |= 1u32 << idx;
             }
         }
@@ -2343,6 +3020,7 @@ fn emit_term(
     ctx: &EmitCtx<'_>,
     b: &mut Vec<u8>,
     func: &SsaFunc,
+    cur_bb: usize,
     term: &SsaTerm,
     loop_depth: Option<u32>,
 ) -> Result<(), LowerError> {
@@ -2357,6 +3035,12 @@ fn emit_term(
                 .fn_indices
                 .get(callee)
                 .ok_or_else(|| LowerError::new(format!("unknown tail callee '{callee}'")))?;
+            if let Some(consume_fn) = ctx.extra_rt.consume_fuel {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
             for a in args {
                 b.push(0x20);
                 write_u32_leb(b, ctx.local_of(*a));
@@ -2374,6 +3058,12 @@ fn emit_term(
             }
         }
         SsaTerm::TailApplyClosure { closure, args } => {
+            if let Some(consume_fn) = ctx.extra_rt.consume_fuel {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*closure));
             for a in args {
@@ -2386,6 +3076,14 @@ fn emit_term(
         }
         SsaTerm::Br { target, args } => {
             let depth = loop_depth.ok_or_else(|| LowerError::new("Br in single-block fn"))?;
+            if *target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
             emit_branch_assign(ctx, b, func, *target, args);
             b.push(0x0C);
             write_u32_leb(b, depth);
@@ -2405,8 +3103,24 @@ fn emit_term(
             b.push(0x52);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
+            if *then_target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
             emit_branch_assign(ctx, b, func, *then_target, then_args);
             b.push(0x05);
+            if *else_target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
             emit_branch_assign(ctx, b, func, *else_target, else_args);
             b.push(0x0B);
             b.push(0x0C);

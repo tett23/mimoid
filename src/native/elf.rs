@@ -9,15 +9,20 @@ pub enum ElfMachine {
 
 const ET_REL: u16 = 1;
 const ET_EXEC: u16 = 2;
+const ET_DYN: u16 = 3;
 
 const PT_LOAD: u32 = 1;
+const PT_DYNAMIC: u32 = 2;
 const PT_NOTE: u32 = 4;
 
 const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
+const SHT_HASH: u32 = 5;
+const SHT_DYNAMIC: u32 = 6;
 const SHT_NOTE: u32 = 7;
+const SHT_DYNSYM: u32 = 11;
 
 const SHF_WRITE: u64 = 0x1;
 const SHF_ALLOC: u64 = 0x2;
@@ -212,6 +217,334 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     );
 
     out
+}
+
+/// Emits a self-contained ELF64 shared object (`.so` / `ET_DYN`).
+pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -> Vec<u8> {
+    let mut text = obj.text.clone();
+    let note = build_target_note(os);
+
+    let phnum: u16 = 4; // PT_LOAD(RX), PT_LOAD(RW), PT_DYNAMIC, PT_NOTE
+    let hdr_end = 64 + usize::from(phnum) * 56;
+    let text_off = align_up(hdr_end, 16);
+    let rodata_off = align_up(text_off + text.len(), 16);
+    let note_off = align_up(rodata_off + obj.rodata.len(), 4);
+
+    let mut dynstr = vec![0u8];
+    let exported: Vec<(&str, usize)> = obj
+        .symbols
+        .iter()
+        .filter(|s| s.is_global)
+        .map(|s| (s.name.as_str(), s.offset))
+        .collect();
+    let mut name_offs = Vec::with_capacity(exported.len());
+    for (name, _) in &exported {
+        name_offs.push(push_cstr(&mut dynstr, name));
+    }
+
+    let dynsym_count = 1 + exported.len();
+    let dynsym_off = align_up(note_off + note.len(), 8);
+    let dynsym_len = dynsym_count * 24;
+    let dynstr_off = dynsym_off + dynsym_len;
+    let nbucket = exported.len().max(1);
+    let nchain = dynsym_count;
+    let hash_off = align_up(dynstr_off + dynstr.len(), 4);
+    let hash_len = (2 + nbucket + nchain) * 4;
+    let rx_end = hash_off + hash_len;
+
+    let data_off = align_up(rx_end, EXEC_PAGE_ALIGN);
+    let data_len = align_up(obj.data_size.max(8), 8);
+    let dynamic_off = data_off + data_len;
+    let dynamic_len = 6 * 16; // DT_HASH, DT_STRTAB, DT_SYMTAB, DT_STRSZ, DT_SYMENT, DT_NULL
+    let rw_end = dynamic_off + dynamic_len;
+
+    let vm_base = 0u64;
+    let text_vm = vm_base + text_off as u64;
+    let rodata_vm = vm_base + rodata_off as u64;
+    let dynsym_vm = vm_base + dynsym_off as u64;
+    let dynstr_vm = vm_base + dynstr_off as u64;
+    let hash_vm = vm_base + hash_off as u64;
+    let data_vm = vm_base + data_off as u64;
+    let dynamic_vm = vm_base + dynamic_off as u64;
+
+    let mut sym_vm: BTreeMap<String, u64> = BTreeMap::new();
+    for s in &obj.symbols {
+        sym_vm.insert(s.name.clone(), text_vm + s.offset as u64);
+    }
+    for r in &obj.relocs {
+        let insn_vm = text_vm + r.offset as u64;
+        let target_vm = match &r.target {
+            RelocTarget::Rodata(off) => rodata_vm + *off as u64,
+            RelocTarget::Data(off) => data_vm + *off as u64,
+            RelocTarget::Func(name) => sym_vm.get(name).copied().unwrap_or(text_vm),
+        };
+        patch_exec_reloc(machine, &mut text, r.offset, r.kind, insn_vm, target_vm);
+    }
+
+    // SysV hash table
+    let mut hash_words = vec![0u32; 2 + nbucket + nchain];
+    hash_words[0] = nbucket as u32;
+    hash_words[1] = nchain as u32;
+    let buckets_start = 2usize;
+    let chains_start = 2 + nbucket;
+    for (idx, (name, _)) in exported.iter().enumerate() {
+        let sym_idx = (1 + idx) as u32;
+        let bucket = (elf_hash(name.as_bytes()) as usize) % nbucket;
+        let old = hash_words[buckets_start + bucket];
+        hash_words[buckets_start + bucket] = sym_idx;
+        hash_words[chains_start + sym_idx as usize] = old;
+    }
+
+    let mut shstrtab = vec![0u8];
+    let sh_text_name = push_cstr(&mut shstrtab, ".text");
+    let sh_rodata_name = push_cstr(&mut shstrtab, ".rodata");
+    let sh_note_name = push_cstr(&mut shstrtab, ".note.mimoid.target");
+    let sh_dynsym_name = push_cstr(&mut shstrtab, ".dynsym");
+    let sh_dynstr_name = push_cstr(&mut shstrtab, ".dynstr");
+    let sh_hash_name = push_cstr(&mut shstrtab, ".hash");
+    let sh_data_name = push_cstr(&mut shstrtab, ".data");
+    let sh_dynamic_name = push_cstr(&mut shstrtab, ".dynamic");
+    let sh_shstrtab_name = push_cstr(&mut shstrtab, ".shstrtab");
+
+    let shstrtab_off = rw_end;
+    let shoff = align_up(shstrtab_off + shstrtab.len(), 8);
+    let shnum: u16 = 10; // null + 9 sections
+    let total_size = shoff + usize::from(shnum) * 64;
+
+    let mut out = vec![0u8; total_size];
+    write_ehdr(
+        &mut out,
+        ET_DYN,
+        machine as u16,
+        0,
+        64,
+        shoff as u64,
+        phnum,
+        shnum,
+        9,
+    );
+
+    write_phdr(
+        &mut out,
+        64,
+        PT_LOAD,
+        5,
+        0,
+        vm_base,
+        rx_end as u64,
+        rx_end as u64,
+        EXEC_PAGE_ALIGN as u64,
+    );
+    write_phdr(
+        &mut out,
+        64 + 56,
+        PT_LOAD,
+        6,
+        data_off as u64,
+        data_vm,
+        (rw_end - data_off) as u64,
+        (rw_end - data_off) as u64,
+        EXEC_PAGE_ALIGN as u64,
+    );
+    write_phdr(
+        &mut out,
+        64 + 112,
+        PT_DYNAMIC,
+        6,
+        dynamic_off as u64,
+        dynamic_vm,
+        dynamic_len as u64,
+        dynamic_len as u64,
+        8,
+    );
+    write_phdr(
+        &mut out,
+        64 + 168,
+        PT_NOTE,
+        4,
+        note_off as u64,
+        vm_base + note_off as u64,
+        note.len() as u64,
+        note.len() as u64,
+        4,
+    );
+
+    out[text_off..text_off + text.len()].copy_from_slice(&text);
+    if !obj.rodata.is_empty() {
+        out[rodata_off..rodata_off + obj.rodata.len()].copy_from_slice(&obj.rodata);
+    }
+    out[note_off..note_off + note.len()].copy_from_slice(&note);
+
+    for (idx, ((_, sym_off), &name_off)) in exported.iter().zip(name_offs.iter()).enumerate() {
+        let base = dynsym_off + (1 + idx) * 24;
+        out[base..base + 4].copy_from_slice(&name_off.to_le_bytes());
+        out[base + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+        out[base + 5] = 0;
+        out[base + 6..base + 8].copy_from_slice(&1u16.to_le_bytes()); // .text
+        out[base + 8..base + 16].copy_from_slice(&(text_vm + *sym_off as u64).to_le_bytes());
+        out[base + 16..base + 24].copy_from_slice(&0u64.to_le_bytes());
+    }
+    out[dynstr_off..dynstr_off + dynstr.len()].copy_from_slice(&dynstr);
+    for (i, w) in hash_words.iter().enumerate() {
+        let off = hash_off + i * 4;
+        out[off..off + 4].copy_from_slice(&w.to_le_bytes());
+    }
+
+    let dyn_entries = [
+        (4u64, hash_vm),              // DT_HASH
+        (5u64, dynstr_vm),            // DT_STRTAB
+        (6u64, dynsym_vm),            // DT_SYMTAB
+        (10u64, dynstr.len() as u64), // DT_STRSZ
+        (11u64, 24u64),               // DT_SYMENT
+        (0u64, 0u64),                 // DT_NULL
+    ];
+    for (i, (tag, val)) in dyn_entries.iter().enumerate() {
+        let b = dynamic_off + i * 16;
+        out[b..b + 8].copy_from_slice(&tag.to_le_bytes());
+        out[b + 8..b + 16].copy_from_slice(&val.to_le_bytes());
+    }
+    out[shstrtab_off..shstrtab_off + shstrtab.len()].copy_from_slice(&shstrtab);
+
+    write_shdr(
+        &mut out,
+        shoff + 64,
+        sh_text_name,
+        SHT_PROGBITS,
+        SHF_ALLOC | SHF_EXECINSTR,
+        text_vm,
+        text_off as u64,
+        text.len() as u64,
+        0,
+        0,
+        16,
+        0,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 128,
+        sh_rodata_name,
+        SHT_PROGBITS,
+        SHF_ALLOC,
+        rodata_vm,
+        rodata_off as u64,
+        obj.rodata.len() as u64,
+        0,
+        0,
+        16,
+        0,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 192,
+        sh_note_name,
+        SHT_NOTE,
+        SHF_ALLOC,
+        vm_base + note_off as u64,
+        note_off as u64,
+        note.len() as u64,
+        0,
+        0,
+        4,
+        0,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 256,
+        sh_dynsym_name,
+        SHT_DYNSYM,
+        SHF_ALLOC,
+        dynsym_vm,
+        dynsym_off as u64,
+        dynsym_len as u64,
+        5, // sh_link -> .dynstr
+        1,
+        8,
+        24,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 320,
+        sh_dynstr_name,
+        SHT_STRTAB,
+        SHF_ALLOC,
+        dynstr_vm,
+        dynstr_off as u64,
+        dynstr.len() as u64,
+        0,
+        0,
+        1,
+        0,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 384,
+        sh_hash_name,
+        SHT_HASH,
+        SHF_ALLOC,
+        hash_vm,
+        hash_off as u64,
+        hash_len as u64,
+        4, // sh_link -> .dynsym
+        0,
+        4,
+        4,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 448,
+        sh_data_name,
+        SHT_PROGBITS,
+        SHF_WRITE | SHF_ALLOC,
+        data_vm,
+        data_off as u64,
+        data_len as u64,
+        0,
+        0,
+        8,
+        0,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 512,
+        sh_dynamic_name,
+        SHT_DYNAMIC,
+        SHF_WRITE | SHF_ALLOC,
+        dynamic_vm,
+        dynamic_off as u64,
+        dynamic_len as u64,
+        5,
+        0,
+        8,
+        16,
+    );
+    write_shdr(
+        &mut out,
+        shoff + 576,
+        sh_shstrtab_name,
+        SHT_STRTAB,
+        0,
+        0,
+        shstrtab_off as u64,
+        shstrtab.len() as u64,
+        0,
+        0,
+        1,
+        0,
+    );
+    out
+}
+
+fn elf_hash(name: &[u8]) -> u32 {
+    let mut h = 0u32;
+    for &b in name {
+        h = (h << 4).wrapping_add(u32::from(b));
+        let g = h & 0xF000_0000;
+        if g != 0 {
+            h ^= g >> 24;
+        }
+        h &= !g;
+    }
+    h
 }
 
 /// Emits an ELF64 relocatable object file (`.o` / `ET_REL`).

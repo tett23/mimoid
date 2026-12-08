@@ -175,6 +175,7 @@ fn adr0012_i1_intra_tail_resumptive_zero_closure_and_zero_bounce() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "choose_tr",
@@ -242,6 +243,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
         source_lang: Some("ocaml5-poc".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             FrontendFunc {
                 name: "abort_effect".to_owned(),
@@ -398,6 +400,7 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors,
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "add_box",
@@ -582,6 +585,7 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             // 1) Pure TailResumptive cross-function helper (lightweight evidence passing)
             fn_simple(
@@ -728,6 +732,7 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![fn_simple("main", vec![], perform("MissingOp", vec![]))],
     };
     let err1 = compile_frontend_core(&unhandled, &CompileOptions::default())
@@ -745,6 +750,7 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple("helper", vec![], perform("Ask", vec![])),
             fn_simple(
@@ -779,6 +785,7 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![fn_simple(
             "main",
             vec![],
@@ -815,6 +822,7 @@ fn adr0012_i4_pure_functions_unchanged_without_effect_overhead() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "pure_sum",
@@ -892,6 +900,7 @@ fn adr0012_i2_call_closure_force_and_no_opt() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "add_clo",
@@ -951,6 +960,7 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "nested_worker",

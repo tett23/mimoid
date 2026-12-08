@@ -10,7 +10,7 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、末尾最適化不可時の自動 CPS とトランポリン変換、および拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）から第 1 級ターゲット全 7 環境への直接コード生成 PoC が動作している。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、末尾最適化不可時の自動 CPS とトランポリン変換、決定論的燃料計量とライブラリ出力、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）、および `mcore-ir v1/v2`（`MCOR`）入力が第 1 級ターゲット全 7 環境向けに動作している。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
 - [仕様書](docs/specifications.md)
@@ -63,8 +63,8 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 
 ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
-他言語フロントエンドは `--input-format mcore-ir` から言語非依存のバイナリ形式 `mcore-ir v1`（`MCOR`）を直接入力するか、`mimoid::frontend_ir` クレート API 経由で `FrontendCoreModule` を直接構築（`compile_frontend_core`、`compile_frontend_cores`、および `compile_mcore_binary`）でき、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換できる。
-`--no-default-features` では `emet-frontend` と JSON パーサを除外してバックエンドだけをビルドできる。
+他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`compile_mcore_binary`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
+さらに、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換でき、`--no-default-features` で JSON と Emet アダプタを除外し、`--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。
 
 ```sh
 cargo test --all-targets

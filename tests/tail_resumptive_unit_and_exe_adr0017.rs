@@ -50,6 +50,7 @@ fn module_with_funcs(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
         source_lang: Some("adr0017-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs,
     }
 }

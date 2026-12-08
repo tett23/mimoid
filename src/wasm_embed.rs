@@ -1,0 +1,1460 @@
+use crate::mcore::Purity;
+use crate::mssa::{TAG_BIGINT, TAG_HOST_OPAQUE};
+use crate::wasm::{
+    BLOCKTYPE_EMPTY, DATA_BASE, VALTYPE_I32, VALTYPE_I64, write_i32_leb, write_i64_leb,
+    write_u32_leb,
+};
+
+pub(crate) const SCRATCH_RESERVED_BYTES: i32 = 2560;
+pub(crate) const SCRATCH_HOST_COST_ADDR: i32 = DATA_BASE;
+pub(crate) const SCRATCH_LHS_ADDR: i32 = DATA_BASE + 16;
+pub(crate) const SCRATCH_RHS_ADDR: i32 = DATA_BASE + 544;
+pub(crate) const SCRATCH_OUT_ADDR: i32 = DATA_BASE + 1072;
+
+// Globals when metering_active is enabled:
+// 0 = $heap_ptr (i32)
+// 1 = $fuel (i64)
+// 2 = $depth (i32)
+// 3 = $depth_limit (i32)
+// 4 = $heap_limit (i64)
+// 5 = $error (i32)
+// 6 = $heap_base (i32, immutable)
+pub(crate) const GL_HEAP_PTR: u32 = 0;
+pub(crate) const GL_FUEL: u32 = 1;
+pub(crate) const GL_DEPTH: u32 = 2;
+pub(crate) const GL_DEPTH_LIMIT: u32 = 3;
+pub(crate) const GL_HEAP_LIMIT: u32 = 4;
+pub(crate) const GL_ERROR: u32 = 5;
+pub(crate) const GL_HEAP_BASE: u32 = 6;
+
+pub(crate) const ERR_STEP_LIMIT: i32 = 1;
+pub(crate) const ERR_DEPTH_LIMIT: i32 = 2;
+pub(crate) const ERR_HEAP_LIMIT: i32 = 4;
+pub(crate) const ERR_HOST_EFFECT: i32 = 5;
+pub(crate) const ERR_NUMERIC_OVERFLOW: i32 = 6;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HostImportSpec {
+    pub module: String,
+    pub name: String,
+    pub param_count: usize,
+    pub metered: bool,
+    pub purity: Purity,
+}
+
+fn push_i32_const(b: &mut Vec<u8>, v: i32) {
+    b.push(0x41);
+    write_i32_leb(b, v);
+}
+
+fn push_i64_const(b: &mut Vec<u8>, v: i64) {
+    b.push(0x42);
+    write_i64_leb(b, v);
+}
+
+fn push_local_get(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x20);
+    write_u32_leb(b, idx);
+}
+
+fn push_local_set(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x21);
+    write_u32_leb(b, idx);
+}
+
+fn push_local_tee(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x22);
+    write_u32_leb(b, idx);
+}
+
+fn push_global_get(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x23);
+    write_u32_leb(b, idx);
+}
+
+fn push_global_set(b: &mut Vec<u8>, idx: u32) {
+    b.push(0x24);
+    write_u32_leb(b, idx);
+}
+
+fn push_call(b: &mut Vec<u8>, fn_idx: u32) {
+    b.push(0x10);
+    write_u32_leb(b, fn_idx);
+}
+
+fn push_load_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+fn push_load_i64(b: &mut Vec<u8>, offset: u32) {
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, offset);
+}
+
+fn push_store_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+fn push_store_i64(b: &mut Vec<u8>, offset: u32) {
+    b.push(0x37);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, offset);
+}
+
+/// Allocator checking fuel and heap upper bound before bumping `$heap_ptr` or calling `memory.grow`.
+pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Vec<u8> {
+    // param 0: a (i64), param 1: b (i64) -> i64
+    // locals: 2: node (i32), 3: cur (i64), 4: acc (i64), 5: cnt (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I64);
+
+    // if b >= a: cnt = b - a + 1; check heap_limit + fuel before allocating anything
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 0);
+    b.push(0x59); // i64.ge_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 0);
+    b.push(0x7D); // b - a
+    push_i64_const(&mut b, 1);
+    b.push(0x7C); // + 1
+    push_local_set(&mut b, 5);
+
+    // Check heap_limit: (heap_ptr - heap_base) + cnt * 32 + 16 > heap_limit => err = 4
+    push_global_get(&mut b, GL_HEAP_LIMIT);
+    push_i64_const(&mut b, 0);
+    b.push(0x55);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_global_get(&mut b, GL_HEAP_PTR);
+    push_global_get(&mut b, GL_HEAP_BASE);
+    b.push(0x6B);
+    b.push(0xAD); // u32->u64
+    push_local_get(&mut b, 5);
+    push_i64_const(&mut b, 32);
+    b.push(0x7E);
+    b.push(0x7C);
+    push_i64_const(&mut b, 16);
+    b.push(0x7C);
+    push_global_get(&mut b, GL_HEAP_LIMIT);
+    b.push(0x56); // gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, ERR_HEAP_LIMIT);
+    push_global_set(&mut b, GL_ERROR);
+    b.push(0x00);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Charge list creation steps upfront
+    push_local_get(&mut b, 5);
+    push_call(&mut b, consume_fn);
+    b.push(0x0B);
+
+    // acc = Nil
+    push_i32_const(&mut b, 16);
+    push_call(&mut b, alloc_fn);
+    push_local_tee(&mut b, 2);
+    push_i32_const(&mut b, 1);
+    push_store_i32(&mut b, 0);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 0);
+    push_store_i32(&mut b, 4);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 0);
+    push_store_i32(&mut b, 8);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 0);
+    push_store_i32(&mut b, 12);
+    push_local_get(&mut b, 2);
+    b.push(0xAD);
+    push_local_set(&mut b, 4);
+
+    // cur = b
+    push_local_get(&mut b, 1);
+    push_local_set(&mut b, 3);
+
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 3);
+    push_local_get(&mut b, 0);
+    b.push(0x53); // cur < a
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_i32_const(&mut b, 32);
+    push_call(&mut b, alloc_fn);
+    push_local_tee(&mut b, 2);
+    push_i32_const(&mut b, 1);
+    push_store_i32(&mut b, 0);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 1); // Cons tag
+    push_store_i32(&mut b, 4);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 2); // arity
+    push_store_i32(&mut b, 8);
+    // ptr_mask = 0b10
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 2);
+    push_store_i32(&mut b, 12);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 3);
+    push_store_i64(&mut b, 16);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 4);
+    push_store_i64(&mut b, 24);
+    push_local_get(&mut b, 2);
+    b.push(0xAD);
+    push_local_set(&mut b, 4);
+
+    push_local_get(&mut b, 3);
+    push_i64_const(&mut b, 1);
+    b.push(0x7D);
+    push_local_set(&mut b, 3);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 4);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_alloc_checked(metering_active: bool) -> Vec<u8> {
+    // param 0: size (i32) -> ptr (i32)
+    // local 1: cur (i32), local 2: next (i32), local 3: needed_pages (i32), local 4: aligned (i32), local 5: cost (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+
+    // aligned = (size + 7) & -8
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, 7);
+    b.push(0x6A);
+    push_i32_const(&mut b, -8);
+    b.push(0x71);
+    push_local_set(&mut b, 4);
+
+    if metering_active {
+        // Deduct allocation fuel: cost = max(1, aligned >> 3)
+        push_local_get(&mut b, 4);
+        push_i32_const(&mut b, 3);
+        b.push(0x76); // i32.shr_u
+        b.push(0xAD); // i64.extend_i32_u
+        push_local_tee(&mut b, 5);
+        push_i64_const(&mut b, 1);
+        b.push(0x53); // i64.lt_s
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i64_const(&mut b, 1);
+        push_local_set(&mut b, 5);
+        b.push(0x0B);
+
+        push_global_get(&mut b, GL_FUEL);
+        push_local_get(&mut b, 5);
+        b.push(0x53); // fuel < cost
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, ERR_STEP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+        b.push(0x00); // unreachable
+        b.push(0x0B);
+
+        push_global_get(&mut b, GL_FUEL);
+        push_local_get(&mut b, 5);
+        b.push(0x7D);
+        push_global_set(&mut b, GL_FUEL);
+    }
+
+    push_global_get(&mut b, GL_HEAP_PTR);
+    push_local_set(&mut b, 1);
+
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 4);
+    b.push(0x6A);
+    push_local_set(&mut b, 2);
+
+    if metering_active {
+        // if heap_limit > 0 && (next - heap_base) as u64 > heap_limit -> HeapLimitExceeded
+        push_global_get(&mut b, GL_HEAP_LIMIT);
+        push_i64_const(&mut b, 0);
+        b.push(0x55); // i64.gt_s
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_local_get(&mut b, 2);
+        push_global_get(&mut b, GL_HEAP_BASE);
+        b.push(0x6B); // i32.sub
+        b.push(0xAD); // i64.extend_i32_u
+        push_global_get(&mut b, GL_HEAP_LIMIT);
+        b.push(0x56); // i64.gt_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, ERR_HEAP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+        b.push(0x00);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
+
+    // needed_pages = (next + 65535) >> 16
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 65535);
+    b.push(0x6A);
+    push_i32_const(&mut b, 16);
+    b.push(0x76);
+    push_local_tee(&mut b, 3);
+
+    b.push(0x3F);
+    b.push(0x00); // memory.size
+    b.push(0x4B); // i32.gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 3);
+    b.push(0x3F);
+    b.push(0x00);
+    b.push(0x6B);
+    b.push(0x40);
+    b.push(0x00); // memory.grow
+    push_i32_const(&mut b, -1);
+    b.push(0x46); // == -1
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        push_i32_const(&mut b, ERR_HEAP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+    }
+    b.push(0x00);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 2);
+    push_global_set(&mut b, GL_HEAP_PTR);
+
+    push_local_get(&mut b, 1);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_reset_heap(heap_init: i32, has_metering_globals: bool) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_i32_const(&mut b, heap_init);
+    push_global_set(&mut b, GL_HEAP_PTR);
+    if has_metering_globals {
+        push_i32_const(&mut b, 0);
+        push_global_set(&mut b, GL_ERROR);
+        push_i32_const(&mut b, 0);
+        push_global_set(&mut b, GL_DEPTH);
+    }
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_set_limits() -> Vec<u8> {
+    // params: (step_limit: i64, depth_limit: i32, heap_limit: i64) -> ()
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_local_get(&mut b, 0);
+    push_global_set(&mut b, GL_FUEL);
+    push_i32_const(&mut b, 0);
+    push_global_set(&mut b, GL_DEPTH);
+    push_local_get(&mut b, 1);
+    push_global_set(&mut b, GL_DEPTH_LIMIT);
+    push_local_get(&mut b, 2);
+    push_global_set(&mut b, GL_HEAP_LIMIT);
+    push_i32_const(&mut b, 0);
+    push_global_set(&mut b, GL_ERROR);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_remaining_fuel() -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_global_get(&mut b, GL_FUEL);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_last_error() -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_global_get(&mut b, GL_ERROR);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_consume_fuel() -> Vec<u8> {
+    // param 0: cost (i64) -> ()
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    // Negative host cost triggers HostEffectError
+    push_local_get(&mut b, 0);
+    push_i64_const(&mut b, 0);
+    b.push(0x53); // i64.lt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, ERR_HOST_EFFECT);
+    push_global_set(&mut b, GL_ERROR);
+    b.push(0x00);
+    b.push(0x0B);
+
+    push_global_get(&mut b, GL_FUEL);
+    push_local_get(&mut b, 0);
+    b.push(0x7D); // i64.sub
+    push_global_set(&mut b, GL_FUEL);
+
+    push_global_get(&mut b, GL_FUEL);
+    push_i64_const(&mut b, 0);
+    b.push(0x53); // i64.lt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, ERR_STEP_LIMIT);
+    push_global_set(&mut b, GL_ERROR);
+    b.push(0x00);
+    b.push(0x0B);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_enter_call(consume_fn: u32) -> Vec<u8> {
+    // param 0: cost (i64) -> ()
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_local_get(&mut b, 0);
+    push_call(&mut b, consume_fn);
+
+    push_global_get(&mut b, GL_DEPTH);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_global_set(&mut b, GL_DEPTH);
+
+    push_global_get(&mut b, GL_DEPTH_LIMIT);
+    push_i32_const(&mut b, 0);
+    b.push(0x4A); // i32.gt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_global_get(&mut b, GL_DEPTH);
+    push_global_get(&mut b, GL_DEPTH_LIMIT);
+    b.push(0x4A); // depth > limit
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, ERR_DEPTH_LIMIT);
+    push_global_set(&mut b, GL_ERROR);
+    b.push(0x00);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_exit_call() -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_global_get(&mut b, GL_DEPTH);
+    push_i32_const(&mut b, 1);
+    b.push(0x6B);
+    push_global_set(&mut b, GL_DEPTH);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_box_opaque(alloc_fn: u32) -> Vec<u8> {
+    // param 0: type_id (i32), param 1: handle (i64) -> boxed ptr (i64)
+    // local 2: ptr (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+
+    push_i32_const(&mut b, 24);
+    push_call(&mut b, alloc_fn);
+    push_local_tee(&mut b, 2);
+
+    push_i32_const(&mut b, 1); // rc = 1
+    push_store_i32(&mut b, 0);
+
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, TAG_HOST_OPAQUE as i32);
+    push_store_i32(&mut b, 4);
+
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 0); // type_id
+    push_store_i32(&mut b, 8);
+
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 0); // ptr_mask = 0
+    push_store_i32(&mut b, 12);
+
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 1); // handle
+    push_store_i64(&mut b, 16);
+
+    push_local_get(&mut b, 2);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x0B);
+    b
+}
+
+/// Decodes a `SmallInt` (LSB=1 immediate `(n<<1)|1` or LSB=0 `TAG_BIGINT` heap node) into `dst_addr`.
+/// Returns header `(word_len | (neg << 31))` as `i32`.
+pub(crate) fn build_rt_exact_unpack() -> Vec<u8> {
+    // param 0: val (i64), param 1: dst_addr (i32) -> hdr (i32)
+    // local 2: signed_val (i64), local 3: hdr (i32), local 4: len (i32), local 5: idx (i32), local 6: ptr (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+
+    // Check (val & 1) != 0 => SmallInt immediate
+    push_local_get(&mut b, 0);
+    push_i64_const(&mut b, 1);
+    b.push(0x83); // i64.and
+    push_i64_const(&mut b, 0);
+    b.push(0x52); // != 0
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+
+    push_local_get(&mut b, 0);
+    push_i64_const(&mut b, 1);
+    b.push(0x87); // i64.shr_s
+    push_local_tee(&mut b, 2);
+    push_i64_const(&mut b, 0);
+    b.push(0x51); // == 0
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, 0);
+    b.push(0x0F); // return 0
+    b.push(0x0B);
+
+    push_local_get(&mut b, 2);
+    push_i64_const(&mut b, 0);
+    b.push(0x53); // < 0
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // negative immediate: store (-n) and return 1 | 0x8000_0000
+    push_local_get(&mut b, 1);
+    push_i64_const(&mut b, 0);
+    push_local_get(&mut b, 2);
+    b.push(0x7D);
+    push_store_i64(&mut b, 0);
+    push_i32_const(&mut b, (1u32 | 0x8000_0000) as i32);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // positive immediate
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    push_store_i64(&mut b, 0);
+    push_i32_const(&mut b, 1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // Heap pointer: ptr = i32.wrap(val)
+    push_local_get(&mut b, 0);
+    b.push(0xA7);
+    push_local_tee(&mut b, 6);
+    push_load_i32(&mut b, 8); // hdr = len | (neg << 31)
+    push_local_tee(&mut b, 3);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_local_set(&mut b, 4);
+
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 5);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 4);
+    b.push(0x4E); // i32.ge_u
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    // dst[idx*8] = ptr[16 + idx*8]
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 6);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 16);
+    push_store_i64(&mut b, 0);
+
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 5);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 3);
+    b.push(0x0B);
+    b
+}
+
+/// Normalizes limbs in `src_addr` (`len`, `neg`) and packs into SmallInt immediate or `TAG_BIGINT`.
+pub(crate) fn build_rt_exact_pack(alloc_fn: u32, metering_active: bool) -> Vec<u8> {
+    // params: (src_addr: i32, len: i32, neg: i32) -> i64
+    // locals: 3: w0 (i64), 4: ptr (i32), 5: idx (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+
+    // Strip high zero words
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 0);
+    b.push(0x4C); // len <= 0
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_local_get(&mut b, 0);
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 1);
+    b.push(0x6B);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_i64_const(&mut b, 0);
+    b.push(0x52); // != 0
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 1);
+    b.push(0x6B);
+    push_local_set(&mut b, 1);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // len == 0 -> immediate 0 = 1i64
+    push_local_get(&mut b, 1);
+    b.push(0x45); // eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i64_const(&mut b, 1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // len > 64 => NumericOverflow (6)
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 64);
+    b.push(0x4A); // i32.gt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        push_i32_const(&mut b, ERR_NUMERIC_OVERFLOW);
+        push_global_set(&mut b, GL_ERROR);
+    }
+    b.push(0x00);
+    b.push(0x0B);
+
+    // If len == 1 check 63-bit SmallInt bounds
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 1);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 0);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 3);
+    push_local_get(&mut b, 2); // neg
+    b.push(0x45); // !neg
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 3);
+    push_i64_const(&mut b, 0x3FFF_FFFF_FFFF_FFFFu64 as i64);
+    b.push(0x58); // le_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 3);
+    push_i64_const(&mut b, 1);
+    b.push(0x86); // i64.shl
+    push_i64_const(&mut b, 1);
+    b.push(0x84);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x05); // else neg
+    push_local_get(&mut b, 3);
+    push_i64_const(&mut b, 0x4000_0000_0000_0000u64 as i64);
+    b.push(0x58); // le_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i64_const(&mut b, 0);
+    push_local_get(&mut b, 3);
+    b.push(0x7D);
+    push_i64_const(&mut b, 1);
+    b.push(0x86); // i64.shl
+    push_i64_const(&mut b, 1);
+    b.push(0x84);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Allocate 16 + len * 8 bytes
+    push_i32_const(&mut b, 16);
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_call(&mut b, alloc_fn);
+    push_local_tee(&mut b, 4);
+    push_i32_const(&mut b, 1); // rc = 1
+    push_store_i32(&mut b, 0);
+
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, TAG_BIGINT as i32);
+    push_store_i32(&mut b, 4);
+
+    // [ptr+8] = len | (neg << 31)
+    push_local_get(&mut b, 4);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 31);
+    b.push(0x74);
+    b.push(0x72); // i32.or
+    push_store_i32(&mut b, 8);
+
+    // [ptr+12] = ptr_mask = 0
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 0);
+    push_store_i32(&mut b, 12);
+
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 5);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 1);
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_local_get(&mut b, 4);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 0);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_store_i64(&mut b, 16);
+
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 5);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 4);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+/// Compares magnitudes in `lhs_addr` (`len_a`) and `rhs_addr` (`len_b`), returning `-1`, `0`, or `1` (`i32`).
+pub(crate) fn build_rt_cmp_mag() -> Vec<u8> {
+    // params: 0: addr_a (i32), 1: len_a (i32), 2: addr_b (i32), 3: len_b (i32) -> i32
+    // locals: 4: idx (i32), 5: wa (i64), 6: wb (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I64);
+
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 3);
+    b.push(0x49); // lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, -1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 3);
+    b.push(0x4B); // gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, 1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 1);
+    push_local_set(&mut b, 4);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 4);
+    b.push(0x45);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 1);
+    b.push(0x6B);
+    push_local_set(&mut b, 4);
+
+    push_local_get(&mut b, 0);
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 5);
+
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 6);
+
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 6);
+    b.push(0x54); // lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, -1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 6);
+    b.push(0x56); // gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, 1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_i32_const(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+/// Signed comparison `(lhs: i64, rhs: i64) -> i64 (-1 | 0 | 1)`.
+pub(crate) fn build_rt_exact_cmp(unpack_fn: u32, cmp_mag_fn: u32) -> Vec<u8> {
+    // locals: 2: ha, 3: hb, 4: na, 5: nb, 6: c (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 5);
+    b.push(VALTYPE_I32);
+
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_call(&mut b, unpack_fn);
+    push_local_tee(&mut b, 2);
+    push_i32_const(&mut b, 31);
+    b.push(0x76);
+    push_local_set(&mut b, 4);
+
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_call(&mut b, unpack_fn);
+    push_local_tee(&mut b, 3);
+    push_i32_const(&mut b, 31);
+    b.push(0x76);
+    push_local_set(&mut b, 5);
+
+    push_local_get(&mut b, 4);
+    push_local_get(&mut b, 5);
+    b.push(0x47); // na != nb
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 4);
+    b.push(0x04);
+    b.push(0x7E); // i64
+    push_i64_const(&mut b, -1);
+    b.push(0x05);
+    push_i64_const(&mut b, 1);
+    b.push(0x0B);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_local_get(&mut b, 3);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_call(&mut b, cmp_mag_fn);
+    push_local_set(&mut b, 6);
+
+    push_local_get(&mut b, 4);
+    b.push(0x04);
+    b.push(0x7E);
+    push_i64_const(&mut b, 0);
+    push_local_get(&mut b, 6);
+    b.push(0xAC);
+    b.push(0x7D);
+    b.push(0x05);
+    push_local_get(&mut b, 6);
+    b.push(0xAC);
+    b.push(0x0B);
+    b.push(0x0B);
+    b
+}
+
+/// Exact integer `neg(x)` (`SmallInt` immediate or heap `TAG_BIGINT`).
+pub(crate) fn build_rt_exact_neg(unpack_fn: u32, pack_fn: u32) -> Vec<u8> {
+    // param 0: x (i64) -> i64
+    // locals: 1: hdr, 2: len, 3: neg
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_call(&mut b, unpack_fn);
+    push_local_tee(&mut b, 1);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_local_set(&mut b, 2);
+
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 31);
+    b.push(0x76);
+    push_i32_const(&mut b, 1);
+    b.push(0x73); // flip sign
+    push_local_set(&mut b, 3);
+
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 3);
+    push_call(&mut b, pack_fn);
+    b.push(0x0B);
+    b
+}
+
+/// Exact arbitrary-precision `add`/`sub`/`mul`: `op: 0=add, 1=sub, 2=mul`.
+pub(crate) fn build_rt_exact_arith(unpack_fn: u32, pack_fn: u32, cmp_mag_fn: u32) -> Vec<u8> {
+    // params: 0: lhs (i64), 1: rhs (i64), 2: op (i32) -> i64
+    // locals:
+    //   3: ha(i32), 4: hb(i32), 5: la(i32), 6: lb(i32), 7: na(i32), 8: nb(i32),
+    //   9: i(i32), 10: j(i32), 11: maxl(i32), 12: res_neg(i32), 13: swap(i32)
+    //   14: wa(i64), 15: wb(i64), 16: sum(i64), 17: carry(i64), 18: cnext(i64), 19: borrow(i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 11);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 6);
+    b.push(VALTYPE_I64);
+
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_call(&mut b, unpack_fn);
+    push_local_tee(&mut b, 3);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_local_set(&mut b, 5);
+    push_local_get(&mut b, 3);
+    push_i32_const(&mut b, 31);
+    b.push(0x76);
+    push_local_set(&mut b, 7);
+
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_call(&mut b, unpack_fn);
+    push_local_tee(&mut b, 4);
+    push_i32_const(&mut b, 0xFF);
+    b.push(0x71);
+    push_local_set(&mut b, 6);
+    push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 31);
+    b.push(0x76);
+    push_local_set(&mut b, 8);
+
+    // If op == 1 (sub), flip nb if lb > 0
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 1);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 6);
+    push_i32_const(&mut b, 0);
+    b.push(0x4A);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 8);
+    push_i32_const(&mut b, 1);
+    b.push(0x73);
+    push_local_set(&mut b, 8);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Branch: if op == 2 => multiply (32-bit half-limbs)
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 2);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+
+    // Zero SCRATCH_OUT[0 .. (la + lb + 1) * 8]
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 9);
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 6);
+    b.push(0x6A);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 11);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 11);
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_i64_const(&mut b, 0);
+    push_store_i64(&mut b, 0);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 9);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Half-limb multiply: 2*la by 2*lb u32 words stored into u32 slots at SCRATCH_OUT_ADDR
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 9);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 1);
+    b.push(0x74); // la * 2
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_i64_const(&mut b, 0);
+    push_local_set(&mut b, 17); // carry = 0
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 10);
+    // Inner loop j < 2 * lb
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 10);
+    push_local_get(&mut b, 6);
+    push_i32_const(&mut b, 1);
+    b.push(0x74);
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    // cur = out_u32[i+j] + lhs_u32[i] * rhs_u32[j] + carry
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 10);
+    b.push(0x6A);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i32(&mut b, 0);
+    b.push(0xAD); // u32 -> u64
+
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i32(&mut b, 0);
+    b.push(0xAD);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_local_get(&mut b, 10);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i32(&mut b, 0);
+    b.push(0xAD);
+    b.push(0x7E); // mul u64
+    b.push(0x7C); // + out_u32[i+j]
+    push_local_get(&mut b, 17);
+    b.push(0x7C); // + carry
+    push_local_set(&mut b, 16);
+
+    // out_u32[i+j] = cur & 0xffff_ffff
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 10);
+    b.push(0x6A);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 16);
+    b.push(0xA7);
+    push_store_i32(&mut b, 0);
+
+    // carry = cur >> 32
+    push_local_get(&mut b, 16);
+    push_i64_const(&mut b, 32);
+    b.push(0x88); // i64.shr_u
+    push_local_set(&mut b, 17);
+
+    push_local_get(&mut b, 10);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 10);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // out_u32[i + 2*lb] = carry
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 6);
+    push_i32_const(&mut b, 1);
+    b.push(0x74);
+    b.push(0x6A);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 17);
+    b.push(0xA7);
+    push_store_i32(&mut b, 0);
+
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 9);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // pack(SCRATCH_OUT_ADDR, la + lb, na ^ nb)
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 6);
+    b.push(0x6A);
+    push_local_get(&mut b, 7);
+    push_local_get(&mut b, 8);
+    b.push(0x73);
+    push_call(&mut b, pack_fn);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // Add / Sub: maxl = max(la, lb)
+    push_local_get(&mut b, 5);
+    push_local_get(&mut b, 6);
+    b.push(0x4A);
+    b.push(0x04);
+    b.push(0x7F);
+    push_local_get(&mut b, 5);
+    b.push(0x05);
+    push_local_get(&mut b, 6);
+    b.push(0x0B);
+    push_local_set(&mut b, 11);
+
+    // Zero pad high limbs on lhs and rhs up to maxl
+    for (addr, l_local) in [(SCRATCH_LHS_ADDR, 5u32), (SCRATCH_RHS_ADDR, 6u32)] {
+        push_local_get(&mut b, l_local);
+        push_local_set(&mut b, 9);
+        b.push(0x02);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x03);
+        b.push(BLOCKTYPE_EMPTY);
+        push_local_get(&mut b, 9);
+        push_local_get(&mut b, 11);
+        b.push(0x4E);
+        b.push(0x0D);
+        write_u32_leb(&mut b, 1);
+        push_i32_const(&mut b, addr);
+        push_local_get(&mut b, 9);
+        push_i32_const(&mut b, 3);
+        b.push(0x74);
+        b.push(0x6A);
+        push_i64_const(&mut b, 0);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 9);
+        push_i32_const(&mut b, 1);
+        b.push(0x6A);
+        push_local_set(&mut b, 9);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
+
+    // Same sign => add magnitudes
+    push_local_get(&mut b, 7);
+    push_local_get(&mut b, 8);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+
+    push_i64_const(&mut b, 0);
+    push_local_set(&mut b, 17); // carry = 0
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 9);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 11);
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 14);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 15);
+
+    // s1 = wa + wb; c1 = (s1 <u wa); s2 = s1 + carry; c2 = (s2 <u s1); carry = c1 + c2
+    push_local_get(&mut b, 14);
+    push_local_get(&mut b, 15);
+    b.push(0x7C);
+    push_local_tee(&mut b, 16);
+    push_local_get(&mut b, 14);
+    b.push(0x54); // lt_u
+    b.push(0xAD);
+    push_local_set(&mut b, 18);
+
+    push_local_get(&mut b, 16);
+    push_local_get(&mut b, 17);
+    b.push(0x7C);
+    push_local_tee(&mut b, 16);
+    push_local_get(&mut b, 17);
+    b.push(0x54); // lt_u
+    b.push(0xAD);
+    push_local_get(&mut b, 18);
+    b.push(0x7C);
+    push_local_set(&mut b, 17);
+
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 16);
+    push_store_i64(&mut b, 0);
+
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 9);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Store trailing carry word
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 11);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 17);
+    push_store_i64(&mut b, 0);
+
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 11);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_get(&mut b, 7);
+    push_call(&mut b, pack_fn);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // Opposite sign: compare magnitudes to choose larger - smaller
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_local_get(&mut b, 6);
+    push_call(&mut b, cmp_mag_fn);
+    push_local_tee(&mut b, 13);
+    b.push(0x45); // equal -> zero
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i64_const(&mut b, 1);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 13);
+    push_i32_const(&mut b, 0);
+    b.push(0x4A); // lhs > rhs
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 7);
+    push_local_set(&mut b, 12);
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 13); // no swap
+    b.push(0x05);
+    push_local_get(&mut b, 8);
+    push_local_set(&mut b, 12);
+    push_i32_const(&mut b, 1);
+    push_local_set(&mut b, 13); // swap rhs - lhs
+    b.push(0x0B);
+
+    push_i64_const(&mut b, 0);
+    push_local_set(&mut b, 19); // borrow = 0
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 9);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 9);
+    push_local_get(&mut b, 11);
+    b.push(0x4E);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+
+    push_i32_const(&mut b, SCRATCH_LHS_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 14);
+    push_i32_const(&mut b, SCRATCH_RHS_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_load_i64(&mut b, 0);
+    push_local_set(&mut b, 15);
+
+    push_local_get(&mut b, 13);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 14);
+    push_local_set(&mut b, 16);
+    push_local_get(&mut b, 15);
+    push_local_set(&mut b, 14);
+    push_local_get(&mut b, 16);
+    push_local_set(&mut b, 15);
+    b.push(0x0B);
+
+    // d1 = wa - wb; b1 = (wa <u wb); d2 = d1 - borrow; b2 = (d1 <u borrow); borrow = b1 | b2
+    push_local_get(&mut b, 14);
+    push_local_get(&mut b, 15);
+    b.push(0x7D);
+    push_local_set(&mut b, 16);
+    push_local_get(&mut b, 14);
+    push_local_get(&mut b, 15);
+    b.push(0x54);
+    b.push(0xAD);
+    push_local_set(&mut b, 18);
+
+    push_local_get(&mut b, 16);
+    push_local_get(&mut b, 19);
+    b.push(0x7D);
+    push_local_set(&mut b, 16);
+    push_local_get(&mut b, 14);
+    push_local_get(&mut b, 15);
+    b.push(0x7D);
+    push_local_get(&mut b, 19);
+    b.push(0x54);
+    b.push(0xAD);
+    push_local_get(&mut b, 18);
+    b.push(0x84);
+    push_local_set(&mut b, 19);
+
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_get(&mut b, 16);
+    push_store_i64(&mut b, 0);
+
+    push_local_get(&mut b, 9);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A);
+    push_local_set(&mut b, 9);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    push_i32_const(&mut b, SCRATCH_OUT_ADDR);
+    push_local_get(&mut b, 11);
+    push_local_get(&mut b, 12);
+    push_call(&mut b, pack_fn);
+    b.push(0x0B);
+    b
+}

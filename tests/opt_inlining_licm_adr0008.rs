@@ -380,6 +380,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
     // Verify tail-flag propagation when inlining at tail vs non-tail position.
     let mut tail_prog = mimoid::mcore::CoreProgram {
         ctors: BTreeMap::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             mimoid::mcore::CoreFunc {
                 name: "callee".to_owned(),
