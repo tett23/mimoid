@@ -253,7 +253,7 @@ fn lower_func(
     func_arities: &BTreeMap<String, usize>,
     stats: &mut OptimizationStats,
 ) -> Result<SsaFunc, LowerError> {
-    let has_self_tail = contains_self_tail_call(&func.body, &func.name);
+    let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
     let mut builder = FuncBuilder {
         func_name: &func.name,
         zero_arity_funcs,
@@ -325,27 +325,32 @@ fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
     })
 }
 
-fn contains_self_tail_call(expr: &CoreExpr, func_name: &str) -> bool {
+fn contains_self_tail_call(expr: &CoreExpr, func_name: &str, expected_arity: usize) -> bool {
     match expr {
-        CoreExpr::App { func, is_tail, .. } => *is_tail && func == func_name,
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => *is_tail && func == func_name && args.len() == expected_arity,
         CoreExpr::Let { body, .. }
         | CoreExpr::LetThunk { body, .. }
-        | CoreExpr::Assume { body, .. } => contains_self_tail_call(body, func_name),
+        | CoreExpr::Assume { body, .. } => contains_self_tail_call(body, func_name, expected_arity),
         CoreExpr::If {
             then_br, else_br, ..
         } => {
-            contains_self_tail_call(then_br, func_name)
-                || contains_self_tail_call(else_br, func_name)
+            contains_self_tail_call(then_br, func_name, expected_arity)
+                || contains_self_tail_call(else_br, func_name, expected_arity)
         }
         CoreExpr::Case { alts, default, .. } => {
             alts.iter()
-                .any(|a| contains_self_tail_call(&a.body, func_name))
+                .any(|a| contains_self_tail_call(&a.body, func_name, expected_arity))
                 || default
                     .as_ref()
-                    .is_some_and(|d| contains_self_tail_call(d, func_name))
+                    .is_some_and(|d| contains_self_tail_call(d, func_name, expected_arity))
         }
         CoreExpr::Join { body, cont, .. } => {
-            contains_self_tail_call(body, func_name) || contains_self_tail_call(cont, func_name)
+            contains_self_tail_call(body, func_name, expected_arity)
+                || contains_self_tail_call(cont, func_name, expected_arity)
         }
         _ => false,
     }
@@ -368,6 +373,7 @@ fn lower_tail_expr(
             }
             if func == b.func_name
                 && let Some(header) = b.loop_header
+                && arg_regs.len() == b.blocks[header].params.len()
             {
                 b.set_term(SsaTerm::Br {
                     target: header,
