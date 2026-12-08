@@ -1,6 +1,8 @@
-use mimoid::{
-    CompileOptions, EmitKind, TailCallMode, TargetTriple, ast, compile_ast_json, compile_modules,
-};
+use mimoid::json::{JsonValue, parse_json};
+use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_json};
+#[cfg(feature = "emet-frontend")]
+use mimoid::{ast, compile_ast_json, compile_modules, emet};
+#[cfg(feature = "emet-frontend")]
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
@@ -27,6 +29,27 @@ impl LinkerMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum InputFormat {
+    #[default]
+    Auto,
+    Ast,
+    McoreIr,
+}
+
+impl InputFormat {
+    fn parse(s: &str) -> Result<Self, String> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "ast" => Ok(Self::Ast),
+            "mcore-ir" => Ok(Self::McoreIr),
+            _ => Err(format!(
+                "unsupported input format '{s}' (expected auto|ast|mcore-ir)"
+            )),
+        }
+    }
+}
+
 struct TempObjGuard {
     path: PathBuf,
 }
@@ -37,6 +60,13 @@ impl Drop for TempObjGuard {
     }
 }
 
+fn print_usage_and_exit() -> ! {
+    eprintln!(
+        "usage:\n  mimoid compile <input.json|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid lower-emet <ast.json|-> -o <out.mcore.json|-> [--source <file.emet>] [--parser <emet-parse>]"
+    );
+    process::exit(2);
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() <= 1 {
@@ -44,17 +74,132 @@ fn main() {
         return;
     }
 
-    if args[1] != "compile" {
-        eprintln!(
-            "usage: mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]"
-        );
+    match args[1].as_str() {
+        "compile" => run_compile(&args[2..]),
+        "lower-emet" => run_lower_emet(&args[2..]),
+        _ => print_usage_and_exit(),
+    }
+}
+
+fn read_input_text(in_path: &str) -> String {
+    if in_path == "-" {
+        let mut buf = String::new();
+        if let Err(e) = io::stdin().read_to_string(&mut buf) {
+            eprintln!("mimoid: failed to read stdin: {e}");
+            process::exit(1);
+        }
+        buf
+    } else {
+        match fs::read_to_string(in_path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("mimoid: failed to read '{in_path}': {e}");
+                process::exit(1);
+            }
+        }
+    }
+}
+
+fn run_lower_emet(args: &[String]) {
+    #[cfg(not(feature = "emet-frontend"))]
+    {
+        let _ = args;
+        eprintln!("mimoid: 'lower-emet' requires the 'emet-frontend' feature");
         process::exit(2);
     }
 
+    #[cfg(feature = "emet-frontend")]
+    {
+        let mut input_path: Option<String> = None;
+        let mut output_path: Option<String> = None;
+        let mut source_path: Option<String> = None;
+        let mut parser_path: Option<String> = None;
+
+        let mut i = 0;
+        while i < args.len() {
+            match args[i].as_str() {
+                "-o" => {
+                    i += 1;
+                    output_path = Some(req_arg(args, i, "-o"));
+                }
+                "--source" => {
+                    i += 1;
+                    source_path = Some(req_arg(args, i, "--source"));
+                }
+                "--parser" => {
+                    i += 1;
+                    parser_path = Some(req_arg(args, i, "--parser"));
+                }
+                path if input_path.is_none() && !path.starts_with("--") => {
+                    input_path = Some(path.to_owned());
+                }
+                other => {
+                    eprintln!("mimoid: unexpected argument '{other}'");
+                    process::exit(2);
+                }
+            }
+            i += 1;
+        }
+
+        let Some(in_path) = input_path else {
+            eprintln!("mimoid: missing input AST JSON path (or '-')");
+            process::exit(2);
+        };
+        let Some(out_path) = output_path else {
+            eprintln!("mimoid: missing -o <out.mcore.json|->");
+            process::exit(2);
+        };
+        if source_path.is_some() != parser_path.is_some() {
+            eprintln!("mimoid: --source and --parser must be passed together");
+            process::exit(2);
+        }
+
+        let json = read_input_text(&in_path);
+        let modules = match (source_path.as_deref(), parser_path.as_deref()) {
+            (Some(src), Some(parser)) => {
+                match load_ast_modules_with_imports(&json, Path::new(src), Path::new(parser)) {
+                    Ok(m) => m,
+                    Err(e) => {
+                        eprintln!("mimoid: lower-emet error: {e}");
+                        process::exit(1);
+                    }
+                }
+            }
+            _ => match ast::parse_module_json(&json) {
+                Ok(m) => vec![m],
+                Err(e) => {
+                    eprintln!("mimoid: lower-emet error: {e}");
+                    process::exit(1);
+                }
+            },
+        };
+
+        let fc = match emet::lower_modules_to_frontend_core(&modules) {
+            Ok(fc) => fc,
+            Err(e) => {
+                eprintln!("mimoid: lower-emet error: {e}");
+                process::exit(1);
+            }
+        };
+        let out_json = fc.to_json_string();
+        if out_path == "-" {
+            if let Err(e) = io::stdout().write_all(out_json.as_bytes()) {
+                eprintln!("mimoid: failed to write stdout: {e}");
+                process::exit(1);
+            }
+        } else if let Err(e) = fs::write(&out_path, out_json.as_bytes()) {
+            eprintln!("mimoid: failed to write '{out_path}': {e}");
+            process::exit(1);
+        }
+    }
+}
+
+fn run_compile(args: &[String]) {
     let mut input_path: Option<String> = None;
     let mut output_path: Option<String> = None;
     let mut source_path: Option<String> = None;
     let mut parser_path: Option<String> = None;
+    let mut input_format = InputFormat::Auto;
     let mut linker_mode = LinkerMode::Internal;
     let mut link_inputs: Vec<String> = Vec::new();
     let mut link_args: Vec<String> = Vec::new();
@@ -64,24 +209,35 @@ fn main() {
     let mut show_stats = false;
     let mut opts = CompileOptions::default();
 
-    let mut i = 2;
+    let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "-o" => {
                 i += 1;
-                output_path = Some(req_arg(&args, i, "-o"));
+                output_path = Some(req_arg(args, i, "-o"));
+            }
+            "--input-format" => {
+                i += 1;
+                let spec = req_arg(args, i, "--input-format");
+                match InputFormat::parse(&spec) {
+                    Ok(fmt) => input_format = fmt,
+                    Err(e) => {
+                        eprintln!("mimoid: {e}");
+                        process::exit(2);
+                    }
+                }
             }
             "--source" => {
                 i += 1;
-                source_path = Some(req_arg(&args, i, "--source"));
+                source_path = Some(req_arg(args, i, "--source"));
             }
             "--parser" => {
                 i += 1;
-                parser_path = Some(req_arg(&args, i, "--parser"));
+                parser_path = Some(req_arg(args, i, "--parser"));
             }
             "--target" => {
                 i += 1;
-                let spec = req_arg(&args, i, "--target");
+                let spec = req_arg(args, i, "--target");
                 match TargetTriple::parse(&spec) {
                     Ok(t) => opts.target = t,
                     Err(e) => {
@@ -92,7 +248,7 @@ fn main() {
             }
             "--emit" => {
                 i += 1;
-                let spec = req_arg(&args, i, "--emit");
+                let spec = req_arg(args, i, "--emit");
                 match EmitKind::parse(&spec) {
                     Ok(e) => opts.emit = e,
                     Err(err) => {
@@ -103,7 +259,7 @@ fn main() {
             }
             "--linker" => {
                 i += 1;
-                let spec = req_arg(&args, i, "--linker");
+                let spec = req_arg(args, i, "--linker");
                 match LinkerMode::parse(&spec) {
                     Ok(m) => linker_mode = m,
                     Err(err) => {
@@ -114,15 +270,15 @@ fn main() {
             }
             "--link-input" => {
                 i += 1;
-                link_inputs.push(req_arg(&args, i, "--link-input"));
+                link_inputs.push(req_arg(args, i, "--link-input"));
             }
             "--link-arg" => {
                 i += 1;
-                link_args.push(req_arg(&args, i, "--link-arg"));
+                link_args.push(req_arg(args, i, "--link-arg"));
             }
             "--mimoid-link" => {
                 i += 1;
-                mimoid_link_path = Some(PathBuf::from(req_arg(&args, i, "--mimoid-link")));
+                mimoid_link_path = Some(PathBuf::from(req_arg(args, i, "--mimoid-link")));
             }
             "--dump-mcore" => dump_mcore = true,
             "--dump-mssa" => dump_mssa = true,
@@ -139,13 +295,30 @@ fn main() {
     }
 
     let Some(in_path) = input_path else {
-        eprintln!("mimoid: missing input AST JSON path (or '-')");
+        eprintln!("mimoid: missing input JSON path (or '-')");
         process::exit(2);
     };
     let Some(out_path) = output_path else {
-        eprintln!("mimoid: missing -o <out.wasm>");
+        eprintln!("mimoid: missing -o <out>");
         process::exit(2);
     };
+
+    #[cfg(not(feature = "emet-frontend"))]
+    {
+        if input_format == InputFormat::Ast {
+            eprintln!("mimoid: --input-format ast requires the 'emet-frontend' feature");
+            process::exit(2);
+        }
+        if source_path.is_some() || parser_path.is_some() {
+            eprintln!("mimoid: --source and --parser require the 'emet-frontend' feature");
+            process::exit(2);
+        }
+    }
+
+    if input_format == InputFormat::McoreIr && (source_path.is_some() || parser_path.is_some()) {
+        eprintln!("mimoid: --source and --parser cannot be combined with --input-format mcore-ir");
+        process::exit(2);
+    }
 
     if linker_mode == LinkerMode::Internal && (!link_inputs.is_empty() || !link_args.is_empty()) {
         eprintln!("mimoid: --link-input and --link-arg require --linker mold");
@@ -180,41 +353,103 @@ fn main() {
         effective_opts.emit = EmitKind::Obj;
     }
 
-    let json = if in_path == "-" {
-        let mut buf = String::new();
-        if let Err(e) = io::stdin().read_to_string(&mut buf) {
-            eprintln!("mimoid: failed to read stdin: {e}");
+    let json = read_input_text(&in_path);
+
+    let root = match parse_json(&json) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("mimoid: compile error: {e}");
             process::exit(1);
         }
-        buf
-    } else {
-        match fs::read_to_string(&in_path) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("mimoid: failed to read '{in_path}': {e}");
-                process::exit(1);
+    };
+    if !matches!(root, JsonValue::Object(_)) {
+        eprintln!("mimoid: compile error: expected top-level JSON object");
+        process::exit(2);
+    }
+    let has_schema_version = root.get("schema_version").is_some();
+    let has_decls = root.get("decls").is_some();
+
+    let resolved_format = match input_format {
+        InputFormat::Auto => match (has_schema_version, has_decls) {
+            (true, true) => {
+                eprintln!(
+                    "mimoid: ambiguous input JSON: contains both 'schema_version' and 'decls'"
+                );
+                process::exit(2);
             }
+            (true, false) => InputFormat::McoreIr,
+            (false, true) => InputFormat::Ast,
+            (false, false) => {
+                eprintln!(
+                    "mimoid: cannot auto-detect input format: expected top-level 'schema_version' or 'decls'"
+                );
+                process::exit(2);
+            }
+        },
+        InputFormat::McoreIr => {
+            if has_decls && !has_schema_version {
+                eprintln!(
+                    "mimoid: input contains 'decls' (Emet AST), which conflicts with --input-format mcore-ir"
+                );
+                process::exit(2);
+            }
+            InputFormat::McoreIr
+        }
+        InputFormat::Ast => {
+            if has_schema_version && !has_decls {
+                eprintln!(
+                    "mimoid: input contains 'schema_version' (mcore-ir), which conflicts with --input-format ast"
+                );
+                process::exit(2);
+            }
+            InputFormat::Ast
         }
     };
 
-    let compiled =
-        if let (Some(src), Some(parser)) = (source_path.as_deref(), parser_path.as_deref()) {
-            match compile_with_imports(&json, Path::new(src), Path::new(parser), &effective_opts) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("mimoid: compile error: {e}");
-                    process::exit(1);
+    let compiled = match resolved_format {
+        InputFormat::McoreIr => match compile_mcore_json(&json, &effective_opts) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("mimoid: compile error: {e}");
+                process::exit(1);
+            }
+        },
+        InputFormat::Ast => {
+            #[cfg(not(feature = "emet-frontend"))]
+            {
+                let _ = (&source_path, &parser_path);
+                eprintln!("mimoid: Emet AST input requires the 'emet-frontend' feature");
+                process::exit(2);
+            }
+            #[cfg(feature = "emet-frontend")]
+            {
+                if let (Some(src), Some(parser)) = (source_path.as_deref(), parser_path.as_deref())
+                {
+                    match compile_with_imports(
+                        &json,
+                        Path::new(src),
+                        Path::new(parser),
+                        &effective_opts,
+                    ) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("mimoid: compile error: {e}");
+                            process::exit(1);
+                        }
+                    }
+                } else {
+                    match compile_ast_json(&json, &effective_opts) {
+                        Ok(c) => c,
+                        Err(e) => {
+                            eprintln!("mimoid: compile error: {e}");
+                            process::exit(1);
+                        }
+                    }
                 }
             }
-        } else {
-            match compile_ast_json(&json, &effective_opts) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("mimoid: compile error: {e}");
-                    process::exit(1);
-                }
-            }
-        };
+        }
+        InputFormat::Auto => unreachable!(),
+    };
 
     match linker_mode {
         LinkerMode::Internal => {
@@ -379,12 +614,12 @@ fn req_arg(args: &[String], idx: usize, flag: &str) -> String {
     args[idx].clone()
 }
 
-fn compile_with_imports(
+#[cfg(feature = "emet-frontend")]
+fn load_ast_modules_with_imports(
     root_json: &str,
     root_source: &Path,
     parser: &Path,
-    opts: &CompileOptions,
-) -> Result<mimoid::CompileOutput, String> {
+) -> Result<Vec<ast::Module>, String> {
     let root_module = ast::parse_module_json(root_json).map_err(|e| e.to_string())?;
     let mut visited = BTreeSet::new();
     if let Ok(canon) = fs::canonicalize(root_source) {
@@ -401,9 +636,21 @@ fn compile_with_imports(
         &mut modules,
     )?;
     modules.push(root_module);
+    Ok(modules)
+}
+
+#[cfg(feature = "emet-frontend")]
+fn compile_with_imports(
+    root_json: &str,
+    root_source: &Path,
+    parser: &Path,
+    opts: &CompileOptions,
+) -> Result<mimoid::CompileOutput, String> {
+    let modules = load_ast_modules_with_imports(root_json, root_source, parser)?;
     compile_modules(&modules, opts).map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "emet-frontend")]
 fn collect_imports(
     module: &ast::Module,
     current_file: &Path,
@@ -437,6 +684,7 @@ fn collect_imports(
     Ok(())
 }
 
+#[cfg(feature = "emet-frontend")]
 fn resolve_import_path(current_file: &Path, rel: &str) -> Option<PathBuf> {
     let dir = current_file.parent().unwrap_or_else(|| Path::new("."));
     let mut candidates = vec![dir.join(rel)];

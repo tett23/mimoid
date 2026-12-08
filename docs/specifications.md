@@ -6,22 +6,24 @@
 
 ## 全体構成
 
-`mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の中間表現、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）を用いた Emet フロントエンドパーサの 2 段構成で動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+`mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の安定入力 IR 契約（`mcore-ir v1`）、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）および任意機能 `emet-frontend`（`src/emet/`）による Emet フロントエンド分離構成で動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0011](adr/0011-frontend-core-ir-boundary.md)）。
 Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）だけでなく WASI 版コンパイラ（`target/compiler/mimoid.wasm`）としても同一の入力とオプションを受理する。
+既定では `emet-frontend` 機能が有効であり、一方で `--no-default-features` でビルドすると Emet 関連コードを含めず言語非依存バックエンド（`src/frontend_ir.rs` の `compile_mcore_json` と `compile_frontend_core`）だけで動作する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)）。
 また、`rui314/mold` ライブラリ群を用いて複数オブジェクトや外部ライブラリをリンクしたいネイティブ環境向けに、ルートワークスペースから独立したクレート `linker/`（`mimoid-link`）を備える（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
 
-## Emet フロントエンド境界（`grammar/Emet.hpeg`、`src/json.rs`、`src/ast.rs`）
+## Emet フロントエンド境界（`grammar/Emet.hpeg`、`src/json.rs`、`src/emet/`）
 
 構文解析は [grammar/Emet.hpeg](../grammar/Emet.hpeg) を `peg-hs` で処理し、モジュール AST を純粋 JSON として標準出力へ出力する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
+Emet AST の表現と標準組込定義、および `mcore-ir v1`（`FrontendCoreModule`）への降下は `emet-frontend` 機能配下の `src/emet/`（`ast.rs`、`builtins.rs`、`lower.rs`）へ隔離し、既存の `compile_ast_json` および `compile_modules` も `FrontendCoreModule` を経由してバックエンドへ渡す（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)）。
 `tett23/golem` 既存の Emet 構文（`import`、`data`、`type`、型署名、等式、`where`、`case ... of`、ガード、三項演算子、`++`、レコード、文字列・文字・リスト・数値リテラル、組み込みデータ型、組み込み関数名）に加え、`class` と `instance`（型クラス）、`(n :: Int) -> ...` と `{n :: Int | n > 0}`（依存型と精製制約）、および `effect`、`perform`、`handle ... with`、`resume`（ユーザー定義 Algebraic Effect）を受理する。
 
 Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべての外部副作用およびユーザー定義効果は関数シグネチャの効果行（`<Eff | r>`）と Algebraic Effect 境界で表す。
 また、再帰的な `import` 宣言は `mimoid` 側の `--source` と `--parser` オプション、またはドライバ `emetc` によりトポロジカル順に解決され、非 `pub` のトップレベル宣言は取り込みモジュール単位で名前を修飾して衝突を防ぐ。
 
-## 中間表現と最適化パイプライン（`src/mcore.rs`、`src/mssa.rs`）
+## 中間表現と最適化パイプライン（`src/frontend_ir.rs`、`src/mcore.rs`、`src/mssa.rs`）
 
-`src/mcore.rs` は AST から ANF と Join Point（`Join` と `Jump`）を核とする `mCore` へ変換し、4 段階純粋性階層（`TotalPure`、`PartialPure`、`ReadOnlyEffect`、`MutOrHostEffect`）を推論する（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
-`mCore` 上では以下の変換と最適化を行う。
+[src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir v1`（`FrontendCoreModule`）を [src/json.rs](../src/json.rs) で検証つきデコードし、内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)）。
+[src/mcore.rs](../src/mcore.rs) は `CoreProgram` を受け取って ANF と Join Point（`Join` と `Jump`）を核とする `mCore` 上で 4 段階純粋性階層（`TotalPure`、`PartialPure`、`ReadOnlyEffect`、`MutOrHostEffect`）を推論し、以下の変換と最適化を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
 
 - **型クラスの単相化展開**: 静的型が確定したクラスメソッド呼び出しを対応する `instance` 実装への直接呼び出しへ展開し、実行時の辞書引きを消去する。
 - **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
@@ -54,7 +56,8 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
-`mimoid compile <ast.json|-> -o <out> [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で単体モジュールまたはインポート付き Emet モジュールをコンパイルする。
+`mimoid compile <input.json|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--target <triple>] [--emit <auto|exe|obj>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]` で `mcore-ir v1` モジュール、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)）。
+さらに `emet-frontend` 有効時は `mimoid lower-emet <ast.json|-> -o <out.mcore.json|-> [--source <file.emet>] [--parser <emet-parse>]` で Emet AST を `mcore-ir v1` JSON へ変換でき、`--no-default-features` ビルド時に `ast` 入力や `lower-emet` が渡された場合は終了コード `2` で拒否する。
 既定の `--linker internal` では外部リンカを使わずに生成し、`--linker mold` を指定した場合は一時 `.o` ファイル（`EmitKind::Obj`）を生成したうえで独立バイナリ `mimoid-link`（`linker/Cargo.toml`、`rui314/mold` 固定リビジョン利用）をサブプロセス起動してリンクする（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
 なお、Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj` との併用、`--linker internal` と `--link-input` や `--link-arg` の併用、および `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
 `--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。

@@ -63,9 +63,11 @@ The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budget
 
 Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
+Other language frontends can target the language-independent `mcore-ir v1` schema directly via `--input-format mcore-ir` (or `lower-emet` for Emet AST conversion), and `--no-default-features` builds the backend without the `emet-frontend` adapter.
 
 ```sh
 cargo test --all-targets
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
