@@ -1,6 +1,6 @@
 # ADR 0009: 循環 LetThunk、テール保持 FBIP 再利用、および Perceus 参照カウント解放
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

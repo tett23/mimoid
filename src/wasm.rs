@@ -1,5 +1,9 @@
+use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, VReg};
+use crate::mssa::{
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
+    VReg,
+};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -35,6 +39,8 @@ struct RtFns {
     list_reverse: u32,
     list_range: u32,
     apply1_step: u32,
+    dup: u32,
+    drop: u32,
 }
 
 impl RtFns {
@@ -49,11 +55,13 @@ impl RtFns {
             list_reverse: base + 6,
             list_range: base + 7,
             apply1_step: base + 8,
+            dup: base + 9,
+            drop: base + 10,
         }
     }
 }
 
-const RT_HELPER_COUNT: u32 = 9;
+const RT_HELPER_COUNT: u32 = 11;
 
 pub fn emit_wasm(program: &SsaProgram, tail_mode: TailCallMode) -> Result<Vec<u8>, LowerError> {
     emit_wasm_with_flavor(program, tail_mode, WasmFlavor::UnknownUnknown).map(|(b, _)| b)
@@ -152,6 +160,7 @@ fn emit_wasm_with_flavor(
     let ty_void = intern_type(&mut types, vec![], vec![]);
     let ty_empty_to_i32 = intern_type(&mut types, vec![], vec![VALTYPE_I32]);
     let ty_i32_to_void = intern_type(&mut types, vec![VALTYPE_I32], vec![]);
+    let ty_i64_to_void = intern_type(&mut types, vec![VALTYPE_I64], vec![]);
     let ty_fd_write = intern_type(
         &mut types,
         vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
@@ -173,6 +182,8 @@ fn emit_wasm_with_flavor(
         ty_i64_to_i64,     // $rt_list_reverse
         ty_i64_i64_to_i64, // $rt_list_range
         ty_i64_i64_to_i64, // $rt_apply1_step
+        ty_i64_to_void,    // $rt_dup
+        ty_i64_to_void,    // $rt_drop
     ];
     for func in &program.funcs {
         let params = vec![VALTYPE_I64; func.params.len()];
@@ -337,6 +348,8 @@ fn emit_wasm_with_flavor(
         build_rt_list_reverse(rt),
         build_rt_list_range(rt),
         build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt),
+        build_rt_rc_adjust(true),
+        build_rt_rc_adjust(false),
     ];
     for h in helpers {
         write_u32_leb(&mut sec_code, h.len() as u32);
@@ -600,6 +613,92 @@ fn build_rt_drop_reuse() -> Vec<u8> {
 
     b.push(0x42);
     write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_rc_adjust(is_dup: bool) -> Vec<u8> {
+    // param 0: src (i64) -> ()
+    // local 1: ptr (i32), local 2: rc (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71); // i32.and
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6A);
+    b.push(0x3F);
+    b.push(0x00); // memory.size
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x74); // i32.shl
+    b.push(0x4B); // i32.gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x4C); // i32.le_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, i32::MAX);
+    b.push(0x46); // i32.eq
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(if is_dup { 0x6A } else { 0x6B });
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
     b.push(0x0B);
     b
 }
@@ -1017,6 +1116,13 @@ fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u
     b.push(0x36); // arity = 1
     write_u32_leb(b, 2);
     write_u32_leb(b, 8);
+    b.push(0x20);
+    write_u32_leb(b, ptr_local);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x36); // ptr_mask = 0
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
     b.push(0x20);
     write_u32_leb(b, ptr_local);
     b.push(0x20);
@@ -1640,6 +1746,7 @@ struct EmitCtx<'a> {
     string_addrs: &'a BTreeMap<String, i32>,
     rt: RtFns,
     tail_mode: TailCallMode,
+    vreg_types: &'a [ValType],
     vreg_to_local: BTreeMap<VReg, u32>,
     pc_local: u32,
     tmp_i32_local: u32,
@@ -1682,6 +1789,7 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         string_addrs: env.string_addrs,
         rt: env.rt,
         tail_mode: env.tail_mode,
+        vreg_types: &func.vreg_types,
         vreg_to_local,
         pc_local,
         tmp_i32_local,
@@ -1939,7 +2047,22 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
-        SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+        SsaInst::Dup { src } => {
+            if ctx.vreg_types.get(*src).copied() != Some(ValType::Scalar) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*src));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.dup);
+            }
+        }
+        SsaInst::Drop { src } => {
+            if ctx.vreg_types.get(*src).copied() != Some(ValType::Scalar) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*src));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.drop);
+            }
+        }
         SsaInst::LoadTag { dst, src } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*src));
@@ -1960,6 +2083,30 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, (16 + index * 8) as u32);
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::StoreField {
+            obj,
+            byte_offset,
+            val,
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*obj));
+            b.push(0xA7);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, *byte_offset as u32);
+        }
+        SsaInst::MakeImmortal { obj } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*obj));
+            b.push(0xA7);
+            b.push(0x41);
+            write_i32_leb(b, i32::MAX);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
         }
         SsaInst::Call { dst, func, args } => {
             let idx = *ctx
@@ -2166,6 +2313,21 @@ fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[
     b.push(0x36);
     write_u32_leb(b, 2);
     write_u32_leb(b, 8);
+    let mut ptr_mask: u32 = 0;
+    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE && tag != TAG_TRAMP_PACK {
+        for (idx, f) in fields.iter().enumerate() {
+            if idx < 32 && ctx.vreg_types.get(*f).copied() == Some(ValType::HeapPtr) {
+                ptr_mask |= 1u32 << idx;
+            }
+        }
+    }
+    b.push(0x20);
+    write_u32_leb(b, ctx.tmp_i32_local);
+    b.push(0x41);
+    write_i32_leb(b, ptr_mask as i32);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
     for (idx, f) in fields.iter().enumerate() {
         b.push(0x20);
         write_u32_leb(b, ctx.tmp_i32_local);

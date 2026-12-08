@@ -37,22 +37,26 @@ WebAssembly.instantiate(bytes).then(({ instance }) => {
   const e = instance.exports;
   const mem = e.memory;
   if (isQuick) {
-    benchOne("sum_loop", e.run_sum_loop, 10000n, 50005000n, 1, mem);
-    benchOne("licm_loop", e.run_licm_loop, 10000n, 18350000n, 1, mem);
-    benchOne("tree_fbip", e.run_tree_fbip, 2n, 16384n + 2n * 1024n, 1, mem);
-    benchOne("non_tail", e.run_non_tail, 100n, 100n, 1, mem);
-    benchOne("lazy_unused", e.run_lazy_unused, 1000n, 1001n, 1, mem);
-    benchOne("list_fbip", e.run_list_fbip, 5n, 500500n + 5n * 1000n, 1, mem);
+    if (typeof e.run_sum_loop === "function") {
+      benchOne("sum_loop", e.run_sum_loop, 10000n, 50005000n, 1, mem);
+      benchOne("licm_loop", e.run_licm_loop, 10000n, 18350000n, 1, mem);
+      benchOne("tree_fbip", e.run_tree_fbip, 2n, 16384n + 2n * 1024n, 1, mem);
+      benchOne("non_tail", e.run_non_tail, 100n, 100n, 1, mem);
+      benchOne("lazy_unused", e.run_lazy_unused, 1000n, 1001n, 1, mem);
+      benchOne("list_fbip", e.run_list_fbip, 5n, 500500n + 5n * 1000n, 1, mem);
+    }
     if (typeof e.run_cyclic_ones === "function") {
       benchOne("cyclic_ones", e.run_cyclic_ones, 100n, 100n, 1, mem);
     }
   } else {
-    benchOne("sum_loop", e.run_sum_loop, 5000000n, 12500002500000n, 5, mem);
-    benchOne("licm_loop", e.run_licm_loop, 5000000n, 9175000000n, 5, mem);
-    benchOne("tree_fbip", e.run_tree_fbip, 50n, 16384n + 50n * 1024n, 5, mem);
-    benchOne("non_tail", e.run_non_tail, 50000n, 50000n, 5, mem);
-    benchOne("lazy_unused", e.run_lazy_unused, 100000n, 100001n, 5, mem);
-    benchOne("list_fbip", e.run_list_fbip, 200n, 500500n + 200n * 1000n, 5, mem);
+    if (typeof e.run_sum_loop === "function") {
+      benchOne("sum_loop", e.run_sum_loop, 5000000n, 12500002500000n, 5, mem);
+      benchOne("licm_loop", e.run_licm_loop, 5000000n, 9175000000n, 5, mem);
+      benchOne("tree_fbip", e.run_tree_fbip, 50n, 16384n + 50n * 1024n, 5, mem);
+      benchOne("non_tail", e.run_non_tail, 50000n, 50000n, 5, mem);
+      benchOne("lazy_unused", e.run_lazy_unused, 100000n, 100001n, 5, mem);
+      benchOne("list_fbip", e.run_list_fbip, 200n, 500500n + 200n * 1000n, 5, mem);
+    }
     if (typeof e.run_cyclic_ones === "function") {
       benchOne("cyclic_ones", e.run_cyclic_ones, 10000n, 10000n, 5, mem);
     }

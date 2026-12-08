@@ -659,12 +659,10 @@ fn adr0006_i4_param_types_preserved_across_erasure_cps_and_lambda_lifting() {
 }
 
 #[test]
-fn adr0006_i5_benchmark_workloads_all_7_targets_and_cyclic_ones_error() {
+fn adr0006_i5_benchmark_workloads_all_7_targets() {
     let root = repo_root();
     let workloads_json = fs::read_to_string(root.join("benchmarks/workloads.json"))
         .expect("read benchmarks/workloads.json");
-    let cyclic_json = fs::read_to_string(root.join("benchmarks/cyclic_ones.json"))
-        .expect("read benchmarks/cyclic_ones.json");
 
     for target in TargetTriple::all() {
         let opts = CompileOptions {
@@ -693,15 +691,6 @@ fn adr0006_i5_benchmark_workloads_all_7_targets_and_cyclic_ones_error() {
     assert!(metrics.total_insns > 0);
     assert!(metrics.mem_insns > 0);
     assert!(metrics.branch_insns > 0);
-
-    // cyclic_ones must return structured CompileError without panicking
-    let err = compile_ast_json(&cyclic_json, &CompileOptions::default())
-        .expect_err("cyclic_ones must fail cleanly while cyclic LetThunk is unimplemented");
-    assert!(
-        err.message.contains("unbound variable"),
-        "unexpected error: {}",
-        err.message
-    );
 
     // Optional Wasm execution via node (small inputs)
     if Command::new("node")

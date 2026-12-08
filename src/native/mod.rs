@@ -5,6 +5,7 @@ pub mod x86_64;
 
 use crate::EmitKind;
 use crate::TargetTriple;
+use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,7 +30,10 @@ pub struct RegAllocPlan {
     pub spill_count: usize,
 }
 
-fn inst_defs_uses(inst: &SsaInst) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) {
+fn inst_defs_uses(
+    inst: &SsaInst,
+    vreg_types: &[ValType],
+) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) {
     match inst {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
@@ -39,6 +43,8 @@ fn inst_defs_uses(inst: &SsaInst) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) 
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }
         | SsaInst::Copy { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::StoreField { obj, val, .. } => (None, vec![*obj, *val], Vec::new(), false),
+        SsaInst::MakeImmortal { obj } => (None, vec![*obj], Vec::new(), false),
         SsaInst::DropReuse { dst_token, src, .. } => {
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
@@ -61,7 +67,13 @@ fn inst_defs_uses(inst: &SsaInst) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) 
         SsaInst::AllocReuse {
             dst, token, fields, ..
         } => (Some(*dst), vec![*token], fields.clone(), true),
-        SsaInst::Dup { src } | SsaInst::Drop { src } => (None, vec![*src], Vec::new(), true),
+        SsaInst::Dup { src } | SsaInst::Drop { src } => {
+            if vreg_types.get(*src).copied() == Some(ValType::Scalar) {
+                (None, Vec::new(), Vec::new(), false)
+            } else {
+                (None, vec![*src], Vec::new(), true)
+            }
+        }
         SsaInst::Call { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
         SsaInst::MakeClosure { dst, captures, .. } => {
             (Some(*dst), Vec::new(), captures.clone(), true)
@@ -135,7 +147,7 @@ pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllo
             blk_defs[bi].insert(p);
         }
         for inst in &bb.insts {
-            let (def, pre_uses, post_uses, _) = inst_defs_uses(inst);
+            let (def, pre_uses, post_uses, _) = inst_defs_uses(inst, &func.vreg_types);
             for u in pre_uses.into_iter().chain(post_uses) {
                 if !blk_defs[bi].contains(&u) {
                     blk_uses[bi].insert(u);
@@ -206,7 +218,7 @@ pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllo
         pos += 1;
         for inst in &bb.insts {
             pos += 1;
-            let (def, pre_uses, post_uses, is_call) = inst_defs_uses(inst);
+            let (def, pre_uses, post_uses, is_call) = inst_defs_uses(inst, &func.vreg_types);
             for u in pre_uses {
                 if u < n {
                     start[u] = start[u].min(pos);

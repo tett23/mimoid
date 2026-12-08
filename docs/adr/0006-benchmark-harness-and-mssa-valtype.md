@@ -1,6 +1,6 @@
 # ADR 0006: 回帰ベンチマーク基盤と mSSA 値種別（ValType）の導入
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I5 における cyclic_ones の扱い","by":["docs/adr/0009-cyclic-letthunk-and-perceus-drop.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -12,6 +12,7 @@ pub type VReg = usize;
 
 pub const TAG_TRAMP_DONE: u32 = 0x5452_444E;
 pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
+pub const TAG_TRAMP_PACK: u32 = 0x5452_504B;
 
 #[derive(Debug, Clone)]
 pub struct SsaProgram {
@@ -103,6 +104,14 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
         index: usize,
+    },
+    StoreField {
+        obj: VReg,
+        byte_offset: usize,
+        val: VReg,
+    },
+    MakeImmortal {
+        obj: VReg,
     },
     Call {
         dst: VReg,
@@ -342,9 +351,9 @@ fn lower_func(
         builder.cur_bb = header;
         builder.loop_header = Some(header);
         builder.stats.loops_lowered += 1;
-        lower_tail_expr(&mut builder, &func.body, &loop_env)?;
+        lower_tail_expr(&mut builder, &func.body, &loop_env, None)?;
     } else {
-        lower_tail_expr(&mut builder, &func.body, &env)?;
+        lower_tail_expr(&mut builder, &func.body, &env, None)?;
     }
 
     let mut borrowed_params = BTreeSet::new();
@@ -421,6 +430,7 @@ fn lower_tail_expr(
     b: &mut FuncBuilder<'_>,
     expr: &CoreExpr,
     env: &BTreeMap<String, VReg>,
+    mut reuse_token: Option<(VReg, usize)>,
 ) -> Result<(), LowerError> {
     match expr {
         CoreExpr::App {
@@ -430,7 +440,8 @@ fn lower_tail_expr(
         } => {
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
-                arg_regs.push(lower_val_expr(b, a, env, None)?);
+                let tok = take_matching_reuse(&mut reuse_token, a);
+                arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
             if func == b.func_name
                 && let Some(header) = b.loop_header
@@ -457,7 +468,8 @@ fn lower_tail_expr(
             let c_reg = lower_val_expr(b, closure, env, None)?;
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
-                arg_regs.push(lower_val_expr(b, a, env, None)?);
+                let tok = take_matching_reuse(&mut reuse_token, a);
+                arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
             b.set_term(SsaTerm::TailApplyClosure {
                 closure: c_reg,
@@ -481,23 +493,35 @@ fn lower_tail_expr(
                 else_args: Vec::new(),
             });
             b.cur_bb = then_bb;
-            lower_tail_expr(b, then_br, env)?;
+            lower_tail_expr(b, then_br, env, reuse_token)?;
             b.cur_bb = else_bb;
-            lower_tail_expr(b, else_br, env)?;
+            lower_tail_expr(b, else_br, env, reuse_token)?;
             Ok(())
         }
         CoreExpr::Let {
             name, value, body, ..
-        }
-        | CoreExpr::LetThunk {
-            name, value, body, ..
         } => {
-            let v_reg = lower_val_expr(b, value, env, None)?;
+            let val_tok = take_matching_reuse(&mut reuse_token, value);
+            let v_reg = lower_val_expr(b, value, env, val_tok)?;
             let mut next_env = env.clone();
             next_env.insert(name.clone(), v_reg);
-            lower_tail_expr(b, body, &next_env)
+            lower_tail_expr(b, body, &next_env, reuse_token)
         }
-        CoreExpr::Assume { body, .. } => lower_tail_expr(b, body, env),
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            if occurs_in(name, value)
+                && let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)?
+            {
+                return lower_tail_expr(b, body, &next_env, reuse_token);
+            }
+            let val_tok = take_matching_reuse(&mut reuse_token, value);
+            let v_reg = lower_val_expr(b, value, env, val_tok)?;
+            let mut next_env = env.clone();
+            next_env.insert(name.clone(), v_reg);
+            lower_tail_expr(b, body, &next_env, reuse_token)
+        }
+        CoreExpr::Assume { body, .. } => lower_tail_expr(b, body, env, reuse_token),
         CoreExpr::Join {
             name,
             params,
@@ -515,9 +539,9 @@ fn lower_tail_expr(
             b.joins.insert(name.clone(), j_bb);
             let saved = b.cur_bb;
             b.cur_bb = j_bb;
-            lower_tail_expr(b, body, &j_env)?;
+            lower_tail_expr(b, body, &j_env, None)?;
             b.cur_bb = saved;
-            lower_tail_expr(b, cont, env)
+            lower_tail_expr(b, cont, env, reuse_token)
         }
         CoreExpr::Jump { name, args } => {
             let Some(j_bb) = b.joins.get(name).copied() else {
@@ -586,19 +610,19 @@ fn lower_tail_expr(
                     });
                     alt_env.insert(binding.clone(), f_reg);
                 }
-                let reuse = maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body);
-                if let Some((tok, arity)) = reuse {
-                    let res = lower_val_expr(b, &alt.body, &alt_env, Some((tok, arity)))?;
-                    b.set_term(SsaTerm::Return { val: res });
+                let scrut_reused = is_scrutinee_reused(s_reg, env, &alt.bindings, &alt.body);
+                let reuse = if scrut_reused {
+                    None
                 } else {
-                    lower_tail_expr(b, &alt.body, &alt_env)?;
-                }
+                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body)
+                };
+                lower_tail_expr(b, &alt.body, &alt_env, reuse)?;
                 cur_bb = next_bb;
             }
 
             b.cur_bb = cur_bb;
             if let Some(def) = default {
-                lower_tail_expr(b, def, env)?;
+                lower_tail_expr(b, def, env, reuse_token)?;
             } else {
                 let zero = b.fresh_vreg();
                 b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
@@ -607,11 +631,143 @@ fn lower_tail_expr(
             Ok(())
         }
         other => {
-            let val = lower_val_expr(b, other, env, None)?;
+            let val = lower_val_expr(b, other, env, reuse_token)?;
             b.set_term(SsaTerm::Return { val });
             Ok(())
         }
     }
+}
+
+fn take_matching_reuse(
+    reuse_token: &mut Option<(VReg, usize)>,
+    expr: &CoreExpr,
+) -> Option<(VReg, usize)> {
+    if let Some((_, arity)) = *reuse_token
+        && contains_matching_alloc(expr, arity)
+    {
+        reuse_token.take()
+    } else {
+        None
+    }
+}
+
+fn is_scrutinee_reused(
+    s_reg: VReg,
+    env: &BTreeMap<String, VReg>,
+    bindings: &[String],
+    body: &CoreExpr,
+) -> bool {
+    env.iter().any(|(name, &reg)| {
+        reg == s_reg && !bindings.iter().any(|b| b == name) && occurs_in(name, body)
+    })
+}
+
+fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::Var(n) => n == target,
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            occurs_in(target, e)
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        } => occurs_in(target, value) || (name != target && occurs_in(target, body)),
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => name != target && (occurs_in(target, value) || occurs_in(target, body)),
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            (!params.iter().any(|p| p == target) && occurs_in(target, body))
+                || occurs_in(target, cont)
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Perform { args, .. } => args.iter().any(|a| occurs_in(target, a)),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            occurs_in(target, closure) || args.iter().any(|a| occurs_in(target, a))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => occurs_in(target, cond) || occurs_in(target, then_br) || occurs_in(target, else_br),
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            occurs_in(target, scrutinee)
+                || alts
+                    .iter()
+                    .any(|a| !a.bindings.iter().any(|b| b == target) && occurs_in(target, &a.body))
+                || default.as_deref().is_some_and(|d| occurs_in(target, d))
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            occurs_in(target, body)
+                || handlers
+                    .iter()
+                    .any(|h| !h.params.iter().any(|p| p == target) && occurs_in(target, &h.body))
+                || ret
+                    .as_ref()
+                    .is_some_and(|(v, r)| v != target && occurs_in(target, r))
+        }
+        _ => false,
+    }
+}
+
+fn try_lower_cyclic_thunk(
+    b: &mut FuncBuilder<'_>,
+    name: &str,
+    value: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+) -> Result<Option<BTreeMap<String, VReg>>, LowerError> {
+    let (exprs, base_offset, is_con, tag, func_name) = match value {
+        CoreExpr::MakeCon { tag, fields, .. } => (fields.as_slice(), 16usize, true, *tag, ""),
+        CoreExpr::Closure { func, captures } => {
+            (captures.as_slice(), 24usize, false, 0, func.as_str())
+        }
+        _ => return Ok(None),
+    };
+
+    let zero = b.fresh_vreg();
+    b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+    let cell = b.fresh_vreg();
+    b.set_seed_type(cell, ValType::HeapPtr);
+    let placeholders = vec![zero; exprs.len()];
+    if is_con {
+        b.emit(SsaInst::AllocCon {
+            dst: cell,
+            tag,
+            fields: placeholders,
+        });
+    } else {
+        b.emit(SsaInst::MakeClosure {
+            dst: cell,
+            func: func_name.to_owned(),
+            captures: placeholders,
+        });
+    }
+    b.emit(SsaInst::MakeImmortal { obj: cell });
+
+    let mut next_env = env.clone();
+    next_env.insert(name.to_owned(), cell);
+    for (idx, expr) in exprs.iter().enumerate() {
+        let reg = lower_val_expr(b, expr, &next_env, None)?;
+        b.emit(SsaInst::StoreField {
+            obj: cell,
+            byte_offset: base_offset + idx * 8,
+            val: reg,
+        });
+    }
+    Ok(Some(next_env))
 }
 
 fn maybe_emit_reuse(
@@ -636,12 +792,18 @@ fn maybe_emit_reuse(
 fn contains_matching_alloc(expr: &CoreExpr, arity: usize) -> bool {
     match expr {
         CoreExpr::MakeCon { fields, .. } => fields.len() <= arity && !fields.is_empty(),
-        CoreExpr::Let { body, .. } | CoreExpr::Assume { body, .. } => {
-            contains_matching_alloc(body, arity)
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            contains_matching_alloc(value, arity) || contains_matching_alloc(body, arity)
+        }
+        CoreExpr::Force(inner) | CoreExpr::Assume { body: inner, .. } => {
+            contains_matching_alloc(inner, arity)
         }
         CoreExpr::If {
             then_br, else_br, ..
         } => contains_matching_alloc(then_br, arity) || contains_matching_alloc(else_br, arity),
+        CoreExpr::App { args, .. } | CoreExpr::CallClosure { args, .. } => {
+            args.iter().any(|a| contains_matching_alloc(a, arity))
+        }
         _ => false,
     }
 }
@@ -704,14 +866,28 @@ fn lower_val_expr(
         }
         CoreExpr::Let {
             name, value, body, ..
-        }
-        | CoreExpr::LetThunk {
-            name, value, body, ..
         } => {
-            let v_reg = lower_val_expr(b, value, env, None)?;
+            let mut rt = reuse_token;
+            let val_tok = take_matching_reuse(&mut rt, value);
+            let v_reg = lower_val_expr(b, value, env, val_tok)?;
             let mut next_env = env.clone();
             next_env.insert(name.clone(), v_reg);
-            lower_val_expr(b, body, &next_env, reuse_token)
+            lower_val_expr(b, body, &next_env, rt)
+        }
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            if occurs_in(name, value)
+                && let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)?
+            {
+                return lower_val_expr(b, body, &next_env, reuse_token);
+            }
+            let mut rt = reuse_token;
+            let val_tok = take_matching_reuse(&mut rt, value);
+            let v_reg = lower_val_expr(b, value, env, val_tok)?;
+            let mut next_env = env.clone();
+            next_env.insert(name.clone(), v_reg);
+            lower_val_expr(b, body, &next_env, rt)
         }
         CoreExpr::Prim { op, args } => {
             if *op == PrimOp::Neg && args.len() == 1 {
@@ -765,9 +941,11 @@ fn lower_val_expr(
             Ok(dst)
         }
         CoreExpr::App { func, args, .. } => {
+            let mut rt = reuse_token;
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
-                arg_regs.push(lower_val_expr(b, a, env, None)?);
+                let tok = take_matching_reuse(&mut rt, a);
+                arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
             let dst = b.fresh_vreg();
             b.emit(SsaInst::Call {
@@ -804,10 +982,12 @@ fn lower_val_expr(
             Ok(dst)
         }
         CoreExpr::CallClosure { closure, args, .. } => {
+            let mut rt = reuse_token;
             let c_reg = lower_val_expr(b, closure, env, None)?;
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
-                arg_regs.push(lower_val_expr(b, a, env, None)?);
+                let tok = take_matching_reuse(&mut rt, a);
+                arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
             let dst = b.fresh_vreg();
             b.emit(SsaInst::ApplyClosure {
@@ -909,7 +1089,12 @@ fn lower_val_expr(
                     });
                     alt_env.insert(binding.clone(), f_reg);
                 }
-                let reuse = maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body);
+                let scrut_reused = is_scrutinee_reused(s_reg, env, &alt.bindings, &alt.body);
+                let reuse = if scrut_reused {
+                    None
+                } else {
+                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body)
+                };
                 let val = lower_val_expr(b, &alt.body, &alt_env, reuse)?;
                 b.set_term(SsaTerm::Br {
                     target: join_bb,
@@ -920,7 +1105,7 @@ fn lower_val_expr(
 
             b.cur_bb = cur_bb;
             let def_val = if let Some(d) = default {
-                lower_val_expr(b, d, env, None)?
+                lower_val_expr(b, d, env, reuse_token)?
             } else {
                 let z = b.fresh_vreg();
                 b.emit(SsaInst::ConstInt { dst: z, val: 0 });
@@ -1144,7 +1329,10 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::ApplyClosureStep { dst, .. }
         | SsaInst::Builtin { dst, .. }
         | SsaInst::Copy { dst, .. } => Some(*dst),
-        SsaInst::Dup { .. } | SsaInst::Drop { .. } => None,
+        SsaInst::Dup { .. }
+        | SsaInst::Drop { .. }
+        | SsaInst::StoreField { .. }
+        | SsaInst::MakeImmortal { .. } => None,
     }
 }
 
@@ -1162,6 +1350,8 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::ClosureFlags { closure: arg, .. }
         | SsaInst::Copy { src: arg, .. } => vec![*arg],
         SsaInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+        SsaInst::StoreField { obj, val, .. } => vec![*obj, *val],
+        SsaInst::MakeImmortal { obj } => vec![*obj],
         SsaInst::Select {
             cond,
             then_val,
@@ -1208,6 +1398,11 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
             sub(lhs);
             sub(rhs);
         }
+        SsaInst::StoreField { obj, val, .. } => {
+            sub(obj);
+            sub(val);
+        }
+        SsaInst::MakeImmortal { obj } => sub(obj),
         SsaInst::Select {
             cond,
             then_val,
@@ -1762,7 +1957,7 @@ pub fn lower_trampolines(
                         step.num_vregs += 3;
                         bb.insts.push(SsaInst::AllocCon {
                             dst: pack,
-                            tag: 0,
+                            tag: TAG_TRAMP_PACK,
                             fields: args,
                         });
                         bb.insts.push(SsaInst::MakeClosure {
@@ -1815,7 +2010,7 @@ pub fn lower_trampolines(
                         step.num_vregs += 3;
                         bb.insts.push(SsaInst::AllocCon {
                             dst: pack,
-                            tag: 0,
+                            tag: TAG_TRAMP_PACK,
                             fields,
                         });
                         bb.insts.push(SsaInst::MakeClosure {
@@ -1915,6 +2110,8 @@ pub fn lower_trampolines(
                     closure: thunk_v,
                     args: vec![zero_v],
                 },
+                SsaInst::Drop { src: thunk_v },
+                SsaInst::Drop { src: loop_b },
             ],
             term: SsaTerm::Br {
                 target: 1,
@@ -1924,11 +2121,14 @@ pub fn lower_trampolines(
         let bb3 = SsaBlock {
             id: 3,
             params: Vec::new(),
-            insts: vec![SsaInst::LoadField {
-                dst: res_v,
-                src: loop_b,
-                index: 0,
-            }],
+            insts: vec![
+                SsaInst::LoadField {
+                    dst: res_v,
+                    src: loop_b,
+                    index: 0,
+                },
+                SsaInst::Drop { src: loop_b },
+            ],
             term: SsaTerm::Return { val: res_v },
         };
 
@@ -1946,6 +2146,7 @@ pub fn lower_trampolines(
                     .unwrap_or(ValType::Unknown);
             }
         }
+        stats.rc_drops_emitted += 3;
         stats.trampolines_lowered += 1;
     }
 
@@ -1953,7 +2154,7 @@ pub fn lower_trampolines(
 
     for callee in needed_call_thunks {
         let arity = arities[&callee];
-        let mut insts = Vec::with_capacity(arity + 1);
+        let mut insts = Vec::with_capacity(arity + 2);
         let mut loaded_args = Vec::with_capacity(arity);
         let mut next_vreg = 2usize;
         for idx in 0..arity {
@@ -1966,6 +2167,7 @@ pub fn lower_trampolines(
             });
             loaded_args.push(v);
         }
+        insts.push(SsaInst::Drop { src: 0 });
         let res = next_vreg;
         next_vreg += 1;
         insts.push(SsaInst::Call {
@@ -1973,6 +2175,7 @@ pub fn lower_trampolines(
             func: format!("{callee}__tramp_step"),
             args: loaded_args,
         });
+        stats.rc_drops_emitted += 1;
         program.funcs.push(SsaFunc {
             name: format!("{callee}__tramp_thunk"),
             is_pub: false,
@@ -2019,6 +2222,8 @@ pub fn lower_trampolines(
             });
             loaded_args.push(v);
         }
+        insts_bb0.push(SsaInst::Drop { src: 0 });
+        stats.rc_drops_emitted += 1;
         let flags_v = next_vreg;
         let neg1_v = next_vreg + 1;
         let is_step_v = next_vreg + 2;
@@ -2124,6 +2329,7 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
     stats.heap_ptr_vregs = 0;
     stats.small_int_vregs = 0;
     stats.unknown_vregs = 0;
+    stats.rc_scalar_skipped = 0;
     for func in &program.funcs {
         for ty in &func.vreg_types {
             match ty {
@@ -2131,6 +2337,15 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                 ValType::HeapPtr => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
+            }
+        }
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::Dup { src } | SsaInst::Drop { src } = inst
+                    && func.vreg_types.get(*src) == Some(&ValType::Scalar)
+                {
+                    stats.rc_scalar_skipped += 1;
+                }
             }
         }
     }
@@ -2237,7 +2452,10 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                         let joined = join_val_type(t_ty, e_ty);
                         changed |= update_vreg_type(&mut types, *dst, joined);
                     }
-                    SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+                    SsaInst::Dup { .. }
+                    | SsaInst::Drop { .. }
+                    | SsaInst::StoreField { .. }
+                    | SsaInst::MakeImmortal { .. } => {}
                 }
             }
             match &bb.term {
