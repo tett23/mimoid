@@ -5,6 +5,7 @@ pub mod component;
 #[cfg(feature = "emet-frontend")]
 pub mod emet;
 pub mod frontend_ir;
+#[cfg(feature = "emet-frontend")]
 pub mod json;
 pub mod mcore;
 pub mod mssa;
@@ -167,13 +168,13 @@ pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Compiles a language-neutral `mcore-ir v1` JSON document into the selected target artifact.
-pub fn compile_mcore_json(
-    json: &str,
+/// Compiles a language-neutral `mcore-ir v1` binary (`MCOR`) document into the selected target artifact.
+pub fn compile_mcore_binary(
+    bytes: &[u8],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let module =
-        frontend_ir::parse_frontend_core_json(json).map_err(|message| CompileError { message })?;
+    let module = frontend_ir::parse_frontend_core_binary(bytes)
+        .map_err(|message| CompileError { message })?;
     compile_frontend_core(&module, opts)
 }
 

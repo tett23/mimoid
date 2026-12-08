@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::{HandlerKind, PrimOp};
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_json};
+use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
 use std::process::Command;
@@ -235,98 +235,123 @@ fn adr0012_i1_intra_tail_resumptive_zero_closure_and_zero_bounce() {
 
 #[test]
 fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
-    // Reproduces the exact OCaml 5 PoC `abort_effect flag` case via mcore-ir v1 JSON,
+    // Reproduces the exact OCaml 5 PoC `abort_effect flag` case via mcore-ir v1 binary,
     // plus GeneralCont inside If branches and Let.value = If(...Perform...).
-    let json = r#"{
-      "schema_version": 1,
-      "source_lang": "ocaml5-poc",
-      "ctors": [],
-      "builtins": [],
-      "funcs": [
-        {
-          "name": "abort_effect",
-          "is_pub": true,
-          "params": ["flag"],
-          "param_types": ["scalar"],
-          "ret_type": "scalar",
-          "constraints": [],
-          "erased_params": [],
-          "assumes": [],
-          "body": {
-            "kind": "handle",
-            "body": {
-              "kind": "if",
-              "cond": {"kind": "prim", "op": "gt", "args": [{"kind": "var", "name": "flag"}, {"kind": "int", "value": 0}]},
-              "then": {"kind": "perform", "eff": "Ask", "op": "Ask", "args": []},
-              "else": {"kind": "int", "value": 7}
+    let module = FrontendCoreModule {
+        schema_version: MCORE_IR_SCHEMA_VERSION,
+        source_lang: Some("ocaml5-poc".to_owned()),
+        ctors: Vec::new(),
+        builtins: Vec::new(),
+        funcs: vec![
+            FrontendFunc {
+                name: "abort_effect".to_owned(),
+                is_pub: true,
+                params: vec!["flag".to_owned()],
+                param_types: vec![ValType::Scalar],
+                ret_type: ValType::Scalar,
+                constraints: Vec::new(),
+                erased_params: BTreeSet::new(),
+                assumes: Vec::new(),
+                body: FrontendExpr::Handle {
+                    body: Box::new(FrontendExpr::If {
+                        cond: Box::new(prim(PrimOp::Gt, vec![var("flag"), int(0)])),
+                        then_br: Box::new(FrontendExpr::Perform {
+                            eff: Some("Ask".to_owned()),
+                            op: "Ask".to_owned(),
+                            args: Vec::new(),
+                        }),
+                        else_br: Box::new(int(7)),
+                    }),
+                    handlers: vec![FrontendHandler {
+                        op: "Ask".to_owned(),
+                        params: Vec::new(),
+                        kind: HandlerKind::Abortive,
+                        body: int(999),
+                    }],
+                    ret: Some((
+                        "r".to_owned(),
+                        Box::new(prim(PrimOp::Add, vec![var("r"), int(100)])),
+                    )),
+                },
             },
-            "handlers": [
-              {"op": "Ask", "params": [], "kind": "abortive", "body": {"kind": "int", "value": 999}}
-            ],
-            "ret": {"var": "r", "body": {"kind": "prim", "op": "add", "args": [{"kind": "var", "name": "r"}, {"kind": "int", "value": 100}]}}
-          }
-        },
-        {
-          "name": "general_if",
-          "is_pub": true,
-          "params": ["flag"],
-          "param_types": ["scalar"],
-          "ret_type": "scalar",
-          "constraints": [],
-          "erased_params": [],
-          "assumes": [],
-          "body": {
-            "kind": "handle",
-            "body": {
-              "kind": "let",
-              "name": "x",
-              "value": {
-                "kind": "if",
-                "cond": {"kind": "prim", "op": "gt", "args": [{"kind": "var", "name": "flag"}, {"kind": "int", "value": 0}]},
-                "then": {"kind": "prim", "op": "add", "args": [{"kind": "perform", "eff": "Ask", "op": "Ask", "args": []}, {"kind": "int", "value": 5}]},
-                "else": {"kind": "int", "value": 7}
-              },
-              "body": {"kind": "prim", "op": "add", "args": [{"kind": "var", "name": "x"}, {"kind": "int", "value": 10}]}
+            FrontendFunc {
+                name: "general_if".to_owned(),
+                is_pub: true,
+                params: vec!["flag".to_owned()],
+                param_types: vec![ValType::Scalar],
+                ret_type: ValType::Scalar,
+                constraints: Vec::new(),
+                erased_params: BTreeSet::new(),
+                assumes: Vec::new(),
+                body: FrontendExpr::Handle {
+                    body: Box::new(let_in(
+                        "x",
+                        FrontendExpr::If {
+                            cond: Box::new(prim(PrimOp::Gt, vec![var("flag"), int(0)])),
+                            then_br: Box::new(prim(
+                                PrimOp::Add,
+                                vec![
+                                    FrontendExpr::Perform {
+                                        eff: Some("Ask".to_owned()),
+                                        op: "Ask".to_owned(),
+                                        args: Vec::new(),
+                                    },
+                                    int(5),
+                                ],
+                            )),
+                            else_br: Box::new(int(7)),
+                        },
+                        prim(PrimOp::Add, vec![var("x"), int(10)]),
+                    )),
+                    handlers: vec![FrontendHandler {
+                        op: "Ask".to_owned(),
+                        params: Vec::new(),
+                        kind: HandlerKind::GeneralCont,
+                        body: prim(
+                            PrimOp::Add,
+                            vec![int(100), FrontendExpr::Resume(Box::new(int(20)))],
+                        ),
+                    }],
+                    ret: Some((
+                        "r".to_owned(),
+                        Box::new(prim(PrimOp::Mul, vec![var("r"), int(2)])),
+                    )),
+                },
             },
-            "handlers": [
-              {
-                "op": "Ask",
-                "params": [],
-                "kind": "general_cont",
-                "body": {"kind": "prim", "op": "add", "args": [{"kind": "int", "value": 100}, {"kind": "resume", "expr": {"kind": "int", "value": 20}}]}
-              }
-            ],
-            "ret": {"var": "r", "body": {"kind": "prim", "op": "mul", "args": [{"kind": "var", "name": "r"}, {"kind": "int", "value": 2}]}}
-          }
-        },
-        {
-          "name": "main",
-          "is_pub": true,
-          "params": [],
-          "param_types": [],
-          "ret_type": "scalar",
-          "constraints": [],
-          "erased_params": [],
-          "assumes": [],
-          "body": {
-            "kind": "prim",
-            "op": "add",
-            "args": [
-              {"kind": "app", "func": "abort_effect", "args": [{"kind": "int", "value": 1}], "is_tail": false},
-              {"kind": "prim", "op": "add", "args": [
-                {"kind": "app", "func": "abort_effect", "args": [{"kind": "int", "value": 0}], "is_tail": false},
-                {"kind": "prim", "op": "add", "args": [
-                  {"kind": "app", "func": "general_if", "args": [{"kind": "int", "value": 1}], "is_tail": false},
-                  {"kind": "app", "func": "general_if", "args": [{"kind": "int", "value": 0}], "is_tail": false}
-                ]}
-              ]}
-            ]
-          }
-        }
-      ]
-    }"#;
+            FrontendFunc {
+                name: "main".to_owned(),
+                is_pub: true,
+                params: Vec::new(),
+                param_types: Vec::new(),
+                ret_type: ValType::Scalar,
+                constraints: Vec::new(),
+                erased_params: BTreeSet::new(),
+                assumes: Vec::new(),
+                body: prim(
+                    PrimOp::Add,
+                    vec![
+                        app("abort_effect", vec![int(1)]),
+                        prim(
+                            PrimOp::Add,
+                            vec![
+                                app("abort_effect", vec![int(0)]),
+                                prim(
+                                    PrimOp::Add,
+                                    vec![
+                                        app("general_if", vec![int(1)]),
+                                        app("general_if", vec![int(0)]),
+                                    ],
+                                ),
+                            ],
+                        ),
+                    ],
+                ),
+            },
+        ],
+    };
 
-    let out = compile_mcore_json(json, &CompileOptions::default())
+    let bytes = module.to_binary_bytes();
+    let out = compile_mcore_binary(&bytes, &CompileOptions::default())
         .expect("if-branch abort and general_cont must compile");
     // abort_effect(1) = 999 (ret skipped on abort)
     // abort_effect(0) = 7 + 100 = 107 (ret runs once)
@@ -345,7 +370,6 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
         ],
     );
 
-    let module = mimoid::frontend_ir::parse_frontend_core_json(json).expect("parse json");
     run_darwin_exe(&module, "i2_if", 1310);
     assert_all_7_targets_compile(&module, "i2_if");
 }

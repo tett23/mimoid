@@ -1,6 +1,6 @@
 # ADR 0011: フロントエンド非依存 mCore 入力契約（mcore-ir v1）と Emet 降下境界の分離
 
-Status: accepted
+Status: superseded [{"part":"mcore-ir v1 の JSON シリアライズ形式および compile_mcore_json","by":["docs/adr/0016-binary-mcore-ir-and-crate-api.md"],"kind":"replace"}]
 
 ## 文脈
 

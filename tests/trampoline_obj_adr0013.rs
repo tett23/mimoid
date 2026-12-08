@@ -4,7 +4,7 @@ use mimoid::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::{HandlerKind, PrimOp};
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_mcore_json};
+use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_mcore_binary};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -562,11 +562,11 @@ fn full_poc_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModule {
 
 #[test]
 fn adr0013_i1_obj_linear_and_tree_non_tail_recursion() {
-    let json = tree_and_sum_module(None).to_json_string();
+    let bin = tree_and_sum_module(None).to_binary_bytes();
 
     // Wasm baseline
     let wasm_out =
-        compile_mcore_json(&json, &CompileOptions::default()).expect("wasm compile succeeds");
+        compile_mcore_binary(&bin, &CompileOptions::default()).expect("wasm compile succeeds");
     assert!(wasm_out.stats.cps_functions_converted >= 4);
     assert!(wasm_out.stats.trampolines_lowered >= 4);
     run_node_wasm_if_available(&wasm_out.wasm, "sum_non_tail(0n)", 0);
@@ -581,8 +581,8 @@ fn adr0013_i1_obj_linear_and_tree_non_tail_recursion() {
         TargetTriple::X86_64UnknownLinuxGnu,
         TargetTriple::X86_64UnknownLinuxMusl,
     ] {
-        let out = compile_mcore_json(
-            &json,
+        let out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -594,8 +594,8 @@ fn adr0013_i1_obj_linear_and_tree_non_tail_recursion() {
     }
 
     if let Some(target) = host_native_target() {
-        let obj_out = compile_mcore_json(
-            &json,
+        let obj_out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -652,8 +652,8 @@ int main(void) {
                 }
             }
         }
-        let unknown_obj = compile_mcore_json(
-            &unknown_mod.to_json_string(),
+        let unknown_obj = compile_mcore_binary(
+            &unknown_mod.to_binary_bytes(),
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -671,9 +671,9 @@ fn adr0013_i2_obj_trampoline_perceus_drop_no_uaf_or_double_free() {
     let Some(target) = host_native_target() else {
         return;
     };
-    let json = tree_and_sum_module(None).to_json_string();
-    let obj_out = compile_mcore_json(
-        &json,
+    let bin = tree_and_sum_module(None).to_binary_bytes();
+    let obj_out = compile_mcore_binary(
+        &bin,
         &CompileOptions {
             target,
             emit: EmitKind::Obj,
@@ -795,9 +795,9 @@ int main(void) {
 
 #[test]
 fn adr0013_i3_obj_non_cps_effects_and_exe_consistency() {
-    let json = full_poc_module(None).to_json_string();
+    let bin = full_poc_module(None).to_binary_bytes();
     let wasm_out =
-        compile_mcore_json(&json, &CompileOptions::default()).expect("wasm compile succeeds");
+        compile_mcore_binary(&bin, &CompileOptions::default()).expect("wasm compile succeeds");
     run_node_wasm_if_available(&wasm_out.wasm, "sum_acc(100000n, 0n)", 5_000_050_000);
     run_node_wasm_if_available(&wasm_out.wasm, "is_even(100000n)", 1);
     run_node_wasm_if_available(&wasm_out.wasm, "state_effect(5n)", 20);
@@ -807,8 +807,8 @@ fn adr0013_i3_obj_non_cps_effects_and_exe_consistency() {
     run_node_wasm_if_available(&wasm_out.wasm, "tree_bench(10n)", 2048);
 
     if let Some(target) = host_native_target() {
-        let obj_out = compile_mcore_json(
-            &json,
+        let obj_out = compile_mcore_binary(
+            &bin,
             &CompileOptions {
                 target,
                 emit: EmitKind::Obj,
@@ -868,7 +868,7 @@ int main(void) {
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        let exe_json = full_poc_module(Some(FrontendExpr::Prim {
+        let exe_bin = full_poc_module(Some(FrontendExpr::Prim {
             op: PrimOp::Add,
             args: vec![
                 FrontendExpr::App {
@@ -883,9 +883,9 @@ int main(void) {
                 },
             ],
         }))
-        .to_json_string();
-        let exe_out = compile_mcore_json(
-            &exe_json,
+        .to_binary_bytes();
+        let exe_out = compile_mcore_binary(
+            &exe_bin,
             &CompileOptions {
                 target: TargetTriple::Aarch64AppleDarwin,
                 emit: EmitKind::Exe,

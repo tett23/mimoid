@@ -1,15 +1,16 @@
-use crate::builtins::{
-    BuiltinFnInfo, BuiltinKind, CtorInfo, ValType, default_builtins, default_ctors,
-};
-use crate::json::{JsonValue, parse_json};
+use crate::builtins::{BuiltinFnInfo, CtorInfo, ValType, default_builtins, default_ctors};
 use crate::mcore::{
-    ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, CycleMode, HandlerKind,
-    LowerError, PrimOp, Purity, infer_expr_purity,
+    CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, infer_expr_purity,
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+pub use crate::builtins::BuiltinKind;
+pub use crate::mcore::{ConstraintPred, CycleMode, HandlerKind, PrimOp, Purity};
 
 pub const MCORE_IR_SCHEMA_VERSION: u32 = 1;
+pub const MCORE_BIN_MAGIC: &[u8; 4] = b"MCOR";
+pub const MCORE_BIN_FLAGS: u16 = 0;
+pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
 
 pub type FrontendValType = ValType;
 
@@ -67,7 +68,7 @@ pub struct FrontendHandler {
     pub body: FrontendExpr,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 pub enum FrontendExpr {
     Var(String),
     IntLit(i64),
@@ -150,6 +151,399 @@ pub enum FrontendExpr {
         pred: ConstraintPred,
         body: Box<FrontendExpr>,
     },
+}
+
+impl PartialEq for FrontendExpr {
+    fn eq(&self, other: &Self) -> bool {
+        let mut stack = vec![(self, other)];
+        while let Some((lhs, rhs)) = stack.pop() {
+            match (lhs, rhs) {
+                (Self::Var(a), Self::Var(b)) | (Self::StrLit(a), Self::StrLit(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (Self::IntLit(a), Self::IntLit(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (Self::BoolLit(a), Self::BoolLit(b)) => {
+                    if a != b {
+                        return false;
+                    }
+                }
+                (Self::UnitLit, Self::UnitLit) | (Self::Erased, Self::Erased) => {}
+                (
+                    Self::Let {
+                        name: n1,
+                        value: v1,
+                        body: b1,
+                        purity: p1,
+                    },
+                    Self::Let {
+                        name: n2,
+                        value: v2,
+                        body: b2,
+                        purity: p2,
+                    },
+                ) => {
+                    if n1 != n2 || p1 != p2 {
+                        return false;
+                    }
+                    stack.push((b1, b2));
+                    stack.push((v1, v2));
+                }
+                (
+                    Self::LetThunk {
+                        name: n1,
+                        cycle_mode: m1,
+                        value: v1,
+                        body: b1,
+                    },
+                    Self::LetThunk {
+                        name: n2,
+                        cycle_mode: m2,
+                        value: v2,
+                        body: b2,
+                    },
+                ) => {
+                    if n1 != n2 || m1 != m2 {
+                        return false;
+                    }
+                    stack.push((b1, b2));
+                    stack.push((v1, v2));
+                }
+                (Self::Force(a), Self::Force(b)) | (Self::Resume(a), Self::Resume(b)) => {
+                    stack.push((a, b));
+                }
+                (
+                    Self::Join {
+                        name: n1,
+                        params: p1,
+                        body: b1,
+                        cont: c1,
+                    },
+                    Self::Join {
+                        name: n2,
+                        params: p2,
+                        body: b2,
+                        cont: c2,
+                    },
+                ) => {
+                    if n1 != n2 || p1 != p2 {
+                        return false;
+                    }
+                    stack.push((c1, c2));
+                    stack.push((b1, b2));
+                }
+                (Self::Jump { name: n1, args: a1 }, Self::Jump { name: n2, args: a2 })
+                | (
+                    Self::BuiltinCall { name: n1, args: a1 },
+                    Self::BuiltinCall { name: n2, args: a2 },
+                ) => {
+                    if n1 != n2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (Self::Prim { op: o1, args: a1 }, Self::Prim { op: o2, args: a2 }) => {
+                    if o1 != o2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (
+                    Self::MakeCon {
+                        tag: t1,
+                        ctor_name: c1,
+                        fields: f1,
+                    },
+                    Self::MakeCon {
+                        tag: t2,
+                        ctor_name: c2,
+                        fields: f2,
+                    },
+                ) => {
+                    if t1 != t2 || c1 != c2 || f1.len() != f2.len() {
+                        return false;
+                    }
+                    for (x, y) in f1.iter().zip(f2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (
+                    Self::Case {
+                        scrutinee: s1,
+                        alts: a1,
+                        default: d1,
+                    },
+                    Self::Case {
+                        scrutinee: s2,
+                        alts: a2,
+                        default: d2,
+                    },
+                ) => {
+                    if a1.len() != a2.len() {
+                        return false;
+                    }
+                    match (d1, d2) {
+                        (Some(x), Some(y)) => stack.push((x, y)),
+                        (None, None) => {}
+                        _ => return false,
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        if x.tag != y.tag || x.ctor_name != y.ctor_name || x.bindings != y.bindings
+                        {
+                            return false;
+                        }
+                        stack.push((&x.body, &y.body));
+                    }
+                    stack.push((s1, s2));
+                }
+                (
+                    Self::If {
+                        cond: c1,
+                        then_br: t1,
+                        else_br: e1,
+                    },
+                    Self::If {
+                        cond: c2,
+                        then_br: t2,
+                        else_br: e2,
+                    },
+                ) => {
+                    stack.push((e1, e2));
+                    stack.push((t1, t2));
+                    stack.push((c1, c2));
+                }
+                (
+                    Self::App {
+                        func: f1,
+                        args: a1,
+                        is_tail: t1,
+                    },
+                    Self::App {
+                        func: f2,
+                        args: a2,
+                        is_tail: t2,
+                    },
+                ) => {
+                    if f1 != f2 || t1 != t2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (
+                    Self::Closure {
+                        func: f1,
+                        captures: c1,
+                    },
+                    Self::Closure {
+                        func: f2,
+                        captures: c2,
+                    },
+                ) => {
+                    if f1 != f2 || c1.len() != c2.len() {
+                        return false;
+                    }
+                    for (x, y) in c1.iter().zip(c2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (
+                    Self::CallClosure {
+                        closure: c1,
+                        args: a1,
+                        is_tail: t1,
+                    },
+                    Self::CallClosure {
+                        closure: c2,
+                        args: a2,
+                        is_tail: t2,
+                    },
+                ) => {
+                    if t1 != t2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        stack.push((x, y));
+                    }
+                    stack.push((c1, c2));
+                }
+                (
+                    Self::Perform {
+                        eff: e1,
+                        op: o1,
+                        args: a1,
+                    },
+                    Self::Perform {
+                        eff: e2,
+                        op: o2,
+                        args: a2,
+                    },
+                ) => {
+                    if e1 != e2 || o1 != o2 || a1.len() != a2.len() {
+                        return false;
+                    }
+                    for (x, y) in a1.iter().zip(a2.iter()) {
+                        stack.push((x, y));
+                    }
+                }
+                (
+                    Self::Handle {
+                        body: b1,
+                        handlers: h1,
+                        ret: r1,
+                    },
+                    Self::Handle {
+                        body: b2,
+                        handlers: h2,
+                        ret: r2,
+                    },
+                ) => {
+                    if h1.len() != h2.len() {
+                        return false;
+                    }
+                    match (r1, r2) {
+                        (Some((v1, rb1)), Some((v2, rb2))) => {
+                            if v1 != v2 {
+                                return false;
+                            }
+                            stack.push((rb1, rb2));
+                        }
+                        (None, None) => {}
+                        _ => return false,
+                    }
+                    for (x, y) in h1.iter().zip(h2.iter()) {
+                        if x.op != y.op || x.params != y.params || x.kind != y.kind {
+                            return false;
+                        }
+                        stack.push((&x.body, &y.body));
+                    }
+                    stack.push((b1, b2));
+                }
+                (Self::Assume { pred: p1, body: b1 }, Self::Assume { pred: p2, body: b2 }) => {
+                    if p1 != p2 {
+                        return false;
+                    }
+                    stack.push((b1, b2));
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+impl Drop for FrontendExpr {
+    fn drop(&mut self) {
+        fn push_box(b: &mut Box<FrontendExpr>, work: &mut Vec<FrontendExpr>) {
+            if !matches!(**b, FrontendExpr::UnitLit) {
+                work.push(std::mem::replace(b.as_mut(), FrontendExpr::UnitLit));
+            }
+        }
+
+        fn push_children(expr: &mut FrontendExpr, work: &mut Vec<FrontendExpr>) {
+            match expr {
+                FrontendExpr::Var(_)
+                | FrontendExpr::IntLit(_)
+                | FrontendExpr::BoolLit(_)
+                | FrontendExpr::StrLit(_)
+                | FrontendExpr::UnitLit
+                | FrontendExpr::Erased => {}
+                FrontendExpr::Let { value, body, .. }
+                | FrontendExpr::LetThunk { value, body, .. } => {
+                    push_box(value, work);
+                    push_box(body, work);
+                }
+                FrontendExpr::Force(e)
+                | FrontendExpr::Resume(e)
+                | FrontendExpr::Assume { body: e, .. } => {
+                    push_box(e, work);
+                }
+                FrontendExpr::Join { body, cont, .. } => {
+                    push_box(body, work);
+                    push_box(cont, work);
+                }
+                FrontendExpr::Jump { args, .. }
+                | FrontendExpr::Prim { args, .. }
+                | FrontendExpr::App { args, .. }
+                | FrontendExpr::BuiltinCall { args, .. }
+                | FrontendExpr::Perform { args, .. } => {
+                    work.extend(std::mem::take(args));
+                }
+                FrontendExpr::MakeCon { fields, .. } => {
+                    work.extend(std::mem::take(fields));
+                }
+                FrontendExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
+                } => {
+                    push_box(scrutinee, work);
+                    for alt in std::mem::take(alts) {
+                        work.push(alt.body);
+                    }
+                    if let Some(mut d) = default.take() {
+                        push_box(&mut d, work);
+                    }
+                }
+                FrontendExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                } => {
+                    push_box(cond, work);
+                    push_box(then_br, work);
+                    push_box(else_br, work);
+                }
+                FrontendExpr::Closure { captures, .. } => {
+                    work.extend(std::mem::take(captures));
+                }
+                FrontendExpr::CallClosure { closure, args, .. } => {
+                    push_box(closure, work);
+                    work.extend(std::mem::take(args));
+                }
+                FrontendExpr::Handle {
+                    body,
+                    handlers,
+                    ret,
+                } => {
+                    push_box(body, work);
+                    for h in std::mem::take(handlers) {
+                        work.push(h.body);
+                    }
+                    if let Some((_, mut rb)) = ret.take() {
+                        push_box(&mut rb, work);
+                    }
+                }
+            }
+        }
+
+        if matches!(
+            self,
+            Self::Var(_)
+                | Self::IntLit(_)
+                | Self::BoolLit(_)
+                | Self::StrLit(_)
+                | Self::UnitLit
+                | Self::Erased
+        ) {
+            return;
+        }
+        let mut work = Vec::new();
+        push_children(self, &mut work);
+        while let Some(mut node) = work.pop() {
+            push_children(&mut node, &mut work);
+        }
+    }
 }
 
 pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
@@ -310,31 +704,10 @@ pub fn core_func_to_frontend(func: &CoreFunc) -> FrontendFunc {
 }
 
 pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, LowerError> {
-    if module.schema_version != MCORE_IR_SCHEMA_VERSION {
-        return Err(LowerError::new(format!(
-            "unsupported mcore-ir schema_version {} (expected {})",
-            module.schema_version, MCORE_IR_SCHEMA_VERSION
-        )));
-    }
+    module.validate().map_err(LowerError::new)?;
 
     let mut ctors = default_ctors();
     for c in &module.ctors {
-        if c.arity != c.field_names.len() {
-            return Err(LowerError::new(format!(
-                "ctor '{}' arity {} does not match field_names length {}",
-                c.name,
-                c.arity,
-                c.field_names.len()
-            )));
-        }
-        if c.field_types.len() != c.arity {
-            return Err(LowerError::new(format!(
-                "ctor '{}' arity {} does not match field_types length {}",
-                c.name,
-                c.arity,
-                c.field_types.len()
-            )));
-        }
         ctors.insert(
             c.name.clone(),
             CtorInfo {
@@ -359,24 +732,6 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
 
     let mut funcs = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
-        if f.param_types.len() != f.params.len() {
-            return Err(LowerError::new(format!(
-                "func '{}' params length {} does not match param_types length {}",
-                f.name,
-                f.params.len(),
-                f.param_types.len()
-            )));
-        }
-        for &idx in &f.erased_params {
-            if idx >= f.params.len() {
-                return Err(LowerError::new(format!(
-                    "func '{}' erased_params index {} out of bounds for {} params",
-                    f.name,
-                    idx,
-                    f.params.len()
-                )));
-            }
-        }
         let body = lower_frontend_expr(&f.body, &builtins)?;
         let purity = infer_expr_purity(&body);
         funcs.push(CoreFunc {
@@ -591,954 +946,1962 @@ fn lower_frontend_exprs(
     Ok(out)
 }
 
-pub fn parse_frontend_core_json(input: &str) -> Result<FrontendCoreModule, String> {
-    let root = parse_json(input).map_err(|e| e.to_string())?;
-    if !matches!(root, JsonValue::Object(_)) {
-        return Err("expected top-level JSON object for mcore-ir".to_owned());
+impl FrontendCoreModule {
+    /// Validates structural invariants of a `FrontendCoreModule`.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != MCORE_IR_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported mcore-ir schema_version {} (expected {})",
+                self.schema_version, MCORE_IR_SCHEMA_VERSION
+            ));
+        }
+
+        for c in &self.ctors {
+            if c.arity != c.field_names.len() {
+                return Err(format!(
+                    "ctor '{}' arity {} does not match field_names length {}",
+                    c.name,
+                    c.arity,
+                    c.field_names.len()
+                ));
+            }
+            if c.field_types.len() != c.arity {
+                return Err(format!(
+                    "ctor '{}' arity {} does not match field_types length {}",
+                    c.name,
+                    c.arity,
+                    c.field_types.len()
+                ));
+            }
+        }
+
+        for f in &self.funcs {
+            if f.param_types.len() != f.params.len() {
+                return Err(format!(
+                    "func '{}' params length {} does not match param_types length {}",
+                    f.name,
+                    f.params.len(),
+                    f.param_types.len()
+                ));
+            }
+            for &idx in &f.erased_params {
+                if idx >= f.params.len() {
+                    return Err(format!(
+                        "func '{}' erased_params index {} out of bounds for {} params",
+                        f.name,
+                        idx,
+                        f.params.len()
+                    ));
+                }
+            }
+            check_expr_depth(&f.body, MCORE_MAX_EXPR_DEPTH)?;
+        }
+
+        Ok(())
     }
-    let schema_version = req_u32(&root, "schema_version")?;
-    if schema_version != MCORE_IR_SCHEMA_VERSION {
+
+    /// Encodes this `FrontendCoreModule` into the deterministic `MCOR` binary format.
+    #[must_use]
+    pub fn to_binary_bytes(&self) -> Vec<u8> {
+        let mut strings = StringInterner::new();
+        if let Some(lang) = &self.source_lang {
+            strings.intern(lang);
+        }
+        for c in &self.ctors {
+            strings.intern(&c.name);
+            for fn_name in &c.field_names {
+                strings.intern(fn_name);
+            }
+        }
+        for b in &self.builtins {
+            strings.intern(&b.name);
+        }
+        for f in &self.funcs {
+            strings.intern(&f.name);
+            for p in &f.params {
+                strings.intern(p);
+            }
+            for c in &f.constraints {
+                strings.intern(c);
+            }
+            for a in &f.assumes {
+                strings.intern(constraint_pred_var(a));
+            }
+            collect_expr_strings(&f.body, &mut strings);
+        }
+
+        let mut out = Vec::new();
+        out.extend_from_slice(MCORE_BIN_MAGIC);
+        let ver = u16::try_from(self.schema_version).unwrap_or(0);
+        out.extend_from_slice(&ver.to_le_bytes());
+        out.extend_from_slice(&MCORE_BIN_FLAGS.to_le_bytes());
+
+        encode_uleb128(strings.entries.len() as u64, &mut out);
+        for s in &strings.entries {
+            encode_uleb128(s.len() as u64, &mut out);
+            out.extend_from_slice(s.as_bytes());
+        }
+
+        match &self.source_lang {
+            Some(lang) => {
+                out.push(1);
+                encode_uleb128(strings.id(lang) as u64, &mut out);
+            }
+            None => out.push(0),
+        }
+
+        encode_uleb128(self.ctors.len() as u64, &mut out);
+        for c in &self.ctors {
+            encode_uleb128(strings.id(&c.name) as u64, &mut out);
+            encode_uleb128(u64::from(c.tag), &mut out);
+            encode_uleb128(c.arity as u64, &mut out);
+            encode_str_slice(&c.field_names, &strings, &mut out);
+            encode_uleb128(c.field_types.len() as u64, &mut out);
+            for vt in &c.field_types {
+                out.push(val_type_tag(*vt));
+            }
+        }
+
+        encode_uleb128(self.builtins.len() as u64, &mut out);
+        for b in &self.builtins {
+            encode_uleb128(strings.id(&b.name) as u64, &mut out);
+            encode_uleb128(b.arity as u64, &mut out);
+            out.push(builtin_kind_tag(b.kind));
+        }
+
+        encode_uleb128(self.funcs.len() as u64, &mut out);
+        for f in &self.funcs {
+            encode_uleb128(strings.id(&f.name) as u64, &mut out);
+            out.push(u8::from(f.is_pub));
+            encode_str_slice(&f.params, &strings, &mut out);
+            encode_uleb128(f.param_types.len() as u64, &mut out);
+            for vt in &f.param_types {
+                out.push(val_type_tag(*vt));
+            }
+            out.push(val_type_tag(f.ret_type));
+            encode_str_slice(&f.constraints, &strings, &mut out);
+            encode_uleb128(f.erased_params.len() as u64, &mut out);
+            for &idx in &f.erased_params {
+                encode_uleb128(idx as u64, &mut out);
+            }
+            encode_uleb128(f.assumes.len() as u64, &mut out);
+            for pred in &f.assumes {
+                encode_constraint_pred(pred, &strings, &mut out);
+            }
+            encode_expr(&f.body, &strings, &mut out);
+        }
+
+        out
+    }
+
+    /// Decodes a `FrontendCoreModule` from `MCOR` binary bytes.
+    pub fn from_binary_bytes(bytes: &[u8]) -> Result<Self, String> {
+        parse_frontend_core_binary(bytes)
+    }
+}
+
+/// Decodes and validates a `FrontendCoreModule` from `MCOR` binary bytes.
+pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, String> {
+    if bytes.len() < 8 {
         return Err(format!(
-            "unsupported mcore-ir schema_version {schema_version} (expected {MCORE_IR_SCHEMA_VERSION})"
+            "truncated mcore-ir binary header: expected at least 8 bytes, got {}",
+            bytes.len()
         ));
     }
-    let source_lang = opt_str(&root, "source_lang")?;
-
-    let mut ctors = Vec::new();
-    for item in opt_array(&root, "ctors")? {
-        ctors.push(decode_ctor(item)?);
+    if &bytes[0..4] != MCORE_BIN_MAGIC {
+        return Err("invalid mcore-ir binary magic (expected 'MCOR')".to_owned());
+    }
+    let version = u16::from_le_bytes([bytes[4], bytes[5]]);
+    if u32::from(version) != MCORE_IR_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported mcore-ir binary schema_version {version} (expected {MCORE_IR_SCHEMA_VERSION})"
+        ));
+    }
+    let flags = u16::from_le_bytes([bytes[6], bytes[7]]);
+    if flags != MCORE_BIN_FLAGS {
+        return Err(format!(
+            "unsupported mcore-ir binary flags {flags} (expected {MCORE_BIN_FLAGS})"
+        ));
     }
 
-    let mut builtins = Vec::new();
-    for item in opt_array(&root, "builtins")? {
-        builtins.push(decode_builtin(item)?);
+    let mut cursor = BinaryCursor::new(&bytes[8..]);
+
+    let str_count = cursor.read_count()?;
+    let mut strings = Vec::with_capacity(str_count);
+    for idx in 0..str_count {
+        let len = cursor.read_count()?;
+        let slice = cursor.read_bytes(len)?;
+        let s = std::str::from_utf8(slice)
+            .map_err(|e| format!("invalid UTF-8 in mcore-ir string table entry {idx}: {e}"))?;
+        strings.push(s.to_owned());
     }
 
-    let mut funcs = Vec::new();
-    for item in opt_array(&root, "funcs")? {
-        funcs.push(decode_func(item)?);
+    let source_lang = if cursor.read_bool("source_lang")? {
+        Some(cursor.read_str(&strings)?)
+    } else {
+        None
+    };
+
+    let ctor_count = cursor.read_count()?;
+    let mut ctors = Vec::with_capacity(ctor_count);
+    for _ in 0..ctor_count {
+        let name = cursor.read_str(&strings)?;
+        let tag = cursor.read_u32()?;
+        let arity = cursor.read_usize()?;
+        let field_names = cursor.read_str_vec(&strings)?;
+        let ft_len = cursor.read_count()?;
+        let mut field_types = Vec::with_capacity(ft_len);
+        for _ in 0..ft_len {
+            field_types.push(decode_val_type(cursor.read_u8()?)?);
+        }
+        ctors.push(FrontendCtor {
+            name,
+            tag,
+            arity,
+            field_names,
+            field_types,
+        });
     }
 
-    Ok(FrontendCoreModule {
-        schema_version,
+    let builtin_count = cursor.read_count()?;
+    let mut builtins = Vec::with_capacity(builtin_count);
+    for _ in 0..builtin_count {
+        let name = cursor.read_str(&strings)?;
+        let arity = cursor.read_usize()?;
+        let kind = decode_builtin_kind(cursor.read_u8()?)?;
+        builtins.push(FrontendBuiltin { name, arity, kind });
+    }
+
+    let func_count = cursor.read_count()?;
+    let mut funcs = Vec::with_capacity(func_count);
+    for _ in 0..func_count {
+        let name = cursor.read_str(&strings)?;
+        let is_pub = cursor.read_bool("is_pub")?;
+        let params = cursor.read_str_vec(&strings)?;
+        let pt_len = cursor.read_count()?;
+        let mut param_types = Vec::with_capacity(pt_len);
+        for _ in 0..pt_len {
+            param_types.push(decode_val_type(cursor.read_u8()?)?);
+        }
+        let ret_type = decode_val_type(cursor.read_u8()?)?;
+        let constraints = cursor.read_str_vec(&strings)?;
+        let erased_len = cursor.read_count()?;
+        let mut erased_params = BTreeSet::new();
+        for _ in 0..erased_len {
+            erased_params.insert(cursor.read_usize()?);
+        }
+        let assumes_len = cursor.read_count()?;
+        let mut assumes = Vec::with_capacity(assumes_len);
+        for _ in 0..assumes_len {
+            assumes.push(decode_constraint_pred(&mut cursor, &strings)?);
+        }
+        let body = decode_expr(&mut cursor, &strings)?;
+        funcs.push(FrontendFunc {
+            name,
+            is_pub,
+            params,
+            param_types,
+            ret_type,
+            constraints,
+            erased_params,
+            assumes,
+            body,
+        });
+    }
+
+    if cursor.remaining() != 0 {
+        return Err(format!(
+            "unexpected {} trailing byte(s) in mcore-ir binary",
+            cursor.remaining()
+        ));
+    }
+
+    let module = FrontendCoreModule {
+        schema_version: u32::from(version),
         source_lang,
         ctors,
         builtins,
         funcs,
-    })
+    };
+    module.validate()?;
+    Ok(module)
 }
 
-impl FrontendCoreModule {
-    #[must_use]
-    pub fn to_json_string(&self) -> String {
-        let mut out = String::new();
-        out.push('{');
-        out.push_str("\"schema_version\":");
-        let _ = write!(out, "{}", self.schema_version);
-        out.push_str(",\"source_lang\":");
-        match &self.source_lang {
-            Some(lang) => push_json_str(&mut out, lang),
-            None => out.push_str("null"),
+struct StringInterner<'a> {
+    map: HashMap<&'a str, usize>,
+    entries: Vec<&'a str>,
+}
+
+impl<'a> StringInterner<'a> {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            entries: Vec::new(),
         }
-        out.push_str(",\"ctors\":[");
-        for (i, c) in self.ctors.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            write_ctor_json(&mut out, c);
+    }
+
+    fn intern(&mut self, s: &'a str) -> usize {
+        if let Some(&id) = self.map.get(s) {
+            return id;
         }
-        out.push_str("],\"builtins\":[");
-        for (i, b) in self.builtins.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            write_builtin_json(&mut out, b);
-        }
-        out.push_str("],\"funcs\":[");
-        for (i, f) in self.funcs.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            write_func_json(&mut out, f);
-        }
-        out.push_str("]}");
-        out
+        let id = self.entries.len();
+        self.entries.push(s);
+        self.map.insert(s, id);
+        id
+    }
+
+    fn id(&self, s: &str) -> usize {
+        self.map[s]
     }
 }
 
-fn decode_ctor(v: &JsonValue) -> Result<FrontendCtor, String> {
-    let name = req_str(v, "name")?.to_owned();
-    let tag = req_u32(v, "tag")?;
-    let arity = req_usize(v, "arity")?;
-    let field_names = req_str_array(v, "field_names")?;
-    let field_types = match v.get("field_types") {
-        Some(JsonValue::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(decode_val_type(item)?);
-            }
-            out
-        }
-        Some(_) => return Err("field 'field_types' must be an array".to_owned()),
-        None => return Err("missing field 'field_types'".to_owned()),
-    };
-    if arity != field_names.len() {
-        return Err(format!(
-            "ctor '{name}' arity {arity} does not match field_names length {}",
-            field_names.len()
-        ));
+fn constraint_pred_var(pred: &ConstraintPred) -> &str {
+    match pred {
+        ConstraintPred::GtZero(v) | ConstraintPred::GeZero(v) | ConstraintPred::NeZero(v) => v,
     }
-    if field_types.len() != arity {
-        return Err(format!(
-            "ctor '{name}' arity {arity} does not match field_types length {}",
-            field_types.len()
-        ));
-    }
-    Ok(FrontendCtor {
-        name,
-        tag,
-        arity,
-        field_names,
-        field_types,
-    })
 }
 
-fn decode_builtin(v: &JsonValue) -> Result<FrontendBuiltin, String> {
-    let name = req_str(v, "name")?.to_owned();
-    let arity = req_usize(v, "arity")?;
-    let kind = match req_str(v, "kind")? {
-        "div" => BuiltinKind::Div,
-        "stub" => BuiltinKind::Stub,
-        other => return Err(format!("invalid BuiltinKind '{other}'")),
-    };
-    Ok(FrontendBuiltin { name, arity, kind })
-}
-
-fn decode_func(v: &JsonValue) -> Result<FrontendFunc, String> {
-    let name = req_str(v, "name")?.to_owned();
-    let is_pub = req_bool(v, "is_pub")?;
-    let params = req_str_array(v, "params")?;
-    let param_types = match v.get("param_types") {
-        Some(JsonValue::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(decode_val_type(item)?);
-            }
-            out
+fn check_expr_depth(root: &FrontendExpr, max_depth: usize) -> Result<(), String> {
+    let mut stack = vec![(root, 1usize)];
+    while let Some((expr, depth)) = stack.pop() {
+        if depth > max_depth {
+            return Err(format!(
+                "mcore-ir expression nesting depth {depth} exceeds limit {max_depth}"
+            ));
         }
-        Some(_) => return Err("field 'param_types' must be an array".to_owned()),
-        None => return Err("missing field 'param_types'".to_owned()),
-    };
-    if param_types.len() != params.len() {
-        return Err(format!(
-            "func '{name}' params length {} does not match param_types length {}",
-            params.len(),
-            param_types.len()
-        ));
-    }
-    let ret_type = match v.get("ret_type") {
-        Some(val) => decode_val_type(val)?,
-        None => return Err("missing field 'ret_type'".to_owned()),
-    };
-    let constraints = match v.get("constraints") {
-        Some(JsonValue::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(
-                    item.as_str()
-                        .ok_or_else(|| "expected string in 'constraints'".to_owned())?
-                        .to_owned(),
-                );
+        let next = depth + 1;
+        match expr {
+            FrontendExpr::Var(_)
+            | FrontendExpr::IntLit(_)
+            | FrontendExpr::BoolLit(_)
+            | FrontendExpr::StrLit(_)
+            | FrontendExpr::UnitLit
+            | FrontendExpr::Erased => {}
+            FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
+                stack.push((body, next));
+                stack.push((value, next));
             }
-            out
-        }
-        Some(_) => return Err("field 'constraints' must be an array".to_owned()),
-        None => Vec::new(),
-    };
-    let erased_params = match v.get("erased_params") {
-        Some(JsonValue::Array(items)) => {
-            let mut set = BTreeSet::new();
-            for item in items {
-                let idx = json_to_usize(item)?;
-                if idx >= params.len() {
-                    return Err(format!(
-                        "func '{name}' erased_params index {idx} out of bounds"
-                    ));
+            FrontendExpr::Force(e)
+            | FrontendExpr::Resume(e)
+            | FrontendExpr::Assume { body: e, .. } => {
+                stack.push((e, next));
+            }
+            FrontendExpr::Join { body, cont, .. } => {
+                stack.push((cont, next));
+                stack.push((body, next));
+            }
+            FrontendExpr::Jump { args, .. }
+            | FrontendExpr::Prim { args, .. }
+            | FrontendExpr::App { args, .. }
+            | FrontendExpr::BuiltinCall { args, .. }
+            | FrontendExpr::Perform { args, .. } => {
+                for a in args {
+                    stack.push((a, next));
                 }
-                set.insert(idx);
             }
-            set
-        }
-        Some(_) => return Err("field 'erased_params' must be an array".to_owned()),
-        None => BTreeSet::new(),
-    };
-    let assumes = match v.get("assumes") {
-        Some(JsonValue::Array(items)) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                out.push(decode_constraint_pred(item)?);
+            FrontendExpr::MakeCon { fields, .. } => {
+                for f in fields {
+                    stack.push((f, next));
+                }
             }
-            out
-        }
-        Some(_) => return Err("field 'assumes' must be an array".to_owned()),
-        None => Vec::new(),
-    };
-    let body_val = v
-        .get("body")
-        .ok_or_else(|| "missing field 'body'".to_owned())?;
-    let body = decode_expr(body_val)?;
-    Ok(FrontendFunc {
-        name,
-        is_pub,
-        params,
-        param_types,
-        ret_type,
-        constraints,
-        erased_params,
-        assumes,
-        body,
-    })
-}
-
-fn decode_expr(v: &JsonValue) -> Result<FrontendExpr, String> {
-    let kind = req_str(v, "kind")?;
-    match kind {
-        "var" => Ok(FrontendExpr::Var(req_str(v, "name")?.to_owned())),
-        "int" => Ok(FrontendExpr::IntLit(req_i64(v, "value")?)),
-        "bool" => Ok(FrontendExpr::BoolLit(req_bool(v, "value")?)),
-        "str" => Ok(FrontendExpr::StrLit(req_str(v, "value")?.to_owned())),
-        "unit" => Ok(FrontendExpr::UnitLit),
-        "erased" => Ok(FrontendExpr::Erased),
-        "let" => {
-            let name = req_str(v, "name")?.to_owned();
-            let value = decode_expr(req_val(v, "value")?)?;
-            let body = decode_expr(req_val(v, "body")?)?;
-            let purity = match v.get("purity") {
-                None | Some(JsonValue::Null) => None,
-                Some(p) => Some(decode_purity(p)?),
-            };
-            Ok(FrontendExpr::Let {
-                name,
-                value: Box::new(value),
-                body: Box::new(body),
-                purity,
-            })
-        }
-        "let_thunk" => Ok(FrontendExpr::LetThunk {
-            name: req_str(v, "name")?.to_owned(),
-            cycle_mode: decode_cycle_mode(req_val(v, "cycle_mode")?)?,
-            value: Box::new(decode_expr(req_val(v, "value")?)?),
-            body: Box::new(decode_expr(req_val(v, "body")?)?),
-        }),
-        "force" => Ok(FrontendExpr::Force(Box::new(decode_expr(req_val(
-            v, "expr",
-        )?)?))),
-        "join" => Ok(FrontendExpr::Join {
-            name: req_str(v, "name")?.to_owned(),
-            params: req_str_array(v, "params")?,
-            body: Box::new(decode_expr(req_val(v, "body")?)?),
-            cont: Box::new(decode_expr(req_val(v, "cont")?)?),
-        }),
-        "jump" => Ok(FrontendExpr::Jump {
-            name: req_str(v, "name")?.to_owned(),
-            args: decode_expr_array(v, "args")?,
-        }),
-        "prim" => Ok(FrontendExpr::Prim {
-            op: decode_prim_op(req_val(v, "op")?)?,
-            args: decode_expr_array(v, "args")?,
-        }),
-        "make_con" => Ok(FrontendExpr::MakeCon {
-            tag: req_u32(v, "tag")?,
-            ctor_name: req_str(v, "ctor_name")?.to_owned(),
-            fields: decode_expr_array(v, "fields")?,
-        }),
-        "case" => {
-            let scrutinee = Box::new(decode_expr(req_val(v, "scrutinee")?)?);
-            let alts_arr = req_array(v, "alts")?;
-            let mut alts = Vec::with_capacity(alts_arr.len());
-            for a in alts_arr {
-                alts.push(decode_alt(a)?);
-            }
-            let default = match v.get("default") {
-                None | Some(JsonValue::Null) => None,
-                Some(d) => Some(Box::new(decode_expr(d)?)),
-            };
-            Ok(FrontendExpr::Case {
+            FrontendExpr::Case {
                 scrutinee,
                 alts,
                 default,
-            })
-        }
-        "if" => Ok(FrontendExpr::If {
-            cond: Box::new(decode_expr(req_val(v, "cond")?)?),
-            then_br: Box::new(decode_expr(req_val(v, "then")?)?),
-            else_br: Box::new(decode_expr(req_val(v, "else")?)?),
-        }),
-        "app" => Ok(FrontendExpr::App {
-            func: req_str(v, "func")?.to_owned(),
-            args: decode_expr_array(v, "args")?,
-            is_tail: req_bool(v, "is_tail")?,
-        }),
-        "builtin_call" => Ok(FrontendExpr::BuiltinCall {
-            name: req_str(v, "name")?.to_owned(),
-            args: decode_expr_array(v, "args")?,
-        }),
-        "closure" => Ok(FrontendExpr::Closure {
-            func: req_str(v, "func")?.to_owned(),
-            captures: decode_expr_array(v, "captures")?,
-        }),
-        "call_closure" => Ok(FrontendExpr::CallClosure {
-            closure: Box::new(decode_expr(req_val(v, "closure")?)?),
-            args: decode_expr_array(v, "args")?,
-            is_tail: req_bool(v, "is_tail")?,
-        }),
-        "perform" => Ok(FrontendExpr::Perform {
-            eff: opt_str(v, "eff")?,
-            op: req_str(v, "op")?.to_owned(),
-            args: decode_expr_array(v, "args")?,
-        }),
-        "handle" => {
-            let body = Box::new(decode_expr(req_val(v, "body")?)?);
-            let handlers_arr = req_array(v, "handlers")?;
-            let mut handlers = Vec::with_capacity(handlers_arr.len());
-            for h in handlers_arr {
-                handlers.push(decode_handler(h)?);
-            }
-            let ret = match v.get("ret") {
-                None | Some(JsonValue::Null) => None,
-                Some(r) => {
-                    let var = req_str(r, "var")?.to_owned();
-                    let rbody = Box::new(decode_expr(req_val(r, "body")?)?);
-                    Some((var, rbody))
+            } => {
+                if let Some(d) = default {
+                    stack.push((d, next));
                 }
-            };
-            Ok(FrontendExpr::Handle {
+                for a in alts {
+                    stack.push((&a.body, next));
+                }
+                stack.push((scrutinee, next));
+            }
+            FrontendExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push((else_br, next));
+                stack.push((then_br, next));
+                stack.push((cond, next));
+            }
+            FrontendExpr::Closure { captures, .. } => {
+                for c in captures {
+                    stack.push((c, next));
+                }
+            }
+            FrontendExpr::CallClosure { closure, args, .. } => {
+                for a in args {
+                    stack.push((a, next));
+                }
+                stack.push((closure, next));
+            }
+            FrontendExpr::Handle {
                 body,
                 handlers,
                 ret,
-            })
-        }
-        "resume" => Ok(FrontendExpr::Resume(Box::new(decode_expr(req_val(
-            v, "expr",
-        )?)?))),
-        "assume" => Ok(FrontendExpr::Assume {
-            pred: decode_constraint_pred(req_val(v, "pred")?)?,
-            body: Box::new(decode_expr(req_val(v, "body")?)?),
-        }),
-        other => Err(format!("unknown FrontendExpr kind '{other}'")),
-    }
-}
-
-fn decode_alt(v: &JsonValue) -> Result<FrontendAlt, String> {
-    Ok(FrontendAlt {
-        tag: req_u32(v, "tag")?,
-        ctor_name: req_str(v, "ctor_name")?.to_owned(),
-        bindings: req_str_array(v, "bindings")?,
-        body: decode_expr(req_val(v, "body")?)?,
-    })
-}
-
-fn decode_handler(v: &JsonValue) -> Result<FrontendHandler, String> {
-    Ok(FrontendHandler {
-        op: req_str(v, "op")?.to_owned(),
-        params: req_str_array(v, "params")?,
-        kind: decode_handler_kind(req_val(v, "kind")?)?,
-        body: decode_expr(req_val(v, "body")?)?,
-    })
-}
-
-fn decode_expr_array(v: &JsonValue, key: &str) -> Result<Vec<FrontendExpr>, String> {
-    let arr = req_array(v, key)?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        out.push(decode_expr(item)?);
-    }
-    Ok(out)
-}
-
-fn decode_val_type(v: &JsonValue) -> Result<ValType, String> {
-    let s = v
-        .as_str()
-        .ok_or_else(|| "expected string for ValType".to_owned())?;
-    match s {
-        "scalar" => Ok(ValType::Scalar),
-        "heap_ptr" => Ok(ValType::HeapPtr),
-        "small_int" => Ok(ValType::SmallInt),
-        "unknown" => Ok(ValType::Unknown),
-        other => Err(format!("invalid ValType '{other}'")),
-    }
-}
-
-fn decode_prim_op(v: &JsonValue) -> Result<PrimOp, String> {
-    let s = v
-        .as_str()
-        .ok_or_else(|| "expected string for PrimOp".to_owned())?;
-    match s {
-        "add" => Ok(PrimOp::Add),
-        "sub" => Ok(PrimOp::Sub),
-        "mul" => Ok(PrimOp::Mul),
-        "div" => Ok(PrimOp::Div),
-        "mod" => Ok(PrimOp::Mod),
-        "neg" => Ok(PrimOp::Neg),
-        "eq" => Ok(PrimOp::Eq),
-        "ne" => Ok(PrimOp::Ne),
-        "lt" => Ok(PrimOp::Lt),
-        "le" => Ok(PrimOp::Le),
-        "gt" => Ok(PrimOp::Gt),
-        "ge" => Ok(PrimOp::Ge),
-        "append" => Ok(PrimOp::Append),
-        "str_eq" => Ok(PrimOp::StrEq),
-        other => Err(format!("invalid PrimOp '{other}'")),
-    }
-}
-
-fn decode_constraint_pred(v: &JsonValue) -> Result<ConstraintPred, String> {
-    let kind = req_str(v, "kind")?;
-    let var = req_str(v, "var")?.to_owned();
-    match kind {
-        "gt_zero" => Ok(ConstraintPred::GtZero(var)),
-        "ge_zero" => Ok(ConstraintPred::GeZero(var)),
-        "ne_zero" => Ok(ConstraintPred::NeZero(var)),
-        other => Err(format!("invalid ConstraintPred kind '{other}'")),
-    }
-}
-
-fn decode_handler_kind(v: &JsonValue) -> Result<HandlerKind, String> {
-    let s = v
-        .as_str()
-        .ok_or_else(|| "expected string for HandlerKind".to_owned())?;
-    match s {
-        "tail_resumptive" => Ok(HandlerKind::TailResumptive),
-        "abortive" => Ok(HandlerKind::Abortive),
-        "general_cont" => Ok(HandlerKind::GeneralCont),
-        other => Err(format!("invalid HandlerKind '{other}'")),
-    }
-}
-
-fn decode_cycle_mode(v: &JsonValue) -> Result<CycleMode, String> {
-    let s = v
-        .as_str()
-        .ok_or_else(|| "expected string for CycleMode".to_owned())?;
-    match s {
-        "strict_cycle_error" => Ok(CycleMode::StrictCycleError),
-        "blackhole" => Ok(CycleMode::Blackhole),
-        other => Err(format!("invalid CycleMode '{other}'")),
-    }
-}
-
-fn decode_purity(v: &JsonValue) -> Result<Purity, String> {
-    let s = v
-        .as_str()
-        .ok_or_else(|| "expected string for Purity".to_owned())?;
-    match s {
-        "total_pure" => Ok(Purity::TotalPure),
-        "partial_pure" => Ok(Purity::PartialPure),
-        "read_only_effect" => Ok(Purity::ReadOnlyEffect),
-        "mut_or_host_effect" => Ok(Purity::MutOrHostEffect),
-        other => Err(format!("invalid Purity '{other}'")),
-    }
-}
-
-fn req_val<'a>(v: &'a JsonValue, key: &str) -> Result<&'a JsonValue, String> {
-    v.get(key)
-        .ok_or_else(|| format!("missing required field '{key}'"))
-}
-
-fn req_str<'a>(v: &'a JsonValue, key: &str) -> Result<&'a str, String> {
-    req_val(v, key)?
-        .as_str()
-        .ok_or_else(|| format!("field '{key}' must be a string"))
-}
-
-fn opt_str(v: &JsonValue, key: &str) -> Result<Option<String>, String> {
-    match v.get(key) {
-        None | Some(JsonValue::Null) => Ok(None),
-        Some(JsonValue::Str(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(format!("field '{key}' must be a string or null")),
-    }
-}
-
-fn req_bool(v: &JsonValue, key: &str) -> Result<bool, String> {
-    req_val(v, key)?
-        .as_bool()
-        .ok_or_else(|| format!("field '{key}' must be a boolean"))
-}
-
-fn req_u32(v: &JsonValue, key: &str) -> Result<u32, String> {
-    match req_val(v, key)? {
-        JsonValue::Num(n) => n
-            .parse::<u32>()
-            .map_err(|_| format!("field '{key}' must be an unsigned 32-bit integer, got '{n}'")),
-        _ => Err(format!("field '{key}' must be an integer")),
-    }
-}
-
-fn req_i64(v: &JsonValue, key: &str) -> Result<i64, String> {
-    match req_val(v, key)? {
-        JsonValue::Num(n) => n
-            .parse::<i64>()
-            .map_err(|_| format!("field '{key}' must be a 64-bit integer, got '{n}'")),
-        _ => Err(format!("field '{key}' must be an integer")),
-    }
-}
-
-fn json_to_usize(v: &JsonValue) -> Result<usize, String> {
-    match v {
-        JsonValue::Num(n) => n
-            .parse::<usize>()
-            .map_err(|_| format!("expected non-negative integer, got '{n}'")),
-        _ => Err("expected non-negative integer".to_owned()),
-    }
-}
-
-fn req_usize(v: &JsonValue, key: &str) -> Result<usize, String> {
-    match req_val(v, key)? {
-        JsonValue::Num(n) => n
-            .parse::<usize>()
-            .map_err(|_| format!("field '{key}' must be a non-negative integer, got '{n}'")),
-        _ => Err(format!("field '{key}' must be an integer")),
-    }
-}
-
-fn req_array<'a>(v: &'a JsonValue, key: &str) -> Result<&'a [JsonValue], String> {
-    req_val(v, key)?
-        .as_array()
-        .ok_or_else(|| format!("field '{key}' must be an array"))
-}
-
-fn opt_array<'a>(v: &'a JsonValue, key: &str) -> Result<&'a [JsonValue], String> {
-    match v.get(key) {
-        None | Some(JsonValue::Null) => Ok(&[]),
-        Some(JsonValue::Array(arr)) => Ok(arr.as_slice()),
-        Some(_) => Err(format!("field '{key}' must be an array")),
-    }
-}
-
-fn req_str_array(v: &JsonValue, key: &str) -> Result<Vec<String>, String> {
-    let arr = req_array(v, key)?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        out.push(
-            item.as_str()
-                .ok_or_else(|| format!("expected string in array '{key}'"))?
-                .to_owned(),
-        );
-    }
-    Ok(out)
-}
-
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+            } => {
+                if let Some((_, rb)) = ret {
+                    stack.push((rb, next));
+                }
+                for h in handlers {
+                    stack.push((&h.body, next));
+                }
+                stack.push((body, next));
             }
-            c => out.push(c),
         }
     }
-    out.push('"');
+    Ok(())
 }
 
-fn push_str_array(out: &mut String, items: &[String]) {
-    out.push('[');
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
+fn collect_expr_strings<'a>(root: &'a FrontendExpr, strings: &mut StringInterner<'a>) {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            FrontendExpr::Var(s) | FrontendExpr::StrLit(s) => {
+                strings.intern(s);
+            }
+            FrontendExpr::IntLit(_)
+            | FrontendExpr::BoolLit(_)
+            | FrontendExpr::UnitLit
+            | FrontendExpr::Erased => {}
+            FrontendExpr::Let {
+                name, value, body, ..
+            }
+            | FrontendExpr::LetThunk {
+                name, value, body, ..
+            } => {
+                strings.intern(name);
+                stack.push(body);
+                stack.push(value);
+            }
+            FrontendExpr::Force(e) | FrontendExpr::Resume(e) => {
+                stack.push(e);
+            }
+            FrontendExpr::Join {
+                name,
+                params,
+                body,
+                cont,
+            } => {
+                strings.intern(name);
+                for p in params {
+                    strings.intern(p);
+                }
+                stack.push(cont);
+                stack.push(body);
+            }
+            FrontendExpr::Jump { name, args } | FrontendExpr::BuiltinCall { name, args } => {
+                strings.intern(name);
+                for a in args.iter().rev() {
+                    stack.push(a);
+                }
+            }
+            FrontendExpr::Prim { args, .. } => {
+                for a in args.iter().rev() {
+                    stack.push(a);
+                }
+            }
+            FrontendExpr::MakeCon {
+                ctor_name, fields, ..
+            } => {
+                strings.intern(ctor_name);
+                for f in fields.iter().rev() {
+                    stack.push(f);
+                }
+            }
+            FrontendExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+                for a in alts.iter().rev() {
+                    strings.intern(&a.ctor_name);
+                    for b in &a.bindings {
+                        strings.intern(b);
+                    }
+                    stack.push(&a.body);
+                }
+                stack.push(scrutinee);
+            }
+            FrontendExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(else_br);
+                stack.push(then_br);
+                stack.push(cond);
+            }
+            FrontendExpr::App { func, args, .. } => {
+                strings.intern(func);
+                for a in args.iter().rev() {
+                    stack.push(a);
+                }
+            }
+            FrontendExpr::Closure { func, captures } => {
+                strings.intern(func);
+                for c in captures.iter().rev() {
+                    stack.push(c);
+                }
+            }
+            FrontendExpr::CallClosure { closure, args, .. } => {
+                for a in args.iter().rev() {
+                    stack.push(a);
+                }
+                stack.push(closure);
+            }
+            FrontendExpr::Perform { eff, op, args } => {
+                if let Some(e) = eff {
+                    strings.intern(e);
+                }
+                strings.intern(op);
+                for a in args.iter().rev() {
+                    stack.push(a);
+                }
+            }
+            FrontendExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                if let Some((v, rb)) = ret {
+                    strings.intern(v);
+                    stack.push(rb);
+                }
+                for h in handlers.iter().rev() {
+                    strings.intern(&h.op);
+                    for p in &h.params {
+                        strings.intern(p);
+                    }
+                    stack.push(&h.body);
+                }
+                stack.push(body);
+            }
+            FrontendExpr::Assume { pred, body } => {
+                strings.intern(constraint_pred_var(pred));
+                stack.push(body);
+            }
         }
-        push_json_str(out, item);
     }
-    out.push(']');
 }
 
-fn val_type_str(vt: ValType) -> &'static str {
+fn encode_uleb128(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(byte);
+            break;
+        }
+        out.push(byte | 0x80);
+    }
+}
+
+const fn zigzag_encode(v: i64) -> u64 {
+    ((v << 1) ^ (v >> 63)) as u64
+}
+
+const fn zigzag_decode(v: u64) -> i64 {
+    ((v >> 1) as i64) ^ (-((v & 1) as i64))
+}
+
+fn encode_str_slice(slice: &[String], strings: &StringInterner<'_>, out: &mut Vec<u8>) {
+    encode_uleb128(slice.len() as u64, out);
+    for s in slice {
+        encode_uleb128(strings.id(s) as u64, out);
+    }
+}
+
+const fn val_type_tag(vt: FrontendValType) -> u8 {
     match vt {
-        ValType::Scalar => "scalar",
-        ValType::HeapPtr => "heap_ptr",
-        ValType::SmallInt => "small_int",
-        ValType::Unknown => "unknown",
+        FrontendValType::Scalar => 0,
+        FrontendValType::HeapPtr => 1,
+        FrontendValType::SmallInt => 2,
+        FrontendValType::Unknown => 3,
     }
 }
 
-fn prim_op_str(op: PrimOp) -> &'static str {
-    match op {
-        PrimOp::Add => "add",
-        PrimOp::Sub => "sub",
-        PrimOp::Mul => "mul",
-        PrimOp::Div => "div",
-        PrimOp::Mod => "mod",
-        PrimOp::Neg => "neg",
-        PrimOp::Eq => "eq",
-        PrimOp::Ne => "ne",
-        PrimOp::Lt => "lt",
-        PrimOp::Le => "le",
-        PrimOp::Gt => "gt",
-        PrimOp::Ge => "ge",
-        PrimOp::Append => "append",
-        PrimOp::StrEq => "str_eq",
+fn decode_val_type(tag: u8) -> Result<FrontendValType, String> {
+    match tag {
+        0 => Ok(FrontendValType::Scalar),
+        1 => Ok(FrontendValType::HeapPtr),
+        2 => Ok(FrontendValType::SmallInt),
+        3 => Ok(FrontendValType::Unknown),
+        _ => Err(format!("invalid ValType tag {tag}")),
     }
 }
 
-fn handler_kind_str(k: HandlerKind) -> &'static str {
-    match k {
-        HandlerKind::TailResumptive => "tail_resumptive",
-        HandlerKind::Abortive => "abortive",
-        HandlerKind::GeneralCont => "general_cont",
+const fn builtin_kind_tag(kind: BuiltinKind) -> u8 {
+    match kind {
+        BuiltinKind::Div => 0,
+        BuiltinKind::Stub => 1,
     }
 }
 
-fn cycle_mode_str(m: CycleMode) -> &'static str {
-    match m {
-        CycleMode::StrictCycleError => "strict_cycle_error",
-        CycleMode::Blackhole => "blackhole",
+fn decode_builtin_kind(tag: u8) -> Result<BuiltinKind, String> {
+    match tag {
+        0 => Ok(BuiltinKind::Div),
+        1 => Ok(BuiltinKind::Stub),
+        _ => Err(format!("invalid BuiltinKind tag {tag}")),
     }
 }
 
-fn purity_str(p: Purity) -> &'static str {
+const fn purity_tag(p: Purity) -> u8 {
     match p {
-        Purity::TotalPure => "total_pure",
-        Purity::PartialPure => "partial_pure",
-        Purity::ReadOnlyEffect => "read_only_effect",
-        Purity::MutOrHostEffect => "mut_or_host_effect",
+        Purity::TotalPure => 0,
+        Purity::PartialPure => 1,
+        Purity::ReadOnlyEffect => 2,
+        Purity::MutOrHostEffect => 3,
     }
 }
 
-fn write_ctor_json(out: &mut String, c: &FrontendCtor) {
-    out.push_str("{\"name\":");
-    push_json_str(out, &c.name);
-    let _ = write!(
-        out,
-        ",\"tag\":{},\"arity\":{},\"field_names\":",
-        c.tag, c.arity
-    );
-    push_str_array(out, &c.field_names);
-    out.push_str(",\"field_types\":[");
-    for (i, vt) in c.field_types.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_str(out, val_type_str(*vt));
+fn decode_purity(tag: u8) -> Result<Purity, String> {
+    match tag {
+        0 => Ok(Purity::TotalPure),
+        1 => Ok(Purity::PartialPure),
+        2 => Ok(Purity::ReadOnlyEffect),
+        3 => Ok(Purity::MutOrHostEffect),
+        _ => Err(format!("invalid Purity tag {tag}")),
     }
-    out.push_str("]}");
 }
 
-fn write_builtin_json(out: &mut String, b: &FrontendBuiltin) {
-    out.push_str("{\"name\":");
-    push_json_str(out, &b.name);
-    let kind_str = match b.kind {
-        BuiltinKind::Div => "div",
-        BuiltinKind::Stub => "stub",
-    };
-    let _ = write!(out, ",\"arity\":{},\"kind\":", b.arity);
-    push_json_str(out, kind_str);
-    out.push('}');
+const fn cycle_mode_tag(mode: CycleMode) -> u8 {
+    match mode {
+        CycleMode::StrictCycleError => 0,
+        CycleMode::Blackhole => 1,
+    }
 }
 
-fn write_constraint_pred_json(out: &mut String, p: &ConstraintPred) {
-    let (kind, var) = match p {
-        ConstraintPred::GtZero(v) => ("gt_zero", v),
-        ConstraintPred::GeZero(v) => ("ge_zero", v),
-        ConstraintPred::NeZero(v) => ("ne_zero", v),
-    };
-    out.push_str("{\"kind\":");
-    push_json_str(out, kind);
-    out.push_str(",\"var\":");
-    push_json_str(out, var);
-    out.push('}');
+fn decode_cycle_mode(tag: u8) -> Result<CycleMode, String> {
+    match tag {
+        0 => Ok(CycleMode::StrictCycleError),
+        1 => Ok(CycleMode::Blackhole),
+        _ => Err(format!("invalid CycleMode tag {tag}")),
+    }
 }
 
-fn write_func_json(out: &mut String, f: &FrontendFunc) {
-    out.push_str("{\"name\":");
-    push_json_str(out, &f.name);
-    let _ = write!(out, ",\"is_pub\":{},\"params\":", f.is_pub);
-    push_str_array(out, &f.params);
-    out.push_str(",\"param_types\":[");
-    for (i, vt) in f.param_types.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        push_json_str(out, val_type_str(*vt));
+const fn handler_kind_tag(kind: HandlerKind) -> u8 {
+    match kind {
+        HandlerKind::TailResumptive => 0,
+        HandlerKind::Abortive => 1,
+        HandlerKind::GeneralCont => 2,
     }
-    out.push_str("],\"ret_type\":");
-    push_json_str(out, val_type_str(f.ret_type));
-    out.push_str(",\"constraints\":");
-    push_str_array(out, &f.constraints);
-    out.push_str(",\"erased_params\":[");
-    for (i, idx) in f.erased_params.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{idx}");
-    }
-    out.push_str("],\"assumes\":[");
-    for (i, a) in f.assumes.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        write_constraint_pred_json(out, a);
-    }
-    out.push_str("],\"body\":");
-    write_expr_json(out, &f.body);
-    out.push('}');
 }
 
-fn write_expr_array_json(out: &mut String, exprs: &[FrontendExpr]) {
-    out.push('[');
-    for (i, e) in exprs.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        write_expr_json(out, e);
+fn decode_handler_kind(tag: u8) -> Result<HandlerKind, String> {
+    match tag {
+        0 => Ok(HandlerKind::TailResumptive),
+        1 => Ok(HandlerKind::Abortive),
+        2 => Ok(HandlerKind::GeneralCont),
+        _ => Err(format!("invalid HandlerKind tag {tag}")),
     }
-    out.push(']');
 }
 
-fn write_expr_json(out: &mut String, expr: &FrontendExpr) {
-    match expr {
-        FrontendExpr::Var(name) => {
-            out.push_str("{\"kind\":\"var\",\"name\":");
-            push_json_str(out, name);
-            out.push('}');
+const fn prim_op_tag(op: PrimOp) -> u8 {
+    match op {
+        PrimOp::Add => 0,
+        PrimOp::Sub => 1,
+        PrimOp::Mul => 2,
+        PrimOp::Div => 3,
+        PrimOp::Mod => 4,
+        PrimOp::Neg => 5,
+        PrimOp::Eq => 6,
+        PrimOp::Ne => 7,
+        PrimOp::Lt => 8,
+        PrimOp::Le => 9,
+        PrimOp::Gt => 10,
+        PrimOp::Ge => 11,
+        PrimOp::Append => 12,
+        PrimOp::StrEq => 13,
+    }
+}
+
+fn decode_prim_op(tag: u8) -> Result<PrimOp, String> {
+    match tag {
+        0 => Ok(PrimOp::Add),
+        1 => Ok(PrimOp::Sub),
+        2 => Ok(PrimOp::Mul),
+        3 => Ok(PrimOp::Div),
+        4 => Ok(PrimOp::Mod),
+        5 => Ok(PrimOp::Neg),
+        6 => Ok(PrimOp::Eq),
+        7 => Ok(PrimOp::Ne),
+        8 => Ok(PrimOp::Lt),
+        9 => Ok(PrimOp::Le),
+        10 => Ok(PrimOp::Gt),
+        11 => Ok(PrimOp::Ge),
+        12 => Ok(PrimOp::Append),
+        13 => Ok(PrimOp::StrEq),
+        _ => Err(format!("invalid PrimOp tag {tag}")),
+    }
+}
+
+fn encode_constraint_pred(pred: &ConstraintPred, strings: &StringInterner<'_>, out: &mut Vec<u8>) {
+    match pred {
+        ConstraintPred::GtZero(v) => {
+            out.push(0);
+            encode_uleb128(strings.id(v) as u64, out);
         }
-        FrontendExpr::IntLit(v) => {
-            let _ = write!(out, "{{\"kind\":\"int\",\"value\":{v}}}");
+        ConstraintPred::GeZero(v) => {
+            out.push(1);
+            encode_uleb128(strings.id(v) as u64, out);
         }
-        FrontendExpr::BoolLit(b) => {
-            let _ = write!(out, "{{\"kind\":\"bool\",\"value\":{b}}}");
+        ConstraintPred::NeZero(v) => {
+            out.push(2);
+            encode_uleb128(strings.id(v) as u64, out);
         }
-        FrontendExpr::StrLit(s) => {
-            out.push_str("{\"kind\":\"str\",\"value\":");
-            push_json_str(out, s);
-            out.push('}');
-        }
-        FrontendExpr::UnitLit => {
-            out.push_str("{\"kind\":\"unit\"}");
-        }
-        FrontendExpr::Erased => {
-            out.push_str("{\"kind\":\"erased\"}");
-        }
-        FrontendExpr::Let {
-            name,
-            value,
-            body,
-            purity,
-        } => {
-            out.push_str("{\"kind\":\"let\",\"name\":");
-            push_json_str(out, name);
-            out.push_str(",\"value\":");
-            write_expr_json(out, value);
-            out.push_str(",\"body\":");
-            write_expr_json(out, body);
-            out.push_str(",\"purity\":");
-            match purity {
-                Some(p) => push_json_str(out, purity_str(*p)),
-                None => out.push_str("null"),
+    }
+}
+
+fn decode_constraint_pred(
+    cursor: &mut BinaryCursor<'_>,
+    strings: &[String],
+) -> Result<ConstraintPred, String> {
+    let tag = cursor.read_u8()?;
+    let var = cursor.read_str(strings)?;
+    match tag {
+        0 => Ok(ConstraintPred::GtZero(var)),
+        1 => Ok(ConstraintPred::GeZero(var)),
+        2 => Ok(ConstraintPred::NeZero(var)),
+        _ => Err(format!("invalid ConstraintPred tag {tag}")),
+    }
+}
+
+enum EncodeWork<'a> {
+    Expr(&'a FrontendExpr),
+    Byte(u8),
+    Str(&'a str),
+    Alt(&'a FrontendAlt),
+    Handler(&'a FrontendHandler),
+}
+
+fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, out: &mut Vec<u8>) {
+    let mut stack = vec![EncodeWork::Expr(root)];
+    while let Some(item) = stack.pop() {
+        match item {
+            EncodeWork::Byte(b) => out.push(b),
+            EncodeWork::Str(s) => encode_uleb128(strings.id(s) as u64, out),
+            EncodeWork::Alt(a) => {
+                encode_uleb128(u64::from(a.tag), out);
+                encode_uleb128(strings.id(&a.ctor_name) as u64, out);
+                encode_str_slice(&a.bindings, strings, out);
+                stack.push(EncodeWork::Expr(&a.body));
             }
-            out.push('}');
-        }
-        FrontendExpr::LetThunk {
-            name,
-            cycle_mode,
-            value,
-            body,
-        } => {
-            out.push_str("{\"kind\":\"let_thunk\",\"name\":");
-            push_json_str(out, name);
-            out.push_str(",\"cycle_mode\":");
-            push_json_str(out, cycle_mode_str(*cycle_mode));
-            out.push_str(",\"value\":");
-            write_expr_json(out, value);
-            out.push_str(",\"body\":");
-            write_expr_json(out, body);
-            out.push('}');
-        }
-        FrontendExpr::Force(e) => {
-            out.push_str("{\"kind\":\"force\",\"expr\":");
-            write_expr_json(out, e);
-            out.push('}');
-        }
-        FrontendExpr::Join {
-            name,
-            params,
-            body,
-            cont,
-        } => {
-            out.push_str("{\"kind\":\"join\",\"name\":");
-            push_json_str(out, name);
-            out.push_str(",\"params\":");
-            push_str_array(out, params);
-            out.push_str(",\"body\":");
-            write_expr_json(out, body);
-            out.push_str(",\"cont\":");
-            write_expr_json(out, cont);
-            out.push('}');
-        }
-        FrontendExpr::Jump { name, args } => {
-            out.push_str("{\"kind\":\"jump\",\"name\":");
-            push_json_str(out, name);
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            out.push('}');
-        }
-        FrontendExpr::Prim { op, args } => {
-            out.push_str("{\"kind\":\"prim\",\"op\":");
-            push_json_str(out, prim_op_str(*op));
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            out.push('}');
-        }
-        FrontendExpr::MakeCon {
-            tag,
-            ctor_name,
-            fields,
-        } => {
-            let _ = write!(out, "{{\"kind\":\"make_con\",\"tag\":{tag},\"ctor_name\":");
-            push_json_str(out, ctor_name);
-            out.push_str(",\"fields\":");
-            write_expr_array_json(out, fields);
-            out.push('}');
-        }
-        FrontendExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            out.push_str("{\"kind\":\"case\",\"scrutinee\":");
-            write_expr_json(out, scrutinee);
-            out.push_str(",\"alts\":[");
-            for (i, a) in alts.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
+            EncodeWork::Handler(h) => {
+                encode_uleb128(strings.id(&h.op) as u64, out);
+                encode_str_slice(&h.params, strings, out);
+                out.push(handler_kind_tag(h.kind));
+                stack.push(EncodeWork::Expr(&h.body));
+            }
+            EncodeWork::Expr(expr) => match expr {
+                FrontendExpr::Var(v) => {
+                    out.push(0);
+                    encode_uleb128(strings.id(v) as u64, out);
                 }
-                let _ = write!(out, "{{\"tag\":{},\"ctor_name\":", a.tag);
-                push_json_str(out, &a.ctor_name);
-                out.push_str(",\"bindings\":");
-                push_str_array(out, &a.bindings);
-                out.push_str(",\"body\":");
-                write_expr_json(out, &a.body);
-                out.push('}');
-            }
-            out.push_str("],\"default\":");
-            match default {
-                Some(d) => write_expr_json(out, d),
-                None => out.push_str("null"),
-            }
-            out.push('}');
-        }
-        FrontendExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            out.push_str("{\"kind\":\"if\",\"cond\":");
-            write_expr_json(out, cond);
-            out.push_str(",\"then\":");
-            write_expr_json(out, then_br);
-            out.push_str(",\"else\":");
-            write_expr_json(out, else_br);
-            out.push('}');
-        }
-        FrontendExpr::App {
-            func,
-            args,
-            is_tail,
-        } => {
-            out.push_str("{\"kind\":\"app\",\"func\":");
-            push_json_str(out, func);
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            let _ = write!(out, ",\"is_tail\":{is_tail}}}");
-        }
-        FrontendExpr::BuiltinCall { name, args } => {
-            out.push_str("{\"kind\":\"builtin_call\",\"name\":");
-            push_json_str(out, name);
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            out.push('}');
-        }
-        FrontendExpr::Closure { func, captures } => {
-            out.push_str("{\"kind\":\"closure\",\"func\":");
-            push_json_str(out, func);
-            out.push_str(",\"captures\":");
-            write_expr_array_json(out, captures);
-            out.push('}');
-        }
-        FrontendExpr::CallClosure {
-            closure,
-            args,
-            is_tail,
-        } => {
-            out.push_str("{\"kind\":\"call_closure\",\"closure\":");
-            write_expr_json(out, closure);
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            let _ = write!(out, ",\"is_tail\":{is_tail}}}");
-        }
-        FrontendExpr::Perform { eff, op, args } => {
-            out.push_str("{\"kind\":\"perform\",\"eff\":");
-            match eff {
-                Some(e) => push_json_str(out, e),
-                None => out.push_str("null"),
-            }
-            out.push_str(",\"op\":");
-            push_json_str(out, op);
-            out.push_str(",\"args\":");
-            write_expr_array_json(out, args);
-            out.push('}');
-        }
-        FrontendExpr::Handle {
-            body,
-            handlers,
-            ret,
-        } => {
-            out.push_str("{\"kind\":\"handle\",\"body\":");
-            write_expr_json(out, body);
-            out.push_str(",\"handlers\":[");
-            for (i, h) in handlers.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
+                FrontendExpr::IntLit(n) => {
+                    out.push(1);
+                    encode_uleb128(zigzag_encode(*n), out);
                 }
-                out.push_str("{\"op\":");
-                push_json_str(out, &h.op);
-                out.push_str(",\"params\":");
-                push_str_array(out, &h.params);
-                out.push_str(",\"kind\":");
-                push_json_str(out, handler_kind_str(h.kind));
-                out.push_str(",\"body\":");
-                write_expr_json(out, &h.body);
-                out.push('}');
-            }
-            out.push_str("],\"ret\":");
-            match ret {
-                Some((v, rbody)) => {
-                    out.push_str("{\"var\":");
-                    push_json_str(out, v);
-                    out.push_str(",\"body\":");
-                    write_expr_json(out, rbody);
-                    out.push('}');
+                FrontendExpr::BoolLit(b) => {
+                    out.push(2);
+                    out.push(u8::from(*b));
                 }
-                None => out.push_str("null"),
+                FrontendExpr::StrLit(s) => {
+                    out.push(3);
+                    encode_uleb128(strings.id(s) as u64, out);
+                }
+                FrontendExpr::UnitLit => out.push(4),
+                FrontendExpr::Erased => out.push(5),
+                FrontendExpr::Let {
+                    name,
+                    value,
+                    body,
+                    purity,
+                } => {
+                    out.push(6);
+                    encode_uleb128(strings.id(name) as u64, out);
+                    match purity {
+                        Some(p) => {
+                            out.push(1);
+                            out.push(purity_tag(*p));
+                        }
+                        None => out.push(0),
+                    }
+                    stack.push(EncodeWork::Expr(body));
+                    stack.push(EncodeWork::Expr(value));
+                }
+                FrontendExpr::LetThunk {
+                    name,
+                    cycle_mode,
+                    value,
+                    body,
+                } => {
+                    out.push(7);
+                    encode_uleb128(strings.id(name) as u64, out);
+                    out.push(cycle_mode_tag(*cycle_mode));
+                    stack.push(EncodeWork::Expr(body));
+                    stack.push(EncodeWork::Expr(value));
+                }
+                FrontendExpr::Force(e) => {
+                    out.push(8);
+                    stack.push(EncodeWork::Expr(e));
+                }
+                FrontendExpr::Join {
+                    name,
+                    params,
+                    body,
+                    cont,
+                } => {
+                    out.push(9);
+                    encode_uleb128(strings.id(name) as u64, out);
+                    encode_str_slice(params, strings, out);
+                    stack.push(EncodeWork::Expr(cont));
+                    stack.push(EncodeWork::Expr(body));
+                }
+                FrontendExpr::Jump { name, args } => {
+                    out.push(10);
+                    encode_uleb128(strings.id(name) as u64, out);
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                }
+                FrontendExpr::Prim { op, args } => {
+                    out.push(11);
+                    out.push(prim_op_tag(*op));
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                }
+                FrontendExpr::MakeCon {
+                    tag,
+                    ctor_name,
+                    fields,
+                } => {
+                    out.push(12);
+                    encode_uleb128(u64::from(*tag), out);
+                    encode_uleb128(strings.id(ctor_name) as u64, out);
+                    encode_uleb128(fields.len() as u64, out);
+                    for f in fields.iter().rev() {
+                        stack.push(EncodeWork::Expr(f));
+                    }
+                }
+                FrontendExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
+                } => {
+                    out.push(13);
+                    match default {
+                        Some(d) => {
+                            stack.push(EncodeWork::Expr(d));
+                            stack.push(EncodeWork::Byte(1));
+                        }
+                        None => stack.push(EncodeWork::Byte(0)),
+                    }
+                    for a in alts.iter().rev() {
+                        stack.push(EncodeWork::Alt(a));
+                    }
+                    // Write alts_count right after scrutinee completes: encode_expr writes pre-order,
+                    // so we encode alts_count via a tiny helper work item? Actually we can push Uleb!
+                    //Wait: pushing Uleb directly works if EncodeWork has Uleb, or encode alts_count before scrutinee!
+                    // Let's keep alts_count before scrutinee? No, let's check: putting alts_count before scrutinee avoids needing a Uleb variant, OR adding Uleb(usize) is 1 line!
+                    // Actually, putting `alts.len()` right here (before `scrutinee`) makes encoding & decoding symmetric and avoids any extra stack item!
+                    encode_uleb128(alts.len() as u64, out);
+                    stack.push(EncodeWork::Expr(scrutinee));
+                }
+                FrontendExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                } => {
+                    out.push(14);
+                    stack.push(EncodeWork::Expr(else_br));
+                    stack.push(EncodeWork::Expr(then_br));
+                    stack.push(EncodeWork::Expr(cond));
+                }
+                FrontendExpr::App {
+                    func,
+                    args,
+                    is_tail,
+                } => {
+                    out.push(15);
+                    encode_uleb128(strings.id(func) as u64, out);
+                    out.push(u8::from(*is_tail));
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                }
+                FrontendExpr::BuiltinCall { name, args } => {
+                    out.push(16);
+                    encode_uleb128(strings.id(name) as u64, out);
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                }
+                FrontendExpr::Closure { func, captures } => {
+                    out.push(17);
+                    encode_uleb128(strings.id(func) as u64, out);
+                    encode_uleb128(captures.len() as u64, out);
+                    for c in captures.iter().rev() {
+                        stack.push(EncodeWork::Expr(c));
+                    }
+                }
+                FrontendExpr::CallClosure {
+                    closure,
+                    args,
+                    is_tail,
+                } => {
+                    out.push(18);
+                    out.push(u8::from(*is_tail));
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                    stack.push(EncodeWork::Expr(closure));
+                }
+                FrontendExpr::Perform { eff, op, args } => {
+                    out.push(19);
+                    match eff {
+                        Some(e) => {
+                            out.push(1);
+                            encode_uleb128(strings.id(e) as u64, out);
+                        }
+                        None => out.push(0),
+                    }
+                    encode_uleb128(strings.id(op) as u64, out);
+                    encode_uleb128(args.len() as u64, out);
+                    for a in args.iter().rev() {
+                        stack.push(EncodeWork::Expr(a));
+                    }
+                }
+                FrontendExpr::Handle {
+                    body,
+                    handlers,
+                    ret,
+                } => {
+                    out.push(20);
+                    encode_uleb128(handlers.len() as u64, out);
+                    match ret {
+                        Some((v, rb)) => {
+                            stack.push(EncodeWork::Expr(rb));
+                            stack.push(EncodeWork::Str(v));
+                            stack.push(EncodeWork::Byte(1));
+                        }
+                        None => stack.push(EncodeWork::Byte(0)),
+                    }
+                    for h in handlers.iter().rev() {
+                        stack.push(EncodeWork::Handler(h));
+                    }
+                    stack.push(EncodeWork::Expr(body));
+                }
+                FrontendExpr::Resume(e) => {
+                    out.push(21);
+                    stack.push(EncodeWork::Expr(e));
+                }
+                FrontendExpr::Assume { pred, body } => {
+                    out.push(22);
+                    encode_constraint_pred(pred, strings, out);
+                    stack.push(EncodeWork::Expr(body));
+                }
+            },
+        }
+    }
+}
+
+struct BinaryCursor<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BinaryCursor<'a> {
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, pos: 0 }
+    }
+
+    const fn remaining(&self) -> usize {
+        self.bytes.len().saturating_sub(self.pos)
+    }
+
+    fn read_u8(&mut self) -> Result<u8, String> {
+        let Some(&b) = self.bytes.get(self.pos) else {
+            return Err("unexpected EOF while reading mcore-ir binary".to_owned());
+        };
+        self.pos += 1;
+        Ok(b)
+    }
+
+    fn read_bool(&mut self, field: &str) -> Result<bool, String> {
+        match self.read_u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => Err(format!("invalid boolean tag {other} for '{field}'")),
+        }
+    }
+
+    fn read_bytes(&mut self, len: usize) -> Result<&'a [u8], String> {
+        if len > self.remaining() {
+            return Err(format!(
+                "unexpected EOF while reading {len} byte(s) (remaining {})",
+                self.remaining()
+            ));
+        }
+        let slice = &self.bytes[self.pos..self.pos + len];
+        self.pos += len;
+        Ok(slice)
+    }
+
+    fn read_uleb128(&mut self) -> Result<u64, String> {
+        let mut val = 0u64;
+        let mut shift = 0u32;
+        for _ in 0..10 {
+            let byte = self.read_u8()?;
+            if shift == 63 && byte > 1 {
+                return Err("ULEB128 integer overflow".to_owned());
             }
-            out.push('}');
+            val |= u64::from(byte & 0x7f) << shift;
+            if (byte & 0x80) == 0 {
+                return Ok(val);
+            }
+            shift += 7;
         }
-        FrontendExpr::Resume(e) => {
-            out.push_str("{\"kind\":\"resume\",\"expr\":");
-            write_expr_json(out, e);
-            out.push('}');
+        Err("ULEB128 integer exceeded 10 bytes".to_owned())
+    }
+
+    fn read_usize(&mut self) -> Result<usize, String> {
+        let v = self.read_uleb128()?;
+        usize::try_from(v).map_err(|_| format!("integer {v} exceeds usize range"))
+    }
+
+    fn read_count(&mut self) -> Result<usize, String> {
+        let n = self.read_usize()?;
+        if n > self.remaining() {
+            return Err(format!(
+                "mcore-ir count {n} exceeds remaining {} byte(s)",
+                self.remaining()
+            ));
         }
-        FrontendExpr::Assume { pred, body } => {
-            out.push_str("{\"kind\":\"assume\",\"pred\":");
-            write_constraint_pred_json(out, pred);
-            out.push_str(",\"body\":");
-            write_expr_json(out, body);
-            out.push('}');
+        Ok(n)
+    }
+
+    fn read_u32(&mut self) -> Result<u32, String> {
+        let v = self.read_uleb128()?;
+        u32::try_from(v).map_err(|_| format!("integer {v} exceeds u32 range"))
+    }
+
+    fn read_str(&mut self, strings: &[String]) -> Result<String, String> {
+        let id = self.read_usize()?;
+        strings.get(id).cloned().ok_or_else(|| {
+            format!(
+                "out-of-bounds string table index {id} (len {})",
+                strings.len()
+            )
+        })
+    }
+
+    fn read_str_vec(&mut self, strings: &[String]) -> Result<Vec<String>, String> {
+        let len = self.read_count()?;
+        let mut out = Vec::with_capacity(len);
+        for _ in 0..len {
+            out.push(self.read_str(strings)?);
         }
+        Ok(out)
+    }
+}
+
+enum DecodeFrame {
+    Let {
+        depth: usize,
+        name: String,
+        purity: Option<Purity>,
+        value: Option<FrontendExpr>,
+    },
+    LetThunk {
+        depth: usize,
+        name: String,
+        cycle_mode: CycleMode,
+        value: Option<FrontendExpr>,
+    },
+    Force,
+    Join {
+        depth: usize,
+        name: String,
+        params: Vec<String>,
+        body: Option<FrontendExpr>,
+    },
+    Jump {
+        depth: usize,
+        name: String,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    Prim {
+        depth: usize,
+        op: PrimOp,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    MakeCon {
+        depth: usize,
+        tag: u32,
+        ctor_name: String,
+        total: usize,
+        fields: Vec<FrontendExpr>,
+    },
+    CaseScrutinee {
+        depth: usize,
+        alts_count: usize,
+    },
+    CaseAltBody {
+        depth: usize,
+        scrutinee: Box<FrontendExpr>,
+        alts: Vec<FrontendAlt>,
+        remaining_alts_after: usize,
+        alt_tag: u32,
+        alt_ctor_name: String,
+        alt_bindings: Vec<String>,
+    },
+    CaseDefault {
+        scrutinee: Box<FrontendExpr>,
+        alts: Vec<FrontendAlt>,
+    },
+    If {
+        depth: usize,
+        cond: Option<FrontendExpr>,
+        then_br: Option<FrontendExpr>,
+    },
+    App {
+        depth: usize,
+        func: String,
+        is_tail: bool,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    BuiltinCall {
+        depth: usize,
+        name: String,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    Closure {
+        depth: usize,
+        func: String,
+        total: usize,
+        captures: Vec<FrontendExpr>,
+    },
+    CallClosureClosure {
+        depth: usize,
+        is_tail: bool,
+        args_count: usize,
+    },
+    CallClosureArgs {
+        depth: usize,
+        closure: Box<FrontendExpr>,
+        is_tail: bool,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    Perform {
+        depth: usize,
+        eff: Option<String>,
+        op: String,
+        total: usize,
+        args: Vec<FrontendExpr>,
+    },
+    HandleBody {
+        depth: usize,
+        handlers_count: usize,
+    },
+    HandleHandlerBody {
+        depth: usize,
+        body: Box<FrontendExpr>,
+        handlers: Vec<FrontendHandler>,
+        remaining_handlers_after: usize,
+        op: String,
+        params: Vec<String>,
+        kind: HandlerKind,
+    },
+    HandleRetBody {
+        body: Box<FrontendExpr>,
+        handlers: Vec<FrontendHandler>,
+        ret_var: String,
+    },
+    Resume,
+    Assume {
+        pred: ConstraintPred,
+    },
+}
+
+fn decode_expr(cursor: &mut BinaryCursor<'_>, strings: &[String]) -> Result<FrontendExpr, String> {
+    let mut frames: Vec<DecodeFrame> = Vec::new();
+    let mut next_depth = 1usize;
+
+    'outer: loop {
+        if next_depth > MCORE_MAX_EXPR_DEPTH {
+            return Err(format!(
+                "mcore-ir expression nesting depth {next_depth} exceeds limit {MCORE_MAX_EXPR_DEPTH}"
+            ));
+        }
+
+        let tag = cursor.read_u8()?;
+        let mut completed: Option<FrontendExpr> = None;
+
+        match tag {
+            0 => completed = Some(FrontendExpr::Var(cursor.read_str(strings)?)),
+            1 => completed = Some(FrontendExpr::IntLit(zigzag_decode(cursor.read_uleb128()?))),
+            2 => completed = Some(FrontendExpr::BoolLit(cursor.read_bool("BoolLit")?)),
+            3 => completed = Some(FrontendExpr::StrLit(cursor.read_str(strings)?)),
+            4 => completed = Some(FrontendExpr::UnitLit),
+            5 => completed = Some(FrontendExpr::Erased),
+            6 => {
+                let name = cursor.read_str(strings)?;
+                let purity = if cursor.read_bool("Let.purity")? {
+                    Some(decode_purity(cursor.read_u8()?)?)
+                } else {
+                    None
+                };
+                frames.push(DecodeFrame::Let {
+                    depth: next_depth,
+                    name,
+                    purity,
+                    value: None,
+                });
+                next_depth += 1;
+            }
+            7 => {
+                let name = cursor.read_str(strings)?;
+                let cycle_mode = decode_cycle_mode(cursor.read_u8()?)?;
+                frames.push(DecodeFrame::LetThunk {
+                    depth: next_depth,
+                    name,
+                    cycle_mode,
+                    value: None,
+                });
+                next_depth += 1;
+            }
+            8 => {
+                frames.push(DecodeFrame::Force);
+                next_depth += 1;
+            }
+            9 => {
+                let name = cursor.read_str(strings)?;
+                let params = cursor.read_str_vec(strings)?;
+                frames.push(DecodeFrame::Join {
+                    depth: next_depth,
+                    name,
+                    params,
+                    body: None,
+                });
+                next_depth += 1;
+            }
+            10 => {
+                let name = cursor.read_str(strings)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::Jump {
+                        name,
+                        args: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::Jump {
+                        depth: next_depth,
+                        name,
+                        total: count,
+                        args: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            11 => {
+                let op = decode_prim_op(cursor.read_u8()?)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::Prim {
+                        op,
+                        args: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::Prim {
+                        depth: next_depth,
+                        op,
+                        total: count,
+                        args: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            12 => {
+                let ctor_tag = cursor.read_u32()?;
+                let ctor_name = cursor.read_str(strings)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::MakeCon {
+                        tag: ctor_tag,
+                        ctor_name,
+                        fields: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::MakeCon {
+                        depth: next_depth,
+                        tag: ctor_tag,
+                        ctor_name,
+                        total: count,
+                        fields: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            13 => {
+                let alts_count = cursor.read_count()?;
+                frames.push(DecodeFrame::CaseScrutinee {
+                    depth: next_depth,
+                    alts_count,
+                });
+                next_depth += 1;
+            }
+            14 => {
+                frames.push(DecodeFrame::If {
+                    depth: next_depth,
+                    cond: None,
+                    then_br: None,
+                });
+                next_depth += 1;
+            }
+            15 => {
+                let func = cursor.read_str(strings)?;
+                let is_tail = cursor.read_bool("App.is_tail")?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::App {
+                        func,
+                        args: Vec::new(),
+                        is_tail,
+                    });
+                } else {
+                    frames.push(DecodeFrame::App {
+                        depth: next_depth,
+                        func,
+                        is_tail,
+                        total: count,
+                        args: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            16 => {
+                let name = cursor.read_str(strings)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::BuiltinCall {
+                        name,
+                        args: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::BuiltinCall {
+                        depth: next_depth,
+                        name,
+                        total: count,
+                        args: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            17 => {
+                let func = cursor.read_str(strings)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::Closure {
+                        func,
+                        captures: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::Closure {
+                        depth: next_depth,
+                        func,
+                        total: count,
+                        captures: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            18 => {
+                let is_tail = cursor.read_bool("CallClosure.is_tail")?;
+                let args_count = cursor.read_count()?;
+                frames.push(DecodeFrame::CallClosureClosure {
+                    depth: next_depth,
+                    is_tail,
+                    args_count,
+                });
+                next_depth += 1;
+            }
+            19 => {
+                let eff = if cursor.read_bool("Perform.eff")? {
+                    Some(cursor.read_str(strings)?)
+                } else {
+                    None
+                };
+                let op = cursor.read_str(strings)?;
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::Perform {
+                        eff,
+                        op,
+                        args: Vec::new(),
+                    });
+                } else {
+                    frames.push(DecodeFrame::Perform {
+                        depth: next_depth,
+                        eff,
+                        op,
+                        total: count,
+                        args: Vec::with_capacity(count),
+                    });
+                    next_depth += 1;
+                }
+            }
+            20 => {
+                let handlers_count = cursor.read_count()?;
+                frames.push(DecodeFrame::HandleBody {
+                    depth: next_depth,
+                    handlers_count,
+                });
+                next_depth += 1;
+            }
+            21 => {
+                frames.push(DecodeFrame::Resume);
+                next_depth += 1;
+            }
+            22 => {
+                let pred = decode_constraint_pred(cursor, strings)?;
+                frames.push(DecodeFrame::Assume { pred });
+                next_depth += 1;
+            }
+            other => return Err(format!("unknown FrontendExpr tag {other}")),
+        }
+
+        let Some(mut expr) = completed else {
+            continue;
+        };
+
+        while let Some(frame) = frames.pop() {
+            match frame {
+                DecodeFrame::Let {
+                    depth,
+                    name,
+                    purity,
+                    value: None,
+                } => {
+                    frames.push(DecodeFrame::Let {
+                        depth,
+                        name,
+                        purity,
+                        value: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::Let {
+                    name,
+                    purity,
+                    value: Some(val),
+                    ..
+                } => {
+                    expr = FrontendExpr::Let {
+                        name,
+                        value: Box::new(val),
+                        body: Box::new(expr),
+                        purity,
+                    };
+                }
+                DecodeFrame::LetThunk {
+                    depth,
+                    name,
+                    cycle_mode,
+                    value: None,
+                } => {
+                    frames.push(DecodeFrame::LetThunk {
+                        depth,
+                        name,
+                        cycle_mode,
+                        value: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::LetThunk {
+                    name,
+                    cycle_mode,
+                    value: Some(val),
+                    ..
+                } => {
+                    expr = FrontendExpr::LetThunk {
+                        name,
+                        cycle_mode,
+                        value: Box::new(val),
+                        body: Box::new(expr),
+                    };
+                }
+                DecodeFrame::Force => {
+                    expr = FrontendExpr::Force(Box::new(expr));
+                }
+                DecodeFrame::Join {
+                    depth,
+                    name,
+                    params,
+                    body: None,
+                } => {
+                    frames.push(DecodeFrame::Join {
+                        depth,
+                        name,
+                        params,
+                        body: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::Join {
+                    name,
+                    params,
+                    body: Some(body),
+                    ..
+                } => {
+                    expr = FrontendExpr::Join {
+                        name,
+                        params,
+                        body: Box::new(body),
+                        cont: Box::new(expr),
+                    };
+                }
+                DecodeFrame::Jump {
+                    depth,
+                    name,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::Jump {
+                            depth,
+                            name,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Jump { name, args };
+                }
+                DecodeFrame::Prim {
+                    depth,
+                    op,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::Prim {
+                            depth,
+                            op,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Prim { op, args };
+                }
+                DecodeFrame::MakeCon {
+                    depth,
+                    tag,
+                    ctor_name,
+                    total,
+                    mut fields,
+                } => {
+                    fields.push(expr);
+                    if fields.len() < total {
+                        frames.push(DecodeFrame::MakeCon {
+                            depth,
+                            tag,
+                            ctor_name,
+                            total,
+                            fields,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::MakeCon {
+                        tag,
+                        ctor_name,
+                        fields,
+                    };
+                }
+                DecodeFrame::CaseScrutinee { depth, alts_count } => {
+                    let scrutinee = Box::new(expr);
+                    if alts_count > 0 {
+                        let alt_tag = cursor.read_u32()?;
+                        let alt_ctor_name = cursor.read_str(strings)?;
+                        let alt_bindings = cursor.read_str_vec(strings)?;
+                        frames.push(DecodeFrame::CaseAltBody {
+                            depth,
+                            scrutinee,
+                            alts: Vec::with_capacity(alts_count),
+                            remaining_alts_after: alts_count - 1,
+                            alt_tag,
+                            alt_ctor_name,
+                            alt_bindings,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    if cursor.read_bool("Case.default")? {
+                        frames.push(DecodeFrame::CaseDefault {
+                            scrutinee,
+                            alts: Vec::new(),
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Case {
+                        scrutinee,
+                        alts: Vec::new(),
+                        default: None,
+                    };
+                }
+                DecodeFrame::CaseAltBody {
+                    depth,
+                    scrutinee,
+                    mut alts,
+                    remaining_alts_after,
+                    alt_tag,
+                    alt_ctor_name,
+                    alt_bindings,
+                } => {
+                    alts.push(FrontendAlt {
+                        tag: alt_tag,
+                        ctor_name: alt_ctor_name,
+                        bindings: alt_bindings,
+                        body: expr,
+                    });
+                    if remaining_alts_after > 0 {
+                        let next_tag = cursor.read_u32()?;
+                        let next_ctor_name = cursor.read_str(strings)?;
+                        let next_bindings = cursor.read_str_vec(strings)?;
+                        frames.push(DecodeFrame::CaseAltBody {
+                            depth,
+                            scrutinee,
+                            alts,
+                            remaining_alts_after: remaining_alts_after - 1,
+                            alt_tag: next_tag,
+                            alt_ctor_name: next_ctor_name,
+                            alt_bindings: next_bindings,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    if cursor.read_bool("Case.default")? {
+                        frames.push(DecodeFrame::CaseDefault { scrutinee, alts });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Case {
+                        scrutinee,
+                        alts,
+                        default: None,
+                    };
+                }
+                DecodeFrame::CaseDefault { scrutinee, alts } => {
+                    expr = FrontendExpr::Case {
+                        scrutinee,
+                        alts,
+                        default: Some(Box::new(expr)),
+                    };
+                }
+                DecodeFrame::If {
+                    depth,
+                    cond: None,
+                    then_br: None,
+                } => {
+                    frames.push(DecodeFrame::If {
+                        depth,
+                        cond: Some(expr),
+                        then_br: None,
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::If {
+                    depth,
+                    cond: Some(cond),
+                    then_br: None,
+                } => {
+                    frames.push(DecodeFrame::If {
+                        depth,
+                        cond: Some(cond),
+                        then_br: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::If {
+                    cond: Some(cond),
+                    then_br: Some(then_br),
+                    ..
+                } => {
+                    expr = FrontendExpr::If {
+                        cond: Box::new(cond),
+                        then_br: Box::new(then_br),
+                        else_br: Box::new(expr),
+                    };
+                }
+                DecodeFrame::If { cond: None, .. } => unreachable!(),
+                DecodeFrame::App {
+                    depth,
+                    func,
+                    is_tail,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::App {
+                            depth,
+                            func,
+                            is_tail,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::App {
+                        func,
+                        args,
+                        is_tail,
+                    };
+                }
+                DecodeFrame::BuiltinCall {
+                    depth,
+                    name,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::BuiltinCall {
+                            depth,
+                            name,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::BuiltinCall { name, args };
+                }
+                DecodeFrame::Closure {
+                    depth,
+                    func,
+                    total,
+                    mut captures,
+                } => {
+                    captures.push(expr);
+                    if captures.len() < total {
+                        frames.push(DecodeFrame::Closure {
+                            depth,
+                            func,
+                            total,
+                            captures,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Closure { func, captures };
+                }
+                DecodeFrame::CallClosureClosure {
+                    depth,
+                    is_tail,
+                    args_count,
+                } => {
+                    let closure = Box::new(expr);
+                    if args_count == 0 {
+                        expr = FrontendExpr::CallClosure {
+                            closure,
+                            args: Vec::new(),
+                            is_tail,
+                        };
+                    } else {
+                        frames.push(DecodeFrame::CallClosureArgs {
+                            depth,
+                            closure,
+                            is_tail,
+                            total: args_count,
+                            args: Vec::with_capacity(args_count),
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                }
+                DecodeFrame::CallClosureArgs {
+                    depth,
+                    closure,
+                    is_tail,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::CallClosureArgs {
+                            depth,
+                            closure,
+                            is_tail,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::CallClosure {
+                        closure,
+                        args,
+                        is_tail,
+                    };
+                }
+                DecodeFrame::Perform {
+                    depth,
+                    eff,
+                    op,
+                    total,
+                    mut args,
+                } => {
+                    args.push(expr);
+                    if args.len() < total {
+                        frames.push(DecodeFrame::Perform {
+                            depth,
+                            eff,
+                            op,
+                            total,
+                            args,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Perform { eff, op, args };
+                }
+                DecodeFrame::HandleBody {
+                    depth,
+                    handlers_count,
+                } => {
+                    let body = Box::new(expr);
+                    if handlers_count > 0 {
+                        let op = cursor.read_str(strings)?;
+                        let params = cursor.read_str_vec(strings)?;
+                        let kind = decode_handler_kind(cursor.read_u8()?)?;
+                        frames.push(DecodeFrame::HandleHandlerBody {
+                            depth,
+                            body,
+                            handlers: Vec::with_capacity(handlers_count),
+                            remaining_handlers_after: handlers_count - 1,
+                            op,
+                            params,
+                            kind,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    if cursor.read_bool("Handle.ret")? {
+                        let ret_var = cursor.read_str(strings)?;
+                        frames.push(DecodeFrame::HandleRetBody {
+                            body,
+                            handlers: Vec::new(),
+                            ret_var,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Handle {
+                        body,
+                        handlers: Vec::new(),
+                        ret: None,
+                    };
+                }
+                DecodeFrame::HandleHandlerBody {
+                    depth,
+                    body,
+                    mut handlers,
+                    remaining_handlers_after,
+                    op,
+                    params,
+                    kind,
+                } => {
+                    handlers.push(FrontendHandler {
+                        op,
+                        params,
+                        kind,
+                        body: expr,
+                    });
+                    if remaining_handlers_after > 0 {
+                        let next_op = cursor.read_str(strings)?;
+                        let next_params = cursor.read_str_vec(strings)?;
+                        let next_kind = decode_handler_kind(cursor.read_u8()?)?;
+                        frames.push(DecodeFrame::HandleHandlerBody {
+                            depth,
+                            body,
+                            handlers,
+                            remaining_handlers_after: remaining_handlers_after - 1,
+                            op: next_op,
+                            params: next_params,
+                            kind: next_kind,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    if cursor.read_bool("Handle.ret")? {
+                        let ret_var = cursor.read_str(strings)?;
+                        frames.push(DecodeFrame::HandleRetBody {
+                            body,
+                            handlers,
+                            ret_var,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::Handle {
+                        body,
+                        handlers,
+                        ret: None,
+                    };
+                }
+                DecodeFrame::HandleRetBody {
+                    body,
+                    handlers,
+                    ret_var,
+                } => {
+                    expr = FrontendExpr::Handle {
+                        body,
+                        handlers,
+                        ret: Some((ret_var, Box::new(expr))),
+                    };
+                }
+                DecodeFrame::Resume => {
+                    expr = FrontendExpr::Resume(Box::new(expr));
+                }
+                DecodeFrame::Assume { pred } => {
+                    expr = FrontendExpr::Assume {
+                        pred,
+                        body: Box::new(expr),
+                    };
+                }
+            }
+        }
+
+        return Ok(expr);
     }
 }

@@ -63,11 +63,12 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 
 ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
-他言語フロントエンドは `--input-format mcore-ir` から言語非依存の `mcore-ir v1` スキーマを直接入力でき、`--no-default-features` では `emet-frontend` を除外してバックエンドだけをビルドできる。
+他言語フロントエンドは `--input-format mcore-ir` から言語非依存のバイナリ形式 `mcore-ir v1`（`MCOR`）を直接入力するか、`mimoid::frontend_ir` クレート API 経由で `FrontendCoreModule` を直接構築（`compile_frontend_core`、`compile_frontend_cores`、および `compile_mcore_binary`）でき、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換できる。
+`--no-default-features` では `emet-frontend` と JSON パーサを除外してバックエンドだけをビルドできる。
 
 ```sh
 cargo test --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
