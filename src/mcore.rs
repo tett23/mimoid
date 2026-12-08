@@ -894,6 +894,39 @@ fn topo_order_thunks(items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> 
     out
 }
 
+/// Lowers a direct call into exact-arity `App`, partial `Closure`, or
+/// over-applied `CallClosure` wrapping a non-tail exact-arity `App`.
+fn build_saturated_call(
+    func: String,
+    mut args: Vec<CoreExpr>,
+    expected_arity: usize,
+    is_tail: bool,
+) -> CoreExpr {
+    if args.len() < expected_arity {
+        CoreExpr::Closure {
+            func,
+            captures: args,
+        }
+    } else if args.len() > expected_arity {
+        let rest = args.split_off(expected_arity);
+        CoreExpr::CallClosure {
+            closure: Box::new(CoreExpr::App {
+                func,
+                args,
+                is_tail: false,
+            }),
+            args: rest,
+            is_tail,
+        }
+    } else {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        }
+    }
+}
+
 fn rewrite_where_fn_refs(
     expr: CoreExpr,
     renames: &BTreeMap<String, (String, usize, Vec<String>)>,
@@ -907,18 +940,7 @@ fn rewrite_where_fn_refs(
             if let Some((lifted, orig_arity, caps)) = renames.get(&func) {
                 let mut all_args: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
                 all_args.extend(args);
-                if all_args.len() < *orig_arity + caps.len() {
-                    CoreExpr::Closure {
-                        func: lifted.clone(),
-                        captures: all_args,
-                    }
-                } else {
-                    CoreExpr::App {
-                        func: lifted.clone(),
-                        args: all_args,
-                        is_tail,
-                    }
-                }
+                build_saturated_call(lifted.clone(), all_args, *orig_arity + caps.len(), is_tail)
             } else {
                 CoreExpr::App {
                     func,
@@ -1372,13 +1394,8 @@ fn lower_expr(
                             args: lowered_args,
                         });
                     }
-                    if let Some(&arity) = ctx.func_arities.get(&q)
-                        && lowered_args.len() < arity
-                    {
-                        return Ok(CoreExpr::Closure {
-                            func: q,
-                            captures: lowered_args,
-                        });
+                    if let Some(&arity) = ctx.func_arities.get(&q) {
+                        return Ok(build_saturated_call(q, lowered_args, arity, is_tail));
                     }
                     Ok(CoreExpr::App {
                         func: q,

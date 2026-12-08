@@ -787,6 +787,282 @@ fn where_fn_captures_free_vars_inside_handle() {
     run_node_wasm_if_available(&out.wasm, "with_ask(10n, 32n)", 42);
 }
 
+#[test]
+fn overapplied_mutual_and_closure_calls_validate_and_run_in_wasm() {
+    let json = r#"{
+      "decls": [
+        {
+          "kind": "eq",
+          "name": "even_fn",
+          "pats": [{"kind": "var", "name": "n"}, {"kind": "var", "name": "acc"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "case",
+              "scrutinee": {"kind": "var", "mod": null, "name": "n"},
+              "alts": [
+                {
+                  "pat": {"kind": "wild"},
+                  "rhs": {
+                    "kind": "plain",
+                    "expr": {"kind": "var", "mod": null, "name": "ek"}
+                  },
+                  "wheres": [
+                    {
+                      "kind": "eq",
+                      "name": "ek",
+                      "pats": [{"kind": "var", "name": "z"}],
+                      "rhs": {
+                        "kind": "plain",
+                        "expr": {
+                          "kind": "ternary",
+                          "cond": {
+                            "kind": "bin",
+                            "op": "==",
+                            "left": {"kind": "var", "mod": null, "name": "n"},
+                            "right": {"kind": "num", "val": "0"}
+                          },
+                          "then": {
+                            "kind": "bin",
+                            "op": "+",
+                            "left": {"kind": "var", "mod": null, "name": "acc"},
+                            "right": {"kind": "var", "mod": null, "name": "z"}
+                          },
+                          "else": {
+                            "kind": "app",
+                            "fn": {"kind": "var", "mod": null, "name": "odd_fn"},
+                            "args": [
+                              {
+                                "kind": "bin",
+                                "op": "-",
+                                "left": {"kind": "var", "mod": null, "name": "n"},
+                                "right": {"kind": "num", "val": "1"}
+                              },
+                              {
+                                "kind": "bin",
+                                "op": "+",
+                                "left": {"kind": "var", "mod": null, "name": "acc"},
+                                "right": {"kind": "num", "val": "10"}
+                              },
+                              {"kind": "var", "mod": null, "name": "z"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "odd_fn",
+          "pats": [{"kind": "var", "name": "n"}, {"kind": "var", "name": "acc"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "case",
+              "scrutinee": {"kind": "var", "mod": null, "name": "n"},
+              "alts": [
+                {
+                  "pat": {"kind": "wild"},
+                  "rhs": {
+                    "kind": "plain",
+                    "expr": {"kind": "var", "mod": null, "name": "ok"}
+                  },
+                  "wheres": [
+                    {
+                      "kind": "eq",
+                      "name": "ok",
+                      "pats": [{"kind": "var", "name": "z"}],
+                      "rhs": {
+                        "kind": "plain",
+                        "expr": {
+                          "kind": "ternary",
+                          "cond": {
+                            "kind": "bin",
+                            "op": "==",
+                            "left": {"kind": "var", "mod": null, "name": "n"},
+                            "right": {"kind": "num", "val": "0"}
+                          },
+                          "then": {
+                            "kind": "bin",
+                            "op": "+",
+                            "left": {
+                              "kind": "bin",
+                              "op": "+",
+                              "left": {"kind": "var", "mod": null, "name": "acc"},
+                              "right": {"kind": "var", "mod": null, "name": "z"}
+                            },
+                            "right": {"kind": "num", "val": "1"}
+                          },
+                          "else": {
+                            "kind": "app",
+                            "fn": {"kind": "var", "mod": null, "name": "even_fn"},
+                            "args": [
+                              {
+                                "kind": "bin",
+                                "op": "-",
+                                "left": {"kind": "var", "mod": null, "name": "n"},
+                                "right": {"kind": "num", "val": "1"}
+                              },
+                              {
+                                "kind": "bin",
+                                "op": "+",
+                                "left": {"kind": "var", "mod": null, "name": "acc"},
+                                "right": {"kind": "num", "val": "100"}
+                              },
+                              {"kind": "var", "mod": null, "name": "z"}
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "run_over",
+          "constraints": [],
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {
+              "kind": "fun",
+              "from": {"kind": "con", "name": "Int", "args": []},
+              "row": null,
+              "to": {"kind": "con", "name": "Int", "args": []}
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "run_over",
+          "pats": [{"kind": "var", "name": "n"}, {"kind": "var", "name": "z"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "app",
+              "fn": {"kind": "var", "mod": null, "name": "even_fn"},
+              "args": [
+                {"kind": "var", "mod": null, "name": "n"},
+                {"kind": "num", "val": "0"},
+                {"kind": "var", "mod": null, "name": "z"}
+              ]
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "add3",
+          "pats": [{"kind": "var", "name": "a"}, {"kind": "var", "name": "b"}, {"kind": "var", "name": "c"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "bin",
+              "op": "+",
+              "left": {
+                "kind": "bin",
+                "op": "+",
+                "left": {"kind": "var", "mod": null, "name": "a"},
+                "right": {"kind": "var", "mod": null, "name": "b"}
+              },
+              "right": {"kind": "var", "mod": null, "name": "c"}
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "self_tail",
+          "pats": [{"kind": "var", "name": "n"}, {"kind": "var", "name": "acc"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "ternary",
+              "cond": {
+                "kind": "bin",
+                "op": "==",
+                "left": {"kind": "var", "mod": null, "name": "n"},
+                "right": {"kind": "num", "val": "0"}
+              },
+              "then": {
+                "kind": "app",
+                "fn": {"kind": "var", "mod": null, "name": "add3"},
+                "args": [{"kind": "var", "mod": null, "name": "acc"}]
+              },
+              "else": {
+                "kind": "app",
+                "fn": {"kind": "var", "mod": null, "name": "self_tail"},
+                "args": [
+                  {
+                    "kind": "bin",
+                    "op": "-",
+                    "left": {"kind": "var", "mod": null, "name": "n"},
+                    "right": {"kind": "num", "val": "1"}
+                  },
+                  {
+                    "kind": "bin",
+                    "op": "+",
+                    "left": {"kind": "var", "mod": null, "name": "acc"},
+                    "right": {"kind": "num", "val": "10"}
+                  },
+                  {"kind": "num", "val": "1"}
+                ]
+              }
+            }
+          }
+        },
+        {
+          "kind": "sig",
+          "pub": true,
+          "name": "run_self",
+          "constraints": [],
+          "ty": {
+            "kind": "fun",
+            "from": {"kind": "con", "name": "Int", "args": []},
+            "row": null,
+            "to": {
+              "kind": "fun",
+              "from": {"kind": "con", "name": "Int", "args": []},
+              "row": null,
+              "to": {"kind": "con", "name": "Int", "args": []}
+            }
+          }
+        },
+        {
+          "kind": "eq",
+          "name": "run_self",
+          "pats": [{"kind": "var", "name": "n"}, {"kind": "var", "name": "z"}],
+          "rhs": {
+            "kind": "plain",
+            "expr": {
+              "kind": "app",
+              "fn": {"kind": "var", "mod": null, "name": "self_tail"},
+              "args": [
+                {"kind": "var", "mod": null, "name": "n"},
+                {"kind": "num", "val": "0"},
+                {"kind": "var", "mod": null, "name": "z"}
+              ]
+            }
+          }
+        }
+      ]
+    }"#;
+    let out =
+        compile_ast_json(json, &CompileOptions::default()).expect("overapplied calls must compile");
+    assert!(out.wasm.starts_with(b"\0asm\x01\x00\x00\x00"));
+    run_node_wasm_if_available(&out.wasm, "run_over(2n, 5n)", 115);
+    run_node_wasm_if_available(&out.wasm, "run_self(1n, 5n)", 16);
+}
+
 fn run_node_wasm_if_available(wasm: &[u8], expr: &str, expected: i64) {
     use std::fs;
     use std::process::Command;
