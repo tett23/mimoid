@@ -1,6 +1,6 @@
 # ADR 0010: mold ライブラリ連携用のネイティブ専用リンク境界
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
