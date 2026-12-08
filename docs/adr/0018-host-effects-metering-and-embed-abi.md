@@ -1,6 +1,6 @@
 # ADR 0018: 外部ホストエフェクト境界、決定論的燃料計量、ライブラリ組み込み ABI、および多倍長整数と有理数の接続方針
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
