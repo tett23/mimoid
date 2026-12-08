@@ -1,8 +1,8 @@
-# `mimoid` において不要な LLVM IR 要素と除外理由の整理
+# `mimoid` において不要な LLVM IR 要素と必要な特有最適化の整理
 
 既報の [LLVM の最適化手法と純粋性と可変性制限による高速化の調査](llvm-optimizations-and-purity.md) および [最適化手法の考案と LLVM パスの取捨選択に関する調査](optimization-techniques-and-llvm-triage.md) では、LLVM の最適化パス（Pass）と解析属性を取捨選択した。
 しかし、LLVM は C および C++ を含む多様な命令型言語と歴史的アーキテクチャをすべて表現するため、中間表現（LLVM IR）そのものにも極めて多くの構文要素、命令、型、属性、および組み込み関数を抱えている。
-本文書では、LLVM Language Reference Manual（LangRef）が定める IR 要素群を対象に、関数型言語特化バックエンド `mimoid`（`mCore` と `mSSA`）へ持ち込まない要素を体系的に列挙し、除外できる理由と代替機構を整理する。
+本文書では、LLVM Language Reference Manual（LangRef）が定める IR 要素群のうち関数型言語特化バックエンド `mimoid`（`mCore` と `mSSA`）へ持ち込まない要素と理由を列挙し、さらにそれらの引き算を成立させて関数型特有の負荷を除くために `mimoid` 特有で必要となる最適化とその理由を整理する。
 
 ## 不要要素を削ぎ落とせる 3 つの設計前提
 
@@ -90,6 +90,27 @@ LLVM がランタイム機能との橋渡しに持つ高度な Intrinsic 群の�
 | `@llvm.expect` や `!prof` の大量分岐重みメタデータ依存 | 実行プロファイル無しで推測しにくい C 分岐の補完 | `Assume` による確定分岐消去、`If` の `Select`（`csel` / `cmovne`）化、および `SpecConstr` により分岐そのものを削減することを優先する |
 | `@llvm.dbg.*`（`dbg.declare`、`dbg.value`）および膨大な `!DILocation` / `!DISubprogram` 階層 | 最適化で壊れやすい命令単位の DWARF デバッグ値追跡 | 当面の要件に DWARF 最適化追跡を含まない。将来ソース位置追跡を導入する場合も、`mCore` と `mSSA` のスパンテーブルで表現する方が軽量である |
 
+## `mimoid` 特有で必要となる最適化とその理由
+
+前節までで列挙した多数の LLVM IR 要素を `mimoid` から排除できる理由は、単に言語機能を削るからではなく、`mimoid` 独自の最適化が低レベルな一般表現の責務を高レベル側で肩代わりするためである。
+同時に関数型言語では、クロージャの間接呼出し、遅延サンクの評価判定、中間構造体の大量確保、および非末尾再帰のスタック消費といった特有の実行時負荷が生じる。
+これらを解消するために必要な `mimoid` 特有の最適化と、その根拠および現在地は次のとおりである。
+
+| `mimoid` 特有の最適化 | 必要となる理由と置き換える負荷 | 現在の位置づけ（`main` と試作） |
+| --- | --- | --- |
+| 4 段階純粋性および停止性解析（`Purity`）と Effect Masking | LLVM の `poison` や `nsw` 等の UB 依存規則を捨てた状態で、`TotalPure` 式に限った投機的 LICM、CSE、`Select` 化、および DCE を安全に発火させるために不可欠である | 推論と Effect Masking は [src/mcore.rs](../../src/mcore.rs) に実装済み。投機的 LICM と CSE は [試作評価 V2](ir-optimization-and-mold-evaluation.md) で最大 12.7 倍の効果を確認済み |
+| 条件付きサンク沈降と需要ベース正格化 | LLVM の `@llvm.coro.*` に頼らず遅延評価の負荷を消すため、片側分岐でしか使わない `LetThunk` を分岐内側へ沈めてから確実に届く束縛だけ正格 `Let` へ昇格させる必要がある | 需要ベース正格化は実装済み。条件付き沈降は [試作評価 V2](ir-optimization-and-mold-evaluation.md) で未使用分岐の 8.01 ms を実質 0 ms へ削減済み |
+| 循環 `LetThunk` 向け事前確保、`StoreField`、およびメモ化サンク低下 | 自己参照 `where` や Haskell の `knot-tying` は不変コンストラクタ生成だけでは表現できないため、汎用 `alloca` や任意ミュータブル参照を持たずにセル事前確保と書き戻しおよびメモ化低下で解く必要がある | 循環コンストラクタとクロージャ向け `StoreField` および `MakeImmortal` は [試作評価 V4](ir-optimization-and-mold-evaluation.md) で動作確認済み（一般計算サンクは未実装） |
+| 型クラス単相化、依存型消去（`Erased`）、および制約抽出（`Assume`） | 辞書引きの間接呼出しと証明引数のボックス渡しを C ABI 属性（`sret` 等）無しで消し、抽出した値制約を後段の境界分岐削除へ直接渡すために必要である | 単相化、消去、および `ConstraintElimination` の基礎は [src/mcore.rs](../../src/mcore.rs) と [src/mssa.rs](../../src/mssa.rs) に実装済み |
+| Algebraic Effect の 3 分類低下（`TailResumptive`、`Abortive`、`GeneralCont`） | `invoke` や `landingpad` のゼロコスト例外テーブルを持たない設計の上で、末尾 1 回 `resume` を継続確保なしの状態渡しへ潰し、一般継続だけを限定継続クロージャへ分離するために不可欠である | 3 分類低下と直展開は [src/mcore.rs](../../src/mcore.rs) に実装済み |
+| 非末尾再帰の自動 CPS 変換と統一トランポリン降格 | 第一級の TCO 契約を守る一方、例外巻き戻しやプラットフォームごとのスタック分割を使わずに任意の非末尾再帰、多引数相互再帰、および末尾クロージャ適用をスタック安全化するために必要である | [ADR 0004](../adr/0004-auto-trampoline-fallback.md) として `src/mcore.rs` と `src/mssa.rs` に実装済み |
+| `ValType` 区別、借用推論、およびテール保持型 FBIP 再利用（`AllocReuse`） | トレーシング GC（`gc.statepoint`）や C の `DSE` と `noalias` を排しつつ決定論的回収を行うため、スカラーを RC から外し、末尾位置を保ったまま解放直後のセルを破壊的再利用する必要がある | `ValType` 基盤は [ADR 0006](../adr/0006-benchmark-harness-and-mssa-valtype.md) で採択済み。テール保持型 `AllocReuse` とフリーリスト解放は [試作評価 V3](ir-optimization-and-mold-evaluation.md) で List 確保 99.4% 減と Wasm 15 倍超高速化を確認済み |
+| 小関数インライン展開、`SpecConstr` と脱機能化、および限定スコープ Aegraph | クロージャの間接分岐、関数入口の繰り返しタグ分岐、および中間リスト確保を C 向け汎用特化パスに頼らず直接消滅させるため、不変データと参照透過性を活かした融合と形別特化が必要になる | 小関数インライン展開は [試作評価 V2](ir-optimization-and-mold-evaluation.md) で確認済み。`SpecConstr` と Aegraph は [仕様案](backend-specification-draft.md) の計画段階 |
+| Small-Int 範囲特化と不変透過データ（`Carried`）の無コピー通過 | $2^{4096}$ 未満の任意精度有理数や大きな AST 退避ペイロードに対する毎回のヒープボックス化と複製を防ぐため、値範囲解析で 63 ビット即値演算を分離し不透明引数を借用のまま通す必要がある | [仕様案](backend-specification-draft.md) と [ロードマップ](../roadmap.md) の計画段階（`SmallInt` 区分は [ADR 0006](../adr/0006-benchmark-harness-and-mssa-valtype.md) で予約） |
+
+これらの最適化のうち、純粋性階層、`Strictify` の沈降、Perceus、`SpecConstr`、および Aegraph は `mCore` と `mSSA` 独自の構造に直接依存している。
+もしバックエンドを汎用 LLVM IR へ丸投げする構成を採っていた場合、ポインタの型や不変性情報が `ptr` と `alloca` の背後へ失われ、これらの高レベル最適化と低レベル回収を組み合わせることが難しくなる。
+
 ## 今後の `mimoid` 実装における位置づけ
 
 以上の仕分けにより、`mimoid` は LLVM IR の巨大な命令群のうち、本当に必要な要素だけを中核として維持できる見通しが立った。
@@ -103,5 +124,6 @@ LLVM がランタイム機能との橋渡しに持つ高度な Intrinsic 群の�
 - [LLVM の最適化手法と純粋性と可変性制限による高速化の調査](llvm-optimizations-and-purity.md)
 - [最適化手法の考案と LLVM パスの取捨選択に関する調査](optimization-techniques-and-llvm-triage.md)
 - [`mimoid` 最適化コンパイラバックエンド仕様案](backend-specification-draft.md)
+- [IR 設計と高速化最適化および `mold` ライブラリ利用の試作評価](ir-optimization-and-mold-evaluation.md)
 - [ADR 0004: 末尾再帰最適化不可時の自動トランポリン変換](../adr/0004-auto-trampoline-fallback.md)
 - [ADR 0006: 回帰ベンチマーク基盤と mSSA 値種別（ValType）の導入](../adr/0006-benchmark-harness-and-mssa-valtype.md)
