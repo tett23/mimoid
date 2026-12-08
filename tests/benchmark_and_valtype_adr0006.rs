@@ -2,7 +2,7 @@ use mimoid::ast::{
     ConDecl, Decl, Equation, Expr, FieldDecl, Module, Pat, Rhs, Signature, TyParam, TypeExpr,
 };
 use mimoid::builtins::{CtorInfo, default_ctors};
-use mimoid::mcore::{OptimizationStats, elaborate_and_optimize};
+use mimoid::mcore::{OptimizationStats, Purity, elaborate_and_optimize};
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, infer_vreg_types, lower_to_ssa,
     lower_trampolines,
@@ -502,6 +502,7 @@ fn adr0006_i3_join_semilattice_widens_mixed_types_to_unknown() {
             num_vregs: 13,
             vreg_types: vec![ValType::Scalar; 13],
             ret_type: ValType::Unknown,
+            purity: Purity::TotalPure,
         }],
         ctors: BTreeMap::<String, CtorInfo>::new(),
     };

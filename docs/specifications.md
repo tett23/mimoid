@@ -25,13 +25,13 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 - **型クラスの単相化展開**: 静的型が確定したクラスメソッド呼び出しを対応する `instance` 実装への直接呼び出しへ展開し、実行時の辞書引きを消去する。
 - **依存型消去と制約抽出**: 値添字や証明引数を `Erased` として除去し、`Assume` へ抽出した条件を後段の分岐削除へ引き渡す。
 - **Algebraic Effect の分類低下と Effect Masking**: ハンドラ本体を `TailResumptive`、`Abortive`、`GeneralCont` に分類し、末尾 1 回 `resume` のハンドラは継続クロージャを割り当てずに直接展開する。
-- **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、需要解析による正格化、定数畳み込み、および死滅分岐除去を行う。
+- **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、非再帰小関数（32 ノード以下）の α 変換付きインライン展開（最大 2 周）、片側分岐や純粋束縛内側への条件付きサンク沈降、需要解析による正格化、定数畳み込み、死滅分岐除去、および手続き間純粋性伝播を行う（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
 - **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
 
 `src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
-この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、借用推論、Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入、および半束結合に基づく各仮想レジスタ `VReg` の値種別推論 `ValType`（`Scalar`、`HeapPtr`、`SmallInt`、`Unknown`）を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
+この段階では、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、借用推論、Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）の挿入、および半束結合に基づく各仮想レジスタ `VReg` の値種別推論 `ValType`（`Scalar`、`HeapPtr`、`SmallInt`、`Unknown`）を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
 さらに `lower_trampolines` により、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を、`AllocCon` ベースの `Bounce`（`TAG_TRAMP_DONE` と `TAG_TRAMP_MORE`）およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags`、`ApplyClosureStep`）を用いる統一トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
-あわせて `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` から抽出したコンストラクタフィールドと関数引数の `ValType` を `CoreFunc` と `CtorInfo` 経由で `mSSA` へ引き継ぎ、`--dump-mssa` 先頭行および `--stats` へ各値種別の分布を出力する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
+あわせて `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` から抽出したコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` を `CoreFunc` と `CtorInfo` 経由で `mSSA` へ引き継ぎ、`--dump-mssa` 先頭行および `--stats` へ各値種別の分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`）を出力する（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
 
 ## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 

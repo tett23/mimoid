@@ -1,5 +1,5 @@
 use mimoid::builtins::ValType;
-use mimoid::mcore::{OptimizationStats, PrimOp, elaborate_and_optimize};
+use mimoid::mcore::{OptimizationStats, PrimOp, Purity, elaborate_and_optimize};
 use mimoid::mssa::{
     SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg, lower_to_ssa, lower_trampolines,
 };
@@ -38,6 +38,7 @@ fn make_ssa_func(
         num_vregs,
         vreg_types: vec![ValType::Scalar; num_vregs],
         ret_type: ValType::Scalar,
+        purity: Purity::TotalPure,
     }
 }
 

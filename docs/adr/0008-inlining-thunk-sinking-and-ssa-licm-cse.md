@@ -1,6 +1,6 @@
 # ADR 0008: 小関数インライン展開、条件付きサンク沈降、および純粋性に基づく投機的 LICM と CSE
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
