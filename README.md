@@ -10,7 +10,7 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-`mimoid` currently implements a pure-Rust optimization and code generation PoC (`mCore`, `mSSA`, automatic CPS/trampoline fallback when TCO cannot apply, and direct code emission with zero external crate dependencies) supporting extended Emet (`class`/`instance`, dependent types, and user-defined Algebraic Effects) across all seven Tier-1 targets.
+`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) with optimization (`mCore`, `mSSA`), automatic CPS and trampoline fallback, deterministic fuel and depth metering, library emit modes, extended Emet support, and `mcore-ir v1/v2` (`MCOR`) input across all seven Tier-1 targets.
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
 - [Current specification](docs/specifications.md) (in Japanese)
@@ -63,7 +63,8 @@ The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budget
 
 Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
-Other language frontends can target the language-independent binary `mcore-ir v1` (`MCOR`) format via `--input-format mcore-ir` or construct `FrontendCoreModule` directly through the `mimoid::frontend_ir` crate API (`compile_frontend_core`, `compile_frontend_cores`, and `compile_mcore_binary`), while `lower-emet` converts Emet AST JSON to `MCOR` binary and `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.
+Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `compile_mcore_binary`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
+While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.
 
 ```sh
 cargo test --all-targets

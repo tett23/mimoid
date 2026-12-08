@@ -9,5 +9,6 @@ repository = "https://github.com/tett23/mimoid"
 [features]
 default = ["emet-frontend"]
 emet-frontend = []
+c-abi = []
 
 [dependencies]

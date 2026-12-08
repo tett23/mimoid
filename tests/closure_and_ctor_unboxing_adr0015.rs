@@ -232,6 +232,7 @@ fn fsharp_maybe_comp_expr_module(main_a: i64, main_b: i64, main_c: i64) -> Front
             },
         ],
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_private_val(
                 "safeDiv",
@@ -376,6 +377,7 @@ fn adr0015_i1_known_closure_direct_call_and_partial_app() {
         source_lang: Some("adr0015-test".to_owned()),
         ctors: Vec::new(),
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "add3",
@@ -552,6 +554,7 @@ fn adr0015_i2_case_of_makecon_default_and_case_of_case() {
             },
         ],
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "direct_and_default",
@@ -703,6 +706,7 @@ fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
             arity: 1,
             kind: mimoid::builtins::BuiltinKind::Stub,
         }],
+        host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
                 "add_k",

@@ -373,6 +373,7 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
             },
         ],
         builtins: Vec::new(),
+        host_effects: Vec::new(),
         funcs,
     }
 }

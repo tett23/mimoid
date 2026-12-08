@@ -57,6 +57,14 @@ pub enum CoreExpr {
     IntLit(i64),
     BoolLit(bool),
     StrLit(String),
+    HostOpaqueLit {
+        type_tag: String,
+        handle: u64,
+    },
+    BigIntLit {
+        neg: bool,
+        words: Vec<u64>,
+    },
     UnitLit,
     Erased,
     Let {
@@ -191,10 +199,23 @@ pub struct OptimizationStats {
     pub rc_scalar_skipped: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreHostEffect {
+    pub eff: Option<String>,
+    pub op: String,
+    pub params: Vec<ValType>,
+    pub ret: ValType,
+    pub purity: Purity,
+    pub import_module: Option<String>,
+    pub import_name: Option<String>,
+    pub metered: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct CoreProgram {
     pub funcs: Vec<CoreFunc>,
     pub ctors: BTreeMap<String, CtorInfo>,
+    pub host_effects: Vec<CoreHostEffect>,
 }
 
 impl fmt::Display for CoreProgram {
@@ -315,6 +336,8 @@ fn infer_expr_purity_with_funcs(
         | CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased
         | CoreExpr::Closure { .. } => Purity::TotalPure,
@@ -3327,6 +3350,8 @@ fn is_trivial_pure_for_let(expr: &CoreExpr) -> bool {
             | CoreExpr::IntLit(_)
             | CoreExpr::BoolLit(_)
             | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
             | CoreExpr::UnitLit
             | CoreExpr::Erased
     )
@@ -4752,6 +4777,8 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }
@@ -4849,6 +4876,8 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
         | CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }
@@ -4860,6 +4889,8 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
         | CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => 1,
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
@@ -5533,6 +5564,8 @@ fn is_atomic_pure(expr: &CoreExpr) -> bool {
             | CoreExpr::IntLit(_)
             | CoreExpr::BoolLit(_)
             | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
             | CoreExpr::UnitLit
             | CoreExpr::Erased
     )
@@ -5590,6 +5623,8 @@ fn contains_builtin_call(expr: &CoreExpr) -> bool {
         | CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => false,
     }
@@ -5705,6 +5740,8 @@ fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => 0,
     }
@@ -7126,6 +7163,8 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }

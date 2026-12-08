@@ -1,15 +1,20 @@
 use super::{
-    CopyOp, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan,
-    RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan,
-    plan_parallel_copies,
+    CopyOp, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
+    DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
+    NATIVE_DATA_SIZE, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
+    NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject, NativeOsKind, NativeReloc,
+    NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool,
+    TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices, host_opaque_type_id,
+    plan_parallel_copies, program_has_exact_ops, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
-    VReg,
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_HOST_OPAQUE, TAG_TRAMP_DONE,
+    TAG_TRAMP_MORE, TAG_TRAMP_PACK, VReg,
 };
-use std::collections::BTreeMap;
+use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
+use std::collections::{BTreeMap, BTreeSet};
 
 const REG_FRAME: u8 = 29;
 const REG_SP: u8 = 31;
@@ -27,6 +32,8 @@ const T6: u8 = 15;
 enum Cond {
     Eq = 0x0,
     Ne = 0x1,
+    Cc = 0x3,
+    Hi = 0x8,
     Ls = 0x9,
     Ge = 0xA,
     Lt = 0xB,
@@ -119,7 +126,11 @@ impl ArmAsm {
     }
 
     fn mov_reg(&mut self, rd: u8, rn: u8) {
-        self.emit(0xAA00_03E0 | (u32::from(rn) << 16) | u32::from(rd));
+        if rd == REG_SP || rn == REG_SP {
+            self.add_imm12(rd, rn, 0);
+        } else {
+            self.emit(0xAA00_03E0 | (u32::from(rn) << 16) | u32::from(rd));
+        }
     }
 
     fn mov_imm64(&mut self, rd: u8, val: u64) {
@@ -163,7 +174,11 @@ impl ArmAsm {
     }
 
     fn add_reg(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x8B00_0000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+        if rn == REG_SP {
+            self.emit(0x8B20_63E0 | (u32::from(rm) << 16) | u32::from(rd));
+        } else {
+            self.emit(0x8B00_0000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+        }
     }
 
     fn sub_reg(&mut self, rd: u8, rn: u8, rm: u8) {
@@ -172,6 +187,10 @@ impl ArmAsm {
 
     fn mul_reg(&mut self, rd: u8, rn: u8, rm: u8) {
         self.emit(0x9B00_7C00 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+    }
+
+    fn umulh_reg(&mut self, rd: u8, rn: u8, rm: u8) {
+        self.emit(0x9BC0_7C00 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
     }
 
     fn sdiv_reg(&mut self, rd: u8, rn: u8, rm: u8) {
@@ -194,6 +213,18 @@ impl ArmAsm {
 
     fn and_reg(&mut self, rd: u8, rn: u8, rm: u8) {
         self.emit(0x8A00_0000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+    }
+
+    fn orr_reg(&mut self, rd: u8, rn: u8, rm: u8) {
+        self.emit(0xAA00_0000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+    }
+
+    fn eor_reg(&mut self, rd: u8, rn: u8, rm: u8) {
+        self.emit(0xCA00_0000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
+    }
+
+    fn asr_imm(&mut self, rd: u8, rn: u8, shift: u32) {
+        self.emit(0x9340_FC00 | ((shift & 63) << 16) | (u32::from(rn) << 5) | u32::from(rd));
     }
 
     fn lsl_imm(&mut self, rd: u8, rn: u8, shift: u32) {
@@ -331,6 +362,10 @@ impl ArmAsm {
         });
     }
 
+    fn blr_reg(&mut self, rn: u8) {
+        self.emit(0xD63F_0000 | (u32::from(rn) << 5));
+    }
+
     fn b_sym(&mut self, sym: &str) {
         let off = self.pos();
         self.emit(0x1400_0000);
@@ -358,9 +393,23 @@ pub fn emit_aarch64_program(
     os: NativeOsKind,
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
+    emit_aarch64_program_with_options(program, os, &CompileOptions::default(), as_exe)
+}
+
+pub fn emit_aarch64_program_with_options(
+    program: &SsaProgram,
+    os: NativeOsKind,
+    opts: &CompileOptions,
+    as_exe: bool,
+) -> Result<NativeObject, LowerError> {
     let rodata = RodataPool::collect(program);
     let mut asm = ArmAsm::default();
     let mut symbols = Vec::new();
+    let is_library = opts.emit.is_library();
+    let emit_entry = as_exe && !is_library;
+    let metering_active = opts.limits.metering != MeteringMode::Disabled;
+    let has_exact_ops = program_has_exact_ops(program);
+    let host_indices = collect_host_indices(program);
 
     let mut fn_arities: BTreeMap<String, usize> = BTreeMap::new();
     let mut adapter_indices: BTreeMap<String, usize> = BTreeMap::new();
@@ -391,11 +440,12 @@ pub fn emit_aarch64_program(
             NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => name.to_owned(),
         }
     };
+    let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
     let user_sym = |name: &str| -> String {
-        if as_exe && name == "main" {
+        if emit_entry && name == "main" {
             sym_name("__emet_main")
         } else {
-            sym_name(name)
+            sym_name(&format!("{prefix}{name}"))
         }
     };
 
@@ -406,6 +456,11 @@ pub fn emit_aarch64_program(
         &rodata,
         os,
         as_exe,
+        opts,
+        is_library,
+        metering_active,
+        has_exact_ops,
+        !host_indices.is_empty(),
         &adapter_funcs,
         &user_sym,
     )?;
@@ -416,6 +471,10 @@ pub fn emit_aarch64_program(
         fn_arities: &fn_arities,
         adapter_indices: &adapter_indices,
         fn_step_ids: &fn_step_ids,
+        host_indices: &host_indices,
+        os,
+        opts,
+        metering_active,
         user_sym: &user_sym,
     };
     for func in &program.funcs {
@@ -446,7 +505,13 @@ pub fn emit_aarch64_program(
 
     // Emit standalone executable entrypoint if requested.
     let mut extern_imports = Vec::new();
-    let entry_offset = if as_exe {
+    let mut extern_set: BTreeSet<String> = BTreeSet::new();
+    let mut push_import = |name: String| {
+        if extern_set.insert(name.clone()) {
+            extern_imports.push(name);
+        }
+    };
+    let entry_offset = if emit_entry {
         let entry_off = asm.pos();
         let entry_name = match os {
             NativeOsKind::Darwin => "_main".to_owned(),
@@ -464,20 +529,40 @@ pub fn emit_aarch64_program(
             .map(|f| user_sym(&f.name));
         emit_exe_entry(&mut asm, main_zero.as_deref(), os);
         if os == NativeOsKind::Darwin {
-            extern_imports = vec!["_exit".to_owned(), "_mmap".to_owned(), "_write".to_owned()];
+            push_import("_exit".to_owned());
+            push_import("_mmap".to_owned());
+            push_import("_write".to_owned());
         }
         Some(entry_off)
+    } else if as_exe {
+        if os == NativeOsKind::Darwin {
+            push_import("_mmap".to_owned());
+        }
+        None
     } else {
-        extern_imports = vec![sym_name("calloc"), sym_name("free")];
+        push_import(sym_name("calloc"));
+        push_import(sym_name("free"));
         None
     };
+
+    if opts.host_dispatch == HostDispatchMode::DirectExtern {
+        for func in &program.funcs {
+            for bb in &func.blocks {
+                for inst in &bb.insts {
+                    if let SsaInst::HostCall { op, .. } = inst {
+                        push_import(sym_name(&format!("__mimoid_host_{op}")));
+                    }
+                }
+            }
+        }
+    }
 
     asm.resolve_fixups()?;
 
     Ok(NativeObject {
         text: asm.code,
         rodata: rodata.bytes,
-        data_size: 32,
+        data_size: NATIVE_DATA_SIZE,
         symbols,
         relocs: asm.relocs,
         extern_imports,
@@ -485,27 +570,92 @@ pub fn emit_aarch64_program(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_rt_helpers<F>(
     asm: &mut ArmAsm,
     symbols: &mut Vec<NativeSymbol>,
     rodata: &RodataPool,
     os: NativeOsKind,
     as_exe: bool,
+    opts: &CompileOptions,
+    is_library: bool,
+    metering_active: bool,
+    has_exact_ops: bool,
+    has_host_calls: bool,
     _adapter_funcs: &[&SsaFunc],
     _user_sym: &F,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
 {
+    let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
+    let sym_name = |name: &str| -> String {
+        match os {
+            NativeOsKind::Darwin => format!("_{name}"),
+            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => name.to_owned(),
+        }
+    };
+    let push_rt = |symbols: &mut Vec<NativeSymbol>, internal_name: &str, offset: usize| {
+        if is_library {
+            let ext_name = sym_name(&format!("{prefix}{internal_name}"));
+            if ext_name == internal_name {
+                symbols.push(NativeSymbol {
+                    name: internal_name.to_owned(),
+                    offset,
+                    is_global: true,
+                });
+            } else {
+                symbols.push(NativeSymbol {
+                    name: internal_name.to_owned(),
+                    offset,
+                    is_global: false,
+                });
+                symbols.push(NativeSymbol {
+                    name: ext_name,
+                    offset,
+                    is_global: true,
+                });
+            }
+        } else {
+            symbols.push(NativeSymbol {
+                name: internal_name.to_owned(),
+                offset,
+                is_global: false,
+            });
+        }
+    };
+
     // 1. __mimoid_alloc(size: x0) -> ptr: x0
-    symbols.push(NativeSymbol {
-        name: "__mimoid_alloc".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
+    push_rt(symbols, "__mimoid_alloc", asm.pos());
     asm.add_imm12(0, 0, 7);
     asm.lsr_imm(0, 0, 3);
     asm.lsl_imm(0, 0, 3);
+    if metering_active {
+        emit_ensure_limits_arm(asm, opts);
+        asm.ldr_base(T1, T0, DATA_OFF_ERR);
+        let alloc_fail = asm.new_label();
+        asm.cbnz_label(T1, alloc_fail);
+        asm.ldr_base(T1, T0, DATA_OFF_HEAP_LIMIT);
+        let no_limit = asm.new_label();
+        asm.cbz_label(T1, no_limit);
+        asm.ldr_base(T2, T0, DATA_OFF_HEAP_USED);
+        asm.add_reg(T3, T2, 0);
+        asm.cmp_reg(T3, T1);
+        let within_limit = asm.new_label();
+        asm.b_cond_label(Cond::Ls, within_limit);
+        asm.mov_imm64(T1, NATIVE_ERR_HEAP_LIMIT);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.bind(alloc_fail);
+        if opts.limits.trap_mode == TrapMode::WasmTrap {
+            asm.brk();
+        } else {
+            asm.mov_imm64(0, 0);
+            asm.ret();
+        }
+        asm.bind(within_limit);
+        asm.str_base(T3, T0, DATA_OFF_HEAP_USED);
+        asm.bind(no_limit);
+    }
     if !as_exe {
         // Object mode: calloc(1, size)
         asm.mov_reg(1, 0);
@@ -652,11 +802,7 @@ where
     asm.ret();
 
     // 3b. __mimoid_dup(src: x0)
-    symbols.push(NativeSymbol {
-        name: "__mimoid_dup".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
+    push_rt(symbols, "__mimoid_dup", asm.pos());
     let dup_done = asm.new_label();
     asm.cmp_imm12(0, 0xFFF);
     asm.b_cond_label(Cond::Le, dup_done);
@@ -675,11 +821,7 @@ where
     asm.ret();
 
     // 3c. __mimoid_drop(src: x0)
-    symbols.push(NativeSymbol {
-        name: "__mimoid_drop".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
+    push_rt(symbols, "__mimoid_drop", asm.pos());
     let drop_done = asm.new_label();
     asm.cmp_imm12(0, 0xFFF);
     asm.b_cond_label(Cond::Le, drop_done);
@@ -1093,8 +1235,21 @@ where
     asm.sub_sp_imm(32);
     asm.str_sp_off(0, 0); // a
     asm.str_sp_off(1, 8); // cur = b
+    let rg_alloc_fail = asm.new_label();
+    if metering_active {
+        // Pre-charge 1 fuel per element when b >= a before allocating list nodes.
+        asm.cmp_reg(1, 0);
+        let rg_empty = asm.new_label();
+        asm.b_cond_label(Cond::Lt, rg_empty);
+        asm.sub_reg(0, 1, 0);
+        asm.add_imm12(0, 0, 1);
+        asm.bl_sym("__mimoid_consume_fuel");
+        asm.cbnz_label(0, rg_alloc_fail);
+        asm.bind(rg_empty);
+    }
     asm.mov_imm64(0, 16);
     asm.bl_sym("__mimoid_alloc");
+    asm.cbz_label(0, rg_alloc_fail);
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
     asm.str_sp_off(0, 16); // acc
@@ -1107,6 +1262,7 @@ where
     asm.b_cond_label(Cond::Lt, rg_done);
     asm.mov_imm64(0, 32);
     asm.bl_sym("__mimoid_alloc");
+    asm.cbz_label(0, rg_alloc_fail);
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
     asm.strw_base(T0, 0, 4);
@@ -1125,8 +1281,668 @@ where
     asm.ldr_sp_off(0, 16);
     asm.ldp_fp_lr_post();
     asm.ret();
+    asm.bind(rg_alloc_fail);
+    asm.mov_imm64(0, 0);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    // 10. Host & metering ABI control helpers (only emitted when needed to keep pure builds zero-overhead).
+    if is_library || has_host_calls {
+        push_rt(symbols, "__mimoid_set_host_ctx", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.str_base(0, T0, DATA_OFF_HOST_CTX);
+        asm.str_base(1, T0, DATA_OFF_HOST_FN);
+        asm.ret();
+    }
+
+    if is_library || metering_active {
+        push_rt(symbols, "__mimoid_reset_heap", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.ldr_base(T1, T0, DATA_OFF_HEAP_BASE);
+        asm.str_base(T1, T0, DATA_OFF_HEAP_CUR);
+        asm.mov_imm64(T1, 0);
+        asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.ret();
+
+        push_rt(symbols, "__mimoid_set_limits", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.mov_imm64(T1, 1);
+        asm.str_base(T1, T0, DATA_OFF_INITED);
+        asm.str_base(0, T0, DATA_OFF_FUEL);
+        let set_depth_ok = asm.new_label();
+        asm.cbnz_label(1, set_depth_ok);
+        asm.mov_imm64(1, i64::MAX as u64);
+        asm.bind(set_depth_ok);
+        asm.str_base(1, T0, DATA_OFF_DEPTH);
+        asm.mov_imm64(T1, 0);
+        asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
+        asm.str_base(2, T0, DATA_OFF_HEAP_LIMIT);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.ret();
+
+        push_rt(symbols, "__mimoid_remaining_fuel", asm.pos());
+        emit_ensure_limits_arm(asm, opts);
+        asm.ldr_base(0, T0, DATA_OFF_FUEL);
+        asm.ret();
+
+        push_rt(symbols, "__mimoid_last_error", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.ldr_base(0, T0, DATA_OFF_ERR);
+        asm.ret();
+    }
+
+    if metering_active {
+        // __mimoid_consume_fuel(steps: x0) -> err_flag: x0 (0 ok, 1 error)
+        symbols.push(NativeSymbol {
+            name: "__mimoid_consume_fuel".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_ensure_limits_arm(asm, opts);
+        asm.ldr_base(T1, T0, DATA_OFF_ERR);
+        let fuel_err = asm.new_label();
+        asm.cbnz_label(T1, fuel_err);
+        asm.ldr_base(T1, T0, DATA_OFF_FUEL);
+        asm.sub_reg(T1, T1, 0);
+        asm.str_base(T1, T0, DATA_OFF_FUEL);
+        asm.cmp_imm12(T1, 0);
+        let fuel_ok = asm.new_label();
+        asm.b_cond_label(Cond::Gt, fuel_ok);
+        asm.mov_imm64(T1, NATIVE_ERR_STEP_LIMIT);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.bind(fuel_err);
+        if opts.limits.trap_mode == TrapMode::WasmTrap {
+            asm.brk();
+        } else {
+            asm.mov_imm64(0, 1);
+            asm.ret();
+        }
+        asm.bind(fuel_ok);
+        asm.mov_imm64(0, 0);
+        asm.ret();
+
+        // __mimoid_enter_depth() -> err_flag: x0 (0 ok, 1 error)
+        symbols.push(NativeSymbol {
+            name: "__mimoid_enter_depth".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_ensure_limits_arm(asm, opts);
+        asm.ldr_base(T1, T0, DATA_OFF_ERR);
+        let depth_err = asm.new_label();
+        asm.cbnz_label(T1, depth_err);
+        asm.ldr_base(T1, T0, DATA_OFF_DEPTH);
+        asm.cmp_imm12(T1, 0);
+        let depth_avail = asm.new_label();
+        asm.b_cond_label(Cond::Gt, depth_avail);
+        asm.mov_imm64(T1, NATIVE_ERR_DEPTH_LIMIT);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.bind(depth_err);
+        if opts.limits.trap_mode == TrapMode::WasmTrap {
+            asm.brk();
+        } else {
+            asm.mov_imm64(0, 1);
+            asm.ret();
+        }
+        asm.bind(depth_avail);
+        asm.mov_imm64(T2, 1);
+        asm.sub_reg(T1, T1, T2);
+        asm.str_base(T1, T0, DATA_OFF_DEPTH);
+        asm.mov_imm64(0, 0);
+        asm.ret();
+
+        // __mimoid_leave_depth()
+        symbols.push(NativeSymbol {
+            name: "__mimoid_leave_depth".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.ldr_base(T1, T0, DATA_OFF_DEPTH);
+        asm.add_imm12(T1, T1, 1);
+        asm.str_base(T1, T0, DATA_OFF_DEPTH);
+        asm.ret();
+    }
+
+    if has_exact_ops {
+        emit_exact_int_arm_helpers(asm, symbols, opts);
+    }
 
     Ok(())
+}
+
+fn emit_ensure_limits_arm(asm: &mut ArmAsm, opts: &CompileOptions) {
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.ldr_base(T1, T0, DATA_OFF_INITED);
+    let already = asm.new_label();
+    asm.cbnz_label(T1, already);
+    asm.mov_imm64(T1, 1);
+    asm.str_base(T1, T0, DATA_OFF_INITED);
+    asm.mov_imm64(T1, opts.limits.default_step_limit.max(0) as u64);
+    asm.str_base(T1, T0, DATA_OFF_FUEL);
+    let depth = if opts.limits.default_depth_limit == 0 {
+        i64::MAX as u64
+    } else {
+        u64::from(opts.limits.default_depth_limit)
+    };
+    asm.mov_imm64(T1, depth);
+    asm.str_base(T1, T0, DATA_OFF_DEPTH);
+    asm.mov_imm64(T1, opts.limits.heap_limit_bytes.unwrap_or(0));
+    asm.str_base(T1, T0, DATA_OFF_HEAP_LIMIT);
+    asm.mov_imm64(T1, 0);
+    asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
+    asm.str_base(T1, T0, DATA_OFF_ERR);
+    asm.bind(already);
+}
+
+fn emit_exact_int_arm_helpers(
+    asm: &mut ArmAsm,
+    symbols: &mut Vec<NativeSymbol>,
+    opts: &CompileOptions,
+) {
+    // 1. __mimoid_exact_unpack(x: x0, dst: x1) -> hdr: x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_unpack".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.mov_imm64(T0, 1);
+    asm.and_reg(T0, 0, T0);
+    let unp_heap = asm.new_label();
+    let unp_zero = asm.new_label();
+    let unp_neg = asm.new_label();
+    asm.cbz_label(T0, unp_heap);
+    asm.asr_imm(T0, 0, 1);
+    asm.cbz_label(T0, unp_zero);
+    asm.cmp_imm12(T0, 0);
+    asm.b_cond_label(Cond::Lt, unp_neg);
+    asm.str_base(T0, 1, 0);
+    asm.mov_imm64(0, 1);
+    asm.ret();
+    asm.bind(unp_neg);
+    asm.mov_imm64(T1, 0);
+    asm.sub_reg(T0, T1, T0);
+    asm.str_base(T0, 1, 0);
+    asm.mov_imm64(0, 0x8000_0001);
+    asm.ret();
+    asm.bind(unp_zero);
+    asm.mov_imm64(0, 0);
+    asm.ret();
+    asm.bind(unp_heap);
+    asm.cbz_label(0, unp_zero);
+    asm.ldrw_base(T0, 0, 8);
+    asm.mov_imm64(T1, 0x7FFF_FFFF);
+    asm.and_reg(T1, T0, T1);
+    asm.mov_imm64(T2, 0);
+    let unp_loop = asm.new_label();
+    let unp_done = asm.new_label();
+    asm.bind(unp_loop);
+    asm.cmp_reg(T2, T1);
+    asm.b_cond_label(Cond::Ge, unp_done);
+    asm.lsl_imm(T3, T2, 3);
+    asm.add_reg(T4, 0, T3);
+    asm.ldr_base(T4, T4, 16);
+    asm.add_reg(T5, 1, T3);
+    asm.str_base(T4, T5, 0);
+    asm.add_imm12(T2, T2, 1);
+    asm.b_label(unp_loop);
+    asm.bind(unp_done);
+    asm.mov_reg(0, T0);
+    asm.ret();
+
+    // 2. __mimoid_exact_cmp_mag(a: x0, alen: x1, b: x2, blen: x3) -> -1|0|1 in x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_cmp_mag".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let cm_pos = asm.new_label();
+    let cm_neg = asm.new_label();
+    let cm_eq = asm.new_label();
+    let cm_loop = asm.new_label();
+    asm.cmp_reg(1, 3);
+    asm.b_cond_label(Cond::Hi, cm_pos);
+    asm.b_cond_label(Cond::Cc, cm_neg);
+    asm.cbz_label(1, cm_eq);
+    asm.mov_imm64(T0, 1);
+    asm.sub_reg(T1, 1, T0);
+    asm.bind(cm_loop);
+    asm.lsl_imm(T2, T1, 3);
+    asm.add_reg(T3, 0, T2);
+    asm.ldr_base(T3, T3, 0);
+    asm.add_reg(T4, 2, T2);
+    asm.ldr_base(T4, T4, 0);
+    asm.cmp_reg(T3, T4);
+    asm.b_cond_label(Cond::Hi, cm_pos);
+    asm.b_cond_label(Cond::Cc, cm_neg);
+    asm.cbz_label(T1, cm_eq);
+    asm.sub_reg(T1, T1, T0);
+    asm.b_label(cm_loop);
+    asm.bind(cm_pos);
+    asm.mov_imm64(0, 1);
+    asm.ret();
+    asm.bind(cm_neg);
+    asm.mov_imm64(0, u64::MAX);
+    asm.ret();
+    asm.bind(cm_eq);
+    asm.mov_imm64(0, 0);
+    asm.ret();
+
+    // 3. __mimoid_exact_pack(src: x0, len: x1, neg: x2) -> val: x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_pack".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(32);
+    asm.str_sp_off(19, 0);
+    asm.str_sp_off(20, 8);
+    asm.str_sp_off(21, 16);
+    asm.mov_reg(19, 0);
+    asm.mov_reg(20, 1);
+    asm.mov_reg(21, 2);
+    let pk_trim = asm.new_label();
+    let pk_trim_done = asm.new_label();
+    let pk_zero = asm.new_label();
+    let pk_neg = asm.new_label();
+    let pk_heap = asm.new_label();
+    let pk_done = asm.new_label();
+    asm.bind(pk_trim);
+    asm.cbz_label(20, pk_zero);
+    asm.mov_imm64(T0, 1);
+    asm.sub_reg(T0, 20, T0);
+    asm.lsl_imm(T1, T0, 3);
+    asm.add_reg(T2, 19, T1);
+    asm.ldr_base(T3, T2, 0);
+    asm.cbnz_label(T3, pk_trim_done);
+    asm.mov_reg(20, T0);
+    asm.b_label(pk_trim);
+    asm.bind(pk_trim_done);
+    asm.cmp_imm12(20, 1);
+    asm.b_cond_label(Cond::Ne, pk_heap);
+    asm.ldr_base(T0, 19, 0);
+    asm.cbnz_label(21, pk_neg);
+    asm.mov_imm64(T1, 0x3FFF_FFFF_FFFF_FFFF);
+    asm.cmp_reg(T0, T1);
+    asm.b_cond_label(Cond::Hi, pk_heap);
+    asm.lsl_imm(0, T0, 1);
+    asm.mov_imm64(T2, 1);
+    asm.orr_reg(0, 0, T2);
+    asm.b_label(pk_done);
+    asm.bind(pk_neg);
+    asm.mov_imm64(T1, 0x4000_0000_0000_0000);
+    asm.cmp_reg(T0, T1);
+    asm.b_cond_label(Cond::Hi, pk_heap);
+    asm.mov_imm64(T2, 0);
+    asm.sub_reg(0, T2, T0);
+    asm.lsl_imm(0, 0, 1);
+    asm.mov_imm64(T2, 1);
+    asm.orr_reg(0, 0, T2);
+    asm.b_label(pk_done);
+    asm.bind(pk_zero);
+    asm.mov_imm64(0, 1);
+    asm.b_label(pk_done);
+    asm.bind(pk_heap);
+    asm.cmp_imm12(20, 64);
+    let pk_alloc_ok = asm.new_label();
+    asm.b_cond_label(Cond::Ls, pk_alloc_ok);
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.mov_imm64(T1, NATIVE_ERR_NUMERIC_OVERFLOW);
+    asm.str_base(T1, T0, DATA_OFF_ERR);
+    if opts.limits.trap_mode == TrapMode::WasmTrap {
+        asm.brk();
+    } else {
+        asm.b_label(pk_zero);
+    }
+    asm.bind(pk_alloc_ok);
+    asm.lsl_imm(0, 20, 3);
+    asm.add_imm12(0, 0, 16);
+    asm.bl_sym("__mimoid_alloc");
+    asm.cbz_label(0, pk_zero);
+    asm.mov_imm64(T0, 1);
+    asm.strw_base(T0, 0, 0);
+    asm.mov_imm64(T0, u64::from(TAG_BIGINT));
+    asm.strw_base(T0, 0, 4);
+    asm.lsl_imm(T0, 21, 31);
+    asm.orr_reg(T0, T0, 20);
+    asm.strw_base(T0, 0, 8);
+    asm.mov_imm64(T0, 0);
+    asm.strw_base(T0, 0, 12);
+    let pk_cp = asm.new_label();
+    let pk_cp_done = asm.new_label();
+    asm.bind(pk_cp);
+    asm.cmp_reg(T0, 20);
+    asm.b_cond_label(Cond::Ge, pk_cp_done);
+    asm.lsl_imm(T1, T0, 3);
+    asm.add_reg(T2, 19, T1);
+    asm.ldr_base(T3, T2, 0);
+    asm.add_reg(T4, 0, T1);
+    asm.str_base(T3, T4, 16);
+    asm.add_imm12(T0, T0, 1);
+    asm.b_label(pk_cp);
+    asm.bind(pk_cp_done);
+    asm.bind(pk_done);
+    asm.ldr_sp_off(19, 0);
+    asm.ldr_sp_off(20, 8);
+    asm.ldr_sp_off(21, 16);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    // 4. __mimoid_exact_neg(x: x0) -> val: x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_neg".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(528);
+    asm.mov_reg(1, REG_SP);
+    asm.bl_sym("__mimoid_exact_unpack");
+    asm.mov_imm64(T0, 0x7FFF_FFFF);
+    asm.and_reg(1, 0, T0);
+    asm.lsr_imm(2, 0, 31);
+    let ng_skip = asm.new_label();
+    asm.cbz_label(1, ng_skip);
+    asm.mov_imm64(T0, 1);
+    asm.eor_reg(2, 2, T0);
+    asm.bind(ng_skip);
+    asm.mov_reg(0, REG_SP);
+    asm.bl_sym("__mimoid_exact_pack");
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    // 5. __mimoid_exact_cmp(a: x0, b: x1) -> -1|0|1 in x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_cmp".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(1056);
+    asm.str_sp_off(19, 1024);
+    asm.str_sp_off(20, 1032);
+    asm.str_sp_off(21, 1040);
+    asm.mov_reg(19, 1);
+    asm.mov_reg(1, REG_SP);
+    asm.bl_sym("__mimoid_exact_unpack");
+    asm.mov_reg(20, 0);
+    asm.mov_reg(0, 19);
+    asm.add_imm12(1, REG_SP, 512);
+    asm.bl_sym("__mimoid_exact_unpack");
+    asm.mov_reg(21, 0);
+    asm.mov_imm64(T0, 0x7FFF_FFFF);
+    asm.and_reg(1, 20, T0); // la
+    asm.and_reg(3, 21, T0); // lb
+    asm.lsr_imm(T1, 20, 31); // na
+    asm.lsr_imm(T2, 21, 31); // nb
+    let ec_diff_sign = asm.new_label();
+    let ec_neg_a = asm.new_label();
+    let ec_done = asm.new_label();
+    asm.cmp_reg(T1, T2);
+    asm.b_cond_label(Cond::Ne, ec_diff_sign);
+    asm.mov_reg(0, REG_SP);
+    asm.add_imm12(2, REG_SP, 512);
+    asm.bl_sym("__mimoid_exact_cmp_mag");
+    asm.lsr_imm(T1, 20, 31);
+    asm.cbz_label(T1, ec_done);
+    asm.mov_imm64(T2, 0);
+    asm.sub_reg(0, T2, 0);
+    asm.b_label(ec_done);
+    asm.bind(ec_diff_sign);
+    asm.cbnz_label(T1, ec_neg_a);
+    asm.mov_imm64(0, 1);
+    asm.b_label(ec_done);
+    asm.bind(ec_neg_a);
+    asm.mov_imm64(0, u64::MAX);
+    asm.bind(ec_done);
+    asm.ldr_sp_off(19, 1024);
+    asm.ldr_sp_off(20, 1032);
+    asm.ldr_sp_off(21, 1040);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    // 6. __mimoid_exact_arith(a: x0, b: x1, op: x2) -> val: x0
+    // Frame: [0..512]=buf_a, [512..1024]=buf_b, [1024..2048]=buf_out, [2048..2104]=x19..x25
+    symbols.push(NativeSymbol {
+        name: "__mimoid_exact_arith".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(2112);
+    for (idx, reg) in [19u8, 20, 21, 22, 23, 24, 25].iter().enumerate() {
+        asm.str_sp_off(*reg, 2048 + idx * 8);
+    }
+    asm.mov_reg(19, 1); // b
+    asm.mov_reg(20, 2); // op
+    asm.mov_reg(1, REG_SP);
+    asm.bl_sym("__mimoid_exact_unpack");
+    asm.mov_reg(21, 0); // hdr_a
+    asm.mov_reg(0, 19);
+    asm.add_imm12(1, REG_SP, 512);
+    asm.bl_sym("__mimoid_exact_unpack");
+    asm.mov_reg(22, 0); // hdr_b
+    asm.mov_imm64(T0, 0x7FFF_FFFF);
+    asm.and_reg(T1, 21, T0); // la
+    asm.and_reg(T2, 22, T0); // lb
+    asm.lsr_imm(22, 22, 31); // nb
+    asm.lsr_imm(21, 21, 31); // na
+    asm.mov_reg(23, T1); // x23 = la
+    asm.mov_reg(24, T2); // x24 = lb
+    // Flip nb when op == Sub (1) && lb != 0
+    asm.cmp_imm12(20, 1);
+    let ea_no_flip = asm.new_label();
+    asm.b_cond_label(Cond::Ne, ea_no_flip);
+    asm.cbz_label(24, ea_no_flip);
+    asm.mov_imm64(T0, 1);
+    asm.eor_reg(22, 22, T0);
+    asm.bind(ea_no_flip);
+
+    // Register state here: x20=op, x21=na, x22=nb, x23=la, x24=lb
+    let ea_mul = asm.new_label();
+    let ea_diff = asm.new_label();
+    let ea_pack = asm.new_label();
+    asm.cmp_imm12(20, 2);
+    asm.b_cond_label(Cond::Eq, ea_mul);
+
+    asm.cmp_reg(21, 22);
+    asm.b_cond_label(Cond::Ne, ea_diff);
+
+    // Same-sign add magnitudes: out_len = max(la, lb) (+ carry), out_neg = na
+    asm.cmp_reg(23, 24);
+    asm.csel(19, 23, 24, Cond::Ge); // x19 = max_len
+    asm.mov_imm64(20, 0); // i
+    asm.mov_imm64(25, 0); // carry
+    let add_loop = asm.new_label();
+    let add_done = asm.new_label();
+    asm.bind(add_loop);
+    asm.cmp_reg(20, 19);
+    asm.b_cond_label(Cond::Ge, add_done);
+    asm.mov_imm64(T0, 0);
+    asm.cmp_reg(20, 23);
+    let add_skip_a = asm.new_label();
+    asm.b_cond_label(Cond::Ge, add_skip_a);
+    asm.lsl_imm(T1, 20, 3);
+    asm.add_reg(T2, REG_SP, T1);
+    asm.ldr_base(T0, T2, 0);
+    asm.bind(add_skip_a);
+    asm.mov_imm64(T1, 0);
+    asm.cmp_reg(20, 24);
+    let add_skip_b = asm.new_label();
+    asm.b_cond_label(Cond::Ge, add_skip_b);
+    asm.lsl_imm(T2, 20, 3);
+    asm.add_reg(T3, REG_SP, T2);
+    asm.ldr_base(T1, T3, 512);
+    asm.bind(add_skip_b);
+    asm.add_reg(T2, T0, 25);
+    asm.cmp_reg(T2, T0);
+    asm.cset(T3, Cond::Cc);
+    asm.add_reg(T4, T2, T1);
+    asm.cmp_reg(T4, T1);
+    asm.cset(T5, Cond::Cc);
+    asm.orr_reg(25, T3, T5);
+    asm.lsl_imm(T2, 20, 3);
+    asm.add_reg(T3, REG_SP, T2);
+    asm.str_base(T4, T3, 1024);
+    asm.add_imm12(20, 20, 1);
+    asm.b_label(add_loop);
+    asm.bind(add_done);
+    asm.mov_reg(1, 19); // out_len
+    let add_no_carry = asm.new_label();
+    asm.cbz_label(25, add_no_carry);
+    asm.lsl_imm(T0, 19, 3);
+    asm.add_reg(T1, REG_SP, T0);
+    asm.str_base(25, T1, 1024);
+    asm.add_imm12(1, 1, 1);
+    asm.bind(add_no_carry);
+    asm.mov_reg(2, 21); // out_neg = na
+    asm.b_label(ea_pack);
+
+    // Different signs: compare magnitudes
+    asm.bind(ea_diff);
+    asm.mov_reg(0, REG_SP);
+    asm.mov_reg(1, 23);
+    asm.add_imm12(2, REG_SP, 512);
+    asm.mov_reg(3, 24);
+    asm.bl_sym("__mimoid_exact_cmp_mag");
+    let diff_zero = asm.new_label();
+    let diff_b_gt = asm.new_label();
+    let diff_sub = asm.new_label();
+    asm.cbz_label(0, diff_zero);
+    asm.cmp_imm12(0, 0);
+    asm.b_cond_label(Cond::Lt, diff_b_gt);
+    // |a| > |b|: big = buf_a (sp), blen = la, small = buf_b (sp+512), slen = lb, out_neg = na
+    asm.mov_reg(19, REG_SP);
+    asm.mov_reg(20, 23);
+    asm.add_imm12(T6, REG_SP, 512);
+    asm.mov_reg(23, 24); // slen in x23
+    asm.mov_reg(24, 21); // out_neg in x24
+    asm.b_label(diff_sub);
+    asm.bind(diff_b_gt);
+    asm.add_imm12(19, REG_SP, 512);
+    asm.mov_reg(20, 24);
+    asm.mov_reg(T6, REG_SP);
+    // slen already in x23 (la)
+    asm.mov_reg(24, 22); // out_neg = nb
+    asm.bind(diff_sub);
+    asm.mov_imm64(21, 0); // i
+    asm.mov_imm64(25, 0); // borrow
+    // Save small pointer in x22 (safe from loop)
+    asm.mov_reg(22, T6);
+    let sub_loop = asm.new_label();
+    let sub_done = asm.new_label();
+    asm.bind(sub_loop);
+    asm.cmp_reg(21, 20);
+    asm.b_cond_label(Cond::Ge, sub_done);
+    asm.lsl_imm(T0, 21, 3);
+    asm.add_reg(T1, 19, T0);
+    asm.ldr_base(T1, T1, 0); // va = big[i]
+    asm.mov_imm64(T2, 0);
+    asm.cmp_reg(21, 23);
+    let sub_skip_s = asm.new_label();
+    asm.b_cond_label(Cond::Ge, sub_skip_s);
+    asm.add_reg(T3, 22, T0);
+    asm.ldr_base(T2, T3, 0); // vb = small[i]
+    asm.bind(sub_skip_s);
+    asm.sub_reg(T3, T1, 25);
+    asm.cmp_reg(T1, 25);
+    asm.cset(T4, Cond::Cc);
+    asm.sub_reg(T5, T3, T2);
+    asm.cmp_reg(T3, T2);
+    asm.cset(T6, Cond::Cc);
+    asm.orr_reg(25, T4, T6);
+    asm.add_reg(T1, REG_SP, T0);
+    asm.str_base(T5, T1, 1024);
+    asm.add_imm12(21, 21, 1);
+    asm.b_label(sub_loop);
+    asm.bind(sub_done);
+    asm.mov_reg(1, 20);
+    asm.mov_reg(2, 24);
+    asm.b_label(ea_pack);
+
+    asm.bind(diff_zero);
+    asm.mov_imm64(1, 0);
+    asm.mov_imm64(2, 0);
+    asm.b_label(ea_pack);
+
+    // Mul: x21=na, x22=nb, x23=la, x24=lb
+    asm.bind(ea_mul);
+    asm.cbz_label(23, diff_zero);
+    asm.cbz_label(24, diff_zero);
+    asm.add_reg(19, 23, 24); // out_len = la + lb
+    // Zero buf_out[0..out_len]
+    asm.mov_imm64(T0, 0);
+    asm.mov_imm64(T1, 0);
+    let mul_zloop = asm.new_label();
+    let mul_zdone = asm.new_label();
+    asm.bind(mul_zloop);
+    asm.cmp_reg(T0, 19);
+    asm.b_cond_label(Cond::Ge, mul_zdone);
+    asm.lsl_imm(T2, T0, 3);
+    asm.add_reg(T3, REG_SP, T2);
+    asm.str_base(T1, T3, 1024);
+    asm.add_imm12(T0, T0, 1);
+    asm.b_label(mul_zloop);
+    asm.bind(mul_zdone);
+
+    asm.eor_reg(21, 21, 22); // out_neg = na ^ nb (kept in x21)
+    asm.mov_imm64(22, 0); // i = x22
+    let mul_i_loop = asm.new_label();
+    let mul_i_done = asm.new_label();
+    let mul_j_loop = asm.new_label();
+    let mul_j_done = asm.new_label();
+    asm.bind(mul_i_loop);
+    asm.cmp_reg(22, 23);
+    asm.b_cond_label(Cond::Ge, mul_i_done);
+    asm.lsl_imm(T0, 22, 3);
+    asm.add_reg(T1, REG_SP, T0);
+    asm.ldr_base(25, T1, 0); // x25 = a[i]
+    asm.mov_imm64(20, 0); // j = x20
+    asm.mov_imm64(T6, 0); // carry = T6
+    asm.bind(mul_j_loop);
+    asm.cmp_reg(20, 24);
+    asm.b_cond_label(Cond::Ge, mul_j_done);
+    asm.lsl_imm(T0, 20, 3);
+    asm.add_reg(T1, REG_SP, T0);
+    asm.ldr_base(T0, T1, 512); // T0 = b[j]
+    asm.mul_reg(T1, 25, T0); // lo
+    asm.umulh_reg(T2, 25, T0); // hi
+    asm.add_reg(T3, T1, T6); // s1 = lo + carry
+    asm.cmp_reg(T3, T1);
+    asm.cset(T4, Cond::Cc); // c1
+    asm.add_reg(T5, 22, 20); // i + j
+    asm.lsl_imm(T5, T5, 3);
+    asm.add_reg(T5, REG_SP, T5);
+    asm.ldr_base(T0, T5, 1024); // old = out[i+j]
+    asm.add_reg(T1, T3, T0); // s2 = s1 + old
+    asm.str_base(T1, T5, 1024);
+    asm.cmp_reg(T1, T3);
+    asm.cset(T5, Cond::Cc); // c2
+    asm.add_reg(T6, T2, T4);
+    asm.add_reg(T6, T6, T5); // carry = hi + c1 + c2
+    asm.add_imm12(20, 20, 1);
+    asm.b_label(mul_j_loop);
+    asm.bind(mul_j_done);
+    asm.add_reg(T0, 22, 24);
+    asm.lsl_imm(T0, T0, 3);
+    asm.add_reg(T0, REG_SP, T0);
+    asm.str_base(T6, T0, 1024); // out[i + lb] = carry
+    asm.add_imm12(22, 22, 1);
+    asm.b_label(mul_i_loop);
+    asm.bind(mul_i_done);
+    asm.mov_reg(1, 19);
+    asm.mov_reg(2, 21);
+
+    asm.bind(ea_pack);
+    asm.add_imm12(0, REG_SP, 1024);
+    asm.bl_sym("__mimoid_exact_pack");
+    for (idx, reg) in [19u8, 20, 21, 22, 23, 24, 25].iter().enumerate() {
+        asm.ldr_sp_off(*reg, 2048 + idx * 8);
+    }
+    asm.ldp_fp_lr_post();
+    asm.ret();
 }
 
 fn emit_closure_adapter(asm: &mut ArmAsm, target: &SsaFunc, target_sym: &str) {
@@ -1258,6 +2074,10 @@ struct ArmEmitEnv<'a, F> {
     fn_arities: &'a BTreeMap<String, usize>,
     adapter_indices: &'a BTreeMap<String, usize>,
     fn_step_ids: &'a BTreeMap<String, i32>,
+    host_indices: &'a BTreeMap<(Option<String>, String), usize>,
+    os: NativeOsKind,
+    opts: &'a CompileOptions,
+    metering_active: bool,
     user_sym: &'a F,
 }
 
@@ -1356,16 +2176,23 @@ where
     let outgoing_extra = max_call_extra_args(func);
     let outgoing_bytes = outgoing_extra * 8;
     let max_bargs = max_block_arg_count(func);
+    let max_host = max_host_call_slots(func);
     let plan = allocate_linear_scan(func, &AARCH64_REGALLOC_CFG);
     let spill_base = outgoing_bytes;
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
-    let raw_frame = tmp_base + max_bargs.max(4) * 8;
+    let raw_frame = tmp_base + max_bargs.max(max_host).max(4) * 8;
     let frame_size = (raw_frame + 15) & !15;
 
     let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
     let slot_off = |slot: usize| -> usize { spill_base + slot * 8 };
     let tmp_slot = |idx: usize| -> usize { tmp_base + idx * 8 };
+    let bail_label =
+        if env.metering_active && env.opts.limits.trap_mode == TrapMode::StructuredError {
+            Some(asm.new_label())
+        } else {
+            None
+        };
 
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(frame_size as u32);
@@ -1385,6 +2212,14 @@ where
         }
     }
 
+    if env.metering_active {
+        asm.mov_imm64(0, 1);
+        asm.bl_sym("__mimoid_consume_fuel");
+        if let Some(bail) = bail_label {
+            asm.cbnz_label(0, bail);
+        }
+    }
+
     let mut block_labels = Vec::with_capacity(func.blocks.len());
     for _ in &func.blocks {
         block_labels.push(asm.new_label());
@@ -1393,11 +2228,15 @@ where
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
-            emit_ssa_inst(asm, func, inst, &loc_of, &slot_off, &tmp_slot, env)?;
+            emit_ssa_inst(
+                asm, func, inst, &loc_of, &slot_off, &tmp_slot, env, bail_label,
+            )?;
         }
         emit_ssa_term(
             asm,
             func,
+            bb_idx,
+            bb.insts.len(),
             &bb.term,
             &block_labels,
             &loc_of,
@@ -1405,12 +2244,22 @@ where
             &tmp_slot,
             &plan,
             save_base,
-            env.user_sym,
+            env,
+            bail_label,
         )?;
+    }
+
+    if let Some(bail) = bail_label {
+        asm.bind(bail);
+        asm.mov_imm64(0, 0);
+        emit_restore_callee(asm, &plan, save_base);
+        asm.ldp_fp_lr_post();
+        asm.ret();
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_ssa_inst<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
@@ -1419,11 +2268,19 @@ fn emit_ssa_inst<F, L>(
     slot_off: &impl Fn(usize) -> usize,
     tmp_slot: &impl Fn(usize) -> usize,
     env: &ArmEmitEnv<'_, F>,
+    bail_label: Option<usize>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
     L: Fn(VReg) -> RegLoc,
 {
+    let emit_err_check = |asm: &mut ArmAsm| {
+        if let Some(bail) = bail_label {
+            asm.adrp_add(T0, RelocTarget::Data(0));
+            asm.ldr_base(T1, T0, DATA_OFF_ERR);
+            asm.cbnz_label(T1, bail);
+        }
+    };
     match inst {
         SsaInst::ConstInt { dst, val } => {
             let dl = loc_of(*dst);
@@ -1449,7 +2306,64 @@ where
             asm.adrp_add(rd, RelocTarget::Rodata(off));
             store_loc(asm, dl, rd, slot_off);
         }
+        SsaInst::HostOpaqueLit {
+            dst,
+            type_tag,
+            handle,
+        } => {
+            asm.mov_imm64(0, 24);
+            asm.bl_sym("__mimoid_alloc");
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
+            asm.mov_imm64(T0, 1);
+            asm.strw_base(T0, 0, 0);
+            asm.mov_imm64(T0, u64::from(TAG_HOST_OPAQUE));
+            asm.strw_base(T0, 0, 4);
+            asm.mov_imm64(T0, u64::from(host_opaque_type_id(type_tag)));
+            asm.strw_base(T0, 0, 8);
+            asm.mov_imm64(T0, 0);
+            asm.strw_base(T0, 0, 12);
+            asm.mov_imm64(T0, *handle);
+            asm.str_base(T0, 0, 16);
+            store_loc(asm, loc_of(*dst), 0, slot_off);
+        }
+        SsaInst::BigIntLit { dst, neg, words } => {
+            let mut trimmed = words.clone();
+            while let Some(&0) = trimmed.last() {
+                trimmed.pop();
+            }
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            if let Some(imm) = small_int_imm_native(*neg, &trimmed) {
+                asm.mov_imm64(rd, imm as u64);
+            } else {
+                let off = env
+                    .rodata
+                    .bigint_offsets
+                    .get(&(*neg, trimmed))
+                    .copied()
+                    .ok_or_else(|| LowerError::new("missing BigIntLit rodata entry"))?;
+                asm.adrp_add(rd, RelocTarget::Rodata(off));
+            }
+            store_loc(asm, dl, rd, slot_off);
+        }
         SsaInst::UnOp { dst, op, arg } => {
+            if func.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
+            {
+                if matches!(op, PrimOp::Neg) {
+                    let ra = load_loc(asm, loc_of(*arg), 0, slot_off);
+                    if ra != 0 {
+                        asm.mov_reg(0, ra);
+                    }
+                    asm.bl_sym("__mimoid_exact_neg");
+                    emit_err_check(asm);
+                    store_loc(asm, loc_of(*dst), 0, slot_off);
+                    return Ok(());
+                }
+                return Err(LowerError::new("invalid unary op"));
+            }
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             let ra = load_loc(asm, loc_of(*arg), T0, slot_off);
@@ -1464,6 +2378,63 @@ where
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
+            let is_exact = (func.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
+                || func.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
+                || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
+                && matches!(
+                    op,
+                    PrimOp::Add
+                        | PrimOp::Sub
+                        | PrimOp::Mul
+                        | PrimOp::Eq
+                        | PrimOp::Ne
+                        | PrimOp::Lt
+                        | PrimOp::Le
+                        | PrimOp::Gt
+                        | PrimOp::Ge
+                );
+            if is_exact {
+                let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
+                if r0 != 0 {
+                    asm.mov_reg(0, r0);
+                }
+                let r1 = load_loc(asm, loc_of(*rhs), 1, slot_off);
+                if r1 != 1 {
+                    asm.mov_reg(1, r1);
+                }
+                match op {
+                    PrimOp::Add | PrimOp::Sub | PrimOp::Mul => {
+                        let op_code = match op {
+                            PrimOp::Add => 0,
+                            PrimOp::Sub => 1,
+                            PrimOp::Mul => 2,
+                            _ => unreachable!(),
+                        };
+                        asm.mov_imm64(2, op_code);
+                        asm.bl_sym("__mimoid_exact_arith");
+                        emit_err_check(asm);
+                        store_loc(asm, dl, 0, slot_off);
+                    }
+                    PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge => {
+                        asm.bl_sym("__mimoid_exact_cmp");
+                        let rd = dst_loc_reg(dl, T0);
+                        asm.cmp_imm12(0, 0);
+                        let cond = match op {
+                            PrimOp::Eq => Cond::Eq,
+                            PrimOp::Ne => Cond::Ne,
+                            PrimOp::Lt => Cond::Lt,
+                            PrimOp::Le => Cond::Le,
+                            PrimOp::Gt => Cond::Gt,
+                            PrimOp::Ge => Cond::Ge,
+                            _ => unreachable!(),
+                        };
+                        asm.cset(rd, cond);
+                        store_loc(asm, dl, rd, slot_off);
+                    }
+                    _ => unreachable!(),
+                }
+                return Ok(());
+            }
             match op {
                 PrimOp::Append | PrimOp::StrEq => {
                     let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
@@ -1480,6 +2451,9 @@ where
                         "__mimoid_str_eq"
                     };
                     asm.bl_sym(helper);
+                    if matches!(op, PrimOp::Append) {
+                        emit_err_check(asm);
+                    }
                     store_loc(asm, dl, 0, slot_off);
                     return Ok(());
                 }
@@ -1544,6 +2518,9 @@ where
         SsaInst::AllocCon { dst, tag, fields } => {
             asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_off);
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
@@ -1569,12 +2546,19 @@ where
             asm.cbnz_label(0, have_tok);
             asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
             asm.bind(have_tok);
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_off);
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::Dup { src } => {
-            if func.vreg_types.get(*src).copied() != Some(ValType::Scalar) {
+            if func
+                .vreg_types
+                .get(*src)
+                .is_none_or(|t| t.may_be_heap_ptr())
+            {
                 let rs = load_loc(asm, loc_of(*src), 0, slot_off);
                 if rs != 0 {
                     asm.mov_reg(0, rs);
@@ -1583,7 +2567,11 @@ where
             }
         }
         SsaInst::Drop { src } => {
-            if func.vreg_types.get(*src).copied() != Some(ValType::Scalar) {
+            if func
+                .vreg_types
+                .get(*src)
+                .is_none_or(|t| t.may_be_heap_ptr())
+            {
                 let rs = load_loc(asm, loc_of(*src), 0, slot_off);
                 if rs != 0 {
                     asm.mov_reg(0, rs);
@@ -1626,9 +2614,19 @@ where
             asm.strw_base(T1, ro, 0);
         }
         SsaInst::Call { dst, func, args } => {
+            if env.metering_active {
+                asm.bl_sym("__mimoid_enter_depth");
+                if let Some(bail) = bail_label {
+                    asm.cbnz_label(0, bail);
+                }
+            }
             emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
             asm.bl_sym(&(env.user_sym)(func));
             store_loc(asm, loc_of(*dst), 0, slot_off);
+            if env.metering_active {
+                asm.bl_sym("__mimoid_leave_depth");
+                emit_err_check(asm);
+            }
         }
         SsaInst::MakeClosure {
             dst,
@@ -1642,6 +2640,9 @@ where
             let total_arity = env.fn_arities[func];
             asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
             asm.mov_imm64(T0, 1);
             asm.strw_base(T0, 0, 0);
             asm.mov_imm64(T0, u64::from(TAG_CLOSURE));
@@ -1679,10 +2680,30 @@ where
             store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::ApplyClosure { dst, closure, args } => {
+            if env.metering_active {
+                asm.bl_sym("__mimoid_enter_depth");
+                if let Some(bail) = bail_label {
+                    asm.cbnz_label(0, bail);
+                }
+            }
             emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_off, false);
+            if env.metering_active {
+                asm.bl_sym("__mimoid_leave_depth");
+                emit_err_check(asm);
+            }
         }
         SsaInst::ApplyClosureStep { dst, closure, args } => {
+            if env.metering_active {
+                asm.bl_sym("__mimoid_enter_depth");
+                if let Some(bail) = bail_label {
+                    asm.cbnz_label(0, bail);
+                }
+            }
             emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_off, true);
+            if env.metering_active {
+                asm.bl_sym("__mimoid_leave_depth");
+                emit_err_check(asm);
+            }
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
@@ -1699,6 +2720,7 @@ where
                     asm.mov_reg(0, rxs);
                 }
                 asm.bl_sym("__mimoid_list_reverse");
+                emit_err_check(asm);
                 store_loc(asm, loc_of(*dst), 0, slot_off);
             }
             ("List.range", [a0, a1]) => {
@@ -1711,6 +2733,7 @@ where
                     asm.mov_reg(1, r1);
                 }
                 asm.bl_sym("__mimoid_list_range");
+                emit_err_check(asm);
                 store_loc(asm, loc_of(*dst), 0, slot_off);
             }
             ("List.isEmpty", [xs]) => {
@@ -1739,6 +2762,149 @@ where
                 store_loc(asm, dl, rd, slot_off);
             }
         },
+        SsaInst::HostCall {
+            dst,
+            eff,
+            op,
+            args,
+            arg_types,
+            ret_type,
+            metered,
+            ..
+        } => {
+            if env.metering_active {
+                asm.bl_sym("__mimoid_enter_depth");
+                if let Some(bail) = bail_label {
+                    asm.cbnz_label(0, bail);
+                }
+            }
+            match env.opts.host_dispatch {
+                HostDispatchMode::DirectExtern => {
+                    emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
+                    for (idx, vt) in arg_types.iter().enumerate() {
+                        if *vt == ValType::HostOpaque {
+                            if idx < 8 {
+                                asm.ldr_base(idx as u8, idx as u8, 16);
+                            } else {
+                                asm.ldr_sp_off(T0, (idx - 8) * 8);
+                                asm.ldr_base(T0, T0, 16);
+                                asm.str_sp_off(T0, (idx - 8) * 8);
+                            }
+                        }
+                    }
+                    let ext_sym = if env.os == NativeOsKind::Darwin {
+                        format!("___mimoid_host_{op}")
+                    } else {
+                        format!("__mimoid_host_{op}")
+                    };
+                    asm.bl_sym(&ext_sym);
+                }
+                HostDispatchMode::ContextTable => {
+                    let cost_idx = args.len();
+                    let err_idx = args.len() + 1;
+                    for (idx, a) in args.iter().enumerate() {
+                        let ra = load_loc(asm, loc_of(*a), T0, slot_off);
+                        if arg_types.get(idx).copied() == Some(ValType::HostOpaque) {
+                            asm.ldr_base(T1, ra, 16);
+                            asm.str_sp_off(T1, tmp_slot(idx));
+                        } else {
+                            asm.str_sp_off(ra, tmp_slot(idx));
+                        }
+                    }
+                    asm.mov_imm64(T0, 0);
+                    asm.str_sp_off(T0, tmp_slot(cost_idx));
+                    asm.str_sp_off(T0, tmp_slot(err_idx));
+
+                    let op_id = env
+                        .host_indices
+                        .get(&(eff.clone(), op.clone()))
+                        .copied()
+                        .unwrap_or(0);
+                    asm.adrp_add(T0, RelocTarget::Data(0));
+                    asm.ldr_base(T4, T0, DATA_OFF_HOST_FN);
+                    let have_fn = asm.new_label();
+                    asm.cbnz_label(T4, have_fn);
+                    asm.mov_imm64(T1, NATIVE_ERR_HOST_EFFECT);
+                    asm.str_base(T1, T0, DATA_OFF_ERR);
+                    if let Some(bail) = bail_label {
+                        asm.b_label(bail);
+                    } else {
+                        asm.brk();
+                    }
+                    asm.bind(have_fn);
+                    asm.ldr_base(0, T0, DATA_OFF_HOST_CTX);
+                    asm.mov_imm64(1, op_id as u64);
+                    if args.is_empty() {
+                        asm.mov_imm64(2, 0);
+                    } else {
+                        asm.add_imm12(2, REG_SP, tmp_slot(0) as u32);
+                    }
+                    asm.mov_imm64(3, args.len() as u64);
+                    asm.add_imm12(4, REG_SP, tmp_slot(cost_idx) as u32);
+                    asm.add_imm12(5, REG_SP, tmp_slot(err_idx) as u32);
+                    asm.blr_reg(T4);
+
+                    // Check out_err != 0
+                    asm.str_sp_off(0, tmp_slot(0));
+                    asm.ldr_sp_off(T1, tmp_slot(err_idx));
+                    let host_err_ok = asm.new_label();
+                    asm.cbz_label(T1, host_err_ok);
+                    asm.adrp_add(T0, RelocTarget::Data(0));
+                    asm.mov_imm64(T1, NATIVE_ERR_HOST_EFFECT);
+                    asm.str_base(T1, T0, DATA_OFF_ERR);
+                    if let Some(bail) = bail_label {
+                        asm.b_label(bail);
+                    } else {
+                        asm.brk();
+                    }
+                    asm.bind(host_err_ok);
+
+                    if env.metering_active && *metered {
+                        asm.ldr_sp_off(T1, tmp_slot(cost_idx));
+                        asm.cmp_imm12(T1, 0);
+                        let cost_nonneg = asm.new_label();
+                        asm.b_cond_label(Cond::Ge, cost_nonneg);
+                        asm.adrp_add(T0, RelocTarget::Data(0));
+                        asm.mov_imm64(T1, NATIVE_ERR_HOST_EFFECT);
+                        asm.str_base(T1, T0, DATA_OFF_ERR);
+                        if let Some(bail) = bail_label {
+                            asm.b_label(bail);
+                        } else {
+                            asm.brk();
+                        }
+                        asm.bind(cost_nonneg);
+                        asm.mov_reg(0, T1);
+                        asm.bl_sym("__mimoid_consume_fuel");
+                        if let Some(bail) = bail_label {
+                            asm.cbnz_label(0, bail);
+                        }
+                    }
+                    asm.ldr_sp_off(0, tmp_slot(0));
+                }
+            }
+            if *ret_type == ValType::HostOpaque {
+                asm.str_sp_off(0, tmp_slot(0));
+                asm.mov_imm64(0, 24);
+                asm.bl_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.cbz_label(0, bail);
+                }
+                asm.mov_imm64(T0, 1);
+                asm.strw_base(T0, 0, 0);
+                asm.mov_imm64(T0, u64::from(TAG_HOST_OPAQUE));
+                asm.strw_base(T0, 0, 4);
+                asm.mov_imm64(T0, 0);
+                asm.strw_base(T0, 0, 8);
+                asm.strw_base(T0, 0, 12);
+                asm.ldr_sp_off(T0, tmp_slot(0));
+                asm.str_base(T0, 0, 16);
+            }
+            store_loc(asm, loc_of(*dst), 0, slot_off);
+            if env.metering_active {
+                asm.bl_sym("__mimoid_leave_depth");
+                emit_err_check(asm);
+            }
+        }
         SsaInst::Copy { dst, src } => {
             let dl = loc_of(*dst);
             let sl = loc_of(*src);
@@ -1774,7 +2940,12 @@ fn emit_init_con_fields<L: Fn(VReg) -> RegLoc>(
     let mut ptr_mask: u32 = 0;
     if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE && tag != TAG_TRAMP_PACK {
         for (idx, f) in fields.iter().enumerate() {
-            if idx < 32 && func.vreg_types.get(*f).copied() == Some(ValType::HeapPtr) {
+            if idx < 32
+                && func
+                    .vreg_types
+                    .get(*f)
+                    .is_some_and(|t| t.trace_in_ptr_mask())
+            {
                 ptr_mask |= 1u32 << idx;
             }
         }
@@ -1791,6 +2962,8 @@ fn emit_init_con_fields<L: Fn(VReg) -> RegLoc>(
 fn emit_ssa_term<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
+    bb_idx: usize,
+    bb_insts_len: usize,
     term: &SsaTerm,
     block_labels: &[usize],
     loc_of: &L,
@@ -1798,12 +2971,30 @@ fn emit_ssa_term<F, L>(
     tmp_slot: &impl Fn(usize) -> usize,
     plan: &RegAllocPlan,
     save_base: usize,
-    user_sym: &F,
+    env: &ArmEmitEnv<'_, F>,
+    bail_label: Option<usize>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
     L: Fn(VReg) -> RegLoc,
 {
+    let emit_edge_fuel = |asm: &mut ArmAsm, target: usize| {
+        if env.metering_active
+            && (target <= bb_idx || env.opts.limits.metering == MeteringMode::Exact)
+        {
+            let cost = if env.opts.limits.metering == MeteringMode::Exact {
+                (bb_insts_len as u64).max(1)
+            } else {
+                1
+            };
+            asm.mov_imm64(0, cost);
+            asm.bl_sym("__mimoid_consume_fuel");
+            if let Some(bail) = bail_label {
+                asm.cbnz_label(0, bail);
+            }
+        }
+    };
+    let user_sym = env.user_sym;
     match term {
         SsaTerm::Return { val } => {
             let rv = load_loc(asm, loc_of(*val), 0, slot_off);
@@ -1844,6 +3035,7 @@ where
             asm.ret();
         }
         SsaTerm::Br { target, args } => {
+            emit_edge_fuel(asm, *target);
             emit_branch_assign(asm, func, *target, args, loc_of, slot_off, tmp_slot);
             asm.b_label(block_labels[*target]);
         }
@@ -1857,6 +3049,7 @@ where
             let rc = load_loc(asm, loc_of(*cond), T0, slot_off);
             let else_lbl = asm.new_label();
             asm.cbz_label(rc, else_lbl);
+            emit_edge_fuel(asm, *then_target);
             emit_branch_assign(
                 asm,
                 func,
@@ -1868,6 +3061,7 @@ where
             );
             asm.b_label(block_labels[*then_target]);
             asm.bind(else_lbl);
+            emit_edge_fuel(asm, *else_target);
             emit_branch_assign(
                 asm,
                 func,
@@ -1880,7 +3074,11 @@ where
             asm.b_label(block_labels[*else_target]);
         }
         SsaTerm::Trap => {
-            asm.brk();
+            if let Some(bail) = bail_label {
+                asm.b_label(bail);
+            } else {
+                asm.brk();
+            }
         }
     }
     Ok(())
@@ -1945,12 +3143,24 @@ fn max_call_extra_args(func: &SsaFunc) -> usize {
     let mut best = 0usize;
     for bb in &func.blocks {
         for inst in &bb.insts {
-            if let SsaInst::Call { args, .. } = inst {
+            if let SsaInst::Call { args, .. } | SsaInst::HostCall { args, .. } = inst {
                 best = best.max(args.len().saturating_sub(8));
             }
         }
         if let SsaTerm::TailCall { args, .. } = &bb.term {
             best = best.max(args.len().saturating_sub(8));
+        }
+    }
+    best
+}
+
+fn max_host_call_slots(func: &SsaFunc) -> usize {
+    let mut best = 0usize;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::HostCall { args, .. } = inst {
+                best = best.max(args.len() + 2);
+            }
         }
     }
     best
@@ -1985,10 +3195,12 @@ mod tests {
                 purity: crate::mcore::Purity::TotalPure,
             }],
             ctors: Default::default(),
+            host_effects: vec![],
         };
         let _ = CoreProgram {
             funcs: vec![],
             ctors: Default::default(),
+            host_effects: vec![],
         };
         assert!(emit_aarch64_program(&p, NativeOsKind::LinuxGnu, true).is_ok());
     }

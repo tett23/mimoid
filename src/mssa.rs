@@ -1,7 +1,7 @@
 use crate::TargetTriple;
 use crate::builtins::{CtorInfo, ValType};
 use crate::mcore::{
-    CoreExpr, CoreFunc, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
+    CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
 };
 use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,11 +13,14 @@ pub type VReg = usize;
 pub const TAG_TRAMP_DONE: u32 = 0x5452_444E;
 pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
 pub const TAG_TRAMP_PACK: u32 = 0x5452_504B;
+pub const TAG_HOST_OPAQUE: u32 = 0x484F_5051; // "HOPQ"
+pub const TAG_BIGINT: u32 = 0x4249_4E54; // "BINT"
 
 #[derive(Debug, Clone)]
 pub struct SsaProgram {
     pub funcs: Vec<SsaFunc>,
     pub ctors: BTreeMap<String, CtorInfo>,
+    pub host_effects: Vec<CoreHostEffect>,
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +59,16 @@ pub enum SsaInst {
     ConstStr {
         dst: VReg,
         text: String,
+    },
+    HostOpaqueLit {
+        dst: VReg,
+        type_tag: String,
+        handle: u64,
+    },
+    BigIntLit {
+        dst: VReg,
+        neg: bool,
+        words: Vec<u64>,
     },
     BinOp {
         dst: VReg,
@@ -142,6 +155,18 @@ pub enum SsaInst {
         name: String,
         args: Vec<VReg>,
     },
+    HostCall {
+        dst: VReg,
+        eff: Option<String>,
+        op: String,
+        import_module: Option<String>,
+        import_name: Option<String>,
+        args: Vec<VReg>,
+        arg_types: Vec<ValType>,
+        ret_type: ValType,
+        purity: Purity,
+        metered: bool,
+    },
     Copy {
         dst: VReg,
         src: VReg,
@@ -225,7 +250,14 @@ pub fn lower_to_ssa(
 
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     for func in &core.funcs {
-        let mut ssa = lower_func(func, &core.ctors, &zero_arity_funcs, &func_arities, stats)?;
+        let mut ssa = lower_func(
+            func,
+            &core.ctors,
+            &core.host_effects,
+            &zero_arity_funcs,
+            &func_arities,
+            stats,
+        )?;
         if optimize {
             if_convert_diamonds(&mut ssa, stats);
             licm_ssa(&mut ssa, stats);
@@ -236,6 +268,7 @@ pub fn lower_to_ssa(
     let mut program = SsaProgram {
         funcs: ssa_funcs,
         ctors: core.ctors.clone(),
+        host_effects: core.host_effects.clone(),
     };
     infer_vreg_types(&mut program, stats);
     Ok(program)
@@ -244,6 +277,7 @@ pub fn lower_to_ssa(
 struct FuncBuilder<'a> {
     func_name: &'a str,
     ctors: &'a BTreeMap<String, CtorInfo>,
+    host_effects: &'a [CoreHostEffect],
     zero_arity_funcs: &'a BTreeSet<String>,
     func_arities: &'a BTreeMap<String, usize>,
     next_vreg: usize,
@@ -293,6 +327,7 @@ impl<'a> FuncBuilder<'a> {
 fn lower_func(
     func: &CoreFunc,
     ctors: &BTreeMap<String, CtorInfo>,
+    host_effects: &[CoreHostEffect],
     zero_arity_funcs: &BTreeSet<String>,
     func_arities: &BTreeMap<String, usize>,
     stats: &mut OptimizationStats,
@@ -301,6 +336,7 @@ fn lower_func(
     let mut builder = FuncBuilder {
         func_name: &func.name,
         ctors,
+        host_effects,
         zero_arity_funcs,
         func_arities,
         next_vreg: 0,
@@ -856,6 +892,32 @@ fn lower_val_expr(
             });
             Ok(dst)
         }
+        CoreExpr::HostOpaqueLit { type_tag, handle } => {
+            let dst = b.fresh_vreg();
+            b.set_seed_type(dst, ValType::HostOpaque);
+            b.emit(SsaInst::HostOpaqueLit {
+                dst,
+                type_tag: type_tag.clone(),
+                handle: *handle,
+            });
+            Ok(dst)
+        }
+        CoreExpr::BigIntLit { neg, words } => {
+            if words.len() > 64 {
+                return Err(LowerError::new(format!(
+                    "BigIntLit words length {} exceeds limit 64 (< 2^4096)",
+                    words.len()
+                )));
+            }
+            let dst = b.fresh_vreg();
+            b.set_seed_type(dst, ValType::SmallInt);
+            b.emit(SsaInst::BigIntLit {
+                dst,
+                neg: *neg,
+                words: words.clone(),
+            });
+            Ok(dst)
+        }
         CoreExpr::UnitLit | CoreExpr::Erased => {
             let dst = b.fresh_vreg();
             b.emit(SsaInst::ConstInt { dst, val: 0 });
@@ -1170,9 +1232,37 @@ fn lower_val_expr(
             b.cur_bb = dead_bb;
             Ok(b.fresh_vreg())
         }
-        CoreExpr::Perform { op, .. } => Err(LowerError::new(format!(
-            "unhandled algebraic effect operation '{op}'"
-        ))),
+        CoreExpr::Perform { eff, op, args } => {
+            let decl = find_host_effect(b.host_effects, eff.as_deref(), op).ok_or_else(|| {
+                LowerError::new(format!("unhandled algebraic effect operation '{op}'"))
+            })?;
+            if args.len() != decl.params.len() {
+                return Err(LowerError::new(format!(
+                    "host effect '{op}' expected {} argument(s), got {}",
+                    decl.params.len(),
+                    args.len()
+                )));
+            }
+            let mut arg_regs = Vec::with_capacity(args.len());
+            for a in args {
+                arg_regs.push(lower_val_expr(b, a, env, None)?);
+            }
+            let dst = b.fresh_vreg();
+            b.set_seed_type(dst, decl.ret);
+            b.emit(SsaInst::HostCall {
+                dst,
+                eff: decl.eff.clone(),
+                op: decl.op.clone(),
+                import_module: decl.import_module.clone(),
+                import_name: decl.import_name.clone(),
+                args: arg_regs,
+                arg_types: decl.params.clone(),
+                ret_type: decl.ret,
+                purity: decl.purity,
+                metered: decl.metered,
+            });
+            Ok(dst)
+        }
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
             "unlowered algebraic effect handle/resume reached mSSA",
         )),
@@ -1314,6 +1404,8 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
+        | SsaInst::HostOpaqueLit { dst, .. }
+        | SsaInst::BigIntLit { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -1328,6 +1420,7 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::ApplyClosure { dst, .. }
         | SsaInst::ApplyClosureStep { dst, .. }
         | SsaInst::Builtin { dst, .. }
+        | SsaInst::HostCall { dst, .. }
         | SsaInst::Copy { dst, .. } => Some(*dst),
         SsaInst::Dup { .. }
         | SsaInst::Drop { .. }
@@ -1338,9 +1431,11 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
 
 fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
     match inst {
-        SsaInst::ConstInt { .. } | SsaInst::ConstBool { .. } | SsaInst::ConstStr { .. } => {
-            Vec::new()
-        }
+        SsaInst::ConstInt { .. }
+        | SsaInst::ConstBool { .. }
+        | SsaInst::ConstStr { .. }
+        | SsaInst::HostOpaqueLit { .. }
+        | SsaInst::BigIntLit { .. } => Vec::new(),
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
         | SsaInst::Dup { src: arg }
@@ -1363,7 +1458,8 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::MakeClosure {
             captures: fields, ..
         }
-        | SsaInst::Builtin { args: fields, .. } => fields.clone(),
+        | SsaInst::Builtin { args: fields, .. }
+        | SsaInst::HostCall { args: fields, .. } => fields.clone(),
         SsaInst::AllocReuse { token, fields, .. } => {
             let mut u = vec![*token];
             u.extend_from_slice(fields);
@@ -1385,7 +1481,11 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
         }
     };
     match inst {
-        SsaInst::ConstInt { .. } | SsaInst::ConstBool { .. } | SsaInst::ConstStr { .. } => {}
+        SsaInst::ConstInt { .. }
+        | SsaInst::ConstBool { .. }
+        | SsaInst::ConstStr { .. }
+        | SsaInst::HostOpaqueLit { .. }
+        | SsaInst::BigIntLit { .. } => {}
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
         | SsaInst::Dup { src: arg }
@@ -1418,7 +1518,8 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
         | SsaInst::MakeClosure {
             captures: fields, ..
         }
-        | SsaInst::Builtin { args: fields, .. } => fields.iter_mut().for_each(sub),
+        | SsaInst::Builtin { args: fields, .. }
+        | SsaInst::HostCall { args: fields, .. } => fields.iter_mut().for_each(sub),
         SsaInst::AllocReuse { token, fields, .. } => {
             sub(token);
             fields.iter_mut().for_each(sub);
@@ -2334,7 +2435,7 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
         for ty in &func.vreg_types {
             match ty {
                 ValType::Scalar => stats.scalar_vregs += 1,
-                ValType::HeapPtr => stats.heap_ptr_vregs += 1,
+                ValType::HeapPtr | ValType::HostOpaque => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
@@ -2396,12 +2497,54 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                 match inst {
                     SsaInst::ConstInt { dst, .. }
                     | SsaInst::ConstBool { dst, .. }
-                    | SsaInst::BinOp { dst, .. }
-                    | SsaInst::UnOp { dst, .. }
                     | SsaInst::LoadTag { dst, .. }
                     | SsaInst::ClosureFlags { dst, .. }
                     | SsaInst::DropReuse { dst_token: dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
+                    }
+                    SsaInst::UnOp { dst, arg, .. } => {
+                        let a_ty = types.get(*arg).copied().flatten();
+                        let ty = if a_ty == Some(ValType::SmallInt)
+                            || func.ret_type == ValType::SmallInt
+                        {
+                            ValType::SmallInt
+                        } else {
+                            ValType::Scalar
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                        let l_ty = types.get(*lhs).copied().flatten();
+                        let r_ty = types.get(*rhs).copied().flatten();
+                        let is_cmp = matches!(
+                            op,
+                            PrimOp::Eq
+                                | PrimOp::Ne
+                                | PrimOp::Lt
+                                | PrimOp::Le
+                                | PrimOp::Gt
+                                | PrimOp::Ge
+                                | PrimOp::StrEq
+                        );
+                        let is_small =
+                            l_ty == Some(ValType::SmallInt) || r_ty == Some(ValType::SmallInt);
+                        let ty = if *op == PrimOp::Append {
+                            ValType::HeapPtr
+                        } else if !is_cmp && is_small {
+                            ValType::SmallInt
+                        } else {
+                            ValType::Scalar
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::HostOpaqueLit { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::HostOpaque));
+                    }
+                    SsaInst::BigIntLit { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::SmallInt));
+                    }
+                    SsaInst::HostCall { dst, ret_type, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(*ret_type));
                     }
                     SsaInst::AllocCon { dst, .. }
                     | SsaInst::AllocReuse { dst, .. }
@@ -2502,6 +2645,21 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
         .into_iter()
         .map(|t| t.unwrap_or(ValType::Unknown))
         .collect();
+}
+
+fn find_host_effect<'a>(
+    host_effects: &'a [CoreHostEffect],
+    eff: Option<&str>,
+    op: &str,
+) -> Option<&'a CoreHostEffect> {
+    if let Some(e) = eff
+        && let Some(found) = host_effects
+            .iter()
+            .find(|h| h.eff.as_deref() == Some(e) && h.op == op)
+    {
+        return Some(found);
+    }
+    host_effects.iter().find(|h| h.op == op)
 }
 
 fn is_unoptimizable_tail_call(
