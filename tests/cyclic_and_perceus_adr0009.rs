@@ -836,7 +836,7 @@ int main(void) {
 
     reset_heap();
     int64_t r_tree = run_tree_fbip(50);
-    uint64_t tree_hits = freelist_hits;
+    uint64_t tree_allocs = alloc_count;
 
     reset_heap();
     int64_t r_nt = run_non_tail(50000);
@@ -844,7 +844,7 @@ int main(void) {
 
     printf("list=%lld,%llu tree=%lld,%llu nt=%lld,%llu\n",
            (long long)r_list, (unsigned long long)list_allocs,
-           (long long)r_tree, (unsigned long long)tree_hits,
+           (long long)r_tree, (unsigned long long)tree_allocs,
            (long long)r_nt, (unsigned long long)nt_hits);
     return 0;
 }
@@ -878,7 +878,14 @@ int main(void) {
             list_vals[1]
         );
         assert_eq!(tree_vals[0], 67_584);
-        assert!(tree_vals[1] > 0, "tree_fbip must have freelist hits > 0");
+        // Updated per ADR 0014 I1: bounded direct recursion (`inc_tree__direct`) eliminates
+        // trampoline allocations and reuses tree nodes in-place via `AllocReuse`, so
+        // `run_tree_fbip(50)` performs only initial `mk_tree(10, 1)` allocations (<= 2048).
+        assert!(
+            tree_vals[1] <= 2_048,
+            "tree_fbip must perform no mid-execution allocations (got {})",
+            tree_vals[1]
+        );
         assert_eq!(nt_vals[0], 50_000);
         assert!(nt_vals[1] > 0, "non_tail must have freelist hits > 0");
     }

@@ -31,7 +31,9 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   `Abortive` または `GeneralCont` を含む同一関数内の `Handle` では、`ret` 節を必要に応じて関数へリフティングしたうえで `If` と `Case` の各分岐へ `Handle` を押し下げ、`Let.body`、`Prim`、`MakeCon`、`App`、`BuiltinCall`、`Closure`、`CallClosure`、`Force` を左から右の評価順で走査して連続 `Perform` を反復展開する。
   関数境界を越える `Perform` に対しては静的コールグラフ解析で到達可能な操作だけを特定し、`TailResumptive` のみで捕捉される関数群は証拠クロージャ引数渡し、`GeneralCont` または `Abortive` を含む関数群は `__EffDone` と `__EffYield` の単一ショットバウンス表現へ降下して純粋関数を変更せず、未捕捉 `Perform` と同一ハンドラ内 2 回以上の `Resume` は構造化エラーを返す（[ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md)）。
 - **値評価と正規化**: `where` ブロック内の相互参照および後方参照の依存順整列、非再帰小関数（32 ノード以下）の α 変換付きインライン展開（最大 2 周）、片側分岐や純粋束縛内側への条件付きサンク沈降、需要解析による正格化、定数畳み込み、死滅分岐除去、および手続き間純粋性伝播を行う（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)）。
-- **非末尾再帰の自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
+- **非末尾再帰の有界直接再帰と自動 CPS 変換**: 最適化後に残る再帰的な強連結成分（SCC）から非末尾の再帰呼出しおよび再帰内非末尾クロージャ適用を検出し、継続渡し形式 `f__cps(..., k)` へ変換して全再帰呼出しを末尾位置（`App { is_tail: true }` および `CallClosure { is_tail: true }`）へ揃える（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
+  非末尾クロージャ適用を含まない対象関数については、残余深さ上限（`DIRECT_DEPTH_LIMIT = 512`、`ValType::Scalar`）を引数に取る直接再帰版 `f__direct` を併せて生成し、公開入口 `f` から初期深さ `512` で呼び出して対象関数間の直接呼出しを `g__direct(..., depth_rem - 1)` として維持し、残余深さが `0` 以下になった時点で共有の `__tramp_id_closure` を渡して `f__cps` へ引き継ぐ（[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
+  自己末尾再帰および相互末尾再帰の SCC は対象外とし、深さカウンタや CPS 変換を挿入しない（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
 
 `src/mssa.rs` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
 この段階では、循環データ構造を伴う `LetThunk` のフィールド後埋め（`StoreField`）と不死化（`MakeImmortal`）、自己末尾再帰のループ変換、相互末尾再帰の `TailCall` 維持、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、借用推論、および `Case` と `App` と `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。
@@ -62,7 +64,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 さらに `emet-frontend` 有効時は `mimoid lower-emet <ast.json|-> -o <out.mcore.json|-> [--source <file.emet>] [--parser <emet-parse>]` で Emet AST を `mcore-ir v1` JSON へ変換でき、`--no-default-features` ビルド時に `ast` 入力や `lower-emet` が渡された場合は終了コード `2` で拒否する。
 既定の `--linker internal` では外部リンカを使わずに生成し、`--linker mold` を指定した場合は一時 `.o` ファイル（`EmitKind::Obj`）を生成したうえで独立バイナリ `mimoid-link`（`linker/Cargo.toml`、`rui314/mold` 固定リビジョン利用）をサブプロセス起動してリンクする（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
 なお、Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj` との併用、`--linker internal` と `--link-input` や `--link-arg` の併用、および `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
-`--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)）。
+`--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
 `sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
 
 ## 回帰ベンチマーク基盤と静的命令計量
