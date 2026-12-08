@@ -62,7 +62,7 @@ AST JSON / ast::Module
 
 `CoreProgram` は `funcs: Vec<CoreFunc>` と `ctors: BTreeMap<String, CtorInfo>` で構成される。
 `CoreFunc` は `name`、`is_pub`、`params`、`param_types`、`ret_type`、`erased_params`、`constraints`、`assumes`、`purity`、および `body: CoreExpr` を保持する。
-式 `CoreExpr`（全 22 変種）の体系は次のとおりである。
+式 `CoreExpr`（全 23 変種）の体系は次のとおりである。
 
 | 分類 | `CoreExpr` 変種 | 意味と用途 |
 | --- | --- | --- |
