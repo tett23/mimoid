@@ -24,7 +24,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Compilation trial of official GHC and Scala 3 test suites](docs/research/official-testsuite-compilation-trial.md) (in Japanese)
 - [Compilation trial of Haskell and Scala 3 OSS libraries](docs/research/oss-libraries-compilation-trial.md) (in Japanese)
 - [Experimental evaluation of IR design, optimizations, and using mold as a library](docs/research/ir-optimization-and-mold-evaluation.md) (in Japanese)
-- [Catalog of unneeded LLVM IR elements and rationale](docs/research/llvm-ir-unneeded-elements.md) (in Japanese)
+- [Catalog of unneeded LLVM IR elements and required mimoid-specific optimizations](docs/research/llvm-ir-unneeded-elements.md) (in Japanese)
 
 ## Target Languages and Approach
 
