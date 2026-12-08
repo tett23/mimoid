@@ -3,7 +3,7 @@ use super::{
     TAG_CLOSURE, TAG_STRING,
 };
 use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, VReg};
 use std::collections::BTreeMap;
 
 const REG_FRAME: u8 = 29;
@@ -368,6 +368,17 @@ pub fn emit_aarch64_program(
             adapter_funcs.push(f);
         }
     }
+    let mut fn_step_ids: BTreeMap<String, i32> = BTreeMap::new();
+    for f in &program.funcs {
+        let sid = if f.returns_bounce {
+            adapter_indices.get(&f.name).map_or(-1, |&id| id as i32)
+        } else if let Some(sf) = &f.step_func {
+            adapter_indices.get(sf).map_or(-1, |&id| id as i32)
+        } else {
+            -1
+        };
+        fn_step_ids.insert(f.name.clone(), sid);
+    }
 
     let sym_name = |name: &str| -> String {
         match os {
@@ -395,6 +406,13 @@ pub fn emit_aarch64_program(
     )?;
 
     // Emit user SSA functions.
+    let emit_env = ArmEmitEnv {
+        rodata: &rodata,
+        fn_arities: &fn_arities,
+        adapter_indices: &adapter_indices,
+        fn_step_ids: &fn_step_ids,
+        user_sym: &user_sym,
+    };
     for func in &program.funcs {
         let sname = user_sym(&func.name);
         symbols.push(NativeSymbol {
@@ -402,15 +420,7 @@ pub fn emit_aarch64_program(
             offset: asm.pos(),
             is_global: func.is_pub || func.name == "main",
         });
-        emit_ssa_func(
-            &mut asm,
-            func,
-            &rodata,
-            &fn_arities,
-            &adapter_indices,
-            &user_sym,
-            os,
-        )?;
+        emit_ssa_func(&mut asm, func, &emit_env)?;
     }
 
     // Emit closure adapters and dispatcher.
@@ -823,6 +833,8 @@ where
     asm.strw_base(T4, 0, 12);
     asm.ldrw_base(T4, T3, 16);
     asm.strw_base(T4, 0, 16);
+    asm.ldrw_base(T4, T3, 20);
+    asm.strw_base(T4, 0, 20);
     // copy caps
     asm.mov_imm64(T4, 0);
     let cpy = asm.new_label();
@@ -846,6 +858,69 @@ where
     asm.str_base(T6, T5, 0);
     asm.ldp_fp_lr_post();
     asm.ret();
+
+    // 6b. __mimoid_wrap_tramp_done(val: x0) -> x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_wrap_tramp_done".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(16);
+    asm.str_sp_off(0, 0);
+    asm.mov_imm64(0, 24);
+    asm.bl_sym("__mimoid_alloc");
+    asm.mov_imm64(T0, 1);
+    asm.strw_base(T0, 0, 0);
+    asm.mov_imm64(T0, u64::from(TAG_TRAMP_DONE));
+    asm.strw_base(T0, 0, 4);
+    asm.mov_imm64(T0, 1);
+    asm.strw_base(T0, 0, 8);
+    asm.ldr_sp_off(T0, 0);
+    asm.str_base(T0, 0, 16);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    // 6c. __mimoid_apply1_step(clo: x0, arg: x1) -> x0 (returns Bounce)
+    symbols.push(NativeSymbol {
+        name: "__mimoid_apply1_step".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(16);
+    let step_clo_ok = asm.new_label();
+    asm.cbnz_label(0, step_clo_ok);
+    asm.mov_imm64(0, 0);
+    asm.ldp_fp_lr_post();
+    asm.b_sym("__mimoid_wrap_tramp_done");
+    asm.bind(step_clo_ok);
+    asm.ldrw_base(T0, 0, 8); // cap_count
+    asm.ldrw_base(T1, 0, 12); // total_arity
+    asm.add_imm12(T2, T0, 1);
+    asm.cmp_reg(T2, T1);
+    let step_partial = asm.new_label();
+    asm.b_cond_label(Cond::Lt, step_partial);
+    asm.ldrsw_base(T3, 0, 20); // step_fn_id
+    asm.cmp_imm12(T3, 0);
+    let step_val_call = asm.new_label();
+    asm.b_cond_label(Cond::Lt, step_val_call);
+    asm.mov_reg(2, 1);
+    asm.mov_reg(1, 0);
+    asm.mov_reg(0, T3);
+    asm.ldp_fp_lr_post();
+    asm.b_sym("__mimoid_dispatch");
+    asm.bind(step_val_call);
+    asm.mov_reg(2, 1);
+    asm.mov_reg(1, 0);
+    asm.ldrw_base(0, 1, 16);
+    asm.bl_sym("__mimoid_dispatch");
+    asm.ldp_fp_lr_post();
+    asm.b_sym("__mimoid_wrap_tramp_done");
+    asm.bind(step_partial);
+    asm.bl_sym("__mimoid_apply1");
+    asm.ldp_fp_lr_post();
+    asm.b_sym("__mimoid_wrap_tramp_done");
 
     // 7. __mimoid_list_length(xs: x0) -> x0
     symbols.push(NativeSymbol {
@@ -1079,14 +1154,18 @@ fn emit_os_exit(asm: &mut ArmAsm, os: NativeOsKind) {
     }
 }
 
+struct ArmEmitEnv<'a, F> {
+    rodata: &'a RodataPool,
+    fn_arities: &'a BTreeMap<String, usize>,
+    adapter_indices: &'a BTreeMap<String, usize>,
+    fn_step_ids: &'a BTreeMap<String, i32>,
+    user_sym: &'a F,
+}
+
 fn emit_ssa_func<F>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
-    rodata: &RodataPool,
-    fn_arities: &BTreeMap<String, usize>,
-    adapter_indices: &BTreeMap<String, usize>,
-    user_sym: &F,
-    _os: NativeOsKind,
+    env: &ArmEmitEnv<'_, F>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
@@ -1123,15 +1202,7 @@ where
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
-            emit_ssa_inst(
-                asm,
-                inst,
-                &slot_of,
-                rodata,
-                fn_arities,
-                adapter_indices,
-                user_sym,
-            )?;
+            emit_ssa_inst(asm, inst, &slot_of, env)?;
         }
         emit_ssa_term(
             asm,
@@ -1140,7 +1211,7 @@ where
             &block_labels,
             &slot_of,
             &tmp_slot,
-            user_sym,
+            env.user_sym,
         )?;
     }
     Ok(())
@@ -1150,10 +1221,7 @@ fn emit_ssa_inst<F, S>(
     asm: &mut ArmAsm,
     inst: &SsaInst,
     slot_of: &S,
-    rodata: &RodataPool,
-    fn_arities: &BTreeMap<String, usize>,
-    adapter_indices: &BTreeMap<String, usize>,
-    user_sym: &F,
+    env: &ArmEmitEnv<'_, F>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
@@ -1169,7 +1237,8 @@ where
             asm.str_sp_off(T0, slot_of(*dst));
         }
         SsaInst::ConstStr { dst, text } => {
-            let off = rodata
+            let off = env
+                .rodata
                 .offsets
                 .get(text)
                 .copied()
@@ -1299,7 +1368,7 @@ where
                     asm.str_sp_off(T0, (idx - 8) * 8);
                 }
             }
-            asm.bl_sym(&user_sym(func));
+            asm.bl_sym(&(env.user_sym)(func));
             asm.str_sp_off(0, slot_of(*dst));
         }
         SsaInst::MakeClosure {
@@ -1307,10 +1376,11 @@ where
             func,
             captures,
         } => {
-            let fn_id = *adapter_indices
+            let fn_id = *env
+                .adapter_indices
                 .get(func)
                 .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-            let total_arity = fn_arities[func];
+            let total_arity = env.fn_arities[func];
             asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
             asm.mov_imm64(T0, 1);
@@ -1323,20 +1393,32 @@ where
             asm.strw_base(T0, 0, 12);
             asm.mov_imm64(T0, fn_id as u64);
             asm.strw_base(T0, 0, 16);
+            let step_id = env.fn_step_ids.get(func).copied().unwrap_or(-1);
+            asm.mov_imm64(T0, step_id as i64 as u64);
+            asm.strw_base(T0, 0, 20);
             for (i, c) in captures.iter().enumerate() {
                 asm.ldr_sp_off(T0, slot_of(*c));
                 asm.str_base(T0, 0, 24 + i * 8);
             }
             asm.str_sp_off(0, slot_of(*dst));
         }
+        SsaInst::ClosureFlags { dst, closure } => {
+            asm.ldr_sp_off(T0, slot_of(*closure));
+            let non_null = asm.new_label();
+            let done = asm.new_label();
+            asm.cbnz_label(T0, non_null);
+            asm.mov_imm64(T0, (-1_i64) as u64);
+            asm.b_label(done);
+            asm.bind(non_null);
+            asm.ldrsw_base(T0, T0, 20);
+            asm.bind(done);
+            asm.str_sp_off(T0, slot_of(*dst));
+        }
         SsaInst::ApplyClosure { dst, closure, args } => {
-            asm.ldr_sp_off(0, slot_of(*closure));
-            for a in args {
-                asm.str_sp_off(0, slot_of(*dst));
-                asm.ldr_sp_off(1, slot_of(*a));
-                asm.bl_sym("__mimoid_apply1");
-            }
-            asm.str_sp_off(0, slot_of(*dst));
+            emit_apply_closure_seq(asm, *dst, *closure, args, slot_of, false);
+        }
+        SsaInst::ApplyClosureStep { dst, closure, args } => {
+            emit_apply_closure_seq(asm, *dst, *closure, args, slot_of, true);
         }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
@@ -1439,6 +1521,15 @@ where
                 asm.ret();
             }
         }
+        SsaTerm::TailApplyClosure { closure, args } => {
+            asm.ldr_sp_off(0, slot_of(*closure));
+            for a in args {
+                asm.ldr_sp_off(1, slot_of(*a));
+                asm.bl_sym("__mimoid_apply1");
+            }
+            asm.ldp_fp_lr_post();
+            asm.ret();
+        }
         SsaTerm::Br { target, args } => {
             emit_branch_assign(asm, func, *target, args, slot_of, tmp_slot);
             asm.b_label(block_labels[*target]);
@@ -1464,6 +1555,29 @@ where
         }
     }
     Ok(())
+}
+
+fn emit_apply_closure_seq<S: Fn(VReg) -> usize>(
+    asm: &mut ArmAsm,
+    dst: VReg,
+    closure: VReg,
+    args: &[VReg],
+    slot_of: &S,
+    last_is_step: bool,
+) {
+    asm.ldr_sp_off(0, slot_of(closure));
+    let last = args.len().saturating_sub(1);
+    for (idx, a) in args.iter().enumerate() {
+        asm.str_sp_off(0, slot_of(dst));
+        asm.ldr_sp_off(1, slot_of(*a));
+        let helper = if last_is_step && idx == last {
+            "__mimoid_apply1_step"
+        } else {
+            "__mimoid_apply1"
+        };
+        asm.bl_sym(helper);
+    }
+    asm.str_sp_off(0, slot_of(dst));
 }
 
 fn emit_branch_assign<S: Fn(VReg) -> usize, T: Fn(usize) -> usize>(
@@ -1522,6 +1636,8 @@ mod tests {
                 is_pub: true,
                 params: vec![],
                 borrowed_params: Default::default(),
+                returns_bounce: false,
+                step_func: None,
                 blocks: vec![SsaBlock {
                     id: 0,
                     params: vec![],

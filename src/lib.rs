@@ -191,9 +191,11 @@ pub fn compile_modules(
             message: e.to_string(),
         })?;
     let mcore_ir = core.to_string();
-    let ssa = mssa::lower_to_ssa(&core, opts.optimize, &mut stats).map_err(|e| CompileError {
-        message: e.to_string(),
-    })?;
+    let mut ssa =
+        mssa::lower_to_ssa(&core, opts.optimize, &mut stats).map_err(|e| CompileError {
+            message: e.to_string(),
+        })?;
+    mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats);
     let mssa_ir = ssa.to_string();
     let artifact = match opts.target {
         TargetTriple::Wasm32UnknownUnknown => wasm::emit_wasm(&ssa, opts.tail_call_mode),

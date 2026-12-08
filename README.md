@@ -10,7 +10,7 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-`mimoid` currently implements a pure-Rust optimization and code generation PoC (`mCore`, `mSSA`, and direct code emission with zero external crate dependencies) supporting extended Emet (`class`/`instance`, dependent types, and user-defined Algebraic Effects) across all seven Tier-1 targets.
+`mimoid` currently implements a pure-Rust optimization and code generation PoC (`mCore`, `mSSA`, automatic CPS/trampoline fallback when TCO cannot apply, and direct code emission with zero external crate dependencies) supporting extended Emet (`class`/`instance`, dependent types, and user-defined Algebraic Effects) across all seven Tier-1 targets.
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
 - [Current specification](docs/specifications.md) (in Japanese)
@@ -19,6 +19,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Survey of target languages and backend architecture](docs/research/target-languages-and-backend-architecture.md) (in Japanese)
 - [Survey of optimization techniques and LLVM pass triage](docs/research/optimization-techniques-and-llvm-triage.md) (in Japanese)
 - [Draft specification for the mimoid optimizing compiler backend](docs/research/backend-specification-draft.md) (in Japanese)
+- [Survey of Haskell and Scala compilation requirements and official compilers](docs/research/haskell-and-scala-compilation-survey.md) (in Japanese)
 
 ## Target Languages and Approach
 
