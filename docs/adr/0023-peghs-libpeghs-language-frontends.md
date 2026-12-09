@@ -1,6 +1,6 @@
 # ADR 0023: peg-hs v0.1.0-rc10（libpeghs）組み込みによる Emet 外 6 言語フロントエンドの再現可能 Rust ビルド基盤
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

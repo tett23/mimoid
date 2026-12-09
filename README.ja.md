@@ -33,7 +33,7 @@ README.ja.md はその日本語訳である。
 対象言語は、次の 7 言語である。
 
 - Emet（[tett23/golem](https://github.com/tett23/golem) 内の関数型言語）
-- Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`MCOR` 静的リンク経由で E2E 検証済み、[six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
+- Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`languages/` 配下の独立 `libpeghs` 組み込みコンパイラおよび `MCOR` 静的リンク経由で E2E 検証済み、[six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
 
 これらの言語に対し、可変性のサポートを弱めて純粋関数の割合と不変性の保証を高めることで、不要な分岐や投機的実行を抑えた高速化を狙う。
 
@@ -61,7 +61,7 @@ pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使�
 CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`ci` ゲート）を分離し、ビルドやテストの入力を除く `docs/` 配下またはルート直下の Markdown および文書ファイルだけを変更した場合は Rust のビルドとテストを省略する。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
-ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
+ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
 他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
 さらに、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換でき、`--no-default-features` で JSON と Emet アダプタを除外し、`--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。

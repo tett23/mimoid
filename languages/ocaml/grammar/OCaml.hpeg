@@ -1,0 +1,1080 @@
+# OCaml 5.5 の文法。root ADR 0114 と root ADR 0120 の適合性テストに使う。
+# parsing/parser.mly (Menhir) と parsing/lexer.mll (ocamllex) のタグ 5.5.2 を写す。
+# 述語はインタプリタが評価できる形 (ADR 0114 の述語の決まり) だけを使う。
+%module Conformance.OCaml.Parser
+%start Implementation
+%entry Interface
+%syntax
+%token Ws
+%token Comment
+%token LineDirective
+%token Shebang
+%token LidTok
+%token UidTok
+%token IntLit
+%token FloatLit
+%token CharLit
+%token StringLit
+%token QuotedStringTok
+%token QuotedExtTok
+%token QuotedItemTok
+%token LabelTok
+%token OptLabelTok
+%token PrefixOpTok
+%token HashOpTok
+%token DotOpTok
+%token LetOpTok
+%token AndOpTok
+%token Op0Tok
+%token Op1Tok
+%token Op2Tok
+%token Op3Tok
+%token Op4Tok
+%trivia Ws
+%trivia Comment
+%trivia LineDirective
+%trivia Shebang
+%inline Sp
+
+# 入口 ------------------------------------------------------------------------------
+Implementation <- Shebang? Sp Structure !.
+
+Interface <- Shebang? Sp Signature !.
+
+# lexer.mll の skip_hash_bang
+Shebang <- '#!' (!'\n' .)* '\n'
+
+# 構造 ------------------------------------------------------------------------------
+# 先頭と ;; の後にだけ式を置ける (structure、structure_element)
+Structure <- StrExp? StructureElement*
+
+StructureElement <- SemiSemi StrExp?
+                 / StructureItem
+
+StrExp <- SeqExpr PostAttrs
+
+# 型の拡張 (+=) と置き換え (:=) は、同じ type で始まる型の宣言より先に試す
+StructureItem <- LetBindings
+              / LocalStructureItem
+              / IncludeStmt
+
+LocalStructureItem <- ItemExtension PostAttrs
+                   / FloatingAttribute
+                   / PrimitiveDecl
+                   / ValueDescription
+                   / StrTypeExtension
+                   / TypeDecls
+                   / StrExceptionDecl
+                   / SigExceptionDecl
+                   / RecModuleBindings
+                   / ModuleTypeDecl
+                   / ModuleBinding
+                   / ClassTypeDecls
+                   / ClassDecls
+                   / OpenDecl
+
+IncludeStmt <- K<'include'> ExtAttrs ModuleExpr PostAttrs
+
+ModuleBinding <- K<'module'> ExtAttrs ModuleName ModuleBindingBody PostAttrs
+
+ModuleBindingBody <- Eq ModuleExpr
+                  / Colon ModuleType Eq ModuleExpr
+                  / FunctorArg ModuleBindingBody
+
+RecModuleBindings <- K<'module'> ExtAttrs K<'rec'> ModuleName ModuleBindingBody PostAttrs AndModuleBinding*
+
+AndModuleBinding <- KAnd Attrs ModuleName ModuleBindingBody PostAttrs
+
+ModuleTypeDecl <- K<'module'> K<'type'> ExtAttrs Ident (Eq ModuleType)? PostAttrs
+
+OpenDecl <- K<'open'> Bang? ExtAttrs ModuleExpr PostAttrs
+
+ModuleName <- Uid
+           / Underscore
+
+FunctorArgs <- FunctorArg+
+
+FunctorArg <- LP RP
+           / LP ModuleName Colon ModuleType RP
+
+# 加群の式 --------------------------------------------------------------------------
+ModuleExpr <- K<'functor'> Attrs FunctorArgs Arrow ModuleExpr
+           / ModuleExprApp
+
+ModuleExprApp <- ModuleExprApp ParenModuleExpr
+              / ModuleExprApp LP RP
+              / ModuleExprApp Attribute
+              / K<'struct'> Attrs Structure K<'end'>
+              / ParenModuleExpr
+              / ModLongident
+              / Extension
+
+ParenModuleExpr <- LP ModuleExpr Colon ModuleType RP
+                / LP ModuleExpr RP
+                / LP K<'val'> Attrs Expr (Colon ModuleType)? (ColonGt ModuleType)? RP
+
+# 加群の型 --------------------------------------------------------------------------
+# with は -> より強い (%prec below_WITH)
+ModuleType <- K<'functor'> Attrs FunctorArgs Arrow ModuleType
+           / FunctorArgs Arrow ModuleType
+           / ModuleTypeWith Arrow ModuleType
+           / ModuleTypeWith
+
+ModuleTypeWith <- ModuleTypeWith K<'with'> WithConstraint (KAnd WithConstraint)*
+               / ModuleTypeWith Attribute
+               / K<'sig'> Attrs Signature K<'end'>
+               / K<'module'> K<'type'> K<'of'> Attrs ModuleExpr
+               / LP ModuleType RP
+               / MtyLongident
+               / Extension
+
+# 型の後の -> は型の矢印として読む (parser.mly は MINUSGREATER を shift する)
+WithConstraint <- K<'type'> TypeParameters LabelLongident Eq K<'private'>? CoreTypeNoAttr !Arrow Constraints
+               / K<'type'> TypeParameters LabelLongident ColonEq CoreTypeNoAttr !Arrow
+               / K<'module'> K<'type'> MtyLongident (Eq / ColonEq) ModuleType
+               / K<'module'> ModLongident (Eq / ColonEq) ModExtLongident
+
+# 署名 ------------------------------------------------------------------------------
+Signature <- SignatureElement*
+
+SignatureElement <- SemiSemi
+                 / SignatureItem
+
+SignatureItem <- ItemExtension PostAttrs
+              / FloatingAttribute
+              / ValueDescription
+              / PrimitiveDecl
+              / SigTypeExtension
+              / TypeSubstDecls
+              / TypeDecls
+              / SigExceptionDecl
+              / ModuleTypeSubst
+              / ModuleTypeDecl
+              / RecModuleDecls
+              / ModuleSubst
+              / ModuleAlias
+              / ModuleDecl
+              / OpenDescription
+              / K<'include'> ExtAttrs ModuleType PostAttrs
+              / ClassTypeDecls
+              / ClassDescriptions
+
+ModuleDecl <- K<'module'> ExtAttrs ModuleName ModuleDeclBody PostAttrs
+
+ModuleDeclBody <- Colon ModuleType
+               / FunctorArg ModuleDeclBody
+
+ModuleAlias <- K<'module'> ExtAttrs ModuleName Eq ModLongident PostAttrs
+
+ModuleSubst <- K<'module'> ExtAttrs Uid ColonEq ModExtLongident PostAttrs
+
+RecModuleDecls <- K<'module'> ExtAttrs K<'rec'> ModuleName Colon ModuleType PostAttrs AndModuleDecl*
+
+AndModuleDecl <- KAnd Attrs ModuleName Colon ModuleType PostAttrs
+
+ModuleTypeSubst <- K<'module'> K<'type'> ExtAttrs Ident ColonEq ModuleType PostAttrs
+
+OpenDescription <- K<'open'> Bang? ExtAttrs ModExtLongident PostAttrs
+
+# 値と型の宣言 ----------------------------------------------------------------------
+ValueDescription <- K<'val'> ExtAttrs ValIdent Colon PossiblyPolyType PostAttrs
+
+PrimitiveDecl <- K<'external'> ExtAttrs ValIdent Colon PossiblyPolyType Eq StringConst+ PostAttrs
+
+StringConst <- StringLit Sp
+            / QuotedStringTok Sp
+
+TypeDecls <- K<'type'> ExtAttrs K<'nonrec'>? TypeParameters Lid TypeKind Constraints PostAttrs AndTypeDecl*
+
+AndTypeDecl <- KAnd Attrs TypeParameters Lid TypeKind Constraints PostAttrs
+
+TypeKind <- Eq NonEmptyTypeKind
+         / !ColonEq !PlusEq
+
+TypeSubstDecls <- K<'type'> ExtAttrs TypeParameters Lid ColonEq NonEmptyTypeKind Constraints PostAttrs AndTypeSubstDecl*
+
+AndTypeSubstDecl <- KAnd Attrs TypeParameters Lid ColonEq NonEmptyTypeKind Constraints PostAttrs
+
+# 構成子の並びと記録は、型の別名 (core_type) より先に試す
+NonEmptyTypeKind <- (CoreType Eq)? K<'private'>? ConstructorDecls
+                 / (CoreType Eq)? K<'private'>? DotDot
+                 / (CoreType Eq)? K<'private'>? LC LabelDecls RC
+                 / K<'private'>? CoreType
+                 / K<'external'> StringConst
+
+Constraints <- (K<'constraint'> CoreType Eq CoreType)*
+
+TypeParameters <- TypeParameter
+               / LP TypeParameter (Comma TypeParameter)* RP
+               / ''
+
+TypeParameter <- Variance? TypeVariable
+
+Variance <- Plus Bang?
+         / Minus Bang?
+         / Bang (Plus / Minus)?
+         / VarianceTok
+
+# +! と -! は INFIXOP2、!+ と !- は PREFIXOP の一つの字句になる
+VarianceTok <- ('+!' / '-!' / '!+' / '!-') !SymChar Sp
+
+TypeVariable <- Quote Ident
+             / Underscore
+
+ConstructorDecls <- Bar? ConstructorDecl (Bar ConstructorDecl)*
+                 / Bar
+
+ConstructorDecl <- ConstrIdent GeneralizedArgs Attrs
+
+ConstrIdent <- Uid !Dot !LP
+            / LP ColonColon RP
+            / LB RB
+            / LP RP
+            / K<'false'>
+            / K<'true'>
+
+GeneralizedArgs <- K<'of'> ConstructorArguments
+                / Colon (TypeVarList Dot)? ConstructorArguments Arrow AtomicType
+                / Colon (TypeVarList Dot)? AtomicType
+                / ''
+
+ConstructorArguments <- AtomicType (Star AtomicType)*
+                     / LC LabelDecls RC
+
+LabelDecls <- LabelDecl (Semi Attrs LabelDecl)* (Semi Attrs)?
+
+LabelDecl <- K<'mutable'>? Lid Colon PossiblyPolyTypeNoAttr Attrs
+
+StrTypeExtension <- K<'type'> ExtAttrs TypeParameters TypeLongident PlusEq K<'private'>? Bar? ExtConstructor (Bar ExtConstructor)* PostAttrs
+
+SigTypeExtension <- K<'type'> ExtAttrs TypeParameters TypeLongident PlusEq K<'private'>? Bar? ConstructorDecl (Bar ConstructorDecl)* PostAttrs
+
+ExtConstructor <- ConstrIdent Eq ConstrLongident Attrs
+               / ConstructorDecl
+
+StrExceptionDecl <- K<'exception'> ExtAttrs ConstrIdent Eq ConstrLongident Attrs PostAttrs
+
+SigExceptionDecl <- K<'exception'> ExtAttrs ConstrIdent GeneralizedArgs Attrs PostAttrs
+
+# クラス ----------------------------------------------------------------------------
+ClassDecls <- K<'class'> ExtAttrs K<'virtual'>? FormalClassParams Lid ClassFunBinding PostAttrs AndClassDecl*
+
+AndClassDecl <- KAnd Attrs K<'virtual'>? FormalClassParams Lid ClassFunBinding PostAttrs
+
+ClassFunBinding <- Eq ClassExpr
+                / Colon ClassType Eq ClassExpr
+                / SimpleParamPattern ClassFunBinding
+
+FormalClassParams <- LB TypeParameter (Comma TypeParameter)* RB
+                  / ''
+
+ActualClassParams <- LB CoreType (Comma CoreType)* RB
+                  / ''
+
+ClassExpr <- K<'fun'> Attrs ClassFunDef
+          / LetBindingsNoExt K<'in'> ClassExpr
+          / KLet K<'open'> Bang? Attrs ModLongident K<'in'> ClassExpr
+          / ClassExprApp
+
+ClassExprApp <- ClassExprApp Attribute
+             / ClassSimpleExpr LabeledArg+
+             / ClassSimpleExpr
+             / Extension
+
+ClassSimpleExpr <- LP ClassExpr Colon ClassType RP
+                / LP ClassExpr RP
+                / ActualClassParams ClassLongident
+                / K<'object'> Attrs ClassStructure K<'end'>
+
+ClassFunDef <- SimpleParamPattern Arrow ClassExpr
+            / SimpleParamPattern ClassFunDef
+
+ClassStructure <- ClassSelfPattern ClassField*
+
+ClassSelfPattern <- LP Pattern Colon CoreType RP
+                 / LP Pattern RP
+                 / ''
+
+ClassField <- K<'inherit'> Bang? Attrs ClassExpr (K<'as'> Lid)? PostAttrs
+           / K<'val'> ClassValue PostAttrs
+           / K<'method'> ClassMethod PostAttrs
+           / K<'constraint'> Attrs CoreType Eq CoreType PostAttrs
+           / K<'initializer'> Attrs SeqExpr PostAttrs
+           / ItemExtension PostAttrs
+           / FloatingAttribute
+
+ClassValue <- Attrs VirtualWithMutable Lid Colon CoreType
+           / Bang? Attrs K<'mutable'>? Lid Eq SeqExpr
+           / Bang? Attrs K<'mutable'>? Lid TypeConstraint Eq SeqExpr
+
+ClassMethod <- Attrs VirtualWithPrivate Lid Colon PossiblyPolyType
+            / Bang? Attrs K<'private'>? Lid Colon K<'type'> Lid+ Dot CoreType Eq SeqExpr
+            / Bang? Attrs K<'private'>? Lid Colon PossiblyPolyType Eq SeqExpr
+            / Bang? Attrs K<'private'>? Lid StrictBinding
+
+VirtualWithMutable <- K<'virtual'> K<'mutable'>?
+                   / K<'mutable'> K<'virtual'>
+
+VirtualWithPrivate <- K<'virtual'> K<'private'>?
+                   / K<'private'> K<'virtual'>
+
+ClassType <- ArgLabel? TupleType Arrow ClassType
+          / ClassSignature
+
+ClassSignature <- ClassSignature Attribute
+               / K<'object'> Attrs ClassSelfType ClassSigField* K<'end'>
+               / KLet K<'open'> Bang? Attrs ModLongident K<'in'> ClassSignature
+               / ActualClassParams CltyLongident
+               / Extension
+
+ClassSelfType <- LP CoreType RP
+              / ''
+
+ClassSigField <- K<'inherit'> Attrs ClassSignature PostAttrs
+              / K<'val'> Attrs MutableVirtualFlags Lid Colon CoreType PostAttrs
+              / K<'method'> Attrs PrivateVirtualFlags Lid Colon PossiblyPolyType PostAttrs
+              / K<'constraint'> Attrs CoreType Eq CoreType PostAttrs
+              / ItemExtension PostAttrs
+              / FloatingAttribute
+
+MutableVirtualFlags <- K<'mutable'> K<'virtual'>?
+                    / K<'virtual'> K<'mutable'>?
+                    / ''
+
+PrivateVirtualFlags <- K<'private'> K<'virtual'>?
+                    / K<'virtual'> K<'private'>?
+                    / ''
+
+ClassDescriptions <- K<'class'> ExtAttrs K<'virtual'>? FormalClassParams Lid Colon ClassType PostAttrs AndClassDescription*
+
+AndClassDescription <- KAnd Attrs K<'virtual'>? FormalClassParams Lid Colon ClassType PostAttrs
+
+ClassTypeDecls <- K<'class'> K<'type'> ExtAttrs K<'virtual'>? FormalClassParams Lid Eq ClassSignature PostAttrs AndClassTypeDecl*
+
+AndClassTypeDecl <- KAnd Attrs K<'virtual'>? FormalClassParams Lid Eq ClassSignature PostAttrs
+
+# 式 --------------------------------------------------------------------------------
+# seq_expr。; の右に %ext を置ける
+SeqExpr <- Expr Semi Percent AttrId SeqExpr
+        / Expr Semi SeqExpr
+        / Expr Semi?
+
+# 優先順位の低い順。function、let、match などの右に開いた式は、どの段の右の項にも
+# 置けるので、最も強い段 (AppCore) の選択肢にする。PEG の選択は最も長く読むので、
+# 腕と else は parser.mly のぶら下がりの解き方 (shift) と同じく内側に付く。
+Expr <- SimpleExpr LArrow Expr
+     / TupleExpr ColonEq Expr
+     / TupleExpr
+
+TupleExpr <- TupleElem (Comma TupleElem)+
+          / OrExpr
+
+TupleElem <- LabelTok Sp SimpleExpr
+          / Tilde LP Lid TypeConstraint RP
+          / Tilde Lid
+          / OrExpr
+
+OrExpr <- AndExpr (K<'or'> / BarBar) OrExpr
+       / AndExpr
+
+AndExpr <- CmpExpr (AmpAmp / Amp) AndExpr
+        / CmpExpr
+
+CmpExpr <- CmpExpr Op0 ConcatExpr
+        / ConcatExpr
+
+ConcatExpr <- ConsExpr Op1 ConcatExpr
+           / ConsExpr
+
+ConsExpr <- AddExpr ColonColon ConsExpr
+         / AddExpr
+
+AddExpr <- AddExpr Op2 MulExpr
+        / MulExpr
+
+MulExpr <- MulExpr Op3 PowExpr
+        / PowExpr
+
+PowExpr <- UnaryExpr Op4 PowExpr
+        / UnaryExpr
+
+UnaryExpr <- (MinusDot / Minus / PlusDot / Plus) UnaryExpr
+          / AppExpr
+
+AppExpr <- AppExpr Attribute
+        / AppCore
+
+AppCore <- OpenExpr
+        / K<'assert'> ExtAttrs SimpleExpr
+        / K<'lazy'> ExtAttrs SimpleExpr
+        / ConstrLongident SimpleExpr
+        / Tag SimpleExpr
+        / SimpleExpr LabeledArg+
+        / SimpleExpr
+
+OpenExpr <- KLet ExtAttrs LocalStructureItem K<'in'> SeqExpr
+         / LetBindings K<'in'> SeqExpr
+         / LetOpTok Sp LetopBindings K<'in'> SeqExpr
+         / K<'function'> ExtAttrs MatchCases
+         / K<'fun'> ExtAttrs FunParams (Colon AtomicType)? Arrow FunBody
+         / K<'match'> ExtAttrs SeqExpr K<'with'> MatchCases
+         / K<'try'> ExtAttrs SeqExpr K<'with'> MatchCases
+         / K<'if'> ExtAttrs SeqExpr K<'then'> Expr (K<'else'> Expr)?
+         / K<'while'> ExtAttrs SeqExpr K<'do'> SeqExpr K<'done'>
+         / K<'for'> ExtAttrs Pattern Eq SeqExpr (K<'to'> / K<'downto'>) SeqExpr K<'do'> SeqExpr K<'done'>
+
+FunBody <- K<'function'> ExtAttrs MatchCases
+        / SeqExpr
+
+MatchCases <- Bar? MatchCase (Bar MatchCase)*
+
+MatchCase <- Pattern (K<'when'> SeqExpr)? Arrow (SeqExpr / Dot)
+
+LabeledArg <- LabelTok Sp SimpleExpr
+           / Tilde LP Lid TypeConstraint RP
+           / Tilde Lid
+           / OptLabelTok Sp SimpleExpr
+           / Question Lid
+           / SimpleExpr
+
+# # と ## は左結合で、. より弱い
+SimpleExpr <- SimpleExpr Hash Lid
+           / SimpleExpr HashOpTok Sp SimpleDot
+           / SimpleDot
+
+SimpleDot <- SimpleDot Dot LP SeqExpr RP
+          / SimpleDot Dot LB SeqExpr RB
+          / SimpleDot Dot LC SeqExpr RC
+          / SimpleDot (Dot ModLongident)? DotOpTok Sp (LP ExprSemiList RP / LB ExprSemiList RB / LC ExprSemiList RC)
+          / SimpleDot Dot LabelLongident
+          / SimpleAtom
+
+# 前置の演算子は . より強い (!r.x は (!r).x)
+SimpleAtom <- LP K<'module'> ExtAttrs ModuleExpr (Colon ModuleType)? RP
+           / LP SeqExpr TypeConstraint RP
+           / LP SeqExpr RP
+           / ValLongident
+           / K<'begin'> ExtAttrs SeqExpr? K<'end'>
+           / K<'new'> ExtAttrs ClassLongident
+           / K<'object'> ExtAttrs ClassStructure K<'end'>
+           / Constant
+           / ModLongident Dot LP K<'module'> ExtAttrs ModuleExpr Colon ModuleType RP
+           / ModLongident Dot LP SeqExpr RP
+           / ModLongident Dot LP RP
+           / ModLongident Dot LBraceLt ObjectExprContent? GtRBrace
+           / ModLongident Dot LC RecordExprContent RC
+           / ModLongident Dot LBracketBar ExprSemiList? BarRBracket
+           / ModLongident Dot LB ExprSemiList RB
+           / ModLongident Dot LB RB
+           / ConstrLongident
+           / Tag
+           / PrefixOpTok Sp SimpleAtom
+           / Bang SimpleAtom
+           / LBraceLt ObjectExprContent? GtRBrace
+           / Extension
+           / LC RecordExprContent RC
+           / LBracketBar ExprSemiList? BarRBracket
+           / LB ExprSemiList RB
+
+ExprSemiList <- Expr (Semi Expr)* Semi?
+
+RecordExprContent <- (SimpleExpr K<'with'>)? RecordExprField (Semi RecordExprField)* Semi?
+
+RecordExprField <- LabelLongident TypeConstraint? (Eq Expr)?
+
+ObjectExprContent <- ObjectExprField (Semi ObjectExprField)* Semi?
+
+ObjectExprField <- Lid (Eq Expr)?
+
+TypeConstraint <- Colon CoreType ColonGt CoreType
+               / Colon CoreType
+               / ColonGt CoreType
+
+# let の束縛 ------------------------------------------------------------------------
+# 名前だけの束縛 (let%ext x in) は拡張のある let でだけ書ける (parser.mly の addlb)
+LetBindings <- KLet Percent AttrId Attrs K<'rec'>? LetBindingBodyPun PostAttrs AndLetBindingPun*
+            / LetBindingsNoExt
+
+LetBindingsNoExt <- KLet Attrs K<'rec'>? LetBindingBody PostAttrs AndLetBinding*
+
+AndLetBinding <- KAnd Attrs LetBindingBody PostAttrs
+
+AndLetBindingPun <- KAnd Attrs LetBindingBodyPun PostAttrs
+
+LetBindingBodyPun <- LetBindingBody
+                  / ValIdent
+
+LetBindingBody <- ValIdent StrictBinding
+               / ValIdent TypeConstraint Eq SeqExpr
+               / ValIdent Colon TypeVarList Dot CoreType Eq SeqExpr
+               / ValIdent Colon K<'type'> Lid+ Dot CoreType Eq SeqExpr
+               / Pattern Eq SeqExpr
+               / SimplePattern Colon CoreType Eq SeqExpr
+
+StrictBinding <- Eq SeqExpr
+              / FunParams TypeConstraint? Eq FunBody
+
+LetopBindings <- LetopBindingBody (AndOpTok Sp LetopBindingBody)*
+
+LetopBindingBody <- ValIdent StrictBinding
+                 / SimplePattern Colon CoreType Eq SeqExpr
+                 / Pattern Eq SeqExpr
+                 / ValIdent
+
+FunParams <- FunParam+
+
+FunParam <- LP K<'type'> Lid+ RP
+         / SimpleParamPattern
+
+# ~x: と ?x: は一つの字句なので、~ と ? の選択肢より先に試す
+SimpleParamPattern <- OptLabelTok Sp LP Pattern (Colon PossiblyPolyType)? (Eq SeqExpr)? RP
+                   / OptLabelTok Sp PatternVar
+                   / LabelTok Sp LP Pattern Colon TypeVarList Dot CoreType RP
+                   / LabelTok Sp SimplePattern
+                   / Question LP Lid (Colon PossiblyPolyType)? (Eq SeqExpr)? RP
+                   / Question Lid
+                   / Tilde LP Lid (Colon PossiblyPolyType)? RP
+                   / Tilde Lid
+                   / LP Pattern Colon TypeVarList Dot CoreType RP
+                   / SimplePattern
+
+PatternVar <- Lid
+           / Underscore
+
+# パターン --------------------------------------------------------------------------
+# 弱い順に as、|、,、::、構成子の適用
+Pattern <- Pattern K<'as'> ValIdent
+        / Pattern Attribute
+        / Pattern Bar PatTuple
+        / PatTuple
+
+PatTuple <- PatTupleElem (Comma PatTupleElem)+ (Comma DotDot)?
+         / PatTupleElem Comma DotDot
+         / PatCons
+
+PatTupleElem <- LabelTok Sp SimplePattern
+             / Tilde LP Lid Colon CoreType RP
+             / Tilde Lid
+             / PatCons
+
+PatCons <- PatGen ColonColon PatCons
+        / PatGen
+
+PatGen <- ConstrLongident LP K<'type'> Lid+ RP SimplePattern
+       / ConstrLongident PatGen
+       / Tag PatGen
+       / K<'lazy'> ExtAttrs SimplePattern
+       / K<'exception'> ExtAttrs PatGen
+       / K<'effect'> PatGen Comma SimplePattern
+       / SimplePattern
+
+SimplePattern <- ValIdent
+              / Underscore
+              / SignedConstant DotDot SignedConstant
+              / SignedConstant
+              / ModLongident Dot SimpleDelimitedPattern
+              / ModLongident Dot LB RB
+              / ModLongident Dot LP RP
+              / ModLongident Dot LP Pattern RP
+              / ConstrLongident
+              / Tag
+              / Hash TypeLongident
+              / LP K<'module'> ExtAttrs ModuleName (Colon ModuleType)? RP
+              / LP Pattern Colon CoreType RP
+              / LP Pattern RP
+              / SimpleDelimitedPattern
+              / Extension
+
+SimpleDelimitedPattern <- LC RecordPatContent RC
+                       / LB Pattern (Semi Pattern)* Semi? RB
+                       / LBracketBar Pattern (Semi Pattern)* Semi? BarRBracket
+                       / LBracketBar BarRBracket
+
+RecordPatContent <- RecordPatField (Semi RecordPatField)* (Semi Underscore)? Semi?
+
+RecordPatField <- LabelLongident (Colon CoreType)? (Eq Pattern)?
+
+SignedConstant <- Constant
+               / (Minus / Plus) (FloatLit / IntLit) Sp
+
+# 型 --------------------------------------------------------------------------------
+CoreType <- CoreType Attribute
+         / CoreTypeNoAttr
+
+CoreTypeNoAttr <- CoreTypeNoAttr K<'as'> Quote Ident
+               / FunctionType
+
+FunctionType <- ArgLabel? ParamType Arrow FunctionType
+             / Lid Colon ProperTupleType Arrow FunctionType
+             / Lid Colon ProperTupleType
+             / (Lid Colon)? LP K<'module'> ExtAttrs Uid Colon ModuleType RP Arrow FunctionType
+             / TupleType
+
+ArgLabel <- OptLabelTok Sp
+         / Question Lid Colon
+         / Lid Colon
+
+ParamType <- LP TypeVarList Dot CoreType RP
+          / TupleType
+
+TupleType <- ProperTupleType
+          / AtomicType
+
+ProperTupleType <- AtomicType (Star TupleTypeElem)+
+
+TupleTypeElem <- Lid Colon AtomicType
+              / AtomicType
+
+AtomicType <- AtomicType TypeLongident
+           / AtomicType Hash CltyLongident
+           / LP CoreType (Comma CoreType)+ RP TypeLongident
+           / LP CoreType (Comma CoreType)+ RP Hash CltyLongident
+           / Hash CltyLongident
+           / TypeLongident
+           / DelimitedType
+           / ModExtLongident Dot DelimitedTypeLocalOpen
+           / Quote Ident
+           / Underscore
+
+DelimitedType <- Lt MethList Gt
+              / Lt Gt
+              / Extension
+              / DelimitedTypeLocalOpen
+
+DelimitedTypeLocalOpen <- LP K<'module'> ExtAttrs ModuleType RP
+                       / LP CoreType RP
+                       / LB TagField RB
+                       / LB Bar RowFieldList RB
+                       / LB RowField Bar RowFieldList RB
+                       / LBracketGt Bar? RowFieldList RB
+                       / LBracketGt RB
+                       / LBracketLt Bar? RowFieldList (Gt Tag+)? RB
+
+RowFieldList <- RowField (Bar RowField)*
+
+RowField <- TagField
+         / CoreType
+
+TagField <- Tag K<'of'> Amp? CoreTypeNoAttr (Amp CoreTypeNoAttr)* Attrs
+         / Tag Attrs
+
+MethList <- MethField Semi MethList
+         / AtomicType Semi MethList
+         / MethField Semi?
+         / AtomicType Semi?
+         / DotDot
+
+MethField <- Lid Colon PossiblyPolyTypeNoAttr Attrs
+
+PossiblyPolyType <- TypeVarList Dot CoreType
+                 / CoreType
+
+PossiblyPolyTypeNoAttr <- TypeVarList Dot CoreTypeNoAttr
+                       / CoreTypeNoAttr
+
+TypeVarList <- (Quote Ident)+
+
+# 名前 ------------------------------------------------------------------------------
+Ident <- Uid
+      / Lid
+
+ValIdent <- Lid
+         / LP Operator RP
+
+Operator <- PrefixOpTok Sp
+         / LetOpTok Sp
+         / AndOpTok Sp
+         / DotOpTok Sp (LP IndexMod RP / LB IndexMod RB / LC IndexMod RC) LArrow?
+         / HashOpTok Sp
+         / Bang
+         / InfixOperator
+
+InfixOperator <- Op0
+              / Op1
+              / Op2
+              / Op3
+              / Op4
+              / K<'or'>
+              / BarBar
+              / AmpAmp
+              / Amp
+              / ColonEq
+
+IndexMod <- (Semi DotDot)?
+
+ConstrLongident <- ModLongident Dot LP ColonColon RP
+                / ModLongident !Dot
+                / LP ColonColon RP
+                / LB RB
+                / LP RP
+                / K<'false'>
+                / K<'true'>
+
+ValLongident <- (ModLongident Dot)? ValIdent
+
+LabelLongident <- (ModLongident Dot)? Lid
+
+TypeLongident <- (ModExtLongident Dot)? Lid
+
+ModLongident <- Uid (Dot Uid)*
+
+ModExtLongident <- Uid (Dot Uid / LP ModExtLongident RP)*
+
+MtyLongident <- (ModExtComponent Dot)* Ident
+
+ModExtComponent <- Uid (LP ModExtLongident RP)*
+
+CltyLongident <- (ModExtLongident Dot)? Lid
+
+ClassLongident <- (ModLongident Dot)? Lid
+
+Tag <- Backquote Ident
+
+Constant <- FloatLit Sp
+         / IntLit Sp
+         / CharLit Sp
+         / StringLit Sp
+         / QuotedStringTok Sp
+
+# 属性と拡張 ------------------------------------------------------------------------
+Attrs <- Attribute*
+
+PostAttrs <- PostItemAttribute*
+
+Ext <- (Percent AttrId)?
+
+ExtAttrs <- Ext Attrs
+
+Attribute <- '[@' ![@] Sp AttrId Payload RB
+
+PostItemAttribute <- '[@@' ![@] Sp AttrId Payload RB
+
+FloatingAttribute <- '[@@@' Sp AttrId Payload RB
+
+Extension <- '[%' !'%' Sp AttrId Payload RB
+          / QuotedExtTok Sp
+
+ItemExtension <- '[%%' Sp AttrId Payload RB
+              / QuotedItemTok Sp
+
+AttrId <- AttrWord (Dot AttrWord)*
+
+# 予約語も属性の名前になる (single_attr_id)
+AttrWord <- !(Underscore) [a-zA-Z_] IdentChar* Sp
+
+Payload <- Colon CoreType &']'
+        / Colon Signature
+        / Question Pattern (K<'when'> SeqExpr)?
+        / Structure
+
+# 字句 ------------------------------------------------------------------------------
+Ws <- ([ \t\u{0C}] / '\r'* '\n')+
+
+# 行の先頭の # で始まる行番号の指示 (lexer.mll の directive)
+LineDirective <- &{ _col == 0 } '#' [ \t]* [0-9]+ [ \t]* '"' (![\n\r"] .)* '"' (![\n\r] .)*
+
+# 入れ子のコメント。中の文字列、引用の文字列、文字のリテラルは字句として読む
+Comment <- '(*' CommentItem* '*)'
+
+CommentItem <- '(*' CommentItem* '*)'
+            / '"' ('\\' . / !'"' .)* '"'
+            / '{' ('%' '%'? ExtAttrIdentRaw [ \t\u{0C}]*)? QuotedDelim(0)
+            / CommentChar
+            / IdentStartExt IdentChar*
+            / !'*)' .
+
+CommentChar <- '\'\''
+            / '\'' '\r'* '\n' '\''
+            / '\'' ![\\'\n\r] . '\''
+            / '\'\\' [\\"'ntbr ] '\''
+            / '\'\\' [0-9] [0-9] [0-9] '\''
+            / '\'\\o' [0-3] [0-7] [0-7] '\''
+            / '\'\\x' [0-9a-fA-F] [0-9a-fA-F] '\''
+
+Sp <- (Ws / Comment / LineDirective)*
+
+IdentChar <- [A-Za-z0-9_']
+          / NonAscii
+          / [\u{300}-\u{36F}]
+
+IdentStartExt <- [A-Za-z_]
+              / NonAscii
+
+NonAscii <- [\u{C0}-\u{D6}\u{D8}-\u{F6}\u{F8}-\u{24F}]
+
+UpperNonAscii <- [\u{C0}-\u{D6}\u{D8}-\u{DE}]
+
+LidTok <- '\\#' IdentStartExt IdentChar*
+       / !Keyword !('_' !IdentChar) [a-z_] IdentChar*
+       / !UpperNonAscii NonAscii IdentChar*
+
+UidTok <- [A-Z] IdentChar*
+       / UpperNonAscii IdentChar*
+
+Lid <- LidTok Sp
+
+Uid <- UidTok Sp
+
+Keyword <- KW<'and'>
+        / KW<'asr'>
+        / KW<'assert'>
+        / KW<'as'>
+        / KW<'begin'>
+        / KW<'class'>
+        / KW<'constraint'>
+        / KW<'done'>
+        / KW<'downto'>
+        / KW<'do'>
+        / KW<'effect'>
+        / KW<'else'>
+        / KW<'end'>
+        / KW<'exception'>
+        / KW<'external'>
+        / KW<'false'>
+        / KW<'for'>
+        / KW<'functor'>
+        / KW<'function'>
+        / KW<'fun'>
+        / KW<'if'>
+        / KW<'include'>
+        / KW<'inherit'>
+        / KW<'initializer'>
+        / KW<'in'>
+        / KW<'land'>
+        / KW<'lazy'>
+        / KW<'let'>
+        / KW<'lor'>
+        / KW<'lsl'>
+        / KW<'lsr'>
+        / KW<'lxor'>
+        / KW<'match'>
+        / KW<'method'>
+        / KW<'module'>
+        / KW<'mod'>
+        / KW<'mutable'>
+        / KW<'new'>
+        / KW<'nonrec'>
+        / KW<'object'>
+        / KW<'of'>
+        / KW<'open'>
+        / KW<'or'>
+        / KW<'private'>
+        / KW<'rec'>
+        / KW<'sig'>
+        / KW<'struct'>
+        / KW<'then'>
+        / KW<'to'>
+        / KW<'true'>
+        / KW<'try'>
+        / KW<'type'>
+        / KW<'val'>
+        / KW<'virtual'>
+        / KW<'when'>
+        / KW<'while'>
+        / KW<'with'>
+
+KW<w> :: ()
+KW<w> <- w !IdentChar
+
+# 予約語の後に識別子の文字が続かない
+K<w> :: ()
+K<w> <- w !IdentChar Sp
+
+# let* と and* は LETOP と ANDOP の字句になる
+KLet <- 'let' !IdentChar ![$&*+\-/<=>@^|] Sp
+
+KAnd <- 'and' !IdentChar ![$&*+\-/<=>@^|] Sp
+
+LabelTok <- '~' LidTok ':'
+
+OptLabelTok <- '?' LidTok ':'
+
+IntLit <- ('0' [xX] [0-9a-fA-F] [0-9a-fA-F_]* / '0' [oO] [0-7] [0-7_]* / '0' [bB] [01] [01_]* / [0-9] [0-9_]*) [g-zG-Z]? !IdentChar
+
+FloatLit <- (HexFloat / DecFloat) [g-zG-Z]? !IdentChar
+
+DecFloat <- [0-9] [0-9_]* ('.' [0-9_]* DecExp? / DecExp)
+
+DecExp <- [eE] [+\-]? [0-9] [0-9_]*
+
+HexFloat <- '0' [xX] [0-9a-fA-F] [0-9a-fA-F_]* ('.' [0-9a-fA-F_]* HexExp? / HexExp)
+
+HexExp <- [pP] [+\-]? [0-9] [0-9_]*
+
+CharLit <- '\'' '\r'* '\n' '\''
+        / '\'' ![\\'\n\r] . '\''
+        / '\'\\' [\\'"ntbr ] '\''
+        / '\'\\' [0-9] [0-9] [0-9] '\''
+        / '\'\\o' [0-7] [0-7] [0-7] '\''
+        / '\'\\x' [0-9a-fA-F] [0-9a-fA-F] '\''
+
+StringLit <- '"' StringChar* '"'
+
+StringChar <- '\\' StringEscape
+           / !["\\] .
+
+StringEscape <- [\\"'ntbr ]
+             / [0-9] [0-9] [0-9]
+             / 'o' [0-3] [0-7] [0-7]
+             / 'x' [0-9a-fA-F] [0-9a-fA-F]
+             / 'u{' [0-9a-fA-F]+ '}'
+             / '\r'* '\n' [ \t]*
+
+# 引用の文字列 {id|...|id}。開きの id の長さを n で数え、閉じの | の後に n 文字の
+# 名前の文字と } が続く位置で閉じる。名前の文字の一致は見ない (root ADR 0120)
+QuotedStringTok <- '{' QuotedDelim(0)
+
+QuotedExtTok <- '{%' !'%' ExtAttrIdentRaw ('|' QuotedBody(0) / [ \t\u{0C}]+ QuotedDelim(0))
+
+QuotedItemTok <- '{%%' ExtAttrIdentRaw ('|' QuotedBody(0) / [ \t\u{0C}]+ QuotedDelim(0))
+
+ExtAttrIdentRaw <- IdentStartExt IdentChar* ('.' IdentStartExt IdentChar*)*
+
+QuotedDelim(n :: Int) :: ()
+QuotedDelim <- '|' QuotedBody(n)
+            / DelimChar QuotedDelim(n + 1)
+
+QuotedBody(n :: Int) :: ()
+QuotedBody <- (!QuotedEnd(n) .)* QuotedEnd(n)
+
+QuotedEnd(n :: Int) :: ()
+QuotedEnd <- '|' DelimN(n) '}'
+
+DelimN(n :: Int) :: ()
+DelimN <- &{ n == 0 }
+       / &{ n > 0 } DelimChar DelimN(n - 1)
+
+DelimChar <- [a-z_]
+          / NonAscii
+
+# 演算子 ----------------------------------------------------------------------------
+SymChar <- [!$%&*+\-./:<=>?@^|~]
+
+PrefixOpTok <- '!' !('=' !SymChar !'#') (SymChar / '#')+
+            / [~?] (SymChar / '#')+
+
+HashOpTok <- '#' (SymChar / '#')+
+
+DotOpTok <- '.' [!$%&*+\-/:=>?@^|] SymChar*
+
+LetOpTok <- 'let' [$&*+\-/<=>@^|] [!$%&*+\-/:=>?@^|]*
+
+AndOpTok <- 'and' [$&*+\-/<=>@^|] [!$%&*+\-/:=>?@^|]*
+
+# INFIXOP0 と = < >。|| | && & <- は別の字句になる
+Op0Tok <- '!=' !SymChar !'#'
+       / !(('<-' / '||' / '|' / '&&' / '&') !SymChar) !('>' [\]}]) [=<>|&$] SymChar*
+
+Op1Tok <- [@^] SymChar*
+
+Op2Tok <- !('->' !SymChar) [+\-] SymChar*
+
+Op3Tok <- !'**' [*/%] SymChar*
+       / KW<'mod'>
+       / KW<'land'>
+       / KW<'lor'>
+       / KW<'lxor'>
+
+Op4Tok <- '**' SymChar*
+       / KW<'lsl'>
+       / KW<'lsr'>
+       / KW<'asr'>
+
+Op0 <- Op0Tok Sp
+
+Op1 <- Op1Tok Sp
+
+Op2 <- Op2Tok Sp
+
+Op3 <- Op3Tok Sp
+
+Op4 <- Op4Tok Sp
+
+# 記号 ------------------------------------------------------------------------------
+LP <- '(' !'*' Sp
+
+RP <- ')' Sp
+
+LB <- '[' ![|<>@%] Sp
+
+RB <- ']' Sp
+
+LC <- '{' !'<' !(DelimChar* '|') !('%' ExtAttrIdentRaw) Sp
+
+RC <- '}' Sp
+
+LBracketBar <- '[|' Sp
+
+BarRBracket <- '|]' Sp
+
+LBracketLt <- '[<' Sp
+
+LBracketGt <- '[>' Sp
+
+LBraceLt <- '{<' Sp
+
+GtRBrace <- '>}' Sp
+
+Comma <- ',' Sp
+
+Semi <- ';' !';' Sp
+
+SemiSemi <- ';;' Sp
+
+Colon <- ':' ![:=>] Sp
+
+ColonColon <- '::' Sp
+
+ColonEq <- ':=' Sp
+
+ColonGt <- ':>' Sp
+
+Dot <- '.' ![.!$%&*+\-/:=>?@^|~] Sp
+
+DotDot <- '..' Sp
+
+Eq <- '=' !SymChar Sp
+
+Lt <- '<' !SymChar Sp
+
+Gt <- '>' !SymChar ![\]}] Sp
+
+Bar <- '|' !SymChar ![\]] Sp
+
+BarBar <- '||' !SymChar Sp
+
+Amp <- '&' !SymChar Sp
+
+AmpAmp <- '&&' !SymChar Sp
+
+Arrow <- '->' !SymChar Sp
+
+LArrow <- '<-' !SymChar Sp
+
+Star <- '*' !SymChar Sp
+
+Plus <- '+' !SymChar Sp
+
+Minus <- '-' !SymChar Sp
+
+PlusDot <- '+.' !SymChar Sp
+
+MinusDot <- '-.' !SymChar Sp
+
+PlusEq <- '+=' !SymChar Sp
+
+Bang <- '!' !SymChar !'#' Sp
+
+Tilde <- '~' !SymChar !'#' Sp
+
+Question <- '?' !SymChar !'#' Sp
+
+Hash <- '#' !SymChar !'#' Sp
+
+Percent <- '%' !SymChar Sp
+
+Backquote <- '`' Sp
+
+Quote <- '\'' Sp
+
+Underscore <- '_' !IdentChar Sp

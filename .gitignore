@@ -1,2 +1,4 @@
 /target/
+languages/*/target/
+languages/.libpeghs/
 .DS_Store

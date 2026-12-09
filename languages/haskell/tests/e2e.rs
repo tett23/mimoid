@@ -1,0 +1,171 @@
+use mimoid_hs::lower::compile_source;
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use std::path::Path;
+
+const HS_OFFICIAL: &str = r#"module Main where
+import Data.IORef
+import Control.Exception (catch, throwIO, ErrorCall(..), SomeException)
+
+tak :: Int -> Int -> Int -> Int
+tak x y z
+  | y >= x    = z
+  | otherwise = tak (tak (x - 1) y z) (tak (y - 1) z x) (tak (z - 1) x y)
+
+queens :: Int -> [[Int]]
+queens n = gen n
+  where
+    gen 0 = [[]]
+    gen k = [ q : qs | qs <- gen (k - 1), q <- [1..n], safe q 1 qs ]
+    safe _ _ [] = True
+    safe q d (x:xs) = q /= x && abs (q - x) /= d && safe q (d + 1) xs
+
+primes :: [Int]
+primes = sieve [2..]
+  where
+    sieve (p:xs) = p : sieve [ x | x <- xs, x `mod` p /= 0 ]
+    sieve [] = []
+
+newtonSqrt :: Double -> Int
+newtonSqrt x = round (go x 25)
+  where
+    go :: Double -> Int -> Double
+    go g 0 = g
+    go g k = go (0.5 * (g + x / g)) (k - 1)
+
+main :: IO ()
+main = do
+  let t = tak 18 12 6
+      q = length (queens 8)
+      p = sum (take 30 primes)
+      sq = newtonSqrt 2000000000000.0
+  ex <- catch (throwIO (ErrorCall "boom") >> return 0) (\(_ :: SomeException) -> return 77)
+  r <- newIORef 0
+  modifyIORef' r (+ (t + q + p + sq + ex))
+  v <- readIORef r
+  print v
+"#;
+
+const HS_LIB: &str = r#"module HsLib (runContainersMtl) where
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
+import Control.Monad.State.Strict
+
+stepState :: Int -> State Int Int
+stepState k = do
+  cur <- get
+  put (cur + k)
+  return (cur * 2 + k)
+
+runContainersMtl :: Int -> Int
+runContainersMtl n =
+  let (vals, total) = runState (mapM stepState [1..n]) 0
+      mp = foldl' (\m (k, v) -> M.insert k v m) M.empty (zip [1..n] vals)
+      st = S.fromList [1, 3, 5, 7, 9, 11, 13]
+      acc = S.foldl' (\s k -> s + M.findWithDefault 0 k mp) 0 st
+  in total + acc
+"#;
+
+const HS_PARSER: &str = r#"module HsParser (evalExprStr) where
+import Data.Char (isDigit, ord)
+
+newtype Parser a = Parser { runParser :: String -> Maybe (a, String) }
+
+instance Functor Parser where
+  fmap f (Parser p) = Parser $ \s -> case p s of
+    Nothing -> Nothing
+    Just (a, s') -> Just (f a, s')
+
+instance Applicative Parser where
+  pure x = Parser $ \s -> Just (x, s)
+  Parser pf <*> Parser px = Parser $ \s -> case pf s of
+    Nothing -> Nothing
+    Just (f, s') -> case px s' of
+      Nothing -> Nothing
+      Just (x, s'') -> Just (f x, s'')
+
+instance Monad Parser where
+  Parser px >>= f = Parser $ \s -> case px s of
+    Nothing -> Nothing
+    Just (x, s') -> runParser (f x) s'
+
+altP :: Parser a -> Parser a -> Parser a
+altP (Parser a) (Parser b) = Parser $ \s -> case a s of
+  Just r -> Just r
+  Nothing -> b s
+
+sat :: (Char -> Bool) -> Parser Char
+sat predC = Parser $ \s -> case s of
+  (c:cs) | predC c -> Just (c, cs)
+  _ -> Nothing
+
+charP :: Char -> Parser Char
+charP c = sat (== c)
+
+spacesP :: Parser ()
+spacesP = Parser $ \s -> case s of
+  (' ':cs) -> runParser spacesP cs
+  _ -> Just ((), s)
+
+natP :: Parser Int
+natP = do
+  spacesP
+  d <- sat (\c -> c >= '0' && c <= '9')
+  go (ord d - ord '0')
+  where
+    go acc = altP (do d <- sat (\c -> c >= '0' && c <= '9'); go (acc * 10 + (ord d - ord '0'))) (pure acc)
+
+factorP :: Parser Int
+factorP = do
+  spacesP
+  altP (do _ <- charP '('; v <- exprP; spacesP; _ <- charP ')'; pure v) natP
+
+termP :: Parser Int
+termP = factorP >>= rest
+  where
+    rest acc = altP (do spacesP; _ <- charP '*'; b <- factorP; rest (acc * b))
+              (altP (do spacesP; _ <- charP '/'; b <- factorP; rest (acc `div` b)) (pure acc))
+
+exprP :: Parser Int
+exprP = termP >>= rest
+  where
+    rest acc = altP (do spacesP; _ <- charP '+'; b <- termP; rest (acc + b))
+              (altP (do spacesP; _ <- charP '-'; b <- termP; rest (acc - b)) (pure acc))
+
+evalExprStr :: String -> Int
+evalExprStr s = case runParser exprP s of
+  Just (v, _) -> v
+  Nothing -> -999999
+"#;
+
+const HS_MAIN: &str = r#"module Main where
+import HsLib (runContainersMtl)
+import HsParser (evalExprStr)
+
+main :: IO ()
+main = do
+  let a = runContainersMtl 15
+      b = evalExprStr "((12 + 8) * 3 - 6 / 2) + 42"
+  putStrLn (show a ++ " " ++ show b)
+"#;
+
+#[test]
+fn haskell_rejects_invalid_syntax() {
+    let err = compile_source(Path::new("Bad.hs"), "main = ((\n", true).unwrap_err();
+    assert!(err.contains("syntax error"), "unexpected error: {err}");
+}
+
+#[test]
+fn haskell_official_e2e() {
+    let m =
+        compile_source(Path::new("HsOfficial.hs"), HS_OFFICIAL, true).expect("compile official");
+    assert_e2e_wasm_and_native(&[m], "1415983\n");
+}
+
+#[test]
+fn haskell_multi_module_e2e() {
+    let m_main = compile_source(Path::new("HsMain.hs"), HS_MAIN, true).expect("compile main");
+    let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
+    let m_parser =
+        compile_source(Path::new("HsParser.hs"), HS_PARSER, false).expect("compile parser");
+    assert_e2e_wasm_and_native(&[m_main, m_lib, m_parser], "575 99\n");
+}

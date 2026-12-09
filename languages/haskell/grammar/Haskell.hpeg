@@ -1,0 +1,377 @@
+# Haskell 2010 (+ GHC extensions used in mimoid E2E) grammar for libpeghs.
+# Layout predicates use only `_col` and Int parameters (ADR 0114).
+%module Conformance.Haskell.Parser
+%syntax
+%token Ws
+%token Comment
+%token IdentTok
+%token QIdentTok
+%token OperatorTok
+%token IntTok
+%token FloatTok
+%token CharTok
+%token StrTok
+%trivia Ws
+%trivia Comment
+%inline Sp
+%inline Cont
+%inline AtEnd
+%inline Terminator
+%inline EOI
+%inline Item
+%inline Rest
+%inline AfterSemi
+%inline Entries
+%inline BraceEntries
+%inline BItem
+%inline BRest
+
+# Program ---------------------------------------------------------------------
+Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
+
+ExportList <- LParen (ExportItem (Comma ExportItem)* Comma?)? RParen
+
+ExportItem <- QName (LParen (Sym<'..'> / ExportSub (Comma ExportSub)*) RParen)?
+
+ExportSub <- QVarId / QConId / LParen Operator RParen
+
+# Blocks & Layout -------------------------------------------------------------
+# k: 0 = TopDecl, 1 = (reserved), 2 = CaseAlt, 3 = DoStmt, 4 = LetDecl
+Item(k :: Int, c :: Int) :: ()
+Item <- &{ k == 0 } TopDecl(c)
+      / &{ k == 2 } CaseAlt(c)
+      / &{ k == 3 } DoStmt(c)
+      / &{ k == 4 } LetDecl(c)
+
+Block(k :: Int) :: ()
+Block <- LBrace BraceEntries(k) RBrace
+       / Entries(k, _col)
+
+BlockAfter(m :: Int, k :: Int) :: ()
+BlockAfter <- LBrace BraceEntries(k) RBrace
+            / &{ _col <= m }
+            / Entries(k, _col)
+
+Entries(k :: Int, c :: Int) :: ()
+Entries <- !EOI !Terminator &{ _col == c } Item(k, c) Rest(k, c)
+         / ''
+
+Rest(k :: Int, c :: Int) :: ()
+Rest <- Semi AfterSemi(k, c)
+      / !EOI !Terminator &{ _col == c } Item(k, c) Rest(k, c)
+      / ''
+
+AfterSemi(k :: Int, c :: Int) :: ()
+AfterSemi <- !EOI !Terminator &{ _col >= c } Item(k, _col) Rest(k, c)
+           / ''
+
+BraceEntries(k :: Int) :: ()
+BraceEntries <- BItem(k, _col)
+              / ''
+
+BItem(k :: Int, s :: Int) :: ()
+BItem <- Item(k, s) BRest(k, s)
+
+BRest(k :: Int, s :: Int) :: ()
+BRest <- Semi BraceEntries(k)
+       / !RBrace &{ _col <= s } BItem(k, _col)
+       / ''
+
+Cont(i :: Int) :: ()
+Cont <- !EOI !Kw<'where'> &{ _col > i }
+
+AtEnd(i :: Int) :: ()
+AtEnd <- EOI
+       / &Terminator
+       / &{ _col <= i }
+
+Terminator <- Comma / RBrack / Semi / RBrace / RParen / Sym<'|'> / Sym<'->'>
+            / Kw<'in'> / Kw<'then'> / Kw<'else'> / Kw<'of'> / Kw<'where'>
+
+# Top Declarations ------------------------------------------------------------
+TopDecl(i :: Int) :: ()
+TopDecl <- ImportDecl(i)
+         / DataDecl(i)
+         / NewtypeDecl(i)
+         / TypeDecl(i)
+         / ClassDecl(i)
+         / InstanceDecl(i)
+         / FixDecl(i)
+         / TypeSig(i)
+         / FunBind(i)
+
+ImportDecl(i :: Int) :: ()
+ImportDecl <- Kw<'import'> Kw<'qualified'>? ModId (Kw<'as'> ModId)? ImportSpec? AtEnd(i)
+
+ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
+
+ImportItem <- Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*) RParen)?
+
+ImportSub <- VarId / ConId / LParen Operator RParen
+
+DataDecl(i :: Int) :: ()
+DataDecl <- Kw<'data'> ConId TyParam* (Sym<'='> ConDef (Sym<'|'> ConDef)*)? Deriving? AtEnd(i)
+
+NewtypeDecl(i :: Int) :: ()
+NewtypeDecl <- Kw<'newtype'> ConId TyParam* Sym<'='> ConDef Deriving? AtEnd(i)
+
+ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / ArgType*)
+
+FieldDecl <- VarId (Comma VarId)* Sym<'::'> TypeExpr(0)
+
+TypeDecl(i :: Int) :: ()
+TypeDecl <- Kw<'type'> ConId TyParam* Sym<'='> TypeExpr(i) AtEnd(i)
+
+ClassDecl(i :: Int) :: ()
+ClassDecl <- ClassBody(_col, i)
+
+ClassBody(col :: Int, i :: Int) :: ()
+ClassBody <- Kw<'class'> (Context Sym<'=>'>)? ConId TyParam* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+InstanceDecl(i :: Int) :: ()
+InstanceDecl <- InstBody(_col, i)
+
+InstBody(col :: Int, i :: Int) :: ()
+InstBody <- Kw<'instance'> (Context Sym<'=>'>)? ConId TypeAtom* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+Deriving <- Kw<'deriving'> (LParen ConId (Comma ConId)* RParen / ConId)
+
+FixDecl(i :: Int) :: ()
+FixDecl <- (Kw<'infixl'> / Kw<'infixr'> / Kw<'infix'>) IntLit (Operator / Backtick VarId Backtick) (Comma (Operator / Backtick VarId Backtick))* AtEnd(i)
+
+TypeSig(i :: Int) :: ()
+TypeSig <- VarName (Comma VarName)* Sym<'::'> TypeExpr(i) AtEnd(i)
+
+FunBind(i :: Int) :: ()
+FunBind <- FunBindAt(_col, i)
+
+FunBindAt(col :: Int, i :: Int) :: ()
+FunBindAt <- LhsExpr(i) FunRhs(col, i) WhereClause(col)? AtEnd(i)
+
+LhsExpr(i :: Int) :: ()
+LhsExpr <- AppExpr(i) (Cont(i) InfixOp AppExpr(i))*
+
+FunRhs(col :: Int, i :: Int) :: ()
+FunRhs <- Sym<'='> Cont(i) Expr(i)
+        / GuardedRhs(i)+
+
+GuardedRhs(i :: Int) :: ()
+GuardedRhs <- Cont(i) Sym<'|'> Expr(i) Sym<'='> Cont(i) Expr(i)
+
+WhereClause(col :: Int) :: ()
+WhereClause <- Kw<'where'> BlockAfter(col, 0)
+
+LetDecl(i :: Int) :: ()
+LetDecl <- TypeSig(i)
+         / FunBind(i)
+
+# Types -----------------------------------------------------------------------
+Context <- LParen TypeExpr(0) (Comma TypeExpr(0))* RParen
+         / TypeApp(0)
+
+TypeExpr(i :: Int) :: ()
+TypeExpr <- TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(i))*
+
+TypeApp(i :: Int) :: ()
+TypeApp <- TypeAtom (Cont(i) TypeAtom)*
+
+TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0) RParen
+
+ArgType <- TypeAtom
+
+TypeAtom <- QConId
+          / VarId
+          / LParen ( RParen / TypeExpr(0) (Comma TypeExpr(0))* RParen )
+          / LBrack TypeExpr(0) RBrack
+
+# Expressions -----------------------------------------------------------------
+Expr(i :: Int) :: ()
+Expr <- OpExpr(i) (Sym<'::'> TypeExpr(i))?
+
+OpExpr(i :: Int) :: ()
+OpExpr <- NegTerm(i) (Cont(i) (Sym<'$'> / InfixOp) NegTerm(i))*
+
+NegTerm(i :: Int) :: ()
+NegTerm <- Sym<'-'>? AppExpr(i)
+
+AppExpr(i :: Int) :: ()
+AppExpr <- CaseExpr(i)
+         / DoExpr(i)
+         / LetExpr(i)
+         / IfExpr(i)
+         / LamExpr(i)
+         / SimpleExpr (Cont(i) SimpleExpr)*
+
+CaseExpr(i :: Int) :: ()
+CaseExpr <- Kw<'case'> Expr(i) Kw<'of'> Block(2)
+
+CaseAlt(i :: Int) :: ()
+CaseAlt <- CaseAltAt(_col, i)
+
+CaseAltAt(col :: Int, i :: Int) :: ()
+CaseAltAt <- OpExpr(i) CaseRhs(i) WhereClause(col)? AtEnd(i)
+
+CaseRhs(i :: Int) :: ()
+CaseRhs <- Sym<'->'> Cont(i) Expr(i)
+         / GuardedCaseRhs(i)+
+
+GuardedCaseRhs(i :: Int) :: ()
+GuardedCaseRhs <- Cont(i) Sym<'|'> Expr(i) Sym<'->'> Cont(i) Expr(i)
+
+DoExpr(i :: Int) :: ()
+DoExpr <- Kw<'do'> Block(3)
+
+DoStmt(i :: Int) :: ()
+DoStmt <- Kw<'let'> Block(4) !Kw<'in'> AtEnd(i)
+        / PatBindStmt(i)
+        / Expr(i) AtEnd(i)
+
+PatBindStmt(i :: Int) :: ()
+PatBindStmt <- Expr(i) Sym<'<-'> Cont(i) Expr(i) AtEnd(i)
+
+LetExpr(i :: Int) :: ()
+LetExpr <- Kw<'let'> Block(4) Kw<'in'> Expr(i)
+
+IfExpr(i :: Int) :: ()
+IfExpr <- Kw<'if'> Expr(i) Kw<'then'> Expr(i) Kw<'else'> Expr(i)
+
+LamExpr(i :: Int) :: ()
+LamExpr <- Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i)
+
+LamPat <- Underscore
+        / QName
+        / Literal
+        / LParen BracketedExpr
+        / LBrack ListExpr
+
+SimpleExpr <- Literal
+            / QName
+            / Underscore
+            / LParen BracketedExpr
+            / LBrack ListExpr
+
+BracketedExpr <- RParen
+               / (Sym<'$'> / !Sym<'-'> InfixOp) Expr(0) RParen
+               / Expr(0) (Sym<'$'> / InfixOp) RParen
+               / Expr(0) (Comma Expr(0))+ RParen
+               / Expr(0) RParen
+
+ListExpr <- RBrack
+          / Expr(0) Sym<'|'> ListQual (Comma ListQual)* RBrack
+          / Expr(0) (Comma Expr(0))? Sym<'..'> (RBrack / Expr(0) RBrack)
+          / Expr(0) (Comma Expr(0))* RBrack
+
+ListQual <- Kw<'let'> Block(4) !Kw<'in'>
+          / Expr(0) Sym<'<-'> Expr(0)
+          / Expr(0)
+
+# Operators & Identifiers -----------------------------------------------------
+InfixOp <- Operator
+         / Backtick QVarId Backtick
+
+Name <- LParen (Sym<'$'> / Operator) RParen
+      / QVarId
+      / QConId
+
+QName <- LParen (Sym<'$'> / Operator) RParen
+       / QVarId
+       / QConId
+
+VarName <- LParen (Sym<'$'> / Operator) RParen
+         / VarId
+
+ModId <- QConId
+
+QVarId <- QIdentTok Sp
+        / VarId
+
+QConId <- &(ConRaw ('.' ConRaw)* !('.' [a-z_])) QIdentTok Sp
+        / ConId
+
+VarId <- IdentTok Sp
+
+ConId <- &CapRaw IdentTok Sp
+
+Literal <- FloatLit / IntLit / CharLit / StrLit
+
+# Lexical Rules ---------------------------------------------------------------
+EOI <- !.
+
+Sp <- (Ws / Comment)*
+
+Ws <- [ \t\r\n]+
+
+Comment <- LineComment / BlockComment
+
+LineComment <- '--' '-'* (!OpChar / !.) (!'\n' .)*
+
+BlockComment <- '{-' BlockItem* ('-'+ '}' / !.)
+
+BlockItem <- !('-'+ '}')
+             ( BlockComment
+             / '"' ('\\' . / !'"' .)* '"'
+             / . )
+
+IdChar <- [a-zA-Z0-9_']
+
+CapRaw <- [A-Z] IdChar*
+
+ConRaw <- [A-Z] IdChar*
+
+IdentTok <- !ReservedWord [a-zA-Z_] IdChar*
+
+QIdentTok <- (ConRaw '.')+ !ReservedWord [a-zA-Z_] IdChar*
+
+ReservedWord <- ( 'case' / 'class' / 'data' / 'default' / 'deriving' / 'do'
+                / 'else' / 'if' / 'import' / 'in' / 'infix' / 'infixl'
+                / 'infixr' / 'instance' / 'let' / 'module' / 'newtype'
+                / 'of' / 'then' / 'type' / 'where' / '_' ) !IdChar
+
+Kw<w> :: ()
+Kw<w> <- w !IdChar Sp
+
+OpChar <- [!#$%&*+./<=>?@\\^|\-~:]
+
+SymTok <- !('--' '-'* (!OpChar / !.)) !'{-' OpChar+
+
+ReservedOp <- ( '..' / '::' / '=>' / '<-' / '->' / '\\' / '=' / '|' / '~' / '@' ) !OpChar
+
+OperatorTok <- !ReservedOp SymTok
+
+Operator <- OperatorTok Sp
+
+Sym<s> :: ()
+Sym<s> <- &SymTok s !OpChar Sp
+
+IntLit <- IntTok Sp
+
+FloatLit <- FloatTok Sp
+
+CharLit <- CharTok Sp
+
+StrLit <- StrTok Sp
+
+IntTok <- '0' [xX] HexDigit+
+        / '0' [oO] OctDigit+
+        / [0-9]+ !('.' [0-9])
+
+FloatTok <- [0-9]+ '.' [0-9]+ ([eE] [\-+]? [0-9]+)?
+
+HexDigit <- [0-9a-fA-F]
+
+OctDigit <- [0-7]
+
+CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / [A-Z]+ ) / !['\\\n] . ) '\''
+
+StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / . ) / !["\n] . )* '"'
+
+LParen <- '(' Sp
+RParen <- ')' Sp
+LBrack <- '[' Sp
+RBrack <- ']' Sp
+LBrace <- '{' !'-' Sp
+RBrace <- '}' Sp
+Comma <- ',' Sp
+Semi <- ';' Sp
+Backtick <- '`' Sp
+Underscore <- '_' !IdChar Sp

@@ -6,7 +6,7 @@
 
 ## 全体構成
 
-`mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）および任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成で動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
+`mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）の安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドと、`peg-hs`（`grammar/Emet.hpeg`）および任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs v0.1.0-rc10` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備えて動作する（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)）。
 Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）だけでなく WASI 版コンパイラ（`target/compiler/mimoid.wasm`）としても同一の入力とオプションを受理する。
 既定では `emet-frontend` 機能が有効であり、`c-abi` 機能（既定無効）を有効にすると [src/c_abi.rs](../src/c_abi.rs) と [include/mimoid.h](../include/mimoid.h) の `mimoid_version`、`mimoid_compile_mcore`、および `mimoid_free_result` を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 一方で、`--no-default-features` でビルドすると Emet 関連コードと `src/json.rs` を含めず言語非依存バックエンド（[src/lib.rs](../src/lib.rs) の `compile_mcore_binary`、`compile_mcore_binaries`、`link_mcore_binaries`、`link_frontend_modules`、`compile_frontend_core`、`compile_frontend_cores`、`CompileOptions::for_embedding`、`AbiManifest`、`CompileErrorKind`、および [src/frontend_ir.rs](../src/frontend_ir.rs) の公開型）だけで動作する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
@@ -82,6 +82,11 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 なお、Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit staticlib`、および `--emit sharedlib` との併用、`--linker internal` と `--link-input` や `--link-arg` の併用、ならびに `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
 `--no-tail-call` を指定した場合も、Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
 `sh scripts/build-compiler.sh` を実行すると、`target/compiler/` にネイティブパーサ `emet-parse`、ネイティブバックエンド `mimoid`、WASI 版バックエンド `mimoid.wasm`、および統合ドライバ `emetc`（`--wasm-compiler` で `mimoid.wasm` 経由の実行に切り替え可能）が生成される（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0003](adr/0003-tier1-build-targets.md)）。
+
+## `libpeghs` 組み込み 6 言語フロントエンド（`languages/`、`scripts/fetch-libpeghs.sh`、`scripts/build-languages.sh`）
+
+Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)）。
+`sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
 
 ## 回帰ベンチマーク基盤と静的命令計量
 
