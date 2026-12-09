@@ -7,11 +7,11 @@ use crate::mssa::{
 };
 use crate::wasm_embed::{
     ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
-    build_rt_alloc_checked, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
-    build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg,
-    build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call, build_rt_last_error,
-    build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
-    build_rt_set_limits,
+    build_rt_alloc_checked, build_rt_alloc_impl, build_rt_box_opaque, build_rt_cmp_mag,
+    build_rt_consume_fuel, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
+    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
+    build_rt_last_error, build_rt_list_range_precheck, build_rt_remaining_fuel,
+    build_rt_reset_heap, build_rt_set_limits,
 };
 use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
 use std::collections::BTreeMap;
@@ -423,6 +423,11 @@ fn emit_wasm_with_flavor(
             }
         }
     }
+    while !static_data.len().is_multiple_of(8) {
+        static_data.push(0);
+    }
+    let freelist_base = DATA_BASE + static_data.len() as i32;
+    static_data.extend_from_slice(&[0u8; 32]);
     let heap_init = DATA_BASE + static_data.len() as i32;
     let min_pages = (heap_init as u32).div_ceil(65536).max(1);
 
@@ -792,9 +797,9 @@ fn emit_wasm_with_flavor(
     let alloc_cookie = extra_rt.ref_new.is_some() || extra_rt.force.is_some();
     let mut helpers: Vec<Vec<u8>> = vec![
         if needs_heap_check {
-            build_rt_alloc_checked(metering_active, alloc_cookie)
+            build_rt_alloc_checked(metering_active, freelist_base)
         } else {
-            build_rt_alloc(alloc_cookie)
+            build_rt_alloc(freelist_base)
         },
         build_rt_drop_reuse(),
         build_rt_append(rt),
@@ -808,11 +813,15 @@ fn emit_wasm_with_flavor(
             build_rt_list_range(rt)
         },
         build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
-        build_rt_rc_adjust(true, heap_init, alloc_cookie),
-        build_rt_rc_adjust(false, heap_init, alloc_cookie),
+        build_rt_rc_adjust(true, heap_init, freelist_base, alloc_cookie),
+        build_rt_rc_adjust(false, heap_init, freelist_base, alloc_cookie),
     ];
     if extra_rt.reset_heap.is_some() {
-        helpers.push(build_rt_reset_heap(heap_init, needs_heap_check));
+        helpers.push(build_rt_reset_heap(
+            heap_init,
+            freelist_base,
+            needs_heap_check,
+        ));
     }
     if let Some(consume_fn) = extra_rt.consume_fuel {
         helpers.push(build_rt_set_limits());
@@ -1043,86 +1052,8 @@ pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
     }
 }
 
-fn build_rt_alloc(alloc_cookie: bool) -> Vec<u8> {
-    let mut b = Vec::new();
-    write_u32_leb(&mut b, 1);
-    write_u32_leb(&mut b, 3);
-    b.push(VALTYPE_I32);
-
-    b.push(0x23);
-    write_u32_leb(&mut b, 0);
-    b.push(0x21);
-    write_u32_leb(&mut b, 1);
-
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x20);
-    write_u32_leb(&mut b, 0);
-    b.push(0x41);
-    write_i32_leb(&mut b, 7);
-    b.push(0x6A);
-    b.push(0x41);
-    write_i32_leb(&mut b, -8);
-    b.push(0x71);
-    if alloc_cookie {
-        b.push(0x41);
-        write_i32_leb(&mut b, 8);
-        b.push(0x6A);
-    }
-    b.push(0x6A);
-    b.push(0x21);
-    write_u32_leb(&mut b, 2);
-
-    b.push(0x20);
-    write_u32_leb(&mut b, 2);
-    b.push(0x41);
-    write_i32_leb(&mut b, 65535);
-    b.push(0x6A);
-    b.push(0x41);
-    write_i32_leb(&mut b, 16);
-    b.push(0x76);
-    b.push(0x22);
-    write_u32_leb(&mut b, 3);
-
-    b.push(0x3F);
-    b.push(0x00);
-    b.push(0x4B);
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
-    b.push(0x20);
-    write_u32_leb(&mut b, 3);
-    b.push(0x3F);
-    b.push(0x00);
-    b.push(0x6B);
-    b.push(0x40);
-    b.push(0x00);
-    b.push(0x1A);
-    b.push(0x0B);
-
-    b.push(0x20);
-    write_u32_leb(&mut b, 2);
-    b.push(0x24);
-    write_u32_leb(&mut b, 0);
-
-    if alloc_cookie {
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x42);
-        write_i64_leb(&mut b, 0x4D49_4D4F_0000_0001);
-        b.push(0x37);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 0);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x41);
-        write_i32_leb(&mut b, 8);
-        b.push(0x6A);
-    } else {
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-    }
-    b.push(0x0B);
-    b
+fn build_rt_alloc(freelist_base: i32) -> Vec<u8> {
+    build_rt_alloc_impl(false, freelist_base)
 }
 
 fn build_rt_drop_reuse() -> Vec<u8> {
@@ -1189,12 +1120,17 @@ fn build_rt_drop_reuse() -> Vec<u8> {
     b
 }
 
-fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u8> {
+fn build_rt_rc_adjust(
+    is_dup: bool,
+    heap_init: i32,
+    freelist_base: i32,
+    alloc_cookie: bool,
+) -> Vec<u8> {
     // param 0: src (i64) -> ()
-    // local 1: ptr (i32), local 2: rc (i32)
+    // local 1: ptr (i32), local 2: rc (i32), local 3: bin_tag/slot_addr (i32)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
-    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 3);
     b.push(VALTYPE_I32);
 
     // Reject negative / >32-bit integer or Float64 bitpatterns before wrapping to i32.
@@ -1214,7 +1150,7 @@ fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u
     b.push(0x22);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
-    write_i32_leb(&mut b, heap_init + if alloc_cookie { 8 } else { 0 });
+    write_i32_leb(&mut b, heap_init + 8);
     b.push(0x49); // i32.lt_u
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
@@ -1241,22 +1177,6 @@ fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u
     b.push(0x0F);
     b.push(0x0B);
 
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x3F);
-    b.push(0x00); // memory.size
-    b.push(0x41);
-    write_i32_leb(&mut b, 16);
-    b.push(0x74); // i32.shl
-    b.push(0x41);
-    write_i32_leb(&mut b, 16);
-    b.push(0x6B); // (memory.size << 16) - 16
-    b.push(0x4B); // i32.gt_u
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
-    b.push(0x0F);
-    b.push(0x0B);
-
     if alloc_cookie {
         b.push(0x20);
         write_u32_leb(&mut b, 1);
@@ -1267,7 +1187,10 @@ fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u
         write_u32_leb(&mut b, 3);
         write_u32_leb(&mut b, 0);
         b.push(0x42);
-        write_i64_leb(&mut b, 0x4D49_4D4F_0000_0001);
+        write_i64_leb(&mut b, 32);
+        b.push(0x88); // i64.shr_u
+        b.push(0x42);
+        write_i64_leb(&mut b, 0x4D49_4D4F);
         b.push(0x52); // i64.ne
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
@@ -1300,16 +1223,82 @@ fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u
     b.push(0x0F);
     b.push(0x0B);
 
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x20);
-    write_u32_leb(&mut b, 2);
-    b.push(0x41);
-    write_i32_leb(&mut b, 1);
-    b.push(if is_dup { 0x6A } else { 0x6B });
-    b.push(0x36);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 0);
+    if is_dup {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x6A);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0);
+    } else {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x6B);
+        b.push(0x22); // local.tee 2 (rc - 1)
+        write_u32_leb(&mut b, 2);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0);
+
+        // If rc dropped to 0 and bin_tag <u 8, push ptr onto freelist[bin_tag].
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x45); // i32.eqz
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, 8);
+        b.push(0x6B); // ptr - 8
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0); // low 32 bits = bin_tag
+        b.push(0x22);
+        write_u32_leb(&mut b, 3);
+        b.push(0x41);
+        write_i32_leb(&mut b, 8);
+        b.push(0x49); // i32.lt_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x41);
+        write_i32_leb(&mut b, freelist_base);
+        b.push(0x20);
+        write_u32_leb(&mut b, 3);
+        b.push(0x41);
+        write_i32_leb(&mut b, 2);
+        b.push(0x74); // i32.shl
+        b.push(0x6A); // slot_addr
+        b.push(0x21);
+        write_u32_leb(&mut b, 3);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 3);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0); // old_head
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8); // [ptr + 8] = old_head
+        b.push(0x20);
+        write_u32_leb(&mut b, 3);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 0); // [slot_addr] = ptr
+        b.push(0x0B);
+        b.push(0x0B);
+    }
     b.push(0x0B);
     b
 }
@@ -4756,8 +4745,33 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
         SsaInst::DropReuse { dst_token, src, .. } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*src));
+            b.push(0xA7);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x46);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
             b.push(0x10);
             write_u32_leb(b, ctx.rt.drop_reuse);
+            b.push(0x0B);
+            b.push(0x05);
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x0B);
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst_token));
         }

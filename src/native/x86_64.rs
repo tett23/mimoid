@@ -482,9 +482,29 @@ impl X64Asm {
 
     fn call_r(&mut self, r: u8) {
         if r >= 8 {
-            self.rex(0, 0, 0, 1);
+            self.rex(0, 0, 0, r);
         }
         self.code.extend_from_slice(&[0xFF, 0xD0 | (r & 7)]);
+    }
+
+    fn jmp_r(&mut self, r: u8) {
+        if r >= 8 {
+            self.rex(0, 0, 0, r);
+        }
+        self.code.extend_from_slice(&[0xFF, 0xE0 | (r & 7)]);
+    }
+
+    fn nop(&mut self) {
+        self.code.push(0x90);
+    }
+
+    fn lea_rip_label(&mut self, dst: u8, label: usize) {
+        self.rex_w(dst, 0);
+        self.code.push(0x8D);
+        self.code.push(0x05 | ((dst & 7) << 3));
+        let disp_off = self.pos();
+        self.code.extend_from_slice(&0i32.to_le_bytes());
+        self.fixups.push((disp_off, label));
     }
 
     fn jmp_sym(&mut self, sym: &str) {
@@ -3012,17 +3032,37 @@ fn emit_closure_adapter(asm: &mut X64Asm, target: &SsaFunc, target_sym: &str) {
 
 fn emit_closure_dispatch(asm: &mut X64Asm, count: usize) {
     // fn(fn_id: rdi, clo: rsi, arg: rdx) -> rax
-    for idx in 0..count {
-        let next = asm.new_label();
-        asm.cmp_ri32(RDI, idx as i32);
-        asm.jcc_label(Cc::Ne, next);
-        asm.mov_rr(RDI, RSI);
-        asm.mov_rr(RSI, RDX);
-        asm.jmp_sym(&format!("__mimoid_adapter_{idx}"));
-        asm.bind(next);
+    if count == 0 {
+        asm.mov_ri64(RAX, 0);
+        asm.ret();
+        return;
     }
+    let invalid = asm.new_label();
+    let table = asm.new_label();
+    if let Ok(c32) = i32::try_from(count) {
+        asm.cmp_ri32(RDI, c32);
+    } else {
+        asm.mov_ri64(RAX, count as i64);
+        asm.cmp_rr(RDI, RAX);
+    }
+    asm.jcc_label(Cc::Ae, invalid);
+    asm.lea_rip_label(R8, table);
+    asm.shl_ri(RDI, 3);
+    asm.add_rr(R8, RDI);
+    asm.mov_rr(RDI, RSI);
+    asm.mov_rr(RSI, RDX);
+    asm.jmp_r(R8);
+    asm.bind(invalid);
     asm.mov_ri64(RAX, 0);
     asm.ret();
+    asm.bind(table);
+    for idx in 0..count {
+        let start = asm.pos();
+        asm.jmp_sym(&format!("__mimoid_adapter_{idx}"));
+        while asm.pos() - start < 8 {
+            asm.nop();
+        }
+    }
 }
 
 fn emit_exe_entry(asm: &mut X64Asm, main_sym: Option<&str>, has_exceptions: bool) {
@@ -3914,7 +3954,18 @@ where
             if rs != RDI {
                 asm.mov_rr(RDI, rs);
             }
+            let slow = asm.new_label();
+            let done = asm.new_label();
+            asm.test_rr(RDI, RDI);
+            asm.jcc_label(Cc::E, slow);
+            asm.load_m32z_to_64(RCX, RDI, 0);
+            asm.cmp_ri32(RCX, 1);
+            asm.jcc_label(Cc::Ne, slow);
+            asm.mov_rr(RAX, RDI);
+            asm.jmp_label(done);
+            asm.bind(slow);
             asm.call_sym("__mimoid_drop_reuse");
+            asm.bind(done);
             store_loc(asm, loc_of(*dst_token), RAX, slot_disp);
         }
         SsaInst::AllocReuse {

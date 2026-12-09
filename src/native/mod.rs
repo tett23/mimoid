@@ -29,7 +29,31 @@ pub struct RegAllocPlan {
     pub spill_count: usize,
 }
 
-fn inst_defs_uses(
+pub(super) fn is_exact_binop(
+    vreg_types: &[ValType],
+    op: PrimOp,
+    lhs: VReg,
+    rhs: VReg,
+    dst: VReg,
+) -> bool {
+    (vreg_types.get(lhs).copied() == Some(ValType::SmallInt)
+        || vreg_types.get(rhs).copied() == Some(ValType::SmallInt)
+        || vreg_types.get(dst).copied() == Some(ValType::SmallInt))
+        && matches!(
+            op,
+            PrimOp::Add
+                | PrimOp::Sub
+                | PrimOp::Mul
+                | PrimOp::Eq
+                | PrimOp::Ne
+                | PrimOp::Lt
+                | PrimOp::Le
+                | PrimOp::Gt
+                | PrimOp::Ge
+        )
+}
+
+pub(super) fn inst_defs_uses(
     inst: &SsaInst,
     vreg_types: &[ValType],
 ) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) {
@@ -42,14 +66,18 @@ fn inst_defs_uses(
         SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
         SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
         SsaInst::UnOp { dst, op, arg } => {
-            let is_call = matches!(
-                op,
-                PrimOp::CharToStr
-                    | PrimOp::IntToStr
-                    | PrimOp::RefNew
-                    | PrimOp::RefGet
-                    | PrimOp::BytesNew
-            );
+            let is_exact_call = matches!(op, PrimOp::Neg)
+                && (vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                    || vreg_types.get(*dst).copied() == Some(ValType::SmallInt));
+            let is_call = is_exact_call
+                || matches!(
+                    op,
+                    PrimOp::CharToStr
+                        | PrimOp::IntToStr
+                        | PrimOp::RefNew
+                        | PrimOp::RefGet
+                        | PrimOp::BytesNew
+                );
             (Some(*dst), vec![*arg], Vec::new(), is_call)
         }
         SsaInst::TriOp {
@@ -75,14 +103,15 @@ fn inst_defs_uses(
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
-            let is_call = matches!(
-                op,
-                PrimOp::Append
-                    | PrimOp::StrEq
-                    | PrimOp::RefSet
-                    | PrimOp::ArrayNew
-                    | PrimOp::ArrayGet
-            );
+            let is_call = is_exact_binop(vreg_types, *op, *lhs, *rhs, *dst)
+                || matches!(
+                    op,
+                    PrimOp::Append
+                        | PrimOp::StrEq
+                        | PrimOp::RefSet
+                        | PrimOp::ArrayNew
+                        | PrimOp::ArrayGet
+                );
             (Some(*dst), vec![*lhs, *rhs], Vec::new(), is_call)
         }
         SsaInst::Select {
@@ -129,7 +158,7 @@ fn inst_defs_uses(
     }
 }
 
-fn term_uses_succs(
+pub(super) fn term_uses_succs(
     term: &SsaTerm,
     direct_tail_arg_limit: usize,
 ) -> (Vec<VReg>, Vec<VReg>, Vec<BlockId>, bool) {
