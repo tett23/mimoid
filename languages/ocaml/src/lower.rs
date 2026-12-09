@@ -869,6 +869,20 @@ impl LowerCtx {
                     unit(),
                 )));
             }
+            "print_endline" if args.len() == 1 => {
+                let pv = self.fresh.fresh("_pe");
+                return Ok(TypedExpr::scalar(let_in(
+                    pv,
+                    mimoid_lang_common::ir::rt_println(args[0].expr.clone(), &mut self.fresh),
+                    unit(),
+                )));
+            }
+            "string_of_int" if args.len() == 1 => {
+                return Ok(TypedExpr::scalar(prim(
+                    PrimOp::IntToStr,
+                    vec![args[0].expr.clone()],
+                )));
+            }
             "print_newline" => {
                 let pv = self.fresh.fresh("_pnl");
                 return Ok(TypedExpr::scalar(let_in(
@@ -876,6 +890,18 @@ impl LowerCtx {
                     rt_putstr(str_lit("\n")),
                     unit(),
                 )));
+            }
+            "Printf.printf" | "Printf.eprintf" if !args.is_empty() => {
+                if let FrontendExpr::StrLit(ref fmt) = args[0].expr {
+                    let s = lower_ocaml_printf_fmt(fmt, &args[1..]);
+                    let pv = self.fresh.fresh("_pf");
+                    return Ok(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit())));
+                }
+            }
+            "Printf.sprintf" if !args.is_empty() => {
+                if let FrontendExpr::StrLit(ref fmt) = args[0].expr {
+                    return Ok(TypedExpr::scalar(lower_ocaml_printf_fmt(fmt, &args[1..])));
+                }
             }
             "raise" if args.len() == 1 => {
                 return Ok(TypedExpr::scalar(throw_expr(args[0].expr.clone())));
@@ -2168,6 +2194,48 @@ fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
         return Ok(TypedExpr::scalar(int(v)));
     }
     Ok(TypedExpr::scalar(int(0)))
+}
+
+fn lower_ocaml_printf_fmt(fmt: &str, args: &[TypedExpr]) -> FrontendExpr {
+    let mut parts: Vec<FrontendExpr> = Vec::new();
+    let mut lit = String::new();
+    let mut chars = fmt.chars().peekable();
+    let mut arg_idx = 0usize;
+    while let Some(ch) = chars.next() {
+        if ch == '%'
+            && let Some(&spec) = chars.peek()
+        {
+            chars.next();
+            if spec == '%' {
+                lit.push('%');
+                continue;
+            }
+            if !lit.is_empty() {
+                parts.push(str_lit(std::mem::take(&mut lit)));
+            }
+            if let Some(arg) = args.get(arg_idx) {
+                arg_idx += 1;
+                let part = match spec {
+                    's' => arg.expr.clone(),
+                    'c' => prim(PrimOp::CharToStr, vec![arg.expr.clone()]),
+                    'f' if arg.is_float => prim(
+                        PrimOp::IntToStr,
+                        vec![prim(PrimOp::FloatToInt, vec![arg.expr.clone()])],
+                    ),
+                    _ => prim(PrimOp::IntToStr, vec![arg.expr.clone()]),
+                };
+                parts.push(part);
+            }
+            continue;
+        }
+        lit.push(ch);
+    }
+    if !lit.is_empty() || parts.is_empty() {
+        parts.push(str_lit(lit));
+    }
+    let mut iter = parts.into_iter();
+    let first = iter.next().unwrap();
+    iter.fold(first, |acc, p| prim(PrimOp::Append, vec![acc, p]))
 }
 
 fn find_first_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {

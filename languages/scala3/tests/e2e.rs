@@ -236,3 +236,19 @@ fn scala3_multi_module_e2e() {
         .expect("compile ScalaParser");
     assert_e2e_wasm_and_native(&[main_m, lib_m, parser_m], "800099\n");
 }
+
+#[test]
+fn adr0024_i3_scala3_higher_order_strings_binary_e2e() {
+    let src = r#"object ScExt:
+  def church(n: Int): Int =
+    val c = (f: Int => Int) => (x: Int) => if n == 0 then x else f(x + n)
+    c((y: Int) => y * 2)(3)
+  def applyTwice(f: Int => Int, x: Int): Int = f(f(x))
+  def bits(): Int = 0b1010 + 0b0101
+  def main(args: Array[String]): Unit =
+    val v = applyTwice((z: Int) => z + 3, 20)
+    println(church(4).toString + " " + bits().toString + " " + v.toString)
+"#;
+    let m = compile_source(Path::new("ScExt.scala"), src, true).expect("compile ScExt");
+    assert_e2e_wasm_and_native(&[m], "14 15 26\n");
+}

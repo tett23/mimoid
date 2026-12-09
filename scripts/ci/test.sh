@@ -128,3 +128,51 @@ assert_fail "ADR 0005 I5: gate fails when rust cancelled" \
 
 assert_fail "ADR 0005 I5: gate fails when rust missing" \
   sh -c 'printf "{\"changes\":{\"result\":\"success\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"
+
+# ADR 0025: per-language independent CI filtering
+check_needs_languages() {
+  name=$1
+  expected=$2
+  input=$3
+  actual=$(printf '%s' "$input" | sh "$ci_dir/needs-build.sh" --languages) || {
+    printf 'FAIL %s: needs-build.sh --languages exited non-zero\n' "$name" >&2
+    exit 1
+  }
+  assert_eq "$name" "$expected" "$actual"
+}
+
+check_needs_languages "ADR 0025 I1: docs only yields empty languages" "[]" "docs/roadmap.md
+"
+check_needs_languages "ADR 0025 I1: language README yields empty languages" "[]" "languages/scala3/README.md
+"
+check_needs_build "ADR 0025 I1: language README skips root build" "false" "languages/scala3/README.md
+"
+check_needs_build "ADR 0025 I2: single language skips root rust build" "false" "languages/haskell/src/lower.rs
+"
+check_needs_languages "ADR 0025 I2: single language selects only haskell" '["haskell"]' "languages/haskell/src/lower.rs
+"
+check_needs_languages "ADR 0025 I2: two languages select both only" '["haskell","koka"]' "languages/koka/Cargo.toml
+languages/haskell/src/lower.rs
+"
+check_needs_build "ADR 0025 I3: languages/common skips root rust build" "false" "languages/common/src/ir.rs
+"
+check_needs_languages "ADR 0025 I3: languages/common selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "languages/common/src/ir.rs
+"
+check_needs_build "ADR 0025 I3: fetch-libpeghs skips root rust build" "false" "scripts/fetch-libpeghs.sh
+"
+check_needs_languages "ADR 0025 I3: fetch-libpeghs selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/fetch-libpeghs.sh
+"
+check_needs_languages "ADR 0025 I4: empty input selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' ""
+check_needs_languages "ADR 0025 I4: root src change yields empty languages" "[]" "src/lib.rs
+"
+check_needs_build "ADR 0025 I2, I4: mixed root src and single lang triggers root build" "true" "src/native/aarch64.rs
+languages/idris2/src/lower.rs
+"
+check_needs_languages "ADR 0025 I2, I4: mixed root src and single lang selects only idris2" '["idris2"]' "src/native/aarch64.rs
+languages/idris2/src/lower.rs
+"
+
+GATE_NAMES="changes rust languages" sh -c 'printf "{\"changes\":{\"result\":\"success\"},\"rust\":{\"result\":\"skipped\"},\"languages\":{\"result\":\"success\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"
+printf 'PASS ADR 0025 I5: gate passes when rust skipped and languages succeeds\n'
+assert_fail "ADR 0025 I5: gate fails when languages fails" \
+  env GATE_NAMES="changes rust languages" sh -c 'printf "{\"changes\":{\"result\":\"success\"},\"rust\":{\"result\":\"skipped\"},\"languages\":{\"result\":\"failure\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"

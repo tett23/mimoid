@@ -84,6 +84,7 @@ struct TypedExpr {
     expr: FrontendExpr,
     is_float: bool,
     is_str: bool,
+    is_state: bool,
 }
 
 impl TypedExpr {
@@ -92,6 +93,7 @@ impl TypedExpr {
             expr,
             is_float: false,
             is_str: false,
+            is_state: false,
         }
     }
 
@@ -100,6 +102,7 @@ impl TypedExpr {
             expr,
             is_float: true,
             is_str: false,
+            is_state: false,
         }
     }
 
@@ -108,6 +111,16 @@ impl TypedExpr {
             expr,
             is_float: false,
             is_str: true,
+            is_state: false,
+        }
+    }
+
+    fn state_val(expr: FrontendExpr) -> Self {
+        Self {
+            expr,
+            is_float: false,
+            is_str: false,
+            is_state: true,
         }
     }
 }
@@ -284,12 +297,7 @@ impl LowerCtx {
                 let is_pub = self.is_exported(&raw);
                 let sym = self.fn_sym(&raw, is_pub);
                 if let Some(entry) = self.mod_fns.get_mut(&raw) {
-                    if arity < entry.1 || entry.1 == 0 {
-                        // Prefer clause arity unless signature implies point-free.
-                        if arity > 0 {
-                            entry.1 = arity;
-                        }
-                    }
+                    entry.1 = arity;
                 } else {
                     self.mod_fns.insert(raw, (sym, arity, is_pub));
                 }
@@ -466,15 +474,17 @@ impl LowerCtx {
             }
         }
 
-        // Wrap list-matched pvars with `_rt_force_list` if any clause matches Nil/Cons on that arg.
-        let mut force_prefix: Vec<(String, String)> = Vec::new();
+        // Wrap list-matched pvars with `_rt_force_list` (or `_n` for nested list patterns).
+        let mut force_prefix: Vec<(String, String, usize)> = Vec::new();
         for (arg_idx, epv) in effective_pvars.iter_mut().enumerate() {
-            let needs_force = parsed
+            let depth = parsed
                 .iter()
-                .any(|(ps, _, _)| ps.get(arg_idx).is_some_and(pat_touches_list));
-            if needs_force {
+                .filter_map(|(ps, _, _)| ps.get(arg_idx).map(pat_list_depth))
+                .max()
+                .unwrap_or(0);
+            if depth > 0 {
                 let fv = self.fresh_name("_fl");
-                force_prefix.push((fv.clone(), epv.clone()));
+                force_prefix.push((fv.clone(), epv.clone(), depth));
                 *epv = fv;
                 s_cur.insert(epv.clone());
             }
@@ -575,9 +585,15 @@ impl LowerCtx {
         };
 
         let mut res = core_body;
-        for (fv, src) in force_prefix.into_iter().rev() {
-            let ffn = self.ensure_rt_force_list();
-            res = let_in(fv, app(ffn, vec![var(&src)]), res);
+        for (fv, src, depth) in force_prefix.into_iter().rev() {
+            let forced_e = if depth <= 1 {
+                let ffn = self.ensure_rt_force_list();
+                app(ffn, vec![var(&src)])
+            } else {
+                let ffn = self.ensure_rt_force_list_n();
+                app(ffn, vec![var(&src), int(depth as i64)])
+            };
+            res = let_in(fv, forced_e, res);
         }
         for (upv, src) in unpack_prefix.into_iter().rev() {
             let ufn = self.ensure_rt_unpack();
@@ -826,11 +842,11 @@ impl LowerCtx {
                 ">>=" | ">>" => (2, false),
                 "||" => (3, true),
                 "&&" => (4, true),
-                "==" | "/=" | "<" | "<=" | ">" | ">=" | "<*>" => (5, false),
+                "==" | "/=" | "<" | "<=" | ">" | ">=" | "<*>" | ".|." | "xor" => (5, false),
                 ":" | "++" => (6, true),
-                "+" | "-" => (7, false),
-                "*" | "/" | "mod" | "div" => (8, false),
-                "." => (9, true),
+                "+" | "-" | ".&." => (7, false),
+                "*" | "/" | "mod" | "div" | "quot" | "rem" => (8, false),
+                "." | "!!" => (9, false),
                 _ => (5, false),
             },
             &mut |l, op, r| self.combine_hs_op(l, op, r, env),
@@ -848,8 +864,10 @@ impl LowerCtx {
             return self.call_binding(b, vec![l, r]);
         }
         if let Some((sym, arity, _)) = self.mod_fns.get(op).cloned() {
-            let ret_f = self.fn_sigs.get(op).is_some_and(|s| s.ret_is_float);
-            return self.call_mod_fn(&sym, arity, ret_f, vec![l, r]);
+            let sig = self.fn_sigs.get(op);
+            let ret_f = sig.is_some_and(|s| s.ret_is_float);
+            let ret_st = sig.is_some_and(|s| s.ret_is_state);
+            return self.call_mod_fn(&sym, arity, ret_f, ret_st, vec![l, r]);
         }
         match op {
             "$" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
@@ -862,12 +880,79 @@ impl LowerCtx {
                 TypedExpr::scalar(self.lift_closure_with_caps(vec![av], body, caps))
             }
             ">>" => {
+                if l.is_state || r.is_state || self.monad_mode == MonadMode::State {
+                    let st_v = self.fresh_name("_st_seq");
+                    let pv = self.fresh_name("_sp");
+                    let uv = self.fresh_name("_su");
+                    let st2 = self.fresh_name("_st2");
+                    let body = let_in(
+                        &pv,
+                        call_closure(l.expr, vec![var(&st_v)]),
+                        case_expr(
+                            var(&pv),
+                            vec![FrontendAlt {
+                                tag: TAG_TUPLE2,
+                                ctor_name: "_Tuple2".to_owned(),
+                                bindings: vec![uv, st2.clone()],
+                                body: call_closure(r.expr, vec![var(&st2)]),
+                            }],
+                            None,
+                        ),
+                    );
+                    let mut fvs = BTreeSet::new();
+                    collect_free_vars(&body, &BTreeSet::from([st_v.clone()]), &mut fvs);
+                    let caps: Vec<String> = fvs.into_iter().collect();
+                    return TypedExpr::state_val(self.lift_closure_with_caps(
+                        vec![st_v],
+                        body,
+                        caps,
+                    ));
+                }
                 let seq_v = self.fresh_name("_seq");
                 TypedExpr {
                     expr: let_in(seq_v, l.expr, r.expr),
                     is_float: r.is_float,
                     is_str: r.is_str,
+                    is_state: false,
                 }
+            }
+            ">>=" => {
+                if l.is_state || self.monad_mode == MonadMode::State {
+                    let st_v = self.fresh_name("_st_b");
+                    let pv = self.fresh_name("_sp");
+                    let av = self.fresh_name("_sa");
+                    let st2 = self.fresh_name("_st2");
+                    let body = let_in(
+                        &pv,
+                        call_closure(l.expr, vec![var(&st_v)]),
+                        case_expr(
+                            var(&pv),
+                            vec![FrontendAlt {
+                                tag: TAG_TUPLE2,
+                                ctor_name: "_Tuple2".to_owned(),
+                                bindings: vec![av.clone(), st2.clone()],
+                                body: call_closure(
+                                    call_closure(r.expr, vec![var(&av)]),
+                                    vec![var(&st2)],
+                                ),
+                            }],
+                            None,
+                        ),
+                    );
+                    let mut fvs = BTreeSet::new();
+                    collect_free_vars(&body, &BTreeSet::from([st_v.clone()]), &mut fvs);
+                    let caps: Vec<String> = fvs.into_iter().collect();
+                    return TypedExpr::state_val(self.lift_closure_with_caps(
+                        vec![st_v],
+                        body,
+                        caps,
+                    ));
+                }
+                TypedExpr::scalar(call_closure(r.expr, vec![l.expr]))
+            }
+            "!!" => {
+                let ifn = self.ensure_rt_list_index();
+                TypedExpr::scalar(app(ifn, vec![l.expr, r.expr]))
             }
             ":" => {
                 let mut fvs = BTreeSet::new();
@@ -905,10 +990,16 @@ impl LowerCtx {
                     expr: prim(pop, vec![le, re]),
                     is_float: is_f,
                     is_str: false,
+                    is_state: false,
                 }
             }
-            "mod" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
-            "div" => TypedExpr::scalar(prim(PrimOp::Div, vec![l.expr, r.expr])),
+            "mod" | "rem" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
+            "div" | "quot" => TypedExpr::scalar(prim(PrimOp::Div, vec![l.expr, r.expr])),
+            ".&." => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![l.expr, r.expr])),
+            ".|." => TypedExpr::scalar(prim(PrimOp::BitOr, vec![l.expr, r.expr])),
+            "xor" => TypedExpr::scalar(prim(PrimOp::BitXor, vec![l.expr, r.expr])),
+            "shiftL" => TypedExpr::scalar(prim(PrimOp::Shl, vec![l.expr, r.expr])),
+            "shiftR" => TypedExpr::scalar(prim(PrimOp::AShr, vec![l.expr, r.expr])),
             "==" | "/=" | "<" | "<=" | ">" | ">=" => {
                 let is_f = l.is_float || r.is_float;
                 let le = hs_promote_lit(l.expr, l.is_float, is_f);
@@ -1008,8 +1099,10 @@ impl LowerCtx {
             return self.call_binding(b, args);
         }
         if let Some((sym, arity, _)) = self.mod_fns.get(raw).cloned() {
-            let ret_f = self.fn_sigs.get(raw).is_some_and(|s| s.ret_is_float);
-            return self.call_mod_fn(&sym, arity, ret_f, args);
+            let sig = self.fn_sigs.get(raw);
+            let ret_f = sig.is_some_and(|s| s.ret_is_float);
+            let ret_st = sig.is_some_and(|s| s.ret_is_state);
+            return self.call_mod_fn(&sym, arity, ret_f, ret_st, args);
         }
         if let Some((cname, tag, _)) = self.lookup_ctor(raw) {
             return TypedExpr::scalar(make_con(
@@ -1119,6 +1212,12 @@ impl LowerCtx {
                     vec![args.into_iter().next().unwrap().expr],
                 ));
             }
+            "writeIORef" if args.len() >= 2 => {
+                return TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
             "modifyIORef'" | "modifyIORef" if args.len() >= 2 => {
                 let rv = args[0].expr.clone();
                 let new_v = call_closure(
@@ -1144,7 +1243,11 @@ impl LowerCtx {
                     let mut fvs = BTreeSet::new();
                     collect_free_vars(&body, &BTreeSet::from([st_v.clone()]), &mut fvs);
                     let caps: Vec<String> = fvs.into_iter().filter(|v| scope.contains(v)).collect();
-                    return TypedExpr::scalar(self.lift_closure_with_caps(vec![st_v], body, caps));
+                    return TypedExpr::state_val(self.lift_closure_with_caps(
+                        vec![st_v],
+                        body,
+                        caps,
+                    ));
                 }
                 return val;
             }
@@ -1155,13 +1258,195 @@ impl LowerCtx {
                 let mut fvs = BTreeSet::new();
                 collect_free_vars(&body, &BTreeSet::from([st_v.clone()]), &mut fvs);
                 let caps: Vec<String> = fvs.into_iter().filter(|v| scope.contains(v)).collect();
-                return TypedExpr::scalar(self.lift_closure_with_caps(vec![st_v], body, caps));
+                return TypedExpr::state_val(self.lift_closure_with_caps(vec![st_v], body, caps));
+            }
+            "modify" | "modify'" if !args.is_empty() => {
+                let fn_e = args.into_iter().next().unwrap().expr;
+                let st_v = self.fresh_name("_st_mod");
+                let new_s = call_closure(fn_e, vec![var(&st_v)]);
+                let body = make_con(TAG_TUPLE2, "_Tuple2", vec![unit(), new_s]);
+                let mut fvs = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::from([st_v.clone()]), &mut fvs);
+                let caps: Vec<String> = fvs.into_iter().filter(|v| scope.contains(v)).collect();
+                return TypedExpr::state_val(self.lift_closure_with_caps(vec![st_v], body, caps));
             }
             "runState" if args.len() >= 2 => {
                 return TypedExpr::scalar(call_closure(
                     args[0].expr.clone(),
                     vec![args[1].expr.clone()],
                 ));
+            }
+            "execState" if args.len() >= 2 => {
+                let pv = self.fresh_name("_es");
+                let vv = self.fresh_name("_esv");
+                let sv = self.fresh_name("_ess");
+                let call = call_closure(args[0].expr.clone(), vec![args[1].expr.clone()]);
+                return TypedExpr::scalar(let_in(
+                    &pv,
+                    call,
+                    case_expr(
+                        var(&pv),
+                        vec![FrontendAlt {
+                            tag: TAG_TUPLE2,
+                            ctor_name: "_Tuple2".to_owned(),
+                            bindings: vec![vv, sv.clone()],
+                            body: var(&sv),
+                        }],
+                        None,
+                    ),
+                ));
+            }
+            "evalState" if args.len() >= 2 => {
+                let pv = self.fresh_name("_evs");
+                let vv = self.fresh_name("_evv");
+                let sv = self.fresh_name("_evst");
+                let call = call_closure(args[0].expr.clone(), vec![args[1].expr.clone()]);
+                return TypedExpr::scalar(let_in(
+                    &pv,
+                    call,
+                    case_expr(
+                        var(&pv),
+                        vec![FrontendAlt {
+                            tag: TAG_TUPLE2,
+                            ctor_name: "_Tuple2".to_owned(),
+                            bindings: vec![vv.clone(), sv],
+                            body: var(&vv),
+                        }],
+                        None,
+                    ),
+                ));
+            }
+            "fst" if !args.is_empty() => {
+                let av = self.fresh_name("_fa");
+                let bv = self.fresh_name("_fb");
+                return TypedExpr::scalar(case_expr(
+                    args.into_iter().next().unwrap().expr,
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![av.clone(), bv],
+                        body: var(&av),
+                    }],
+                    None,
+                ));
+            }
+            "snd" if !args.is_empty() => {
+                let av = self.fresh_name("_sa");
+                let bv = self.fresh_name("_sb");
+                return TypedExpr::scalar(case_expr(
+                    args.into_iter().next().unwrap().expr,
+                    vec![FrontendAlt {
+                        tag: TAG_TUPLE2,
+                        ctor_name: "_Tuple2".to_owned(),
+                        bindings: vec![av, bv.clone()],
+                        body: var(&bv),
+                    }],
+                    None,
+                ));
+            }
+            "zipWith" if args.len() >= 3 => {
+                let zfn = self.ensure_rt_zip_with();
+                return TypedExpr::scalar(app(
+                    zfn,
+                    vec![
+                        args[0].expr.clone(),
+                        args[1].expr.clone(),
+                        args[2].expr.clone(),
+                    ],
+                ));
+            }
+            "drop" if args.len() >= 2 => {
+                let dfn = self.ensure_rt_drop();
+                return TypedExpr::scalar(app(
+                    dfn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
+            "tail" if !args.is_empty() => {
+                let tfn = self.ensure_rt_tail();
+                return TypedExpr::scalar(app(tfn, vec![args.into_iter().next().unwrap().expr]));
+            }
+            "head" if !args.is_empty() => {
+                let hfn = self.ensure_rt_head();
+                return TypedExpr::scalar(app(hfn, vec![args.into_iter().next().unwrap().expr]));
+            }
+            "null" if !args.is_empty() => {
+                let nfn = self.ensure_rt_null();
+                return TypedExpr::scalar(app(nfn, vec![args.into_iter().next().unwrap().expr]));
+            }
+            "map" if args.len() >= 2 => {
+                let mfn = self.ensure_rt_map();
+                return TypedExpr::scalar(app(
+                    mfn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
+            "filter" if args.len() >= 2 => {
+                let ffn = self.ensure_rt_filter();
+                return TypedExpr::scalar(app(
+                    ffn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
+            "foldr" if args.len() >= 3 => {
+                let ffn = self.ensure_rt_foldr();
+                return TypedExpr::scalar(app(
+                    ffn,
+                    vec![
+                        args[0].expr.clone(),
+                        args[1].expr.clone(),
+                        args[2].expr.clone(),
+                    ],
+                ));
+            }
+            "reverse" if !args.is_empty() => {
+                let rfn = self.ensure_rt_reverse();
+                return TypedExpr::scalar(app(rfn, vec![args.into_iter().next().unwrap().expr]));
+            }
+            "repeat" if !args.is_empty() => {
+                let rfn = self.ensure_rt_repeat();
+                return TypedExpr::scalar(app(rfn, vec![args.into_iter().next().unwrap().expr]));
+            }
+            "iterate" if args.len() >= 2 => {
+                let ifn = self.ensure_rt_iterate();
+                return TypedExpr::scalar(app(
+                    ifn,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
+            "negate" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                return if a.is_float {
+                    TypedExpr::float(prim(PrimOp::FNeg, vec![a.expr]))
+                } else {
+                    TypedExpr::scalar(prim(PrimOp::Neg, vec![a.expr]))
+                };
+            }
+            "even" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap().expr;
+                return TypedExpr::scalar(prim(
+                    PrimOp::Eq,
+                    vec![prim(PrimOp::Mod, vec![a, int(2)]), int(0)],
+                ));
+            }
+            "odd" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap().expr;
+                return TypedExpr::scalar(prim(
+                    PrimOp::Ne,
+                    vec![prim(PrimOp::Mod, vec![a, int(2)]), int(0)],
+                ));
+            }
+            "id" if !args.is_empty() => {
+                return args.into_iter().next().unwrap();
+            }
+            "const" if args.len() >= 2 => {
+                return args.into_iter().next().unwrap();
+            }
+            "shiftL" | "shiftR" | "xor" | ".&." | ".|." | "quot" | "rem" | "div" | "mod" | "+"
+            | "-" | "*" | "/" | "==" | "/=" | "<" | "<=" | ">" | ">=" | "!!" | "++"
+                if args.len() >= 2 =>
+            {
+                return self.combine_hs_op(args[0].clone(), raw, args[1].clone(), env);
             }
             "mapM" if args.len() >= 2 => {
                 let f_arg = args[0].expr.clone();
@@ -1300,6 +1585,7 @@ impl LowerCtx {
                     expr: res,
                     is_float: ret_float,
                     is_str: false,
+                    is_state: false,
                 }
             }
             Binding::Val { var: v, .. } => TypedExpr::scalar(call_closure(
@@ -1314,6 +1600,7 @@ impl LowerCtx {
         sym: &str,
         arity: usize,
         ret_f: bool,
+        ret_st: bool,
         args: Vec<TypedExpr>,
     ) -> TypedExpr {
         let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
@@ -1330,6 +1617,7 @@ impl LowerCtx {
             expr: res,
             is_float: ret_f,
             is_str: false,
+            is_state: ret_st,
         }
     }
 
@@ -1365,7 +1653,7 @@ impl LowerCtx {
                 "get" => {
                     let sv = self.fresh_name("_gst");
                     let body = make_con(TAG_TUPLE2, "_Tuple2", vec![var(&sv), var(&sv)]);
-                    return Ok(TypedExpr::scalar(self.lift_closure(
+                    return Ok(TypedExpr::state_val(self.lift_closure(
                         vec![sv],
                         body,
                         &BTreeSet::new(),
@@ -1383,6 +1671,7 @@ impl LowerCtx {
                         expr: var(v),
                         is_float,
                         is_str,
+                        is_state: false,
                     },
                     Binding::LocalFn {
                         sym,
@@ -1395,6 +1684,7 @@ impl LowerCtx {
                                 expr: app(sym, caps.into_iter().map(var).collect()),
                                 is_float: ret_float,
                                 is_str: false,
+                                is_state: false,
                             }
                         } else {
                             TypedExpr::scalar(self.eta_closure(&sym, caps, arity))
@@ -1403,12 +1693,15 @@ impl LowerCtx {
                 });
             }
             if let Some((sym, arity, _)) = self.mod_fns.get(&raw).cloned() {
-                let ret_f = self.fn_sigs.get(&raw).is_some_and(|s| s.ret_is_float);
+                let sig = self.fn_sigs.get(&raw);
+                let ret_f = sig.is_some_and(|s| s.ret_is_float);
+                let ret_st = sig.is_some_and(|s| s.ret_is_state);
                 if arity == 0 {
                     return Ok(TypedExpr {
                         expr: app(sym, Vec::new()),
                         is_float: ret_f,
                         is_str: false,
+                        is_state: ret_st,
                     });
                 }
                 return Ok(TypedExpr::scalar(self.eta_closure(&sym, Vec::new(), arity)));
@@ -1418,6 +1711,9 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
                 }
                 return Ok(TypedExpr::scalar(self.ctor_eta(&cname, tag, arity)));
+            }
+            if let Some(builtin_val) = self.lower_hs_builtin_value(&raw, env) {
+                return Ok(builtin_val);
             }
             if raw.starts_with(|c: char| c.is_ascii_uppercase()) {
                 let tag = self.register_ctor(&raw, 0);
@@ -1466,6 +1762,7 @@ impl LowerCtx {
                 expr: var(&av),
                 is_float: arg.is_float,
                 is_str: arg.is_str,
+                is_state: false,
             };
             let body = if left_sec {
                 self.combine_hs_op(av_t, &op, arg, env).expr
@@ -1794,6 +2091,7 @@ impl LowerCtx {
                     expr: let_in(vn, rhs_e.expr, tail.expr),
                     is_float: tail.is_float,
                     is_str: tail.is_str,
+                    is_state: tail.is_state,
                 });
             }
             let sv = self.fresh_name("_lpat");
@@ -1867,6 +2165,32 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        let guards = ife.child_rules("GuardedCaseRhs");
+        if !guards.is_empty() {
+            let mut acc = TypedExpr::scalar(int(0));
+            for g in guards.into_iter().rev() {
+                let es = g.child_rules("Expr");
+                if es.len() < 2 {
+                    continue;
+                }
+                let body = self.lower_expr(es[1], env, scope)?;
+                if es[0].collect_text().trim() == "otherwise" {
+                    acc = body;
+                } else {
+                    let cond = self.lower_expr(es[0], env, scope)?.expr;
+                    let is_f = body.is_float || acc.is_float;
+                    let be = hs_promote_lit(body.expr, body.is_float, is_f);
+                    let ae = hs_promote_lit(acc.expr, acc.is_float, is_f);
+                    acc = TypedExpr {
+                        expr: if_else(cond, be, ae),
+                        is_float: is_f,
+                        is_str: body.is_str || acc.is_str,
+                        is_state: body.is_state || acc.is_state,
+                    };
+                }
+            }
+            return Ok(acc);
+        }
         let es = ife.child_rules("Expr");
         let c = self.lower_expr(es[0], env, scope)?.expr;
         let t = self.lower_expr(es[1], env, scope)?;
@@ -1878,6 +2202,7 @@ impl LowerCtx {
             expr: if_else(c, te, ee),
             is_float: is_f,
             is_str: t.is_str || e.is_str,
+            is_state: t.is_state || e.is_state,
         })
     }
 
@@ -1887,6 +2212,14 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        if let Some(blk) = lam.child_rule("Block") {
+            let sv = self.fresh_name("_lcase");
+            let mut s2 = scope.clone();
+            s2.insert(sv.clone());
+            let alts = blk.child_rules("CaseAlt");
+            let body = self.lower_case_alts_on_var(&sv, &alts, env, &s2)?;
+            return Ok(TypedExpr::scalar(self.lift_closure(vec![sv], body, scope)));
+        }
         let lpats = lam.child_rules("LamPat");
         let body_node = lam.child_rule("Expr").unwrap();
         let mut parsed_pats = Vec::with_capacity(lpats.len());
@@ -2003,28 +2336,38 @@ impl LowerCtx {
             .lower_expr(ce.child_rule("Expr").unwrap(), env, scope)?
             .expr;
         let alts = ce.child_rule("Block").unwrap().child_rules("CaseAlt");
+        let sv = self.fresh_name("_c");
+        let mut s2 = scope.clone();
+        s2.insert(sv.clone());
+        let body = self.lower_case_alts_on_var(&sv, &alts, env, &s2)?;
+        Ok(TypedExpr::scalar(let_in(sv, scrut, body)))
+    }
+
+    fn lower_case_alts_on_var(
+        &mut self,
+        sv: &str,
+        alts: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
         let mut parsed_arms = Vec::with_capacity(alts.len());
-        let mut touches_list = false;
+        let mut list_depth = 0usize;
         for alt in alts {
             let ca = alt.child_rule("CaseAltAt").unwrap();
             let pat = self.lower_pat_node(ca.child_rule("OpExpr").unwrap())?;
-            if pat_touches_list(&pat) {
-                touches_list = true;
-            }
+            list_depth = list_depth.max(pat_list_depth(&pat));
             let rhs = ca.child_rule("CaseRhs").unwrap();
             let wc = ca.child_rule("WhereClause");
             parsed_arms.push((pat, rhs, wc));
         }
 
-        let sv = self.fresh_name("_c");
-        let mut s2 = scope.clone();
-        s2.insert(sv.clone());
-        let scrut_bound = if touches_list {
-            let fl = self.ensure_rt_force_list();
-            app(fl, vec![scrut])
+        let scrut_v = if list_depth > 0 {
+            self.fresh_name("_cf")
         } else {
-            scrut
+            sv.to_owned()
         };
+        let mut s2 = scope.clone();
+        s2.insert(scrut_v.clone());
 
         let mut arms: Vec<PatArm<'static>> = Vec::new();
         for (pat, rhs, wc) in parsed_arms {
@@ -2144,9 +2487,20 @@ impl LowerCtx {
         }
         let empty = BTreeMap::new();
         let mut fr = self.shared.borrow().fresh.clone();
-        let body = compile_pat_arms(&sv, arms, &empty, &s2, &mut fr);
+        let compiled = compile_pat_arms(&scrut_v, arms, &empty, &s2, &mut fr);
         self.shared.borrow_mut().fresh = fr;
-        Ok(TypedExpr::scalar(let_in(sv, scrut_bound, body)))
+        if list_depth == 0 {
+            Ok(compiled)
+        } else {
+            let forced = if list_depth == 1 {
+                let fl = self.ensure_rt_force_list();
+                app(fl, vec![var(sv)])
+            } else {
+                let fln = self.ensure_rt_force_list_n();
+                app(fln, vec![var(sv), int(list_depth as i64)])
+            };
+            Ok(let_in(scrut_v, forced, compiled))
+        }
     }
 
     fn lower_do_expr(
@@ -2337,8 +2691,23 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_do_let(false, decls, rest_stmts, env, scope)
+    }
+
+    fn lower_do_let(
+        &mut self,
+        is_io: bool,
+        decls: &[&CstNode],
+        rest_stmts: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
         if decls.is_empty() {
-            return self.lower_monad_do(rest_stmts, env, scope);
+            return if is_io {
+                self.lower_io_do(rest_stmts, env, scope)
+            } else {
+                self.lower_monad_do(rest_stmts, env, scope)
+            };
         }
         let d = decls[0];
         if let Some(fb) = d.child_rule("FunBind") {
@@ -2364,15 +2733,68 @@ impl LowerCtx {
                 );
                 let mut s2 = scope.clone();
                 s2.insert(vn.clone());
-                let tail = self.lower_monad_let(&decls[1..], rest_stmts, &env2, &s2)?;
+                let tail = self.lower_do_let(is_io, &decls[1..], rest_stmts, &env2, &s2)?;
                 return Ok(TypedExpr {
                     expr: let_in(vn, rhs, tail.expr),
                     is_float: tail.is_float,
                     is_str: tail.is_str,
+                    is_state: tail.is_state,
                 });
             }
+            let sv = self.fresh_name("_dlp");
+            let mut s2 = scope.clone();
+            s2.insert(sv.clone());
+            let tail_decls: Vec<CstNode> = decls[1..].iter().copied().cloned().collect();
+            let tail_stmts: Vec<CstNode> = rest_stmts.iter().copied().cloned().collect();
+            let oe = env.clone();
+            let ctx_c = self.clone();
+            let is_st = std::cell::Cell::new(false);
+            let is_fl = std::cell::Cell::new(false);
+            let is_tx = std::cell::Cell::new(false);
+            let st_c = &is_st;
+            let fl_c = &is_fl;
+            let tx_c = &is_tx;
+            let mut fr = self.shared.borrow().fresh.clone();
+            let arm: PatArm<'_> = (
+                pat,
+                None,
+                Box::new(move |p_env, p_scope, inner_fr| {
+                    let mut sub = ctx_c;
+                    sub.shared.borrow_mut().fresh = inner_fr.clone();
+                    let mut env2 = oe;
+                    for (k, v) in p_env {
+                        env2.insert(
+                            k.clone(),
+                            Binding::Val {
+                                var: v.clone(),
+                                is_float: false,
+                                is_str: false,
+                            },
+                        );
+                    }
+                    let td_refs: Vec<&CstNode> = tail_decls.iter().collect();
+                    let ts_refs: Vec<&CstNode> = tail_stmts.iter().collect();
+                    let t = sub
+                        .lower_do_let(is_io, &td_refs, &ts_refs, &env2, p_scope)
+                        .unwrap_or_else(|_| TypedExpr::scalar(unit()));
+                    st_c.set(t.is_state);
+                    fl_c.set(t.is_float);
+                    tx_c.set(t.is_str);
+                    *inner_fr = sub.shared.borrow().fresh.clone();
+                    t.expr
+                }),
+            );
+            let empty = BTreeMap::new();
+            let matched = compile_pat_arms(&sv, vec![arm], &empty, &s2, &mut fr);
+            self.shared.borrow_mut().fresh = fr;
+            return Ok(TypedExpr {
+                expr: let_in(sv, rhs, matched),
+                is_float: is_fl.get(),
+                is_str: is_tx.get(),
+                is_state: is_st.get(),
+            });
         }
-        self.lower_monad_let(&decls[1..], rest_stmts, env, scope)
+        self.lower_do_let(is_io, &decls[1..], rest_stmts, env, scope)
     }
 
     fn lower_io_do(
@@ -2416,6 +2838,7 @@ impl LowerCtx {
                 expr: let_in(bv, rhs.expr, tail.expr),
                 is_float: tail.is_float,
                 is_str: tail.is_str,
+                is_state: tail.is_state,
             });
         }
         if let Some(e) = st.child_rule("Expr") {
@@ -2429,6 +2852,7 @@ impl LowerCtx {
                 expr: let_in(uv, head.expr, tail.expr),
                 is_float: tail.is_float,
                 is_str: tail.is_str,
+                is_state: tail.is_state,
             });
         }
         self.lower_io_do(rest, env, scope)
@@ -2441,42 +2865,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        if decls.is_empty() {
-            return self.lower_io_do(rest_stmts, env, scope);
-        }
-        let d = decls[0];
-        if let Some(fb) = d.child_rule("FunBind") {
-            let fba = fb.child_rule("FunBindAt").unwrap();
-            let lhs = fba.child_rule("LhsExpr").unwrap();
-            let rhs_t = self.lower_fun_rhs(
-                fba.child_rule("FunRhs").unwrap(),
-                fba.child_rule("WhereClause"),
-                env,
-                scope,
-            )?;
-            let pat = self.lower_pat_lhs(lhs)?;
-            if let Pat::Var(raw) = pat {
-                let vn = self.fresh_name(&format!("_{}", clean_hs_sym(&raw)));
-                let mut env2 = env.clone();
-                env2.insert(
-                    raw,
-                    Binding::Val {
-                        var: vn.clone(),
-                        is_float: false,
-                        is_str: false,
-                    },
-                );
-                let mut s2 = scope.clone();
-                s2.insert(vn.clone());
-                let tail = self.lower_io_let(&decls[1..], rest_stmts, &env2, &s2)?;
-                return Ok(TypedExpr {
-                    expr: let_in(vn, rhs_t, tail.expr),
-                    is_float: tail.is_float,
-                    is_str: tail.is_str,
-                });
-            }
-        }
-        self.lower_io_let(&decls[1..], rest_stmts, env, scope)
+        self.lower_do_let(true, decls, rest_stmts, env, scope)
     }
 
     // ---- Patterns ----
@@ -3528,6 +3917,583 @@ impl LowerCtx {
         }
         name
     }
+
+    fn lower_hs_builtin_value(
+        &mut self,
+        raw: &str,
+        env: &BTreeMap<String, Binding>,
+    ) -> Option<TypedExpr> {
+        match raw {
+            "+" | "-" | "*" | "/" | "==" | "/=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | ":"
+            | "++" | "!!" | "." | "$" | "mod" | "div" | "quot" | "rem" | ".&." | ".|." | "xor"
+            | "shiftL" | "shiftR" => {
+                let a = self.fresh_name("_oa");
+                let b = self.fresh_name("_ob");
+                let body = self
+                    .combine_hs_op(
+                        TypedExpr::scalar(var(&a)),
+                        raw,
+                        TypedExpr::scalar(var(&b)),
+                        env,
+                    )
+                    .expr;
+                Some(TypedExpr::scalar(self.lift_closure(
+                    vec![a, b],
+                    body,
+                    &BTreeSet::new(),
+                )))
+            }
+            "id" | "not" | "negate" | "abs" | "show" | "even" | "odd" | "fst" | "snd" | "head"
+            | "tail" | "null" | "length" | "reverse" | "repeat" => {
+                let a = self.fresh_name("_ba");
+                let body = self
+                    .lower_hs_call(raw, vec![TypedExpr::scalar(var(&a))], env, &BTreeSet::new())
+                    .expr;
+                Some(TypedExpr::scalar(self.lift_closure(
+                    vec![a],
+                    body,
+                    &BTreeSet::new(),
+                )))
+            }
+            "const" | "take" | "drop" | "map" | "filter" | "iterate" => {
+                let a = self.fresh_name("_ba");
+                let b = self.fresh_name("_bb");
+                let body = self
+                    .lower_hs_call(
+                        raw,
+                        vec![TypedExpr::scalar(var(&a)), TypedExpr::scalar(var(&b))],
+                        env,
+                        &BTreeSet::new(),
+                    )
+                    .expr;
+                Some(TypedExpr::scalar(self.lift_closure(
+                    vec![a, b],
+                    body,
+                    &BTreeSet::new(),
+                )))
+            }
+            "zipWith" | "foldl" | "foldl'" | "foldr" => {
+                let a = self.fresh_name("_ba");
+                let b = self.fresh_name("_bb");
+                let c = self.fresh_name("_bc");
+                let body = self
+                    .lower_hs_call(
+                        raw,
+                        vec![
+                            TypedExpr::scalar(var(&a)),
+                            TypedExpr::scalar(var(&b)),
+                            TypedExpr::scalar(var(&c)),
+                        ],
+                        env,
+                        &BTreeSet::new(),
+                    )
+                    .expr;
+                Some(TypedExpr::scalar(self.lift_closure(
+                    vec![a, b, c],
+                    body,
+                    &BTreeSet::new(),
+                )))
+            }
+            _ => None,
+        }
+    }
+
+    fn match_hs_list(
+        &mut self,
+        scrut: FrontendExpr,
+        h_name: &str,
+        mut on_cell: impl FnMut(&mut Self, FrontendExpr) -> FrontendExpr,
+        on_nil: FrontendExpr,
+    ) -> FrontendExpr {
+        let cons_body = on_cell(self, var("_t"));
+        let lcons_body = on_cell(self, call_closure(var("_thk"), vec![int(0)]));
+        case_expr(
+            scrut,
+            vec![
+                FrontendAlt {
+                    tag: TAG_CONS,
+                    ctor_name: "Cons".to_owned(),
+                    bindings: vec![h_name.to_owned(), "_t".to_owned()],
+                    body: cons_body,
+                },
+                FrontendAlt {
+                    tag: TAG_LCONS,
+                    ctor_name: "_LCons".to_owned(),
+                    bindings: vec![h_name.to_owned(), "_thk".to_owned()],
+                    body: lcons_body,
+                },
+            ],
+            Some(on_nil),
+        )
+    }
+
+    fn ensure_rt_force_list_n(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__force_list_n", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = if_else(
+                prim(PrimOp::Le, vec![var("_n"), int(0)]),
+                var("_xs"),
+                self.match_hs_list(
+                    var("_xs"),
+                    "_h",
+                    |_, tail| {
+                        make_con(
+                            TAG_CONS,
+                            "Cons",
+                            vec![
+                                var("_h"),
+                                app(
+                                    &name,
+                                    vec![tail, prim(PrimOp::Sub, vec![var("_n"), int(1)])],
+                                ),
+                            ],
+                        )
+                    },
+                    var("_xs"),
+                ),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned(), "_n".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_list_index(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__list_index", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = self.match_hs_list(
+                var("_xs"),
+                "_h",
+                |_, tail| {
+                    if_else(
+                        prim(PrimOp::Le, vec![var("_i"), int(0)]),
+                        var("_h"),
+                        app(
+                            &name,
+                            vec![tail, prim(PrimOp::Sub, vec![var("_i"), int(1)])],
+                        ),
+                    )
+                },
+                int(0),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned(), "_i".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_drop(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__drop", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = if_else(
+                prim(PrimOp::Le, vec![var("_n"), int(0)]),
+                var("_xs"),
+                self.match_hs_list(
+                    var("_xs"),
+                    "_h",
+                    |_, tail| {
+                        app(
+                            &name,
+                            vec![prim(PrimOp::Sub, vec![var("_n"), int(1)]), tail],
+                        )
+                    },
+                    make_con(TAG_NIL, "Nil", Vec::new()),
+                ),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_n".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_head(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__head", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = self.match_hs_list(var("_xs"), "_h", |_, _| var("_h"), int(0));
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_tail(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__tail", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = self.match_hs_list(
+                var("_xs"),
+                "_h",
+                |_, tail| tail,
+                make_con(TAG_NIL, "Nil", Vec::new()),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_null(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__null", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = self.match_hs_list(var("_xs"), "_h", |_, _| bool_lit(false), bool_lit(true));
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_zip_with(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__zip_with", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let step = clean_hs_sym(&format!("_rt_{}__zip_with_step", self.mod_name));
+            let step_body = case_expr(
+                var("_ys"),
+                vec![
+                    FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_hy".to_owned(), "_ty".to_owned()],
+                        body: make_con(
+                            TAG_LCONS,
+                            "_LCons",
+                            vec![
+                                call_closure(var("_f"), vec![var("_hx"), var("_hy")]),
+                                self.lift_closure_with_caps(
+                                    vec!["_thk_u".to_owned()],
+                                    app(
+                                        &name,
+                                        vec![
+                                            var("_f"),
+                                            call_closure(var("_thkx"), vec![int(0)]),
+                                            var("_ty"),
+                                        ],
+                                    ),
+                                    vec!["_f".to_owned(), "_thkx".to_owned(), "_ty".to_owned()],
+                                ),
+                            ],
+                        ),
+                    },
+                    FrontendAlt {
+                        tag: TAG_LCONS,
+                        ctor_name: "_LCons".to_owned(),
+                        bindings: vec!["_hy".to_owned(), "_thky".to_owned()],
+                        body: make_con(
+                            TAG_LCONS,
+                            "_LCons",
+                            vec![
+                                call_closure(var("_f"), vec![var("_hx"), var("_hy")]),
+                                self.lift_closure_with_caps(
+                                    vec!["_thk_u".to_owned()],
+                                    app(
+                                        &name,
+                                        vec![
+                                            var("_f"),
+                                            call_closure(var("_thkx"), vec![int(0)]),
+                                            call_closure(var("_thky"), vec![int(0)]),
+                                        ],
+                                    ),
+                                    vec!["_f".to_owned(), "_thkx".to_owned(), "_thky".to_owned()],
+                                ),
+                            ],
+                        ),
+                    },
+                ],
+                Some(make_con(TAG_NIL, "Nil", Vec::new())),
+            );
+            let xs_body = case_expr(
+                var("_xs"),
+                vec![
+                    FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_hx".to_owned(), "_tx".to_owned()],
+                        body: app(
+                            &step,
+                            vec![
+                                var("_f"),
+                                var("_hx"),
+                                self.lift_closure_with_caps(
+                                    vec!["_thk_u".to_owned()],
+                                    var("_tx"),
+                                    vec!["_tx".to_owned()],
+                                ),
+                                var("_ys"),
+                            ],
+                        ),
+                    },
+                    FrontendAlt {
+                        tag: TAG_LCONS,
+                        ctor_name: "_LCons".to_owned(),
+                        bindings: vec!["_hx".to_owned(), "_thkx".to_owned()],
+                        body: app(&step, vec![var("_f"), var("_hx"), var("_thkx"), var("_ys")]),
+                    },
+                ],
+                Some(make_con(TAG_NIL, "Nil", Vec::new())),
+            );
+            let mut st = self.shared.borrow_mut();
+            st.funcs.push(simple_fn(
+                step,
+                false,
+                vec![
+                    "_f".to_owned(),
+                    "_hx".to_owned(),
+                    "_thkx".to_owned(),
+                    "_ys".to_owned(),
+                ],
+                step_body,
+            ));
+            st.funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_f".to_owned(), "_xs".to_owned(), "_ys".to_owned()],
+                xs_body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_map(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__map", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let cons_thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(&name, vec![var("_f"), var("_t")]),
+                vec!["_f".to_owned(), "_t".to_owned()],
+            );
+            let lcons_thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(
+                    &name,
+                    vec![var("_f"), call_closure(var("_thk"), vec![int(0)])],
+                ),
+                vec!["_f".to_owned(), "_thk".to_owned()],
+            );
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: make_con(
+                            TAG_LCONS,
+                            "_LCons",
+                            vec![call_closure(var("_f"), vec![var("_h")]), cons_thk],
+                        ),
+                    },
+                    FrontendAlt {
+                        tag: TAG_LCONS,
+                        ctor_name: "_LCons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_thk".to_owned()],
+                        body: make_con(
+                            TAG_LCONS,
+                            "_LCons",
+                            vec![call_closure(var("_f"), vec![var("_h")]), lcons_thk],
+                        ),
+                    },
+                ],
+                Some(make_con(TAG_NIL, "Nil", Vec::new())),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_f".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_filter(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__filter", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let cons_thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(&name, vec![var("_p"), var("_t")]),
+                vec!["_p".to_owned(), "_t".to_owned()],
+            );
+            let lcons_thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(
+                    &name,
+                    vec![var("_p"), call_closure(var("_thk"), vec![int(0)])],
+                ),
+                vec!["_p".to_owned(), "_thk".to_owned()],
+            );
+            let body = case_expr(
+                var("_xs"),
+                vec![
+                    FrontendAlt {
+                        tag: TAG_CONS,
+                        ctor_name: "Cons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_t".to_owned()],
+                        body: if_else(
+                            call_closure(var("_p"), vec![var("_h")]),
+                            make_con(TAG_LCONS, "_LCons", vec![var("_h"), cons_thk]),
+                            app(&name, vec![var("_p"), var("_t")]),
+                        ),
+                    },
+                    FrontendAlt {
+                        tag: TAG_LCONS,
+                        ctor_name: "_LCons".to_owned(),
+                        bindings: vec!["_h".to_owned(), "_thk".to_owned()],
+                        body: if_else(
+                            call_closure(var("_p"), vec![var("_h")]),
+                            make_con(TAG_LCONS, "_LCons", vec![var("_h"), lcons_thk]),
+                            app(
+                                &name,
+                                vec![var("_p"), call_closure(var("_thk"), vec![int(0)])],
+                            ),
+                        ),
+                    },
+                ],
+                Some(make_con(TAG_NIL, "Nil", Vec::new())),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_p".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_foldr(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__foldr", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let body = self.match_hs_list(
+                var("_xs"),
+                "_h",
+                |_, tail| {
+                    call_closure(
+                        var("_f"),
+                        vec![var("_h"), app(&name, vec![var("_f"), var("_z"), tail])],
+                    )
+                },
+                var("_z"),
+            );
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_f".to_owned(), "_z".to_owned(), "_xs".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_reverse(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__reverse", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let go = clean_hs_sym(&format!("_rt_{}__rev_go", self.mod_name));
+            let go_body = self.match_hs_list(
+                var("_xs"),
+                "_h",
+                |_, tail| {
+                    app(
+                        &go,
+                        vec![
+                            tail,
+                            make_con(TAG_CONS, "Cons", vec![var("_h"), var("_acc")]),
+                        ],
+                    )
+                },
+                var("_acc"),
+            );
+            let mut st = self.shared.borrow_mut();
+            st.funcs.push(simple_fn(
+                go.clone(),
+                false,
+                vec!["_xs".to_owned(), "_acc".to_owned()],
+                go_body,
+            ));
+            st.funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_xs".to_owned()],
+                app(&go, vec![var("_xs"), make_con(TAG_NIL, "Nil", Vec::new())]),
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_repeat(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__repeat", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(&name, vec![var("_x")]),
+                vec!["_x".to_owned()],
+            );
+            let body = make_con(TAG_LCONS, "_LCons", vec![var("_x"), thk]);
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_x".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
+
+    fn ensure_rt_iterate(&mut self) -> String {
+        let name = clean_hs_sym(&format!("_rt_{}__iterate", self.mod_name));
+        let inserted = self.shared.borrow_mut().rt_emitted.insert(name.clone());
+        if inserted {
+            let thk = self.lift_closure_with_caps(
+                vec!["_thk_u".to_owned()],
+                app(
+                    &name,
+                    vec![var("_f"), call_closure(var("_f"), vec![var("_x")])],
+                ),
+                vec!["_f".to_owned(), "_x".to_owned()],
+            );
+            let body = make_con(TAG_LCONS, "_LCons", vec![var("_x"), thk]);
+            self.shared.borrow_mut().funcs.push(simple_fn(
+                name.clone(),
+                false,
+                vec!["_f".to_owned(), "_x".to_owned()],
+                body,
+            ));
+        }
+        name
+    }
 }
 
 fn clean_hs_sym(s: &str) -> String {
@@ -3568,14 +4534,21 @@ fn clean_hs_name(qn: &CstNode) -> String {
     raw
 }
 
-fn pat_touches_list(p: &Pat) -> bool {
+fn pat_list_depth(p: &Pat) -> usize {
     match p {
         Pat::Con { tag, args, .. } => {
-            *tag == TAG_NIL || *tag == TAG_CONS || args.iter().any(pat_touches_list)
+            if *tag == TAG_NIL {
+                1
+            } else if *tag == TAG_CONS {
+                let tail_d = args.get(1).map_or(0, pat_list_depth);
+                1 + tail_d
+            } else {
+                args.iter().map(pat_list_depth).max().unwrap_or(0)
+            }
         }
-        Pat::As(_, inner) => pat_touches_list(inner),
-        Pat::Or(l, r) => pat_touches_list(l) || pat_touches_list(r),
-        _ => false,
+        Pat::As(_, inner) => pat_list_depth(inner),
+        Pat::Or(l, r) => pat_list_depth(l).max(pat_list_depth(r)),
+        _ => 0,
     }
 }
 

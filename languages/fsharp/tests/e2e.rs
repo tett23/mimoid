@@ -229,3 +229,21 @@ fn fsharp_multi_module_e2e() {
         compile_source(Path::new("FsParser.fs"), FS_PARSER, false).expect("compile FsParser");
     assert_e2e_wasm_and_native(&[main_m, lib_m, prs_m], "800099\n");
 }
+
+#[test]
+fn adr0024_i5_fsharp_pipeline_partial_app_e2e() {
+    let src = r#"module FsPipe
+let add1 x = x + 1
+let add a b = a + b
+let mul2 x = x * 2
+[<EntryPoint>]
+let main _ =
+    let f = add1 >> mul2
+    let r = 5 |> f |> add 10
+    printfn "%d" r
+    printfn "%s" "ok"
+    0
+"#;
+    let m = compile_source(Path::new("FsPipe.fs"), src, true).expect("compile FsPipe");
+    assert_e2e_wasm_and_native(&[m], "22\nok\n");
+}

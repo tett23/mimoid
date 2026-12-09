@@ -73,6 +73,7 @@ enum Binding {
 struct TypedExpr {
     expr: FrontendExpr,
     is_float: bool,
+    is_str: bool,
 }
 
 impl TypedExpr {
@@ -80,6 +81,7 @@ impl TypedExpr {
         Self {
             expr,
             is_float: false,
+            is_str: false,
         }
     }
 
@@ -87,6 +89,15 @@ impl TypedExpr {
         Self {
             expr,
             is_float: true,
+            is_str: false,
+        }
+    }
+
+    fn text(expr: FrontendExpr) -> Self {
+        Self {
+            expr,
+            is_float: false,
+            is_str: true,
         }
     }
 }
@@ -659,6 +670,7 @@ impl LowerCtx {
                 return Ok(TypedExpr {
                     expr: let_in(vn, rhs.expr, tail.expr),
                     is_float: tail.is_float,
+                    is_str: tail.is_str,
                 });
             }
             let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
@@ -676,6 +688,7 @@ impl LowerCtx {
             return Ok(TypedExpr {
                 expr: let_in(vn, rhs.expr, tail.expr),
                 is_float: tail.is_float,
+                is_str: tail.is_str,
             });
         }
         if lb.child_rule("TopDecl").is_some() {
@@ -857,7 +870,7 @@ impl LowerCtx {
             "::" => TypedExpr::scalar(make_con(TAG_CONS, "Cons", vec![l.expr, r.expr])),
             "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
             "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
-            "++" => TypedExpr::scalar(prim(PrimOp::Append, vec![l.expr, r.expr])),
+            "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
             "+" | "-" | "*" | "/" => {
                 let is_f = l.is_float || r.is_float;
                 let le = idr_promote_lit(l.expr, l.is_float, is_f);
@@ -876,9 +889,15 @@ impl LowerCtx {
                 TypedExpr {
                     expr: prim(pop, vec![le, re]),
                     is_float: is_f,
+                    is_str: false,
                 }
             }
             "mod" | "`mod`" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
+            ".&." => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![l.expr, r.expr])),
+            ".|." => TypedExpr::scalar(prim(PrimOp::BitOr, vec![l.expr, r.expr])),
+            "xor" | "`xor`" => TypedExpr::scalar(prim(PrimOp::BitXor, vec![l.expr, r.expr])),
+            "shiftL" | "`shiftL`" => TypedExpr::scalar(prim(PrimOp::Shl, vec![l.expr, r.expr])),
+            "shiftR" | "`shiftR`" => TypedExpr::scalar(prim(PrimOp::AShr, vec![l.expr, r.expr])),
             "==" | "/=" | "<" | "<=" | ">" | ">=" => {
                 let is_f = l.is_float || r.is_float;
                 let le = idr_promote_lit(l.expr, l.is_float, is_f);
@@ -981,11 +1000,80 @@ impl LowerCtx {
                     &mut self.fresh,
                 ));
             }
+            "putStr" if !args.is_empty() => {
+                return TypedExpr::scalar(mimoid_lang_common::ir::rt_putstr(
+                    args.into_iter().next().unwrap().expr,
+                ));
+            }
+            "printLn" | "print" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                let s = if a.is_str {
+                    a.expr
+                } else {
+                    prim(PrimOp::IntToStr, vec![a.expr])
+                };
+                if raw == "print" {
+                    return TypedExpr::scalar(mimoid_lang_common::ir::rt_putstr(s));
+                }
+                return TypedExpr::scalar(rt_println(s, &mut self.fresh));
+            }
             "show" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                return TypedExpr::text(if a.is_str {
+                    a.expr
+                } else {
+                    prim(PrimOp::IntToStr, vec![a.expr])
+                });
+            }
+            "sqrt" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                let fe = idr_promote_lit(a.expr, a.is_float, true);
+                return TypedExpr::float(prim(PrimOp::FSqrt, vec![fe]));
+            }
+            "abs" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                if a.is_float {
+                    return TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr]));
+                }
+                let av = self.fresh.fresh("_abs");
+                return TypedExpr::scalar(let_in(
+                    &av,
+                    a.expr,
+                    if_else(
+                        prim(PrimOp::Lt, vec![var(&av), int(0)]),
+                        prim(PrimOp::Neg, vec![var(&av)]),
+                        var(&av),
+                    ),
+                ));
+            }
+            "negate" if !args.is_empty() => {
+                let a = args.into_iter().next().unwrap();
+                return if a.is_float {
+                    TypedExpr::float(prim(PrimOp::FNeg, vec![a.expr]))
+                } else {
+                    TypedExpr::scalar(prim(PrimOp::Neg, vec![a.expr]))
+                };
+            }
+            "length" if !args.is_empty() => {
                 return TypedExpr::scalar(prim(
-                    PrimOp::IntToStr,
+                    PrimOp::StrLen,
                     vec![args.into_iter().next().unwrap().expr],
                 ));
+            }
+            "prim__strHead" if !args.is_empty() => {
+                return TypedExpr::scalar(prim(
+                    PrimOp::StrByteAt,
+                    vec![args.into_iter().next().unwrap().expr, int(0)],
+                ));
+            }
+            "strIndex" if args.len() >= 2 => {
+                return TypedExpr::scalar(prim(
+                    PrimOp::StrByteAt,
+                    vec![args[0].expr.clone(), args[1].expr.clone()],
+                ));
+            }
+            "shiftL" | "shiftR" | "xor" if args.len() >= 2 => {
+                return self.combine_idr_op(args[0].clone(), raw, args[1].clone());
             }
             "cast" if !args.is_empty() => {
                 let a = args.into_iter().next().unwrap();
@@ -1184,6 +1272,7 @@ impl LowerCtx {
             return TypedExpr {
                 expr: app(sym, full),
                 is_float: ret_float,
+                is_str: false,
             };
         }
         if let Some(Binding::Val { var: v, .. }) = env.get(raw) {
@@ -1210,6 +1299,7 @@ impl LowerCtx {
             return TypedExpr {
                 expr: app(sym, a_exprs),
                 is_float: ret_f,
+                is_str: false,
             };
         }
         if raw.starts_with(|c: char| c.is_ascii_uppercase()) {
@@ -1243,6 +1333,7 @@ impl LowerCtx {
         Ok(TypedExpr {
             expr: if_else(cond, t.expr, e.expr),
             is_float: t.is_float || e.is_float,
+            is_str: t.is_str || e.is_str,
         })
     }
 
@@ -1396,6 +1487,7 @@ impl LowerCtx {
             return Ok(TypedExpr {
                 expr: let_in(vn, rhs.expr, tail.expr),
                 is_float: tail.is_float,
+                is_str: tail.is_str,
             });
         }
         if let Some(e) = act.child_rule("Expr") {
@@ -1408,6 +1500,7 @@ impl LowerCtx {
             return Ok(TypedExpr {
                 expr: let_in(tmp, head.expr, tail.expr),
                 is_float: tail.is_float,
+                is_str: tail.is_str,
             });
         }
         self.lower_io_do(rest, env, scope)
@@ -1481,6 +1574,7 @@ impl LowerCtx {
             return Ok(TypedExpr {
                 expr: let_in(vn, rhs.expr, tail.expr),
                 is_float: tail.is_float,
+                is_str: tail.is_str,
             });
         }
         if lb.child_rule("TopDecl").is_some() {
@@ -1639,7 +1733,7 @@ impl LowerCtx {
                 .strip_prefix('"')
                 .and_then(|s| s.strip_suffix('"'))
                 .unwrap_or("");
-            return Ok(TypedExpr::scalar(str_lit(unescape_string(inner))));
+            return Ok(TypedExpr::text(str_lit(unescape_string(inner))));
         }
         if let Some(lam) = sre.child_rule("Lam") {
             return self.lower_lam(lam, env, scope);
@@ -1703,6 +1797,7 @@ impl LowerCtx {
                         return Ok(TypedExpr {
                             expr: app(sym, Vec::new()),
                             is_float: rf,
+                            is_str: false,
                         });
                     }
                     return Ok(TypedExpr::scalar(self.eta_closure(&sym, Vec::new(), arity)));
@@ -1951,6 +2046,7 @@ impl LowerCtx {
             Binding::Val { var: v, is_float } => TypedExpr {
                 expr: var(v),
                 is_float: *is_float,
+                is_str: false,
             },
             Binding::LocalFn {
                 sym,
@@ -1962,6 +2058,7 @@ impl LowerCtx {
                     TypedExpr {
                         expr: app(sym, Vec::new()),
                         is_float: *ret_float,
+                        is_str: false,
                     }
                 } else {
                     TypedExpr::scalar(self.eta_closure(sym, caps.clone(), *arity))

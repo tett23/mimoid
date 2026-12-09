@@ -233,10 +233,11 @@ LetExpr(i :: Int) :: ()
 LetExpr <- Kw<'let'> Block(4) Kw<'in'> Expr(i)
 
 IfExpr(i :: Int) :: ()
-IfExpr <- Kw<'if'> Expr(i) Kw<'then'> Expr(i) Kw<'else'> Expr(i)
+IfExpr <- Kw<'if'> (GuardedCaseRhs(i)+ / Expr(i) Kw<'then'> Expr(i) Kw<'else'> Expr(i))
 
 LamExpr(i :: Int) :: ()
-LamExpr <- Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i)
+LamExpr <- Sym<'\\'> Kw<'case'> Block(2)
+         / Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i)
 
 LamPat <- Underscore
         / QName

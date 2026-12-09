@@ -83,6 +83,8 @@ struct TypedExpr {
     expr: FrontendExpr,
     is_float: bool,
     is_array: bool,
+    is_str: bool,
+    elem_float: bool,
 }
 
 impl TypedExpr {
@@ -91,6 +93,8 @@ impl TypedExpr {
             expr,
             is_float: false,
             is_array: false,
+            is_str: false,
+            elem_float: false,
         }
     }
 
@@ -99,6 +103,8 @@ impl TypedExpr {
             expr,
             is_float: true,
             is_array: false,
+            is_str: false,
+            elem_float: false,
         }
     }
 
@@ -107,6 +113,28 @@ impl TypedExpr {
             expr,
             is_float: false,
             is_array: true,
+            is_str: false,
+            elem_float: false,
+        }
+    }
+
+    fn float_array(expr: FrontendExpr) -> Self {
+        Self {
+            expr,
+            is_float: false,
+            is_array: true,
+            is_str: false,
+            elem_float: true,
+        }
+    }
+
+    fn text(expr: FrontendExpr) -> Self {
+        Self {
+            expr,
+            is_float: false,
+            is_array: false,
+            is_str: true,
+            elem_float: false,
         }
     }
 }
@@ -119,6 +147,7 @@ struct LowerCtx {
     effect_ops: BTreeSet<String>,
     /// `name -> (sym, ret_float)` for functions declared in this file.
     mod_fns: BTreeMap<String, (String, bool)>,
+    float_elem_vars: BTreeSet<String>,
     mod_name: String,
     entry_target: Option<String>,
 }
@@ -147,6 +176,7 @@ impl LowerCtx {
             known_ctors,
             effect_ops: BTreeSet::new(),
             mod_fns: BTreeMap::new(),
+            float_elem_vars: BTreeSet::new(),
             mod_name: "main".to_owned(),
             entry_target: None,
         }
@@ -413,6 +443,9 @@ impl LowerCtx {
                     match pat {
                         Pat::Var(raw) => {
                             let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
+                            if rhs.elem_float {
+                                self.float_elem_vars.insert(vn.clone());
+                            }
                             let mut env2 = env.clone();
                             env2.insert(
                                 raw,
@@ -427,8 +460,7 @@ impl LowerCtx {
                             let tail = self.lower_stmt_list(rest, &env2, &s2)?;
                             return Ok(TypedExpr {
                                 expr: let_in(vn, rhs.expr, tail.expr),
-                                is_float: tail.is_float,
-                                is_array: tail.is_array,
+                                ..tail
                             });
                         }
                         Pat::Wild => {
@@ -436,8 +468,7 @@ impl LowerCtx {
                             let tail = self.lower_stmt_list(rest, env, scope)?;
                             return Ok(TypedExpr {
                                 expr: let_in(vn, rhs.expr, tail.expr),
-                                is_float: tail.is_float,
-                                is_array: tail.is_array,
+                                ..tail
                             });
                         }
                         other_pat => {
@@ -454,6 +485,7 @@ impl LowerCtx {
                             let kc_s = self.known_ctors.clone();
                             let eo_s = self.effect_ops.clone();
                             let mf_s = self.mod_fns.clone();
+                            let fe_s = self.float_elem_vars.clone();
                             let mn_s = self.mod_name.clone();
                             let body_fn =
                                 move |p_env: &BTreeMap<String, String>,
@@ -466,6 +498,7 @@ impl LowerCtx {
                                         known_ctors: kc_s,
                                         effect_ops: eo_s,
                                         mod_fns: mf_s,
+                                        float_elem_vars: fe_s,
                                         mod_name: mn_s,
                                         entry_target: None,
                                     };
@@ -516,6 +549,9 @@ impl LowerCtx {
                     TypedExpr::scalar(unit())
                 };
                 let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
+                if rhs.elem_float {
+                    self.float_elem_vars.insert(vn.clone());
+                }
                 let mut env2 = env.clone();
                 env2.insert(
                     raw,
@@ -530,12 +566,12 @@ impl LowerCtx {
                 let tail = self.lower_stmt_list(rest, &env2, &s2)?;
                 return Ok(TypedExpr {
                     expr: let_in(vn, prim(PrimOp::RefNew, vec![rhs.expr]), tail.expr),
-                    is_float: tail.is_float,
-                    is_array: tail.is_array,
+                    ..tail
                 });
             }
 
             if let Some(ws) = ds.child_rule("WithStat") {
+                self.register_with_ops(ws);
                 let body = self.lower_stmt_list(rest, env, scope)?;
                 return self.wrap_with_stat(ws, body, env, scope);
             }
@@ -545,6 +581,7 @@ impl LowerCtx {
             let head = if let Some(ws) = es.child_rule("WithStat")
                 && let Some(ble) = es.child_rule("BlockExpr")
             {
+                self.register_with_ops(ws);
                 let b = self.lower_block_expr(ble, env, scope)?;
                 self.wrap_with_stat(ws, b, env, scope)?
             } else if let Some(be) = es.child_rule("BasicExpr") {
@@ -563,12 +600,21 @@ impl LowerCtx {
             let tail = self.lower_stmt_list(rest, env, scope)?;
             return Ok(TypedExpr {
                 expr: let_in(tmp, head.expr, tail.expr),
-                is_float: tail.is_float,
-                is_array: tail.is_array,
+                ..tail
             });
         }
 
         self.lower_stmt_list(rest, env, scope)
+    }
+
+    fn register_with_ops(&mut self, ws: &CstNode) {
+        for hop in ws.find_all("HandlerOp") {
+            if !hop.has_token("return")
+                && let Some(qi) = hop.child_rule("QIdentifier")
+            {
+                self.effect_ops.insert(qi.collect_text().trim().to_owned());
+            }
+        }
     }
 
     fn wrap_with_stat(
@@ -691,11 +737,7 @@ impl LowerCtx {
             let ex_v = self.fresh.fresh("_ex");
             res = try_catch(res, ex_v, eh);
         }
-        Ok(TypedExpr {
-            expr: res,
-            is_float: body.is_float,
-            is_array: body.is_array,
-        })
+        Ok(TypedExpr { expr: res, ..body })
     }
 
     fn lower_expr(
@@ -708,6 +750,7 @@ impl LowerCtx {
             && let Some(ws) = we.child_rule("WithStat")
             && let Some(ble) = we.child_rule("BlockExpr")
         {
+            self.register_with_ops(ws);
             let b = self.lower_block_expr(ble, env, scope)?;
             return self.wrap_with_stat(ws, b, env, scope);
         }
@@ -781,8 +824,7 @@ impl LowerCtx {
                 let t = self.lower_expr(e, env, scope)?;
                 return Ok(TypedExpr {
                     expr: if_else(cond, t.expr, unit()),
-                    is_float: t.is_float,
-                    is_array: t.is_array,
+                    ..t
                 });
             }
             let then_t = if let Some(te) = ie.child_rule("ThenExpr")
@@ -812,12 +854,16 @@ impl LowerCtx {
                     expr: if_else(ec, et.expr, else_t.expr),
                     is_float: et.is_float || else_t.is_float,
                     is_array: et.is_array || else_t.is_array,
+                    is_str: et.is_str || else_t.is_str,
+                    elem_float: et.elem_float || else_t.elem_float,
                 };
             }
             return Ok(TypedExpr {
                 expr: if_else(cond, then_t.expr, else_t.expr),
                 is_float: then_t.is_float || else_t.is_float,
                 is_array: then_t.is_array || else_t.is_array,
+                is_str: then_t.is_str || else_t.is_str,
+                elem_float: then_t.elem_float || else_t.elem_float,
             });
         }
 
@@ -833,7 +879,12 @@ impl LowerCtx {
             let mut s2 = scope.clone();
             s2.insert(sv.clone());
             let mb = me.child_rule("MatchBraces").unwrap();
-            let body = self.lower_match_rules(&sv, &mb.find_all("MatchRule"), env, &s2)?;
+            let rules = mb
+                .child_rule("MatchE")
+                .or_else(|| mb.child_rule("MatchI"))
+                .map(|m| m.child_rules("MatchRule"))
+                .unwrap_or_default();
+            let body = self.lower_match_rules(&sv, &rules, env, &s2)?;
             return Ok(TypedExpr::scalar(let_in(sv, scrut, body)));
         }
 
@@ -1029,14 +1080,22 @@ impl LowerCtx {
                 "Indexer" => {
                     if let Some(e) = s.child_rule("Expr") {
                         let idx = self.lower_expr(e, env, scope)?.expr;
-                        cur = TypedExpr::scalar(prim(
-                            if cur.is_array {
-                                PrimOp::ArrayGet
-                            } else {
-                                PrimOp::StrByteAt
-                            },
-                            vec![cur.expr, idx],
-                        ));
+                        let is_arr = cur.is_array;
+                        let elem_flt = cur.elem_float;
+                        cur = TypedExpr {
+                            expr: prim(
+                                if is_arr {
+                                    PrimOp::ArrayGet
+                                } else {
+                                    PrimOp::StrByteAt
+                                },
+                                vec![cur.expr, idx],
+                            ),
+                            is_float: elem_flt,
+                            is_array: false,
+                            is_str: false,
+                            elem_float: false,
+                        };
                     }
                 }
                 "Applier" => {
@@ -1069,7 +1128,7 @@ impl LowerCtx {
             Vec::new()
         };
         match method.as_str() {
-            "show" => Ok(TypedExpr::scalar(prim(PrimOp::IntToStr, vec![recv.expr]))),
+            "show" => Ok(TypedExpr::text(prim(PrimOp::IntToStr, vec![recv.expr]))),
             "vector" => Ok(TypedExpr::scalar(recv.expr)),
             "length" => Ok(TypedExpr::scalar(if recv.is_array {
                 prim(PrimOp::ArrayLen, vec![recv.expr])
@@ -1080,6 +1139,11 @@ impl LowerCtx {
                 prim(PrimOp::FloatToInt, vec![recv.expr])
             } else {
                 recv.expr
+            })),
+            "float64" => Ok(TypedExpr::float(if recv.is_float {
+                recv.expr
+            } else {
+                prim(PrimOp::IntToFloat, vec![recv.expr])
             })),
             _ => {
                 let mut all_args = vec![recv];
@@ -1096,19 +1160,119 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> TypedExpr {
         match raw {
-            "println" => {
-                let s = args
-                    .into_iter()
-                    .next()
-                    .map(|a| a.expr)
-                    .unwrap_or_else(|| str_lit(""));
+            "println" | "print" => {
+                let s = match args.into_iter().next() {
+                    Some(a) if a.is_str => a.expr,
+                    Some(a) if a.is_float => prim(
+                        PrimOp::IntToStr,
+                        vec![prim(PrimOp::FloatToInt, vec![a.expr])],
+                    ),
+                    Some(a) => prim(PrimOp::IntToStr, vec![a.expr]),
+                    None => str_lit(""),
+                };
+                if raw == "print" {
+                    return TypedExpr::scalar(mimoid_lang_common::ir::rt_putstr(s));
+                }
                 return TypedExpr::scalar(rt_println(s, &mut self.fresh));
             }
+            "show" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                return TypedExpr::text(if a.is_str {
+                    a.expr
+                } else {
+                    prim(PrimOp::IntToStr, vec![a.expr])
+                });
+            }
+            "sqrt" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                let fe = promote_if_needed(a.expr, a.is_float, true);
+                return TypedExpr::float(prim(PrimOp::FSqrt, vec![fe]));
+            }
+            "abs" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                if a.is_float {
+                    return TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr]));
+                }
+                let av = self.fresh.fresh("_abs");
+                return TypedExpr::scalar(let_in(
+                    &av,
+                    a.expr,
+                    if_else(
+                        prim(PrimOp::Lt, vec![var(&av), int(0)]),
+                        prim(PrimOp::Neg, vec![var(&av)]),
+                        var(&av),
+                    ),
+                ));
+            }
+            "floor" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                let xv = self.fresh.fresh("_fx");
+                let tv = self.fresh.fresh("_ft");
+                let fe = promote_if_needed(a.expr, a.is_float, true);
+                let trunc = prim(
+                    PrimOp::IntToFloat,
+                    vec![prim(PrimOp::FloatToInt, vec![var(&xv)])],
+                );
+                return TypedExpr::float(let_in(
+                    &xv,
+                    fe,
+                    let_in(
+                        &tv,
+                        trunc,
+                        if_else(
+                            if_else(
+                                prim(PrimOp::FEq, vec![var(&tv), var(&xv)]),
+                                bool_lit(true),
+                                prim(PrimOp::FGe, vec![var(&xv), float_lit(0.0)]),
+                            ),
+                            var(&tv),
+                            prim(PrimOp::FSub, vec![var(&tv), float_lit(1.0)]),
+                        ),
+                    ),
+                ));
+            }
+            "ceiling" | "ceil" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                let xv = self.fresh.fresh("_cx");
+                let tv = self.fresh.fresh("_ct");
+                let fe = promote_if_needed(a.expr, a.is_float, true);
+                let trunc = prim(
+                    PrimOp::IntToFloat,
+                    vec![prim(PrimOp::FloatToInt, vec![var(&xv)])],
+                );
+                return TypedExpr::float(let_in(
+                    &xv,
+                    fe,
+                    let_in(
+                        &tv,
+                        trunc,
+                        if_else(
+                            if_else(
+                                prim(PrimOp::FEq, vec![var(&tv), var(&xv)]),
+                                bool_lit(true),
+                                prim(PrimOp::FLt, vec![var(&xv), float_lit(0.0)]),
+                            ),
+                            var(&tv),
+                            prim(PrimOp::FAdd, vec![var(&tv), float_lit(1.0)]),
+                        ),
+                    ),
+                ));
+            }
+            "float64" if args.len() == 1 => {
+                let a = args.into_iter().next().unwrap();
+                return TypedExpr::float(promote_if_needed(a.expr, a.is_float, true));
+            }
             "vector" if args.len() == 2 => {
-                return TypedExpr::array(prim(
+                let elem_flt = args[1].is_float;
+                let expr = prim(
                     PrimOp::ArrayNew,
                     vec![args[0].expr.clone(), args[1].expr.clone()],
-                ));
+                );
+                return if elem_flt {
+                    TypedExpr::float_array(expr)
+                } else {
+                    TypedExpr::array(expr)
+                };
             }
             "int" if args.len() == 1 => {
                 let a = args.into_iter().next().unwrap();
@@ -1171,6 +1335,8 @@ impl LowerCtx {
                 expr: app(sym, full_args),
                 is_float: *ret_float,
                 is_array: false,
+                is_str: false,
+                elem_float: false,
             };
         }
 
@@ -1188,10 +1354,20 @@ impl LowerCtx {
                 expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
                 is_float: ret_f,
                 is_array: false,
+                is_str: false,
+                elem_float: false,
             };
         }
 
         // Cross-module pub fn or unknown constructor
+        if raw.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            let tag = self.ctors.get_or_register(raw, args.len());
+            return TypedExpr::scalar(make_con(
+                tag,
+                raw,
+                args.into_iter().map(|a| a.expr).collect(),
+            ));
+        }
         let sym = clean_sym(raw);
         TypedExpr::scalar(app(sym, args.into_iter().map(|a| a.expr).collect()))
     }
@@ -1287,7 +1463,13 @@ impl LowerCtx {
                     expr: app(sym, Vec::new()),
                     is_float: ret_f,
                     is_array: false,
+                    is_str: false,
+                    elem_float: false,
                 });
+            }
+            if raw.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let tag = self.ctors.get_or_register(&raw, 0);
+                return Ok(TypedExpr::scalar(make_con(tag, raw, Vec::new())));
             }
             return Ok(TypedExpr::scalar(var(clean_sym(&raw))));
         }
@@ -1304,6 +1486,8 @@ impl LowerCtx {
                 expr: var(v),
                 is_float: *is_float,
                 is_array: *is_array,
+                is_str: false,
+                elem_float: self.float_elem_vars.contains(v),
             },
             Binding::MutCell {
                 cell,
@@ -1313,6 +1497,8 @@ impl LowerCtx {
                 expr: prim(PrimOp::RefGet, vec![var(cell)]),
                 is_float: *is_float,
                 is_array: *is_array,
+                is_str: false,
+                elem_float: self.float_elem_vars.contains(cell),
             },
             Binding::LocalFn {
                 sym,
@@ -1324,6 +1510,8 @@ impl LowerCtx {
                         expr: app(sym, Vec::new()),
                         is_float: *ret_float,
                         is_array: false,
+                        is_str: false,
+                        elem_float: false,
                     }
                 } else {
                     TypedExpr::scalar(mimoid_lang_common::ir::closure(
@@ -1362,6 +1550,7 @@ impl LowerCtx {
             let kc_s = self.known_ctors.clone();
             let eo_s = self.effect_ops.clone();
             let mf_s = self.mod_fns.clone();
+            let fe_s = self.float_elem_vars.clone();
             let mn_s = self.mod_name.clone();
 
             arms.push((
@@ -1375,6 +1564,7 @@ impl LowerCtx {
                         known_ctors: kc_s,
                         effect_ops: eo_s,
                         mod_fns: mf_s,
+                        float_elem_vars: fe_s,
                         mod_name: mn_s,
                         entry_target: None,
                     };
@@ -1417,7 +1607,11 @@ impl LowerCtx {
     }
 
     fn lower_pat_atom(&mut self, pa: &CstNode) -> Result<Pat, String> {
-        if let Some(tok) = find_token_kind(pa, "ConTok") {
+        if let Some(tok) = pa
+            .children
+            .iter()
+            .find(|c| c.is_token && c.kind == "ConTok")
+        {
             let cname = tok.text.clone();
             let nps = pa.child_rules("NamedPattern");
             let mut arg_pats = Vec::with_capacity(nps.len());
@@ -1533,7 +1727,7 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
     match op {
         "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
         "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
-        "++" => TypedExpr::scalar(prim(PrimOp::Append, vec![l.expr, r.expr])),
+        "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
         "+" | "-" | "*" | "/" => {
             let is_f = l.is_float || r.is_float;
             let le = promote_if_needed(l.expr, l.is_float, is_f);
@@ -1553,6 +1747,8 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 expr: prim(pop, vec![le, re]),
                 is_float: is_f,
                 is_array: false,
+                is_str: false,
+                elem_float: false,
             }
         }
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
@@ -1621,7 +1817,7 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
             .strip_prefix('"')
             .and_then(|s| s.strip_suffix('"'))
             .unwrap_or(&tok.text);
-        return Ok(TypedExpr::scalar(str_lit(unescape_string(inner))));
+        return Ok(TypedExpr::text(str_lit(unescape_string(inner))));
     }
     Ok(TypedExpr::scalar(int(0)))
 }

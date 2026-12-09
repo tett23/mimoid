@@ -48,7 +48,7 @@ pub fn compile_source(
     let cst = grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst;
     let mut ctx = LowerCtx::new();
     ctx.lower_file(&cst, is_entry)?;
-    Ok(make_module("fsharp", ctx.ctors, ctx.funcs))
+    Ok(make_module("fsharp", ctx.ctors, ctx.funcs.take()))
 }
 
 #[derive(Debug, Clone)]
@@ -67,6 +67,7 @@ enum Binding {
         sym: String,
         caps: Vec<String>,
         ret_float: bool,
+        arity: usize,
     },
 }
 
@@ -112,7 +113,7 @@ struct RecordDef {
 
 struct LowerCtx {
     ctors: CtorRegistry,
-    funcs: Vec<FrontendFunc>,
+    funcs: std::rc::Rc<std::cell::RefCell<Vec<FrontendFunc>>>,
     fresh: Fresh,
     /// Union & record constructors: short name -> `(ctor_name, tag, arity)`
     known_ctors: BTreeMap<String, (String, u32, usize)>,
@@ -121,6 +122,8 @@ struct LowerCtx {
     field_accessors: BTreeMap<String, Vec<(String, u32, usize, usize)>>,
     /// Return float metadata for known module functions
     fn_ret_float: BTreeMap<String, bool>,
+    /// Parameter count for known functions (excluding lifted closure captures)
+    fn_arities: BTreeMap<String, usize>,
     current_module: Option<String>,
     module_fns: BTreeSet<String>,
     entry_target: Option<String>,
@@ -143,12 +146,13 @@ impl LowerCtx {
 
         Self {
             ctors,
-            funcs: Vec::new(),
+            funcs: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
             fresh: Fresh::default(),
             known_ctors,
             records: Vec::new(),
             field_accessors: BTreeMap::new(),
             fn_ret_float: BTreeMap::new(),
+            fn_arities: BTreeMap::new(),
             current_module: None,
             module_fns: BTreeSet::new(),
             entry_target: None,
@@ -180,10 +184,11 @@ impl LowerCtx {
                             && let Some(la) = ld.child_rule("LetAt")
                         {
                             for b in la.child_rules("Binding") {
-                                if let Some((fname, _, ret_f, _)) = parse_binding_head(b) {
+                                if let Some((fname, params, ret_f, _)) = parse_binding_head(b) {
                                     self.module_fns.insert(fname.clone());
                                     let sym = clean_sym(&format!("{mod_name}__{fname}"));
-                                    self.fn_ret_float.insert(sym, ret_f);
+                                    self.fn_ret_float.insert(sym.clone(), ret_f);
+                                    self.fn_arities.insert(sym, params.len());
                                 }
                             }
                         }
@@ -210,9 +215,9 @@ impl LowerCtx {
         }
         if is_entry
             && let Some(ref target) = self.entry_target
-            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
+            && !self.funcs.borrow().iter().any(|f| f.name == "mimoid_entry")
         {
-            self.funcs.push(make_mimoid_entry(target));
+            self.funcs.borrow_mut().push(make_mimoid_entry(target));
         }
         Ok(())
     }
@@ -289,6 +294,7 @@ impl LowerCtx {
         let is_entry_pt = is_entry && (has_entry_attr || is_attr_entry || fname == "main");
         let sym = clean_sym(&format!("{mod_name}__{fname}"));
         self.fn_ret_float.insert(sym.clone(), ret_f);
+        self.fn_arities.insert(sym.clone(), params.len());
 
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
@@ -317,7 +323,7 @@ impl LowerCtx {
             } else {
                 let wrap = format!("{sym}_entry0");
                 self.entry_target = Some(wrap.clone());
-                self.funcs.push(simple_fn(
+                self.funcs.borrow_mut().push(simple_fn(
                     wrap,
                     true,
                     Vec::new(),
@@ -325,7 +331,9 @@ impl LowerCtx {
                 ));
             }
         }
-        self.funcs.push(simple_fn(sym, true, pvars, body));
+        self.funcs
+            .borrow_mut()
+            .push(simple_fn(sym, true, pvars, body));
         Ok(())
     }
 
@@ -394,6 +402,7 @@ impl LowerCtx {
                             sym: sym.clone(),
                             caps: Vec::new(),
                             ret_float: *ret_f,
+                            arity: params.len(),
                         },
                     );
                     placeholders.push((*b, fname.clone(), params.clone(), *ret_f, sym));
@@ -437,6 +446,7 @@ impl LowerCtx {
                                 sym: sym.clone(),
                                 caps: caps.clone(),
                                 ret_float: ret_f,
+                                arity: raw_pvars.len(),
                             },
                         );
                         inner_env.insert(
@@ -445,6 +455,7 @@ impl LowerCtx {
                                 sym: sym.clone(),
                                 caps: caps.clone(),
                                 ret_float: ret_f,
+                                arity: raw_pvars.len(),
                             },
                         );
                         if let Some(blk) = b.child_rule("Block") {
@@ -453,10 +464,13 @@ impl LowerCtx {
                             unit()
                         }
                     };
+                    let arity = raw_pvars.len();
                     let mut full_params = caps.clone();
                     full_params.extend(raw_pvars);
                     self.fn_ret_float.insert(sym.clone(), ret_f);
+                    self.fn_arities.insert(sym.clone(), arity);
                     self.funcs
+                        .borrow_mut()
                         .push(simple_fn(sym, false, full_params, final_body));
                 }
             }
@@ -712,37 +726,61 @@ impl LowerCtx {
             1,
             &mut pos,
             &|op| match op {
-                "||" | "or" => (1, false),
-                "&&" | "&" => (2, false),
-                _ => (3, false),
+                "|>" => (1, false),
+                "<|" => (1, true),
+                ">>" | "<<" => (2, false),
+                "||" | "or" => (3, false),
+                "&&" | "&" => (4, false),
+                _ => (5, false),
             },
-            &mut |l, op, r| match op {
-                "||" | "or" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
-                "&&" | "&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
-                _ => {
-                    let is_f = l.is_float || r.is_float;
-                    let le = promote_if_needed(l.expr, l.is_float, is_f);
-                    let re = promote_if_needed(r.expr, r.is_float, is_f);
-                    let prim_op = match (op, is_f) {
-                        ("=", true) => PrimOp::FEq,
-                        ("<>", true) | ("!=", true) => PrimOp::FNe,
-                        ("<", true) => PrimOp::FLt,
-                        ("<=", true) => PrimOp::FLe,
-                        (">", true) => PrimOp::FGt,
-                        (">=", true) => PrimOp::FGe,
-                        ("=", false) => PrimOp::Eq,
-                        ("<>", false) | ("!=", false) => PrimOp::Ne,
-                        ("<", false) => PrimOp::Lt,
-                        ("<=", false) => PrimOp::Le,
-                        (">", false) => PrimOp::Gt,
-                        (">=", false) => PrimOp::Ge,
-                        _ => PrimOp::Eq,
-                    };
-                    TypedExpr::scalar(prim(prim_op, vec![le, re]))
-                }
-            },
+            &mut |l, op, r| self.combine_fs_compare(l, op, r),
         );
         Ok(res)
+    }
+
+    fn combine_fs_compare(&mut self, l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
+        match op {
+            "|>" => TypedExpr::scalar(mimoid_lang_common::ir::call_closure(r.expr, vec![l.expr])),
+            "<|" => TypedExpr::scalar(mimoid_lang_common::ir::call_closure(l.expr, vec![r.expr])),
+            ">>" | "<<" => {
+                let cv = self.fresh.fresh("_comp");
+                let (f1, f2) = if op == ">>" {
+                    (l.expr, r.expr)
+                } else {
+                    (r.expr, l.expr)
+                };
+                let body = mimoid_lang_common::ir::call_closure(
+                    f2,
+                    vec![mimoid_lang_common::ir::call_closure(f1, vec![var(&cv)])],
+                );
+                let mut fvs = BTreeSet::new();
+                collect_free_vars(&body, &BTreeSet::from([cv.clone()]), &mut fvs);
+                TypedExpr::scalar(self.lift_closure(vec![cv], body, &fvs))
+            }
+            "||" | "or" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
+            "&&" | "&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
+            _ => {
+                let is_f = l.is_float || r.is_float;
+                let le = promote_if_needed(l.expr, l.is_float, is_f);
+                let re = promote_if_needed(r.expr, r.is_float, is_f);
+                let prim_op = match (op, is_f) {
+                    ("=", true) => PrimOp::FEq,
+                    ("<>", true) | ("!=", true) => PrimOp::FNe,
+                    ("<", true) => PrimOp::FLt,
+                    ("<=", true) => PrimOp::FLe,
+                    (">", true) => PrimOp::FGt,
+                    (">=", true) => PrimOp::FGe,
+                    ("=", false) => PrimOp::Eq,
+                    ("<>", false) | ("!=", false) => PrimOp::Ne,
+                    ("<", false) => PrimOp::Lt,
+                    ("<=", false) => PrimOp::Le,
+                    (">", false) => PrimOp::Gt,
+                    (">=", false) => PrimOp::Ge,
+                    _ => PrimOp::Eq,
+                };
+                TypedExpr::scalar(prim(prim_op, vec![le, re]))
+            }
+        }
     }
 
     fn lower_hat_expr(
@@ -1112,9 +1150,15 @@ impl LowerCtx {
     ) -> TypedExpr {
         let joined = path.join(".");
         if joined == "printfn" {
-            // printfn "%d" val  (or printfn "text")
+            // printfn "%d" val / printfn "%s" val / printfn "text"
             let arg_e = if args.len() >= 2 {
-                prim(PrimOp::IntToStr, vec![args[1].expr.clone()])
+                if let FrontendExpr::StrLit(ref fmt) = args[0].expr
+                    && fmt.contains("%s")
+                {
+                    args[1].expr.clone()
+                } else {
+                    prim(PrimOp::IntToStr, vec![args[1].expr.clone()])
+                }
             } else if args.len() == 1 {
                 args[0].expr.clone()
             } else {
@@ -1129,6 +1173,12 @@ impl LowerCtx {
                 .map(|a| a.expr)
                 .unwrap_or_else(|| int(0));
             return TypedExpr::array(prim(PrimOp::ArrayNew, vec![n, int(0)]));
+        }
+        if joined == "Array.length" && args.len() == 1 {
+            return TypedExpr::scalar(prim(
+                PrimOp::ArrayLen,
+                vec![args.into_iter().next().unwrap().expr],
+            ));
         }
         if joined == "int" && args.len() == 1 {
             let a = args.into_iter().next().unwrap();
@@ -1208,15 +1258,30 @@ impl LowerCtx {
                 sym,
                 caps,
                 ret_float,
+                arity,
             }) = env.get(raw)
             {
+                let sym = sym.clone();
+                let caps = caps.clone();
+                let ret_float = *ret_float;
+                let arity = *arity;
+                if args.len() < arity {
+                    let rem = arity - args.len();
+                    return self.partial_apply(&sym, &caps, args, rem);
+                }
                 let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
                 call_args.extend(args.into_iter().map(|a| a.expr));
                 return TypedExpr {
                     expr: app(sym, call_args),
-                    is_float: *ret_float,
+                    is_float: ret_float,
                     is_array: false,
                 };
+            }
+            if let Some(Binding::Val { var: v, .. }) = env.get(raw) {
+                return TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
+                    var(v),
+                    args.into_iter().map(|a| a.expr).collect(),
+                ));
             }
             if let Some((cname, tag, arity)) = self.known_ctors.get(raw).cloned() {
                 let mut fields: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
@@ -1237,6 +1302,12 @@ impl LowerCtx {
             {
                 let sym = clean_sym(&format!("{m}__{raw}"));
                 let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
+                if let Some(&arity) = self.fn_arities.get(&sym)
+                    && args.len() < arity
+                {
+                    let rem = arity - args.len();
+                    return self.partial_apply(&sym, &[], args, rem);
+                }
                 return TypedExpr {
                     expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
                     is_float: ret_f,
@@ -1247,6 +1318,12 @@ impl LowerCtx {
         let full = path.join("__");
         let sym = clean_sym(&full);
         let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
+        if let Some(&arity) = self.fn_arities.get(&sym)
+            && args.len() < arity
+        {
+            let rem = arity - args.len();
+            return self.partial_apply(&sym, &[], args, rem);
+        }
         TypedExpr {
             expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
             is_float: ret_f,
@@ -1336,7 +1413,16 @@ impl LowerCtx {
                 if let Some((cname, tag, 0)) = self.known_ctors.get(&full).cloned() {
                     return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
                 }
-                return Ok(TypedExpr::scalar(var(clean_sym(&full))));
+                let sym = clean_sym(&full);
+                if let Some(&arity) = self.fn_arities.get(&sym)
+                    && arity > 0
+                {
+                    return Ok(TypedExpr::scalar(mimoid_lang_common::ir::closure(
+                        sym,
+                        Vec::new(),
+                    )));
+                }
+                return Ok(TypedExpr::scalar(var(sym)));
             }
         }
 
@@ -1505,6 +1591,13 @@ impl LowerCtx {
             {
                 let sym = clean_sym(&format!("{m}__{id}"));
                 let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
+                let arity = self.fn_arities.get(&sym).copied().unwrap_or(0);
+                if arity > 0 {
+                    return Ok(TypedExpr::scalar(mimoid_lang_common::ir::closure(
+                        sym,
+                        Vec::new(),
+                    )));
+                }
                 return Ok(TypedExpr {
                     expr: app(sym, Vec::new()),
                     is_float: ret_f,
@@ -1514,6 +1607,55 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(var(clean_sym(id))));
         }
         Ok(TypedExpr::scalar(unit()))
+    }
+
+    fn partial_apply(
+        &mut self,
+        sym: &str,
+        caps: &[String],
+        args: Vec<TypedExpr>,
+        remaining: usize,
+    ) -> TypedExpr {
+        if args.is_empty() {
+            return TypedExpr::scalar(mimoid_lang_common::ir::closure(
+                sym,
+                caps.iter().map(var).collect(),
+            ));
+        }
+        let mut arg_vars = Vec::with_capacity(args.len());
+        let mut arg_exprs = Vec::with_capacity(args.len());
+        for a in args {
+            arg_vars.push(self.fresh.fresh("_pa"));
+            arg_exprs.push(a.expr);
+        }
+        let mut extra_params = Vec::with_capacity(remaining);
+        for _ in 0..remaining {
+            extra_params.push(self.fresh.fresh("_px"));
+        }
+        let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+        call_args.extend(arg_vars.iter().map(var));
+        call_args.extend(extra_params.iter().map(var));
+
+        let mut env_vars: Vec<String> = caps.to_vec();
+        env_vars.extend(arg_vars.iter().cloned());
+        let mut full_params = env_vars.clone();
+        full_params.extend(extra_params);
+        let lam_name = self.fresh.fresh("_pa_fn");
+        self.funcs.borrow_mut().push(simple_fn(
+            &lam_name,
+            false,
+            full_params,
+            app(sym, call_args),
+        ));
+        let clo =
+            mimoid_lang_common::ir::closure(lam_name, env_vars.into_iter().map(var).collect());
+        TypedExpr::scalar(
+            arg_vars
+                .into_iter()
+                .zip(arg_exprs)
+                .rev()
+                .fold(clo, |acc, (v, e)| let_in(v, e, acc)),
+        )
     }
 
     fn eval_binding(&self, b: &Binding) -> TypedExpr {
@@ -1540,18 +1682,19 @@ impl LowerCtx {
                 sym,
                 caps,
                 ret_float,
+                arity,
             } => {
-                if caps.is_empty() {
-                    TypedExpr {
-                        expr: app(sym, Vec::new()),
-                        is_float: *ret_float,
-                        is_array: false,
-                    }
-                } else {
+                if *arity > 0 {
                     TypedExpr::scalar(mimoid_lang_common::ir::closure(
                         sym,
                         caps.iter().map(var).collect(),
                     ))
+                } else {
+                    TypedExpr {
+                        expr: app(sym, caps.iter().map(var).collect()),
+                        is_float: *ret_float,
+                        is_array: false,
+                    }
                 }
             }
         }
@@ -1576,17 +1719,21 @@ impl LowerCtx {
             let known_s = self.known_ctors.clone();
             let recs_s = self.records.clone();
             let fields_s = self.field_accessors.clone();
+            let funcs_s = self.funcs.clone();
             let rf_s = self.fn_ret_float.clone();
+            let fa_s = self.fn_arities.clone();
             let mod_s = self.current_module.clone();
             let mfns_s = self.module_fns.clone();
 
             let guard_cb = guard_te.map(|gte| {
+                let funcs2 = funcs_s.clone();
                 let oe2 = oe.clone();
                 let cs2 = ctors_s.clone();
                 let ks2 = known_s.clone();
                 let rs2 = recs_s.clone();
                 let fs2 = fields_s.clone();
                 let rf2 = rf_s.clone();
+                let fa2 = fa_s.clone();
                 let md2 = mod_s.clone();
                 let mf2 = mfns_s.clone();
                 Box::new(
@@ -1595,12 +1742,13 @@ impl LowerCtx {
                           fr: &mut Fresh| {
                         let mut sub = LowerCtx {
                             ctors: cs2,
-                            funcs: Vec::new(),
+                            funcs: funcs2,
                             fresh: fr.clone(),
                             known_ctors: ks2,
                             records: rs2,
                             field_accessors: fs2,
                             fn_ret_float: rf2,
+                            fn_arities: fa2,
                             current_module: md2,
                             module_fns: mf2,
                             entry_target: None,
@@ -1636,12 +1784,13 @@ impl LowerCtx {
                 Box::new(move |p_env, p_scope, fr| {
                     let mut sub = LowerCtx {
                         ctors: ctors_s,
-                        funcs: Vec::new(),
+                        funcs: funcs_s,
                         fresh: fr.clone(),
                         known_ctors: known_s,
                         records: recs_s,
                         field_accessors: fields_s,
                         fn_ret_float: rf_s,
+                        fn_arities: fa_s,
                         current_module: mod_s,
                         module_fns: mfns_s,
                         entry_target: None,
@@ -1839,6 +1988,7 @@ impl LowerCtx {
         let mut full_params = caps.clone();
         full_params.extend(params);
         self.funcs
+            .borrow_mut()
             .push(simple_fn(&lam_name, false, full_params, body));
         mimoid_lang_common::ir::closure(lam_name, caps.into_iter().map(var).collect())
     }

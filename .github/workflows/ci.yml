@@ -18,6 +18,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      languages: ${{ steps.decide.outputs.languages }}
+      has_languages: ${{ steps.decide.outputs.has_languages }}
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
@@ -43,17 +45,30 @@ jobs:
         run: |
           if [[ ! -f Cargo.toml ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
+            echo 'languages=[]' >> "$GITHUB_OUTPUT"
+            echo 'has_languages=false' >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if paths=$(sh scripts/ci/changed-paths.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA"); then
             printf '%s\n' "$paths"
             build=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh)
+            languages=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --languages)
           else
             build=true
+            languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2"]'
           fi
-          echo "build=$build"
-          echo "build=$build" >> "$GITHUB_OUTPUT"
+          if [[ "$languages" == "[]" ]]; then
+            has_languages=false
+          else
+            has_languages=true
+          fi
+          echo "build=$build languages=$languages has_languages=$has_languages"
+          {
+            echo "build=$build"
+            echo "languages=$languages"
+            echo "has_languages=$has_languages"
+          } >> "$GITHUB_OUTPUT"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -126,8 +141,56 @@ jobs:
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         run: sh bin/check-ci-budget
 
+  languages:
+    needs: changes
+    if: needs.changes.outputs.has_languages == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        lang: ${{ fromJSON(needs.changes.outputs.languages) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    env:
+      MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
+    steps:
+      - name: Start CI timer
+        run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: project
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Fetch libpeghs
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Check language formatting and Clippy
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/0.1.0-rc10" CARGO_INCREMENTAL=0 \
+            cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
+      - name: Build and test independent language crate
+        shell: bash
+        run: |
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/0.1.0-rc10" CARGO_INCREMENTAL=0 \
+            cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
+      - name: Check out budget checker
+        id: budget_tool
+        if: ${{ !cancelled() && steps.project.outcome == 'success' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          path: .dotfiles
+          persist-credentials: false
+      - name: Check CI budget
+        if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        run: sh bin/check-ci-budget
+
   ci:
-    needs: [changes, rust]
+    needs: [changes, rust, languages]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -137,5 +200,6 @@ jobs:
           persist-credentials: false
       - name: Verify required job outcomes
         env:
+          GATE_NAMES: changes rust languages
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh

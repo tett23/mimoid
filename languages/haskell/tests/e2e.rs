@@ -169,3 +169,58 @@ fn haskell_multi_module_e2e() {
         compile_source(Path::new("HsParser.hs"), HS_PARSER, false).expect("compile parser");
     assert_e2e_wasm_and_native(&[m_main, m_lib, m_parser], "575 99\n");
 }
+
+#[test]
+fn adr0024_i2_haskell_lazy_fibs_ioref_e2e() {
+    let src = r#"module Main where
+import Data.IORef
+
+fibs :: [Int]
+fibs = 0 : 1 : zipWith (+) fibs (tail fibs)
+
+main :: IO ()
+main = do
+  r <- newIORef (fibs !! 10)
+  a <- readIORef r
+  writeIORef r (a + 1)
+  b <- readIORef r
+  print (b - 1)
+"#;
+    let m = compile_source(Path::new("Fibs.hs"), src, true).expect("compile fibs");
+    assert_e2e_wasm_and_native(&[m], "55\n");
+}
+
+#[test]
+fn adr0024_i2_haskell_extensions_state_bits_e2e() {
+    let src = r#"module Main where
+import Data.Bits
+import Control.Monad.State.Strict
+
+classify :: Int -> Int
+classify = \case
+  0 -> 10
+  1 -> 20
+  n -> if | n < 0 -> -1
+          | n > 5 -> n * 2
+          | otherwise -> n + 1
+
+bump :: State Int Int
+bump = do
+  modify (+ 5)
+  get
+
+fibs :: [Int]
+fibs = 0 : 1 : zipWith (+) fibs (tail fibs)
+
+main :: IO ()
+main = do
+  let a = classify 12
+      b = ((13 `shiftL` 3) .&. 255) `xor` (3 .|. 5)
+      (c, st) = runState (bump >> bump) 10
+      q = (19 `quot` 4) + (19 `rem` 4) + (12 `mod` 5)
+      f = fibs !! 8
+  putStrLn (show a ++ " " ++ show b ++ " " ++ show st ++ " " ++ show (q + 0 * c) ++ " " ++ show (f - 1))
+"#;
+    let m = compile_source(Path::new("HsExt.hs"), src, true).expect("compile HsExt");
+    assert_e2e_wasm_and_native(&[m], "24 111 20 9 20\n");
+}

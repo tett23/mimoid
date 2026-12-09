@@ -2,7 +2,7 @@
 # Final CI gate evaluating toJSON(needs) for required jobs (ADR 0005 I5).
 set -eu
 
-NAMES="changes rust"
+NAMES=${GATE_NAMES:-"changes rust"}
 if [ "${1-}" = "--names" ]; then
   printf '%s\n' $NAMES
   exit 0
