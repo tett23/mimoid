@@ -1,6 +1,6 @@
 # ADR 0025: 言語別独立プロジェクトに対応した CI の差分ビルド最適化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0024: ネイティブコード生成の未定義関数ガードと 6 言語サンプル拡張の一貫性確保
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
