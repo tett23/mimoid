@@ -181,3 +181,19 @@ fn idris2_parser_e2e() {
         compile_source(Path::new("ParserIdr.idr"), PARSER_IDR, true).expect("compile ParserIdr");
     assert_e2e_wasm_and_native(&[m], "270\n");
 }
+
+#[test]
+fn adr0024_i7_idris2_probe_bits_str_math_e2e() {
+    let src = r#"module IdrExt
+import Data.Bits
+main : IO ()
+main = do
+  let b = (shiftL 3 4) .|. (xor 15 6)
+  let s = cast {to=Int} (sqrt 64.0)
+  let l = length "mimoid"
+  putStr (show b ++ " " ++ show s ++ " ")
+  printLn l
+"#;
+    let m = compile_source(Path::new("IdrExt.idr"), src, true).expect("compile IdrExt");
+    assert_e2e_wasm_and_native(&[m], "57 8 6\n");
+}

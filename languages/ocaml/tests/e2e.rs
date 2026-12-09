@@ -302,3 +302,19 @@ fn ocaml_suite_e2e() {
         compile_source(Path::new("parser_ml.ml"), PARSER_ML, false).expect("compile parser_ml");
     assert_e2e_wasm_and_native(&[main_m, rb_m, pr_m], "1830 6 -1 55 92 1414213 385 94\n");
 }
+
+#[test]
+fn adr0024_i4_ocaml_printf_mutual_rec_std_e2e() {
+    let helper = r#"let add1 x = x + 1
+let rec sum_to n = if n <= 0 then 0 else n + sum_to (n - 1)
+"#;
+    let driver = r#"let rec even n = if n = 0 then true else odd (n - 1)
+and odd n = if n = 0 then false else even (n - 1)
+let () =
+  Printf.printf "%d %d %d\n" (Helper_ml.add1 41) (Helper_ml.sum_to 10) (if even 10 then 1 else 0);
+  print_endline (string_of_int 99)
+"#;
+    let m_drv = compile_source(Path::new("drv_ml.ml"), driver, true).expect("compile driver");
+    let m_hlp = compile_source(Path::new("helper_ml.ml"), helper, false).expect("compile helper");
+    assert_e2e_wasm_and_native(&[m_drv, m_hlp], "42 55 1\n99\n");
+}

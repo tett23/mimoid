@@ -282,3 +282,71 @@ fn koka_multi_module_e2e() {
         compile_source(Path::new("kokaparser.kk"), KOKA_PARSER, false).expect("compile kokaparser");
     assert_e2e_wasm_and_native(&[main_m, lib_m, prs_m], "1220099\n");
 }
+
+#[test]
+fn adr0024_i6_koka_nested_match_float_vec_e2e() {
+    let lib = r#"module kprobe_lib
+import std/num/float64
+
+pub type tree
+  LeafT(v: int)
+  NodeT(l: tree, r: tree)
+
+pub type col
+  Red
+  Black
+
+pub type rbt
+  Empty
+  TNode(c: col, l: rbt, k: int, v: int, r: rbt)
+
+pub fun sum-tree(t: tree): int
+  match t
+    LeafT(v) -> v
+    NodeT(l, r) -> sum-tree(l) + sum-tree(r)
+
+pub fun dbl-vec(): exn float64
+  val v = vector(3, 1.5)
+  v[0] + v[1] + sqrt(4.0)
+
+pub fun bal(c: col, l: rbt, k: int, v: int, r: rbt): rbt
+  match c
+    Black -> match (l, r)
+      (TNode(Red, TNode(Red, a, xk, xv, b), yk, yv, c2), d) ->
+        TNode(Red, TNode(Black, a, xk, xv, b), yk, yv, TNode(Black, c2, k, v, d))
+      _ -> TNode(c, l, k, v, r)
+    _ -> TNode(c, l, k, v, r)
+
+effect kst<a>
+  fun kget(): a
+  fun kput(x: a): ()
+"#;
+    let drv = r#"module kprobe_drv
+import kprobe_lib
+import std/num/float64
+
+pub fun main()
+  val t = NodeT(LeafT(10), NodeT(LeafT(20), LeafT(12)))
+  val a = sum-tree(t)
+  val b = round(dbl-vec())
+  val tr = bal(Black, TNode(Red, TNode(Red, Empty, 1, 10, Empty), 2, 20, Empty), 3, 30, Empty)
+  val r = match tr
+    TNode(Red, TNode(Black, _, k1, v1, _), k2, v2, TNode(Black, _, k3, v3, _)) ->
+      k1 + v1 + k2 + v2 + k3 + v3
+    _ -> -1
+  var st := 10
+  with handler
+    fun kget() st
+    fun kput(x) st := x
+  val s0 = kget()
+  kput(s0 + 32)
+  val s1 = sqrt(81.0).int
+  val f1 = floor(3.9).int + floor(-1.2).int
+  val c1 = ceiling(3.1).int + ceiling(-1.9).int
+  val a1 = abs(-7) + abs(-2.5).int
+  println(a.show ++ " " ++ b.show ++ " " ++ (r + kget()).show ++ " " ++ s1.show ++ " " ++ f1.show ++ " " ++ c1.show ++ " " ++ a1.show)
+"#;
+    let m_drv = compile_source(Path::new("kprobe_drv.kk"), drv, true).expect("compile kprobe_drv");
+    let m_lib = compile_source(Path::new("kprobe_lib.kk"), lib, false).expect("compile kprobe_lib");
+    assert_e2e_wasm_and_native(&[m_drv, m_lib], "42 5 108 9 1 3 9\n");
+}

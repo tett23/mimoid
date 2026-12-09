@@ -1,6 +1,8 @@
 #!/bin/sh
-# Classify changed paths on stdin: print "true" if Rust build/tests are needed,
-# "false" if changes are documentation-only (ADR 0005, tett23/golem ADR 0009 / 0021).
+# Classify changed paths on stdin:
+#   default: print "true" if root Rust build/tests are needed, "false" otherwise
+#   --languages: print JSON array of independent languages/ crates affected
+#   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
 BUILD_DOCS=""
@@ -11,6 +13,11 @@ if [ "${1-}" = "--list" ]; then
   exit 0
 fi
 
+mode=root
+if [ "${1-}" = "--languages" ]; then
+  mode=languages
+fi
+
 is_build_input() {
   for bd in $BUILD_DOCS; do
     [ "$1" = "$bd" ] && return 0
@@ -19,32 +26,91 @@ is_build_input() {
 }
 
 files=0
+need_root=false
+need_common=false
+need_haskell=false
+need_scala3=false
+need_ocaml=false
+need_fsharp=false
+need_koka=false
+need_idris2=false
+
+mark_all_languages() {
+  need_common=true
+  need_haskell=true
+  need_scala3=true
+  need_ocaml=true
+  need_fsharp=true
+  need_koka=true
+  need_idris2=true
+}
+
 while IFS= read -r path || [ -n "$path" ]; do
   [ -z "$path" ] && continue
   files=$((files + 1))
 
   if is_build_input "$path"; then
-    printf 'true\n'
-    exit 0
+    need_root=true
+    continue
   fi
 
   case "$path" in
     README | README.* | CONTRIBUTING | CONTRIBUTING.* | LICENSE | LICENSE.*) ;;
     docs/?*) ;;
+    languages/*/README | languages/*/README.* | languages/*/docs/?* | languages/*/*.md) ;;
+    languages/common/?*)
+      mark_all_languages
+      ;;
+    languages/haskell/?*)
+      need_haskell=true
+      ;;
+    languages/scala3/?*)
+      need_scala3=true
+      ;;
+    languages/ocaml/?*)
+      need_ocaml=true
+      ;;
+    languages/fsharp/?*)
+      need_fsharp=true
+      ;;
+    languages/koka/?*)
+      need_koka=true
+      ;;
+    languages/idris2/?*)
+      need_idris2=true
+      ;;
+    scripts/fetch-libpeghs.sh | scripts/build-languages.sh)
+      mark_all_languages
+      ;;
     */*)
-      printf 'true\n'
-      exit 0
+      need_root=true
       ;;
     *.md) ;;
     *)
-      printf 'true\n'
-      exit 0
+      need_root=true
       ;;
   esac
 done
 
-if [ "$files" -gt 0 ]; then
-  printf 'false\n'
-else
-  printf 'true\n'
+if [ "$files" -eq 0 ]; then
+  need_root=true
+  mark_all_languages
 fi
+
+if [ "$mode" = "languages" ]; then
+  out=""
+  for lang in common haskell scala3 ocaml fsharp koka idris2; do
+    eval "flag=\$need_$lang"
+    if [ "$flag" = "true" ]; then
+      if [ -z "$out" ]; then
+        out="\"$lang\""
+      else
+        out="$out,\"$lang\""
+      fi
+    fi
+  done
+  printf '[%s]\n' "$out"
+  exit 0
+fi
+
+printf '%s\n' "$need_root"

@@ -58,7 +58,7 @@ git config core.hooksPath .githooks
 ```
 
 The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified.
-CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, gated by `changes` and `ci`) and skips Rust builds and tests when changes touch only `docs/` (excluding build or test inputs) or root Markdown and documentation files.
+CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, running `changes`, `rust`, and `languages` jobs verified by the `ci` gate) and skips both `rust` and `languages` build/test jobs when changes touch only non-build documentation files (under `docs/`, root documentation files, or top-level `README*`/`*.md`/`docs/` inside `languages/*/`); non-doc changes isolated to specific `languages/<lang>/` crates test only those crates without triggering untouched languages or the root `rust` job.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
 Build and run tests with Cargo, build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`, or build the six standalone `libpeghs`-based language compilers under `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` via `sh scripts/build-languages.sh`.

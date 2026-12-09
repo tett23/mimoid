@@ -3995,6 +3995,9 @@ where
             asm.store_m32(ro, 0, RCX);
         }
         SsaInst::Call { dst, func, args } => {
+            if !env.fn_arities.contains_key(func) {
+                return Err(LowerError::new(format!("unknown function '{func}'")));
+            }
             if env.metering_active {
                 asm.call_sym("__mimoid_enter_depth");
                 if let Some(bail) = bail_label {
@@ -4460,6 +4463,9 @@ where
             asm.ret();
         }
         SsaTerm::TailCall { func: callee, args } => {
+            if !env.fn_arities.contains_key(callee) {
+                return Err(LowerError::new(format!("unknown function '{callee}'")));
+            }
             emit_call_args(asm, args, loc_of, slot_disp, tmp_disp);
             if args.len() <= 6 {
                 emit_restore_callee(asm, plan, save_base);
