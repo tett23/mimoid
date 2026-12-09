@@ -27,6 +27,7 @@ README.ja.md はその日本語訳である。
 - [mimoid において不要な LLVM IR 要素と必要な特有最適化の整理](docs/research/llvm-ir-unneeded-elements.md)
 - [mimoid の設計原則、IR 体系、高速化手法、および LLVM への優位性の総括](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md)
 - [6 言語 E2E スイート（公式ベンチマーク・OSS ワークロード）の通過率報告](docs/research/six-language-e2e-pass-rates.md)
+- [Emet 実行・コンパイルおよびフロントエンドのプロファイリング結果と高速化候補](docs/research/emet-and-mimoid-profiler-optimization-candidates.md)
 
 ## 対象言語と方針
 
@@ -69,7 +70,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 ```sh
 cargo test --all-targets
 cargo test --locked --all-features --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick

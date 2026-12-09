@@ -132,7 +132,7 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
     b.push(0x7C); // + 1
     push_local_set(&mut b, 5);
 
-    // Check heap_limit: (heap_ptr - heap_base) + cnt * 32 + 16 > heap_limit => err = 4
+    // Check heap_limit: (heap_ptr - heap_base) + cnt * 40 + 24 > heap_limit => err = 4
     push_global_get(&mut b, GL_HEAP_LIMIT);
     push_i64_const(&mut b, 0);
     b.push(0x55);
@@ -143,10 +143,10 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
     b.push(0x6B);
     b.push(0xAD); // u32->u64
     push_local_get(&mut b, 5);
-    push_i64_const(&mut b, 32);
+    push_i64_const(&mut b, 40);
     b.push(0x7E);
     b.push(0x7C);
-    push_i64_const(&mut b, 16);
+    push_i64_const(&mut b, 24);
     b.push(0x7C);
     push_global_get(&mut b, GL_HEAP_LIMIT);
     b.push(0x56); // gt_u
@@ -235,45 +235,56 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
     b
 }
 
-pub(crate) fn build_rt_alloc_checked(metering_active: bool, alloc_cookie: bool) -> Vec<u8> {
+const FREELIST_BIN_SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
+
+/// Allocates a heap block from an 8-size-class freelist or bumps `$heap_ptr` (with optional metering/heap-limit checks).
+pub(crate) fn build_rt_alloc_impl(metering_active: bool, freelist_base: i32) -> Vec<u8> {
     // param 0: size (i32) -> ptr (i32)
-    // local 1: cur (i32), local 2: next (i32), local 3: needed_pages (i32), local 4: aligned (i32), local 5: cost (i64)
+    // locals: 1: cur (i32), 2: next/zero_off (i32), 3: needed_pages (i32),
+    //         4: payload (i32), 5: bin_tag (i32), 6: slot_addr/chunk_size (i32), 7: cost (i64)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 4);
+    write_u32_leb(&mut b, 6);
     b.push(VALTYPE_I32);
     write_u32_leb(&mut b, 1);
     b.push(VALTYPE_I64);
 
-    // aligned = ((size + 7) & -8) [+ 8 if alloc_cookie]
+    // Clamp negative size to 0 and compute 8-byte aligned payload.
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, 0);
+    b.push(0x48); // i32.lt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 0);
+    b.push(0x0B);
+
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 7);
     b.push(0x6A);
     push_i32_const(&mut b, -8);
     b.push(0x71);
-    if alloc_cookie {
-        push_i32_const(&mut b, 8);
-        b.push(0x6A);
-    }
     push_local_set(&mut b, 4);
 
     if metering_active {
-        // Deduct allocation fuel: cost = max(1, aligned >> 3)
+        // Deduct allocation fuel from aligned = payload + 8 before freelist lookup.
         push_local_get(&mut b, 4);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
         push_i32_const(&mut b, 3);
         b.push(0x76); // i32.shr_u
         b.push(0xAD); // i64.extend_i32_u
-        push_local_tee(&mut b, 5);
+        push_local_tee(&mut b, 7);
         push_i64_const(&mut b, 1);
         b.push(0x53); // i64.lt_s
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
         push_i64_const(&mut b, 1);
-        push_local_set(&mut b, 5);
+        push_local_set(&mut b, 7);
         b.push(0x0B);
 
         push_global_get(&mut b, GL_FUEL);
-        push_local_get(&mut b, 5);
+        push_local_get(&mut b, 7);
         b.push(0x53); // fuel < cost
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
@@ -283,16 +294,90 @@ pub(crate) fn build_rt_alloc_checked(metering_active: bool, alloc_cookie: bool) 
         b.push(0x0B);
 
         push_global_get(&mut b, GL_FUEL);
-        push_local_get(&mut b, 5);
+        push_local_get(&mut b, 7);
         b.push(0x7D);
         push_global_set(&mut b, GL_FUEL);
     }
 
-    push_global_get(&mut b, GL_HEAP_PTR);
-    push_local_set(&mut b, 1);
+    // Map payload into one of 8 size classes (minimum 16B) or bin_tag = -1 for > 256B.
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    for (idx, &sz) in FREELIST_BIN_SIZES.iter().enumerate() {
+        push_local_get(&mut b, 4);
+        push_i32_const(&mut b, sz);
+        b.push(0x4D); // i32.le_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, idx as i32);
+        push_local_set(&mut b, 5);
+        push_i32_const(&mut b, sz);
+        push_local_set(&mut b, 4);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1);
+        b.push(0x0B);
+    }
+    push_i32_const(&mut b, -1);
+    push_local_set(&mut b, 5);
+    b.push(0x0B);
+
+    // Try freelist pop + MVP zero-init loop when bin_tag <u 8.
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 8);
+    b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, freelist_base);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 2);
+    b.push(0x74); // i32.shl
+    b.push(0x6A);
+    push_local_tee(&mut b, 6); // slot_addr
+    push_load_i32(&mut b, 0);
+    push_local_tee(&mut b, 1); // cur = head
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 6);
+    push_local_get(&mut b, 1);
+    push_load_i32(&mut b, 8); // next_free = [head + 8]
+    push_store_i32(&mut b, 0);
+
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 2);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 4);
+    b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    b.push(0x6A);
+    push_i64_const(&mut b, 0);
+    push_store_i64(&mut b, 0);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 8);
+    b.push(0x6A);
+    push_local_set(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B);
+    b.push(0x0B);
 
     push_local_get(&mut b, 1);
+    b.push(0x0F); // return head
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Bump allocation: chunk_size = payload + 8.
     push_local_get(&mut b, 4);
+    push_i32_const(&mut b, 8);
+    b.push(0x6A);
+    push_local_set(&mut b, 6);
+
+    push_global_get(&mut b, GL_HEAP_PTR);
+    push_local_tee(&mut b, 1);
+    push_local_get(&mut b, 6);
     b.push(0x6A);
     push_local_set(&mut b, 2);
 
@@ -352,25 +437,38 @@ pub(crate) fn build_rt_alloc_checked(metering_active: bool, alloc_cookie: bool) 
     push_local_get(&mut b, 2);
     push_global_set(&mut b, GL_HEAP_PTR);
 
-    if alloc_cookie {
-        push_local_get(&mut b, 1);
-        push_i64_const(&mut b, 0x4D49_4D4F_0000_0001);
-        push_store_i64(&mut b, 0);
-        push_local_get(&mut b, 1);
-        push_i32_const(&mut b, 8);
-        b.push(0x6A);
-    } else {
-        push_local_get(&mut b, 1);
-    }
+    // Store unified 8-byte prefix [cur] = (0x4D49_4D4F << 32) | (bin_tag as u32) and return cur + 8.
+    push_local_get(&mut b, 1);
+    push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
+    push_local_get(&mut b, 5);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x84); // i64.or
+    push_store_i64(&mut b, 0);
+    push_local_get(&mut b, 1);
+    push_i32_const(&mut b, 8);
+    b.push(0x6A);
     b.push(0x0B);
     b
 }
 
-pub(crate) fn build_rt_reset_heap(heap_init: i32, has_metering_globals: bool) -> Vec<u8> {
+pub(crate) fn build_rt_alloc_checked(metering_active: bool, freelist_base: i32) -> Vec<u8> {
+    build_rt_alloc_impl(metering_active, freelist_base)
+}
+
+pub(crate) fn build_rt_reset_heap(
+    heap_init: i32,
+    freelist_base: i32,
+    has_metering_globals: bool,
+) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 0);
     push_i32_const(&mut b, heap_init);
     push_global_set(&mut b, GL_HEAP_PTR);
+    for off in [0u32, 8, 16, 24] {
+        push_i32_const(&mut b, freelist_base);
+        push_i64_const(&mut b, 0);
+        push_store_i64(&mut b, off);
+    }
     if has_metering_globals {
         push_i32_const(&mut b, 0);
         push_global_set(&mut b, GL_ERROR);

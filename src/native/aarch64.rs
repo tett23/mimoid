@@ -60,6 +60,7 @@ enum BranchPatch {
     B26,
     BCond19,
     Cbz19,
+    Adr21,
 }
 
 impl ArmAsm {
@@ -100,6 +101,12 @@ impl ArmAsm {
                 }
                 BranchPatch::BCond19 | BranchPatch::Cbz19 => {
                     insn = (insn & 0xFF00_001F) | (((diff_words as u32) & 0x7_FFFF) << 5);
+                }
+                BranchPatch::Adr21 => {
+                    let diff = (target as isize - *off as isize) as i32;
+                    let immlo = ((diff as u32) & 0x3) << 29;
+                    let immhi = (((diff as u32) >> 2) & 0x7_FFFF) << 5;
+                    insn = (insn & 0x9F00_001F) | immlo | immhi;
                 }
             }
             self.code[*off..*off + 4].copy_from_slice(&insn.to_le_bytes());
@@ -163,6 +170,25 @@ impl ArmAsm {
             self.mov_imm64(T6, u64::from(imm));
             self.add_reg(rd, rn, T6);
         }
+    }
+
+    fn sub_imm12(&mut self, rd: u8, rn: u8, imm: u32) {
+        if imm <= 0xFFF {
+            self.emit(0xD100_0000 | (imm << 10) | (u32::from(rn) << 5) | u32::from(rd));
+        } else {
+            self.mov_imm64(T6, u64::from(imm));
+            self.sub_reg(rd, rn, T6);
+        }
+    }
+
+    fn add_reg_lsl(&mut self, rd: u8, rn: u8, rm: u8, shift: u32) {
+        self.emit(
+            0x8B00_0000
+                | (u32::from(rm) << 16)
+                | ((shift & 63) << 10)
+                | (u32::from(rn) << 5)
+                | u32::from(rd),
+        );
     }
 
     fn sub_sp_imm(&mut self, bytes: u32) {
@@ -328,7 +354,12 @@ impl ArmAsm {
     }
 
     fn cmp_imm12(&mut self, rn: u8, imm12: u32) {
-        self.emit(0xF100_001F | ((imm12 & 0xFFF) << 10) | (u32::from(rn) << 5));
+        if imm12 <= 0xFFF {
+            self.emit(0xF100_001F | (imm12 << 10) | (u32::from(rn) << 5));
+        } else {
+            self.mov_imm64(T6, u64::from(imm12));
+            self.cmp_reg(rn, T6);
+        }
     }
 
     fn cset(&mut self, rd: u8, cond: Cond) {
@@ -437,6 +468,16 @@ impl ArmAsm {
             kind: RelocKind::Aarch64Call26,
             target: RelocTarget::Func(sym.to_owned()),
         });
+    }
+
+    fn adr(&mut self, rd: u8, label: usize) {
+        let off = self.pos();
+        self.emit(0x1000_0000 | u32::from(rd));
+        self.fixups.push((off, label, BranchPatch::Adr21));
+    }
+
+    fn br_reg(&mut self, rn: u8) {
+        self.emit(0xD61F_0000 | (u32::from(rn) << 5));
     }
 
     fn blr_reg(&mut self, rn: u8) {
@@ -2908,18 +2949,33 @@ fn emit_closure_adapter(asm: &mut ArmAsm, target: &SsaFunc, target_sym: &str) {
 
 fn emit_closure_dispatch(asm: &mut ArmAsm, count: usize) {
     // fn(fn_id: x0, clo: x1, arg: x2) -> i64
-    for idx in 0..count {
-        let next = asm.new_label();
-        asm.mov_imm64(T0, idx as u64);
-        asm.cmp_reg(0, T0);
-        asm.b_cond_label(Cond::Ne, next);
-        asm.mov_reg(0, 1);
-        asm.mov_reg(1, 2);
-        asm.b_sym(&format!("__mimoid_adapter_{idx}"));
-        asm.bind(next);
+    if count == 0 {
+        asm.mov_imm64(0, 0);
+        asm.ret();
+        return;
     }
+    let invalid = asm.new_label();
+    let table = asm.new_label();
+    if count <= 4095 {
+        asm.cmp_imm12(0, count as u32);
+    } else {
+        asm.mov_imm64(T0, count as u64);
+        asm.cmp_reg(0, T0);
+    }
+    asm.b_cond_label(Cond::Cs, invalid);
+    asm.mov_reg(T0, 0);
+    asm.mov_reg(0, 1);
+    asm.mov_reg(1, 2);
+    asm.adr(T1, table);
+    asm.add_reg_lsl(T1, T1, T0, 2);
+    asm.br_reg(T1);
+    asm.bind(invalid);
     asm.mov_imm64(0, 0);
     asm.ret();
+    asm.bind(table);
+    for idx in 0..count {
+        asm.b_sym(&format!("__mimoid_adapter_{idx}"));
+    }
 }
 
 fn emit_exe_entry(
@@ -3127,6 +3183,139 @@ fn emit_call_args<L>(
     emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }
 
+fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usize>) {
+    let mut const_state: Vec<Option<Option<i64>>> = vec![None; func.num_vregs];
+    let mut uses = vec![0usize; func.num_vregs];
+    let poison = |state: &mut Vec<Option<Option<i64>>>, v: VReg| {
+        if v < state.len() {
+            state[v] = Some(None);
+        }
+    };
+    for &p in &func.params {
+        poison(&mut const_state, p);
+    }
+    for bb in &func.blocks {
+        for &p in &bb.params {
+            poison(&mut const_state, p);
+        }
+        for inst in &bb.insts {
+            let (def, pre_uses, post_uses, _) = super::inst_defs_uses(inst, &func.vreg_types);
+            for u in pre_uses.into_iter().chain(post_uses) {
+                if u < uses.len() {
+                    uses[u] += 1;
+                }
+            }
+            match inst {
+                SsaInst::ConstInt { dst, val } => {
+                    if *dst < const_state.len() {
+                        match const_state[*dst] {
+                            None => const_state[*dst] = Some(Some(*val)),
+                            Some(_) => const_state[*dst] = Some(None),
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(d) = def {
+                        poison(&mut const_state, d);
+                    }
+                }
+            }
+        }
+        let (tuses, tpost, _, _) = super::term_uses_succs(&bb.term, 8);
+        for u in tuses.into_iter().chain(tpost) {
+            if u < uses.len() {
+                uses[u] += 1;
+            }
+        }
+    }
+    let const_ints = const_state
+        .into_iter()
+        .enumerate()
+        .filter_map(|(v, s)| s.flatten().map(|c| (v, c)))
+        .collect();
+    (const_ints, uses)
+}
+
+fn small_imm12(const_ints: &BTreeMap<VReg, i64>, v: VReg) -> Option<u32> {
+    const_ints
+        .get(&v)
+        .and_then(|&c| u32::try_from(c).ok())
+        .filter(|&u| u <= 4095)
+}
+
+fn int_cmp_cond(op: PrimOp) -> Option<Cond> {
+    match op {
+        PrimOp::Eq => Some(Cond::Eq),
+        PrimOp::Ne => Some(Cond::Ne),
+        PrimOp::Lt => Some(Cond::Lt),
+        PrimOp::Le => Some(Cond::Le),
+        PrimOp::Gt => Some(Cond::Gt),
+        PrimOp::Ge => Some(Cond::Ge),
+        PrimOp::ULt => Some(Cond::Cc),
+        PrimOp::ULe => Some(Cond::Ls),
+        PrimOp::UGt => Some(Cond::Hi),
+        PrimOp::UGe => Some(Cond::Cs),
+        _ => None,
+    }
+}
+
+fn invert_cond(c: Cond) -> Cond {
+    match c {
+        Cond::Eq => Cond::Ne,
+        Cond::Ne => Cond::Eq,
+        Cond::Cs => Cond::Cc,
+        Cond::Cc => Cond::Cs,
+        Cond::Hi => Cond::Ls,
+        Cond::Ls => Cond::Hi,
+        Cond::Ge => Cond::Lt,
+        Cond::Lt => Cond::Ge,
+        Cond::Gt => Cond::Le,
+        Cond::Le => Cond::Gt,
+        Cond::Mi => unreachable!("float Mi is not fused"),
+    }
+}
+
+fn swap_cmp_cond(c: Cond) -> Cond {
+    match c {
+        Cond::Eq => Cond::Eq,
+        Cond::Ne => Cond::Ne,
+        Cond::Lt => Cond::Gt,
+        Cond::Le => Cond::Ge,
+        Cond::Gt => Cond::Lt,
+        Cond::Ge => Cond::Le,
+        Cond::Cc => Cond::Hi,
+        Cond::Ls => Cond::Cs,
+        Cond::Hi => Cond::Cc,
+        Cond::Cs => Cond::Ls,
+        Cond::Mi => unreachable!("float Mi is not swapped"),
+    }
+}
+
+fn emit_int_cmp<L: Fn(VReg) -> RegLoc>(
+    asm: &mut ArmAsm,
+    cond: Cond,
+    lhs: VReg,
+    rhs: VReg,
+    const_ints: &BTreeMap<VReg, i64>,
+    loc_of: &L,
+    slot_off: &impl Fn(usize) -> usize,
+) -> Cond {
+    if let Some(imm) = small_imm12(const_ints, rhs) {
+        let rl = load_loc(asm, loc_of(lhs), T0, slot_off);
+        asm.cmp_imm12(rl, imm);
+        cond
+    } else if let Some(imm) = small_imm12(const_ints, lhs) {
+        let rr = load_loc(asm, loc_of(rhs), T0, slot_off);
+        asm.cmp_imm12(rr, imm);
+        swap_cmp_cond(cond)
+    } else {
+        let rl = load_loc(asm, loc_of(lhs), T0, slot_off);
+        let rr = load_loc(asm, loc_of(rhs), T1, slot_off);
+        asm.cmp_reg(rl, rr);
+        cond
+    }
+}
+
 fn emit_ssa_func<F>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
@@ -3140,6 +3329,7 @@ where
     let max_bargs = max_block_arg_count(func);
     let max_host = max_host_call_slots(func);
     let plan = allocate_linear_scan(func, &AARCH64_REGALLOC_CFG);
+    let (const_ints, use_counts) = collect_const_ints_and_uses(func);
     let spill_base = outgoing_bytes;
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
@@ -3189,9 +3379,33 @@ where
 
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
-        for inst in &bb.insts {
+        let fused_cmp = match (&bb.term, bb.insts.last()) {
+            (SsaTerm::CondBr { cond, .. }, Some(SsaInst::BinOp { dst, op, lhs, rhs }))
+                if *dst == *cond
+                    && use_counts.get(*dst).copied() == Some(1)
+                    && !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
+                    && int_cmp_cond(*op).is_some() =>
+            {
+                Some((*op, *lhs, *rhs))
+            }
+            _ => None,
+        };
+        let emit_len = if fused_cmp.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+        for inst in &bb.insts[..emit_len] {
             emit_ssa_inst(
-                asm, func, inst, &loc_of, &slot_off, &tmp_slot, env, bail_label,
+                asm,
+                func,
+                inst,
+                &const_ints,
+                &loc_of,
+                &slot_off,
+                &tmp_slot,
+                env,
+                bail_label,
             )?;
         }
         emit_ssa_term(
@@ -3200,6 +3414,8 @@ where
             bb_idx,
             bb.insts.len(),
             &bb.term,
+            fused_cmp,
+            &const_ints,
             &block_labels,
             &loc_of,
             &slot_off,
@@ -3226,6 +3442,7 @@ fn emit_ssa_inst<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
     inst: &SsaInst,
+    const_ints: &BTreeMap<VReg, i64>,
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
     tmp_slot: &impl Fn(usize) -> usize,
@@ -3457,21 +3674,7 @@ where
         },
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
-            let is_exact = (func.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
-                || func.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
-                || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
-                && matches!(
-                    op,
-                    PrimOp::Add
-                        | PrimOp::Sub
-                        | PrimOp::Mul
-                        | PrimOp::Eq
-                        | PrimOp::Ne
-                        | PrimOp::Lt
-                        | PrimOp::Le
-                        | PrimOp::Gt
-                        | PrimOp::Ge
-                );
+            let is_exact = super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst);
             if is_exact {
                 let r0 = load_loc(asm, loc_of(*lhs), 0, slot_off);
                 if r0 != 0 {
@@ -3558,9 +3761,34 @@ where
                 }
                 _ => {}
             }
+            let rd = dst_loc_reg(dl, T0);
+            if *op == PrimOp::Add {
+                if let Some(imm) = small_imm12(const_ints, *rhs) {
+                    let rl = load_loc(asm, loc_of(*lhs), T0, slot_off);
+                    asm.add_imm12(rd, rl, imm);
+                    store_loc(asm, dl, rd, slot_off);
+                    return Ok(());
+                } else if let Some(imm) = small_imm12(const_ints, *lhs) {
+                    let rr = load_loc(asm, loc_of(*rhs), T0, slot_off);
+                    asm.add_imm12(rd, rr, imm);
+                    store_loc(asm, dl, rd, slot_off);
+                    return Ok(());
+                }
+            } else if *op == PrimOp::Sub
+                && let Some(imm) = small_imm12(const_ints, *rhs)
+            {
+                let rl = load_loc(asm, loc_of(*lhs), T0, slot_off);
+                asm.sub_imm12(rd, rl, imm);
+                store_loc(asm, dl, rd, slot_off);
+                return Ok(());
+            } else if let Some(cond) = int_cmp_cond(*op) {
+                let eff_cond = emit_int_cmp(asm, cond, *lhs, *rhs, const_ints, loc_of, slot_off);
+                asm.cset(rd, eff_cond);
+                store_loc(asm, dl, rd, slot_off);
+                return Ok(());
+            }
             let rl = load_loc(asm, loc_of(*lhs), T0, slot_off);
             let rr = load_loc(asm, loc_of(*rhs), T1, slot_off);
-            let rd = dst_loc_reg(dl, T0);
             match op {
                 PrimOp::Add => asm.add_reg(rd, rl, rr),
                 PrimOp::Sub => asm.sub_reg(rd, rl, rr),
@@ -3713,7 +3941,15 @@ where
             if rs != 0 {
                 asm.mov_reg(0, rs);
             }
+            let slow = asm.new_label();
+            let done = asm.new_label();
+            asm.cbz_label(0, slow);
+            asm.ldrw_base(T0, 0, 0);
+            asm.cmp_imm12(T0, 1);
+            asm.b_cond_label(Cond::Eq, done);
+            asm.bind(slow);
             asm.bl_sym("__mimoid_drop_reuse");
+            asm.bind(done);
             store_loc(asm, loc_of(*dst_token), 0, slot_off);
         }
         SsaInst::AllocReuse {
@@ -4219,6 +4455,8 @@ fn emit_ssa_term<F, L>(
     bb_idx: usize,
     bb_insts_len: usize,
     term: &SsaTerm,
+    fused_cmp: Option<(PrimOp, VReg, VReg)>,
+    const_ints: &BTreeMap<VReg, i64>,
     block_labels: &[usize],
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
@@ -4232,10 +4470,11 @@ where
     F: Fn(&str) -> String,
     L: Fn(VReg) -> RegLoc,
 {
+    let needs_edge_fuel = |target: usize| -> bool {
+        env.metering_active && (target <= bb_idx || env.opts.limits.metering == MeteringMode::Exact)
+    };
     let emit_edge_fuel = |asm: &mut ArmAsm, target: usize| {
-        if env.metering_active
-            && (target <= bb_idx || env.opts.limits.metering == MeteringMode::Exact)
-        {
+        if needs_edge_fuel(target) {
             let cost = if env.opts.limits.metering == MeteringMode::Exact {
                 (bb_insts_len as u64).max(1)
             } else {
@@ -4245,6 +4484,59 @@ where
             asm.bl_sym("__mimoid_consume_fuel");
             if let Some(bail) = bail_label {
                 asm.cbnz_label(0, bail);
+            }
+        }
+    };
+    let branch_has_moves = |target: BlockId, args: &[VReg]| -> bool {
+        let params = &func.blocks[target].params;
+        let pairs: Vec<(RegLoc, RegLoc)> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| (loc_of(params[i]), loc_of(*a)))
+            .collect();
+        !plan_parallel_copies(&pairs, T0).is_empty()
+    };
+    let emit_cond_jump = |asm: &mut ArmAsm, cond_vreg: VReg, jump_on_true: bool, lbl: usize| {
+        if let Some((op, lhs, rhs)) = fused_cmp {
+            let cond = int_cmp_cond(op).expect("verified int cmp op");
+            let eq_zero_vreg = if matches!(op, PrimOp::Eq | PrimOp::Ne) {
+                if const_ints.get(&rhs) == Some(&0) {
+                    Some(lhs)
+                } else if const_ints.get(&lhs) == Some(&0) {
+                    Some(rhs)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(v) = eq_zero_vreg {
+                let rv = load_loc(asm, loc_of(v), T0, slot_off);
+                let branch_if_zero = if op == PrimOp::Eq {
+                    jump_on_true
+                } else {
+                    !jump_on_true
+                };
+                if branch_if_zero {
+                    asm.cbz_label(rv, lbl);
+                } else {
+                    asm.cbnz_label(rv, lbl);
+                }
+            } else {
+                let eff_cond = emit_int_cmp(asm, cond, lhs, rhs, const_ints, loc_of, slot_off);
+                let branch_cond = if jump_on_true {
+                    eff_cond
+                } else {
+                    invert_cond(eff_cond)
+                };
+                asm.b_cond_label(branch_cond, lbl);
+            }
+        } else {
+            let rc = load_loc(asm, loc_of(cond_vreg), T0, slot_off);
+            if jump_on_true {
+                asm.cbnz_label(rc, lbl);
+            } else {
+                asm.cbz_label(rc, lbl);
             }
         }
     };
@@ -4294,7 +4586,9 @@ where
         SsaTerm::Br { target, args } => {
             emit_edge_fuel(asm, *target);
             emit_branch_assign(asm, func, *target, args, loc_of, slot_off, tmp_slot);
-            asm.b_label(block_labels[*target]);
+            if *target != bb_idx + 1 {
+                asm.b_label(block_labels[*target]);
+            }
         }
         SsaTerm::CondBr {
             cond,
@@ -4303,32 +4597,85 @@ where
             else_target,
             else_args,
         } => {
-            let rc = load_loc(asm, loc_of(*cond), T0, slot_off);
-            let else_lbl = asm.new_label();
-            asm.cbz_label(rc, else_lbl);
-            emit_edge_fuel(asm, *then_target);
-            emit_branch_assign(
-                asm,
-                func,
-                *then_target,
-                then_args,
-                loc_of,
-                slot_off,
-                tmp_slot,
-            );
-            asm.b_label(block_labels[*then_target]);
-            asm.bind(else_lbl);
-            emit_edge_fuel(asm, *else_target);
-            emit_branch_assign(
-                asm,
-                func,
-                *else_target,
-                else_args,
-                loc_of,
-                slot_off,
-                tmp_slot,
-            );
-            asm.b_label(block_labels[*else_target]);
+            let then_tramp =
+                needs_edge_fuel(*then_target) || branch_has_moves(*then_target, then_args);
+            let else_tramp =
+                needs_edge_fuel(*else_target) || branch_has_moves(*else_target, else_args);
+            match (then_tramp, else_tramp) {
+                (false, false) => {
+                    if *then_target == bb_idx + 1 && *else_target == bb_idx + 1 {
+                        // Both branches fall through cleanly to the next block.
+                    } else if *else_target == bb_idx + 1 {
+                        emit_cond_jump(asm, *cond, true, block_labels[*then_target]);
+                    } else if *then_target == bb_idx + 1 {
+                        emit_cond_jump(asm, *cond, false, block_labels[*else_target]);
+                    } else {
+                        emit_cond_jump(asm, *cond, true, block_labels[*then_target]);
+                        asm.b_label(block_labels[*else_target]);
+                    }
+                }
+                (false, true) => {
+                    emit_cond_jump(asm, *cond, true, block_labels[*then_target]);
+                    emit_edge_fuel(asm, *else_target);
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *else_target,
+                        else_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    if *else_target != bb_idx + 1 {
+                        asm.b_label(block_labels[*else_target]);
+                    }
+                }
+                (true, false) => {
+                    emit_cond_jump(asm, *cond, false, block_labels[*else_target]);
+                    emit_edge_fuel(asm, *then_target);
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *then_target,
+                        then_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    if *then_target != bb_idx + 1 {
+                        asm.b_label(block_labels[*then_target]);
+                    }
+                }
+                (true, true) => {
+                    let else_lbl = asm.new_label();
+                    emit_cond_jump(asm, *cond, false, else_lbl);
+                    emit_edge_fuel(asm, *then_target);
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *then_target,
+                        then_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    asm.b_label(block_labels[*then_target]);
+                    asm.bind(else_lbl);
+                    emit_edge_fuel(asm, *else_target);
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *else_target,
+                        else_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    if *else_target != bb_idx + 1 {
+                        asm.b_label(block_labels[*else_target]);
+                    }
+                }
+            }
         }
         SsaTerm::Trap => {
             if let Some(bail) = bail_label {

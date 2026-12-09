@@ -411,6 +411,7 @@ fn run_compile(args: &[String]) {
         }
     }
 
+    opts.emit_ir_dumps = dump_mcore || dump_mssa;
     let mut effective_opts = opts.clone();
     if linker_mode == LinkerMode::Mold {
         effective_opts.emit = EmitKind::Obj;

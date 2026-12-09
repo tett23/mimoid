@@ -27,6 +27,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Catalog of unneeded LLVM IR elements and required mimoid-specific optimizations](docs/research/llvm-ir-unneeded-elements.md) (in Japanese)
 - [Summary of mimoid design principles, IR inventory, implemented optimizations, and advantages over LLVM](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md) (in Japanese)
 - [Pass-rate report for the six-language E2E benchmark and OSS workloads](docs/research/six-language-e2e-pass-rates.md) (in Japanese)
+- [Profiler investigation and optimization candidates for Emet and mimoid](docs/research/emet-and-mimoid-profiler-optimization-candidates.md) (in Japanese)
 
 ## Target Languages and Approach
 
@@ -69,7 +70,7 @@ While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-featur
 ```sh
 cargo test --all-targets
 cargo test --locked --all-features --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick

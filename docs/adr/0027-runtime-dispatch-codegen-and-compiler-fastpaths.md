@@ -1,6 +1,6 @@
 # ADR 0027: 実行時ディスパッチ・分岐コード生成・Wasm アロケータ・CLI ダンプ抑止による高速化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -115,3 +115,12 @@ Wasm 側では、`node --cpu-prof` と `wasmtime --profile=guest`（100 us 間�
 
 - **`tett23/mimoid`（本リポジトリ）**：層 2 の CLI IR ダンプ抑止（候補 C1）と層 1 の実行時・コード生成高速化（候補 M1 から M4）を [ADR 0027](../adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md) として起票・実装する。候補 M5（CPS トランポリン確保統合）と候補 C2（シンボル整数インターン化）は次期最適化として切り離す。
 - **`tett23/emet`（別リポジトリ）**：`tett23/emet` 側では別作業が並行しているため作業ツリーへの競合を避け、本調査の候補 E1 から E4 を `tett23/emet` 側の次期最適化 ADR 候補として引き継ぐ構成とする。
+
+## [ADR 0027](../adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md) 実装後の実測結果
+
+[ADR 0027](../adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)（CLI ダンプ抑止、Native $O(1)$ ジャンプテーブル、AArch64 分岐融合と即値演算、FBIP `DropReuse` インライン高速経路、および Wasm サイズクラス別フリーリスト）の実装後（コミット前作業ツリー、`cargo test --all-features --all-targets` `127` 件通過）、プロファイルとベンチマークを再計測した。
+
+- **Native `__mimoid_dispatch`（`non_tail` `sample`）**：`_mimoid_dispatch` のトップオブスタックサンプル数は `637` サンプル（全体の約 47%）から `75` サンプル（約 5.2%）へ約 8.5 分の 1 に減少した。
+- **AArch64 `sum_loop` 逆アセンブリ（`otool -tvV`）**：ループ本体が 8 命令・3 分岐から 5 命令・2 分岐（`cbnz` + `sub #1` + `add` + `mov` + `b`）へ縮小し、`run_sum_loop` の実測時間も `8.2714` ms から最小 `6.6208` ms へ短縮した（なお `list_fbip` も `0.7764` ms → `0.4340` ms、`cyclic_ones` も `0.0422` ms → `0.0184` ms へ改善した一方、計測時ホストの `load averages` が `168.85` と高負荷だったため Wasm ループ等の一部壁時計時間はばらついた）。
+- **Wasm `non_tail` メモリ増分（`./scripts/run-benchmarks.sh`）**：初回確保 `mem_first` は `5,898,240` B から `1,966,080` B へ、5 反復累計 `mem_all` は `35,586,048` B から `11,862,016` B へちょうど 3.0 倍（66.7%）削減された（Wasm `non_tail` 実行時間も `5.5717` ms → `3.0465`〜`3.8879` ms）。
+- **CLI コンパイル命令数（`/usr/bin/time -l`、`300` 倍 `t1.mcor` → Wasm）**：`--dump-mcore --dump-mssa` 有効時 `3,405,852,647` 命令に対し、ダンプ指定なしの通常 CLI コンパイルは `2,716,292,207` 命令（`689.6` × 10^6 命令・`20.2%` 削減）へ減少した。
