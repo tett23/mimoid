@@ -176,3 +176,15 @@ GATE_NAMES="changes rust languages" sh -c 'printf "{\"changes\":{\"result\":\"su
 printf 'PASS ADR 0025 I5: gate passes when rust skipped and languages succeeds\n'
 assert_fail "ADR 0025 I5: gate fails when languages fails" \
   env GATE_NAMES="changes rust languages" sh -c 'printf "{\"changes\":{\"result\":\"success\"},\"rust\":{\"result\":\"skipped\"},\"languages\":{\"result\":\"failure\"}}\n" | sh "$1"' _ "$ci_dir/gate.sh"
+
+# ADR 0026 I5: fuzz/ CI filtering
+check_needs_build "ADR 0026 I5: fuzz/ only skips root rust build" "false" "fuzz/fuzz_targets/fuzz_mcore_binary.rs
+"
+check_needs_languages "ADR 0026 I5: fuzz/ only yields empty languages" "[]" "fuzz/fuzz_targets/fuzz_mcore_binary.rs
+"
+check_needs_build "ADR 0026 I5: mixed fuzz/ and src/json.rs triggers root build" "true" "fuzz/fuzz_targets/fuzz_json_and_emet_ast.rs
+src/json.rs
+"
+check_needs_languages "ADR 0026 I5: mixed fuzz/ and src/json.rs yields empty languages" "[]" "fuzz/fuzz_targets/fuzz_json_and_emet_ast.rs
+src/json.rs
+"

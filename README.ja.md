@@ -58,20 +58,22 @@ git config core.hooksPath .githooks
 ```
 
 pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。
-CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*`・`*.md` や `docs/` 配下）だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
+CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*`・`*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
-ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
+ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。さらに独立パッケージ `fuzz/` に対して `sh scripts/fuzz.sh --smoke 5` でカバレッジ駆動のスモークファジングを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
 他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
 さらに、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換でき、`--no-default-features` で JSON と Emet アダプタを除外し、`--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。
 
 ```sh
 cargo test --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016
+cargo test --locked --all-features --all-targets
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
+sh scripts/fuzz.sh --smoke 5
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 

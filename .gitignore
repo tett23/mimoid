@@ -1,4 +1,7 @@
 /target/
 languages/*/target/
 languages/.libpeghs/
+fuzz/target/
+fuzz/artifacts/
+fuzz/corpus/
 .DS_Store

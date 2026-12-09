@@ -1,0 +1,43 @@
+[package]
+name = "mimoid-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+libfuzzer-sys = "0.4"
+mimoid = { path = "..", features = ["emet-frontend", "c-abi"] }
+
+[[bin]]
+name = "fuzz_mcore_binary"
+path = "fuzz_targets/fuzz_mcore_binary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_mcore_structured"
+path = "fuzz_targets/fuzz_mcore_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_json_and_emet_ast"
+path = "fuzz_targets/fuzz_json_and_emet_ast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_c_abi"
+path = "fuzz_targets/fuzz_c_abi.rs"
+test = false
+doc = false
+bench = false

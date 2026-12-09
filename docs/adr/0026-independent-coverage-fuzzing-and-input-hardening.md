@@ -1,6 +1,6 @@
 # ADR 0026: 独立ファジングクレート（`fuzz/`）によるカバレッジ駆動ファジングと入力検証ハードニング
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
