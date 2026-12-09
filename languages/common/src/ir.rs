@@ -1,0 +1,553 @@
+//! Shared `FrontendCoreModule` builder utilities across the 6 language frontends.
+
+use mimoid::frontend_ir::{
+    CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
+    FrontendHandler, FrontendHostEffect, FrontendRecBinding, FrontendValType,
+    MCORE_IR_SCHEMA_VERSION_V2, PrimOp, Purity,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// FNV-1a canonical tag generator matching our validated cross-module `MCOR` conventions.
+#[must_use]
+pub fn ctor_hash(name: &str) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    1 + ((h & 0x0FFF_FFFF) % 90_000_000)
+}
+
+/// Sanitize a source identifier/path into a valid MCore symbol name.
+#[must_use]
+pub fn clean_sym(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '_' => out.push(ch),
+            '/' | '.' => out.push_str("__"),
+            '-' => out.push('_'),
+            '+' => out.push_str("_plus"),
+            '*' => out.push_str("_star"),
+            '<' => out.push_str("_lt"),
+            '>' => out.push_str("_gt"),
+            '=' => out.push_str("_eq"),
+            '!' => out.push_str("_bang"),
+            '~' => out.push_str("_tilde"),
+            '@' => out.push_str("_at_"),
+            '$' => out.push_str("_dlr_"),
+            '?' => out.push_str("_q"),
+            '(' => out.push_str("_lp_"),
+            ')' => out.push_str("_rp_"),
+            c => {
+                use std::fmt::Write;
+                let _ = write!(out, "_u{}_", c as u32);
+            }
+        }
+    }
+    if out.is_empty() {
+        return "_empty".to_owned();
+    }
+    if out.as_bytes()[0].is_ascii_digit() {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// Registry of constructors ensuring consistent `(tag, arity)` across functions and modules.
+#[derive(Debug, Default, Clone)]
+pub struct CtorRegistry {
+    pub ctors: BTreeMap<String, (u32, usize)>,
+}
+
+impl CtorRegistry {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register_fixed(&mut self, name: impl Into<String>, tag: u32, arity: usize) {
+        self.ctors.insert(name.into(), (tag, arity));
+    }
+
+    pub fn get_or_register(&mut self, name: &str, arity: usize) -> u32 {
+        if let Some(&(tag, old_ar)) = self.ctors.get(name) {
+            if arity > old_ar {
+                self.ctors.insert(name.to_owned(), (tag, arity));
+            }
+            tag
+        } else {
+            let tag = ctor_hash(name);
+            self.ctors.insert(name.to_owned(), (tag, arity));
+            tag
+        }
+    }
+
+    #[must_use]
+    pub fn into_frontend_ctors(self) -> Vec<FrontendCtor> {
+        self.ctors
+            .into_iter()
+            .map(|(name, (tag, arity))| FrontendCtor {
+                name,
+                tag,
+                arity,
+                field_names: (0..arity).map(|i| format!("f{i}")).collect(),
+                field_types: vec![FrontendValType::Unknown; arity],
+            })
+            .collect()
+    }
+}
+
+/// Standard `golem_host.rt_putstr` declaration used for stdout printing.
+#[must_use]
+pub fn rt_putstr_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_putstr".to_owned(),
+        params: vec![FrontendValType::HeapPtr],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_putstr".to_owned()),
+        metered: false,
+    }
+}
+
+/// Fresh temporary name generator.
+#[derive(Debug, Default, Clone)]
+pub struct Fresh {
+    next: usize,
+}
+
+impl Fresh {
+    #[must_use]
+    pub fn fresh(&mut self, prefix: &str) -> String {
+        let id = self.next;
+        self.next += 1;
+        format!("{prefix}_{id}")
+    }
+}
+
+#[must_use]
+pub fn var(name: impl Into<String>) -> FrontendExpr {
+    FrontendExpr::Var(name.into())
+}
+
+#[must_use]
+pub fn int(v: i64) -> FrontendExpr {
+    FrontendExpr::IntLit(v)
+}
+
+#[must_use]
+pub fn bool_lit(b: bool) -> FrontendExpr {
+    FrontendExpr::BoolLit(b)
+}
+
+#[must_use]
+pub fn float_lit(v: f64) -> FrontendExpr {
+    FrontendExpr::FloatLit(v)
+}
+
+#[must_use]
+pub fn str_lit(s: impl Into<String>) -> FrontendExpr {
+    FrontendExpr::StrLit(s.into())
+}
+
+#[must_use]
+pub fn unit() -> FrontendExpr {
+    FrontendExpr::UnitLit
+}
+
+#[must_use]
+pub fn let_in(name: impl Into<String>, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
+    FrontendExpr::Let {
+        name: name.into(),
+        value: Box::new(value),
+        body: Box::new(body),
+        purity: None,
+    }
+}
+
+#[must_use]
+pub fn let_rec(
+    bindings: Vec<(String, CycleMode, FrontendExpr)>,
+    body: FrontendExpr,
+) -> FrontendExpr {
+    FrontendExpr::LetRec {
+        bindings: bindings
+            .into_iter()
+            .map(|(name, cycle_mode, value)| FrontendRecBinding {
+                name,
+                cycle_mode,
+                value: Box::new(value),
+            })
+            .collect(),
+        body: Box::new(body),
+    }
+}
+
+#[must_use]
+pub fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::Prim { op, args }
+}
+
+#[must_use]
+pub fn if_else(cond: FrontendExpr, then_br: FrontendExpr, else_br: FrontendExpr) -> FrontendExpr {
+    FrontendExpr::If {
+        cond: Box::new(cond),
+        then_br: Box::new(then_br),
+        else_br: Box::new(else_br),
+    }
+}
+
+#[must_use]
+pub fn app(func: impl Into<String>, args: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::App {
+        func: func.into(),
+        args,
+        is_tail: false,
+    }
+}
+
+#[must_use]
+pub fn make_con(tag: u32, ctor_name: impl Into<String>, fields: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::MakeCon {
+        tag,
+        ctor_name: ctor_name.into(),
+        fields,
+    }
+}
+
+#[must_use]
+pub fn closure(func: impl Into<String>, captures: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::Closure {
+        func: func.into(),
+        captures,
+    }
+}
+
+#[must_use]
+pub fn call_closure(clo: FrontendExpr, args: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::CallClosure {
+        closure: Box::new(clo),
+        args,
+        is_tail: false,
+    }
+}
+
+#[must_use]
+pub fn case_expr(
+    scrutinee: FrontendExpr,
+    alts: Vec<FrontendAlt>,
+    default: Option<FrontendExpr>,
+) -> FrontendExpr {
+    FrontendExpr::Case {
+        scrutinee: Box::new(scrutinee),
+        alts,
+        default: default.map(Box::new),
+    }
+}
+
+#[must_use]
+pub fn join_expr(
+    name: impl Into<String>,
+    params: Vec<String>,
+    body: FrontendExpr,
+    cont: FrontendExpr,
+) -> FrontendExpr {
+    FrontendExpr::Join {
+        name: name.into(),
+        params,
+        body: Box::new(body),
+        cont: Box::new(cont),
+    }
+}
+
+#[must_use]
+pub fn jump_expr(name: impl Into<String>, args: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::Jump {
+        name: name.into(),
+        args,
+    }
+}
+
+#[must_use]
+pub fn perform(
+    eff: Option<String>,
+    op: impl Into<String>,
+    args: Vec<FrontendExpr>,
+) -> FrontendExpr {
+    FrontendExpr::Perform {
+        eff,
+        op: op.into(),
+        args,
+    }
+}
+
+#[must_use]
+pub fn rt_putstr(expr: FrontendExpr) -> FrontendExpr {
+    perform(None, "rt_putstr", vec![expr])
+}
+
+#[must_use]
+pub fn rt_println(expr: FrontendExpr, fresh: &mut Fresh) -> FrontendExpr {
+    let pv = fresh.fresh("_pr");
+    let_in(
+        pv,
+        rt_putstr(prim(PrimOp::Append, vec![expr, str_lit("\n")])),
+        unit(),
+    )
+}
+
+#[must_use]
+pub fn handle_expr(
+    body: FrontendExpr,
+    handlers: Vec<FrontendHandler>,
+    ret: Option<(String, Box<FrontendExpr>)>,
+) -> FrontendExpr {
+    FrontendExpr::Handle {
+        body: Box::new(body),
+        handlers,
+        ret,
+    }
+}
+
+#[must_use]
+pub fn while_loop(cond: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
+    FrontendExpr::While {
+        cond: Box::new(cond),
+        body: Box::new(body),
+    }
+}
+
+#[must_use]
+pub fn try_catch(
+    body: FrontendExpr,
+    catch_var: impl Into<String>,
+    handler: FrontendExpr,
+) -> FrontendExpr {
+    FrontendExpr::TryCatch {
+        body: Box::new(body),
+        catch_var: catch_var.into(),
+        handler: Box::new(handler),
+    }
+}
+
+#[must_use]
+pub fn throw_expr(val: FrontendExpr) -> FrontendExpr {
+    FrontendExpr::Throw(Box::new(val))
+}
+
+#[must_use]
+pub fn resume_expr(val: FrontendExpr) -> FrontendExpr {
+    FrontendExpr::Resume(Box::new(val))
+}
+
+#[must_use]
+pub fn simple_fn(
+    name: impl Into<String>,
+    is_pub: bool,
+    params: Vec<String>,
+    body: FrontendExpr,
+) -> FrontendFunc {
+    let n = params.len();
+    FrontendFunc {
+        name: name.into(),
+        is_pub,
+        params,
+        param_types: vec![FrontendValType::Unknown; n],
+        ret_type: FrontendValType::Unknown,
+        constraints: Vec::new(),
+        erased_params: BTreeSet::new(),
+        assumes: Vec::new(),
+        body,
+    }
+}
+
+/// Build `mimoid_entry() -> Scalar(0)` that invokes `entry_fn()` and discards its return value.
+#[must_use]
+pub fn make_mimoid_entry(entry_fn: &str) -> FrontendFunc {
+    FrontendFunc {
+        name: "mimoid_entry".to_owned(),
+        is_pub: true,
+        params: Vec::new(),
+        param_types: Vec::new(),
+        ret_type: FrontendValType::Unknown,
+        constraints: Vec::new(),
+        erased_params: BTreeSet::new(),
+        assumes: Vec::new(),
+        body: let_in("_entry_res", app(entry_fn, Vec::new()), int(0)),
+    }
+}
+
+/// Finalize a `FrontendCoreModule` (v2 schema, `rt_putstr` declared by default).
+#[must_use]
+pub fn make_module(
+    source_lang: &str,
+    ctors: CtorRegistry,
+    funcs: Vec<FrontendFunc>,
+) -> FrontendCoreModule {
+    FrontendCoreModule {
+        schema_version: MCORE_IR_SCHEMA_VERSION_V2,
+        source_lang: Some(source_lang.to_owned()),
+        ctors: ctors.into_frontend_ctors(),
+        builtins: Vec::new(),
+        host_effects: vec![rt_putstr_host_effect()],
+        funcs,
+    }
+}
+
+/// Unescape standard C/Haskell/ML string escapes inside quotes (`"..."` without surrounding quotes).
+#[must_use]
+pub fn unescape_string(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('\'') => out.push('\''),
+                Some('0') => out.push('\0'),
+                Some('x') => {
+                    let h: String = chars.by_ref().take(2).collect();
+                    if let Ok(v) = u8::from_str_radix(&h, 16) {
+                        out.push(v as char);
+                    }
+                }
+                Some(d) if d.is_ascii_digit() => {
+                    let rest: String = chars.by_ref().take(2).collect();
+                    let full = format!("{d}{rest}");
+                    if let Ok(v) = full.parse::<u8>() {
+                        out.push(v as char);
+                    }
+                }
+                Some(other) => out.push(other),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Unescape a single-quoted char literal (`'c'` or `'\n'`).
+#[must_use]
+pub fn parse_char_literal(raw: &str) -> i64 {
+    let inner = raw
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+        .unwrap_or(raw);
+    if let Some(rest) = inner.strip_prefix('\\') {
+        match rest.chars().next() {
+            Some('n') => 10,
+            Some('r') => 13,
+            Some('t') => 9,
+            Some('\\') => 92,
+            Some('\'') => 39,
+            Some('"') => 34,
+            Some('0') => 0,
+            Some('x') => i64::from_str_radix(&rest[1..], 16).unwrap_or(0),
+            Some(c) if c.is_ascii_digit() => rest.parse::<i64>().unwrap_or(0),
+            Some(c) => c as i64,
+            None => 0,
+        }
+    } else {
+        inner.chars().next().map_or(0, |c| c as i64)
+    }
+}
+
+/// Build an arbitrary-depth `PrimOp::StrByteAt`-based string->list converter helper if needed,
+/// using canonical ctor names `cons_ctor` (tag 2, arity 2) and `nil_ctor` (tag 1, arity 0).
+#[must_use]
+pub fn make_str_to_list_funcs(
+    fn_name: &str,
+    nil_ctor: &str,
+    nil_tag: u32,
+    cons_ctor: &str,
+    cons_tag: u32,
+) -> Vec<FrontendFunc> {
+    let helper = format!("{fn_name}_loop");
+    let loop_fn = simple_fn(
+        &helper,
+        false,
+        vec!["s".to_owned(), "i".to_owned(), "acc".to_owned()],
+        if_else(
+            prim(PrimOp::Lt, vec![var("i"), int(0)]),
+            var("acc"),
+            app(
+                &helper,
+                vec![
+                    var("s"),
+                    prim(PrimOp::Sub, vec![var("i"), int(1)]),
+                    make_con(
+                        cons_tag,
+                        cons_ctor,
+                        vec![
+                            prim(PrimOp::StrByteAt, vec![var("s"), var("i")]),
+                            var("acc"),
+                        ],
+                    ),
+                ],
+            ),
+        ),
+    );
+    let wrapper = simple_fn(
+        fn_name,
+        false,
+        vec!["s".to_owned()],
+        app(
+            &helper,
+            vec![
+                var("s"),
+                prim(
+                    PrimOp::Sub,
+                    vec![prim(PrimOp::StrLen, vec![var("s")]), int(1)],
+                ),
+                make_con(nil_tag, nil_ctor, Vec::new()),
+            ],
+        ),
+    );
+    vec![loop_fn, wrapper]
+}
+
+/// Build a canonical list-length helper (`list_len(xs, acc)`) using `cons_tag` and `nil_tag`.
+#[must_use]
+pub fn make_list_len_fn(
+    fn_name: &str,
+    nil_tag: u32,
+    nil_ctor: &str,
+    cons_tag: u32,
+    cons_ctor: &str,
+) -> FrontendFunc {
+    simple_fn(
+        fn_name,
+        false,
+        vec!["xs".to_owned(), "acc".to_owned()],
+        case_expr(
+            var("xs"),
+            vec![
+                FrontendAlt {
+                    tag: nil_tag,
+                    ctor_name: nil_ctor.to_owned(),
+                    bindings: Vec::new(),
+                    body: var("acc"),
+                },
+                FrontendAlt {
+                    tag: cons_tag,
+                    ctor_name: cons_ctor.to_owned(),
+                    bindings: vec!["_hd".to_owned(), "tl".to_owned()],
+                    body: app(
+                        fn_name,
+                        vec![var("tl"), prim(PrimOp::Add, vec![var("acc"), int(1)])],
+                    ),
+                },
+            ],
+            Some(var("acc")),
+        ),
+    )
+}

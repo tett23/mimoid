@@ -33,7 +33,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 The verified target languages are:
 
 - Emet (the functional language inside [tett23/golem](https://github.com/tett23/golem))
-- Haskell, Scala 3, OCaml 5, F# 8, Koka 3, and Idris 2 (E2E verified via `MCOR` static linking; see [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md))
+- Haskell, Scala 3, OCaml 5, F# 8, Koka 3, and Idris 2 (standalone `libpeghs`-based compiler projects under `languages/` and E2E verified via `MCOR` static linking; see [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md))
 
 For these languages, `mimoid` weakens support for mutability to maximize guarantees of purity and immutability, aiming for faster execution by reducing unnecessary branches and speculative execution.
 
@@ -61,7 +61,7 @@ The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to ver
 CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, gated by `changes` and `ci`) and skips Rust builds and tests when changes touch only `docs/` (excluding build or test inputs) or root Markdown and documentation files.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
-Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
+Build and run tests with Cargo, build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`, or build the six standalone `libpeghs`-based language compilers under `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` via `sh scripts/build-languages.sh`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
 Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, statically link multiple `MCOR` modules via `mimoid link` or `mimoid compile --link-mcor`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `link_frontend_modules`, `link_mcore_binaries`, `compile_mcore_binary`, `compile_mcore_binaries`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
 While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.

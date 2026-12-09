@@ -1,0 +1,10 @@
+[package]
+name = "mimoid-scala3"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+mimoid = { path = "../.." }
+mimoid-lang-common = { path = "../common" }

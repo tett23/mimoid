@@ -1,0 +1,30 @@
+#!/bin/sh
+# Build reproducible per-language Rust compiler projects under languages/ (ADR 0023).
+set -eu
+
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
+
+sh "$script_dir/fetch-libpeghs.sh"
+libpeghs_dir=${LIBPEGHS_DIR:-"${LIBPEGHS_CACHE_DIR:-$repo_root/languages/.libpeghs/0.1.0-rc10}"}
+
+langs="haskell scala3 ocaml fsharp koka idris2"
+if [ "$#" -gt 0 ]; then
+  langs="$*"
+fi
+
+for lang in $langs; do
+  manifest="$repo_root/languages/$lang/Cargo.toml"
+  if [ ! -f "$manifest" ]; then
+    echo "error: missing language crate manifest '$manifest'" >&2
+    exit 1
+  fi
+  echo "=== Building languages/$lang ==="
+  LIBPEGHS_DIR="$libpeghs_dir" CARGO_INCREMENTAL=0 \
+    cargo build --release --manifest-path "$manifest"
+done
+
+echo "All language compilers built successfully:"
+for lang in $langs; do
+  ls -lh "$repo_root/languages/$lang/target/release"/mimoid-* 2>/dev/null || true
+done

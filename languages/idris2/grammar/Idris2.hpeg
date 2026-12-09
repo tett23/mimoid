@@ -1,0 +1,881 @@
+# Idris 2 (v0.8.0) の文法。ADR 0114 と ADR 0119 の適合性テストに使う。
+# 規則は src/Idris/Parser.idr と src/Parser/Rule/Source.idr を、できるだけ同じ名前で写す。
+# 字句は src/Parser/Lexer/Source.idr と src/Parser/Lexer/Common.idr に合わせる。
+#
+# 字句の規則は後ろの空白とコメント (Sp) を読む。そのため、規則の境目の _col は、
+# 次の字句の列であり、Idris の column と同じ値になる。
+#
+# 字下げ: 引数 i は、今の塊の要素の始まりの列 (IndentInfo) である。
+#   Cont(i)   continue: 入力の終わりでも where でもなく、次の字句が i より右にある。
+#   AtEnd(i)  atEnd: 入力の終わり、終わりの記号、または次の字句が i より右にない。
+# 塊 (block) は、要素の種類 k と、塊の字下げ c を Int で渡す。
+#   要素は c と同じ列から始まる。';' の後の要素は c 以上の列から始まる。
+# 式の ParseOpts は q で渡す。0: pdef、1: pnowith、2: plhs、3: pnoeq pdef。
+#   '=' を読めるのは q <= 1、'|' の with の引数を読めるのは q == 0 と q == 3 である。
+# 演算子の式は、演算子と項の平らな並びとして読む。結合性は読まない。
+%module Conformance.Idris2.Parser
+%syntax
+%token Ws
+%token Comment
+%token DocCommentTok
+%token IdentTok
+%token QIdentTok
+%token NsDoTok
+%token DotIdentTok
+%token HoleTok
+%token CgTok
+%token NumberTok
+%token CharTok
+%token SymTok
+%trivia Ws
+%trivia Comment
+%inline Sp
+%inline Cont
+%inline AtEnd
+%inline AtEndIndent
+%inline Hashes
+%inline EOI
+%inline Item
+%inline Rest
+%inline AfterSemi
+%inline Entries
+%inline Entries1
+%inline BItem
+%inline BRest
+%inline BraceEntries
+%inline Clause
+%inline WithArgs
+
+# プログラム ------------------------------------------------------------------
+Prog <- Sp ProgHdr Block(0) EOI
+
+ProgHdr <- Doc? (Kw<'module'> NamespaceId)? Block(1)
+
+Import(i :: Int) :: ()
+Import <- Kw<'import'> Kw<'public'>? NamespaceId (ExactIdent<'as'> NamespaceId)? AtEnd(i)
+
+# 塊 ------------------------------------------------------------------------------
+# 要素の種類 k: 0 topDecl、1 import_、2 caseAlt、3 doAct、4 letBlock、5 patAlt、
+# 6 expr pdef、7 データ構成子の tyDecls、8 fieldDecl、100 + n は with の引数が n 個の clause。
+Item(k :: Int, c :: Int) :: ()
+Item <- &{ k == 0 } TopDecl(c)
+      / &{ k == 1 } Import(c)
+      / &{ k == 2 } CaseAlt(c)
+      / &{ k == 3 } DoAct(c)
+      / &{ k == 4 } LetBlock(c)
+      / &{ k == 5 } PatAlt(c)
+      / &{ k == 6 } Expr(0, c)
+      / &{ k == 7 } ConDecl(c)
+      / &{ k == 8 } FieldDecl(c)
+      / &{ k >= 500 } Clause(k - 500, 4, c)
+      / &{ k >= 400 } Clause(k - 400, 3, c)
+      / &{ k >= 300 } Clause(k - 300, 2, c)
+      / &{ k >= 200 } Clause(k - 200, 1, c)
+      / &{ k >= 100 } Clause(k - 100, 0, c)
+
+# block: '{' と '}' で囲む塊か、最初の要素の列を字下げとする塊。空でもよい。
+Block(k :: Int) :: ()
+Block <- LBrace BraceEntries(k) RBrace
+       / Entries(k, _col)
+
+# blockAfter: 字下げが m より右のときだけ要素を読む。
+BlockAfter(m :: Int, k :: Int) :: ()
+BlockAfter <- LBrace BraceEntries(k) RBrace
+            / &{ _col <= m }
+            / Entries(k, _col)
+
+NonEmptyBlock(k :: Int) :: ()
+NonEmptyBlock <- LBrace BItem(k, _col) RBrace
+               / Entries1(k, _col)
+
+NonEmptyBlockAfter(m :: Int, k :: Int) :: ()
+NonEmptyBlockAfter <- LBrace BItem(k, _col) RBrace
+                    / &{ _col > m } Entries1(k, _col)
+
+# AtPos c の要素の並び
+Entries(k :: Int, c :: Int) :: ()
+Entries <- &{ _col == c } Item(k, c) Rest(k, c)
+         / ''
+
+Entries1(k :: Int, c :: Int) :: ()
+Entries1 <- Item(k, c) Rest(k, c)
+
+# terminator: ';' の後は AfterPos c、そうでなければ AtPos c。
+Rest(k :: Int, c :: Int) :: ()
+Rest <- Semi AfterSemi(k, c)
+      / &{ _col == c } Item(k, c) Rest(k, c)
+      / ''
+
+AfterSemi(k :: Int, c :: Int) :: ()
+AfterSemi <- &{ _col >= c } Item(k, _col) Rest(k, c)
+           / ''
+
+# AnyIndent の要素の並び。s は前の要素の始まりの列。
+BraceEntries(k :: Int) :: ()
+BraceEntries <- BItem(k, _col)
+              / ''
+
+BItem(k :: Int, s :: Int) :: ()
+BItem <- Item(k, s) BRest(k, s)
+
+BRest(k :: Int, s :: Int) :: ()
+BRest <- Semi BraceEntries(k)
+       / &{ _col <= s } BItem(k, _col)
+       / ''
+
+# 字下げの判定 --------------------------------------------------------------------
+Cont(i :: Int) :: ()
+Cont <- !EOI !Kw<'where'> &{ _col > i }
+
+AtEnd(i :: Int) :: ()
+AtEnd <- EOI
+       / &Terminator
+       / &{ _col <= i }
+
+AtEndIndent(i :: Int) :: ()
+AtEndIndent <- EOI
+             / &{ _col <= i }
+
+Terminator <- Comma / RBrack / Semi / RBrace / RParen / Sym<'|'> / Sym<'**'>
+            / Kw<'in'> / Kw<'then'> / Kw<'else'> / Kw<'where'>
+
+# commitKeyword: 字句の前と後で continue を確かめる。
+ContKw<w>(i :: Int) :: ()
+ContKw<w> <- Cont(i) w !IdChar Sp Cont(i)
+
+# 宣言 ----------------------------------------------------------------------------
+TopDecl(i :: Int) :: ()
+TopDecl <- !ReservedIdent
+           ( DataDecl(i)
+           / LocalClaim(i)
+           / Directive(i)
+           / ImplDecl(i)
+           / Definition(i)
+           / FixDecl
+           / IfaceDecl(i)
+           / RecordDecl(i)
+           / NamespaceDecl
+           / FailDecls(i)
+           / MutualDecls
+           / ParamDecls(i)
+           / UsingDecls(i)
+           / BuiltinDecl
+           / RunElabDecl(i)
+           / TransformDecl(i)
+           / CgDirectiveDecl )
+
+# データ型
+DataDecl(i :: Int) :: ()
+DataDecl <- Doc? DataVisOpt DataDeclBody(_col, i)
+
+DataVisOpt <- VisOption TotalityOpt?
+            / TotalityOpt VisOption?
+            / ''
+
+DataDeclBody(col :: Int, i :: Int) :: ()
+DataDeclBody <- Kw<'data'> DataTypeName (SimpleData(i) / GadtData(col, i))
+
+SimpleData(i :: Int) :: ()
+SimpleData <- Name* Sym<'='> SimpleCon(i) (Sym<'|'> SimpleCon(i))*
+
+SimpleCon(i :: Int) :: ()
+SimpleCon <- Doc? DataConstructorName ArgExpr(2, i)* AtEnd(i)
+
+GadtData(col :: Int, i :: Int) :: ()
+GadtData <- Sym<':'> TypeExpr(0, i) (AtEndIndent(i) / DataWhere(col))
+          / DataWhere(col)
+
+DataWhere(col :: Int) :: ()
+DataWhere <- Kw<'where'> DataOpts BlockAfter(col, 7)
+
+DataOpts <- (LBrack DataOpt (Comma DataOpt)* RBrack)?
+
+DataOpt <- ExactIdent<'noHints'> / ExactIdent<'uniqueSearch'> / ExactIdent<'search'> Name+
+         / ExactIdent<'external'> / ExactIdent<'noNewtype'>
+
+# tyDecls (データ構成子)
+ConDecl(i :: Int) :: ()
+ConDecl <- Doc? DataConstructorName (Comma Doc? DataConstructorName)* Sym<':'> TypeExpr(0, i) AtEnd(i)
+
+# 型の宣言
+LocalClaim(i :: Int) :: ()
+LocalClaim <- Doc? VisOpt(i)* Multiplicity TyDecls(i)
+
+TyDecls(i :: Int) :: ()
+TyDecls <- Doc? Name (Comma Doc? Name)* Sym<':'> TypeExpr(0, i) AtEnd(i)
+
+VisOption <- Kw<'public'> Kw<'export'> / Kw<'export'> / Kw<'private'>
+
+TotalityOpt <- Kw<'partial'> / Kw<'total'> / Kw<'covering'>
+
+VisOpt(i :: Int) :: ()
+VisOpt <- VisOption / TotalityOpt / FnDirectOpt(i)
+
+FnDirectOpt(i :: Int) :: ()
+FnDirectOpt <- P<'hint'> / P<'globalhint'> / P<'defaulthint'> / P<'inline'> / P<'unsafe'>
+             / P<'noinline'> / P<'deprecate'> / P<'tcinline'> / P<'extern'> / P<'macro'>
+             / P<'spec'> (Name (Comma Name)*)?
+             / P<'foreign'> Block(6)
+             / P<'export'> Block(6)
+             / P<'nomangle'> Block(6)
+
+# 指示
+Directive(i :: Int) :: ()
+Directive <- P<'hide'> (FixityNS / Name) AtEnd(i)
+           / P<'unhide'> Name AtEnd(i)
+           / P<'foreign_impl'> Name Block(6) AtEnd(i)
+           / P<'logging'> LogLevel AtEnd(i)
+           / P<'auto_lazy'> OnOff AtEnd(i)
+           / P<'unbound_implicits'> OnOff AtEnd(i)
+           / P<'prefix_record_projections'> OnOff AtEnd(i)
+           / P<'totality_depth'> IntLit AtEnd(i)
+           / P<'ambiguity_depth'> IntLit AtEnd(i)
+           / P<'auto_implicit_depth'> IntLit AtEnd(i)
+           / P<'nf_metavar_threshold'> IntLit AtEnd(i)
+           / P<'search_timeout'> IntLit AtEnd(i)
+           / P<'pair'> Name Name Name AtEnd(i)
+           / P<'rewrite'> Name Name AtEnd(i)
+           / P<'integerLit'> Name AtEnd(i)
+           / P<'stringLit'> Name AtEnd(i)
+           / P<'charLit'> Name AtEnd(i)
+           / P<'doubleLit'> Name AtEnd(i)
+           / P<'TTImpLit'> Name AtEnd(i)
+           / P<'nameLit'> Name AtEnd(i)
+           / P<'declsLit'> Name AtEnd(i)
+           / P<'name'> Name UserName (Comma UserName)* AtEnd(i)
+           / P<'start'> Expr(0, i) AtEnd(i)
+           / P<'allow_overloads'> Name AtEnd(i)
+           / P<'language'> (ExactIdent<'ElabReflection'> / ExactIdent<'Borrowing'>) AtEnd(i)
+           / P<'default'> TotalityOpt AtEnd(i)
+
+FixityNS <- QIdent DotParen Operator RParen
+
+OnOff <- ExactIdent<'on'> / ExactIdent<'off'>
+
+LogLevel <- ExactIdent<'off'> / SimpleStr? IntLit
+
+# 実装
+ImplDecl(i :: Int) :: ()
+ImplDecl <- Doc? VisOpt(i)* ImplBody(_col, i)
+
+ImplBody(col :: Int, i :: Int) :: ()
+ImplBody <- Kw<'implementation'>? (LBrack Name RBrack)? ImplBinds(i) Constraints(i) Name
+            (Cont(i) SimpleExpr(i))* (Kw<'using'> Name+)? (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+ImplBinds(i :: Int) :: ()
+ImplBinds <- (LBrace (Kw<'default'> SimpleExpr(i))? PiBindListName(i) RBrace Sym<'->'>)*
+
+Constraints(i :: Int) :: ()
+Constraints <- AppExpr(0, i) Sym<'=>'> Constraints(i)
+             / LParen Name Sym<':'> TypeExpr(0, i) RParen Sym<'=>'> Constraints(i)
+             / ''
+
+# 定義
+Definition(i :: Int) :: ()
+Definition <- Clause(0, 0, i)
+
+# n は with の引数の数、p は外側の節の with の引数の数。
+# 左辺が `_` だけのとき、外側の節の with の引数を引き継ぐので、書く引数は n - p 個になる。
+Clause(n :: Int, p :: Int, i :: Int) :: ()
+Clause <- ClauseAt(n, p, _col, i)
+
+ClauseAt(n :: Int, p :: Int, col :: Int, i :: Int) :: ()
+ClauseAt <- WildLhs WithArgs(n - p, i) ParseRHS(n, col, i)
+          / !WildLhs OpExpr(2, i) WithArgs(n, i) ParseRHS(n, col, i)
+
+WildLhs <- Underscore &(Sym<'|'> / Sym<'='> / Kw<'with'> / Kw<'impossible'>)
+
+# with の引数の数は、外側の with の数と等しい。
+WithArgs(n :: Int, i :: Int) :: ()
+WithArgs <- &{ n == 0 } !Sym<'|'>
+          / &{ n > 0 } Sym<'|'> Expr(2, i) WithArgs(n - 1, i)
+
+ParseRHS(n :: Int, col :: Int, i :: Int) :: ()
+ParseRHS <- Sym<'='> Cont(i) TypeExpr(0, i) WhereBlock(col)? AtEnd(i)
+          / Kw<'with'> P<'syntactic'>* WithStart(n, col, i)
+          / Kw<'impossible'> AtEnd(i)
+
+# 中の節の符号は 100 * (n + 1) + (中の節の with の引数の数)。掛け算を使えないので n を数え上げる。
+WithStart(n :: Int, col :: Int, i :: Int) :: ()
+WithStart <- &{ n == 0 } WithProblems(101 + n, col, i)
+           / &{ n == 1 } WithProblems(201 + n, col, i)
+           / &{ n == 2 } WithProblems(301 + n, col, i)
+           / &{ n == 3 } WithProblems(401 + n, col, i)
+           / &{ n >= 4 } WithProblems(501 + n, col, i)
+
+# m は中の節の符号
+WithProblems(m :: Int, col :: Int, i :: Int) :: ()
+WithProblems <- WithProblem(i) ( Sym<'|'> WithProblems(m + 1, col, i)
+                               / NonEmptyBlockAfter(col, m) )
+
+WithProblem(i :: Int) :: ()
+WithProblem <- Multiplicity LParen BracketedExpr(i) (Kw<'proof'> Multiplicity UserName)?
+
+WhereBlock(col :: Int) :: ()
+WhereBlock <- Kw<'where'> BlockAfter(col, 0)
+
+# 結合性
+FixDecl <- VisOption? (Kw<'autobind'> / Kw<'typebind'>)? Fix IntLit IOperator (Comma IOperator)*
+
+Fix <- Kw<'infixl'> / Kw<'infixr'> / Kw<'infix'> / Kw<'prefix'>
+
+# インターフェース
+IfaceDecl(i :: Int) :: ()
+IfaceDecl <- Doc? VisOption? IfaceBody(_col, i)
+
+IfaceBody(col :: Int, i :: Int) :: ()
+IfaceBody <- Kw<'interface'> Constraints(i) Name IfaceParam(i)*
+             (Sym<'|'> Name (Comma Name)*)? Kw<'where'> IfaceConstructor BlockAfter(col, 0)
+
+IfaceParam(i :: Int) :: ()
+IfaceParam <- LParen BasicMultiBinder(i) RParen
+            / Name
+
+BasicMultiBinder(i :: Int) :: ()
+BasicMultiBinder <- Multiplicity UserName (Comma UserName)* Sym<':'> TypeExpr(0, i)
+
+# レコード
+RecordDecl(i :: Int) :: ()
+RecordDecl <- Doc? DataVisOpt RecordBody(_col, i)
+
+RecordBody(col :: Int, i :: Int) :: ()
+RecordBody <- Kw<'record'> DataTypeName (Cont(i) RecordParam(i))*
+              ( AtEndIndent(i)
+              / Kw<'where'> DataOpts RecordBlock(col) )
+
+RecordParam(i :: Int) :: ()
+RecordParam <- TypedArg(i)
+             / UserName
+
+TypedArg(i :: Int) :: ()
+TypedArg <- LParen PiBindListName(i) RParen
+          / LBrace (Kw<'auto'> / Kw<'default'> SimpleExpr(i))? PiBindListName(i) RBrace
+
+# blockWithOptHeaderAfter: 最初の要素に constructor を書ける。
+RecordBlock(m :: Int) :: ()
+RecordBlock <- LBrace (RecordHeader(_col) / BraceEntries(8)) RBrace
+             / &{ _col <= m }
+             / RecordEntries(_col)
+
+RecordHeader(s :: Int) :: ()
+RecordHeader <- RecordConstructor AtEnd(s) BRest(8, s)
+
+RecordEntries(c :: Int) :: ()
+RecordEntries <- (RecordConstructor AtEnd(c) Semi?)? Entries(8, c)
+
+RecordConstructor <- Doc? ExactIdent<'constructor'> DataConstructorName
+
+# constructor の後に大文字の名前が無いときは、宣言の並びとして読み直さない (mustWork)。
+IfaceConstructor <- RecordConstructor / !(Doc? ExactIdent<'constructor'>)
+
+FieldDecl(i :: Int) :: ()
+FieldDecl <- Doc? LBrace (Kw<'auto'> / Kw<'default'> SimpleExpr(i))? FieldBody(i) RBrace AtEnd(i)
+           / Doc? FieldBody(i) AtEnd(i)
+
+FieldBody(i :: Int) :: ()
+FieldBody <- Multiplicity Name (Comma Name)* Sym<':'> TypeExpr(0, i)
+
+# 名前空間など
+NamespaceDecl <- Doc? NamespaceBody(_col)
+
+NamespaceBody(col :: Int) :: ()
+NamespaceBody <- Kw<'namespace'> NamespaceId BlockAfter(col, 0)
+
+FailDecls(i :: Int) :: ()
+FailDecls <- FailBody(_col)
+
+FailBody(col :: Int) :: ()
+FailBody <- Kw<'failing'> (StrLit(col))? NonEmptyBlockAfter(col, 0)
+
+MutualDecls <- MutualBody(_col)
+
+MutualBody(col :: Int) :: ()
+MutualBody <- Kw<'mutual'> NonEmptyBlockAfter(col, 0)
+
+ParamDecls(i :: Int) :: ()
+ParamDecls <- ParamBody(_col, i)
+
+ParamBody(col :: Int, i :: Int) :: ()
+ParamBody <- Kw<'parameters'> (TypedArg(i)+ / LParen PlainBinder(i) (Comma PlainBinder(i))* RParen)
+             NonEmptyBlockAfter(col, 0)
+
+PlainBinder(i :: Int) :: ()
+PlainBinder <- UserName Sym<':'> TypeExpr(0, i)
+
+UsingDecls(i :: Int) :: ()
+UsingDecls <- UsingBody(_col, i)
+
+UsingBody(col :: Int, i :: Int) :: ()
+UsingBody <- Kw<'using'> LParen (UsingItem(i) (Comma UsingItem(i))*)? RParen NonEmptyBlockAfter(col, 0)
+
+UsingItem(i :: Int) :: ()
+UsingItem <- (UserName Sym<':'>)? TypeExpr(0, i)
+
+BuiltinDecl <- P<'builtin'> (ExactIdent<'Natural'> / ExactIdent<'NaturalToInteger'> / ExactIdent<'IntegerToNatural'>) Name
+
+RunElabDecl(i :: Int) :: ()
+RunElabDecl <- P<'runElab'> Expr(1, i)
+
+TransformDecl(i :: Int) :: ()
+TransformDecl <- P<'transform'> SimpleStr Expr(2, i) Sym<'='> Expr(1, i)
+
+CgDirectiveDecl <- CgTok Sp
+
+# 式 --------------------------------------------------------------------------------
+Expr(q :: Int, i :: Int) :: ()
+Expr <- Let(i)
+      / Rewrite(i)
+      / P<'runElab'> Expr(0, i)
+      / OpExpr(q, i)
+
+TypeExpr(q :: Int, i :: Int) :: ()
+TypeExpr <- Binder(i)
+          / Expr(q, i) (Cont(i) BindSymbol TypeExpr(q, i))?
+
+BindSymbol <- Sym<'->'> / Sym<'=>'>
+
+Binder(i :: Int) :: ()
+Binder <- AutoImplicitPi(i)
+        / DefaultImplicitPi(i)
+        / Forall(i)
+        / ImplicitPi(i)
+        / AutobindOp(0, i)
+        / ExplicitPi(i)
+        / Lam(i)
+
+AutoImplicitPi(i :: Int) :: ()
+AutoImplicitPi <- LBrace Kw<'auto'> PiBindListName(i) RBrace Sym<'->'> TypeExpr(0, i)
+
+DefaultImplicitPi(i :: Int) :: ()
+DefaultImplicitPi <- LBrace Kw<'default'> SimpleExpr(i) PiBindListName(i) RBrace Sym<'->'> TypeExpr(0, i)
+
+Forall(i :: Int) :: ()
+Forall <- Kw<'forall'> UserName (Comma UserName)* Sym<'.'> TypeExpr(0, i)
+
+ImplicitPi(i :: Int) :: ()
+ImplicitPi <- LBrace PiBindListName(i) RBrace Sym<'->'> TypeExpr(0, i)
+
+ExplicitPi(i :: Int) :: ()
+ExplicitPi <- LParen PiBindListName(i) RParen BindSymbol TypeExpr(0, i)
+
+PiBindListName(i :: Int) :: ()
+PiBindListName <- Multiplicity BinderName (Comma BinderName)* Sym<':'> TypeExpr(0, i) AtEnd(i)
+
+BinderName <- UserName / Underscore
+
+OpExpr(q :: Int, i :: Int) :: ()
+OpExpr <- AutobindOp(q, i)
+        / OpExprBase(q, i)
+
+AutobindOp(q :: Int, i :: Int) :: ()
+AutobindOp <- LParen OpBinder(i) RParen Cont(i) IOperator Expr(q, i)
+
+OpBinder(i :: Int) :: ()
+OpBinder <- Expr(2, i) ( Sym<':'> TypeExpr(0, i) Sym<'<-'> Expr(0, i)
+                       / Sym<'<-'> Expr(0, i)
+                       / Sym<':'> TypeExpr(0, i) )
+
+OpExprBase(q :: Int, i :: Int) :: ()
+OpExprBase <- AppExpr(q, i) OpTail(q, i)?
+
+OpTail(q :: Int, i :: Int) :: ()
+OpTail <- &{ q <= 1 } Cont(i) Sym<'='> OpExprBase(q, i)
+        / Cont(i) Sym<'$'> TypeExpr(q, i)
+        / Cont(i) IOperator Expr(q, i)
+
+AppExpr(q :: Int, i :: Int) :: ()
+AppExpr <- Case(i)
+         / DoBlock(i)
+         / Lam(i)
+         / LazyExpr(i)
+         / If(i)
+         / With(i)
+         / SimpleExpr(i) ArgExpr(q, i)*
+         / IOperator Expr(0, i)
+
+ArgExpr(q :: Int, i :: Int) :: ()
+ArgExpr <- Cont(i) SimpleExpr(i)
+         / Cont(i) BraceArgs(i)
+         / &{ q == 0 } Cont(i) Sym<'|'> Expr(1, i)
+         / &{ q == 3 } Cont(i) Sym<'|'> Expr(2, i)
+
+BraceArgs(i :: Int) :: ()
+BraceArgs <- LBrace (NamedArg(i) (Comma NamedArg(i))* (Comma Underscore)?)? RBrace
+           / AtBrace TypeExpr(0, i) RBrace
+
+NamedArg(i :: Int) :: ()
+NamedArg <- SimpleNamedArg (Sym<'='> TypeExpr(0, i))?
+
+SimpleNamedArg <- UserName
+                / LParen Operator RParen
+
+With(i :: Int) :: ()
+With <- Kw<'with'> (Name / LBrack Name (Comma Name)* RBrack) Expr(0, i)
+
+Lam(i :: Int) :: ()
+Lam <- Sym<'\\'> ( Kw<'case'> NonEmptyBlock(2)
+                 / OpExpr(2, i) Kw<'impossible'>
+                 / BindList(i) Sym<'=>'> Cont(i) TypeExpr(0, i) )
+
+BindList(i :: Int) :: ()
+BindList <- BindItem(i) (Comma BindItem(i))*
+
+BindItem(i :: Int) :: ()
+BindItem <- Multiplicity SimpleExpr(i) (Sym<':'> OpExpr(0, i))?
+
+Let(i :: Int) :: ()
+Let <- Kw<'let'> NonEmptyBlock(4) ContKw<'in'>(i) TypeExpr(0, i)
+
+LetBlock(i :: Int) :: ()
+LetBlock <- LetBinder(i)
+          / TopDecl(i)
+
+LetBinder(i :: Int) :: ()
+LetBinder <- Multiplicity Expr(2, i) (Sym<':'> TypeExpr(3, i))? (Sym<'='> / Sym<':='>) TypeExpr(1, i) Block(5)
+
+Rewrite(i :: Int) :: ()
+Rewrite <- Kw<'rewrite'> Expr(0, i) ContKw<'in'>(i) TypeExpr(0, i)
+
+Case(i :: Int) :: ()
+Case <- FnDirectOpt(i)* Kw<'case'> Expr(0, i) ContKw<'of'>(i) Block(2)
+
+CaseAlt(i :: Int) :: ()
+CaseAlt <- OpExpr(2, i) CaseRHS(i)
+
+CaseRHS(i :: Int) :: ()
+CaseRHS <- Sym<'=>'> Cont(i) TypeExpr(0, i) AtEnd(i)
+         / Kw<'impossible'> AtEnd(i)
+
+PatAlt(i :: Int) :: ()
+PatAlt <- Sym<'|'> CaseAlt(i)
+
+If(i :: Int) :: ()
+If <- Kw<'if'> Expr(0, i) ContKw<'then'>(i) TypeExpr(0, i) ContKw<'else'>(i) TypeExpr(0, i) AtEnd(i)
+
+DoBlock(i :: Int) :: ()
+DoBlock <- Kw<'do'> Block(3)
+         / NsDo Block(3)
+
+DoAct(i :: Int) :: ()
+DoAct <- Multiplicity DoBindName (Sym<':'> TypeExpr(3, i))? Sym<'<-'> Expr(0, i) AtEnd(i)
+       / Kw<'let'> NonEmptyBlock(4) !Kw<'in'> AtEnd(i)
+       / Kw<'rewrite'> Expr(0, i) AtEnd(i)
+       / !Kw<'let'> Expr(2, i) ( AtEnd(i)
+                               / (Sym<':'> TypeExpr(3, i))? Sym<'<-'> Expr(1, i) Block(5) AtEnd(i) )
+
+# validPatternVar: 小文字で始まる名前か '_'
+DoBindName <- [a-z] IdChar* !('.' IdStartNormal) Sp
+            / Underscore
+
+LazyExpr(i :: Int) :: ()
+LazyExpr <- (ExactIdent<'Lazy'> / ExactIdent<'Inf'> / ExactIdent<'Delay'> / ExactIdent<'Force'>)
+            SimpleExpr(i) !(Cont(i) SimpleExpr(i))
+
+SimpleExpr(i :: Int) :: ()
+SimpleExpr <- SimplerExpr(i) PostfixProj*
+            / DebugInfo
+            / PostfixProj+
+
+PostfixProj <- DotIdentTok Sp
+
+SimplerExpr(i :: Int) :: ()
+SimplerExpr <- UserName Sym<'@'> SimpleExpr(i)
+             / IdiomOpen Expr(0, i) IdiomClose
+             / Atom
+             / Record(i)
+             / StrLit(i)
+             / DotParen TypeExpr(0, i) RParen
+             / QuoteParen TypeExpr(0, i) RParen
+             / QuoteBrace Name RBrace
+             / QuoteBrack NonEmptyBlock(0) RBrack
+             / Sym<'~'> SimplerExpr(i)
+             / LParen BracketedExpr(i)
+             / LSnoc SnocListExpr(i)
+             / LBrackGt ListExpr(i)
+             / LBrack ListExpr(i)
+             / Sym<'!'> SimpleExpr(i)
+             / P<'logging'> SimpleStr? IntLit Expr(0, i)
+             / Lam(i)
+
+Atom <- ExactIdent<'Type'>
+      / Name
+      / Constant
+      / Underscore
+      / Sym<'?'>
+      / HoleTok Sp
+      / P<'MkWorld'>
+      / P<'World'>
+      / P<'search'>
+
+Record(i :: Int) :: ()
+Record <- Kw<'record'> LBrace FieldUpdate(1, i) (Comma FieldUpdate(1, i))* RBrace
+        / LBrace FieldUpdate(0, i) (Comma FieldUpdate(0, i))* RBrace
+
+FieldUpdate(kw :: Int, i :: Int) :: ()
+FieldUpdate <- Name (PostfixProj / Sym<'->'> Name)*
+               (&{ kw == 1 } Sym<'='> / &{ kw == 0 } Sym<':='> / Sym<'$='>) TypeExpr(2, i)
+
+BracketedExpr(i :: Int) :: ()
+BracketedExpr <- IOperator Expr(0, i) Cont(i) RParen
+               / PostfixProj+ RParen
+               / Cont(i) RParen
+               / DPairType(i) RParen
+               / TypeExpr(0, i) ( Sym<'**'> (NestedDPair(i) / Expr(0, i)) RParen
+                                / IOperator RParen
+                                / Tuple(i) )
+               / NonEmptyTuple(i)
+
+Tuple(i :: Int) :: ()
+Tuple <- NonEmptyTuple(i)
+       / Cont(i) RParen
+
+NonEmptyTuple(i :: Int) :: ()
+NonEmptyTuple <- (Comma TypeExpr(0, i)?)+ Cont(i) RParen
+
+DPairType(i :: Int) :: ()
+DPairType <- UserName Sym<':'> TypeExpr(0, i) Sym<'**'> (NestedDPair(i) / TypeExpr(0, i))
+
+NestedDPair(i :: Int) :: ()
+NestedDPair <- DPairType(i)
+             / Expr(0, i) Sym<'**'> (NestedDPair(i) / Expr(0, i))
+
+ListExpr(i :: Int) :: ()
+ListExpr <- Expr(1, i) Sym<'|'> DoAct(i) (Comma DoAct(i))* RBrack
+          / RBrack
+          / Expr(0, i) (Comma Expr(0, i))? Sym<'..'> (RBrack / Expr(0, i) RBrack)
+          / Expr(0, i) (Comma Expr(0, i))* RBrack
+
+SnocListExpr(i :: Int) :: ()
+SnocListExpr <- (Expr(0, i) Comma)* Expr(0, i) RBrack
+              / RBrack
+
+IOperator <- Operator
+           / Backtick Name Backtick
+
+# 名前 ------------------------------------------------------------------------------
+# name: 括弧の演算子、名前空間つきの演算子、予約された名前でない名前
+Name <- LParen (Operator / PostfixProj) RParen
+      / CapQIdent DotParen (Operator / PostfixProj) RParen
+      / !ReservedIdent QIdent
+
+DataTypeName <- LParen (Operator / PostfixProj) RParen
+              / !ReservedIdent CapQIdent
+
+DataConstructorName <- LParen (Operator / PostfixProj) RParen
+                     / !ReservedIdent CapIdent
+
+UserName <- IdentTok Sp
+
+NamespaceId <- CapQIdent
+
+QIdent <- QIdentTok Sp
+
+CapQIdent <- &CapQIdentRaw QIdentTok Sp
+
+CapIdent <- &(CapStart IdChar* !('.' IdStartNormal)) IdentTok Sp
+
+NsDo <- NsDoTok Sp
+
+ReservedIdent <- ReservedName !IdChar !('.' IdStartNormal)
+
+ReservedName <- 'Type' / 'Integer' / 'Int8' / 'Int16' / 'Int32' / 'Int64' / 'Int'
+              / 'Bits8' / 'Bits16' / 'Bits32' / 'Bits64'
+              / 'String' / 'Char' / 'Double' / 'Lazy' / 'Inf' / 'Force' / 'Delay'
+
+Constant <- CharTok Sp
+          / NumberTok Sp
+          / PrimType Sp
+
+PrimType <- ('Integer' / 'Int8' / 'Int16' / 'Int32' / 'Int64' / 'Int'
+           / 'Bits8' / 'Bits16' / 'Bits32' / 'Bits64'
+           / 'String' / 'Char' / 'Double') !IdChar !('.' IdStartNormal)
+
+IntLit <- IntTok Sp
+
+Multiplicity <- [01] !NumberChar Sp
+              / ''
+
+SimpleStr <- '"' (!'"' !'\n' ('\\' . / .))* '"' Sp
+
+# 字句 ------------------------------------------------------------------------------
+EOI <- !.
+
+Sp <- (Ws / Comment)*
+
+Ws <- ([ \t\r\n] / '\u{B}' / '\u{C}' / '\u{A0}')+
+
+Comment <- LineComment / BlockComment
+
+LineComment <- '--' '-'* !'}' (!'\n' .)*
+
+BlockComment <- '{-' BlockItem* (BlockClose / !.)
+
+BlockClose <- '-'+ '}'
+
+BlockItem <- !BlockClose
+             ( BlockComment
+             / '--' (!'\n' .)*
+             / '"' ('\\' . / !'"' .)* '"'
+             / CharTok
+             / . )
+
+Doc <- (DocCommentTok Sp)+
+
+DocCommentTok <- '|||' (!'\n' .)*
+
+IdStartNormal <- [a-zA-Z_] / [\u{A1}-\u{10FFFF}]
+
+CapStart <- [A-Z] / [\u{A1}-\u{10FFFF}]
+
+IdChar <- [a-zA-Z0-9_'] / [\u{A1}-\u{10FFFF}]
+
+# namespacedIdent: 大文字で始まる部分の並びと、最後の部分
+NsIdentRaw <- CapStart IdChar* ('.' CapComp &'.')* ('.' IdStartNormal IdChar*)?
+
+CapComp <- ([A-Z_] / [\u{A1}-\u{10FFFF}]) IdChar*
+
+# 字句の Ident (予約語でなく、名前空間の無いもの)
+IdentTok <- !Keyword ( CapStart IdChar* !('.' IdStartNormal)
+                     / [a-z] IdChar* )
+
+# 字句の Ident か DotSepIdent (予約語でないもの)
+QIdentTok <- NsIdentRaw
+           / !Keyword [a-z] IdChar*
+
+CapQIdentRaw <- CapStart IdChar* ('.' CapComp &'.')* ('.' CapComp)? !IdChar
+
+NsDoTok <- CapStart IdChar* ('.' CapComp &'.')* '.do' !IdChar
+
+DotIdentTok <- '.' IdStartNormal IdChar*
+
+HoleTok <- '?' IdStartNormal IdChar*
+
+CgTok <- '%cg' ( [ \t]+ [a-zA-Z0-9]+ [ \t]* '{' (!'}' .)* '}'
+               / (!'\n' .)* )
+
+Keyword <- ( 'data' / 'module' / 'where' / 'let' / 'do' / 'record' / 'autobind' / 'auto' / 'default'
+           / 'implicit' / 'failing' / 'mutual' / 'namespace' / 'parameters' / 'with' / 'proof'
+           / 'impossible' / 'case' / 'of' / 'if' / 'then' / 'else' / 'forall' / 'rewrite'
+           / 'typebind' / 'using' / 'interface' / 'implementation' / 'open'
+           / 'import' / 'public' / 'export' / 'private' / 'infixl' / 'infixr' / 'infix'
+           / 'prefix' / 'total' / 'partial' / 'covering' / 'in' ) !IdChar
+
+Kw<w> :: ()
+Kw<w> <- w !IdChar Sp
+
+ExactIdent<w> :: ()
+ExactIdent<w> <- w !IdChar Sp
+
+P<w> :: ()
+P<w> <- PragmaTokOf<w> Sp
+
+PragmaTokOf<w> :: ()
+PragmaTokOf<w> <- '%' w !IdChar
+
+DebugInfo <- ('__LOC__' / '__FILE__' / '__LINE__' / '__COL__') Sp
+
+# 数
+NumberTok <- [0-9]+ '.' [0-9]+ ('e' [\-+]? [0-9]+)?
+           / IntTok
+
+IntTok <- '0b' [01]+ ('_' [01]+)*
+        / '0' [xX] HexDigit+ ('_' HexDigit+)*
+        / '0o' [0-7]+ ('_' [0-7]+)*
+        / [0-9]+ ('_' [0-9]+)*
+
+NumberChar <- [0-9_.xXbo]
+
+HexDigit <- [0-9a-fA-F]
+
+CharTok <- '\'' ( '\\' ( CtrlName / 'x' HexDigit+ / 'o' [0-7]+ / [0-9]+ / . ) / !'\'' . ) '\''
+
+CtrlName <- 'NUL' / 'SOH' / 'STX' / 'ETX' / 'EOT' / 'ENQ' / 'ACK' / 'BEL' / 'BS' / 'HT'
+          / 'LF' / 'VT' / 'FF' / 'CR' / 'SO' / 'SI' / 'DLE' / 'DC1' / 'DC2' / 'DC3'
+          / 'DC4' / 'NAK' / 'SYN' / 'ETB' / 'CAN' / 'EM' / 'SUB' / 'ESC' / 'FS' / 'GS'
+          / 'RS' / 'US' / 'SP' / 'DEL'
+
+# 文字列: 開きの '#' の数を n で数え、閉じの '#' を n == 0 まで減らして合わせる。
+StrLit(i :: Int) :: ()
+StrLit <- StrOpen(0, i) Sp
+
+StrOpen(n :: Int, i :: Int) :: ()
+StrOpen <- '#' StrOpen(n + 1, i)
+         / '"""' [ \t\r]* '\n' MultiBody(n, i)
+         / '"' SingleBody(n, i)
+
+Hashes(n :: Int) :: ()
+Hashes <- &{ n == 0 }
+        / '#' Hashes(n - 1)
+
+SingleBody(n :: Int, i :: Int) :: ()
+SingleBody <- (!SingleEnd(n) SinglePart(n, i))* SingleClose(n)
+
+SingleEnd(n :: Int) :: ()
+SingleEnd <- '"' Hashes(n)
+
+SingleClose(n :: Int) :: ()
+SingleClose <- '"' Hashes(n) !'"'
+
+SinglePart(n :: Int, i :: Int) :: ()
+SinglePart <- Interp(n, i)
+            / StrChunkS(n)
+
+StrChunkS(n :: Int) :: ()
+StrChunkS <- ( !Interp0(n) '\\' Hashes(n) .
+             / !'\n' !SingleEnd(n) !('\\' Hashes(n) '{') . )+
+
+Interp0(n :: Int) :: ()
+Interp0 <- '\\' Hashes(n) '{'
+
+Interp(n :: Int, i :: Int) :: ()
+Interp <- '\\' Hashes(n) '{' Sp Expr(0, i) '}'
+
+MultiBody(n :: Int, i :: Int) :: ()
+MultiBody <- (!MultiEnd(n) MultiPart(n, i))* MultiEnd(n)
+
+MultiEnd(n :: Int) :: ()
+MultiEnd <- '"""' Hashes(n)
+
+MultiPart(n :: Int, i :: Int) :: ()
+MultiPart <- Interp(n, i)
+           / StrChunkM(n)
+
+StrChunkM(n :: Int) :: ()
+StrChunkM <- ( !Interp0(n) '\\' Hashes(n) .
+             / !MultiEnd(n) !('\\' Hashes(n) '{') . )+
+
+# 記号 ------------------------------------------------------------------------------
+OpChar <- [:!#$%&*+./<=>?@\\^|\-~]
+
+# 記号の字句。ほかの字句 (コメント、穴、括弧、. で始まる名前、指示) が先に読むものを除く。
+SymTok <- !('--' '-'* !'}') !'|||' !('?' IdStartNormal) !('.' IdStartNormal) !'.(' !'.[|'
+          !'@{' !('%' IdStartNormal) OpChar+
+
+Sym<s> :: ()
+Sym<s> <- &SymTok s !OpChar Sp
+
+Reserved <- ( ':=' / '$=' / '|||' / '<-' / '->' / '=>' / '**' / '..'
+            / '%' / '\\' / ':' / '=' / '|' / '?' / '!' / '&' / '~' / '@' ) !OpChar
+
+Operator <- &SymTok !Reserved SymTok Sp
+
+LParen <- '(' Sp
+RParen <- ')' Sp
+LBrack <- '[' ![<>|] Sp
+LBrackGt <- '[>' Sp
+LSnoc <- '[<' Sp
+RBrack <- ']' Sp
+LBrace <- '{' !'-' Sp
+RBrace <- '}' Sp
+AtBrace <- '@{' Sp
+DotParen <- '.(' Sp
+QuoteParen <- '`(' Sp
+QuoteBrace <- '`{' Sp
+QuoteBrack <- '`[' Sp
+Backtick <- '`' ![({\[] Sp
+Comma <- ',' Sp
+Semi <- ';' Sp
+Underscore <- !DebugInfo '_' Sp
+IdiomOpen <- '[|' Sp
+           / NamespaceId '.[|' Sp
+IdiomClose <- '|]' Sp

@@ -1,0 +1,304 @@
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_ocaml::lower::compile_source;
+use std::path::Path;
+
+const LIB_ML: &str = r#"type tree = Leaf of int | Node of tree * tree
+let rec sum_tree = function
+  | Leaf x -> x
+  | Node (l, r) -> sum_tree l + sum_tree r
+
+let make_counter init =
+  let r = ref init in
+  fun d -> r := !r + d; !r
+
+let mut_loop n =
+  let a = Array.make n 0 in
+  let b = Bytes.make n '\000' in
+  let i = ref 0 in
+  while !i < n do
+    a.(!i) <- !i * 2;
+    Bytes.set b !i (Char.chr ((!i + 65) mod 127));
+    i := !i + 1
+  done;
+  a.(n - 1) + Char.code (Bytes.get b 0)
+"#;
+
+const MAIN_ML: &str = r#"exception Boom of int
+let rec eff_test n =
+  let open Effect in
+  let open Effect.Deep in
+  let module M = struct type _ Effect.t += Ask : int Effect.t end in
+  try_with (fun () ->
+    try
+      if n < 0 then raise (Boom 99)
+      else perform M.Ask + Lib_ml.sum_tree (Node (Leaf 10, Leaf n))
+    with Boom k -> k + 100
+  ) () {
+    effc = fun (type a) (eff : a Effect.t) ->
+      match eff with
+      | M.Ask -> Some (fun (k : (a, _) continuation) -> continue k 42)
+      | _ -> None
+  }
+
+let () =
+  let c = Lib_ml.make_counter 10 in
+  let r1 = c 5 in
+  let r2 = c 7 in
+  print_int r1; print_string " ";
+  print_int r2; print_string " ";
+  print_int (Lib_ml.mut_loop 10); print_string " ";
+  print_int (eff_test 5); print_string " ";
+  print_int (eff_test (-2)); print_newline ()
+"#;
+
+const RBSET_ML: &str = r#"type color = Red | Black
+type tree = Empty | Node of color * tree * int * int * tree
+
+let balance c l k v r =
+  match c, l, k, v, r with
+  | Black, Node (Red, Node (Red, a, xk, xv, b), yk, yv, c2), zk, zv, d
+  | Black, Node (Red, a, xk, xv, Node (Red, b, yk, yv, c2)), zk, zv, d
+  | Black, a, xk, xv, Node (Red, Node (Red, b, yk, yv, c2), zk, zv, d)
+  | Black, a, xk, xv, Node (Red, b, yk, yv, Node (Red, c2, zk, zv, d)) ->
+      Node (Red, Node (Black, a, xk, xv, b), yk, yv, Node (Black, c2, zk, zv, d))
+  | _ -> Node (c, l, k, v, r)
+
+let insert k v t =
+  let rec ins = function
+    | Empty -> Node (Red, Empty, k, v, Empty)
+    | Node (c, l, x, y, r) ->
+        if k < x then balance c (ins l) x y r
+        else if k > x then balance c l x y (ins r)
+        else Node (c, l, k, v, r)
+  in
+  match ins t with
+  | Empty -> Empty
+  | Node (_, l, x, y, r) -> Node (Black, l, x, y, r)
+
+let rec find_opt k = function
+  | Empty -> -1
+  | Node (_, l, x, y, r) ->
+      if k < x then find_opt k l
+      else if k > x then find_opt k r
+      else y
+
+let rec fold_sum acc f = function
+  | Empty -> acc
+  | Node (_, l, k, v, r) ->
+      let acc1 = fold_sum acc f l in
+      let acc2 = f acc1 k v in
+      fold_sum acc2 f r
+"#;
+
+const PARSER_ML: &str = r#"type state = { buf : bytes; len : int; pos : int }
+type 'a p_res = Ok of 'a * state | Err of int
+
+let make_state b n = { buf = b; len = n; pos = 0 }
+
+let peek s =
+  if s.pos < s.len then Char.code (Bytes.get s.buf s.pos) else -1
+
+let bind p f s =
+  match p s with
+  | Err e -> Err e
+  | Ok (a, s2) -> f a s2
+
+let map p f s =
+  match p s with
+  | Err e -> Err e
+  | Ok (a, s2) -> Ok (f a, s2)
+
+let or_else p1 p2 s =
+  match p1 s with
+  | Ok _ as r -> r
+  | Err _ -> p2 s
+
+let satisfy pred s =
+  let c = peek s in
+  if c >= 0 && pred c then Ok (c, { buf = s.buf; len = s.len; pos = s.pos + 1 })
+  else Err s.pos
+
+let rec skip_spaces s =
+  if peek s = 32 then skip_spaces { buf = s.buf; len = s.len; pos = s.pos + 1 }
+  else Ok (0, s)
+
+let token_char ch s =
+  bind skip_spaces (fun _ s1 -> satisfy (fun c -> c = ch) s1) s
+
+let parse_nat s =
+  bind skip_spaces (fun _ s0 ->
+    let rec digits acc count cur =
+      let c = peek cur in
+      if c >= 48 && c <= 57 then
+        digits (acc * 10 + (c - 48)) (count + 1) { buf = cur.buf; len = cur.len; pos = cur.pos + 1 }
+      else if count > 0 then Ok (acc, cur)
+      else Err cur.pos
+    in
+    digits 0 0 s0) s
+
+let rec parse_expr s =
+  let rec tail lhs cur =
+    match token_char 43 cur with
+    | Ok (_, cur1) ->
+        bind parse_term (fun rhs cur2 -> tail (lhs + rhs) cur2) cur1
+    | Err _ ->
+        match token_char 45 cur with
+        | Ok (_, cur1) ->
+            bind parse_term (fun rhs cur2 -> tail (lhs - rhs) cur2) cur1
+        | Err _ -> Ok (lhs, cur)
+  in
+  bind parse_term tail s
+
+and parse_term s =
+  let rec tail lhs cur =
+    match token_char 42 cur with
+    | Ok (_, cur1) ->
+        bind parse_factor (fun rhs cur2 -> tail (lhs * rhs) cur2) cur1
+    | Err _ -> Ok (lhs, cur)
+  in
+  bind parse_factor tail s
+
+and parse_factor s =
+  or_else parse_nat (fun cur ->
+    bind (token_char 40) (fun _ c1 ->
+      bind parse_expr (fun v c2 ->
+        map (token_char 41) (fun _ -> v) c2) c1) cur) s
+"#;
+
+const SUITE_ML: &str = r#"let rec check_queen col row dist qs =
+  match qs with
+  | [] -> true
+  | q :: rest ->
+      if q = col || q = col - dist || q = col + dist then false
+      else check_queen col row (dist + 1) rest
+
+let nqueens n =
+  let rec place row col qs acc =
+    if row = n then acc + 1
+    else if col = n then acc
+    else
+      let acc1 =
+        if check_queen col row 1 qs then place (row + 1) 0 (col :: qs) acc
+        else acc
+      in
+      place row (col + 1) qs acc1
+  in
+  place 0 0 [] 0
+
+let sqrt_newton x =
+  let rec iter g steps =
+    if steps = 0 then g
+    else iter ((g +. x /. g) *. 0.5) (steps - 1)
+  in
+  iter (x *. 0.5) 20
+
+let state_effect_prog init =
+  let open Effect in
+  let open Effect.Deep in
+  let module S = struct
+    type _ Effect.t += Get : int Effect.t | Put : int -> unit Effect.t
+  end in
+  let st = ref init in
+  let comp () =
+    let s0 = perform S.Get in
+    perform (S.Put (s0 + 10));
+    let s1 = perform S.Get in
+    perform (S.Put (s1 * 2));
+    perform S.Get + 7
+  in
+  match_with comp () {
+    retc = (fun x -> x * 2);
+    exnc = (fun e -> raise e);
+    effc = fun (type a) (eff : a Effect.t) ->
+      match eff with
+      | S.Get -> Some (fun (k : (a, int) continuation) -> let cur : int = !st in continue k cur)
+      | S.Put v -> Some (fun (k : (a, int) continuation) -> st := v; continue k ())
+      | _ -> None
+  }
+
+let eff_acc n =
+  let open Effect in
+  let open Effect.Deep in
+  let module E = struct type _ Effect.t += Emit : int -> int Effect.t end in
+  let acc = ref 0 in
+  let rec work i =
+    if i = 0 then !acc
+    else
+      let v = perform (E.Emit i) in
+      acc := !acc + v;
+      work (i - 1)
+  in
+  try_with work n {
+    effc = fun (type a) (eff : a Effect.t) ->
+      match eff with
+      | E.Emit k_in -> Some (fun (k : (a, _) continuation) -> continue k (k_in * k_in))
+      | _ -> None
+  }
+
+let build_expr_bytes () =
+  let codes = [| 40; 49; 50; 32; 43; 32; 51; 41; 32; 42; 32; 52; 32; 45; 32; 53 |] in
+  let n = 16 in
+  let b = Bytes.make n '\000' in
+  let i = ref 0 in
+  while !i < n do
+    Bytes.set b !i (Char.chr codes.(!i));
+    i := !i + 1
+  done;
+  (b, n)
+
+let () =
+  let t = ref Rbset_ml.Empty in
+  let i = ref 1 in
+  while !i <= 30 do
+    t := Rbset_ml.insert ((!i * 7) mod 30) (!i * 3) !t;
+    i := !i + 1
+  done;
+  let tree_sum = Rbset_ml.fold_sum 0 (fun acc k v -> acc + k + v) !t in
+  let found = Rbset_ml.find_opt 14 !t in
+  let missing = Rbset_ml.find_opt 999 !t in
+
+  let b, n = build_expr_bytes () in
+  let parse_val =
+    match Parser_ml.parse_expr (Parser_ml.make_state b n) with
+    | Parser_ml.Ok (v, _) -> v
+    | Parser_ml.Err pos -> -pos
+  in
+
+  let q8 = nqueens 8 in
+  let sq = int_of_float (sqrt_newton 2.0 *. 1000000.0) in
+  let ef = eff_acc 10 in
+  let st_eff = state_effect_prog 10 in
+
+  print_int tree_sum; print_string " ";
+  print_int found; print_string " ";
+  print_int missing; print_string " ";
+  print_int parse_val; print_string " ";
+  print_int q8; print_string " ";
+  print_int sq; print_string " ";
+  print_int ef; print_string " ";
+  print_int st_eff; print_newline ()
+"#;
+
+#[test]
+fn ocaml_rejects_invalid_syntax() {
+    let err = compile_source(Path::new("bad.ml"), "let x = + +", true)
+        .expect_err("must reject invalid OCaml syntax");
+    assert!(err.contains("syntax error"), "unexpected err: {err}");
+}
+
+#[test]
+fn ocaml_multi1_e2e() {
+    let main_m = compile_source(Path::new("main_ml.ml"), MAIN_ML, true).expect("compile main_ml");
+    let lib_m = compile_source(Path::new("lib_ml.ml"), LIB_ML, false).expect("compile lib_ml");
+    assert_e2e_wasm_and_native(&[main_m, lib_m], "15 22 83 57 199\n");
+}
+
+#[test]
+fn ocaml_suite_e2e() {
+    let main_m =
+        compile_source(Path::new("suite_ml.ml"), SUITE_ML, true).expect("compile suite_ml");
+    let rb_m = compile_source(Path::new("rbset_ml.ml"), RBSET_ML, false).expect("compile rbset_ml");
+    let pr_m =
+        compile_source(Path::new("parser_ml.ml"), PARSER_ML, false).expect("compile parser_ml");
+    assert_e2e_wasm_and_native(&[main_m, rb_m, pr_m], "1830 6 -1 55 92 1414213 385 94\n");
+}

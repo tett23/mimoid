@@ -1,0 +1,488 @@
+//! Shared pattern compilation, free-variable analysis, and Pratt/infix helpers
+//! used across the 6 language frontends in `languages/`.
+
+use crate::ir::{
+    Fresh, bool_lit, case_expr, closure, if_else, int, join_expr, jump_expr, let_in, prim,
+    simple_fn, str_lit, var,
+};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, FrontendFunc, PrimOp};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Collect free variables of `expr` excluding names in `bound`.
+pub fn collect_free_vars(
+    expr: &FrontendExpr,
+    bound: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    match expr {
+        FrontendExpr::Var(v) => {
+            if !bound.contains(v) {
+                out.insert(v.clone());
+            }
+        }
+        FrontendExpr::IntLit(_)
+        | FrontendExpr::BoolLit(_)
+        | FrontendExpr::StrLit(_)
+        | FrontendExpr::HostOpaqueLit { .. }
+        | FrontendExpr::BigIntLit { .. }
+        | FrontendExpr::FloatLit(_)
+        | FrontendExpr::UnitLit
+        | FrontendExpr::Erased => {}
+        FrontendExpr::Let {
+            name, value, body, ..
+        }
+        | FrontendExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            collect_free_vars(value, bound, out);
+            let mut b2 = bound.clone();
+            b2.insert(name.clone());
+            collect_free_vars(body, &b2, out);
+        }
+        FrontendExpr::LetRec { bindings, body } => {
+            let mut b2 = bound.clone();
+            for b in bindings {
+                b2.insert(b.name.clone());
+            }
+            for b in bindings {
+                collect_free_vars(&b.value, &b2, out);
+            }
+            collect_free_vars(body, &b2, out);
+        }
+        FrontendExpr::Force(e)
+        | FrontendExpr::Resume(e)
+        | FrontendExpr::Throw(e)
+        | FrontendExpr::Assume { body: e, .. } => collect_free_vars(e, bound, out),
+        FrontendExpr::Join {
+            params, body, cont, ..
+        } => {
+            collect_free_vars(cont, bound, out);
+            let mut b2 = bound.clone();
+            for p in params {
+                b2.insert(p.clone());
+            }
+            collect_free_vars(body, &b2, out);
+        }
+        FrontendExpr::Jump { args, .. }
+        | FrontendExpr::Prim { args, .. }
+        | FrontendExpr::MakeCon { fields: args, .. }
+        | FrontendExpr::App { args, .. }
+        | FrontendExpr::BuiltinCall { args, .. }
+        | FrontendExpr::Perform { args, .. } => {
+            for a in args {
+                collect_free_vars(a, bound, out);
+            }
+        }
+        FrontendExpr::Closure { captures, .. } => {
+            for c in captures {
+                collect_free_vars(c, bound, out);
+            }
+        }
+        FrontendExpr::CallClosure { closure, args, .. } => {
+            collect_free_vars(closure, bound, out);
+            for a in args {
+                collect_free_vars(a, bound, out);
+            }
+        }
+        FrontendExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_free_vars(cond, bound, out);
+            collect_free_vars(then_br, bound, out);
+            collect_free_vars(else_br, bound, out);
+        }
+        FrontendExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_free_vars(scrutinee, bound, out);
+            for alt in alts {
+                let mut b2 = bound.clone();
+                for bd in &alt.bindings {
+                    b2.insert(bd.clone());
+                }
+                collect_free_vars(&alt.body, &b2, out);
+            }
+            if let Some(d) = default {
+                collect_free_vars(d, bound, out);
+            }
+        }
+        FrontendExpr::While { cond, body } => {
+            collect_free_vars(cond, bound, out);
+            collect_free_vars(body, bound, out);
+        }
+        FrontendExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            collect_free_vars(body, bound, out);
+            let mut b2 = bound.clone();
+            b2.insert(catch_var.clone());
+            collect_free_vars(handler, &b2, out);
+        }
+        FrontendExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_free_vars(body, bound, out);
+            for h in handlers {
+                let mut b2 = bound.clone();
+                for p in &h.params {
+                    b2.insert(p.clone());
+                }
+                collect_free_vars(&h.body, &b2, out);
+            }
+            if let Some((rp, rb)) = ret {
+                let mut b2 = bound.clone();
+                b2.insert(rp.clone());
+                collect_free_vars(rb, &b2, out);
+            }
+        }
+    }
+}
+
+/// Lift an inline lambda into `funcs` capturing free variables from `outer_scope` (ordered deterministically).
+pub fn lift_lambda_with_caps(
+    prefix: &str,
+    params: Vec<String>,
+    body: FrontendExpr,
+    outer_scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+    funcs: &mut Vec<FrontendFunc>,
+    arities: &mut BTreeMap<String, usize>,
+) -> FrontendExpr {
+    let mut param_set: BTreeSet<String> = params.iter().cloned().collect();
+    let _ = &mut param_set;
+    let mut fv = BTreeSet::new();
+    collect_free_vars(&body, &param_set, &mut fv);
+    let caps: Vec<String> = fv.intersection(outer_scope).cloned().collect();
+    let lam_name = fresh.fresh(prefix);
+    let mut full_params = caps.clone();
+    full_params.extend(params);
+    arities.insert(lam_name.clone(), full_params.len());
+    funcs.push(simple_fn(&lam_name, false, full_params, body));
+    closure(lam_name, caps.into_iter().map(var).collect())
+}
+
+/// Generic nested pattern tree compiled into `Join`/`Jump`/`Case`/`If` chains.
+#[derive(Debug, Clone)]
+pub enum Pat {
+    Wild,
+    Var(String),
+    Int(i64),
+    Bool(bool),
+    Str(String),
+    Con {
+        ctor: String,
+        tag: u32,
+        args: Vec<Pat>,
+    },
+    As(String, Box<Pat>),
+    Or(Box<Pat>, Box<Pat>),
+}
+
+/// A compiled pattern arm: `(pattern, optional_guard_builder, body_builder)` where
+/// the closures receive `(env_with_pattern_bindings, scope_with_pattern_bindings, fresh)`.
+#[allow(clippy::type_complexity)]
+pub type PatArm<'a> = (
+    Pat,
+    Option<
+        Box<
+            dyn FnOnce(&BTreeMap<String, String>, &BTreeSet<String>, &mut Fresh) -> FrontendExpr
+                + 'a,
+        >,
+    >,
+    Box<dyn FnOnce(&BTreeMap<String, String>, &BTreeSet<String>, &mut Fresh) -> FrontendExpr + 'a>,
+);
+
+/// Compile sequential pattern match arms over variable `sv` with nested constructors, literals,
+/// guards, `As` bindings, and `Or` patterns using `Join` failure continuations.
+pub fn compile_pat_arms<'a>(
+    sv: &str,
+    mut arms: Vec<PatArm<'a>>,
+    env: &BTreeMap<String, String>,
+    scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+) -> FrontendExpr {
+    if arms.is_empty() {
+        return int(0);
+    }
+    let (pat, guard_opt, body_fn) = arms.remove(0);
+
+    // Unconditional wild/var with no guard needs no Join wrapper.
+    if guard_opt.is_none() {
+        match &pat {
+            Pat::Wild => return body_fn(env, scope, fresh),
+            Pat::Var(raw) => {
+                let vn = fresh.fresh("_pv");
+                let mut e2 = env.clone();
+                e2.insert(raw.clone(), vn.clone());
+                let mut s2 = scope.clone();
+                s2.insert(vn.clone());
+                return let_in(vn, var(sv), body_fn(&e2, &s2, fresh));
+            }
+            _ => {}
+        }
+    }
+
+    let fail_j = fresh.fresh("_mfj");
+    let fail_j_c = fail_j.clone();
+    let fail_body = compile_pat_arms(sv, arms, env, scope, fresh);
+    let on_fail = jump_expr(&fail_j, Vec::new());
+
+    let check = compile_single_pat(
+        sv,
+        &pat,
+        env,
+        scope,
+        fresh,
+        &on_fail,
+        Box::new(move |e2, s2, fr| {
+            let b_expr = body_fn(&e2, &s2, fr);
+            if let Some(g_fn) = guard_opt {
+                let g_expr = g_fn(&e2, &s2, fr);
+                if_else(g_expr, b_expr, jump_expr(&fail_j_c, Vec::new()))
+            } else {
+                b_expr
+            }
+        }),
+    );
+
+    join_expr(&fail_j, Vec::new(), fail_body, check)
+}
+
+#[allow(clippy::type_complexity)]
+fn compile_single_pat<'a>(
+    sv: &str,
+    pat: &Pat,
+    env: &BTreeMap<String, String>,
+    scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+    on_fail: &FrontendExpr,
+    cont: Box<
+        dyn FnOnce(BTreeMap<String, String>, BTreeSet<String>, &mut Fresh) -> FrontendExpr + 'a,
+    >,
+) -> FrontendExpr {
+    match pat {
+        Pat::Wild => cont(env.clone(), scope.clone(), fresh),
+        Pat::Var(raw) => {
+            let vn = fresh.fresh("_pv");
+            let mut e2 = env.clone();
+            e2.insert(raw.clone(), vn.clone());
+            let mut s2 = scope.clone();
+            s2.insert(vn.clone());
+            let_in(vn, var(sv), cont(e2, s2, fresh))
+        }
+        Pat::As(raw, inner) => {
+            let vn = fresh.fresh("_as");
+            let mut e2 = env.clone();
+            e2.insert(raw.clone(), vn.clone());
+            let mut s2 = scope.clone();
+            s2.insert(vn.clone());
+            let inner_expr = compile_single_pat(sv, inner, &e2, &s2, fresh, on_fail, cont);
+            let_in(vn, var(sv), inner_expr)
+        }
+        Pat::Int(n) => if_else(
+            prim(PrimOp::Eq, vec![var(sv), int(*n)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Bool(b) => if_else(
+            prim(PrimOp::Eq, vec![var(sv), bool_lit(*b)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Str(s) => if_else(
+            prim(PrimOp::StrEq, vec![var(sv), str_lit(s.clone())]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::Con { ctor, tag, args } => {
+            let mut binds = Vec::with_capacity(args.len());
+            for _ in args {
+                binds.push(fresh.fresh("_f"));
+            }
+            let alt_body = chain_field_pats(&binds, args, env, scope, fresh, on_fail, cont);
+            case_expr(
+                var(sv),
+                vec![FrontendAlt {
+                    tag: *tag,
+                    ctor_name: ctor.clone(),
+                    bindings: binds,
+                    body: alt_body,
+                }],
+                Some(on_fail.clone()),
+            )
+        }
+        Pat::Or(p1, p2) => {
+            let mid_j = fresh.fresh("_orj");
+            let e_c = env.clone();
+            let s_c = scope.clone();
+            let mut names = Vec::new();
+            collect_pat_names(p1, &mut names);
+            if names.is_empty() {
+                let mid1 = mid_j.clone();
+                let p2_expr = compile_single_pat(
+                    sv,
+                    p2,
+                    &e_c,
+                    &s_c,
+                    fresh,
+                    on_fail,
+                    Box::new(move |_, _, _| jump_expr(&mid1, Vec::new())),
+                );
+                let mid2 = mid_j.clone();
+                let p1_expr = compile_single_pat(
+                    sv,
+                    p1,
+                    env,
+                    scope,
+                    fresh,
+                    &p2_expr,
+                    Box::new(move |_, _, _| jump_expr(&mid2, Vec::new())),
+                );
+                join_expr(
+                    &mid_j,
+                    Vec::new(),
+                    cont(env.clone(), scope.clone(), fresh),
+                    p1_expr,
+                )
+            } else {
+                let j_params: Vec<String> = names.iter().map(|_| fresh.fresh("_oj")).collect();
+                let mut e_join = env.clone();
+                let mut s_join = scope.clone();
+                for (raw, jp) in names.iter().zip(j_params.iter()) {
+                    e_join.insert(raw.clone(), jp.clone());
+                    s_join.insert(jp.clone());
+                }
+                let mid_clone = mid_j.clone();
+                let names_1 = names.clone();
+                let p2_expr = compile_single_pat(
+                    sv,
+                    p2,
+                    env,
+                    scope,
+                    fresh,
+                    on_fail,
+                    Box::new(move |e2, _, _| {
+                        let args = names_1
+                            .iter()
+                            .map(|n| var(e2.get(n).cloned().unwrap_or_default()))
+                            .collect();
+                        jump_expr(&mid_clone, args)
+                    }),
+                );
+                let mid_clone2 = mid_j.clone();
+                let names_2 = names.clone();
+                let p1_expr = compile_single_pat(
+                    sv,
+                    p1,
+                    env,
+                    scope,
+                    fresh,
+                    &p2_expr,
+                    Box::new(move |e1, _, _| {
+                        let args = names_2
+                            .iter()
+                            .map(|n| var(e1.get(n).cloned().unwrap_or_default()))
+                            .collect();
+                        jump_expr(&mid_clone2, args)
+                    }),
+                );
+                join_expr(&mid_j, j_params, cont(e_join, s_join, fresh), p1_expr)
+            }
+        }
+    }
+}
+
+fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
+    match pat {
+        Pat::Var(n) => {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        Pat::As(n, inner) => {
+            if !out.contains(n) {
+                out.push(n.clone());
+            }
+            collect_pat_names(inner, out);
+        }
+        Pat::Con { args, .. } => {
+            for a in args {
+                collect_pat_names(a, out);
+            }
+        }
+        Pat::Or(a, _) => collect_pat_names(a, out),
+        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+    }
+}
+
+#[allow(clippy::type_complexity)]
+fn chain_field_pats<'a>(
+    binds: &[String],
+    pats: &[Pat],
+    env: &BTreeMap<String, String>,
+    scope: &BTreeSet<String>,
+    fresh: &mut Fresh,
+    on_fail: &FrontendExpr,
+    cont: Box<
+        dyn FnOnce(BTreeMap<String, String>, BTreeSet<String>, &mut Fresh) -> FrontendExpr + 'a,
+    >,
+) -> FrontendExpr {
+    if binds.is_empty() {
+        return cont(env.clone(), scope.clone(), fresh);
+    }
+    let fvar = binds[0].clone();
+    let fpat = pats[0].clone();
+    let rest_b = binds[1..].to_vec();
+    let rest_p = pats[1..].to_vec();
+    let on_fail_c = on_fail.clone();
+    let mut s_next = scope.clone();
+    s_next.insert(fvar.clone());
+
+    compile_single_pat(
+        &fvar,
+        &fpat,
+        env,
+        &s_next,
+        fresh,
+        on_fail,
+        Box::new(move |e2, s2, fr| {
+            chain_field_pats(&rest_b, &rest_p, &e2, &s2, fr, &on_fail_c, cont)
+        }),
+    )
+}
+
+/// Precedence-climbing helper for folding flat `(operand, (op, operand)*)` infix chains.
+/// `spec` returns `(precedence, is_right_assoc)` for an operator token.
+pub fn fold_infix<E>(
+    first: E,
+    rest: &[(String, E)],
+    min_prec: u8,
+    pos: &mut usize,
+    spec: &dyn Fn(&str) -> (u8, bool),
+    combine: &mut dyn FnMut(E, &str, E) -> E,
+) -> E
+where
+    E: Clone,
+{
+    let mut lhs = first;
+    while *pos < rest.len() {
+        let (ref op, ref rhs_atom) = rest[*pos];
+        let (prec, right_assoc) = spec(op);
+        if prec < min_prec {
+            break;
+        }
+        *pos += 1;
+        let next_min = if right_assoc { prec } else { prec + 1 };
+        let rhs = fold_infix(rhs_atom.clone(), rest, next_min, pos, spec, combine);
+        lhs = combine(lhs, op, rhs);
+    }
+    lhs
+}

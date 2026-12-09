@@ -1,0 +1,824 @@
+# Koka v3.2.9 の文法。ADR 0114 と ADR 0118 の適合性テストに使う。
+# 構文は参照実装の src/Syntax/Parse.hs を写し、規則の名前はできるだけ
+# doc/spec/grammar/parser.y に合わせる。字句は src/Syntax/Lexer.x に、
+# 波括弧とセミコロンを補う段は src/Syntax/Layout.hs (indentLayout) に合わせる。
+#
+# 字下げ (layout) の表し方:
+# - 多くの規則は、いま囲んでいる文脈の字下げ n (_col、0 から数える) を引数に取る。
+#   参照実装の文脈の字下げは 1 から数えるので、その 1 がこの文法の 0 に当たる。
+# - トークンは後ろの同じ行の空白 H を読む。改行は次の三つのどれかで読む。
+#   Cont(n): 続きの行。次の行の最初のトークンの _col が n 以上。
+#            前のトークンが「終わりの続き」(SE、EC) か、次のトークンが
+#            「始めの続き」(SE、SC) のときだけ読める (Layout.hs の isExprContinuation)。
+#   Semi(m): 文の区切り。次の行の最初のトークンの _col が m と等しく、始めの続きでない。
+#   LBraceI(n): 補う開き波括弧。次の行の最初のトークンの _col が n より大きく、
+#            始めの続きでない。新しい文脈の字下げは、その _col である。
+# - 補った波括弧の文脈は、字下げが m より小さい行か、入力の終わりで閉じる (ImplEnd)。
+# - 書いた波括弧 { の文脈の字下げは、次のトークンの _col で、n より大きい。
+%module Conformance.Koka.Parser
+%syntax
+%token Spaces
+%token Newline
+%token LineComment
+%token BlockComment
+%token LineDirective
+%trivia Spaces
+%trivia Newline
+%trivia LineComment
+%trivia BlockComment
+%trivia LineDirective
+%token VarIdTok
+%token ConTok
+%token IdOpTok
+%token WildcardTok
+%token IntLit
+%token FloatLit
+%token CharLit
+%token StringLit
+%token RawStringLit
+%token OpTok
+%inline H
+%inline NLWs
+%inline NLEnd
+%inline Cont
+
+# プログラム -----------------------------------------------------------------------
+Program <- Ws0 Semis(0)? (ModuleHead Semis(0)?)? ProgramBody(0) EndWs !.
+
+ModuleHead <- Kw<'module'> ModulePathTok
+
+ProgramBody(n :: Int) :: ()
+ProgramBody <- LBraceE(n) ProgramBodyE(_col)
+             / LBraceI(n) ProgramBodyI(_col)
+             / TopItems(n)
+
+ProgramBodyE(m :: Int) :: ()
+ProgramBodyE <- TopItems(m) RBrace
+
+ProgramBodyI(m :: Int) :: ()
+ProgramBodyI <- TopItems(m) ImplEnd(m)
+
+# importDecl、fixDecl、topdef の順に、それぞれセミコロンで区切って並べる
+TopItems(n :: Int) :: ()
+TopItems <- SemiList<ImportDecl(n)>(n) SemiList<FixityDecl(n)>(n) SemiList<TopDecl(n)>(n)
+
+# 区切りのある列 (Parse.hs の sepEndBy p semiColons1、前の many semiColon を含む)
+SemiList<p>(k :: Int) :: ()
+SemiList<p> <- Semis(k)? (p (Semis(k) p)* Semis(k)?)?
+
+ImportDecl(n :: Int) :: ()
+ImportDecl <- Visibility? Kw<'@open'>? Kw<'import'> ModulePathTok (SC<Eq>(n) ModulePathTok / ImportCondBraces(n))?
+
+ImportCondBraces(n :: Int) :: ()
+ImportCondBraces <- LBraceE(n) ImportCondE(_col) / LBraceI(n) ImportCondI(_col)
+
+ImportCondE(m :: Int) :: ()
+ImportCondE <- SemiList<ImportCond(m)>(m) RBrace
+
+ImportCondI(m :: Int) :: ()
+ImportCondI <- SemiList<ImportCond(m)>(m) ImplEnd(m)
+
+ImportCond(n :: Int) :: ()
+ImportCond <- TargetGuard(n) ModulePathTok
+
+ModulePathTok <- T<VarIdTok>
+
+Visibility <- Kw<'pub'> / Kw<'public'> / Kw<'private'>
+
+FixityDecl(n :: Int) :: ()
+FixityDecl <- Visibility? (Kw<'infixl'> / Kw<'infixr'> / Kw<'infix'>) T<IntLit> Identifier (SE<','>(n) Identifier)*
+
+TopDecl(n :: Int) :: ()
+TopDecl <- PureDecl(n)
+         / AliasDecl(n)
+         / TypeDecl(n)
+         / EffectDecl(n)
+         / ExternDecl(n)
+
+# 値と関数の宣言 -------------------------------------------------------------------
+PureDecl(n :: Int) :: ()
+PureDecl <- Visibility? InlineMod? (Kw<'val'> ValDecl(n) / TailFip Kw<'fun'> FunDecl(n))
+
+InlineMod <- Kw<'inline'> / Kw<'noinline'>
+
+TailFip <- Kw<'tail'>? (Kw<'fip'> FipAlloc? / Kw<'fbip'> FipAlloc?)?
+
+FipAlloc <- T<'('> (T<IntLit> / Kw<'n'>) T<')'>
+
+ValDecl(n :: Int) :: ()
+ValDecl <- Binder(n) SC<Eq>(n) BlockExpr(n)
+
+Binder(n :: Int) :: ()
+Binder <- QIdentifier TypeAnnot(n)?
+
+FunDecl(n :: Int) :: ()
+FunDecl <- SQuantifier(n)? QIdentifier FunDef(n) BodyExpr(n)
+
+FunDef(n :: Int) :: ()
+FunDef <- TypeParams(n)? Parameters(n) AnnotRes(n)?
+
+SQuantifier(n :: Int) :: ()
+SQuantifier <- Kw<'some'> EC<'('>(n) TBinders(n) SC<')'>(n)
+
+AnnotRes(n :: Int) :: ()
+AnnotRes <- SC<Colon>(n) TResult(n)
+
+TypeParams(n :: Int) :: ()
+TypeParams <- EC<Lt>(n) TBinders(n) SC<Gt>(n)
+
+Parameters(n :: Int) :: ()
+Parameters <- EC<'('>(n) (Parameter(n) (SE<','>(n) Parameter(n))*)? SC<')'>(n)
+
+Parameter(n :: Int) :: ()
+Parameter <- SE<Caret>(n)? (ParImplicit(n) / ParNormal(n))
+
+ParImplicit(n :: Int) :: ()
+ParImplicit <- SE<Dot>(n)? T<ImplicitName> TypeAnnotPar(n)?
+
+ImplicitName <- '?' ModPart* LowerRaw
+
+ParNormal(n :: Int) :: ()
+ParNormal <- PatAtom(n) TypeAnnotPar(n)? DefaultExpr(n)?
+
+DefaultExpr(n :: Int) :: ()
+DefaultExpr <- SC<Eq>(n) Expr(n)
+
+ParamId <- Identifier / T<WildcardTok>
+
+# 型の宣言 -------------------------------------------------------------------------
+AliasDecl(n :: Int) :: ()
+AliasDecl <- Visibility? Kw<'alias'> TypeId TypeKindParams(n)? SC<Eq>(n) PType(n)
+
+TypeDecl(n :: Int) :: ()
+TypeDecl <- DataTypeDecl(n) / StructDecl(n)
+
+DataTypeDecl(n :: Int) :: ()
+DataTypeDecl <- (Kw<'abstract'> / Visibility)? TypeDeclKind TypeName TypeKindParams(n)? ConBraces(n)?
+
+TypeName <- TypeId / !TypeVarName T<VarIdTok>
+
+TypeDeclKind <- (Kw<'div'> / Kw<'rec'> / Kw<'co'>) Kw<'type'>
+              / (Kw<'open'> / Kw<'extend'> / Kw<'value'> / Kw<'lazy'> TailFip / Kw<'reference'> / Kw<'ref'> / Kw<'heap'>)? Kw<'type'>
+
+StructDecl(n :: Int) :: ()
+StructDecl <- (Kw<'abstract'> / Visibility)? (Kw<'value'> / Kw<'reference'> / Kw<'ref'>)? Kw<'struct'> TypeId (EC<Lt>(n) TBinders(n) SC<Gt>(n))? ConPars(n)?
+
+TypeId <- T<'(' ','* ')'> / T<'[' ']'> / Kw<'ctx'> / !TypeVarName Identifier
+
+# 型変数の名前 (Lexeme.hs の isTypeVar)。型の名前と効果のラベルには使えない
+TypeVarName <- ModulePath? [a-z] [0-9]* !IdBodyChar
+
+TypeKindParams(n :: Int) :: ()
+TypeKindParams <- EC<Lt>(n) TBinders(n) SC<Gt>(n) KindAnnot(n)?
+                / KindAnnot(n)
+
+ConBraces(n :: Int) :: ()
+ConBraces <- LBraceE(n) ConBracesE(_col) / LBraceI(n) ConBracesI(_col)
+
+ConBracesE(m :: Int) :: ()
+ConBracesE <- SemiList<Constructor(m)>(m) RBrace
+
+ConBracesI(m :: Int) :: ()
+ConBracesI <- SemiList<Constructor(m)>(m) ImplEnd(m)
+
+Constructor(n :: Int) :: ()
+Constructor <- Visibility? Kw<'lazy'> TailFip Kw<'con'>? T<ConTok> TypeParams(n)? ConPars(n)? SC<Arrow>(n) BlockExpr(n)
+             / Visibility? Kw<'con'>? T<ConTok> TypeParams(n)? ConPars(n)?
+
+ConPars(n :: Int) :: ()
+ConPars <- ConParBraces(n)
+         / EC<'('>(n) (ConBinder(n) (SE<','>(n) ConBinder(n))*)? SC<')'>(n)
+
+ConParBraces(n :: Int) :: ()
+ConParBraces <- LBraceE(n) ConParE(_col) / LBraceI(n) ConParI(_col)
+
+ConParE(m :: Int) :: ()
+ConParE <- SemiList<ConBinder(m)>(m) RBrace
+
+ConParI(m :: Int) :: ()
+ConParI <- SemiList<ConBinder(m)>(m) ImplEnd(m)
+
+ConBinder(n :: Int) :: ()
+ConBinder <- Visibility? ParamType(n) DefaultExpr(n)?
+
+ParamType(n :: Int) :: ()
+ParamType <- ParamId? SC<Colon>(n) ParameterType(n)
+
+ParameterType(n :: Int) :: ()
+ParameterType <- T<'?'> PType(n) / PType(n)
+
+# 効果の宣言 -----------------------------------------------------------------------
+EffectDecl(n :: Int) :: ()
+EffectDecl <- (Visibility / Kw<'abstract'>)? Kw<'named'>? Kw<'scoped'>? Kw<'linear'>? (Kw<'div'> / Kw<'rec'>)? Kw<'effect'> EffectBody(n)
+
+EffectBody(n :: Int) :: ()
+EffectBody <- TypeId TypeKindParams(n)? (Kw<'in'> PType(n))? OpDeclBraces(n)
+            / TypeKindParams(n)? OpDecl(n)
+
+OpDeclBraces(n :: Int) :: ()
+OpDeclBraces <- LBraceE(n) OpDeclE(_col) / LBraceI(n) OpDeclI(_col)
+
+OpDeclE(m :: Int) :: ()
+OpDeclE <- SemiList<OpDecl(m)>(m) RBrace
+
+OpDeclI(m :: Int) :: ()
+OpDeclI <- SemiList<OpDecl(m)>(m) ImplEnd(m)
+
+OpDecl(n :: Int) :: ()
+OpDecl <- Visibility? Kw<'val'> Identifier SC<Colon>(n) TResult(n)
+        / Visibility? OpSortDecl Identifier TypeParams(n)? DeclParams(n) SC<Colon>(n) TResult(n)
+
+OpSortDecl <- Kw<'fun'> / Kw<'ctl'> / Kw<'control'> / Kw<'final'> Kw<'ctl'> / Kw<'except'> / Kw<'brk'>
+
+DeclParams(n :: Int) :: ()
+DeclParams <- EC<'('>(n) (DeclParam(n) (SE<','>(n) DeclParam(n))*)? SC<')'>(n)
+
+DeclParam(n :: Int) :: ()
+DeclParam <- SE<Caret>(n)? ParamType(n) DefaultExpr(n)?
+
+# 外部の宣言 -----------------------------------------------------------------------
+ExternDecl(n :: Int) :: ()
+ExternDecl <- Kw<'extern'> (Kw<'import'> / Kw<'include'>) ExternImport(n)
+            / Visibility? InlineMod? TailFip Kw<'extern'> QIdentifier ExternType(n) ExternBody(n)
+
+ExternType(n :: Int) :: ()
+ExternType <- SC<Colon>(n) PType(n)
+            / TypeParams(n)? DeclParams(n) SC<Colon>(n) TResult(n)
+
+ExternImport(n :: Int) :: ()
+ExternImport <- SC<Eq>(n) ExternImportEntry(n)
+              / ExtImpBraces(n)
+
+ExtImpBraces(n :: Int) :: ()
+ExtImpBraces <- LBraceE(n) ExtImpE(_col) / LBraceI(n) ExtImpI(_col)
+
+ExtImpE(m :: Int) :: ()
+ExtImpE <- SemiList<ExternImportEntry(m)>(m) RBrace
+
+ExtImpI(m :: Int) :: ()
+ExtImpI <- SemiList<ExternImportEntry(m)>(m) ImplEnd(m)
+
+ExternImportEntry(n :: Int) :: ()
+ExternImportEntry <- TargetGuard(n) (Identifier StringToken / KeyValBraces(n))
+
+KeyValBraces(n :: Int) :: ()
+KeyValBraces <- LBraceE(n) KeyValE(_col) / LBraceI(n) KeyValI(_col)
+
+KeyValE(m :: Int) :: ()
+KeyValE <- SemiList<KeyVal(m)>(m) RBrace
+
+KeyValI(m :: Int) :: ()
+KeyValI <- SemiList<KeyVal(m)>(m) ImplEnd(m)
+
+KeyVal(n :: Int) :: ()
+KeyVal <- Identifier SC<Eq>(n) StringToken
+
+ExternBody(n :: Int) :: ()
+ExternBody <- LBraceE(n) ExternBodyE(_col) / LBraceI(n) ExternBodyI(_col)
+
+ExternBodyE(m :: Int) :: ()
+ExternBodyE <- SemiList<ExternEntry(m)>(m) RBrace
+
+ExternBodyI(m :: Int) :: ()
+ExternBodyI <- SemiList<ExternEntry(m)>(m) ImplEnd(m)
+
+ExternEntry(n :: Int) :: ()
+ExternEntry <- TargetGuard(n) Kw<'inline'>? StringToken
+
+TargetGuard(n :: Int) :: ()
+TargetGuard <- (Kw<'c'> / Kw<'js'> / Kw<'cs'> / Kw<'default'>)? ExternAttrs(n)?
+
+ExternAttrs(n :: Int) :: ()
+ExternAttrs <- EC<'['>(n) (ExternAttr(n) (SE<','>(n) ExternAttr(n))* SE<','>(n)?)? SC<']'>(n)
+
+ExternAttr(n :: Int) :: ()
+ExternAttr <- StrId SC<Eq>(n) StrId (SC<Bar>(n) StrId)*
+
+StrId <- Identifier / StringToken
+
+# 文 ---------------------------------------------------------------------------------
+# 書いた波括弧か補った波括弧の中の文の列。最後の文は式である (Parse.hs の block)
+Block(n :: Int) :: ()
+Block <- LBraceE(n) BlockE(_col) / LBraceI(n) BlockI(_col)
+
+BlockE(m :: Int) :: ()
+BlockE <- Statements(m) RBrace
+
+BlockI(m :: Int) :: ()
+BlockI <- Statements(m) ImplEnd(m)
+
+Statements(m :: Int) :: ()
+Statements <- Semis(m)? StatementSeq(m)?
+
+StatementSeq(m :: Int) :: ()
+StatementSeq <- DeclStatement(m) Semis(m) StatementSeq(m)
+              / ExprStatement(m) (Semis(m) StatementSeq(m) / Semis(m))?
+
+DeclStatement(n :: Int) :: ()
+DeclStatement <- LocalFunDecl(n)+
+               / LocalValDecl(n)
+               / VarDecl(n)
+               / WithStat(n) !Kw<'in'>
+
+ExprStatement(n :: Int) :: ()
+ExprStatement <- WithStat(n) Kw<'in'> BlockExpr(n)
+               / BasicExpr(n)
+               / ReturnExpr(n)
+
+LocalFunDecl(n :: Int) :: ()
+LocalFunDecl <- InlineMod? TailFip Kw<'fun'> FunDecl(n)
+
+LocalValDecl(n :: Int) :: ()
+LocalValDecl <- Kw<'val'> Pattern(n) SC<Eq>(n) BlockExpr(n)
+
+VarDecl(n :: Int) :: ()
+VarDecl <- Kw<'var'> Binder(n) SC<Assign>(n) BlockExpr(n)
+
+WithStat(n :: Int) :: ()
+WithStat <- Kw<'with'> (WithBinder(n) (SC<Eq>(n) / T<LArrow>) (BasicExpr(n) / NamedHandler(n))
+                       / BasicExpr(n)
+                       / WithHandler(n))
+
+WithBinder(n :: Int) :: ()
+WithBinder <- PatAtom(n) TypeAnnotPar(n)?
+
+NamedHandler(n :: Int) :: ()
+NamedHandler <- Kw<'named'> Kw<'handler'> HandlerEffect(n)? Kw<'scoped'>? OpClauses(n)
+
+WithHandler(n :: Int) :: ()
+WithHandler <- Kw<'override'>? Kw<'handler'>? HandlerEffect(n)? Kw<'scoped'>? OpClauses(n)
+
+# 式 ---------------------------------------------------------------------------------
+BodyExpr(n :: Int) :: ()
+BodyExpr <- BlockExpr(n) / SC<Arrow>(n) BlockExpr(n)
+
+# blockexpr と expr は同じ形を読む (波括弧の読み方が違うだけである)
+BlockExpr(n :: Int) :: ()
+BlockExpr <- Expr(n)
+
+Expr(n :: Int) :: ()
+Expr <- WithExpr(n)
+      / Block(n)
+      / Lambda(n)
+      / ReturnExpr(n)
+      / ValExpr(n)
+      / BasicExpr(n)
+
+WithExpr(n :: Int) :: ()
+WithExpr <- WithStat(n) Kw<'in'> BlockExpr(n)
+
+ValExpr(n :: Int) :: ()
+ValExpr <- LocalValDecl(n) Kw<'in'> Expr(n)
+
+ReturnExpr(n :: Int) :: ()
+ReturnExpr <- Kw<'return'> Expr(n)
+
+BasicExpr(n :: Int) :: ()
+BasicExpr <- IfExpr(n)
+           / Lambda(n)
+           / MatchExpr(n)
+           / HandlerExpr(n)
+           / OpExpr(n)
+
+Lambda(n :: Int) :: ()
+Lambda <- Kw<'fn'> SQuantifier(n)? FunDef(n) BodyExpr(n)
+
+IfExpr(n :: Int) :: ()
+IfExpr <- Kw<'if'> NtlExpr(n) (ReturnExpr(n) / ThenExpr(n) ElifPart(n)* (SC<Kw<'else'>>(n) BlockExpr(n))?)
+
+ThenExpr(n :: Int) :: ()
+ThenExpr <- SC<Kw<'then'>>(n) BlockExpr(n)
+          / BlockExpr(n)
+
+ElifPart(n :: Int) :: ()
+ElifPart <- SC<Kw<'elif'>>(n) NtlExpr(n) ThenExpr(n)
+
+MatchExpr(n :: Int) :: ()
+MatchExpr <- Kw<'lazy'>? Kw<'match'> NtlExpr(n) MatchBraces(n)
+
+MatchBraces(n :: Int) :: ()
+MatchBraces <- LBraceE(n) MatchE(_col) / LBraceI(n) MatchI(_col)
+
+MatchE(m :: Int) :: ()
+MatchE <- Semis(m)? MatchRule(m) (Semis(m) MatchRule(m))* Semis(m)? RBrace
+
+MatchI(m :: Int) :: ()
+MatchI <- Semis(m)? MatchRule(m) (Semis(m) MatchRule(m))* Semis(m)? ImplEnd(m)
+
+MatchRule(n :: Int) :: ()
+MatchRule <- Pattern(n) Guards(n)
+
+Guards(n :: Int) :: ()
+Guards <- GuardBar(n)+
+        / SC<Arrow>(n) BlockExpr(n)
+        / Block(n)
+
+GuardBar(n :: Int) :: ()
+GuardBar <- SC<Bar>(n) Expr(n) SC<Arrow>(n) BlockExpr(n)
+
+HandlerExpr(n :: Int) :: ()
+HandlerExpr <- (Kw<'named'> / Kw<'override'>)? Kw<'handle'> HandlerEffect(n)? Kw<'scoped'>? NtlExpr(n) OpClauses(n)
+             / (Kw<'named'> / Kw<'override'>)? Kw<'handler'> HandlerEffect(n)? Kw<'scoped'>? OpClauses(n)
+             / (Kw<'named'> / Kw<'override'>) OpClauses(n)
+
+HandlerEffect(n :: Int) :: ()
+HandlerEffect <- EC<Lt>(n) PType(n) SC<Gt>(n)
+
+OpClauses(n :: Int) :: ()
+OpClauses <- ClauseBraces(n) / HandlerOp(n) / ''
+
+ClauseBraces(n :: Int) :: ()
+ClauseBraces <- LBraceE(n) ClausesE(_col) / LBraceI(n) ClausesI(_col)
+
+ClausesE(m :: Int) :: ()
+ClausesE <- SemiList<HandlerOpX(m)>(m) RBrace
+
+ClausesI(m :: Int) :: ()
+ClausesI <- SemiList<HandlerOpX(m)>(m) ImplEnd(m)
+
+HandlerOpX(n :: Int) :: ()
+HandlerOpX <- Kw<'finally'> (EC<'('>(n) SC<')'>(n))? BodyExpr(n)
+            / Kw<'initially'> (EC<'('>(n) ParamId TypeAnnotPar(n)? SC<')'>(n))? BodyExpr(n)
+            / HandlerOp(n)
+
+HandlerOp(n :: Int) :: ()
+HandlerOp <- Kw<'return'> (ParamId TypeAnnotPar(n)? / EC<'('>(n) ParamId TypeAnnotPar(n)? SC<')'>(n)) BodyExpr(n)
+           / Kw<'val'> QIdentifier SC<Eq>(n) BlockExpr(n)
+           / OpSortClause? QIdentifier OpParams(n)? BodyExpr(n)
+
+OpSortClause <- Kw<'fun'> / Kw<'ctl'> / Kw<'control'> / Kw<'final'> Kw<'ctl'> / Kw<'raw'> Kw<'ctl'>
+              / Kw<'except'> / Kw<'brk'> / Kw<'rcontrol'> / Kw<'rawctl'>
+
+OpParams(n :: Int) :: ()
+OpParams <- EC<'('>(n) (OpParam(n) (SE<','>(n) OpParam(n))*)? SC<')'>(n)
+
+OpParam(n :: Int) :: ()
+OpParam <- ParamId TypeAnnot(n)?
+
+# 演算子の式 -------------------------------------------------------------------------
+OpExpr(n :: Int) :: ()
+OpExpr <- PrefixExpr(n) (OperatorVar(n) PrefixExpr(n))*
+
+# 後ろの関数 (trailing lambda) を取らない式。if と match の条件に使う
+NtlExpr(n :: Int) :: ()
+NtlExpr <- NtlPrefixExpr(n) (OperatorVar(n) NtlPrefixExpr(n))*
+
+OperatorVar(n :: Int) :: ()
+OperatorVar <- BinOp(n) / SC<Assign>(n)
+
+PrefixExpr(n :: Int) :: ()
+PrefixExpr <- T<PrefixOp>* AppExpr(n)
+
+NtlPrefixExpr(n :: Int) :: ()
+NtlPrefixExpr <- T<PrefixOp>* NtlAppExpr(n)
+
+AppExpr(n :: Int) :: ()
+AppExpr <- Atom(n) (DotSuffix(n) / Applier(n) / Indexer(n) / Block(n) / Lambda(n))*
+
+NtlAppExpr(n :: Int) :: ()
+NtlAppExpr <- Atom(n) (DotSuffix(n) / Applier(n) / Indexer(n) / Lambda(n))*
+
+DotSuffix(n :: Int) :: ()
+DotSuffix <- SE<Dot>(n) ((IdCon / T<WildcardTok>) Applier(n)? / Applier(n))
+
+Applier(n :: Int) :: ()
+Applier <- EC<'('>(n) (Argument(n) (SE<','>(n) Argument(n))*)? SC<')'>(n)
+
+Indexer(n :: Int) :: ()
+Indexer <- EC<'['>(n) (Kw<'ctx'> NtlExpr(n) / Expr(n) (SE<','>(n) Expr(n))*) SC<']'>(n)
+
+Argument(n :: Int) :: ()
+Argument <- (IdCon / T<WildcardTok>) SC<Eq>(n) Expr(n)
+          / AExpr(n)
+
+AExpr(n :: Int) :: ()
+AExpr <- Expr(n) (SC<Colon>(n) PTypeScheme(n))?
+
+Atom(n :: Int) :: ()
+Atom <- T<RawStringLit>
+      / IdCon
+      / TupleExpr(n)
+      / ListExpr(n)
+      / Literal
+      / Kw<'hole'>
+      / T<WildcardTok>
+      / Kw<'ctx'> NtlExpr(n)
+      / InjectExpr(n)
+
+IdCon <- QIdentifier / T<ConTok>
+
+TupleExpr(n :: Int) :: ()
+TupleExpr <- EC<'('>(n) (AExpr(n) (SE<','>(n) AExpr(n))* SE<','>(n)?)? SC<')'>(n)
+
+ListExpr(n :: Int) :: ()
+ListExpr <- EC<'['>(n) (AExpr(n) (SE<','>(n) AExpr(n))* SE<','>(n)?)? SC<']'>(n)
+
+InjectExpr(n :: Int) :: ()
+InjectExpr <- (Kw<'mask'> / Kw<'inject'>) Kw<'behind'>? EC<Lt>(n) PType(n) (SE<','>(n) PType(n))* SC<Gt>(n) (EC<'('>(n) Expr(n) SC<')'>(n) / Block(n))?
+
+Literal <- T<FloatLit> / T<IntLit> / T<CharLit> / StringToken
+
+StringToken <- T<StringLit> / T<RawStringLit>
+
+# パターン ---------------------------------------------------------------------------
+Pattern(n :: Int) :: ()
+Pattern <- PatAtom(n) TypeAnnot(n)?
+
+PatAtom(n :: Int) :: ()
+PatAtom <- T<ConTok> (EC<'('>(n) (NamedPattern(n) (SE<','>(n) NamedPattern(n))*)? SC<')'>(n))?
+         / QIdentifier (Kw<'as'> Pattern(n))?
+         / T<WildcardTok>
+         / Literal
+         / EC<'['>(n) (Pattern(n) (SE<','>(n) Pattern(n))* SE<','>(n)?)? SC<']'>(n)
+         / EC<'('>(n) (NamedPattern(n) (SE<','>(n) NamedPattern(n))*)? SC<')'>(n)
+
+NamedPattern(n :: Int) :: ()
+NamedPattern <- Identifier SC<Eq>(n) Pattern(n)
+              / Pattern(n)
+
+# 型 ---------------------------------------------------------------------------------
+TypeAnnot(n :: Int) :: ()
+TypeAnnot <- SC<Colon>(n) PType(n)
+
+TypeAnnotPar(n :: Int) :: ()
+TypeAnnotPar <- SC<Colon>(n) (T<'?'> PType(n) / SE<Dollar>(n) TResult(n) / PType(n))
+
+PTypeScheme(n :: Int) :: ()
+PTypeScheme <- PType(n)
+
+PType(n :: Int) :: ()
+PType <- Kw<'forall'> EC<Lt>(n) TBinders(n) SC<Gt>(n) TArrow(n)
+       / Kw<'some'> EC<Lt>(n) TBinders(n) SC<Gt>(n) PType(n)
+       / Kw<'exists'> EC<Lt>(n) TBinders(n) SC<Gt>(n) PType(n)
+       / TArrow(n)
+
+TBinders(n :: Int) :: ()
+TBinders <- (TBinder(n) (SE<','>(n) TBinder(n))*)?
+
+TBinder(n :: Int) :: ()
+TBinder <- Identifier KindAnnot(n)?
+
+TArrow(n :: Int) :: ()
+TArrow <- TAtom(n) (SC<Arrow>(n) TResult(n))?
+
+TResult(n :: Int) :: ()
+TResult <- TAtom(n) TAtom(n)?
+
+TAtom(n :: Int) :: ()
+TAtom <- TId TypeApp(n)?
+       / EC<'('>(n) SE<','>(n)+ SC<')'>(n) TypeApp(n)?
+       / EC<'('>(n) (ParamTypeX(n) (SE<','>(n) ParamTypeX(n))*)? SC<')'>(n)
+       / TEffect(n)
+
+TId <- T<VarIdTok> / Kw<'ctx'> / T<WildcardTok>
+
+TypeApp(n :: Int) :: ()
+TypeApp <- EC<Lt>(n) (AnnTypeK(n) (SE<','>(n) AnnTypeK(n))*)? SC<Gt>(n)
+
+AnnTypeK(n :: Int) :: ()
+AnnTypeK <- PType(n) KindAnnot(n)?
+
+ParamTypeX(n :: Int) :: ()
+ParamTypeX <- ParamId SC<Colon>(n) ParameterType(n)
+            / ParameterType(n)
+
+TEffect(n :: Int) :: ()
+TEffect <- EC<Lt>(n) (TLabel(n) (SE<','>(n) TLabel(n))*)? (SC<Bar>(n) (TEffect(n) / TId))? SC<Gt>(n)
+
+TLabel(n :: Int) :: ()
+TLabel <- !TypeVarName !WildcardTok TId TypeApp(n)?
+
+KindAnnot(n :: Int) :: ()
+KindAnnot <- SE<DColon>(n) PKind(n)
+
+PKind(n :: Int) :: ()
+PKind <- EC<'('>(n) PKind(n) (SE<','>(n) PKind(n))* SC<')'>(n) SC<Arrow>(n) PKind(n)
+       / KAtom(n) (SC<Arrow>(n) PKind(n))?
+
+KAtom(n :: Int) :: ()
+KAtom <- EC<'('>(n) PKind(n) SC<')'>(n)
+       / T<('HX' / [VXEHS]) !IdBodyChar>
+
+# 字下げ -----------------------------------------------------------------------------
+# 書いた開き波括弧。中の最初のトークンの _col は、囲む文脈の字下げより大きい
+LBraceE(n :: Int) :: ()
+LBraceE <- Cont(n)? '{' H NLWs? &{ _col > n }
+
+# 補う開き波括弧。字下げの深い行で、その行の最初のトークンが始めの続きでない
+LBraceI(n :: Int) :: ()
+LBraceI <- NLWs &{ _col > n } !StartCont
+
+# 閉じ波括弧は、行のどの列にあってもよい
+RBrace <- NLWs? '}' H
+
+# 補った文脈は、字下げの浅い行か、入力の終わりで閉じる
+ImplEnd(m :: Int) :: ()
+ImplEnd <- &(NLWs &{ _col < m }) / &EndWs
+
+Semis(m :: Int) :: ()
+Semis <- Semi(m)+
+
+Semi(m :: Int) :: ()
+Semi <- ';' H
+      / NLWs &{ _col == m } !StartCont
+
+# 続きの行
+Cont(n :: Int) :: ()
+Cont <- NLWs &{ _col >= n }
+
+# 始めの続きのトークン (Layout.hs の isStartContinuationToken)
+StartCont <- [)\],{}]
+           / (W<'then'> / W<'else'> / W<'elif'>)
+           / ('->' / ':=' / '=' / ':' / '.') !Symbol
+           / BarTok
+           / !LtTok OpTok
+
+# 同じ行のトークン
+T<p> :: ()
+T<p> <- p H
+
+# 前の行から続けて書けるトークン (始めの続き)
+SC<p>(k :: Int) :: ()
+SC<p> <- Cont(k)? p H
+
+# 次の行へ続けて書けるトークン (終わりの続き)
+EC<p>(k :: Int) :: ()
+EC<p> <- p H Cont(k)?
+
+# 両方の続き
+SE<p>(k :: Int) :: ()
+SE<p> <- Cont(k)? p H Cont(k)?
+
+# 二項演算子。< は始めの続きでなく、> は終わりの続きでない
+BinOp(n :: Int) :: ()
+BinOp <- LtTok H Cont(n)?
+       / Cont(n)? GtTok H
+       / Cont(n)? !LtTok !GtTok OpTok H Cont(n)?
+
+# 空白 -------------------------------------------------------------------------------
+# 同じ行の空白とコメント
+H <- (Spaces / BlockComment)*
+
+# 一つ以上の改行を含む空白。行の字下げにコメントを置けない (Layout.hs の checkComments)
+NLWs <- H NLEnd (NLWs / Spaces?)
+
+NLEnd <- LineComment / Newline (LineDirective (Newline / !.))?
+
+# 入力の始めと終わりの空白
+Ws0 <- (H NLEnd)* Spaces?
+
+EndWs <- H (NLEnd H)* !.
+
+Spaces <- ' '+
+
+Newline <- '\r'? '\n'
+
+LineComment <- '//' (!Newline LineChar)* (Newline / !.)
+
+LineDirective <- '#' (!Newline LineChar)*
+
+BlockComment <- '/*' Symbol* CommentItem* '*/'
+
+CommentItem <- NestedComment / !'*/' CommentChar
+
+NestedComment <- '/*' CommentItem* '*/'
+
+LineChar <- [\t -~] / Utf8
+
+CommentChar <- '\r\n' / [\t\n -~] / Utf8
+
+# U+0080 以上の文字。双方向の制御文字は使えない (Lexer.x の @utf8unsafe)
+Utf8 <- ![\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}] [\u{80}-\u{10FFFF}]
+
+# 字句 -------------------------------------------------------------------------------
+IdBodyChar <- [a-zA-Z0-9_\-@']
+
+# 小文字で始まる名前。- の前は英字か数字で、後は英字である (Lexer.x の isMalformed)
+LowerName <- !RawStart '@'? &[a-z] IdSeg* IdEnd
+
+IdSeg <- [a-zA-Z0-9]+ ('-' &[a-zA-Z@])? / [_@]+
+
+IdEnd <- "'"+ / ![a-zA-Z0-9_\-@]
+
+LowerRaw <- '@'? [a-z] [a-zA-Z0-9_\-@]* "'"*
+
+ConName <- '@'? [A-Z] [a-zA-Z0-9_\-@]* "'"*
+
+ModPart <- LowerRaw '/'
+
+ModulePath <- ModPart+ ('#' ModPart*)? / '?' ModPart*
+
+VarIdTok <- ModulePath LowerRaw / !Reserved LowerName !QualTail
+
+# 名前の後に / が続いて修飾された名前になるときは、長いほうの字句である
+QualTail <- '/' ModPart* ('#' ModPart*)? (LowerRaw / ConName / '(' IdSym ')')
+
+ConTok <- ModulePath? ConName
+
+IdOpTok <- ModulePath? '(' IdSym ')'
+
+IdSym <- LowerRaw? (Symbol+ / '/')
+
+WildcardTok <- '@'? '_' [a-zA-Z0-9_\-@]*
+
+# 修飾されない名前 (Parse.hs の identifier)
+Identifier <- T<!Reserved LowerName !QualTail> / T<'(' IdSym ')'> / T<'?' LowerRaw !QualTail>
+
+# 修飾してよい名前 (Parse.hs の qidentifier)
+QIdentifier <- T<VarIdTok> / T<IdOpTok>
+
+Reserved <- ('interface' / 'continue' / 'rcontrol' / 'instance' / 'function'
+            / 'abstract' / 'override' / 'context' / 'postfix' / 'private' / 'handler'
+            / 'ambient' / 'control' / 'extern' / 'struct' / 'import' / 'module'
+            / 'infixr' / 'infixl' / 'effect' / 'forall' / 'exists' / 'return'
+            / 'handle' / 'public' / 'rawctl' / 'prefix' / 'except' / 'inject'
+            / 'unsafe' / 'using' / 'break' / 'infix' / 'alias' / 'match' / 'named'
+            / 'final' / 'then' / 'else' / 'elif' / 'with' / 'mask' / 'type' / 'some'
+            / 'hole' / 'use' / 'pub' / 'con' / 'fun' / 'val' / 'var' / 'ctl' / 'raw'
+            / 'ctx' / 'brk' / 'as' / 'fn' / 'if' / 'in') !IdBodyChar
+
+# 予約語と、文脈で決まる名前 (Parse.hs の keyword と specialId)
+W<w> :: ()
+W<w> <- w !IdBodyChar
+
+Kw<w> :: ()
+Kw<w> <- w !IdBodyChar H
+
+RawStart <- 'r' '#'* '"'
+
+# 数 (Lexer.x の @integer、@decfloat、@hexfloat)
+FloatLit <- '-'? '0' [xX] HexDigits ('.' HexDigits Exp2? / Exp2)
+          / '-'? Decimal ('.' Digits Exp10? / Exp10)
+
+IntLit <- '-'? ('0' [xX] HexDigits / Decimal)
+
+Decimal <- '0' / [1-9] ('_'? Digits)?
+
+Digits <- [0-9]+ ('_' [0-9]+)*
+
+HexDigits <- [0-9a-fA-F]+ ('_' [0-9a-fA-F]+)*
+
+Exp10 <- [eE] [\-+]? [0-9]+
+
+Exp2 <- [pP] [\-+]? [0-9]+
+
+CharLit <- "'" ('\\' (CharEsc / HexEsc) / !['\\] [ -~] / Utf8) "'"
+
+CharEsc <- [nrt\\'"]
+
+HexEsc <- 'x' Hex Hex / 'u' Hex Hex Hex Hex / 'U' Hex Hex Hex Hex Hex Hex
+
+Hex <- [0-9a-fA-F]
+
+StringLit <- '"' ('\\' (CharEsc / HexEsc) / !["\\] [ -~] / Utf8)* '"'
+
+# 生の文字列。閉じの # の数は開きと等しい。多ければ誤りである
+RawStringLit <- 'r' RawOpen(0)
+
+RawOpen(n :: Int) :: ()
+RawOpen <- '#' RawOpen(n + 1) / '"' RawItem(n)* RawClose(n)
+
+RawItem(n :: Int) :: ()
+RawItem <- '"' !Hashes(n) '#'*
+         / '\r\n' / [\t\n !#-~] / Utf8
+
+RawClose(n :: Int) :: ()
+RawClose <- '"' Hashes(n) !'#'
+
+Hashes(n :: Int) :: ()
+Hashes <- &{ n == 0 } / '#' Hashes(n - 1)
+
+# 記号の字句 -------------------------------------------------------------------------
+Symbol <- [$%&*+~!\\^#=.:\-|<>]
+
+# < > | だけの二文字以上の並びは、最初の一文字だけを一つのトークンにする (|| を除く)
+AngleRun <- [<>|] [<>|]+ !Symbol
+
+SymTok <- &AngleRun !('||' !Symbol) [<>|]
+        / Symbol+
+
+LtTok <- &AngleRun '<' / '<' !Symbol
+
+GtTok <- &AngleRun '>' / '>' !Symbol
+
+BarTok <- &AngleRun !('||' !Symbol) '|' / '|' !Symbol
+
+ReservedSym <- ('=' / '.' / ':' / '->' / '<-' / ':=') !Symbol / BarTok
+
+PrefixOp <- [!~] !Symbol
+
+# 演算子 (LexOp)。- の後に数字が続けば、負の数の字句である
+OpTok <- !ReservedSym !PrefixOp !('-' [0-9]) (SymTok / '/' !'/' !'*')
+
+Eq <- '=' !Symbol
+Dot <- '.' !Symbol
+Colon <- ':' !Symbol
+Arrow <- '->' !Symbol
+LArrow <- '<-' !Symbol
+Assign <- ':=' !Symbol
+Bar <- BarTok
+Lt <- LtTok
+Gt <- GtTok
+Caret <- '^' !Symbol
+Dollar <- '$' !Symbol
+DColon <- '::' !Symbol

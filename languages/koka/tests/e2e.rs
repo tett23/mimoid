@@ -1,0 +1,284 @@
+use mimoid_koka::lower::compile_source;
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use std::path::Path;
+
+const KOKA_OFFICIAL: &str = r#"module kokaofficial
+import std/num/float64
+
+pub fun tak(x: int, y: int, z: int): div int
+  if y >= x then z
+  else tak(tak(x - 1, y, z), tak(y - 1, z, x), tak(z - 1, x, y))
+
+fun is-safe(col: int, delta: int, placed: list<int>): int
+  match placed
+    Nil -> 1
+    Cons(q, rest) ->
+      val d = if q >= col then q - col else col - q
+      if q == col || d == delta then 0
+      else is-safe(col, delta + 1, rest)
+
+fun search-queens(n: int, row: int, placed: list<int>): div int
+  if row == n then 1
+  else
+    var c := 0
+    var total := 0
+    while { c < n }
+      if is-safe(c, 1, placed) == 1 then
+        total := total + search-queens(n, row + 1, Cons(c, placed))
+      c := c + 1
+    total
+
+pub fun queens-count(n: int): div int
+  search-queens(n, 0, Nil)
+
+pub fun sieve-sum(limit: int): <exn,div> int
+  var arr := vector(limit + 1, 1)
+  var p := 2
+  var k := 0
+  while { p * p <= limit }
+    if arr[p] == 1 then
+      k := p * p
+      while { k <= limit }
+        arr[k] := 0
+        k := k + p
+    p := p + 1
+  var sum := 0
+  var q := 2
+  while { q <= limit }
+    if arr[q] == 1 then
+      sum := sum + q
+    q := q + 1
+  sum
+
+pub fun newton-sqrt(x: float64, g: float64, k: int): div int
+  if k == 0 then int(round(g))
+  else newton-sqrt(x, 0.5 * (g + x / g), k - 1)
+
+pub fun try-test(x: int): int
+  with final ctl throw-exn(exn) 77
+  if x < 0 then throw("neg")
+  else x * 2
+
+effect emit
+  fun emit-val(x: int): ()
+
+effect yield
+  ctl yield-val(x: int): int
+
+effect abort
+  ctl fail(): int
+
+fun eff-program(): <emit,yield,abort> int
+  emit-val(10)
+  val a = yield-val(21)
+  emit-val(a)
+  val b = if a > 100 then fail() else 5
+  a + b
+
+pub fun test-effects(): int
+  var acc := 0
+  val r1 =
+    with fun emit-val(x) acc := acc + x
+    with ctl yield-val(x) resume(x * 2)
+    with ctl fail() -999
+    eff-program()
+  acc + r1
+
+pub fun main(): <console,exn,div> ()
+  val t = tak(18, 12, 6)
+  val q = queens-count(8)
+  val s = sieve-sum(113)
+  val sq = newton-sqrt(2000000000000.0, 2000000000000.0, 25)
+  val ex = try-test(-5)
+  val ef = test-effects()
+  println((t + q + s + sq + ex + ef).show)
+"#;
+
+const KOKA_LIB: &str = r#"module kokalib
+
+pub type color
+  Red
+  Black
+
+pub type rbtree
+  Leaf
+  Node(col: color, l: rbtree, key: int, value: int, r: rbtree)
+
+pub effect state<a>
+  fun sget(): a
+  fun sput(x: a): ()
+
+pub fun balance(col: color, l: rbtree, k: int, v: int, r: rbtree): rbtree
+  match col
+    Black -> match (l, r)
+      (Node(Red, Node(Red, a, xk, xv, b), yk, yv, c), d) -> Node(Red, Node(Black, a, xk, xv, b), yk, yv, Node(Black, c, k, v, d))
+      (Node(Red, a, xk, xv, Node(Red, b, yk, yv, c)), d) -> Node(Red, Node(Black, a, xk, xv, b), yk, yv, Node(Black, c, k, v, d))
+      (a, Node(Red, Node(Red, b, yk, yv, c), zk, zv, d)) -> Node(Red, Node(Black, a, k, v, b), yk, yv, Node(Black, c, zk, zv, d))
+      (a, Node(Red, b, yk, yv, Node(Red, c, zk, zv, d))) -> Node(Red, Node(Black, a, k, v, b), yk, yv, Node(Black, c, zk, zv, d))
+      _ -> Node(col, l, k, v, r)
+    _ -> Node(col, l, k, v, r)
+
+fun ins(t: rbtree, k: int, v: int): rbtree
+  match t
+    Leaf -> Node(Red, Leaf, k, v, Leaf)
+    Node(c, l, tk, tv, r) ->
+      if k < tk then balance(c, ins(l, k, v), tk, tv, r)
+      elif k > tk then balance(c, l, tk, tv, ins(r, k, v))
+      else Node(c, l, k, v, r)
+
+pub fun rb-insert(t: rbtree, k: int, v: int): rbtree
+  match ins(t, k, v)
+    Leaf -> Leaf
+    Node(_, l, kk, vv, r) -> Node(Black, l, kk, vv, r)
+
+pub fun rb-lookup(t: rbtree, k: int, def: int): int
+  match t
+    Leaf -> def
+    Node(_, l, tk, tv, r) ->
+      if k < tk then rb-lookup(l, k, def)
+      elif k > tk then rb-lookup(r, k, def)
+      else tv
+
+pub fun rb-fold-sum(t: rbtree): int
+  match t
+    Leaf -> 0
+    Node(_, l, _, v, r) -> v + rb-fold-sum(l) + rb-fold-sum(r)
+
+pub fun run-containers-state(n: int): div int
+  var st-tree := Leaf
+  with handler
+    fun sget() st-tree
+    fun sput(t) st-tree := t
+  fun loop(i: int): <div,state<rbtree>> ()
+    if i > n then ()
+    else
+      val cur = sget()
+      sput(rb-insert(cur, i * 7 % 19, i * 10))
+      loop(i + 1)
+  loop(1)
+  rb-fold-sum(sget()) + rb-lookup(sget(), 14, 0)
+"#;
+
+const KOKA_PARSER: &str = r#"module kokaparser
+
+pub type pres<a>
+  POk(v: a, rest: list<int>)
+  PErr
+
+fun parse-ws(cs: list<int>): list<int>
+  match cs
+    Cons(c, rest) -> if c == 32 then parse-ws(rest) else cs
+    Nil -> Nil
+
+fun is-digit(c: int): bool
+  c >= 48 && c <= 57
+
+fun parse-digits(cs: list<int>, acc: int): (int, list<int>)
+  match cs
+    Cons(c, rest) ->
+      if is-digit(c) then parse-digits(rest, acc * 10 + (c - 48))
+      else (acc, cs)
+    Nil -> (acc, Nil)
+
+pub fun parse-factor(cs: list<int>): div pres<int>
+  val cs1 = parse-ws(cs)
+  match cs1
+    Cons(c, rest) ->
+      if c == 40 then
+        match parse-expr-go(rest)
+          PErr -> PErr
+          POk(v, r1) ->
+            match parse-ws(r1)
+              Cons(c2, r2) -> if c2 == 41 then POk(v, r2) else PErr
+              Nil -> PErr
+      elif is-digit(c) then
+        val (n, r) = parse-digits(cs1, 0)
+        POk(n, r)
+      else PErr
+    Nil -> PErr
+
+fun parse-term-tail(acc: int, cs: list<int>): div pres<int>
+  val cs1 = parse-ws(cs)
+  match cs1
+    Cons(c, rest) ->
+      if c == 42 then
+        match parse-factor(rest)
+          PErr -> PErr
+          POk(rhs, r2) -> parse-term-tail(acc * rhs, r2)
+      elif c == 47 then
+        match parse-factor(rest)
+          PErr -> PErr
+          POk(rhs, r2) -> if rhs == 0 then PErr else parse-term-tail(acc / rhs, r2)
+      else POk(acc, cs1)
+    Nil -> POk(acc, Nil)
+
+fun parse-term(cs: list<int>): div pres<int>
+  match parse-factor(cs)
+    PErr -> PErr
+    POk(lhs, r1) -> parse-term-tail(lhs, r1)
+
+fun parse-expr-tail(acc: int, cs: list<int>): div pres<int>
+  val cs1 = parse-ws(cs)
+  match cs1
+    Cons(c, rest) ->
+      if c == 43 then
+        match parse-term(rest)
+          PErr -> PErr
+          POk(rhs, r2) -> parse-expr-tail(acc + rhs, r2)
+      elif c == 45 then
+        match parse-term(rest)
+          PErr -> PErr
+          POk(rhs, r2) -> parse-expr-tail(acc - rhs, r2)
+      else POk(acc, cs1)
+    Nil -> POk(acc, Nil)
+
+fun parse-expr-go(cs: list<int>): div pres<int>
+  match parse-term(cs)
+    PErr -> PErr
+    POk(lhs, r1) -> parse-expr-tail(lhs, r1)
+
+pub fun eval-expr(s: string): <exn,div> int
+  val v = s.vector
+  var xs := Nil
+  var i := v.length - 1
+  while { i >= 0 }
+    xs := Cons(v[i].int, xs)
+    i := i - 1
+  match parse-expr-go(xs)
+    POk(n, _) -> n
+    PErr -> 0
+"#;
+
+const KOKA_MAIN: &str = r#"module kokamain
+import kokalib
+import kokaparser
+
+pub fun main(): <console,exn,div> ()
+  val s = run-containers-state(15)
+  val e = eval-expr("((12 + 8) * 3 - 6 / 2) + 42")
+  println((s * 1000 + e).show)
+"#;
+
+#[test]
+fn koka_rejects_invalid_syntax() {
+    let err = compile_source(Path::new("bad.kk"), "fun broken( = =", true)
+        .expect_err("must reject invalid Koka syntax");
+    assert!(err.contains("syntax error"), "unexpected err: {err}");
+}
+
+#[test]
+fn koka_official_e2e() {
+    let m = compile_source(Path::new("kokaofficial.kk"), KOKA_OFFICIAL, true)
+        .expect("compile kokaofficial");
+    assert_e2e_wasm_and_native(&[m], "1416082\n");
+}
+
+#[test]
+fn koka_multi_module_e2e() {
+    let main_m =
+        compile_source(Path::new("kokamain.kk"), KOKA_MAIN, true).expect("compile kokamain");
+    let lib_m = compile_source(Path::new("kokalib.kk"), KOKA_LIB, false).expect("compile kokalib");
+    let prs_m =
+        compile_source(Path::new("kokaparser.kk"), KOKA_PARSER, false).expect("compile kokaparser");
+    assert_e2e_wasm_and_native(&[main_m, lib_m, prs_m], "1220099\n");
+}

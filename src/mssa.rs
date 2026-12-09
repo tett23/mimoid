@@ -2640,6 +2640,8 @@ pub fn cse_ssa(
             global_consts.clone()
         };
         let mut new_insts = Vec::with_capacity(func.blocks[bb_idx].insts.len());
+        let mut local_calls: BTreeMap<ExprKey, (VReg, usize)> = BTreeMap::new();
+        let mut dup_inserts: Vec<(usize, VReg)> = Vec::new();
 
         for mut inst in std::mem::take(&mut func.blocks[bb_idx].insts) {
             rewrite_inst_uses(&mut inst, &replacements);
@@ -2781,16 +2783,21 @@ pub fn cse_ssa(
                     args,
                 } if func_purities.get(callee) == Some(&Purity::TotalPure) => {
                     let key = ExprKey::Call(callee.clone(), args.clone());
-                    if let Some(&existing) = local_map.get(&key) {
+                    if let Some(&(existing, def_pos)) = local_calls.get(&key) {
                         replacements.insert(*dst, existing);
+                        dup_inserts.push((def_pos, existing));
                         stats.cse_eliminated += 1;
                         continue;
                     }
-                    local_map.insert(key, *dst);
+                    local_calls.insert(key, (*dst, new_insts.len()));
                 }
                 _ => {}
             }
             new_insts.push(inst);
+        }
+        dup_inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
+        for (def_pos, src) in dup_inserts {
+            new_insts.insert(def_pos + 1, SsaInst::Dup { src });
         }
         func.blocks[bb_idx].insts = new_insts;
         rewrite_term_uses(&mut func.blocks[bb_idx].term, &replacements);
