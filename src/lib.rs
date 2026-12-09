@@ -556,39 +556,165 @@ pub fn compile_frontend_core(
     compile_core_program(program, opts)
 }
 
+/// Links multiple validated `FrontendCoreModule`s (`mcore-ir v1`/`v2`) into a single merged module.
+///
+/// Identical duplicate entries (such as shared constructors or prelude helpers) are deduplicated,
+/// while differing definitions sharing the same name return [`CompileErrorKind::Validation`].
+pub fn link_frontend_modules(
+    modules: &[frontend_ir::FrontendCoreModule],
+) -> Result<frontend_ir::FrontendCoreModule, CompileError> {
+    if modules.is_empty() {
+        return Err(CompileError::new(
+            CompileErrorKind::Validation,
+            "expected at least one module to link",
+        ));
+    }
+
+    let mut schema_version = frontend_ir::MCORE_IR_SCHEMA_VERSION;
+    let mut langs = BTreeSet::new();
+    let mut ctors: Vec<FrontendCtor> = Vec::new();
+    let mut ctor_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut builtins: Vec<FrontendBuiltin> = Vec::new();
+    let mut builtin_idx: BTreeMap<String, usize> = BTreeMap::new();
+    let mut host_effects: Vec<FrontendHostEffect> = Vec::new();
+    let mut host_idx: BTreeMap<(Option<String>, String), usize> = BTreeMap::new();
+    let mut funcs: Vec<FrontendFunc> = Vec::new();
+    let mut func_idx: BTreeMap<String, usize> = BTreeMap::new();
+
+    for m in modules {
+        m.validate()
+            .map_err(|msg| CompileError::classify_message(CompileErrorKind::Validation, msg))?;
+        if m.schema_version == frontend_ir::MCORE_IR_SCHEMA_VERSION_V2 {
+            schema_version = frontend_ir::MCORE_IR_SCHEMA_VERSION_V2;
+        }
+        if let Some(lang) = &m.source_lang {
+            langs.insert(lang.clone());
+        }
+        for c in &m.ctors {
+            if let Some(&idx) = ctor_idx.get(&c.name) {
+                if &ctors[idx] != c {
+                    return Err(CompileError::new(
+                        CompileErrorKind::Validation,
+                        format!(
+                            "conflicting constructor definition '{}' during module link",
+                            c.name
+                        ),
+                    ));
+                }
+            } else {
+                ctor_idx.insert(c.name.clone(), ctors.len());
+                ctors.push(c.clone());
+            }
+        }
+        for b in &m.builtins {
+            if let Some(&idx) = builtin_idx.get(&b.name) {
+                if &builtins[idx] != b {
+                    return Err(CompileError::new(
+                        CompileErrorKind::Validation,
+                        format!(
+                            "conflicting builtin definition '{}' during module link",
+                            b.name
+                        ),
+                    ));
+                }
+            } else {
+                builtin_idx.insert(b.name.clone(), builtins.len());
+                builtins.push(b.clone());
+            }
+        }
+        for he in &m.host_effects {
+            let key = (he.eff.clone(), he.op.clone());
+            if let Some(&idx) = host_idx.get(&key) {
+                if &host_effects[idx] != he {
+                    return Err(CompileError::new(
+                        CompileErrorKind::Validation,
+                        format!("conflicting host effect '{}' during module link", he.op),
+                    ));
+                }
+            } else {
+                host_idx.insert(key, host_effects.len());
+                host_effects.push(he.clone());
+            }
+        }
+        for f in &m.funcs {
+            if let Some(&idx) = func_idx.get(&f.name) {
+                if &funcs[idx] != f {
+                    return Err(CompileError::new(
+                        CompileErrorKind::Validation,
+                        format!(
+                            "conflicting function definition '{}' during module link",
+                            f.name
+                        ),
+                    ));
+                }
+            } else {
+                func_idx.insert(f.name.clone(), funcs.len());
+                funcs.push(f.clone());
+            }
+        }
+    }
+
+    let source_lang = if langs.len() == 1 {
+        langs.into_iter().next()
+    } else {
+        None
+    };
+
+    Ok(frontend_ir::FrontendCoreModule {
+        schema_version,
+        source_lang,
+        ctors,
+        builtins,
+        host_effects,
+        funcs,
+    })
+}
+
+/// Decodes and links multiple `MCOR` binary modules into one combined `MCOR` binary stream.
+pub fn link_mcore_binaries(inputs: &[&[u8]]) -> Result<Vec<u8>, CompileError> {
+    if inputs.is_empty() {
+        return Err(CompileError::new(
+            CompileErrorKind::Validation,
+            "expected at least one MCOR binary input to link",
+        ));
+    }
+    let mut modules = Vec::with_capacity(inputs.len());
+    for bytes in inputs {
+        let m = frontend_ir::parse_frontend_core_binary(bytes)
+            .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
+        modules.push(m);
+    }
+    let merged = link_frontend_modules(&modules)?;
+    Ok(merged.to_binary_bytes())
+}
+
+/// Links and compiles multiple `MCOR` binary modules into the selected target artifact.
+pub fn compile_mcore_binaries(
+    inputs: &[&[u8]],
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    if inputs.is_empty() {
+        return Err(CompileError::new(
+            CompileErrorKind::Validation,
+            "expected at least one MCOR binary input to compile",
+        ));
+    }
+    let mut modules = Vec::with_capacity(inputs.len());
+    for bytes in inputs {
+        let m = frontend_ir::parse_frontend_core_binary(bytes)
+            .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
+        modules.push(m);
+    }
+    compile_frontend_cores(&modules, opts)
+}
+
 /// Compiles one or more `FrontendCoreModule`s (`mcore-ir v1` or `v2`) into the selected target artifact.
 pub fn compile_frontend_cores(
     modules: &[frontend_ir::FrontendCoreModule],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let mut merged_funcs = Vec::new();
-    let mut merged_ctors = builtins::default_ctors();
-    let mut merged_host_effects = Vec::new();
-    let mut seen_ops: BTreeMap<(Option<String>, String), usize> = BTreeMap::new();
-    for m in modules {
-        let lowered = frontend_ir::lower_frontend_core(m).map_err(|e| {
-            CompileError::classify_message(CompileErrorKind::Validation, e.to_string())
-        })?;
-        merged_ctors.extend(lowered.ctors);
-        for he in lowered.host_effects {
-            let key = (he.eff.clone(), he.op.clone());
-            if let Some(&idx) = seen_ops.get(&key) {
-                merged_host_effects[idx] = he;
-            } else {
-                seen_ops.insert(key, merged_host_effects.len());
-                merged_host_effects.push(he);
-            }
-        }
-        merged_funcs.extend(lowered.funcs);
-    }
-    compile_core_program(
-        mcore::CoreProgram {
-            funcs: merged_funcs,
-            ctors: merged_ctors,
-            host_effects: merged_host_effects,
-        },
-        opts,
-    )
+    let linked = link_frontend_modules(modules)?;
+    compile_frontend_core(&linked, opts)
 }
 
 fn compile_core_program(
@@ -673,6 +799,7 @@ const fn abi_val_tag(vt: ValType) -> u8 {
         ValType::SmallInt => 2,
         ValType::Unknown => 3,
         ValType::HostOpaque => 4,
+        ValType::Float64 => 5,
     }
 }
 
@@ -683,6 +810,7 @@ fn abi_decode_val(tag: u8) -> Result<ValType, String> {
         2 => Ok(ValType::SmallInt),
         3 => Ok(ValType::Unknown),
         4 => Ok(ValType::HostOpaque),
+        5 => Ok(ValType::Float64),
         other => Err(format!("invalid abi ValType tag {other}")),
     }
 }

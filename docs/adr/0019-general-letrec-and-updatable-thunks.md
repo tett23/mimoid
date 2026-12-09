@@ -1,6 +1,6 @@
 # ADR 0019: 一般相互再帰（LetRec）と更新可能遅延サンク（Blackhole / TAG_THUNK）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

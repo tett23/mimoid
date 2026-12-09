@@ -1,6 +1,6 @@
 # ADR 0020: IEEE-754 浮動小数点数（Float64）、ビット・符号なし演算、および文字列・文字プリミティブ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

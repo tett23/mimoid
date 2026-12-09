@@ -15,6 +15,13 @@ pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
 pub const TAG_TRAMP_PACK: u32 = 0x5452_504B;
 pub const TAG_HOST_OPAQUE: u32 = 0x484F_5051; // "HOPQ"
 pub const TAG_BIGINT: u32 = 0x4249_4E54; // "BINT"
+pub const TAG_THUNK: u32 = 0x5448_4E4B; // "THNK"
+pub const TAG_MUTREF: u32 = 0x4D52_4546; // "MREF"
+pub const TAG_MUTARRAY: u32 = 0x4D41_5252; // "MARR"
+pub const TAG_BYTEARRAY: u32 = 0x4241_5252; // "BARR"
+pub const THUNK_STATE_UNFORCED: u32 = 0;
+pub const THUNK_STATE_BLACKHOLE: u32 = 1;
+pub const THUNK_STATE_EVALUATED: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct SsaProgram {
@@ -69,6 +76,17 @@ pub enum SsaInst {
         dst: VReg,
         neg: bool,
         words: Vec<u64>,
+    },
+    ConstFloat {
+        dst: VReg,
+        bits: u64,
+    },
+    TriOp {
+        dst: VReg,
+        op: PrimOp,
+        arg0: VReg,
+        arg1: VReg,
+        arg2: VReg,
     },
     BinOp {
         dst: VReg,
@@ -125,6 +143,24 @@ pub enum SsaInst {
     },
     MakeImmortal {
         obj: VReg,
+    },
+    AllocThunk {
+        dst: VReg,
+        closure: VReg,
+        result_traced: bool,
+    },
+    Force {
+        dst: VReg,
+        src: VReg,
+    },
+    ExcThrow {
+        val: VReg,
+    },
+    ExcCheck {
+        dst: VReg,
+    },
+    ExcTake {
+        dst: VReg,
     },
     Call {
         dst: VReg,
@@ -240,14 +276,19 @@ pub fn lower_to_ssa(
     let mut func_arities = BTreeMap::new();
     let mut zero_arity_funcs = BTreeSet::new();
     let mut func_purities = BTreeMap::new();
+    let mut existing_fn_names = BTreeSet::new();
     for f in &core.funcs {
         func_arities.insert(f.name.clone(), f.params.len());
         func_purities.insert(f.name.clone(), f.purity);
+        existing_fn_names.insert(f.name.clone());
         if f.params.is_empty() {
             zero_arity_funcs.insert(f.name.clone());
         }
     }
 
+    let has_exceptions = core.funcs.iter().any(|f| core_expr_has_exceptions(&f.body));
+    let mut lifted_thunks: Vec<CoreFunc> = Vec::new();
+    let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     for func in &core.funcs {
         let mut ssa = lower_func(
@@ -256,6 +297,37 @@ pub fn lower_to_ssa(
             &core.host_effects,
             &zero_arity_funcs,
             &func_arities,
+            &func_purities,
+            has_exceptions,
+            &mut lifted_thunks,
+            &mut thunk_counter,
+            &mut existing_fn_names,
+            stats,
+        )?;
+        if optimize {
+            if_convert_diamonds(&mut ssa, stats);
+            licm_ssa(&mut ssa, stats);
+            cse_ssa(&mut ssa, &func_purities, stats);
+        }
+        ssa_funcs.push(ssa);
+    }
+    let mut idx = 0usize;
+    while idx < lifted_thunks.len() {
+        let func = lifted_thunks[idx].clone();
+        idx += 1;
+        func_arities.insert(func.name.clone(), func.params.len());
+        func_purities.insert(func.name.clone(), func.purity);
+        let mut ssa = lower_func(
+            &func,
+            &core.ctors,
+            &core.host_effects,
+            &zero_arity_funcs,
+            &func_arities,
+            &func_purities,
+            has_exceptions,
+            &mut lifted_thunks,
+            &mut thunk_counter,
+            &mut existing_fn_names,
             stats,
         )?;
         if optimize {
@@ -280,12 +352,20 @@ struct FuncBuilder<'a> {
     host_effects: &'a [CoreHostEffect],
     zero_arity_funcs: &'a BTreeSet<String>,
     func_arities: &'a BTreeMap<String, usize>,
+    func_purities: &'a BTreeMap<String, Purity>,
+    has_exceptions: bool,
+    catch_stack: Vec<BlockId>,
     next_vreg: usize,
     seed_vreg_types: Vec<Option<ValType>>,
     blocks: Vec<SsaBlock>,
     cur_bb: BlockId,
     loop_header: Option<BlockId>,
     joins: BTreeMap<String, BlockId>,
+    forced_from: BTreeMap<VReg, VReg>,
+    field_from: BTreeMap<VReg, VReg>,
+    lifted_thunks: &'a mut Vec<CoreFunc>,
+    thunk_counter: &'a mut usize,
+    existing_fn_names: &'a mut BTreeSet<String>,
     stats: &'a mut OptimizationStats,
 }
 
@@ -324,12 +404,18 @@ impl<'a> FuncBuilder<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_func(
     func: &CoreFunc,
     ctors: &BTreeMap<String, CtorInfo>,
     host_effects: &[CoreHostEffect],
     zero_arity_funcs: &BTreeSet<String>,
     func_arities: &BTreeMap<String, usize>,
+    func_purities: &BTreeMap<String, Purity>,
+    has_exceptions: bool,
+    lifted_thunks: &mut Vec<CoreFunc>,
+    thunk_counter: &mut usize,
+    existing_fn_names: &mut BTreeSet<String>,
     stats: &mut OptimizationStats,
 ) -> Result<SsaFunc, LowerError> {
     let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
@@ -339,12 +425,20 @@ fn lower_func(
         host_effects,
         zero_arity_funcs,
         func_arities,
+        func_purities,
+        has_exceptions,
+        catch_stack: Vec::new(),
         next_vreg: 0,
         seed_vreg_types: Vec::new(),
         blocks: Vec::new(),
         cur_bb: 0,
         loop_header: None,
         joins: BTreeMap::new(),
+        forced_from: BTreeMap::new(),
+        field_from: BTreeMap::new(),
+        lifted_thunks,
+        thunk_counter,
+        existing_fn_names,
         stats,
     };
 
@@ -431,6 +525,68 @@ fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
     })
 }
 
+fn core_expr_has_exceptions(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => true,
+        CoreExpr::While { cond, body } => {
+            core_expr_has_exceptions(cond) || core_expr_has_exceptions(body)
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            core_expr_has_exceptions(e)
+        }
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            core_expr_has_exceptions(value) || core_expr_has_exceptions(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| core_expr_has_exceptions(&b.value))
+                || core_expr_has_exceptions(body)
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            core_expr_has_exceptions(body) || core_expr_has_exceptions(cont)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => args.iter().any(core_expr_has_exceptions),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            core_expr_has_exceptions(closure) || args.iter().any(core_expr_has_exceptions)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            core_expr_has_exceptions(cond)
+                || core_expr_has_exceptions(then_br)
+                || core_expr_has_exceptions(else_br)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            core_expr_has_exceptions(scrutinee)
+                || alts.iter().any(|a| core_expr_has_exceptions(&a.body))
+                || default.as_deref().is_some_and(core_expr_has_exceptions)
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            core_expr_has_exceptions(body)
+                || handlers.iter().any(|h| core_expr_has_exceptions(&h.body))
+                || ret
+                    .as_ref()
+                    .is_some_and(|(_, r)| core_expr_has_exceptions(r))
+        }
+        _ => false,
+    }
+}
+
 fn contains_self_tail_call(expr: &CoreExpr, func_name: &str, expected_arity: usize) -> bool {
     match expr {
         CoreExpr::App {
@@ -440,6 +596,7 @@ fn contains_self_tail_call(expr: &CoreExpr, func_name: &str, expected_arity: usi
         } => *is_tail && func == func_name && args.len() == expected_arity,
         CoreExpr::Let { body, .. }
         | CoreExpr::LetThunk { body, .. }
+        | CoreExpr::LetRec { body, .. }
         | CoreExpr::Assume { body, .. } => contains_self_tail_call(body, func_name, expected_arity),
         CoreExpr::If {
             then_br, else_br, ..
@@ -458,6 +615,9 @@ fn contains_self_tail_call(expr: &CoreExpr, func_name: &str, expected_arity: usi
             contains_self_tail_call(body, func_name, expected_arity)
                 || contains_self_tail_call(cont, func_name, expected_arity)
         }
+        CoreExpr::TryCatch { handler, .. } => {
+            contains_self_tail_call(handler, func_name, expected_arity)
+        }
         _ => false,
     }
 }
@@ -473,7 +633,7 @@ fn lower_tail_expr(
             func,
             args,
             is_tail: true,
-        } => {
+        } if b.catch_stack.is_empty() => {
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
                 let tok = take_matching_reuse(&mut reuse_token, a);
@@ -500,7 +660,7 @@ fn lower_tail_expr(
             closure,
             args,
             is_tail: true,
-        } => {
+        } if b.catch_stack.is_empty() => {
             let c_reg = lower_val_expr(b, closure, env, None)?;
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
@@ -544,17 +704,17 @@ fn lower_tail_expr(
             lower_tail_expr(b, body, &next_env, reuse_token)
         }
         CoreExpr::LetThunk {
-            name, value, body, ..
+            name,
+            cycle_mode,
+            value,
+            body,
         } => {
-            if occurs_in(name, value)
-                && let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)?
-            {
-                return lower_tail_expr(b, body, &next_env, reuse_token);
-            }
-            let val_tok = take_matching_reuse(&mut reuse_token, value);
-            let v_reg = lower_val_expr(b, value, env, val_tok)?;
-            let mut next_env = env.clone();
-            next_env.insert(name.clone(), v_reg);
+            let next_env =
+                lower_let_thunk_binding(b, name, *cycle_mode, value, env, &mut reuse_token)?;
+            lower_tail_expr(b, body, &next_env, reuse_token)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            let next_env = lower_letrec_bindings(b, bindings, env)?;
             lower_tail_expr(b, body, &next_env, reuse_token)
         }
         CoreExpr::Assume { body, .. } => lower_tail_expr(b, body, env, reuse_token),
@@ -644,9 +804,17 @@ fn lower_tail_expr(
                         src: s_reg,
                         index: idx,
                     });
+                    b.field_from.insert(f_reg, s_reg);
                     alt_env.insert(binding.clone(), f_reg);
                 }
-                let scrut_reused = is_scrutinee_reused(s_reg, env, &alt.bindings, &alt.body);
+                let scrut_reused = is_scrutinee_reused(
+                    s_reg,
+                    env,
+                    &alt.bindings,
+                    &alt.body,
+                    &b.forced_from,
+                    &b.field_from,
+                );
                 let reuse = if scrut_reused {
                     None
                 } else {
@@ -665,6 +833,24 @@ fn lower_tail_expr(
                 b.set_term(SsaTerm::Return { val: zero });
             }
             Ok(())
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let catch_bb = b.new_block(Vec::new());
+            b.catch_stack.push(catch_bb);
+            let try_val = lower_val_expr(b, body, env, None)?;
+            b.catch_stack.pop();
+            b.set_term(SsaTerm::Return { val: try_val });
+
+            b.cur_bb = catch_bb;
+            let exc_reg = b.fresh_vreg();
+            b.emit(SsaInst::ExcTake { dst: exc_reg });
+            let mut h_env = env.clone();
+            h_env.insert(catch_var.clone(), exc_reg);
+            lower_tail_expr(b, handler, &h_env, reuse_token)
         }
         other => {
             let val = lower_val_expr(b, other, env, reuse_token)?;
@@ -692,9 +878,18 @@ fn is_scrutinee_reused(
     env: &BTreeMap<String, VReg>,
     bindings: &[String],
     body: &CoreExpr,
+    forced_from: &BTreeMap<VReg, VReg>,
+    field_from: &BTreeMap<VReg, VReg>,
 ) -> bool {
+    let orig_s_reg = forced_from.get(&s_reg).copied().unwrap_or(s_reg);
+    if field_from.contains_key(&s_reg) || field_from.contains_key(&orig_s_reg) {
+        return true;
+    }
     env.iter().any(|(name, &reg)| {
-        reg == s_reg && !bindings.iter().any(|b| b == name) && occurs_in(name, body)
+        let orig_reg = forced_from.get(&reg).copied().unwrap_or(reg);
+        (reg == s_reg || reg == orig_s_reg || orig_reg == orig_s_reg)
+            && !bindings.iter().any(|b| b == name)
+            && occurs_in(name, body)
     })
 }
 
@@ -710,6 +905,10 @@ fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
         CoreExpr::LetThunk {
             name, value, body, ..
         } => name != target && (occurs_in(target, value) || occurs_in(target, body)),
+        CoreExpr::LetRec { bindings, body } => {
+            !bindings.iter().any(|b| b.name == target)
+                && (bindings.iter().any(|b| occurs_in(target, &b.value)) || occurs_in(target, body))
+        }
         CoreExpr::Join {
             params, body, cont, ..
         } => {
@@ -755,6 +954,13 @@ fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
                     .as_ref()
                     .is_some_and(|(v, r)| v != target && occurs_in(target, r))
         }
+        CoreExpr::Throw(e) => occurs_in(target, e),
+        CoreExpr::While { cond, body } => occurs_in(target, cond) || occurs_in(target, body),
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => occurs_in(target, body) || (catch_var != target && occurs_in(target, handler)),
         _ => false,
     }
 }
@@ -804,6 +1010,428 @@ fn try_lower_cyclic_thunk(
         });
     }
     Ok(Some(next_env))
+}
+
+fn expr_result_val_type(expr: &CoreExpr) -> ValType {
+    match expr {
+        CoreExpr::IntLit(_) | CoreExpr::BoolLit(_) | CoreExpr::UnitLit | CoreExpr::Erased => {
+            ValType::Scalar
+        }
+        CoreExpr::FloatLit(_) => ValType::Float64,
+        CoreExpr::BigIntLit { .. } => ValType::SmallInt,
+        CoreExpr::HostOpaqueLit { .. } => ValType::HostOpaque,
+        CoreExpr::StrLit(_) | CoreExpr::MakeCon { .. } | CoreExpr::Closure { .. } => {
+            ValType::HeapPtr
+        }
+        CoreExpr::Prim { op, .. } => match op {
+            crate::mcore::PrimOp::Append
+            | crate::mcore::PrimOp::CharToStr
+            | crate::mcore::PrimOp::IntToStr
+            | crate::mcore::PrimOp::StrSlice
+            | crate::mcore::PrimOp::RefNew
+            | crate::mcore::PrimOp::ArrayNew
+            | crate::mcore::PrimOp::BytesNew => ValType::HeapPtr,
+            crate::mcore::PrimOp::RefGet | crate::mcore::PrimOp::ArrayGet => ValType::Unknown,
+            crate::mcore::PrimOp::FAdd
+            | crate::mcore::PrimOp::FSub
+            | crate::mcore::PrimOp::FMul
+            | crate::mcore::PrimOp::FDiv
+            | crate::mcore::PrimOp::FNeg
+            | crate::mcore::PrimOp::FSqrt
+            | crate::mcore::PrimOp::FAbs
+            | crate::mcore::PrimOp::IntToFloat
+            | crate::mcore::PrimOp::FRound32 => ValType::Float64,
+            _ => ValType::Scalar,
+        },
+        CoreExpr::Assume { body, .. } => expr_result_val_type(body),
+        CoreExpr::Let { body, .. }
+        | CoreExpr::LetThunk { body, .. }
+        | CoreExpr::LetRec { body, .. } => expr_result_val_type(body),
+        _ => ValType::Unknown,
+    }
+}
+
+fn con_fields_safe_for_direct_patch(fields: &[CoreExpr], group_names: &BTreeSet<&str>) -> bool {
+    fn check(e: &CoreExpr, group_names: &BTreeSet<&str>) -> bool {
+        match e {
+            CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::Closure { .. } => true,
+            CoreExpr::MakeCon { fields, .. } => fields.iter().all(|f| check(f, group_names)),
+            CoreExpr::Assume { body, .. } => check(body, group_names),
+            _ => !group_names.iter().any(|n| occurs_in(n, e)),
+        }
+    }
+    fields.iter().all(|f| check(f, group_names))
+}
+
+fn is_direct_whnf_non_computed(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Closure { .. } => true,
+        CoreExpr::MakeCon { fields, .. } => {
+            con_fields_safe_for_direct_patch(fields, &BTreeSet::new())
+                && fields.iter().all(is_direct_whnf_non_computed)
+        }
+        CoreExpr::Assume { body, .. } => is_direct_whnf_non_computed(body),
+        _ => false,
+    }
+}
+
+fn outline_blackhole_closure(
+    b: &mut FuncBuilder<'_>,
+    value: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+) -> VReg {
+    let mut fv = BTreeSet::new();
+    crate::mcore::collect_free_vars(value, &mut fv);
+    let mut cap_names = Vec::new();
+    let mut cap_regs = Vec::new();
+    let mut param_types = Vec::new();
+    for name in fv {
+        if let Some(&reg) = env.get(&name) {
+            cap_names.push(name);
+            cap_regs.push(reg);
+            param_types.push(
+                b.seed_vreg_types
+                    .get(reg)
+                    .and_then(|t| *t)
+                    .unwrap_or(ValType::Unknown),
+            );
+        }
+    }
+    let fn_name = loop {
+        let cand = format!("__mimoid_thunk_{}", *b.thunk_counter);
+        *b.thunk_counter += 1;
+        if b.existing_fn_names.insert(cand.clone()) {
+            break cand;
+        }
+    };
+    let mut params = cap_names;
+    params.push("__thunk_unit".to_owned());
+    param_types.push(ValType::Scalar);
+    b.lifted_thunks.push(CoreFunc {
+        name: fn_name.clone(),
+        is_pub: false,
+        params,
+        param_types,
+        ret_type: expr_result_val_type(value),
+        erased_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: crate::mcore::infer_expr_purity(value),
+        body: value.clone(),
+    });
+    let clo_reg = b.fresh_vreg();
+    b.set_seed_type(clo_reg, ValType::HeapPtr);
+    b.emit(SsaInst::MakeClosure {
+        dst: clo_reg,
+        func: fn_name,
+        captures: cap_regs,
+    });
+    clo_reg
+}
+
+fn emit_alloc_blackhole_thunk(
+    b: &mut FuncBuilder<'_>,
+    value: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+    immortal: bool,
+) -> VReg {
+    let clo_reg = outline_blackhole_closure(b, value, env);
+    let thunk_reg = b.fresh_vreg();
+    b.set_seed_type(thunk_reg, ValType::HeapPtr);
+    b.emit(SsaInst::AllocThunk {
+        dst: thunk_reg,
+        closure: clo_reg,
+        result_traced: expr_result_val_type(value).may_be_heap_ptr(),
+    });
+    if immortal {
+        b.emit(SsaInst::MakeImmortal { obj: thunk_reg });
+    }
+    thunk_reg
+}
+
+fn lower_let_thunk_binding(
+    b: &mut FuncBuilder<'_>,
+    name: &str,
+    cycle_mode: crate::mcore::CycleMode,
+    value: &CoreExpr,
+    env: &BTreeMap<String, VReg>,
+    reuse_token: &mut Option<(VReg, usize)>,
+) -> Result<BTreeMap<String, VReg>, LowerError> {
+    if occurs_in(name, value) {
+        if let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)? {
+            return Ok(next_env);
+        }
+        if cycle_mode == crate::mcore::CycleMode::StrictCycleError {
+            return Err(LowerError::new(format!(
+                "unbound variable '{name}' in cyclic binding"
+            )));
+        }
+        let zero = b.fresh_vreg();
+        b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+        let thunk_cell = b.fresh_vreg();
+        b.set_seed_type(thunk_cell, ValType::HeapPtr);
+        b.emit(SsaInst::AllocThunk {
+            dst: thunk_cell,
+            closure: zero,
+            result_traced: expr_result_val_type(value).may_be_heap_ptr(),
+        });
+        b.emit(SsaInst::MakeImmortal { obj: thunk_cell });
+        let mut next_env = env.clone();
+        next_env.insert(name.to_owned(), thunk_cell);
+        let clo_reg = outline_blackhole_closure(b, value, &next_env);
+        b.emit(SsaInst::StoreField {
+            obj: thunk_cell,
+            byte_offset: 16,
+            val: clo_reg,
+        });
+        return Ok(next_env);
+    }
+
+    if cycle_mode == crate::mcore::CycleMode::Blackhole && !is_direct_whnf_non_computed(value) {
+        let thunk_reg = emit_alloc_blackhole_thunk(b, value, env, false);
+        let mut next_env = env.clone();
+        next_env.insert(name.to_owned(), thunk_reg);
+        return Ok(next_env);
+    }
+
+    let val_tok = take_matching_reuse(reuse_token, value);
+    let v_reg = lower_val_expr(b, value, env, val_tok)?;
+    let mut next_env = env.clone();
+    next_env.insert(name.to_owned(), v_reg);
+    Ok(next_env)
+}
+
+fn tarjan_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct State {
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    fn strongconnect(v: usize, adj: &[Vec<usize>], st: &mut State) {
+        st.indices[v] = Some(st.index);
+        st.lowlink[v] = st.index;
+        st.index += 1;
+        st.stack.push(v);
+        st.on_stack[v] = true;
+        for &w in &adj[v] {
+            if st.indices[w].is_none() {
+                strongconnect(w, adj, st);
+                if st.lowlink[w] < st.lowlink[v] {
+                    st.lowlink[v] = st.lowlink[w];
+                }
+            } else if st.on_stack[w]
+                && let Some(idx_w) = st.indices[w]
+                && idx_w < st.lowlink[v]
+            {
+                st.lowlink[v] = idx_w;
+            }
+        }
+        if Some(st.lowlink[v]) == st.indices[v] {
+            let mut scc = Vec::new();
+            while let Some(w) = st.stack.pop() {
+                st.on_stack[w] = false;
+                scc.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            st.sccs.push(scc);
+        }
+    }
+    let n = adj.len();
+    let mut st = State {
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if st.indices[v].is_none() {
+            strongconnect(v, adj, &mut st);
+        }
+    }
+    st.sccs
+}
+
+fn lower_letrec_bindings(
+    b: &mut FuncBuilder<'_>,
+    bindings: &[crate::mcore::CoreRecBinding],
+    env: &BTreeMap<String, VReg>,
+) -> Result<BTreeMap<String, VReg>, LowerError> {
+    if bindings.is_empty() {
+        return Ok(env.clone());
+    }
+    let mut name_to_idx = BTreeMap::new();
+    for (idx, bind) in bindings.iter().enumerate() {
+        if bind.name.is_empty() {
+            return Err(LowerError::new("empty binding name in LetRec"));
+        }
+        if name_to_idx.insert(bind.name.as_str(), idx).is_some() {
+            return Err(LowerError::new(format!(
+                "duplicate binding '{}' in LetRec",
+                bind.name
+            )));
+        }
+    }
+    let mut adj = vec![Vec::new(); bindings.len()];
+    let mut fvs = Vec::with_capacity(bindings.len());
+    for (idx, bind) in bindings.iter().enumerate() {
+        let mut fv = BTreeSet::new();
+        crate::mcore::collect_free_vars(&bind.value, &mut fv);
+        for v in &fv {
+            if let Some(&dep) = name_to_idx.get(v.as_str()) {
+                adj[idx].push(dep);
+            }
+        }
+        fvs.push(fv);
+    }
+
+    let sccs = tarjan_sccs(&adj);
+    let mut cur_env = env.clone();
+
+    for scc in sccs {
+        let is_cyclic = scc.len() > 1 || adj[scc[0]].contains(&scc[0]);
+        if !is_cyclic {
+            let bind = &bindings[scc[0]];
+            let mut no_reuse = None;
+            cur_env = lower_let_thunk_binding(
+                b,
+                &bind.name,
+                bind.cycle_mode,
+                &bind.value,
+                &cur_env,
+                &mut no_reuse,
+            )?;
+            continue;
+        }
+
+        let scc_names: BTreeSet<&str> = scc.iter().map(|&i| bindings[i].name.as_str()).collect();
+        enum PatchSlot<'a> {
+            Con {
+                cell: VReg,
+                fields: &'a [CoreExpr],
+            },
+            Closure {
+                cell: VReg,
+                captures: &'a [CoreExpr],
+            },
+            Thunk {
+                cell: VReg,
+                value: &'a CoreExpr,
+            },
+        }
+        let zero = b.fresh_vreg();
+        b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+        let mut slots = Vec::with_capacity(scc.len());
+
+        for &idx in &scc {
+            let bind = &bindings[idx];
+            match &bind.value {
+                CoreExpr::MakeCon { tag, fields, .. }
+                    if con_fields_safe_for_direct_patch(fields, &scc_names) =>
+                {
+                    let cell = b.fresh_vreg();
+                    b.set_seed_type(cell, ValType::HeapPtr);
+                    b.emit(SsaInst::AllocCon {
+                        dst: cell,
+                        tag: *tag,
+                        fields: vec![zero; fields.len()],
+                    });
+                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    cur_env.insert(bind.name.clone(), cell);
+                    slots.push(PatchSlot::Con { cell, fields });
+                }
+                CoreExpr::Closure { func, captures } => {
+                    let cell = b.fresh_vreg();
+                    b.set_seed_type(cell, ValType::HeapPtr);
+                    b.emit(SsaInst::MakeClosure {
+                        dst: cell,
+                        func: func.clone(),
+                        captures: vec![zero; captures.len()],
+                    });
+                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    cur_env.insert(bind.name.clone(), cell);
+                    slots.push(PatchSlot::Closure { cell, captures });
+                }
+                other => {
+                    if bind.cycle_mode == crate::mcore::CycleMode::StrictCycleError {
+                        return Err(LowerError::new(format!(
+                            "unbound variable '{}' in strict cyclic LetRec",
+                            bind.name
+                        )));
+                    }
+                    let cell = b.fresh_vreg();
+                    b.set_seed_type(cell, ValType::HeapPtr);
+                    b.emit(SsaInst::AllocThunk {
+                        dst: cell,
+                        closure: zero,
+                        result_traced: expr_result_val_type(other).may_be_heap_ptr(),
+                    });
+                    b.emit(SsaInst::MakeImmortal { obj: cell });
+                    cur_env.insert(bind.name.clone(), cell);
+                    slots.push(PatchSlot::Thunk { cell, value: other });
+                }
+            }
+        }
+
+        for slot in slots {
+            match slot {
+                PatchSlot::Con { cell, fields } => {
+                    for (fidx, fexpr) in fields.iter().enumerate() {
+                        let reg = lower_val_expr(b, fexpr, &cur_env, None)?;
+                        b.emit(SsaInst::StoreField {
+                            obj: cell,
+                            byte_offset: 16 + fidx * 8,
+                            val: reg,
+                        });
+                    }
+                }
+                PatchSlot::Closure { cell, captures } => {
+                    for (cidx, cexpr) in captures.iter().enumerate() {
+                        let reg = lower_val_expr(b, cexpr, &cur_env, None)?;
+                        b.emit(SsaInst::StoreField {
+                            obj: cell,
+                            byte_offset: 24 + cidx * 8,
+                            val: reg,
+                        });
+                    }
+                }
+                PatchSlot::Thunk { cell, value } => {
+                    let clo_reg = outline_blackhole_closure(b, value, &cur_env);
+                    b.emit(SsaInst::StoreField {
+                        obj: cell,
+                        byte_offset: 16,
+                        val: clo_reg,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(cur_env)
 }
 
 fn maybe_emit_reuse(
@@ -918,14 +1546,27 @@ fn lower_val_expr(
             });
             Ok(dst)
         }
+        CoreExpr::FloatLit(bits) => {
+            let dst = b.fresh_vreg();
+            b.set_seed_type(dst, ValType::Float64);
+            b.emit(SsaInst::ConstFloat { dst, bits: *bits });
+            Ok(dst)
+        }
         CoreExpr::UnitLit | CoreExpr::Erased => {
             let dst = b.fresh_vreg();
             b.emit(SsaInst::ConstInt { dst, val: 0 });
             Ok(dst)
         }
-        CoreExpr::Force(inner) | CoreExpr::Assume { body: inner, .. } => {
-            lower_val_expr(b, inner, env, reuse_token)
+        CoreExpr::Force(inner) => {
+            let src = lower_val_expr(b, inner, env, reuse_token)?;
+            let dst = b.fresh_vreg();
+            b.emit(SsaInst::Force { dst, src });
+            let root = b.forced_from.get(&src).copied().unwrap_or(src);
+            b.forced_from.insert(dst, root);
+            emit_exc_unwind_check(b);
+            Ok(dst)
         }
+        CoreExpr::Assume { body: inner, .. } => lower_val_expr(b, inner, env, reuse_token),
         CoreExpr::Let {
             name, value, body, ..
         } => {
@@ -937,28 +1578,65 @@ fn lower_val_expr(
             lower_val_expr(b, body, &next_env, rt)
         }
         CoreExpr::LetThunk {
-            name, value, body, ..
+            name,
+            cycle_mode,
+            value,
+            body,
         } => {
-            if occurs_in(name, value)
-                && let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)?
-            {
-                return lower_val_expr(b, body, &next_env, reuse_token);
-            }
             let mut rt = reuse_token;
-            let val_tok = take_matching_reuse(&mut rt, value);
-            let v_reg = lower_val_expr(b, value, env, val_tok)?;
-            let mut next_env = env.clone();
-            next_env.insert(name.clone(), v_reg);
+            let next_env = lower_let_thunk_binding(b, name, *cycle_mode, value, env, &mut rt)?;
             lower_val_expr(b, body, &next_env, rt)
         }
+        CoreExpr::LetRec { bindings, body } => {
+            let next_env = lower_letrec_bindings(b, bindings, env)?;
+            lower_val_expr(b, body, &next_env, reuse_token)
+        }
         CoreExpr::Prim { op, args } => {
-            if *op == PrimOp::Neg && args.len() == 1 {
+            if matches!(
+                op,
+                PrimOp::Neg
+                    | PrimOp::BitNot
+                    | PrimOp::FNeg
+                    | PrimOp::FSqrt
+                    | PrimOp::FAbs
+                    | PrimOp::IntToFloat
+                    | PrimOp::FloatToInt
+                    | PrimOp::FRound32
+                    | PrimOp::StrLen
+                    | PrimOp::CharToStr
+                    | PrimOp::IntToStr
+                    | PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::ArrayLen
+                    | PrimOp::BytesNew
+                    | PrimOp::BytesLen
+            ) {
+                if args.len() != 1 {
+                    return Err(LowerError::new("unary prim expects 1 arg"));
+                }
                 let a = lower_val_expr(b, &args[0], env, None)?;
                 let dst = b.fresh_vreg();
                 b.emit(SsaInst::UnOp {
                     dst,
-                    op: PrimOp::Neg,
+                    op: *op,
                     arg: a,
+                });
+                return Ok(dst);
+            }
+            if matches!(op, PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet) {
+                if args.len() != 3 {
+                    return Err(LowerError::new("ternary prim expects 3 args"));
+                }
+                let arg0 = lower_val_expr(b, &args[0], env, None)?;
+                let arg1 = lower_val_expr(b, &args[1], env, None)?;
+                let arg2 = lower_val_expr(b, &args[2], env, None)?;
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::TriOp {
+                    dst,
+                    op: *op,
+                    arg0,
+                    arg1,
+                    arg2,
                 });
                 return Ok(dst);
             }
@@ -1015,6 +1693,9 @@ fn lower_val_expr(
                 func: func.clone(),
                 args: arg_regs,
             });
+            if b.func_purities.get(func) != Some(&Purity::TotalPure) {
+                emit_exc_unwind_check(b);
+            }
             Ok(dst)
         }
         CoreExpr::BuiltinCall { name, args } => {
@@ -1057,6 +1738,7 @@ fn lower_val_expr(
                 closure: c_reg,
                 args: arg_regs,
             });
+            emit_exc_unwind_check(b);
             Ok(dst)
         }
         CoreExpr::If {
@@ -1149,9 +1831,17 @@ fn lower_val_expr(
                         src: s_reg,
                         index: idx,
                     });
+                    b.field_from.insert(f_reg, s_reg);
                     alt_env.insert(binding.clone(), f_reg);
                 }
-                let scrut_reused = is_scrutinee_reused(s_reg, env, &alt.bindings, &alt.body);
+                let scrut_reused = is_scrutinee_reused(
+                    s_reg,
+                    env,
+                    &alt.bindings,
+                    &alt.body,
+                    &b.forced_from,
+                    &b.field_from,
+                );
                 let reuse = if scrut_reused {
                     None
                 } else {
@@ -1234,7 +1924,10 @@ fn lower_val_expr(
         }
         CoreExpr::Perform { eff, op, args } => {
             let decl = find_host_effect(b.host_effects, eff.as_deref(), op).ok_or_else(|| {
-                LowerError::new(format!("unhandled algebraic effect operation '{op}'"))
+                LowerError::new(format!(
+                    "unhandled algebraic effect operation '{op}' in '{}'",
+                    b.func_name
+                ))
             })?;
             if args.len() != decl.params.len() {
                 return Err(LowerError::new(format!(
@@ -1266,7 +1959,115 @@ fn lower_val_expr(
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
             "unlowered algebraic effect handle/resume reached mSSA",
         )),
+        CoreExpr::While { cond, body } => {
+            let hdr_bb = b.new_block(Vec::new());
+            let body_bb = b.new_block(Vec::new());
+            let exit_bb = b.new_block(Vec::new());
+            b.set_term(SsaTerm::Br {
+                target: hdr_bb,
+                args: Vec::new(),
+            });
+
+            b.cur_bb = hdr_bb;
+            let cond_v = lower_val_expr(b, cond, env, None)?;
+            b.set_term(SsaTerm::CondBr {
+                cond: cond_v,
+                then_target: body_bb,
+                then_args: Vec::new(),
+                else_target: exit_bb,
+                else_args: Vec::new(),
+            });
+
+            b.cur_bb = body_bb;
+            let _ = lower_val_expr(b, body, env, None)?;
+            b.set_term(SsaTerm::Br {
+                target: hdr_bb,
+                args: Vec::new(),
+            });
+
+            b.cur_bb = exit_bb;
+            let unit = b.fresh_vreg();
+            b.emit(SsaInst::ConstInt { dst: unit, val: 0 });
+            Ok(unit)
+        }
+        CoreExpr::Throw(inner) => {
+            let exc_reg = lower_val_expr(b, inner, env, None)?;
+            b.emit(SsaInst::ExcThrow { val: exc_reg });
+            if let Some(&catch_bb) = b.catch_stack.last() {
+                b.set_term(SsaTerm::Br {
+                    target: catch_bb,
+                    args: Vec::new(),
+                });
+            } else {
+                let z = b.fresh_vreg();
+                b.emit(SsaInst::ConstInt { dst: z, val: 0 });
+                b.set_term(SsaTerm::Return { val: z });
+            }
+            let dead_bb = b.new_block(Vec::new());
+            b.cur_bb = dead_bb;
+            Ok(b.fresh_vreg())
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let catch_bb = b.new_block(Vec::new());
+            let res_reg = b.fresh_vreg();
+            let join_bb = b.new_block(vec![res_reg]);
+            b.catch_stack.push(catch_bb);
+            let try_val = lower_val_expr(b, body, env, None)?;
+            b.catch_stack.pop();
+            b.set_term(SsaTerm::Br {
+                target: join_bb,
+                args: vec![try_val],
+            });
+
+            b.cur_bb = catch_bb;
+            let exc_reg = b.fresh_vreg();
+            b.emit(SsaInst::ExcTake { dst: exc_reg });
+            let mut h_env = env.clone();
+            h_env.insert(catch_var.clone(), exc_reg);
+            let h_val = lower_val_expr(b, handler, &h_env, reuse_token)?;
+            b.set_term(SsaTerm::Br {
+                target: join_bb,
+                args: vec![h_val],
+            });
+
+            b.cur_bb = join_bb;
+            Ok(res_reg)
+        }
     }
+}
+
+fn emit_exc_unwind_check(b: &mut FuncBuilder<'_>) {
+    if !b.has_exceptions {
+        return;
+    }
+    let flag = b.fresh_vreg();
+    b.set_seed_type(flag, ValType::Scalar);
+    b.emit(SsaInst::ExcCheck { dst: flag });
+    let exc_bb = b.new_block(Vec::new());
+    let ok_bb = b.new_block(Vec::new());
+    b.set_term(SsaTerm::CondBr {
+        cond: flag,
+        then_target: exc_bb,
+        then_args: Vec::new(),
+        else_target: ok_bb,
+        else_args: Vec::new(),
+    });
+    b.cur_bb = exc_bb;
+    if let Some(&catch_bb) = b.catch_stack.last() {
+        b.set_term(SsaTerm::Br {
+            target: catch_bb,
+            args: Vec::new(),
+        });
+    } else {
+        let zero = b.fresh_vreg();
+        b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+        b.set_term(SsaTerm::Return { val: zero });
+    }
+    b.cur_bb = ok_bb;
 }
 
 fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationStats) {
@@ -1382,7 +2183,19 @@ fn is_pure_hoistable_inst(inst: &SsaInst) -> bool {
         | SsaInst::ConstBool { .. }
         | SsaInst::Select { .. }
         | SsaInst::Copy { .. } => true,
-        SsaInst::UnOp { op, .. } => *op == PrimOp::Neg,
+        SsaInst::UnOp { op, .. } => matches!(
+            op,
+            PrimOp::Neg
+                | PrimOp::BitNot
+                | PrimOp::FNeg
+                | PrimOp::FSqrt
+                | PrimOp::FAbs
+                | PrimOp::IntToFloat
+                | PrimOp::FloatToInt
+                | PrimOp::FRound32
+                | PrimOp::StrLen
+        ),
+        SsaInst::TriOp { .. } => false,
         SsaInst::BinOp { op, .. } => matches!(
             op,
             PrimOp::Add
@@ -1406,6 +2219,8 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::ConstStr { dst, .. }
         | SsaInst::HostOpaqueLit { dst, .. }
         | SsaInst::BigIntLit { dst, .. }
+        | SsaInst::ConstFloat { dst, .. }
+        | SsaInst::TriOp { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -1416,16 +2231,21 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::LoadField { dst, .. }
         | SsaInst::Call { dst, .. }
         | SsaInst::MakeClosure { dst, .. }
+        | SsaInst::AllocThunk { dst, .. }
+        | SsaInst::Force { dst, .. }
         | SsaInst::ClosureFlags { dst, .. }
         | SsaInst::ApplyClosure { dst, .. }
         | SsaInst::ApplyClosureStep { dst, .. }
         | SsaInst::Builtin { dst, .. }
         | SsaInst::HostCall { dst, .. }
-        | SsaInst::Copy { dst, .. } => Some(*dst),
+        | SsaInst::Copy { dst, .. }
+        | SsaInst::ExcCheck { dst }
+        | SsaInst::ExcTake { dst } => Some(*dst),
         SsaInst::Dup { .. }
         | SsaInst::Drop { .. }
         | SsaInst::StoreField { .. }
-        | SsaInst::MakeImmortal { .. } => None,
+        | SsaInst::MakeImmortal { .. }
+        | SsaInst::ExcThrow { .. } => None,
     }
 }
 
@@ -1435,7 +2255,13 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::ConstBool { .. }
         | SsaInst::ConstStr { .. }
         | SsaInst::HostOpaqueLit { .. }
-        | SsaInst::BigIntLit { .. } => Vec::new(),
+        | SsaInst::BigIntLit { .. }
+        | SsaInst::ConstFloat { .. }
+        | SsaInst::ExcCheck { .. }
+        | SsaInst::ExcTake { .. } => Vec::new(),
+        SsaInst::TriOp {
+            arg0, arg1, arg2, ..
+        } => vec![*arg0, *arg1, *arg2],
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
         | SsaInst::Dup { src: arg }
@@ -1443,6 +2269,9 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::LoadTag { src: arg, .. }
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
+        | SsaInst::AllocThunk { closure: arg, .. }
+        | SsaInst::Force { src: arg, .. }
+        | SsaInst::ExcThrow { val: arg }
         | SsaInst::Copy { src: arg, .. } => vec![*arg],
         SsaInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
         SsaInst::StoreField { obj, val, .. } => vec![*obj, *val],
@@ -1485,7 +2314,17 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
         | SsaInst::ConstBool { .. }
         | SsaInst::ConstStr { .. }
         | SsaInst::HostOpaqueLit { .. }
-        | SsaInst::BigIntLit { .. } => {}
+        | SsaInst::BigIntLit { .. }
+        | SsaInst::ConstFloat { .. }
+        | SsaInst::ExcCheck { .. }
+        | SsaInst::ExcTake { .. } => {}
+        SsaInst::TriOp {
+            arg0, arg1, arg2, ..
+        } => {
+            sub(arg0);
+            sub(arg1);
+            sub(arg2);
+        }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
         | SsaInst::Dup { src: arg }
@@ -1493,6 +2332,9 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
         | SsaInst::LoadTag { src: arg, .. }
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
+        | SsaInst::AllocThunk { closure: arg, .. }
+        | SsaInst::Force { src: arg, .. }
+        | SsaInst::ExcThrow { val: arg }
         | SsaInst::Copy { src: arg, .. } => sub(arg),
         SsaInst::BinOp { lhs, rhs, .. } => {
             sub(lhs);
@@ -1713,6 +2555,51 @@ const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::Ge => 12,
         PrimOp::Append => 13,
         PrimOp::StrEq => 14,
+        PrimOp::BitAnd => 15,
+        PrimOp::BitOr => 16,
+        PrimOp::BitXor => 17,
+        PrimOp::BitNot => 18,
+        PrimOp::Shl => 19,
+        PrimOp::AShr => 20,
+        PrimOp::LShr => 21,
+        PrimOp::UDiv => 22,
+        PrimOp::UMod => 23,
+        PrimOp::ULt => 24,
+        PrimOp::ULe => 25,
+        PrimOp::UGt => 26,
+        PrimOp::UGe => 27,
+        PrimOp::FAdd => 28,
+        PrimOp::FSub => 29,
+        PrimOp::FMul => 30,
+        PrimOp::FDiv => 31,
+        PrimOp::FNeg => 32,
+        PrimOp::FSqrt => 33,
+        PrimOp::FAbs => 34,
+        PrimOp::FEq => 35,
+        PrimOp::FNe => 36,
+        PrimOp::FLt => 37,
+        PrimOp::FLe => 38,
+        PrimOp::FGt => 39,
+        PrimOp::FGe => 40,
+        PrimOp::IntToFloat => 41,
+        PrimOp::FloatToInt => 42,
+        PrimOp::FRound32 => 43,
+        PrimOp::StrLen => 44,
+        PrimOp::StrByteAt => 45,
+        PrimOp::CharToStr => 46,
+        PrimOp::IntToStr => 47,
+        PrimOp::StrSlice => 48,
+        PrimOp::RefNew => 49,
+        PrimOp::RefGet => 50,
+        PrimOp::RefSet => 51,
+        PrimOp::ArrayNew => 52,
+        PrimOp::ArrayLen => 53,
+        PrimOp::ArrayGet => 54,
+        PrimOp::ArraySet => 55,
+        PrimOp::BytesNew => 56,
+        PrimOp::BytesLen => 57,
+        PrimOp::BytesGet => 58,
+        PrimOp::BytesSet => 59,
     }
 }
 
@@ -1999,6 +2886,16 @@ pub fn lower_trampolines(
     let mut needed_call_thunks: BTreeSet<String> = BTreeSet::new();
     let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
     let mut step_funcs: Vec<SsaFunc> = Vec::new();
+    let has_exc = program.funcs.iter().any(|pf| {
+        pf.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::ExcThrow { .. } | SsaInst::ExcCheck { .. } | SsaInst::ExcTake { .. }
+                )
+            })
+        })
+    });
 
     for f in &mut program.funcs {
         if !participants.contains(&f.name) {
@@ -2153,6 +3050,7 @@ pub fn lower_trampolines(
         let res_v = next_vreg + 8;
         next_vreg += 9;
 
+        let next_step_bb = if has_exc { 4 } else { 1 };
         let bb0 = SsaBlock {
             id: 0,
             params: Vec::new(),
@@ -2166,32 +3064,49 @@ pub fn lower_trampolines(
                 args: vec![init_b],
             },
         };
-        let bb1 = SsaBlock {
-            id: 1,
-            params: vec![loop_b],
-            insts: vec![
-                SsaInst::LoadTag {
-                    dst: tag_v,
-                    src: loop_b,
+        let bb1 = if has_exc {
+            let exc_v = next_vreg;
+            next_vreg += 1;
+            SsaBlock {
+                id: 1,
+                params: vec![loop_b],
+                insts: vec![SsaInst::ExcCheck { dst: exc_v }],
+                term: SsaTerm::CondBr {
+                    cond: exc_v,
+                    then_target: 5,
+                    then_args: Vec::new(),
+                    else_target: next_step_bb,
+                    else_args: Vec::new(),
                 },
-                SsaInst::ConstInt {
-                    dst: more_tag_v,
-                    val: i64::from(TAG_TRAMP_MORE),
+            }
+        } else {
+            SsaBlock {
+                id: 1,
+                params: vec![loop_b],
+                insts: vec![
+                    SsaInst::LoadTag {
+                        dst: tag_v,
+                        src: loop_b,
+                    },
+                    SsaInst::ConstInt {
+                        dst: more_tag_v,
+                        val: i64::from(TAG_TRAMP_MORE),
+                    },
+                    SsaInst::BinOp {
+                        dst: is_more_v,
+                        op: PrimOp::Eq,
+                        lhs: tag_v,
+                        rhs: more_tag_v,
+                    },
+                ],
+                term: SsaTerm::CondBr {
+                    cond: is_more_v,
+                    then_target: 2,
+                    then_args: Vec::new(),
+                    else_target: 3,
+                    else_args: Vec::new(),
                 },
-                SsaInst::BinOp {
-                    dst: is_more_v,
-                    op: PrimOp::Eq,
-                    lhs: tag_v,
-                    rhs: more_tag_v,
-                },
-            ],
-            term: SsaTerm::CondBr {
-                cond: is_more_v,
-                then_target: 2,
-                then_args: Vec::new(),
-                else_target: 3,
-                else_args: Vec::new(),
-            },
+            }
         };
         let bb2 = SsaBlock {
             id: 2,
@@ -2236,7 +3151,49 @@ pub fn lower_trampolines(
         f.borrowed_params = BTreeSet::new();
         f.returns_bounce = false;
         f.step_func = Some(step_name);
-        f.blocks = vec![bb0, bb1, bb2, bb3];
+        if has_exc {
+            let un_zero = next_vreg;
+            next_vreg += 1;
+            let bb4 = SsaBlock {
+                id: 4,
+                params: Vec::new(),
+                insts: vec![
+                    SsaInst::LoadTag {
+                        dst: tag_v,
+                        src: loop_b,
+                    },
+                    SsaInst::ConstInt {
+                        dst: more_tag_v,
+                        val: i64::from(TAG_TRAMP_MORE),
+                    },
+                    SsaInst::BinOp {
+                        dst: is_more_v,
+                        op: PrimOp::Eq,
+                        lhs: tag_v,
+                        rhs: more_tag_v,
+                    },
+                ],
+                term: SsaTerm::CondBr {
+                    cond: is_more_v,
+                    then_target: 2,
+                    then_args: Vec::new(),
+                    else_target: 3,
+                    else_args: Vec::new(),
+                },
+            };
+            let bb5 = SsaBlock {
+                id: 5,
+                params: Vec::new(),
+                insts: vec![SsaInst::ConstInt {
+                    dst: un_zero,
+                    val: 0,
+                }],
+                term: SsaTerm::Return { val: un_zero },
+            };
+            f.blocks = vec![bb0, bb1, bb2, bb3, bb4, bb5];
+        } else {
+            f.blocks = vec![bb0, bb1, bb2, bb3];
+        }
         f.num_vregs = next_vreg;
         f.vreg_types = vec![ValType::Unknown; next_vreg];
         for (idx, r) in f.params.iter().enumerate() {
@@ -2434,7 +3391,7 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
     for func in &program.funcs {
         for ty in &func.vreg_types {
             match ty {
-                ValType::Scalar => stats.scalar_vregs += 1,
+                ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
                 ValType::HeapPtr | ValType::HostOpaque => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
@@ -2499,17 +3456,40 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                     | SsaInst::ConstBool { dst, .. }
                     | SsaInst::LoadTag { dst, .. }
                     | SsaInst::ClosureFlags { dst, .. }
-                    | SsaInst::DropReuse { dst_token: dst, .. } => {
+                    | SsaInst::DropReuse { dst_token: dst, .. }
+                    | SsaInst::ExcCheck { dst } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
                     }
-                    SsaInst::UnOp { dst, arg, .. } => {
+                    SsaInst::ExcTake { dst } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    }
+                    SsaInst::UnOp { dst, op, arg } => {
                         let a_ty = types.get(*arg).copied().flatten();
-                        let ty = if a_ty == Some(ValType::SmallInt)
-                            || func.ret_type == ValType::SmallInt
-                        {
-                            ValType::SmallInt
-                        } else {
-                            ValType::Scalar
+                        let ty = match op {
+                            PrimOp::CharToStr
+                            | PrimOp::IntToStr
+                            | PrimOp::RefNew
+                            | PrimOp::BytesNew => ValType::HeapPtr,
+                            PrimOp::RefGet => ValType::Unknown,
+                            PrimOp::FNeg
+                            | PrimOp::FSqrt
+                            | PrimOp::FAbs
+                            | PrimOp::IntToFloat
+                            | PrimOp::FRound32 => ValType::Float64,
+                            PrimOp::BitNot
+                            | PrimOp::FloatToInt
+                            | PrimOp::StrLen
+                            | PrimOp::ArrayLen
+                            | PrimOp::BytesLen => ValType::Scalar,
+                            _ => {
+                                if a_ty == Some(ValType::SmallInt)
+                                    || func.ret_type == ValType::SmallInt
+                                {
+                                    ValType::SmallInt
+                                } else {
+                                    ValType::Scalar
+                                }
+                            }
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
@@ -2524,16 +3504,59 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                                 | PrimOp::Le
                                 | PrimOp::Gt
                                 | PrimOp::Ge
+                                | PrimOp::ULt
+                                | PrimOp::ULe
+                                | PrimOp::UGt
+                                | PrimOp::UGe
+                                | PrimOp::FEq
+                                | PrimOp::FNe
+                                | PrimOp::FLt
+                                | PrimOp::FLe
+                                | PrimOp::FGt
+                                | PrimOp::FGe
                                 | PrimOp::StrEq
                         );
                         let is_small =
                             l_ty == Some(ValType::SmallInt) || r_ty == Some(ValType::SmallInt);
-                        let ty = if *op == PrimOp::Append {
+                        let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew) {
                             ValType::HeapPtr
-                        } else if !is_cmp && is_small {
+                        } else if *op == PrimOp::ArrayGet {
+                            ValType::Unknown
+                        } else if matches!(
+                            op,
+                            PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv
+                        ) {
+                            ValType::Float64
+                        } else if !is_cmp
+                            && !matches!(
+                                op,
+                                PrimOp::BitAnd
+                                    | PrimOp::BitOr
+                                    | PrimOp::BitXor
+                                    | PrimOp::Shl
+                                    | PrimOp::AShr
+                                    | PrimOp::LShr
+                                    | PrimOp::UDiv
+                                    | PrimOp::UMod
+                                    | PrimOp::StrByteAt
+                                    | PrimOp::RefSet
+                                    | PrimOp::BytesGet
+                            )
+                            && is_small
+                        {
                             ValType::SmallInt
                         } else {
                             ValType::Scalar
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::ConstFloat { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Float64));
+                    }
+                    SsaInst::TriOp { dst, op, .. } => {
+                        let ty = match op {
+                            PrimOp::StrSlice => ValType::HeapPtr,
+                            _ => ValType::Scalar,
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
@@ -2549,8 +3572,21 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                     SsaInst::AllocCon { dst, .. }
                     | SsaInst::AllocReuse { dst, .. }
                     | SsaInst::MakeClosure { dst, .. }
+                    | SsaInst::AllocThunk { dst, .. }
                     | SsaInst::ConstStr { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                    }
+                    SsaInst::Force { dst, src } => {
+                        let sty = types.get(*src).copied().flatten();
+                        let next_ty = if sty == Some(ValType::Scalar) {
+                            ValType::Scalar
+                        } else {
+                            func.vreg_types
+                                .get(*dst)
+                                .copied()
+                                .unwrap_or(ValType::Unknown)
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(next_ty));
                     }
                     SsaInst::Builtin { dst, name, .. } => {
                         let ty = match name.as_str() {
@@ -2598,7 +3634,8 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                     SsaInst::Dup { .. }
                     | SsaInst::Drop { .. }
                     | SsaInst::StoreField { .. }
-                    | SsaInst::MakeImmortal { .. } => {}
+                    | SsaInst::MakeImmortal { .. }
+                    | SsaInst::ExcThrow { .. } => {}
                 }
             }
             match &bb.term {

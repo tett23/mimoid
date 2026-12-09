@@ -1,6 +1,6 @@
 # ADR 0021: 可変セル・配列・バイト配列・反復ループおよび同期例外
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -1,17 +1,20 @@
 use super::{
-    CopyOp, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
-    DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
-    NATIVE_DATA_SIZE, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
-    NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject, NativeOsKind, NativeReloc,
-    NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool,
-    TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices, host_opaque_type_id,
-    plan_parallel_copies, program_has_exact_ops, small_int_imm_native,
+    CopyOp, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FUEL,
+    DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_MAX,
+    DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
+    NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
+    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject,
+    NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind,
+    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices,
+    host_opaque_type_id, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
+    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_HOST_OPAQUE, TAG_TRAMP_DONE,
-    TAG_TRAMP_MORE, TAG_TRAMP_PACK, VReg,
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BYTEARRAY, TAG_HOST_OPAQUE,
+    TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
+    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,10 +40,14 @@ const ARG_REGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 
 #[derive(Debug, Clone, Copy)]
 enum Cc {
+    B = 0x02,
+    Ae = 0x03,
     E = 0x04,
     Ne = 0x05,
-    B = 0x02,
+    Be = 0x06,
     A = 0x07,
+    P = 0x0A,
+    Np = 0x0B,
     L = 0x0C,
     Ge = 0x0D,
     Le = 0x0E,
@@ -195,6 +202,91 @@ impl X64Asm {
         self.code.push(0xD8 | (dst & 7));
     }
 
+    fn not_r(&mut self, dst: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xF7);
+        self.code.push(0xD0 | (dst & 7));
+    }
+
+    fn shl_cl(&mut self, dst: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xD3);
+        self.code.push(0xE0 | (dst & 7));
+    }
+
+    fn shr_cl(&mut self, dst: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xD3);
+        self.code.push(0xE8 | (dst & 7));
+    }
+
+    fn sar_cl(&mut self, dst: u8) {
+        self.rex_w(0, dst);
+        self.code.push(0xD3);
+        self.code.push(0xF8 | (dst & 7));
+    }
+
+    fn movq_xmm_r(&mut self, xmm: u8, r: u8) {
+        self.code.push(0x66);
+        self.rex_w(xmm, r);
+        self.code
+            .extend_from_slice(&[0x0F, 0x6E, 0xC0 | ((xmm & 7) << 3) | (r & 7)]);
+    }
+
+    fn movq_r_xmm(&mut self, r: u8, xmm: u8) {
+        self.code.push(0x66);
+        self.rex_w(xmm, r);
+        self.code
+            .extend_from_slice(&[0x0F, 0x7E, 0xC0 | ((xmm & 7) << 3) | (r & 7)]);
+    }
+
+    fn sse_sd(&mut self, prefix: u8, op2: u8, w: u8, reg: u8, rm: u8) {
+        self.code.push(prefix);
+        self.rex(w, reg, 0, rm);
+        self.code
+            .extend_from_slice(&[0x0F, op2, 0xC0 | ((reg & 7) << 3) | (rm & 7)]);
+    }
+
+    fn addsd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x58, 0, xd, xm);
+    }
+
+    fn subsd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x5C, 0, xd, xm);
+    }
+
+    fn mulsd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x59, 0, xd, xm);
+    }
+
+    fn divsd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x5E, 0, xd, xm);
+    }
+
+    fn sqrtsd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x51, 0, xd, xm);
+    }
+
+    fn ucomisd(&mut self, xn: u8, xm: u8) {
+        self.sse_sd(0x66, 0x2E, 0, xn, xm);
+    }
+
+    fn cvtsi2sd_r(&mut self, xd: u8, rm: u8) {
+        self.sse_sd(0xF2, 0x2A, 1, xd, rm);
+    }
+
+    fn cvttsd2si_r(&mut self, rd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x2C, 1, rd, xm);
+    }
+
+    fn cvtsd2ss(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF2, 0x5A, 0, xd, xm);
+    }
+
+    fn cvtss2sd(&mut self, xd: u8, xm: u8) {
+        self.sse_sd(0xF3, 0x5A, 0, xd, xm);
+    }
+
     fn shl_ri(&mut self, dst: u8, shift: u8) {
         self.rex_w(0, dst);
         self.code.push(0xC1);
@@ -342,6 +434,12 @@ impl X64Asm {
         self.code.push(((idx & 7) << 3) | (base & 7));
     }
 
+    fn load_m8z_disp(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(0, dst, 0, base);
+        self.code.extend_from_slice(&[0x0F, 0xB6]);
+        self.emit_modrm_disp32(dst, base, disp);
+    }
+
     fn store_m8_disp(&mut self, base: u8, disp: i32, src: u8) {
         let mut r = 0x40;
         if src >= 8 {
@@ -435,6 +533,16 @@ pub fn emit_x86_64_program_with_options(
     let emit_entry = as_exe && !is_library;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;
     let has_exact_ops = program_has_exact_ops(program);
+    let has_str_ext_prims = program_has_str_ext_prims(program);
+    let has_mut_ops = program_has_mut_ops(program);
+    let has_exceptions = program_has_exceptions(program);
+    let has_thunks = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, SsaInst::AllocThunk { .. } | SsaInst::Force { .. }))
+        })
+    });
     let host_indices = collect_host_indices(program);
 
     let mut fn_arities: BTreeMap<String, usize> = BTreeMap::new();
@@ -478,6 +586,10 @@ pub fn emit_x86_64_program_with_options(
         is_library,
         metering_active,
         has_exact_ops,
+        has_str_ext_prims,
+        has_mut_ops,
+        has_exceptions,
+        has_thunks,
         !host_indices.is_empty(),
     );
 
@@ -534,7 +646,7 @@ pub fn emit_x86_64_program_with_options(
             .iter()
             .find(|f| f.name == "main" && f.params.is_empty())
             .map(|f| user_sym(&f.name));
-        emit_exe_entry(&mut asm, main_zero.as_deref());
+        emit_exe_entry(&mut asm, main_zero.as_deref(), has_exceptions);
         Some(off)
     } else if !as_exe {
         push_import("calloc".to_owned());
@@ -579,6 +691,10 @@ fn emit_rt_helpers(
     is_library: bool,
     metering_active: bool,
     has_exact_ops: bool,
+    has_str_ext_prims: bool,
+    has_mut_ops: bool,
+    has_exceptions: bool,
+    has_thunks: bool,
     has_host_calls: bool,
 ) {
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
@@ -640,9 +756,19 @@ fn emit_rt_helpers(
         asm.bind(no_limit);
     }
     if !as_exe {
-        asm.mov_rr(RSI, RDI);
-        asm.mov_ri64(RDI, 1);
-        asm.jmp_sym("calloc");
+        if has_thunks || has_mut_ops {
+            asm.prologue(16);
+            asm.mov_rr(RSI, RDI);
+            asm.mov_ri64(RDI, 1);
+            asm.call_sym("calloc");
+            emit_update_heap_bounds_x64(asm);
+            asm.epilogue();
+            asm.ret();
+        } else {
+            asm.mov_rr(RSI, RDI);
+            asm.mov_ri64(RDI, 1);
+            asm.jmp_sym("calloc");
+        }
     } else {
         asm.prologue(32);
         asm.store_m64(RBP, -8, RDI); // save size
@@ -657,6 +783,9 @@ fn emit_rt_helpers(
         asm.cmp_rr(RDX, RCX);
         asm.jcc_label(Cc::G, slow);
         asm.store_m64(R8, 8, RDX);
+        if has_thunks || has_mut_ops {
+            emit_update_heap_bounds_x64(asm);
+        }
         asm.epilogue();
         asm.ret();
 
@@ -693,6 +822,9 @@ fn emit_rt_helpers(
         asm.mov_rr(R9, RAX);
         asm.add_rr(R9, RDX);
         asm.store_m64(R8, 16, R9);
+        if has_thunks || has_mut_ops {
+            emit_update_heap_bounds_x64(asm);
+        }
         asm.epilogue();
         asm.ret();
     }
@@ -784,6 +916,17 @@ fn emit_rt_helpers(
     asm.mov_ri64(RCX, 7);
     asm.and_rr(RAX, RCX);
     asm.jcc_label(Cc::Ne, dup_done);
+    if has_thunks || has_mut_ops {
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MIN as i32);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, dup_done);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::B, dup_done);
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MAX as i32);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::A, dup_done);
+    }
     asm.load_m32s_to_64(RAX, RDI, 0);
     asm.cmp_ri32(RAX, 0);
     asm.jcc_label(Cc::Le, dup_done);
@@ -803,6 +946,17 @@ fn emit_rt_helpers(
     asm.mov_ri64(RCX, 7);
     asm.and_rr(RAX, RCX);
     asm.jcc_label(Cc::Ne, drop_done);
+    if has_thunks || has_mut_ops {
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MIN as i32);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, drop_done);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::B, drop_done);
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MAX as i32);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::A, drop_done);
+    }
     asm.load_m32s_to_64(RAX, RDI, 0);
     asm.cmp_ri32(RAX, 0);
     asm.jcc_label(Cc::Le, drop_done);
@@ -819,6 +973,39 @@ fn emit_rt_helpers(
         asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
         asm.cmp_rr(RAX, RCX);
         asm.jcc_label(Cc::E, do_free);
+        if has_mut_ops {
+            let not_mutarr = asm.new_label();
+            asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
+            asm.cmp_rr(RAX, RCX);
+            asm.jcc_label(Cc::Ne, not_mutarr);
+            asm.load_m32z_to_64(RCX, RDI, 8); // len
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, do_free);
+            asm.prologue(32);
+            asm.store_m64(RBP, -8, RBX);
+            asm.store_m64(RBP, -16, R12);
+            asm.store_m64(RBP, -24, R13);
+            asm.mov_rr(R12, RDI);
+            asm.mov_rr(RBX, RCX);
+            asm.mov_ri64(R13, 0);
+            let arr_loop = asm.new_label();
+            asm.bind(arr_loop);
+            asm.mov_rr(RCX, R13);
+            asm.shl_ri(RCX, 3);
+            asm.add_rr(RCX, R12);
+            asm.load_m64(RDI, RCX, 16);
+            asm.call_sym("__mimoid_drop");
+            asm.add_ri32(R13, 1);
+            asm.cmp_rr(R13, RBX);
+            asm.jcc_label(Cc::B, arr_loop);
+            asm.mov_rr(RDI, R12);
+            asm.load_m64(RBX, RBP, -8);
+            asm.load_m64(R12, RBP, -16);
+            asm.load_m64(R13, RBP, -24);
+            asm.epilogue();
+            asm.jmp_sym("free");
+            asm.bind(not_mutarr);
+        }
         asm.load_m32z_to_64(RAX, RDI, 12); // ptr_mask
         asm.test_rr(RAX, RAX);
         asm.jcc_label(Cc::E, do_free);
@@ -1022,6 +1209,23 @@ fn emit_rt_helpers(
     asm.epilogue();
     asm.ret();
     asm.bind(clo_ok);
+    if has_thunks {
+        asm.load_m32z_to_64(RAX, RDI, 4);
+        asm.mov_ri64(RCX, i64::from(TAG_THUNK));
+        asm.cmp_rr(RAX, RCX);
+        let not_thunk = asm.new_label();
+        asm.jcc_label(Cc::Ne, not_thunk);
+        asm.store_m64(RBP, -8, RSI);
+        asm.call_sym("__mimoid_force");
+        asm.load_m64(RSI, RBP, -8);
+        asm.mov_rr(RDI, RAX);
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::Ne, not_thunk);
+        asm.mov_ri64(RAX, 0);
+        asm.epilogue();
+        asm.ret();
+        asm.bind(not_thunk);
+    }
     asm.load_m32z_to_64(RAX, RDI, 8);
     asm.load_m32z_to_64(RCX, RDI, 12);
     asm.mov_rr(RDX, RAX);
@@ -1085,7 +1289,192 @@ fn emit_rt_helpers(
     asm.epilogue();
     asm.ret();
 
-    // 6b. __mimoid_wrap_tramp_done(val: rdi) -> rax
+    if has_thunks {
+        // 6b. __mimoid_force(val: rdi) -> rax
+        symbols.push(NativeSymbol {
+            name: "__mimoid_force".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.prologue(48);
+        let force_ret_orig = asm.new_label();
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, force_ret_orig);
+        asm.mov_ri64(RCX, 7);
+        asm.and_rr(RCX, RDI);
+        asm.jcc_label(Cc::Ne, force_ret_orig);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MIN as i32);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, force_ret_orig);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::B, force_ret_orig);
+        asm.load_m64(RDX, R8, DATA_OFF_HEAP_MAX as i32);
+        asm.cmp_rr(RDI, RDX);
+        asm.jcc_label(Cc::A, force_ret_orig);
+        asm.load_m32z_to_64(RCX, RDI, 4);
+        asm.mov_ri64(RDX, i64::from(TAG_THUNK));
+        asm.cmp_rr(RCX, RDX);
+        asm.jcc_label(Cc::Ne, force_ret_orig);
+
+        asm.load_m32z_to_64(RCX, RDI, 8);
+        asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
+        let check_bh = asm.new_label();
+        asm.jcc_label(Cc::Ne, check_bh);
+        asm.load_m32z_to_64(RDX, RDI, 12);
+        asm.load_m64(RAX, RDI, 24);
+        let eval_ret = asm.new_label();
+        asm.test_rr(RDX, RDX);
+        asm.jcc_label(Cc::E, eval_ret);
+        asm.store_m64(RBP, -8, RAX);
+        asm.mov_rr(RDI, RAX);
+        asm.call_sym("__mimoid_dup");
+        asm.load_m64(RAX, RBP, -8);
+        asm.bind(eval_ret);
+        asm.epilogue();
+        asm.ret();
+
+        asm.bind(check_bh);
+        asm.cmp_ri32(RCX, THUNK_STATE_BLACKHOLE as i32);
+        let do_eval = asm.new_label();
+        asm.jcc_label(Cc::Ne, do_eval);
+        asm.mov_ri64(R9, NATIVE_ERR_CYCLIC_THUNK as i64);
+        asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+        if opts.limits.trap_mode == TrapMode::WasmTrap {
+            asm.ud2();
+        } else {
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.ret();
+        }
+
+        asm.bind(do_eval);
+        asm.store_m64(RBP, -8, RDI); // thunk_ptr
+        asm.load_m64(R9, RDI, 16); // closure
+        asm.load_m64(R10, RDI, 24); // eval_mask
+        asm.store_m64(RBP, -16, R9);
+        asm.store_m64(RBP, -24, R10);
+        asm.mov_ri64(RCX, i64::from(THUNK_STATE_BLACKHOLE));
+        asm.store_m32(RDI, 8, RCX);
+        asm.mov_ri64(RCX, 0);
+        asm.store_m32(RDI, 12, RCX);
+        asm.store_m64(RDI, 16, RCX);
+        asm.mov_rr(RDI, R9);
+        asm.mov_ri64(RSI, 0);
+        asm.call_sym("__mimoid_apply1");
+        asm.store_m64(RBP, -32, RAX); // res
+        if has_exceptions {
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
+            let exc_ok = asm.new_label();
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, exc_ok);
+            asm.load_m64(RDI, RBP, -8);
+            asm.load_m64(RCX, RBP, -16);
+            asm.store_m64(RDI, 16, RCX);
+            asm.mov_ri64(RCX, 1);
+            asm.store_m32(RDI, 12, RCX);
+            asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+            asm.store_m32(RDI, 8, RCX);
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.ret();
+            asm.bind(exc_ok);
+        }
+        if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
+            let eval_ok = asm.new_label();
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, eval_ok);
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.ret();
+            asm.bind(eval_ok);
+        }
+        // If evaluation returned another thunk, force it to WHNF before caching.
+        let cache_res = asm.new_label();
+        asm.load_m64(RDI, RBP, -32);
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, cache_res);
+        asm.mov_ri64(RCX, 7);
+        asm.and_rr(RCX, RDI);
+        asm.jcc_label(Cc::Ne, cache_res);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_MIN as i32);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, cache_res);
+        asm.cmp_rr(RDI, RCX);
+        asm.jcc_label(Cc::B, cache_res);
+        asm.load_m64(RDX, R8, DATA_OFF_HEAP_MAX as i32);
+        asm.cmp_rr(RDI, RDX);
+        asm.jcc_label(Cc::A, cache_res);
+        asm.load_m32z_to_64(RCX, RDI, 4);
+        asm.mov_ri64(RDX, i64::from(TAG_THUNK));
+        asm.cmp_rr(RCX, RDX);
+        asm.jcc_label(Cc::Ne, cache_res);
+        asm.store_m64(RBP, -40, RDI);
+        asm.call_sym("__mimoid_force");
+        asm.store_m64(RBP, -32, RAX);
+        asm.load_m64(RDI, RBP, -40);
+        asm.call_sym("__mimoid_drop");
+        if has_exceptions {
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
+            let inner_exc_ok = asm.new_label();
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, inner_exc_ok);
+            asm.load_m64(RDI, RBP, -8);
+            asm.load_m64(RCX, RBP, -16);
+            asm.store_m64(RDI, 16, RCX);
+            asm.mov_ri64(RCX, 1);
+            asm.store_m32(RDI, 12, RCX);
+            asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+            asm.store_m32(RDI, 8, RCX);
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.ret();
+            asm.bind(inner_exc_ok);
+        }
+        if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
+            let inner_eval_ok = asm.new_label();
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, inner_eval_ok);
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.ret();
+            asm.bind(inner_eval_ok);
+        }
+        asm.bind(cache_res);
+        asm.load_m64(RDI, RBP, -8);
+        asm.load_m64(RCX, RBP, -32);
+        asm.load_m64(RDX, RBP, -24);
+        asm.store_m64(RDI, 24, RCX);
+        asm.store_m32(RDI, 12, RDX);
+        asm.mov_ri64(RCX, i64::from(THUNK_STATE_EVALUATED));
+        asm.store_m32(RDI, 8, RCX);
+        asm.load_m64(RDI, RBP, -16);
+        asm.call_sym("__mimoid_drop");
+        asm.load_m64(RDX, RBP, -24);
+        let skip_dup_res = asm.new_label();
+        asm.test_rr(RDX, RDX);
+        asm.jcc_label(Cc::E, skip_dup_res);
+        asm.load_m64(RDI, RBP, -32);
+        asm.call_sym("__mimoid_dup");
+        asm.bind(skip_dup_res);
+        asm.load_m64(RAX, RBP, -32);
+        asm.epilogue();
+        asm.ret();
+
+        asm.bind(force_ret_orig);
+        asm.mov_rr(RAX, RDI);
+        asm.epilogue();
+        asm.ret();
+    }
+
+    // 6c. __mimoid_wrap_tramp_done(val: rdi) -> rax
     symbols.push(NativeSymbol {
         name: "__mimoid_wrap_tramp_done".to_owned(),
         offset: asm.pos(),
@@ -1398,6 +1787,609 @@ fn emit_rt_helpers(
     if has_exact_ops {
         emit_exact_int_x64_helpers(asm, symbols, opts);
     }
+    if has_str_ext_prims {
+        emit_str_ext_x64_helpers(asm, symbols);
+    }
+    if has_mut_ops {
+        emit_mut_x64_helpers(asm, symbols);
+    }
+}
+
+fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>) {
+    // __mimoid_ref_new(init: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_ref_new".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.mov_rr(RBX, RDI);
+    asm.call_sym("__mimoid_dup");
+    asm.mov_ri64(RDI, 24);
+    asm.call_sym("__mimoid_alloc");
+    let rn_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, rn_ret);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_MUTREF));
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m32(RAX, 8, RCX);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 12, RCX);
+    asm.store_m64(RAX, 16, RBX);
+    asm.bind(rn_ret);
+    asm.load_m64(RBX, RBP, -8);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_ref_get(r: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_ref_get".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let rg_nz = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::Ne, rg_nz);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+    asm.bind(rg_nz);
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.load_m64(RBX, RDI, 16);
+    asm.mov_rr(RDI, RBX);
+    asm.call_sym("__mimoid_dup");
+    asm.mov_rr(RAX, RBX);
+    asm.load_m64(RBX, RBP, -8);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_ref_set(r: rdi, val: rsi) -> rax (0)
+    symbols.push(NativeSymbol {
+        name: "__mimoid_ref_set".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let rs_nz = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::Ne, rs_nz);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+    asm.bind(rs_nz);
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.store_m64(RBP, -16, R12);
+    asm.mov_rr(RBX, RDI);
+    asm.mov_rr(R12, RSI);
+    asm.mov_rr(RDI, R12);
+    asm.call_sym("__mimoid_dup");
+    asm.load_m64(RDI, RBX, 16);
+    asm.call_sym("__mimoid_drop");
+    asm.store_m64(RBX, 16, R12);
+    asm.mov_ri64(RAX, 0);
+    asm.load_m64(RBX, RBP, -8);
+    asm.load_m64(R12, RBP, -16);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_array_new(len: rdi, init: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_array_new".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let an_pos = asm.new_label();
+    asm.cmp_ri32(RDI, 0);
+    asm.jcc_label(Cc::G, an_pos);
+    asm.mov_ri64(RDI, 0);
+    asm.bind(an_pos);
+    asm.prologue(32);
+    asm.store_m64(RBP, -8, RBX);
+    asm.store_m64(RBP, -16, R12);
+    asm.store_m64(RBP, -24, R13);
+    asm.store_m64(RBP, -32, R14);
+    asm.mov_rr(RBX, RDI); // len
+    asm.mov_rr(R12, RSI); // init
+    asm.shl_ri(RDI, 3);
+    asm.add_ri32(RDI, 16);
+    asm.call_sym("__mimoid_alloc");
+    let an_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, an_ret);
+    asm.mov_rr(R13, RAX); // ptr
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(R13, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
+    asm.store_m32(R13, 4, RCX);
+    asm.store_m32(R13, 8, RBX);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m32(R13, 12, RCX);
+    let an_done = asm.new_label();
+    asm.test_rr(RBX, RBX);
+    asm.jcc_label(Cc::E, an_done);
+    asm.mov_ri64(R14, 0);
+    let an_loop = asm.new_label();
+    asm.bind(an_loop);
+    asm.mov_rr(RDI, R12);
+    asm.call_sym("__mimoid_dup");
+    asm.mov_rr(RCX, R14);
+    asm.shl_ri(RCX, 3);
+    asm.add_rr(RCX, R13);
+    asm.store_m64(RCX, 16, R12);
+    asm.add_ri32(R14, 1);
+    asm.cmp_rr(R14, RBX);
+    asm.jcc_label(Cc::B, an_loop);
+    asm.bind(an_done);
+    asm.mov_rr(RAX, R13);
+    asm.bind(an_ret);
+    asm.load_m64(RBX, RBP, -8);
+    asm.load_m64(R12, RBP, -16);
+    asm.load_m64(R13, RBP, -24);
+    asm.load_m64(R14, RBP, -32);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_array_get(arr: rdi, idx: rsi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_array_get".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let ag_oob = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, ag_oob);
+    asm.cmp_ri32(RSI, 0);
+    asm.jcc_label(Cc::L, ag_oob);
+    asm.load_m32z_to_64(RCX, RDI, 8);
+    asm.cmp_rr(RSI, RCX);
+    asm.jcc_label(Cc::Ge, ag_oob);
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.mov_rr(RCX, RSI);
+    asm.shl_ri(RCX, 3);
+    asm.add_rr(RCX, RDI);
+    asm.load_m64(RBX, RCX, 16);
+    asm.mov_rr(RDI, RBX);
+    asm.call_sym("__mimoid_dup");
+    asm.mov_rr(RAX, RBX);
+    asm.load_m64(RBX, RBP, -8);
+    asm.epilogue();
+    asm.ret();
+    asm.bind(ag_oob);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+
+    // __mimoid_array_set(arr: rdi, idx: rsi, val: rdx) -> rax (0)
+    symbols.push(NativeSymbol {
+        name: "__mimoid_array_set".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let as_oob = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, as_oob);
+    asm.cmp_ri32(RSI, 0);
+    asm.jcc_label(Cc::L, as_oob);
+    asm.load_m32z_to_64(RCX, RDI, 8);
+    asm.cmp_rr(RSI, RCX);
+    asm.jcc_label(Cc::Ge, as_oob);
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.store_m64(RBP, -16, R12);
+    asm.mov_rr(RBX, RSI);
+    asm.shl_ri(RBX, 3);
+    asm.add_rr(RBX, RDI);
+    asm.add_ri32(RBX, 16);
+    asm.mov_rr(R12, RDX);
+    asm.mov_rr(RDI, R12);
+    asm.call_sym("__mimoid_dup");
+    asm.load_m64(RDI, RBX, 0);
+    asm.call_sym("__mimoid_drop");
+    asm.store_m64(RBX, 0, R12);
+    asm.mov_ri64(RAX, 0);
+    asm.load_m64(RBX, RBP, -8);
+    asm.load_m64(R12, RBP, -16);
+    asm.epilogue();
+    asm.ret();
+    asm.bind(as_oob);
+    asm.mov_ri64(RAX, 0);
+    asm.ret();
+
+    // __mimoid_bytes_new(len: rdi) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_bytes_new".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let bn_pos = asm.new_label();
+    asm.cmp_ri32(RDI, 0);
+    asm.jcc_label(Cc::G, bn_pos);
+    asm.mov_ri64(RDI, 0);
+    asm.bind(bn_pos);
+    asm.prologue(16);
+    asm.store_m64(RBP, -8, RBX);
+    asm.store_m64(RBP, -16, R12);
+    asm.mov_rr(RBX, RDI);
+    asm.mov_rr(RCX, RBX);
+    asm.add_ri32(RCX, 7);
+    asm.mov_ri64(RDX, !7i64);
+    asm.and_rr(RCX, RDX);
+    asm.add_ri32(RCX, 16);
+    asm.mov_rr(R12, RCX);
+    asm.mov_rr(RDI, RCX);
+    asm.call_sym("__mimoid_alloc");
+    let bn_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, bn_ret);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_BYTEARRAY));
+    asm.store_m32(RAX, 4, RCX);
+    asm.store_m32(RAX, 8, RBX);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m32(RAX, 12, RCX);
+    asm.mov_ri64(RCX, 16);
+    let bn_zloop = asm.new_label();
+    asm.bind(bn_zloop);
+    asm.cmp_rr(RCX, R12);
+    asm.jcc_label(Cc::Ge, bn_ret);
+    asm.mov_rr(RDX, RAX);
+    asm.add_rr(RDX, RCX);
+    asm.mov_ri64(R8, 0);
+    asm.store_m64(RDX, 0, R8);
+    asm.add_ri32(RCX, 8);
+    asm.jmp_label(bn_zloop);
+    asm.bind(bn_ret);
+    asm.load_m64(RBX, RBP, -8);
+    asm.load_m64(R12, RBP, -16);
+    asm.epilogue();
+    asm.ret();
+}
+
+fn emit_update_heap_bounds_x64(asm: &mut X64Asm) {
+    let skip = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, skip);
+    asm.lea_rip(R8, RelocTarget::Data(0));
+    asm.load_m64(R9, R8, DATA_OFF_HEAP_MIN as i32);
+    let set_min = asm.new_label();
+    let chk_max = asm.new_label();
+    asm.test_rr(R9, R9);
+    asm.jcc_label(Cc::E, set_min);
+    asm.cmp_rr(RAX, R9);
+    asm.jcc_label(Cc::B, set_min);
+    asm.jmp_label(chk_max);
+    asm.bind(set_min);
+    asm.store_m64(R8, DATA_OFF_HEAP_MIN as i32, RAX);
+    asm.bind(chk_max);
+    asm.load_m64(R9, R8, DATA_OFF_HEAP_MAX as i32);
+    asm.cmp_rr(RAX, R9);
+    let set_max = asm.new_label();
+    asm.jcc_label(Cc::A, set_max);
+    asm.jmp_label(skip);
+    asm.bind(set_max);
+    asm.store_m64(R8, DATA_OFF_HEAP_MAX as i32, RAX);
+    asm.bind(skip);
+}
+
+fn emit_str_ext_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>) {
+    // __mimoid_char_to_str(cp: rdi) -> str: rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_char_to_str".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(16);
+    let cp_bad = asm.new_label();
+    let cp_ok = asm.new_label();
+    asm.mov_ri64(RCX, 0x10_FFFF);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::A, cp_bad);
+    asm.mov_ri64(RCX, 0xD800);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::B, cp_ok);
+    asm.mov_ri64(RCX, 0xDFFF);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::A, cp_ok);
+    asm.bind(cp_bad);
+    asm.mov_ri64(RDI, 0xFFFD);
+    asm.bind(cp_ok);
+    asm.store_m64(RBP, -8, RDI);
+    asm.mov_ri64(RDI, 24);
+    asm.call_sym("__mimoid_alloc");
+    let c2s_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, c2s_ret);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RAX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_STRING));
+    asm.store_m32(RAX, 4, RCX);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m32(RAX, 12, RCX);
+    asm.store_m64(RAX, 16, RCX);
+    asm.load_m64(RDI, RBP, -8);
+
+    let enc2 = asm.new_label();
+    let enc3 = asm.new_label();
+    let enc4 = asm.new_label();
+    let enc_done = asm.new_label();
+
+    asm.mov_ri64(RCX, 0x7F);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::A, enc2);
+    asm.mov_ri64(RSI, 1);
+    asm.store_m8_disp(RAX, 16, RDI);
+    asm.jmp_label(enc_done);
+
+    asm.bind(enc2);
+    asm.mov_ri64(RCX, 0x7FF);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::A, enc3);
+    asm.mov_ri64(RSI, 2);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 6);
+    asm.mov_ri64(RCX, 0xC0);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 16, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 17, RDX);
+    asm.jmp_label(enc_done);
+
+    asm.bind(enc3);
+    asm.mov_ri64(RCX, 0xFFFF);
+    asm.cmp_rr(RDI, RCX);
+    asm.jcc_label(Cc::A, enc4);
+    asm.mov_ri64(RSI, 3);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 12);
+    asm.mov_ri64(RCX, 0xE0);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 16, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 6);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 17, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 18, RDX);
+    asm.jmp_label(enc_done);
+
+    asm.bind(enc4);
+    asm.mov_ri64(RSI, 4);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 18);
+    asm.mov_ri64(RCX, 0xF0);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 16, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 12);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 17, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.shr_ri(RDX, 6);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 18, RDX);
+    asm.mov_rr(RDX, RDI);
+    asm.mov_ri64(RCX, 0x3F);
+    asm.and_rr(RDX, RCX);
+    asm.mov_ri64(RCX, 0x80);
+    asm.or_rr(RDX, RCX);
+    asm.store_m8_disp(RAX, 19, RDX);
+
+    asm.bind(enc_done);
+    asm.store_m32(RAX, 8, RSI);
+    asm.bind(c2s_ret);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_int_to_str(n: rdi) -> str: rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_int_to_str".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(32);
+    let i2s_pos = asm.new_label();
+    let i2s_cnt = asm.new_label();
+    asm.cmp_ri32(RDI, 0);
+    asm.jcc_label(Cc::Ge, i2s_pos);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m64(RBP, -8, RCX); // is_neg = 1
+    asm.neg_r(RDI);
+    asm.jmp_label(i2s_cnt);
+    asm.bind(i2s_pos);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m64(RBP, -8, RCX);
+    asm.bind(i2s_cnt);
+    asm.store_m64(RBP, -16, RDI); // u
+
+    asm.mov_rr(RAX, RDI);
+    asm.mov_ri64(RCX, 0); // len
+    asm.mov_ri64(R9, 10);
+    let cnt_loop = asm.new_label();
+    asm.bind(cnt_loop);
+    asm.add_ri32(RCX, 1);
+    asm.udiv_r(R9);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::Ne, cnt_loop);
+    asm.load_m64(RDX, RBP, -8);
+    asm.add_rr(RCX, RDX);
+    asm.store_m64(RBP, -24, RCX); // total len
+
+    asm.mov_ri64(RDI, 40);
+    asm.call_sym("__mimoid_alloc");
+    let i2s_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, i2s_ret);
+    asm.mov_rr(RSI, RAX);
+    asm.mov_ri64(RCX, 1);
+    asm.store_m32(RSI, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_STRING));
+    asm.store_m32(RSI, 4, RCX);
+    asm.load_m64(RCX, RBP, -24);
+    asm.store_m32(RSI, 8, RCX);
+    asm.mov_ri64(RDX, 0);
+    asm.store_m32(RSI, 12, RDX);
+    asm.store_m64(RSI, 16, RDX);
+    asm.store_m64(RSI, 24, RDX);
+    asm.store_m64(RSI, 32, RDX);
+
+    asm.load_m64(RDI, RBP, -8); // is_neg
+    let no_minus = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, no_minus);
+    asm.mov_ri64(RDX, 45);
+    asm.store_m8_disp(RSI, 16, RDX);
+    asm.bind(no_minus);
+
+    asm.sub_ri32(RCX, 1); // idx = len - 1
+    asm.load_m64(R8, RBP, -16); // u
+    asm.mov_ri64(R9, 10);
+    let dig_loop = asm.new_label();
+    asm.bind(dig_loop);
+    asm.mov_rr(RAX, R8);
+    asm.udiv_r(R9);
+    asm.mov_rr(R8, RAX); // u / 10
+    asm.add_ri32(RDX, 48); // '0' + rem
+    asm.lea_m64(RAX, RSI, 16);
+    asm.add_rr(RAX, RCX);
+    asm.store_m8_disp(RAX, 0, RDX);
+    asm.sub_ri32(RCX, 1);
+    asm.cmp_rr(RCX, RDI);
+    asm.jcc_label(Cc::Ge, dig_loop);
+
+    asm.mov_rr(RAX, RSI);
+    asm.bind(i2s_ret);
+    asm.epilogue();
+    asm.ret();
+
+    // __mimoid_str_slice(s: rdi, start: rsi, req_len: rdx) -> str: rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_str_slice".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.prologue(32);
+    asm.store_m64(RBP, -8, RDI); // s
+    let s_nz = asm.new_label();
+    let s_len_ok = asm.new_label();
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::Ne, s_nz);
+    asm.mov_ri64(RAX, 0);
+    asm.jmp_label(s_len_ok);
+    asm.bind(s_nz);
+    asm.load_m32z_to_64(RAX, RDI, 8); // slen
+    asm.bind(s_len_ok);
+
+    // st in RCX
+    let st_pos = asm.new_label();
+    let st_clamp = asm.new_label();
+    let st_done = asm.new_label();
+    asm.cmp_ri32(RSI, 0);
+    asm.jcc_label(Cc::G, st_pos);
+    asm.mov_ri64(RCX, 0);
+    asm.jmp_label(st_done);
+    asm.bind(st_pos);
+    asm.cmp_rr(RSI, RAX);
+    asm.jcc_label(Cc::L, st_clamp);
+    asm.mov_rr(RCX, RAX);
+    asm.jmp_label(st_done);
+    asm.bind(st_clamp);
+    asm.mov_rr(RCX, RSI);
+    asm.bind(st_done);
+    asm.store_m64(RBP, -16, RCX); // st
+
+    // ln in R8
+    asm.mov_rr(R8, RAX);
+    asm.sub_rr(R8, RCX); // max = slen - st
+    let ln_pos = asm.new_label();
+    let ln_done = asm.new_label();
+    asm.cmp_ri32(RDX, 0);
+    asm.jcc_label(Cc::G, ln_pos);
+    asm.mov_ri64(R8, 0);
+    asm.jmp_label(ln_done);
+    asm.bind(ln_pos);
+    asm.cmp_rr(RDX, R8);
+    asm.jcc_label(Cc::Ge, ln_done);
+    asm.mov_rr(R8, RDX);
+    asm.bind(ln_done);
+    asm.store_m64(RBP, -24, R8); // ln
+
+    // alloc_sz = 16 + ((ln + 7) & !7)
+    asm.mov_rr(RDI, R8);
+    asm.add_ri32(RDI, 7);
+    asm.mov_ri64(RCX, !7);
+    asm.and_rr(RDI, RCX);
+    asm.add_ri32(RDI, 16);
+    asm.store_m64(RBP, -32, RDI); // alloc_sz
+    asm.call_sym("__mimoid_alloc");
+    let sl_ret = asm.new_label();
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, sl_ret);
+
+    asm.load_m64(R8, RBP, -24); // ln
+    asm.load_m64(RCX, RBP, -32); // alloc_sz
+    asm.mov_ri64(RDX, 1);
+    asm.store_m32(RAX, 0, RDX);
+    asm.mov_ri64(RDX, i64::from(TAG_STRING));
+    asm.store_m32(RAX, 4, RDX);
+    asm.store_m32(RAX, 8, R8);
+    asm.mov_ri64(RDX, 0);
+    asm.store_m32(RAX, 12, RDX);
+
+    // Zero payload words
+    asm.mov_ri64(RSI, 16);
+    let sl_zero = asm.new_label();
+    let sl_zero_done = asm.new_label();
+    asm.bind(sl_zero);
+    asm.cmp_rr(RSI, RCX);
+    asm.jcc_label(Cc::Ge, sl_zero_done);
+    asm.mov_rr(R9, RAX);
+    asm.add_rr(R9, RSI);
+    asm.store_m64(R9, 0, RDX);
+    asm.add_ri32(RSI, 8);
+    asm.jmp_label(sl_zero);
+    asm.bind(sl_zero_done);
+
+    asm.test_rr(R8, R8);
+    asm.jcc_label(Cc::E, sl_ret);
+    asm.load_m64(RDI, RBP, -8); // s
+    asm.load_m64(RCX, RBP, -16); // st
+    asm.lea_m64(RDI, RDI, 16);
+    asm.add_rr(RDI, RCX);
+    asm.lea_m64(RSI, RAX, 16);
+    asm.mov_ri64(RDX, 0);
+    let sl_cp = asm.new_label();
+    asm.bind(sl_cp);
+    asm.cmp_rr(RDX, R8);
+    asm.jcc_label(Cc::Ge, sl_ret);
+    asm.load_m8z_idx(R9, RDI, RDX);
+    asm.store_m8_idx(RSI, RDX, R9);
+    asm.add_ri32(RDX, 1);
+    asm.jmp_label(sl_cp);
+
+    asm.bind(sl_ret);
+    asm.epilogue();
+    asm.ret();
 }
 
 fn emit_ensure_limits_x64(asm: &mut X64Asm, opts: &CompileOptions) {
@@ -2033,11 +3025,22 @@ fn emit_closure_dispatch(asm: &mut X64Asm, count: usize) {
     asm.ret();
 }
 
-fn emit_exe_entry(asm: &mut X64Asm, main_sym: Option<&str>) {
+fn emit_exe_entry(asm: &mut X64Asm, main_sym: Option<&str>, has_exceptions: bool) {
     asm.prologue(64);
     if let Some(m) = main_sym {
         asm.call_sym(m);
         asm.store_m64(RBP, -8, RAX);
+        if has_exceptions {
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
+            let no_exc = asm.new_label();
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, no_exc);
+            asm.mov_ri64(RAX, 60); // sys_exit
+            asm.mov_ri64(RDI, 1);
+            asm.syscall();
+            asm.bind(no_exc);
+        }
         asm.mov_rr(RDI, RAX);
         asm.call_sym("__mimoid_is_string");
         let int_branch = asm.new_label();
@@ -2335,6 +3338,12 @@ where
             asm.mov_ri64(rd, i64::from(*val));
             store_loc(asm, dl, rd, slot_disp);
         }
+        SsaInst::ConstFloat { dst, bits } => {
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.mov_ri64(rd, *bits as i64);
+            store_loc(asm, dl, rd, slot_disp);
+        }
         SsaInst::ConstStr { dst, text } => {
             let off = env
                 .rodata
@@ -2416,10 +3425,145 @@ where
                     }
                     asm.neg_r(rd);
                 }
+                PrimOp::BitNot => {
+                    if rd != ra {
+                        asm.mov_rr(rd, ra);
+                    }
+                    asm.not_r(rd);
+                }
+                PrimOp::FNeg => {
+                    asm.mov_ri64(RCX, i64::MIN);
+                    if rd != ra {
+                        asm.mov_rr(rd, ra);
+                    }
+                    asm.xor_rr(rd, RCX);
+                }
+                PrimOp::FAbs => {
+                    asm.mov_ri64(RCX, i64::MAX);
+                    if rd != ra {
+                        asm.mov_rr(rd, ra);
+                    }
+                    asm.and_rr(rd, RCX);
+                }
+                PrimOp::FSqrt => {
+                    asm.movq_xmm_r(0, ra);
+                    asm.sqrtsd(0, 0);
+                    asm.movq_r_xmm(rd, 0);
+                }
+                PrimOp::FRound32 => {
+                    asm.movq_xmm_r(0, ra);
+                    asm.cvtsd2ss(0, 0);
+                    asm.cvtss2sd(0, 0);
+                    asm.movq_r_xmm(rd, 0);
+                }
+                PrimOp::IntToFloat => {
+                    asm.cvtsi2sd_r(0, ra);
+                    asm.movq_r_xmm(rd, 0);
+                }
+                PrimOp::FloatToInt => {
+                    asm.movq_xmm_r(0, ra);
+                    asm.cvttsd2si_r(rd, 0);
+                }
+                PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen => {
+                    let nz = asm.new_label();
+                    let done = asm.new_label();
+                    asm.test_rr(ra, ra);
+                    asm.jcc_label(Cc::Ne, nz);
+                    asm.mov_ri64(rd, 0);
+                    asm.jmp_label(done);
+                    asm.bind(nz);
+                    asm.load_m32z_to_64(rd, ra, 8);
+                    asm.bind(done);
+                }
+                PrimOp::RefNew | PrimOp::RefGet | PrimOp::BytesNew => {
+                    if ra != RDI {
+                        asm.mov_rr(RDI, ra);
+                    }
+                    let helper = match op {
+                        PrimOp::RefNew => "__mimoid_ref_new",
+                        PrimOp::RefGet => "__mimoid_ref_get",
+                        PrimOp::BytesNew => "__mimoid_bytes_new",
+                        _ => unreachable!(),
+                    };
+                    asm.call_sym(helper);
+                    if matches!(op, PrimOp::RefNew | PrimOp::BytesNew) {
+                        emit_err_check(asm);
+                    }
+                    store_loc(asm, dl, RAX, slot_disp);
+                    return Ok(());
+                }
+                PrimOp::CharToStr | PrimOp::IntToStr => {
+                    if ra != RDI {
+                        asm.mov_rr(RDI, ra);
+                    }
+                    let helper = if *op == PrimOp::CharToStr {
+                        "__mimoid_char_to_str"
+                    } else {
+                        "__mimoid_int_to_str"
+                    };
+                    asm.call_sym(helper);
+                    emit_err_check(asm);
+                    store_loc(asm, dl, RAX, slot_disp);
+                    return Ok(());
+                }
                 _ => return Err(LowerError::new("invalid unary op")),
             }
             store_loc(asm, dl, rd, slot_disp);
         }
+        SsaInst::TriOp {
+            dst,
+            op,
+            arg0,
+            arg1,
+            arg2,
+        } => match op {
+            PrimOp::StrSlice | PrimOp::ArraySet => {
+                let r0 = load_loc(asm, loc_of(*arg0), RDI, slot_disp);
+                let r1 = load_loc(asm, loc_of(*arg1), RSI, slot_disp);
+                let r2 = load_loc(asm, loc_of(*arg2), RDX, slot_disp);
+                if r0 != RDI {
+                    asm.mov_rr(RDI, r0);
+                }
+                if r1 != RSI {
+                    asm.mov_rr(RSI, r1);
+                }
+                if r2 != RDX {
+                    asm.mov_rr(RDX, r2);
+                }
+                let helper = if *op == PrimOp::StrSlice {
+                    "__mimoid_str_slice"
+                } else {
+                    "__mimoid_array_set"
+                };
+                asm.call_sym(helper);
+                if *op == PrimOp::StrSlice {
+                    emit_err_check(asm);
+                }
+                store_loc(asm, loc_of(*dst), RAX, slot_disp);
+            }
+            PrimOp::BytesSet => {
+                let r0 = load_loc(asm, loc_of(*arg0), RAX, slot_disp);
+                let r1 = load_loc(asm, loc_of(*arg1), RCX, slot_disp);
+                let r2 = load_loc(asm, loc_of(*arg2), RDX, slot_disp);
+                let done = asm.new_label();
+                asm.test_rr(r0, r0);
+                asm.jcc_label(Cc::E, done);
+                asm.cmp_ri32(r1, 0);
+                asm.jcc_label(Cc::L, done);
+                asm.load_m32z_to_64(R8, r0, 8);
+                asm.cmp_rr(r1, R8);
+                asm.jcc_label(Cc::Ge, done);
+                asm.mov_rr(R8, r0);
+                asm.add_rr(R8, r1);
+                asm.store_m8_disp(R8, 16, r2);
+                asm.bind(done);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, RAX);
+                asm.mov_ri64(rd, 0);
+                store_loc(asm, dl, rd, slot_disp);
+            }
+            _ => return Err(LowerError::new("invalid ternary op")),
+        },
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
             let is_exact = (func.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
@@ -2527,7 +3671,12 @@ where
                     asm.setcc_r(rd, cc);
                     store_loc(asm, dl, rd, slot_disp);
                 }
-                PrimOp::Add | PrimOp::Sub | PrimOp::Mul => {
+                PrimOp::Add
+                | PrimOp::Sub
+                | PrimOp::Mul
+                | PrimOp::BitAnd
+                | PrimOp::BitOr
+                | PrimOp::BitXor => {
                     let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
                     let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
                     let work = if let RegLoc::Reg(rd) = dl
@@ -2547,11 +3696,172 @@ where
                         PrimOp::Add => asm.add_rr(work, rr),
                         PrimOp::Sub => asm.sub_rr(work, rr),
                         PrimOp::Mul => asm.imul_rr(work, rr),
+                        PrimOp::BitAnd => asm.and_rr(work, rr),
+                        PrimOp::BitOr => asm.or_rr(work, rr),
+                        PrimOp::BitXor => asm.xor_rr(work, rr),
                         _ => unreachable!(),
                     }
                     store_loc(asm, dl, work, slot_disp);
                 }
-                PrimOp::Neg => return Err(LowerError::new("neg in binop")),
+                PrimOp::Shl | PrimOp::LShr | PrimOp::AShr => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let work = dst_loc_reg(dl, RAX);
+                    if rr != RCX {
+                        asm.mov_rr(RCX, rr);
+                    }
+                    if work != rl {
+                        asm.mov_rr(work, rl);
+                    }
+                    match op {
+                        PrimOp::Shl => asm.shl_cl(work),
+                        PrimOp::LShr => asm.shr_cl(work),
+                        PrimOp::AShr => asm.sar_cl(work),
+                        _ => unreachable!(),
+                    }
+                    store_loc(asm, dl, work, slot_disp);
+                }
+                PrimOp::UDiv | PrimOp::UMod => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let rd = dst_loc_reg(dl, RAX);
+                    let nz = asm.new_label();
+                    let done = asm.new_label();
+                    asm.test_rr(rr, rr);
+                    asm.jcc_label(Cc::Ne, nz);
+                    asm.mov_ri64(rd, 0);
+                    asm.jmp_label(done);
+                    asm.bind(nz);
+                    if rl != RAX {
+                        asm.mov_rr(RAX, rl);
+                    }
+                    asm.udiv_r(rr);
+                    let res = if *op == PrimOp::UDiv { RAX } else { RDX };
+                    if rd != res {
+                        asm.mov_rr(rd, res);
+                    }
+                    asm.bind(done);
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::ULt | PrimOp::ULe | PrimOp::UGt | PrimOp::UGe => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    asm.cmp_rr(rl, rr);
+                    let cc = match op {
+                        PrimOp::ULt => Cc::B,
+                        PrimOp::ULe => Cc::Be,
+                        PrimOp::UGt => Cc::A,
+                        PrimOp::UGe => Cc::Ae,
+                        _ => unreachable!(),
+                    };
+                    let rd = dst_loc_reg(dl, RAX);
+                    asm.setcc_r(rd, cc);
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    asm.movq_xmm_r(0, rl);
+                    asm.movq_xmm_r(1, rr);
+                    match op {
+                        PrimOp::FAdd => asm.addsd(0, 1),
+                        PrimOp::FSub => asm.subsd(0, 1),
+                        PrimOp::FMul => asm.mulsd(0, 1),
+                        PrimOp::FDiv => asm.divsd(0, 1),
+                        _ => unreachable!(),
+                    }
+                    let rd = dst_loc_reg(dl, RAX);
+                    asm.movq_r_xmm(rd, 0);
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::FEq
+                | PrimOp::FNe
+                | PrimOp::FLt
+                | PrimOp::FLe
+                | PrimOp::FGt
+                | PrimOp::FGe => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let rd = dst_loc_reg(dl, RAX);
+                    asm.movq_xmm_r(0, rl);
+                    asm.movq_xmm_r(1, rr);
+                    match op {
+                        PrimOp::FEq => {
+                            asm.ucomisd(0, 1);
+                            asm.setcc_r(rd, Cc::E);
+                            asm.setcc_r(RCX, Cc::Np);
+                            asm.and_rr(rd, RCX);
+                        }
+                        PrimOp::FNe => {
+                            asm.ucomisd(0, 1);
+                            asm.setcc_r(rd, Cc::Ne);
+                            asm.setcc_r(RCX, Cc::P);
+                            asm.or_rr(rd, RCX);
+                        }
+                        PrimOp::FGt => {
+                            asm.ucomisd(0, 1);
+                            asm.setcc_r(rd, Cc::A);
+                        }
+                        PrimOp::FGe => {
+                            asm.ucomisd(0, 1);
+                            asm.setcc_r(rd, Cc::Ae);
+                        }
+                        PrimOp::FLt => {
+                            asm.ucomisd(1, 0);
+                            asm.setcc_r(rd, Cc::A);
+                        }
+                        PrimOp::FLe => {
+                            asm.ucomisd(1, 0);
+                            asm.setcc_r(rd, Cc::Ae);
+                        }
+                        _ => unreachable!(),
+                    }
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::StrByteAt | PrimOp::BytesGet => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let rd = dst_loc_reg(dl, RAX);
+                    let oob = asm.new_label();
+                    let done = asm.new_label();
+                    asm.test_rr(rl, rl);
+                    asm.jcc_label(Cc::E, oob);
+                    asm.cmp_ri32(rr, 0);
+                    asm.jcc_label(Cc::L, oob);
+                    asm.load_m32z_to_64(RDX, rl, 8);
+                    asm.cmp_rr(rr, RDX);
+                    asm.jcc_label(Cc::Ge, oob);
+                    asm.mov_rr(RDX, rl);
+                    asm.add_rr(RDX, rr);
+                    asm.load_m8z_disp(rd, RDX, 16);
+                    asm.jmp_label(done);
+                    asm.bind(oob);
+                    asm.mov_ri64(rd, if *op == PrimOp::BytesGet { 0 } else { -1 });
+                    asm.bind(done);
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet => {
+                    let r0 = load_loc(asm, loc_of(*lhs), RDI, slot_disp);
+                    let r1 = load_loc(asm, loc_of(*rhs), RSI, slot_disp);
+                    if r0 != RDI {
+                        asm.mov_rr(RDI, r0);
+                    }
+                    if r1 != RSI {
+                        asm.mov_rr(RSI, r1);
+                    }
+                    let helper = match op {
+                        PrimOp::RefSet => "__mimoid_ref_set",
+                        PrimOp::ArrayNew => "__mimoid_array_new",
+                        PrimOp::ArrayGet => "__mimoid_array_get",
+                        _ => unreachable!(),
+                    };
+                    asm.call_sym(helper);
+                    if *op == PrimOp::ArrayNew {
+                        emit_err_check(asm);
+                    }
+                    store_loc(asm, dl, RAX, slot_disp);
+                }
+                _ => return Err(LowerError::new("unary/ternary op in binop")),
             }
         }
         SsaInst::Select {
@@ -2735,6 +4045,50 @@ where
             }
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
+        SsaInst::AllocThunk {
+            dst,
+            closure,
+            result_traced,
+        } => {
+            asm.mov_ri64(RDI, 32);
+            asm.call_sym("__mimoid_alloc");
+            if let Some(bail) = bail_label {
+                asm.test_rr(RAX, RAX);
+                asm.jcc_label(Cc::E, bail);
+            }
+            asm.mov_ri64(RCX, 1);
+            asm.store_m32(RAX, 0, RCX);
+            asm.mov_ri64(RCX, i64::from(TAG_THUNK));
+            asm.store_m32(RAX, 4, RCX);
+            asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+            asm.store_m32(RAX, 8, RCX);
+            asm.mov_ri64(RCX, 1);
+            asm.store_m32(RAX, 12, RCX);
+            let rclo = load_loc(asm, loc_of(*closure), RCX, slot_disp);
+            asm.store_m64(RAX, 16, rclo);
+            asm.mov_ri64(RCX, if *result_traced { 2 } else { 0 });
+            asm.store_m64(RAX, 24, RCX);
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
+        }
+        SsaInst::Force { dst, src } => {
+            let dl = loc_of(*dst);
+            if func.vreg_types.get(*src).copied() == Some(ValType::Scalar) {
+                let rs = load_loc(asm, loc_of(*src), RCX, slot_disp);
+                let rd = dst_loc_reg(dl, RAX);
+                if rd != rs {
+                    asm.mov_rr(rd, rs);
+                }
+                store_loc(asm, dl, rd, slot_disp);
+            } else {
+                let rs = load_loc(asm, loc_of(*src), RDI, slot_disp);
+                if rs != RDI {
+                    asm.mov_rr(RDI, rs);
+                }
+                asm.call_sym("__mimoid_force");
+                store_loc(asm, dl, RAX, slot_disp);
+                emit_err_check(asm);
+            }
+        }
         SsaInst::ClosureFlags { dst, closure } => {
             let rc = load_loc(asm, loc_of(*closure), RCX, slot_disp);
             let dl = loc_of(*dst);
@@ -2835,6 +4189,30 @@ where
                 store_loc(asm, dl, rd, slot_disp);
             }
         },
+        SsaInst::ExcThrow { val } => {
+            let rv = load_loc(asm, loc_of(*val), RAX, slot_disp);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.store_m64(R8, DATA_OFF_EXC_VAL as i32, rv);
+            asm.mov_ri64(RCX, 1);
+            asm.store_m64(R8, DATA_OFF_EXC_ACTIVE as i32, RCX);
+        }
+        SsaInst::ExcCheck { dst } => {
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(rd, R8, DATA_OFF_EXC_ACTIVE as i32);
+            store_loc(asm, dl, rd, slot_disp);
+        }
+        SsaInst::ExcTake { dst } => {
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.mov_ri64(RCX, 0);
+            asm.store_m64(R8, DATA_OFF_EXC_ACTIVE as i32, RCX);
+            asm.load_m64(rd, R8, DATA_OFF_EXC_VAL as i32);
+            asm.store_m64(R8, DATA_OFF_EXC_VAL as i32, RCX);
+            store_loc(asm, dl, rd, slot_disp);
+        }
         SsaInst::HostCall {
             dst,
             eff,

@@ -1047,3 +1047,98 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
     run_darwin_exe(&module, "i3_nested", 1121);
     assert_all_7_targets_compile(&module, "i3_nested");
 }
+
+#[test]
+fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
+    let module = FrontendCoreModule {
+        schema_version: MCORE_IR_SCHEMA_VERSION,
+        source_lang: Some("adr0012-test".to_owned()),
+        ctors: Vec::new(),
+        builtins: Vec::new(),
+        host_effects: Vec::new(),
+        funcs: vec![
+            fn_simple(
+                "eff_worker",
+                vec![],
+                let_in(
+                    "_e1",
+                    perform("Emit", vec![int(10)]),
+                    let_in(
+                        "a",
+                        perform("Yield", vec![int(21)]),
+                        let_in(
+                            "_e2",
+                            perform("Emit", vec![var("a")]),
+                            FrontendExpr::If {
+                                cond: Box::new(prim(PrimOp::Gt, vec![var("a"), int(100)])),
+                                then_br: Box::new(perform("Abort", vec![])),
+                                else_br: Box::new(prim(PrimOp::Add, vec![var("a"), int(5)])),
+                            },
+                        ),
+                    ),
+                ),
+            ),
+            fn_simple(
+                "main",
+                vec![],
+                let_in(
+                    "acc",
+                    prim(PrimOp::RefNew, vec![int(0)]),
+                    let_in(
+                        "res",
+                        FrontendExpr::Handle {
+                            body: Box::new(FrontendExpr::Handle {
+                                body: Box::new(FrontendExpr::Handle {
+                                    body: Box::new(app("eff_worker", vec![])),
+                                    handlers: vec![FrontendHandler {
+                                        op: "Abort".to_owned(),
+                                        params: Vec::new(),
+                                        kind: HandlerKind::GeneralCont,
+                                        body: int(-999),
+                                    }],
+                                    ret: None,
+                                }),
+                                handlers: vec![FrontendHandler {
+                                    op: "Yield".to_owned(),
+                                    params: vec!["x".to_owned()],
+                                    kind: HandlerKind::GeneralCont,
+                                    body: FrontendExpr::Resume(Box::new(prim(
+                                        PrimOp::Mul,
+                                        vec![var("x"), int(2)],
+                                    ))),
+                                }],
+                                ret: None,
+                            }),
+                            handlers: vec![FrontendHandler {
+                                op: "Emit".to_owned(),
+                                params: vec!["x".to_owned()],
+                                kind: HandlerKind::TailResumptive,
+                                body: FrontendExpr::Resume(Box::new(prim(
+                                    PrimOp::RefSet,
+                                    vec![
+                                        var("acc"),
+                                        prim(
+                                            PrimOp::Add,
+                                            vec![prim(PrimOp::RefGet, vec![var("acc")]), var("x")],
+                                        ),
+                                    ],
+                                ))),
+                            }],
+                            ret: None,
+                        },
+                        prim(
+                            PrimOp::Add,
+                            vec![prim(PrimOp::RefGet, vec![var("acc")]), var("res")],
+                        ),
+                    ),
+                ),
+            ),
+        ],
+    };
+
+    let out = compile_frontend_core(&module, &CompileOptions::default())
+        .expect("nested tr wrapping general_cont compiles");
+    run_node_wasm_calls_if_available(&out.wasm, "i3_nested_tr_bounce", &[("main()", 99)]);
+    run_darwin_exe(&module, "i3_nested_tr_bounce", 99);
+    assert_all_7_targets_compile(&module, "i3_nested_tr_bounce");
+}

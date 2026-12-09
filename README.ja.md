@@ -10,7 +10,7 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、末尾最適化不可時の自動 CPS とトランポリン変換、決定論的燃料計量とライブラリ出力、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）、および `mcore-ir v1/v2`（`MCOR`）入力が第 1 級ターゲット全 7 環境向けに動作している。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、`Float64`・ビット・拡張文字列・可変セル/配列・`While`・同期例外、末尾最適化不可時の自動 CPS とトランポリン変換、決定論的燃料計量とライブラリ出力、複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）、および `mcore-ir v1/v2`（`MCOR`）入力が第 1 級ターゲット全 7 環境向けに動作している。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
 - [仕様書](docs/specifications.md)
@@ -26,14 +26,14 @@ README.ja.md はその日本語訳である。
 - [IR 設計と高速化最適化および mold ライブラリ利用の試作評価](docs/research/ir-optimization-and-mold-evaluation.md)
 - [mimoid において不要な LLVM IR 要素と必要な特有最適化の整理](docs/research/llvm-ir-unneeded-elements.md)
 - [mimoid の設計原則、IR 体系、高速化手法、および LLVM への優位性の総括](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md)
+- [6 言語 E2E スイート（公式ベンチマーク・OSS ワークロード）の通過率報告](docs/research/six-language-e2e-pass-rates.md)
 
 ## 対象言語と方針
 
-初期のビルド対象は、次の 3 言語である。
+対象言語は、次の 7 言語である。
 
 - Emet（[tett23/golem](https://github.com/tett23/golem) 内の関数型言語）
-- Haskell
-- Scala
+- Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`MCOR` 静的リンク経由で E2E 検証済み、[six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
 
 これらの言語に対し、可変性のサポートを弱めて純粋関数の割合と不変性の保証を高めることで、不要な分岐や投機的実行を抑えた高速化を狙う。
 
@@ -63,7 +63,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 
 ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
-他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`compile_mcore_binary`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
+他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
 さらに、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換でき、`--no-default-features` で JSON と Emet アダプタを除外し、`--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。
 
 ```sh

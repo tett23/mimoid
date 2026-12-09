@@ -42,6 +42,51 @@ pub enum PrimOp {
     Ge,
     Append,
     StrEq,
+    BitAnd,
+    BitOr,
+    BitXor,
+    BitNot,
+    Shl,
+    AShr,
+    LShr,
+    UDiv,
+    UMod,
+    ULt,
+    ULe,
+    UGt,
+    UGe,
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
+    FNeg,
+    FSqrt,
+    FAbs,
+    FEq,
+    FNe,
+    FLt,
+    FLe,
+    FGt,
+    FGe,
+    IntToFloat,
+    FloatToInt,
+    FRound32,
+    StrLen,
+    StrByteAt,
+    CharToStr,
+    IntToStr,
+    StrSlice,
+    RefNew,
+    RefGet,
+    RefSet,
+    ArrayNew,
+    ArrayLen,
+    ArrayGet,
+    ArraySet,
+    BytesNew,
+    BytesLen,
+    BytesGet,
+    BytesSet,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +110,7 @@ pub enum CoreExpr {
         neg: bool,
         words: Vec<u64>,
     },
+    FloatLit(u64),
     UnitLit,
     Erased,
     Let {
@@ -77,6 +123,10 @@ pub enum CoreExpr {
         name: String,
         cycle_mode: CycleMode,
         value: Box<CoreExpr>,
+        body: Box<CoreExpr>,
+    },
+    LetRec {
+        bindings: Vec<CoreRecBinding>,
         body: Box<CoreExpr>,
     },
     Force(Box<CoreExpr>),
@@ -142,6 +192,23 @@ pub enum CoreExpr {
         pred: ConstraintPred,
         body: Box<CoreExpr>,
     },
+    While {
+        cond: Box<CoreExpr>,
+        body: Box<CoreExpr>,
+    },
+    Throw(Box<CoreExpr>),
+    TryCatch {
+        body: Box<CoreExpr>,
+        catch_var: String,
+        handler: Box<CoreExpr>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoreRecBinding {
+    pub name: String,
+    pub cycle_mode: CycleMode,
+    pub value: CoreExpr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -264,11 +331,158 @@ pub fn optimize_core_program(
     let mut stats = OptimizationStats::default();
     if optimize {
         run_phase1_passes(&mut program, &mut fresh, &mut stats);
+        prune_unreachable_funcs(&mut program);
     } else {
         lower_algebraic_effects(&mut program, &mut fresh, &mut stats);
     }
     rewrite_non_tail_recursion(&mut program, &mut fresh, &mut stats);
+    if optimize {
+        prune_unreachable_funcs(&mut program);
+    }
     (program, stats)
+}
+
+fn prune_unreachable_funcs(program: &mut CoreProgram) {
+    let known: BTreeMap<String, usize> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    if known.is_empty() {
+        return;
+    }
+    let mut reachable = vec![false; program.funcs.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (idx, f) in program.funcs.iter().enumerate() {
+        if f.is_pub || f.name == "main" || f.name == "mimoid_entry" {
+            reachable[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+    if queue.is_empty() {
+        return;
+    }
+    let mut referenced = Vec::new();
+    while let Some(idx) = queue.pop_front() {
+        referenced.clear();
+        collect_func_refs_iter(&program.funcs[idx].body, &known, &mut referenced);
+        for callee_idx in referenced.drain(..) {
+            if !reachable[callee_idx] {
+                reachable[callee_idx] = true;
+                queue.push_back(callee_idx);
+            }
+        }
+    }
+    let mut keep_iter = reachable.into_iter();
+    program.funcs.retain(|_| keep_iter.next().unwrap_or(false));
+}
+
+fn collect_func_refs_iter<'a>(
+    root: &'a CoreExpr,
+    known: &BTreeMap<String, usize>,
+    out: &mut Vec<usize>,
+) {
+    let mut stack: Vec<&'a CoreExpr> = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            CoreExpr::Var(name) => {
+                if let Some(&idx) = known.get(name) {
+                    out.push(idx);
+                }
+            }
+            CoreExpr::App { func, args, .. } => {
+                if let Some(&idx) = known.get(func) {
+                    out.push(idx);
+                }
+                stack.extend(args);
+            }
+            CoreExpr::Closure { func, captures } => {
+                if let Some(&idx) = known.get(func) {
+                    out.push(idx);
+                }
+                stack.extend(captures);
+            }
+            CoreExpr::Let { value, body, .. }
+            | CoreExpr::LetThunk { value, body, .. }
+            | CoreExpr::Join {
+                body, cont: value, ..
+            } => {
+                stack.push(value);
+                stack.push(body);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Throw(e)
+            | CoreExpr::Assume { body: e, .. } => stack.push(e),
+            CoreExpr::While { cond, body } => {
+                stack.push(cond);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(body);
+                stack.push(handler);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::MakeCon { fields: args, .. }
+            | CoreExpr::Perform { args, .. }
+            | CoreExpr::Jump { args, .. } => stack.extend(args),
+            CoreExpr::CallClosure { closure, args, .. } => {
+                stack.push(closure);
+                stack.extend(args);
+            }
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(cond);
+                stack.push(then_br);
+                stack.push(else_br);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                stack.push(scrutinee);
+                for a in alts {
+                    stack.push(&a.body);
+                }
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                stack.push(body);
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                if let Some((_, r)) = ret {
+                    stack.push(r);
+                }
+            }
+            CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased => {}
+        }
+    }
 }
 
 pub fn classify_handler_body(body: &CoreExpr) -> HandlerKind {
@@ -290,7 +504,17 @@ fn count_resumes(expr: &CoreExpr) -> usize {
         | CoreExpr::Join {
             body, cont: value, ..
         } => count_resumes(value) + count_resumes(body),
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .map(|b| count_resumes(&b.value))
+                .sum::<usize>()
+                + count_resumes(body)
+        }
         CoreExpr::Force(e) | CoreExpr::Assume { body: e, .. } => count_resumes(e),
+        CoreExpr::Throw(e) => count_resumes(e),
+        CoreExpr::While { cond, body } => count_resumes(cond) + count_resumes(body),
+        CoreExpr::TryCatch { body, handler, .. } => count_resumes(body) + count_resumes(handler),
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
@@ -305,15 +529,19 @@ fn count_resumes(expr: &CoreExpr) -> usize {
             cond,
             then_br,
             else_br,
-        } => count_resumes(cond) + count_resumes(then_br) + count_resumes(else_br),
+        } => count_resumes(cond) + count_resumes(then_br).max(count_resumes(else_br)),
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
             count_resumes(scrutinee)
-                + alts.iter().map(|a| count_resumes(&a.body)).sum::<usize>()
-                + default.as_ref().map_or(0, |d| count_resumes(d))
+                + alts
+                    .iter()
+                    .map(|a| count_resumes(&a.body))
+                    .chain(default.as_ref().map(|d| count_resumes(d)))
+                    .max()
+                    .unwrap_or(0)
         }
         CoreExpr::Handle { body, ret, .. } => {
             count_resumes(body) + ret.as_ref().map_or(0, |(_, r)| count_resumes(r))
@@ -338,11 +566,25 @@ fn infer_expr_purity_with_funcs(
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased
         | CoreExpr::Closure { .. } => Purity::TotalPure,
         CoreExpr::Prim { op, args } => {
-            let mut p = if matches!(op, PrimOp::Div | PrimOp::Mod) {
+            let mut p = if matches!(
+                op,
+                PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::RefSet
+                    | PrimOp::ArrayNew
+                    | PrimOp::ArrayGet
+                    | PrimOp::ArraySet
+                    | PrimOp::BytesNew
+                    | PrimOp::BytesGet
+                    | PrimOp::BytesSet
+            ) {
+                Purity::MutOrHostEffect
+            } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod) {
                 Purity::PartialPure
             } else {
                 Purity::TotalPure
@@ -372,8 +614,26 @@ fn infer_expr_purity_with_funcs(
                 func_purities,
                 non_rec_funcs,
             )),
+        CoreExpr::LetRec { bindings, body } => {
+            let mut p = Purity::PartialPure;
+            for b in bindings {
+                p = p.max(infer_expr_purity_with_funcs(
+                    &b.value,
+                    func_purities,
+                    non_rec_funcs,
+                ));
+            }
+            p.max(infer_expr_purity_with_funcs(
+                body,
+                func_purities,
+                non_rec_funcs,
+            ))
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) => {
             infer_expr_purity_with_funcs(e, func_purities, non_rec_funcs)
+        }
+        CoreExpr::While { .. } | CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => {
+            Purity::MutOrHostEffect
         }
         CoreExpr::If {
             cond,
@@ -748,7 +1008,7 @@ struct EffectProgramInfo {
     tail_resumptive_funcs: BTreeSet<String>,
     bounce_funcs: BTreeSet<String>,
     op_ids: BTreeMap<String, i64>,
-    has_bounce_closures: bool,
+    fn_bounce_closures: BTreeSet<String>,
 }
 
 fn lower_algebraic_effects(
@@ -767,9 +1027,11 @@ fn lower_algebraic_effects(
     let mut needs_eff_runtime = !info.bounce_funcs.is_empty();
     let mut bounce_returning_funcs = info.bounce_funcs.clone();
     let mut handle_dispatch_funcs = BTreeSet::new();
+    let mut func_ops = info.eff_ops.clone();
 
     for func in &mut program.funcs {
         let in_bounce_fn = info.bounce_funcs.contains(&func.name);
+        let fn_has_bounce_closures = info.fn_bounce_closures.contains(&func.name);
         if !info.bounce_funcs.is_empty() {
             let allowed = info.eff_ops.get(&func.name).cloned().unwrap_or_default();
             func.body = mark_uncaught_effect_calls(
@@ -779,10 +1041,14 @@ fn lower_algebraic_effects(
             );
         }
         let mut used_bounce = false;
+        let outer_ops = BTreeSet::new();
         func.body = lower_handles_in_expr(
             std::mem::replace(&mut func.body, CoreExpr::UnitLit),
             &info,
             in_bounce_fn,
+            fn_has_bounce_closures,
+            &outer_ops,
+            &mut func_ops,
             fresh,
             &mut lifted,
             &mut top_fns,
@@ -802,18 +1068,18 @@ fn lower_algebraic_effects(
             top_fns.insert(f.name.clone());
         }
         let mut transformed_lifted = Vec::new();
-        let bctx = BounceCtx {
-            bounce_funcs: &bounce_returning_funcs,
-            handle_dispatch_funcs: &handle_dispatch_funcs,
-            op_ids: &info.op_ids,
-            has_bounce_closures: info.has_bounce_closures,
-            top_fns: &top_fns,
-        };
         for func in &mut program.funcs {
             if info.bounce_funcs.contains(&func.name) {
+                let mut bctx = BounceCtx {
+                    bounce_funcs: &mut bounce_returning_funcs,
+                    handle_dispatch_funcs: &handle_dispatch_funcs,
+                    op_ids: &info.op_ids,
+                    has_bounce_closures: info.fn_bounce_closures.contains(&func.name),
+                    top_fns: &mut top_fns,
+                };
                 func.body = bounce_transform_expr(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-                    &bctx,
+                    &mut bctx,
                     fresh,
                     &mut transformed_lifted,
                 );
@@ -833,11 +1099,428 @@ fn is_valid_single_shot_handle(handlers: &[CoreHandler]) -> bool {
     !handlers.iter().any(|h| count_resumes(&h.body) > 1)
 }
 
-fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
-    let mut closure_targets = BTreeSet::new();
-    for f in &program.funcs {
-        collect_closure_targets(&f.body, &mut closure_targets);
+fn is_scalar_non_closure_expr(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => true,
+        CoreExpr::Prim { op, .. } => !matches!(op, PrimOp::ArrayGet | PrimOp::RefGet),
+        _ => false,
     }
+}
+
+fn collect_local_closure_flow(
+    expr: &CoreExpr,
+    var_clo: &mut BTreeMap<String, String>,
+    non_callee_vars: &mut BTreeSet<String>,
+    bare_escaping: &mut BTreeSet<String>,
+    all_local: &mut BTreeSet<String>,
+) {
+    match expr {
+        CoreExpr::Closure { func, captures } => {
+            all_local.insert(func.clone());
+            bare_escaping.insert(func.clone());
+            for c in captures {
+                collect_local_closure_flow(c, var_clo, non_callee_vars, bare_escaping, all_local);
+            }
+        }
+        CoreExpr::Var(v) => {
+            non_callee_vars.insert(v.clone());
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            match closure.as_ref() {
+                CoreExpr::Var(_) => {}
+                CoreExpr::Closure { func, captures } => {
+                    all_local.insert(func.clone());
+                    for c in captures {
+                        collect_local_closure_flow(
+                            c,
+                            var_clo,
+                            non_callee_vars,
+                            bare_escaping,
+                            all_local,
+                        );
+                    }
+                }
+                other => collect_local_closure_flow(
+                    other,
+                    var_clo,
+                    non_callee_vars,
+                    bare_escaping,
+                    all_local,
+                ),
+            }
+            for a in args {
+                collect_local_closure_flow(a, var_clo, non_callee_vars, bare_escaping, all_local);
+            }
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        } => {
+            if let CoreExpr::Closure { func, captures } = value.as_ref() {
+                all_local.insert(func.clone());
+                var_clo.insert(name.clone(), func.clone());
+                for c in captures {
+                    collect_local_closure_flow(
+                        c,
+                        var_clo,
+                        non_callee_vars,
+                        bare_escaping,
+                        all_local,
+                    );
+                }
+            } else {
+                collect_local_closure_flow(
+                    value,
+                    var_clo,
+                    non_callee_vars,
+                    bare_escaping,
+                    all_local,
+                );
+            }
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::LetThunk { value, body, .. }
+        | CoreExpr::Join {
+            body, cont: value, ..
+        } => {
+            collect_local_closure_flow(value, var_clo, non_callee_vars, bare_escaping, all_local);
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                if let CoreExpr::Closure { func, captures } = &b.value {
+                    all_local.insert(func.clone());
+                    var_clo.insert(b.name.clone(), func.clone());
+                    for c in captures {
+                        collect_local_closure_flow(
+                            c,
+                            var_clo,
+                            non_callee_vars,
+                            bare_escaping,
+                            all_local,
+                        );
+                    }
+                } else {
+                    collect_local_closure_flow(
+                        &b.value,
+                        var_clo,
+                        non_callee_vars,
+                        bare_escaping,
+                        all_local,
+                    );
+                }
+            }
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::App { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_local_closure_flow(a, var_clo, non_callee_vars, bare_escaping, all_local);
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_local_closure_flow(cond, var_clo, non_callee_vars, bare_escaping, all_local);
+            collect_local_closure_flow(then_br, var_clo, non_callee_vars, bare_escaping, all_local);
+            collect_local_closure_flow(else_br, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_local_closure_flow(
+                scrutinee,
+                var_clo,
+                non_callee_vars,
+                bare_escaping,
+                all_local,
+            );
+            for a in alts {
+                collect_local_closure_flow(
+                    &a.body,
+                    var_clo,
+                    non_callee_vars,
+                    bare_escaping,
+                    all_local,
+                );
+            }
+            if let Some(d) = default {
+                collect_local_closure_flow(d, var_clo, non_callee_vars, bare_escaping, all_local);
+            }
+        }
+        CoreExpr::While { cond, body } => {
+            collect_local_closure_flow(cond, var_clo, non_callee_vars, bare_escaping, all_local);
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+            collect_local_closure_flow(handler, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_local_closure_flow(body, var_clo, non_callee_vars, bare_escaping, all_local);
+            for h in handlers {
+                collect_local_closure_flow(
+                    &h.body,
+                    var_clo,
+                    non_callee_vars,
+                    bare_escaping,
+                    all_local,
+                );
+            }
+            if let Some((_, r)) = ret {
+                collect_local_closure_flow(r, var_clo, non_callee_vars, bare_escaping, all_local);
+            }
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Assume { body: e, .. }
+        | CoreExpr::Throw(e) => {
+            collect_local_closure_flow(e, var_clo, non_callee_vars, bare_escaping, all_local);
+        }
+        _ => {}
+    }
+}
+
+fn collect_call_edges_for_closures(
+    expr: &CoreExpr,
+    direct_calls: &mut Vec<(String, Vec<CoreExpr>)>,
+) {
+    match expr {
+        CoreExpr::App { func, args, .. } => {
+            direct_calls.push((func.clone(), args.clone()));
+            for a in args {
+                collect_call_edges_for_closures(a, direct_calls);
+            }
+        }
+        CoreExpr::Closure { func, captures } => {
+            direct_calls.push((func.clone(), captures.clone()));
+            for c in captures {
+                collect_call_edges_for_closures(c, direct_calls);
+            }
+        }
+        CoreExpr::Let { value, body, .. }
+        | CoreExpr::LetThunk { value, body, .. }
+        | CoreExpr::Join {
+            body, cont: value, ..
+        } => {
+            collect_call_edges_for_closures(value, direct_calls);
+            collect_call_edges_for_closures(body, direct_calls);
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_call_edges_for_closures(&b.value, direct_calls);
+            }
+            collect_call_edges_for_closures(body, direct_calls);
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Assume { body: e, .. }
+        | CoreExpr::Throw(e) => collect_call_edges_for_closures(e, direct_calls),
+        CoreExpr::While { cond, body } => {
+            collect_call_edges_for_closures(cond, direct_calls);
+            collect_call_edges_for_closures(body, direct_calls);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_call_edges_for_closures(body, direct_calls);
+            collect_call_edges_for_closures(handler, direct_calls);
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_call_edges_for_closures(a, direct_calls);
+            }
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            collect_call_edges_for_closures(closure, direct_calls);
+            for a in args {
+                collect_call_edges_for_closures(a, direct_calls);
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_call_edges_for_closures(cond, direct_calls);
+            collect_call_edges_for_closures(then_br, direct_calls);
+            collect_call_edges_for_closures(else_br, direct_calls);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_call_edges_for_closures(scrutinee, direct_calls);
+            for a in alts {
+                collect_call_edges_for_closures(&a.body, direct_calls);
+            }
+            if let Some(d) = default {
+                collect_call_edges_for_closures(d, direct_calls);
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_call_edges_for_closures(body, direct_calls);
+            for h in handlers {
+                collect_call_edges_for_closures(&h.body, direct_calls);
+            }
+            if let Some((_, r)) = ret {
+                collect_call_edges_for_closures(r, direct_calls);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn compute_fn_closure_targets(
+    program: &CoreProgram,
+) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
+    let mut all_targets = BTreeSet::new();
+    let mut env_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut flow_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut ret_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut fn_calls: BTreeMap<String, Vec<(String, Vec<CoreExpr>)>> = BTreeMap::new();
+
+    for f in &program.funcs {
+        let mut var_clo = BTreeMap::new();
+        let mut non_callee_vars = BTreeSet::new();
+        let mut bare_escaping = BTreeSet::new();
+        let mut all_local = BTreeSet::new();
+        collect_local_closure_flow(
+            &f.body,
+            &mut var_clo,
+            &mut non_callee_vars,
+            &mut bare_escaping,
+            &mut all_local,
+        );
+        let mut escaping = bare_escaping;
+        for (v, t) in var_clo {
+            if non_callee_vars.contains(&v) {
+                escaping.insert(t);
+            }
+        }
+        all_targets.extend(all_local.iter().cloned());
+        env_closures.insert(f.name.clone(), all_local);
+        flow_closures.insert(f.name.clone(), escaping.clone());
+        ret_closures.insert(f.name.clone(), escaping);
+
+        let mut calls = Vec::new();
+        collect_call_edges_for_closures(&f.body, &mut calls);
+        fn_calls.insert(f.name.clone(), calls);
+    }
+
+    loop {
+        let mut changed = false;
+        for f in &program.funcs {
+            let calls = &fn_calls[&f.name];
+            let caller_flow = flow_closures.get(&f.name).cloned().unwrap_or_default();
+            for (callee, args) in calls {
+                if !env_closures.contains_key(callee) {
+                    continue;
+                }
+                let mut has_opaque_arg = false;
+                let mut direct_clos = Vec::new();
+                for a in args {
+                    if let CoreExpr::Closure { func, .. } = a {
+                        direct_clos.push(func.clone());
+                    } else if !is_scalar_non_closure_expr(a) {
+                        has_opaque_arg = true;
+                    }
+                }
+                for t in direct_clos {
+                    changed |= env_closures
+                        .entry(callee.clone())
+                        .or_default()
+                        .insert(t.clone());
+                    changed |= flow_closures.entry(callee.clone()).or_default().insert(t);
+                }
+                if has_opaque_arg && !caller_flow.is_empty() {
+                    let ec = env_closures.entry(callee.clone()).or_default();
+                    for t in &caller_flow {
+                        changed |= ec.insert(t.clone());
+                    }
+                    let fc = flow_closures.entry(callee.clone()).or_default();
+                    for t in &caller_flow {
+                        changed |= fc.insert(t.clone());
+                    }
+                }
+                let callee_ret = ret_closures.get(callee).cloned().unwrap_or_default();
+                if !callee_ret.is_empty() {
+                    let ec = env_closures.entry(f.name.clone()).or_default();
+                    let fc = flow_closures.entry(f.name.clone()).or_default();
+                    let rc = ret_closures.entry(f.name.clone()).or_default();
+                    for t in &callee_ret {
+                        changed |= ec.insert(t.clone());
+                        changed |= fc.insert(t.clone());
+                        if !is_scalar_non_closure_expr(&f.body) {
+                            changed |= rc.insert(t.clone());
+                        }
+                    }
+                }
+            }
+            // If f uses CallClosure, closures in env_closures[f] might receive args from flow or return closures to f.
+            let targets_in_f = env_closures.get(&f.name).cloned().unwrap_or_default();
+            for t in &targets_in_f {
+                if !env_closures.contains_key(t) {
+                    continue;
+                }
+                let t_ret = ret_closures.get(t).cloned().unwrap_or_default();
+                if !t_ret.is_empty() {
+                    let ec = env_closures.entry(f.name.clone()).or_default();
+                    let fc = flow_closures.entry(f.name.clone()).or_default();
+                    for rt in &t_ret {
+                        changed |= ec.insert(rt.clone());
+                        changed |= fc.insert(rt.clone());
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    (all_targets, env_closures)
+}
+
+fn closure_ops_for_targets(
+    targets: &BTreeSet<String>,
+    can_perform: &BTreeMap<String, BTreeSet<String>>,
+) -> BTreeSet<String> {
+    targets
+        .iter()
+        .filter_map(|t| can_perform.get(t))
+        .flatten()
+        .cloned()
+        .collect()
+}
+
+fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
+    let (closure_targets, fn_closure_targets) = compute_fn_closure_targets(program);
 
     let mut can_perform: BTreeMap<String, BTreeSet<String>> = program
         .funcs
@@ -846,14 +1529,10 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         .collect();
 
     loop {
-        let closure_ops: BTreeSet<String> = closure_targets
-            .iter()
-            .filter_map(|t| can_perform.get(t))
-            .flatten()
-            .cloned()
-            .collect();
         let mut changed = false;
         for f in &program.funcs {
+            let fn_targets = &fn_closure_targets[&f.name];
+            let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
             let next = uncaught_ops_in_expr(&f.body, &can_perform, &closure_ops);
             if can_perform.get(&f.name) != Some(&next) {
                 can_perform.insert(f.name.clone(), next);
@@ -865,13 +1544,6 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let closure_ops: BTreeSet<String> = closure_targets
-        .iter()
-        .filter_map(|t| can_perform.get(t))
-        .flatten()
-        .cloned()
-        .collect();
-
     let mut reachable: BTreeMap<String, BTreeSet<String>> = program
         .funcs
         .iter()
@@ -882,11 +1554,13 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     let mut all_handled_ops = BTreeSet::new();
 
     for f in &program.funcs {
+        let fn_targets = &fn_closure_targets[&f.name];
+        let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
         collect_handle_reachability(
             &f.body,
             &BTreeSet::new(),
             &can_perform,
-            &closure_targets,
+            fn_targets,
             &closure_ops,
             &mut reachable,
             &mut op_kinds,
@@ -905,11 +1579,13 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
             if caller_reach.is_empty() {
                 continue;
             }
+            let fn_targets = &fn_closure_targets[&f.name];
+            let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
             changed |= propagate_reachability_in_expr(
                 &f.body,
                 &caller_reach,
                 &can_perform,
-                &closure_targets,
+                fn_targets,
                 &closure_ops,
                 &mut reachable,
             );
@@ -943,9 +1619,11 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     }
 
     loop {
-        let has_bounce_closures = closure_targets.iter().any(|t| bounce_funcs.contains(t));
         let mut changed = false;
         for f in &program.funcs {
+            let has_bounce_closures = fn_closure_targets[&f.name]
+                .iter()
+                .any(|t| bounce_funcs.contains(t));
             if eff_ops.contains_key(&f.name)
                 && !bounce_funcs.contains(&f.name)
                 && expr_calls_bounce_uncaught(
@@ -965,7 +1643,12 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let has_bounce_closures = closure_targets.iter().any(|t| bounce_funcs.contains(t));
+    let fn_bounce_closures: BTreeSet<String> = fn_closure_targets
+        .into_iter()
+        .filter(|(_, targets)| targets.iter().any(|t| bounce_funcs.contains(t)))
+        .map(|(fname, _)| fname)
+        .collect();
+    let _ = closure_targets;
     let tail_resumptive_funcs: BTreeSet<String> = eff_ops
         .keys()
         .filter(|name| !bounce_funcs.contains(*name))
@@ -995,81 +1678,7 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         tail_resumptive_funcs,
         bounce_funcs,
         op_ids,
-        has_bounce_closures,
-    }
-}
-
-fn collect_closure_targets(expr: &CoreExpr, out: &mut BTreeSet<String>) {
-    match expr {
-        CoreExpr::Closure { func, captures } => {
-            out.insert(func.clone());
-            for c in captures {
-                collect_closure_targets(c, out);
-            }
-        }
-        CoreExpr::Let { value, body, .. }
-        | CoreExpr::LetThunk { value, body, .. }
-        | CoreExpr::Join {
-            body, cont: value, ..
-        } => {
-            collect_closure_targets(value, out);
-            collect_closure_targets(body, out);
-        }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            collect_closure_targets(e, out);
-        }
-        CoreExpr::Prim { args, .. }
-        | CoreExpr::MakeCon { fields: args, .. }
-        | CoreExpr::App { args, .. }
-        | CoreExpr::BuiltinCall { args, .. }
-        | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => {
-            for a in args {
-                collect_closure_targets(a, out);
-            }
-        }
-        CoreExpr::CallClosure { closure, args, .. } => {
-            collect_closure_targets(closure, out);
-            for a in args {
-                collect_closure_targets(a, out);
-            }
-        }
-        CoreExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            collect_closure_targets(cond, out);
-            collect_closure_targets(then_br, out);
-            collect_closure_targets(else_br, out);
-        }
-        CoreExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            collect_closure_targets(scrutinee, out);
-            for a in alts {
-                collect_closure_targets(&a.body, out);
-            }
-            if let Some(d) = default {
-                collect_closure_targets(d, out);
-            }
-        }
-        CoreExpr::Handle {
-            body,
-            handlers,
-            ret,
-        } => {
-            collect_closure_targets(body, out);
-            for h in handlers {
-                collect_closure_targets(&h.body, out);
-            }
-            if let Some((_, r)) = ret {
-                collect_closure_targets(r, out);
-            }
-        }
-        _ => {}
+        fn_bounce_closures,
     }
 }
 
@@ -1094,10 +1703,7 @@ fn uncaught_ops_in_expr(
                 out.extend(uncaught_ops_in_expr(a, func_ops, closure_ops));
             }
         }
-        CoreExpr::Closure { func, captures } => {
-            if let Some(ops) = func_ops.get(func) {
-                out.extend(ops.iter().cloned());
-            }
+        CoreExpr::Closure { captures, .. } => {
             for c in captures {
                 out.extend(uncaught_ops_in_expr(c, func_ops, closure_ops));
             }
@@ -1134,8 +1740,23 @@ fn uncaught_ops_in_expr(
             out.extend(uncaught_ops_in_expr(value, func_ops, closure_ops));
             out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
         }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                out.extend(uncaught_ops_in_expr(&b.value, func_ops, closure_ops));
+            }
+            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             out.extend(uncaught_ops_in_expr(e, func_ops, closure_ops));
+        }
+        CoreExpr::Throw(e) => out.extend(uncaught_ops_in_expr(e, func_ops, closure_ops)),
+        CoreExpr::While { cond, body } => {
+            out.extend(uncaught_ops_in_expr(cond, func_ops, closure_ops));
+            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+            out.extend(uncaught_ops_in_expr(handler, func_ops, closure_ops));
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -1339,9 +1960,96 @@ fn collect_handle_reachability(
                 all_handled_ops,
             );
         }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_handle_reachability(
+                    &b.value,
+                    caught,
+                    can_perform,
+                    closure_targets,
+                    closure_ops,
+                    reachable,
+                    op_kinds,
+                    op_arities,
+                    all_handled_ops,
+                );
+            }
+            collect_handle_reachability(
+                body,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             collect_handle_reachability(
                 e,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+        }
+        CoreExpr::Throw(e) => {
+            collect_handle_reachability(
+                e,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+        }
+        CoreExpr::While { cond, body } => {
+            collect_handle_reachability(
+                cond,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+            collect_handle_reachability(
+                body,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_handle_reachability(
+                body,
+                caught,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+                op_kinds,
+                op_arities,
+                all_handled_ops,
+            );
+            collect_handle_reachability(
+                handler,
                 caught,
                 can_perform,
                 closure_targets,
@@ -1562,9 +2270,75 @@ fn propagate_reachability_in_expr(
                 reachable,
             );
         }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                changed |= propagate_reachability_in_expr(
+                    &b.value,
+                    caller_reach,
+                    can_perform,
+                    closure_targets,
+                    closure_ops,
+                    reachable,
+                );
+            }
+            changed |= propagate_reachability_in_expr(
+                body,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             changed |= propagate_reachability_in_expr(
                 e,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+        }
+        CoreExpr::Throw(e) => {
+            changed |= propagate_reachability_in_expr(
+                e,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+        }
+        CoreExpr::While { cond, body } => {
+            changed |= propagate_reachability_in_expr(
+                cond,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+            changed |= propagate_reachability_in_expr(
+                body,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            changed |= propagate_reachability_in_expr(
+                body,
+                caller_reach,
+                can_perform,
+                closure_targets,
+                closure_ops,
+                reachable,
+            );
+            changed |= propagate_reachability_in_expr(
+                handler,
                 caller_reach,
                 can_perform,
                 closure_targets,
@@ -1735,8 +2509,48 @@ fn expr_calls_bounce_uncaught(
                     has_bounce_closures,
                 )
         }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                expr_calls_bounce_uncaught(
+                    &b.value,
+                    caught,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
+            }) || expr_calls_bounce_uncaught(
+                body,
+                caught,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             expr_calls_bounce_uncaught(e, caught, bounce_funcs, eff_ops, has_bounce_closures)
+        }
+        CoreExpr::Throw(e) => {
+            expr_calls_bounce_uncaught(e, caught, bounce_funcs, eff_ops, has_bounce_closures)
+        }
+        CoreExpr::While { cond, body } => {
+            expr_calls_bounce_uncaught(cond, caught, bounce_funcs, eff_ops, has_bounce_closures)
+                || expr_calls_bounce_uncaught(
+                    body,
+                    caught,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            expr_calls_bounce_uncaught(body, caught, bounce_funcs, eff_ops, has_bounce_closures)
+                || expr_calls_bounce_uncaught(
+                    handler,
+                    caught,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -2131,8 +2945,23 @@ fn expr_references_closure_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -
             expr_references_closure_in_set(value, targets)
                 || expr_references_closure_in_set(body, targets)
         }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| expr_references_closure_in_set(&b.value, targets))
+                || expr_references_closure_in_set(body, targets)
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             expr_references_closure_in_set(e, targets)
+        }
+        CoreExpr::Throw(e) => expr_references_closure_in_set(e, targets),
+        CoreExpr::While { cond, body } => {
+            expr_references_closure_in_set(cond, targets)
+                || expr_references_closure_in_set(body, targets)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            expr_references_closure_in_set(body, targets)
+                || expr_references_closure_in_set(handler, targets)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -2188,10 +3017,66 @@ fn expr_references_closure_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -
 }
 
 #[allow(clippy::too_many_arguments)]
+fn emit_bounce_handle_for_outer(
+    body: CoreExpr,
+    handlers: &[CoreHandler],
+    ret: Option<(String, Box<CoreExpr>)>,
+    in_bounce_fn: bool,
+    fn_has_bounce_closures: bool,
+    handled_ops: &BTreeSet<String>,
+    outer_ops: &BTreeSet<String>,
+    func_ops: &mut BTreeMap<String, BTreeSet<String>>,
+    info: &EffectProgramInfo,
+    fresh: &mut usize,
+    lifted: &mut Vec<CoreFunc>,
+    top_fns: &mut BTreeSet<String>,
+    bounce_returning_funcs: &mut BTreeSet<String>,
+    handle_dispatch_funcs: &mut BTreeSet<String>,
+) -> CoreExpr {
+    let empty_closures = BTreeSet::new();
+    let closure_ops = if fn_has_bounce_closures {
+        outer_ops
+    } else {
+        &empty_closures
+    };
+    let mut remaining = uncaught_ops_in_expr(&body, func_ops, closure_ops);
+    for op in handled_ops {
+        remaining.remove(op);
+    }
+    for h in handlers {
+        remaining.extend(uncaught_ops_in_expr(&h.body, func_ops, closure_ops));
+    }
+    if let Some((_, r)) = &ret {
+        remaining.extend(uncaught_ops_in_expr(r, func_ops, closure_ops));
+    }
+    let emit_bounce = in_bounce_fn || !remaining.is_disjoint(outer_ops);
+    let lowered = lower_handle_on_bounce(
+        body,
+        handlers,
+        ret,
+        emit_bounce,
+        fn_has_bounce_closures,
+        info,
+        fresh,
+        lifted,
+        top_fns,
+        bounce_returning_funcs,
+        handle_dispatch_funcs,
+    );
+    if emit_bounce && let CoreExpr::App { ref func, .. } = lowered {
+        func_ops.insert(func.clone(), remaining);
+    }
+    lowered
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lower_handles_in_expr(
     expr: CoreExpr,
     info: &EffectProgramInfo,
     in_bounce_fn: bool,
+    fn_has_bounce_closures: bool,
+    outer_ops: &BTreeSet<String>,
+    func_ops: &mut BTreeMap<String, BTreeSet<String>>,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
     top_fns: &mut BTreeSet<String>,
@@ -2200,7 +3085,7 @@ fn lower_handles_in_expr(
     used_bounce: &mut bool,
     stats: &mut OptimizationStats,
 ) -> CoreExpr {
-    rewrite_bottom_up(expr, &mut |e| match e {
+    match expr {
         CoreExpr::Handle {
             body,
             handlers,
@@ -2213,18 +3098,85 @@ fn lower_handles_in_expr(
                     ret,
                 };
             }
+            let mut next_outer = outer_ops.clone();
+            for h in &handlers {
+                next_outer.insert(h.op.clone());
+            }
+            let body = Box::new(lower_handles_in_expr(
+                *body,
+                info,
+                in_bounce_fn,
+                fn_has_bounce_closures,
+                &next_outer,
+                func_ops,
+                fresh,
+                lifted,
+                top_fns,
+                bounce_returning_funcs,
+                handle_dispatch_funcs,
+                used_bounce,
+                stats,
+            ));
+            let handlers: Vec<CoreHandler> = handlers
+                .into_iter()
+                .map(|h| CoreHandler {
+                    op: h.op,
+                    params: h.params,
+                    kind: h.kind,
+                    body: lower_handles_in_expr(
+                        h.body,
+                        info,
+                        in_bounce_fn,
+                        fn_has_bounce_closures,
+                        outer_ops,
+                        func_ops,
+                        fresh,
+                        lifted,
+                        top_fns,
+                        bounce_returning_funcs,
+                        handle_dispatch_funcs,
+                        used_bounce,
+                        stats,
+                    ),
+                })
+                .collect();
+            let ret = ret.map(|(v, r)| {
+                (
+                    v,
+                    Box::new(lower_handles_in_expr(
+                        *r,
+                        info,
+                        in_bounce_fn,
+                        fn_has_bounce_closures,
+                        outer_ops,
+                        func_ops,
+                        fresh,
+                        lifted,
+                        top_fns,
+                        bounce_returning_funcs,
+                        handle_dispatch_funcs,
+                        used_bounce,
+                        stats,
+                    )),
+                )
+            });
+
             let handled_ops: BTreeSet<String> = handlers.iter().map(|h| h.op.clone()).collect();
             let needs_bounce =
-                expr_calls_bounce_any(&body, bounce_returning_funcs, info.has_bounce_closures)
+                expr_calls_bounce_any(&body, bounce_returning_funcs, fn_has_bounce_closures)
                     || (in_bounce_fn && contains_uncaught_perform(&body, &handled_ops));
             if needs_bounce {
                 *used_bounce = true;
                 stats.general_cont_handlers += 1;
-                return lower_handle_on_bounce(
+                return emit_bounce_handle_for_outer(
                     *body,
                     &handlers,
                     ret,
                     in_bounce_fn,
+                    fn_has_bounce_closures,
+                    &handled_ops,
+                    outer_ops,
+                    func_ops,
                     info,
                     fresh,
                     lifted,
@@ -2249,11 +3201,211 @@ fn lower_handles_in_expr(
                 } else {
                     inline_tail_resumptive(*body, &tr_only, fresh)
                 };
+                if has_nonlinear_handled_perform(&pre_inlined, &handled_ops) {
+                    *used_bounce = true;
+                    return emit_bounce_handle_for_outer(
+                        pre_inlined,
+                        &handlers,
+                        ret,
+                        in_bounce_fn,
+                        fn_has_bounce_closures,
+                        &handled_ops,
+                        outer_ops,
+                        func_ops,
+                        info,
+                        fresh,
+                        lifted,
+                        top_fns,
+                        bounce_returning_funcs,
+                        handle_dispatch_funcs,
+                    );
+                }
                 lower_general_handle(pre_inlined, &handlers, ret, fresh, lifted, top_fns)
             }
         }
-        other => other,
-    })
+        other => map_expr_children(other, &mut |child| {
+            lower_handles_in_expr(
+                child,
+                info,
+                in_bounce_fn,
+                fn_has_bounce_closures,
+                outer_ops,
+                func_ops,
+                fresh,
+                lifted,
+                top_fns,
+                bounce_returning_funcs,
+                handle_dispatch_funcs,
+                used_bounce,
+                stats,
+            )
+        }),
+    }
+}
+
+fn contains_handled_perform(expr: &CoreExpr, handled_ops: &BTreeSet<String>) -> bool {
+    match expr {
+        CoreExpr::Perform { op, args, .. } => {
+            handled_ops.contains(op)
+                || args
+                    .iter()
+                    .any(|a| contains_handled_perform(a, handled_ops))
+        }
+        CoreExpr::Let { value, body, .. }
+        | CoreExpr::LetThunk { value, body, .. }
+        | CoreExpr::Join {
+            body, cont: value, ..
+        } => {
+            contains_handled_perform(value, handled_ops)
+                || contains_handled_perform(body, handled_ops)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| contains_handled_perform(&b.value, handled_ops))
+                || contains_handled_perform(body, handled_ops)
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Assume { body: e, .. }
+        | CoreExpr::Throw(e) => contains_handled_perform(e, handled_ops),
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| contains_handled_perform(a, handled_ops)),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            contains_handled_perform(closure, handled_ops)
+                || args
+                    .iter()
+                    .any(|a| contains_handled_perform(a, handled_ops))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            contains_handled_perform(cond, handled_ops)
+                || contains_handled_perform(then_br, handled_ops)
+                || contains_handled_perform(else_br, handled_ops)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_handled_perform(scrutinee, handled_ops)
+                || alts
+                    .iter()
+                    .any(|a| contains_handled_perform(&a.body, handled_ops))
+                || default
+                    .as_deref()
+                    .is_some_and(|d| contains_handled_perform(d, handled_ops))
+        }
+        CoreExpr::While { cond, body } => {
+            contains_handled_perform(cond, handled_ops)
+                || contains_handled_perform(body, handled_ops)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_handled_perform(body, handled_ops)
+                || contains_handled_perform(handler, handled_ops)
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let mut rem = handled_ops.clone();
+            for h in handlers {
+                rem.remove(&h.op);
+            }
+            (!rem.is_empty() && contains_handled_perform(body, &rem))
+                || handlers
+                    .iter()
+                    .any(|h| contains_handled_perform(&h.body, handled_ops))
+                || ret
+                    .as_ref()
+                    .is_some_and(|(_, r)| contains_handled_perform(r, handled_ops))
+        }
+        _ => false,
+    }
+}
+
+fn has_nonlinear_handled_perform(expr: &CoreExpr, handled_ops: &BTreeSet<String>) -> bool {
+    match expr {
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_handled_perform(body, handled_ops)
+                || contains_handled_perform(handler, handled_ops)
+        }
+        CoreExpr::While { cond, body } => {
+            contains_handled_perform(cond, handled_ops)
+                || contains_handled_perform(body, handled_ops)
+        }
+        CoreExpr::Throw(e) => contains_handled_perform(e, handled_ops),
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| contains_handled_perform(&b.value, handled_ops))
+                || has_nonlinear_handled_perform(body, handled_ops)
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            contains_handled_perform(body, handled_ops)
+                || contains_handled_perform(cont, handled_ops)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            has_nonlinear_handled_perform(cond, handled_ops)
+                || contains_handled_perform(then_br, handled_ops)
+                || contains_handled_perform(else_br, handled_ops)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            has_nonlinear_handled_perform(scrutinee, handled_ops)
+                || alts
+                    .iter()
+                    .any(|a| contains_handled_perform(&a.body, handled_ops))
+                || default
+                    .as_deref()
+                    .is_some_and(|d| contains_handled_perform(d, handled_ops))
+        }
+        CoreExpr::Let { value, body, .. } => {
+            has_nonlinear_handled_perform(value, handled_ops)
+                || has_nonlinear_handled_perform(body, handled_ops)
+                || (!is_trivial_pure_for_let(value) && contains_handled_perform(body, handled_ops))
+        }
+        CoreExpr::LetThunk { value, body, .. } => {
+            contains_handled_perform(value, handled_ops)
+                || has_nonlinear_handled_perform(body, handled_ops)
+        }
+        CoreExpr::Perform { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| has_nonlinear_handled_perform(a, handled_ops)),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            has_nonlinear_handled_perform(closure, handled_ops)
+                || args
+                    .iter()
+                    .any(|a| has_nonlinear_handled_perform(a, handled_ops))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            has_nonlinear_handled_perform(e, handled_ops)
+        }
+        _ => false,
+    }
 }
 
 fn wrap_ret(expr: CoreExpr, ret: Option<(String, Box<CoreExpr>)>) -> CoreExpr {
@@ -2326,6 +3478,9 @@ fn contains_any_perform(expr: &CoreExpr) -> bool {
         | CoreExpr::Join {
             body, cont: value, ..
         } => contains_any_perform(value) || contains_any_perform(body),
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| contains_any_perform(&b.value)) || contains_any_perform(body)
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_any_perform(e)
         }
@@ -2365,6 +3520,11 @@ fn contains_any_perform(expr: &CoreExpr) -> bool {
                 || handlers.iter().any(|h| contains_any_perform(&h.body))
                 || ret.as_ref().is_some_and(|(_, r)| contains_any_perform(r))
         }
+        CoreExpr::Throw(e) => contains_any_perform(e),
+        CoreExpr::While { cond, body } => contains_any_perform(cond) || contains_any_perform(body),
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_any_perform(body) || contains_any_perform(handler)
+        }
         _ => false,
     }
 }
@@ -2396,8 +3556,21 @@ fn contains_uncaught_perform(expr: &CoreExpr, caught: &BTreeSet<String>) -> bool
         | CoreExpr::Join {
             body, cont: value, ..
         } => contains_uncaught_perform(value, caught) || contains_uncaught_perform(body, caught),
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| contains_uncaught_perform(&b.value, caught))
+                || contains_uncaught_perform(body, caught)
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_uncaught_perform(e, caught)
+        }
+        CoreExpr::Throw(e) => contains_uncaught_perform(e, caught),
+        CoreExpr::While { cond, body } => {
+            contains_uncaught_perform(cond, caught) || contains_uncaught_perform(body, caught)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_uncaught_perform(body, caught) || contains_uncaught_perform(handler, caught)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -2505,6 +3678,23 @@ fn rename_var_in_expr(expr: CoreExpr, old: &str, new: &str) -> CoreExpr {
                 }
             }
         }
+        CoreExpr::LetRec { bindings, body } => {
+            if bindings.iter().any(|b| b.name == old) {
+                CoreExpr::LetRec { bindings, body }
+            } else {
+                CoreExpr::LetRec {
+                    bindings: bindings
+                        .into_iter()
+                        .map(|b| CoreRecBinding {
+                            name: b.name,
+                            cycle_mode: b.cycle_mode,
+                            value: rename_var_in_expr(b.value, old, new),
+                        })
+                        .collect(),
+                    body: Box::new(rename_var_in_expr(*body, old, new)),
+                }
+            }
+        }
         CoreExpr::Join {
             name,
             params,
@@ -2583,6 +3773,28 @@ fn rename_var_in_expr(expr: CoreExpr, old: &str, new: &str) -> CoreExpr {
                 (v, Box::new(nb))
             }),
         },
+        CoreExpr::While { cond, body } => CoreExpr::While {
+            cond: Box::new(rename_var_in_expr(*cond, old, new)),
+            body: Box::new(rename_var_in_expr(*body, old, new)),
+        },
+        CoreExpr::Throw(e) => CoreExpr::Throw(Box::new(rename_var_in_expr(*e, old, new))),
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let new_body = rename_var_in_expr(*body, old, new);
+            let new_handler = if catch_var == old {
+                *handler
+            } else {
+                rename_var_in_expr(*handler, old, new)
+            };
+            CoreExpr::TryCatch {
+                body: Box::new(new_body),
+                catch_var,
+                handler: Box::new(new_handler),
+            }
+        }
         other => map_expr_children(other, &mut |c| rename_var_in_expr(c, old, new)),
     }
 }
@@ -3776,6 +4988,12 @@ fn expr_needs_bounce(
             expr_needs_bounce(value, bounce_funcs, has_bounce_closures)
                 || expr_needs_bounce(body, bounce_funcs, has_bounce_closures)
         }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| expr_needs_bounce(&b.value, bounce_funcs, has_bounce_closures))
+                || expr_needs_bounce(body, bounce_funcs, has_bounce_closures)
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             expr_needs_bounce(e, bounce_funcs, has_bounce_closures)
         }
@@ -3821,21 +5039,30 @@ fn expr_needs_bounce(
                     .as_ref()
                     .is_some_and(|(_, r)| expr_needs_bounce(r, bounce_funcs, has_bounce_closures))
         }
+        CoreExpr::Throw(e) => expr_needs_bounce(e, bounce_funcs, has_bounce_closures),
+        CoreExpr::While { cond, body } => {
+            expr_needs_bounce(cond, bounce_funcs, has_bounce_closures)
+                || expr_needs_bounce(body, bounce_funcs, has_bounce_closures)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            expr_needs_bounce(body, bounce_funcs, has_bounce_closures)
+                || expr_needs_bounce(handler, bounce_funcs, has_bounce_closures)
+        }
         _ => false,
     }
 }
 
 struct BounceCtx<'a> {
-    bounce_funcs: &'a BTreeSet<String>,
+    bounce_funcs: &'a mut BTreeSet<String>,
     handle_dispatch_funcs: &'a BTreeSet<String>,
     op_ids: &'a BTreeMap<String, i64>,
     has_bounce_closures: bool,
-    top_fns: &'a BTreeSet<String>,
+    top_fns: &'a mut BTreeSet<String>,
 }
 
 fn bounce_transform_expr(
     expr: CoreExpr,
-    ctx: &BounceCtx<'_>,
+    ctx: &mut BounceCtx<'_>,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
@@ -3870,6 +5097,17 @@ fn bounce_transform_expr(
                 bind_bounce(lhs, name, *body, ctx, fresh, lifted)
             }
         }
+        CoreExpr::LetRec { bindings, body } => CoreExpr::LetRec {
+            bindings: bindings
+                .into_iter()
+                .map(|b| CoreRecBinding {
+                    name: b.name,
+                    cycle_mode: b.cycle_mode,
+                    value: bounce_transform_expr(b.value, ctx, fresh, lifted),
+                })
+                .collect(),
+            body: Box::new(bounce_transform_expr(*body, ctx, fresh, lifted)),
+        },
         CoreExpr::LetThunk {
             name,
             cycle_mode,
@@ -4146,18 +5384,215 @@ fn bounce_transform_expr(
                 }
             }
         }
+        CoreExpr::Throw(e) => {
+            let id = *fresh;
+            *fresh += 1;
+            let hole = format!("__eff_h_{id}");
+            let lhs = bounce_transform_expr(*e, ctx, fresh, lifted);
+            bind_bounce(
+                lhs,
+                hole.clone(),
+                CoreExpr::Throw(Box::new(CoreExpr::Var(hole))),
+                ctx,
+                fresh,
+                lifted,
+            )
+        }
+        CoreExpr::While { cond, body } => {
+            let mut fv = BTreeSet::new();
+            collect_free_vars(&cond, &mut fv);
+            collect_free_vars(&body, &mut fv);
+            for tf in ctx.top_fns.iter() {
+                fv.remove(tf);
+            }
+            let caps: Vec<String> = fv.into_iter().collect();
+            let cap_exprs: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+
+            let id = *fresh;
+            *fresh += 1;
+            let while_fn = format!("__eff_while_{id}");
+            ctx.bounce_funcs.insert(while_fn.clone());
+            ctx.top_fns.insert(while_fn.clone());
+
+            let loop_raw = CoreExpr::If {
+                cond,
+                then_br: Box::new(CoreExpr::Let {
+                    name: format!("__eff_wu_{id}"),
+                    value: body,
+                    body: Box::new(CoreExpr::App {
+                        func: while_fn.clone(),
+                        args: cap_exprs.clone(),
+                        is_tail: true,
+                    }),
+                    purity: Purity::PartialPure,
+                }),
+                else_br: Box::new(CoreExpr::UnitLit),
+            };
+            let loop_bounce = bounce_transform_expr(loop_raw, ctx, fresh, lifted);
+            let param_types = vec![ValType::Unknown; caps.len()];
+            lifted.push(CoreFunc {
+                name: while_fn.clone(),
+                is_pub: false,
+                params: caps,
+                param_types,
+                ret_type: ValType::HeapPtr,
+                erased_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                purity: infer_expr_purity(&loop_bounce),
+                body: loop_bounce,
+            });
+            CoreExpr::App {
+                func: while_fn,
+                args: cap_exprs,
+                is_tail: false,
+            }
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let body_bounce = bounce_transform_expr(*body, ctx, fresh, lifted);
+            let handler_bounce = bounce_transform_expr(*handler, ctx, fresh, lifted);
+            let mut fv = BTreeSet::new();
+            collect_free_vars(&handler_bounce, &mut fv);
+            fv.remove(&catch_var);
+            for tf in ctx.top_fns.iter() {
+                fv.remove(tf);
+            }
+            let caps: Vec<String> = fv.into_iter().collect();
+            let cap_exprs: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+
+            let id = *fresh;
+            *fresh += 1;
+            let guard_fn = format!("__eff_try_guard_{id}");
+            let cont_fn = format!("__eff_try_cont_{id}");
+            ctx.top_fns.insert(guard_fn.clone());
+            ctx.top_fns.insert(cont_fn.clone());
+
+            let b_var = format!("__eff_tb_{id}");
+            let dv = format!("__eff_td_{id}");
+            let opv = format!("__eff_top_{id}");
+            let argv = format!("__eff_targs_{id}");
+            let kinv = format!("__eff_tkin_{id}");
+            let rvv = format!("__eff_trv_{id}");
+
+            let mut cont_caps = cap_exprs.clone();
+            cont_caps.push(CoreExpr::Var(kinv.clone()));
+
+            let guard_body = CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var(b_var.clone())),
+                alts: vec![
+                    CoreAlt {
+                        tag: TAG_EFF_DONE,
+                        ctor_name: "__EffDone".to_owned(),
+                        bindings: vec![dv.clone()],
+                        body: CoreExpr::MakeCon {
+                            tag: TAG_EFF_DONE,
+                            ctor_name: "__EffDone".to_owned(),
+                            fields: vec![CoreExpr::Var(dv)],
+                        },
+                    },
+                    CoreAlt {
+                        tag: TAG_EFF_YIELD,
+                        ctor_name: "__EffYield".to_owned(),
+                        bindings: vec![opv.clone(), argv.clone(), kinv.clone()],
+                        body: CoreExpr::MakeCon {
+                            tag: TAG_EFF_YIELD,
+                            ctor_name: "__EffYield".to_owned(),
+                            fields: vec![
+                                CoreExpr::Var(opv),
+                                CoreExpr::Var(argv),
+                                CoreExpr::Closure {
+                                    func: cont_fn.clone(),
+                                    captures: cont_caps,
+                                },
+                            ],
+                        },
+                    },
+                ],
+                default: None,
+            };
+            let mut guard_params = caps.clone();
+            guard_params.push(b_var);
+            let mut guard_param_types = vec![ValType::Unknown; guard_params.len()];
+            if let Some(last) = guard_param_types.last_mut() {
+                *last = ValType::HeapPtr;
+            }
+            lifted.push(CoreFunc {
+                name: guard_fn.clone(),
+                is_pub: false,
+                params: guard_params,
+                param_types: guard_param_types,
+                ret_type: ValType::HeapPtr,
+                erased_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                purity: infer_expr_purity(&guard_body),
+                body: guard_body,
+            });
+
+            let mut cont_call_args = cap_exprs.clone();
+            cont_call_args.push(CoreExpr::TryCatch {
+                body: Box::new(CoreExpr::CallClosure {
+                    closure: Box::new(CoreExpr::Var(kinv.clone())),
+                    args: vec![CoreExpr::Var(rvv.clone())],
+                    is_tail: false,
+                }),
+                catch_var: catch_var.clone(),
+                handler: Box::new(handler_bounce.clone()),
+            });
+            let cont_body = CoreExpr::App {
+                func: guard_fn.clone(),
+                args: cont_call_args,
+                is_tail: true,
+            };
+            let mut cont_params = caps;
+            cont_params.push(kinv);
+            cont_params.push(rvv);
+            let cont_param_types = vec![ValType::Unknown; cont_params.len()];
+            lifted.push(CoreFunc {
+                name: cont_fn,
+                is_pub: false,
+                params: cont_params,
+                param_types: cont_param_types,
+                ret_type: ValType::HeapPtr,
+                erased_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                purity: infer_expr_purity(&cont_body),
+                body: cont_body,
+            });
+
+            let mut init_args = cap_exprs;
+            init_args.push(CoreExpr::TryCatch {
+                body: Box::new(body_bounce),
+                catch_var,
+                handler: Box::new(handler_bounce),
+            });
+            CoreExpr::App {
+                func: guard_fn,
+                args: init_args,
+                is_tail: false,
+            }
+        }
         other => {
-            if let Some((sub, (hole, residual_expr))) =
-                split_first_bounce_subexpr(other, ctx.bounce_funcs, ctx.has_bounce_closures, fresh)
-            {
-                let lhs = bounce_transform_expr(sub, ctx, fresh, lifted);
-                bind_bounce(lhs, hole, residual_expr, ctx, fresh, lifted)
-            } else {
-                CoreExpr::MakeCon {
+            match split_first_bounce_subexpr(
+                other,
+                ctx.bounce_funcs,
+                ctx.has_bounce_closures,
+                fresh,
+            ) {
+                Ok((sub, (hole, residual_expr))) => {
+                    let lhs = bounce_transform_expr(sub, ctx, fresh, lifted);
+                    bind_bounce(lhs, hole, residual_expr, ctx, fresh, lifted)
+                }
+                Err(unsplit) => CoreExpr::MakeCon {
                     tag: TAG_EFF_DONE,
                     ctor_name: "__EffDone".to_owned(),
-                    fields: vec![CoreExpr::IntLit(0)],
-                }
+                    fields: vec![unsplit],
+                },
             }
         }
     }
@@ -4168,58 +5603,94 @@ fn split_first_bounce_subexpr(
     bounce_funcs: &BTreeSet<String>,
     has_bounce_closures: bool,
     fresh: &mut usize,
-) -> Option<(CoreExpr, (String, CoreExpr))> {
-    let mut pick = |items: Vec<CoreExpr>,
-                    rebuild: &dyn Fn(Vec<CoreExpr>) -> CoreExpr|
-     -> Option<(CoreExpr, (String, CoreExpr))> {
-        let pos = items
+) -> Result<(CoreExpr, (String, CoreExpr)), CoreExpr> {
+    let pick = |items: Vec<CoreExpr>,
+                rebuild: &dyn Fn(Vec<CoreExpr>) -> CoreExpr,
+                fresh: &mut usize|
+     -> Result<(CoreExpr, (String, CoreExpr)), CoreExpr> {
+        let Some(pos) = items
             .iter()
-            .position(|a| expr_needs_bounce(a, bounce_funcs, has_bounce_closures))?;
+            .position(|a| expr_needs_bounce(a, bounce_funcs, has_bounce_closures))
+        else {
+            return Err(rebuild(items));
+        };
         let id = *fresh;
         *fresh += 1;
         let hole = format!("__eff_h_{id}");
         let mut new_items = items;
         let sub = std::mem::replace(&mut new_items[pos], CoreExpr::Var(hole.clone()));
-        Some((sub, (hole, rebuild(new_items))))
+        Ok((sub, (hole, rebuild(new_items))))
     };
 
     match expr {
-        CoreExpr::Prim { op, args } => pick(args, &|a| CoreExpr::Prim { op, args: a }),
+        CoreExpr::Prim { op, args } => pick(args, &|a| CoreExpr::Prim { op, args: a }, fresh),
         CoreExpr::MakeCon {
             tag,
             ctor_name,
             fields,
-        } => pick(fields, &|f| CoreExpr::MakeCon {
-            tag,
-            ctor_name: ctor_name.clone(),
-            fields: f,
-        }),
-        CoreExpr::BuiltinCall { name, args } => pick(args, &|a| CoreExpr::BuiltinCall {
-            name: name.clone(),
-            args: a,
-        }),
-        CoreExpr::Closure { func, captures } => pick(captures, &|c| CoreExpr::Closure {
-            func: func.clone(),
-            captures: c,
-        }),
-        CoreExpr::Jump { name, args } => pick(args, &|a| CoreExpr::Jump {
-            name: name.clone(),
-            args: a,
-        }),
+        } => pick(
+            fields,
+            &|f| CoreExpr::MakeCon {
+                tag,
+                ctor_name: ctor_name.clone(),
+                fields: f,
+            },
+            fresh,
+        ),
+        CoreExpr::BuiltinCall { name, args } => pick(
+            args,
+            &|a| CoreExpr::BuiltinCall {
+                name: name.clone(),
+                args: a,
+            },
+            fresh,
+        ),
+        CoreExpr::Closure { func, captures } => pick(
+            captures,
+            &|c| CoreExpr::Closure {
+                func: func.clone(),
+                captures: c,
+            },
+            fresh,
+        ),
+        CoreExpr::Jump { name, args } => pick(
+            args,
+            &|a| CoreExpr::Jump {
+                name: name.clone(),
+                args: a,
+            },
+            fresh,
+        ),
         CoreExpr::Force(inner) => {
             if expr_needs_bounce(&inner, bounce_funcs, has_bounce_closures) {
                 let id = *fresh;
                 *fresh += 1;
                 let hole = format!("__eff_h_{id}");
-                Some((
+                Ok((
                     *inner,
                     (hole.clone(), CoreExpr::Force(Box::new(CoreExpr::Var(hole)))),
                 ))
             } else {
-                None
+                Err(CoreExpr::Force(inner))
             }
         }
-        _ => None,
+        CoreExpr::Resume(inner) => {
+            if expr_needs_bounce(&inner, bounce_funcs, has_bounce_closures) {
+                let id = *fresh;
+                *fresh += 1;
+                let hole = format!("__eff_h_{id}");
+                Ok((
+                    *inner,
+                    (
+                        hole.clone(),
+                        CoreExpr::Resume(Box::new(CoreExpr::Var(hole))),
+                    ),
+                ))
+            } else {
+                Err(CoreExpr::Resume(inner))
+            }
+        }
+        other => Err(other),
     }
 }
 
@@ -4227,7 +5698,7 @@ fn bind_bounce(
     lhs_bounce: CoreExpr,
     var: String,
     rhs: CoreExpr,
-    ctx: &BounceCtx<'_>,
+    ctx: &mut BounceCtx<'_>,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
@@ -4276,6 +5747,7 @@ fn lower_handle_on_bounce(
     handlers: &[CoreHandler],
     ret: Option<(String, Box<CoreExpr>)>,
     returns_bounce: bool,
+    has_bounce_closures: bool,
     info: &EffectProgramInfo,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
@@ -4293,14 +5765,14 @@ fn lower_handle_on_bounce(
     }
 
     let body_bounce = {
-        let bctx = BounceCtx {
+        let mut bctx = BounceCtx {
             bounce_funcs: bounce_returning_funcs,
             handle_dispatch_funcs,
             op_ids: &info.op_ids,
-            has_bounce_closures: info.has_bounce_closures,
+            has_bounce_closures,
             top_fns,
         };
-        bounce_transform_expr(body, &bctx, fresh, lifted)
+        bounce_transform_expr(body, &mut bctx, fresh, lifted)
     };
 
     let mut fv = collect_handlers_and_ret_free_vars(handlers, &ret);
@@ -4319,14 +5791,14 @@ fn lower_handle_on_bounce(
 
     let done_raw = wrap_ret(CoreExpr::Var(done_var.clone()), ret);
     let done_branch = if returns_bounce {
-        let bctx = BounceCtx {
+        let mut bctx = BounceCtx {
             bounce_funcs: bounce_returning_funcs,
             handle_dispatch_funcs,
             op_ids: &info.op_ids,
-            has_bounce_closures: info.has_bounce_closures,
+            has_bounce_closures,
             top_fns,
         };
-        bounce_transform_expr(done_raw, &bctx, fresh, lifted)
+        bounce_transform_expr(done_raw, &mut bctx, fresh, lifted)
     } else {
         done_raw
     };
@@ -4395,14 +5867,14 @@ fn lower_handle_on_bounce(
             !returns_bounce && matches!(h.body, CoreExpr::Resume(_)),
         );
         if returns_bounce {
-            let bctx = BounceCtx {
+            let mut bctx = BounceCtx {
                 bounce_funcs: bounce_returning_funcs,
                 handle_dispatch_funcs,
                 op_ids: &info.op_ids,
-                has_bounce_closures: info.has_bounce_closures,
+                has_bounce_closures,
                 top_fns,
             };
-            h_body = bounce_transform_expr(h_body, &bctx, fresh, lifted);
+            h_body = bounce_transform_expr(h_body, &mut bctx, fresh, lifted);
         }
 
         let mut renamed_params = Vec::with_capacity(h.params.len());
@@ -4560,8 +6032,23 @@ fn expr_calls_bounce_any(
             expr_calls_bounce_any(value, bounce_funcs, has_bounce_closures)
                 || expr_calls_bounce_any(body, bounce_funcs, has_bounce_closures)
         }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| expr_calls_bounce_any(&b.value, bounce_funcs, has_bounce_closures))
+                || expr_calls_bounce_any(body, bounce_funcs, has_bounce_closures)
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             expr_calls_bounce_any(e, bounce_funcs, has_bounce_closures)
+        }
+        CoreExpr::Throw(e) => expr_calls_bounce_any(e, bounce_funcs, has_bounce_closures),
+        CoreExpr::While { cond, body } => {
+            expr_calls_bounce_any(cond, bounce_funcs, has_bounce_closures)
+                || expr_calls_bounce_any(body, bounce_funcs, has_bounce_closures)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            expr_calls_bounce_any(body, bounce_funcs, has_bounce_closures)
+                || expr_calls_bounce_any(handler, bounce_funcs, has_bounce_closures)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -4691,6 +6178,17 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
             inner.remove(name);
             out.extend(inner);
         }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut inner = BTreeSet::new();
+            for b in bindings {
+                collect_free_vars(&b.value, &mut inner);
+            }
+            collect_free_vars(body, &mut inner);
+            for b in bindings {
+                inner.remove(&b.name);
+            }
+            out.extend(inner);
+        }
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
@@ -4774,11 +6272,28 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
                 out.extend(rfv);
             }
         }
+        CoreExpr::Throw(e) => collect_free_vars(e, out),
+        CoreExpr::While { cond, body } => {
+            collect_free_vars(cond, out);
+            collect_free_vars(body, out);
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            collect_free_vars(body, out);
+            let mut hfv = BTreeSet::new();
+            collect_free_vars(handler, &mut hfv);
+            hfv.remove(catch_var);
+            out.extend(hfv);
+        }
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }
@@ -4811,6 +6326,12 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
             collect_app_targets(value, calls);
             collect_app_targets(body, calls);
         }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_app_targets(&b.value, calls);
+            }
+            collect_app_targets(body, calls);
+        }
         CoreExpr::Prim { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Perform { args, .. }
@@ -4835,6 +6356,15 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             collect_app_targets(e, calls);
+        }
+        CoreExpr::Throw(e) => collect_app_targets(e, calls),
+        CoreExpr::While { cond, body } => {
+            collect_app_targets(cond, calls);
+            collect_app_targets(body, calls);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_app_targets(body, calls);
+            collect_app_targets(handler, calls);
         }
         CoreExpr::Case {
             scrutinee,
@@ -4878,6 +6408,7 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }
@@ -4891,6 +6422,7 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => 1,
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
@@ -4901,6 +6433,13 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
         | CoreExpr::Join {
             body, cont: value, ..
         } => 1 + expr_node_count(value) + expr_node_count(body),
+        CoreExpr::LetRec { bindings, body } => {
+            1 + bindings
+                .iter()
+                .map(|b| expr_node_count(&b.value))
+                .sum::<usize>()
+                + expr_node_count(body)
+        }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::App { args, .. }
@@ -4929,6 +6468,11 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
                 + default.as_deref().map_or(0, expr_node_count)
         }
         CoreExpr::Handle { .. } => 100,
+        CoreExpr::While { cond, body } => 1 + expr_node_count(cond) + expr_node_count(body),
+        CoreExpr::Throw(e) => 1 + expr_node_count(e),
+        CoreExpr::TryCatch { body, handler, .. } => {
+            1 + expr_node_count(body) + expr_node_count(handler)
+        }
     }
 }
 
@@ -4938,10 +6482,16 @@ fn has_control_ops(expr: &CoreExpr) -> bool {
         | CoreExpr::Handle { .. }
         | CoreExpr::Resume(_)
         | CoreExpr::Join { .. }
-        | CoreExpr::Jump { .. } => true,
+        | CoreExpr::Jump { .. }
+        | CoreExpr::While { .. }
+        | CoreExpr::Throw(_)
+        | CoreExpr::TryCatch { .. } => true,
         CoreExpr::Force(e) | CoreExpr::Assume { body: e, .. } => has_control_ops(e),
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             has_control_ops(value) || has_control_ops(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| has_control_ops(&b.value)) || has_control_ops(body)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -5041,6 +6591,38 @@ fn rename_bound_vars(
                 body: Box::new(new_body),
             }
         }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut saved = Vec::with_capacity(bindings.len());
+            let mut new_names = Vec::with_capacity(bindings.len());
+            for b in &bindings {
+                saved.push((b.name.clone(), renames.get(&b.name).cloned()));
+                *fresh += 1;
+                let nn = format!("{}__inl{}", b.name, *fresh);
+                renames.insert(b.name.clone(), nn.clone());
+                new_names.push(nn);
+            }
+            let new_bindings = bindings
+                .into_iter()
+                .zip(new_names)
+                .map(|(b, nn)| CoreRecBinding {
+                    name: nn,
+                    cycle_mode: b.cycle_mode,
+                    value: rename_bound_vars(b.value, renames, fresh),
+                })
+                .collect();
+            let new_body = rename_bound_vars(*body, renames, fresh);
+            for (orig, prev) in saved {
+                if let Some(p) = prev {
+                    renames.insert(orig, p);
+                } else {
+                    renames.remove(&orig);
+                }
+            }
+            CoreExpr::LetRec {
+                bindings: new_bindings,
+                body: Box::new(new_body),
+            }
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
@@ -5078,6 +6660,28 @@ fn rename_bound_vars(
                 scrutinee: Box::new(new_scrut),
                 alts: new_alts,
                 default: new_def,
+            }
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let new_body = rename_bound_vars(*body, renames, fresh);
+            let old = renames.get(&catch_var).cloned();
+            *fresh += 1;
+            let new_cv = format!("{catch_var}__inl{}", *fresh);
+            renames.insert(catch_var.clone(), new_cv.clone());
+            let new_handler = rename_bound_vars(*handler, renames, fresh);
+            if let Some(prev) = old {
+                renames.insert(catch_var, prev);
+            } else {
+                renames.remove(&catch_var);
+            }
+            CoreExpr::TryCatch {
+                body: Box::new(new_body),
+                catch_var: new_cv,
+                handler: Box::new(new_handler),
             }
         }
         other => map_expr_children(other, &mut |c| rename_bound_vars(c, renames, fresh)),
@@ -5448,7 +7052,10 @@ pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreEx
             let mut fv = BTreeSet::new();
             collect_free_vars(&value, &mut fv);
             let val_purity = infer_expr_purity(&value);
-            if !fv.contains(&name) && val_purity <= Purity::PartialPure {
+            if cycle_mode == CycleMode::StrictCycleError
+                && !fv.contains(&name)
+                && val_purity <= Purity::PartialPure
+            {
                 stats.thunks_strictified += 1;
                 let unforced_body = unforce_var(&name, *body);
                 CoreExpr::Let {
@@ -5577,8 +7184,18 @@ fn contains_builtin_call(expr: &CoreExpr) -> bool {
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_builtin_call(e)
         }
+        CoreExpr::Throw(e) => contains_builtin_call(e),
+        CoreExpr::While { cond, body } => {
+            contains_builtin_call(cond) || contains_builtin_call(body)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_builtin_call(body) || contains_builtin_call(handler)
+        }
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             contains_builtin_call(value) || contains_builtin_call(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| contains_builtin_call(&b.value)) || contains_builtin_call(body)
         }
         CoreExpr::Join { body, cont, .. } => {
             contains_builtin_call(body) || contains_builtin_call(cont)
@@ -5625,6 +7242,7 @@ fn contains_builtin_call(expr: &CoreExpr) -> bool {
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => false,
     }
@@ -5652,7 +7270,34 @@ fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
                 count_var_uses(target, value) + count_var_uses(target, body)
             }
         }
+        CoreExpr::LetRec { bindings, body } => {
+            if bindings.iter().any(|b| b.name == target) {
+                0
+            } else {
+                bindings
+                    .iter()
+                    .map(|b| count_var_uses(target, &b.value))
+                    .sum::<usize>()
+                    + count_var_uses(target, body)
+            }
+        }
         CoreExpr::Force(e) | CoreExpr::Resume(e) => count_var_uses(target, e),
+        CoreExpr::Throw(e) => count_var_uses(target, e),
+        CoreExpr::While { cond, body } => {
+            count_var_uses(target, cond) + count_var_uses(target, body)
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let h_uses = if catch_var == target {
+                0
+            } else {
+                count_var_uses(target, handler)
+            };
+            count_var_uses(target, body) + h_uses
+        }
         CoreExpr::Assume { pred, body } => {
             let pred_hit = match pred {
                 ConstraintPred::GtZero(v)
@@ -5742,6 +7387,7 @@ fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => 0,
     }
@@ -6426,6 +8072,26 @@ fn simplify_core(
                 body: Box::new(body),
             }
         }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut inner_scope = scope.without_linear();
+            for b in &bindings {
+                inner_scope.invalidate_var(&b.name);
+                inner_scope.local_vars.insert(b.name.clone());
+            }
+            let new_bindings = bindings
+                .into_iter()
+                .map(|b| CoreRecBinding {
+                    name: b.name,
+                    cycle_mode: b.cycle_mode,
+                    value: simplify_core(b.value, &mut inner_scope, ctx),
+                })
+                .collect();
+            let sbody = simplify_core(*body, &mut inner_scope, ctx);
+            CoreExpr::LetRec {
+                bindings: new_bindings,
+                body: Box::new(sbody),
+            }
+        }
         CoreExpr::Join {
             name,
             params,
@@ -6515,6 +8181,18 @@ fn simplify_core(
                     PrimOp::Le => CoreExpr::BoolLit(l <= r),
                     PrimOp::Gt => CoreExpr::BoolLit(l > r),
                     PrimOp::Ge => CoreExpr::BoolLit(l >= r),
+                    PrimOp::BitAnd => CoreExpr::IntLit(l & r),
+                    PrimOp::BitOr => CoreExpr::IntLit(l | r),
+                    PrimOp::BitXor => CoreExpr::IntLit(l ^ r),
+                    PrimOp::Shl => CoreExpr::IntLit(l.wrapping_shl((*r & 63) as u32)),
+                    PrimOp::AShr => CoreExpr::IntLit(l.wrapping_shr((*r & 63) as u32)),
+                    PrimOp::LShr => {
+                        CoreExpr::IntLit(((*l as u64).wrapping_shr((*r & 63) as u32)) as i64)
+                    }
+                    PrimOp::ULt => CoreExpr::BoolLit((*l as u64) < (*r as u64)),
+                    PrimOp::ULe => CoreExpr::BoolLit((*l as u64) <= (*r as u64)),
+                    PrimOp::UGt => CoreExpr::BoolLit((*l as u64) > (*r as u64)),
+                    PrimOp::UGe => CoreExpr::BoolLit((*l as u64) >= (*r as u64)),
                     _ => CoreExpr::Prim { op, args: sargs },
                 };
             }
@@ -6567,6 +8245,23 @@ fn simplify_core(
             alts,
             default,
         } => simplify_case(*scrutinee, alts, default, scope, ctx),
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let mut body_scope = scope.without_linear();
+            let sbody = simplify_core(*body, &mut body_scope, ctx);
+            let mut h_scope = scope.without_linear();
+            h_scope.invalidate_var(&catch_var);
+            h_scope.local_vars.insert(catch_var.clone());
+            let shandler = simplify_core(*handler, &mut h_scope, ctx);
+            CoreExpr::TryCatch {
+                body: Box::new(sbody),
+                catch_var,
+                handler: Box::new(shandler),
+            }
+        }
         other => {
             let mut sub_scope = scope.without_linear();
             map_expr_children(other, &mut |child| {
@@ -6621,6 +8316,17 @@ where
             name,
             cycle_mode,
             value: Box::new(f(*value)),
+            body: Box::new(f(*body)),
+        },
+        CoreExpr::LetRec { bindings, body } => CoreExpr::LetRec {
+            bindings: bindings
+                .into_iter()
+                .map(|b| CoreRecBinding {
+                    name: b.name,
+                    cycle_mode: b.cycle_mode,
+                    value: f(b.value),
+                })
+                .collect(),
             body: Box::new(f(*body)),
         },
         CoreExpr::Force(e) => CoreExpr::Force(Box::new(f(*e))),
@@ -6730,6 +8436,20 @@ where
         CoreExpr::Assume { pred, body } => CoreExpr::Assume {
             pred,
             body: Box::new(f(*body)),
+        },
+        CoreExpr::While { cond, body } => CoreExpr::While {
+            cond: Box::new(f(*cond)),
+            body: Box::new(f(*body)),
+        },
+        CoreExpr::Throw(e) => CoreExpr::Throw(Box::new(f(*e))),
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => CoreExpr::TryCatch {
+            body: Box::new(f(*body)),
+            catch_var,
+            handler: Box::new(f(*handler)),
         },
         leaf => leaf,
     }
@@ -7103,6 +8823,12 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
             collect_referenced_funcs(value, out);
             collect_referenced_funcs(body, out);
         }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_referenced_funcs(&b.value, out);
+            }
+            collect_referenced_funcs(body, out);
+        }
         CoreExpr::Join { body, cont, .. } => {
             collect_referenced_funcs(body, out);
             collect_referenced_funcs(cont, out);
@@ -7147,6 +8873,15 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             collect_referenced_funcs(e, out);
         }
+        CoreExpr::Throw(e) => collect_referenced_funcs(e, out),
+        CoreExpr::While { cond, body } => {
+            collect_referenced_funcs(cond, out);
+            collect_referenced_funcs(body, out);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_referenced_funcs(body, out);
+            collect_referenced_funcs(handler, out);
+        }
         CoreExpr::Handle {
             body,
             handlers,
@@ -7165,8 +8900,84 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         | CoreExpr::StrLit(_)
         | CoreExpr::HostOpaqueLit { .. }
         | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
+    }
+}
+
+fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
+    match expr {
+        CoreExpr::App { func, args, .. } => {
+            targets.contains(func) || args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            contains_eager_call_in_set(closure, targets)
+                || args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::Let { value, body, .. } => {
+            contains_eager_call_in_set(value, targets) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, targets))
+                || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole
+                    && contains_eager_call_in_set(&b.value, targets)
+            }) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            contains_eager_call_in_set(body, targets) || contains_eager_call_in_set(cont, targets)
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Closure { captures: args, .. } => {
+            args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            contains_eager_call_in_set(cond, targets)
+                || contains_eager_call_in_set(then_br, targets)
+                || contains_eager_call_in_set(else_br, targets)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_eager_call_in_set(scrutinee, targets)
+                || alts
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(&a.body, targets))
+                || default
+                    .as_ref()
+                    .is_some_and(|d| contains_eager_call_in_set(d, targets))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            contains_eager_call_in_set(e, targets)
+        }
+        CoreExpr::Throw(e) => contains_eager_call_in_set(e, targets),
+        CoreExpr::While { cond, body } => {
+            contains_eager_call_in_set(cond, targets) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_eager_call_in_set(body, targets)
+                || contains_eager_call_in_set(handler, targets)
+        }
+        _ => false,
     }
 }
 
@@ -7181,6 +8992,12 @@ fn contains_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
         }
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             contains_call_in_set(value, targets) || contains_call_in_set(body, targets)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .any(|b| contains_call_in_set(&b.value, targets))
+                || contains_call_in_set(body, targets)
         }
         CoreExpr::Join { body, cont, .. } => {
             contains_call_in_set(body, targets) || contains_call_in_set(cont, targets)
@@ -7216,6 +9033,13 @@ fn contains_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_call_in_set(e, targets)
         }
+        CoreExpr::Throw(e) => contains_call_in_set(e, targets),
+        CoreExpr::While { cond, body } => {
+            contains_call_in_set(cond, targets) || contains_call_in_set(body, targets)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_call_in_set(body, targets) || contains_call_in_set(handler, targets)
+        }
         _ => false,
     }
 }
@@ -7233,7 +9057,9 @@ fn has_non_tail_recursive_call(
         } => {
             let effective_tail = in_tail_pos && *is_tail;
             (!effective_tail && scc_names.contains(func))
-                || args.iter().any(|a| contains_call_in_set(a, scc_names))
+                || args
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(a, scc_names))
         }
         CoreExpr::CallClosure {
             closure,
@@ -7242,12 +9068,29 @@ fn has_non_tail_recursive_call(
         } => {
             let effective_tail = in_tail_pos && *is_tail;
             !effective_tail
-                || contains_call_in_set(closure, scc_names)
-                || args.iter().any(|a| contains_call_in_set(a, scc_names))
+                || contains_eager_call_in_set(closure, scc_names)
+                || args
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(a, scc_names))
         }
-        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            contains_call_in_set(value, scc_names)
+        CoreExpr::Let { value, body, .. } => {
+            contains_eager_call_in_set(value, scc_names)
                 || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, scc_names))
+                || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole
+                    && contains_eager_call_in_set(&b.value, scc_names)
+            }) || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
         }
         CoreExpr::Assume { body, .. } => has_non_tail_recursive_call(body, scc_names, in_tail_pos),
         CoreExpr::If {
@@ -7255,7 +9098,7 @@ fn has_non_tail_recursive_call(
             then_br,
             else_br,
         } => {
-            contains_call_in_set(cond, scc_names)
+            contains_eager_call_in_set(cond, scc_names)
                 || has_non_tail_recursive_call(then_br, scc_names, in_tail_pos)
                 || has_non_tail_recursive_call(else_br, scc_names, in_tail_pos)
         }
@@ -7264,7 +9107,7 @@ fn has_non_tail_recursive_call(
             alts,
             default,
         } => {
-            contains_call_in_set(scrutinee, scc_names)
+            contains_eager_call_in_set(scrutinee, scc_names)
                 || alts
                     .iter()
                     .any(|a| has_non_tail_recursive_call(&a.body, scc_names, in_tail_pos))
@@ -7281,8 +9124,19 @@ fn has_non_tail_recursive_call(
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => args.iter().any(|a| contains_call_in_set(a, scc_names)),
-        CoreExpr::Force(e) | CoreExpr::Resume(e) => contains_call_in_set(e, scc_names),
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| contains_eager_call_in_set(a, scc_names)),
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => contains_eager_call_in_set(e, scc_names),
+        CoreExpr::Throw(e) => contains_eager_call_in_set(e, scc_names),
+        CoreExpr::While { cond, body } => {
+            contains_eager_call_in_set(cond, scc_names)
+                || contains_eager_call_in_set(body, scc_names)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_eager_call_in_set(body, scc_names)
+                || has_non_tail_recursive_call(handler, scc_names, in_tail_pos)
+        }
         _ => false,
     }
 }
@@ -7292,6 +9146,9 @@ fn contains_join(expr: &CoreExpr) -> bool {
         CoreExpr::Join { .. } | CoreExpr::Jump { .. } => true,
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             contains_join(value) || contains_join(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| contains_join(&b.value)) || contains_join(body)
         }
         CoreExpr::If {
             cond,
@@ -7310,6 +9167,9 @@ fn contains_join(expr: &CoreExpr) -> bool {
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_join(e)
         }
+        CoreExpr::Throw(e) => contains_join(e),
+        CoreExpr::While { cond, body } => contains_join(cond) || contains_join(body),
+        CoreExpr::TryCatch { body, handler, .. } => contains_join(body) || contains_join(handler),
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
@@ -7455,7 +9315,7 @@ fn rewrite_jump_to_app(
 }
 
 fn expr_needs_cps(expr: &CoreExpr, cps_targets: &BTreeSet<String>) -> bool {
-    contains_call_in_set(expr, cps_targets) || contains_non_tail_closure(expr)
+    contains_eager_call_in_set(expr, cps_targets) || contains_non_tail_closure(expr)
 }
 
 fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
@@ -7469,8 +9329,22 @@ fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
                 || contains_non_tail_closure(closure)
                 || args.iter().any(contains_non_tail_closure)
         }
-        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+        CoreExpr::Let { value, body, .. } => {
             contains_non_tail_closure(value) || contains_non_tail_closure(body)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(value))
+                || contains_non_tail_closure(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(&b.value)
+            }) || contains_non_tail_closure(body)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
@@ -7499,6 +9373,13 @@ fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             contains_non_tail_closure(e)
+        }
+        CoreExpr::Throw(e) => contains_non_tail_closure(e),
+        CoreExpr::While { cond, body } => {
+            contains_non_tail_closure(cond) || contains_non_tail_closure(body)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_non_tail_closure(body) || contains_non_tail_closure(handler)
         }
         _ => false,
     }
@@ -7579,6 +9460,64 @@ fn cps_transform_expr(
                 }
             }
         }
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => {
+            if cycle_mode == CycleMode::Blackhole || !expr_needs_cps(&value, cps_targets) {
+                CoreExpr::LetThunk {
+                    name,
+                    cycle_mode,
+                    value,
+                    body: Box::new(cps_transform_expr(
+                        *body,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                }
+            } else {
+                let k_next = make_cps_cont(
+                    &name,
+                    *body,
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *value,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::LetRec { bindings, body } => CoreExpr::LetRec {
+            bindings,
+            body: Box::new(cps_transform_expr(
+                *body,
+                k_var,
+                cps_targets,
+                known_top_fns,
+                fresh,
+                lifted_conts,
+            )),
+        },
         CoreExpr::If {
             cond,
             then_br,
@@ -7722,6 +9661,38 @@ fn cps_transform_expr(
                 is_tail: true,
             }
         }
+        CoreExpr::Throw(inner) => {
+            if !expr_needs_cps(&inner, cps_targets) {
+                CoreExpr::Throw(inner)
+            } else {
+                let hole = format!("__tramp_h_{}", *fresh);
+                *fresh += 1;
+                let k_next = make_cps_cont(
+                    &hole,
+                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole.clone()))),
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *inner,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
         CoreExpr::CallClosure {
             closure,
             args,
@@ -7750,37 +9721,38 @@ fn cps_transform_expr(
         other => {
             let hole = format!("__tramp_h_{}", *fresh);
             *fresh += 1;
-            if let Some((first_sub, residual)) = split_first_cps_expr(other, &hole, cps_targets) {
-                let k_next = make_cps_cont(
-                    &hole,
-                    residual,
-                    k_var,
-                    cps_targets,
-                    known_top_fns,
-                    fresh,
-                    lifted_conts,
-                );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
-                *fresh += 1;
-                CoreExpr::Let {
-                    name: k_next_var.clone(),
-                    value: Box::new(k_next),
-                    body: Box::new(cps_transform_expr(
-                        first_sub,
-                        &k_next_var,
+            match split_first_cps_expr(other, &hole, cps_targets) {
+                Ok((first_sub, residual)) => {
+                    let k_next = make_cps_cont(
+                        &hole,
+                        residual,
+                        k_var,
                         cps_targets,
                         known_top_fns,
                         fresh,
                         lifted_conts,
-                    )),
-                    purity: Purity::TotalPure,
+                    );
+                    let k_next_var = format!("__tramp_kn_{}", *fresh);
+                    *fresh += 1;
+                    CoreExpr::Let {
+                        name: k_next_var.clone(),
+                        value: Box::new(k_next),
+                        body: Box::new(cps_transform_expr(
+                            first_sub,
+                            &k_next_var,
+                            cps_targets,
+                            known_top_fns,
+                            fresh,
+                            lifted_conts,
+                        )),
+                        purity: Purity::TotalPure,
+                    }
                 }
-            } else {
-                CoreExpr::CallClosure {
+                Err(unsplit) => CoreExpr::CallClosure {
                     closure: Box::new(CoreExpr::Var(k_var.to_owned())),
-                    args: vec![CoreExpr::IntLit(0)],
+                    args: vec![unsplit],
                     is_tail: true,
-                }
+                },
             }
         }
     }
@@ -7875,104 +9847,80 @@ fn split_first_cps_expr(
     expr: CoreExpr,
     hole_var: &str,
     cps_targets: &BTreeSet<String>,
-) -> Option<(CoreExpr, CoreExpr)> {
+) -> Result<(CoreExpr, CoreExpr), CoreExpr> {
     match expr {
-        CoreExpr::Prim { op, args } => {
-            for (i, a) in args.iter().enumerate() {
-                if expr_needs_cps(a, cps_targets) {
-                    let mut new_args = args;
-                    let sub =
-                        std::mem::replace(&mut new_args[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((sub, CoreExpr::Prim { op, args: new_args }));
-                }
+        CoreExpr::Prim { op, mut args } => {
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::Prim { op, args }));
             }
-            None
+            Err(CoreExpr::Prim { op, args })
         }
         CoreExpr::MakeCon {
             tag,
             ctor_name,
-            fields,
+            mut fields,
         } => {
-            for (i, f) in fields.iter().enumerate() {
-                if expr_needs_cps(f, cps_targets) {
-                    let mut new_fields = fields;
-                    let sub =
-                        std::mem::replace(&mut new_fields[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((
-                        sub,
-                        CoreExpr::MakeCon {
-                            tag,
-                            ctor_name,
-                            fields: new_fields,
-                        },
-                    ));
-                }
+            if let Some(i) = fields.iter().position(|f| expr_needs_cps(f, cps_targets)) {
+                let sub = std::mem::replace(&mut fields[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::MakeCon {
+                        tag,
+                        ctor_name,
+                        fields,
+                    },
+                ));
             }
-            None
+            Err(CoreExpr::MakeCon {
+                tag,
+                ctor_name,
+                fields,
+            })
         }
-        CoreExpr::BuiltinCall { name, args } => {
-            for (i, a) in args.iter().enumerate() {
-                if expr_needs_cps(a, cps_targets) {
-                    let mut new_args = args;
-                    let sub =
-                        std::mem::replace(&mut new_args[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((
-                        sub,
-                        CoreExpr::BuiltinCall {
-                            name,
-                            args: new_args,
-                        },
-                    ));
-                }
+        CoreExpr::BuiltinCall { name, mut args } => {
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::BuiltinCall { name, args }));
             }
-            None
+            Err(CoreExpr::BuiltinCall { name, args })
         }
-        CoreExpr::Closure { func, captures } => {
-            for (i, c) in captures.iter().enumerate() {
-                if expr_needs_cps(c, cps_targets) {
-                    let mut new_caps = captures;
-                    let sub =
-                        std::mem::replace(&mut new_caps[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((
-                        sub,
-                        CoreExpr::Closure {
-                            func,
-                            captures: new_caps,
-                        },
-                    ));
-                }
+        CoreExpr::Closure { func, mut captures } => {
+            if let Some(i) = captures.iter().position(|c| expr_needs_cps(c, cps_targets)) {
+                let sub = std::mem::replace(&mut captures[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::Closure { func, captures }));
             }
-            None
+            Err(CoreExpr::Closure { func, captures })
         }
         CoreExpr::App {
             func,
-            args,
+            mut args,
             is_tail,
         } => {
-            for (i, a) in args.iter().enumerate() {
-                if expr_needs_cps(a, cps_targets) {
-                    let mut new_args = args;
-                    let sub =
-                        std::mem::replace(&mut new_args[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((
-                        sub,
-                        CoreExpr::App {
-                            func,
-                            args: new_args,
-                            is_tail,
-                        },
-                    ));
-                }
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::App {
+                        func,
+                        args,
+                        is_tail,
+                    },
+                ));
             }
-            None
+            Err(CoreExpr::App {
+                func,
+                args,
+                is_tail,
+            })
         }
         CoreExpr::CallClosure {
             closure,
-            args,
+            mut args,
             is_tail,
         } => {
             if expr_needs_cps(&closure, cps_targets) {
-                return Some((
+                return Ok((
                     *closure,
                     CoreExpr::CallClosure {
                         closure: Box::new(CoreExpr::Var(hole_var.to_owned())),
@@ -7981,33 +9929,43 @@ fn split_first_cps_expr(
                     },
                 ));
             }
-            for (i, a) in args.iter().enumerate() {
-                if expr_needs_cps(a, cps_targets) {
-                    let mut new_args = args;
-                    let sub =
-                        std::mem::replace(&mut new_args[i], CoreExpr::Var(hole_var.to_owned()));
-                    return Some((
-                        sub,
-                        CoreExpr::CallClosure {
-                            closure,
-                            args: new_args,
-                            is_tail,
-                        },
-                    ));
-                }
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::CallClosure {
+                        closure,
+                        args,
+                        is_tail,
+                    },
+                ));
             }
-            None
+            Err(CoreExpr::CallClosure {
+                closure,
+                args,
+                is_tail,
+            })
         }
         CoreExpr::Force(inner) => {
             if expr_needs_cps(&inner, cps_targets) {
-                Some((
+                Ok((
                     *inner,
                     CoreExpr::Force(Box::new(CoreExpr::Var(hole_var.to_owned()))),
                 ))
             } else {
-                None
+                Err(CoreExpr::Force(inner))
             }
         }
-        _ => None,
+        CoreExpr::Throw(inner) => {
+            if expr_needs_cps(&inner, cps_targets) {
+                Ok((
+                    *inner,
+                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole_var.to_owned()))),
+                ))
+            } else {
+                Err(CoreExpr::Throw(inner))
+            }
+        }
+        other => Err(other),
     }
 }

@@ -6,6 +6,7 @@ pub enum ValType {
     HeapPtr,
     SmallInt,
     HostOpaque,
+    Float64,
     Unknown,
 }
 

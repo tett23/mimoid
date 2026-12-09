@@ -1,6 +1,6 @@
 # ADR 0022: 複数モジュールの MCore 静的リンクと 6 言語 E2E 実行基盤
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

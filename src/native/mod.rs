@@ -37,21 +37,52 @@ fn inst_defs_uses(
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
-        | SsaInst::BigIntLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
+        | SsaInst::BigIntLit { dst, .. }
+        | SsaInst::ConstFloat { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
         SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
         SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
-        SsaInst::UnOp { dst, arg, .. }
-        | SsaInst::LoadTag { dst, src: arg }
+        SsaInst::UnOp { dst, op, arg } => {
+            let is_call = matches!(
+                op,
+                PrimOp::CharToStr
+                    | PrimOp::IntToStr
+                    | PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::BytesNew
+            );
+            (Some(*dst), vec![*arg], Vec::new(), is_call)
+        }
+        SsaInst::TriOp {
+            dst,
+            arg0,
+            arg1,
+            arg2,
+            ..
+        } => (Some(*dst), vec![*arg0, *arg1, *arg2], Vec::new(), true),
+        SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }
         | SsaInst::Copy { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::ExcCheck { dst } | SsaInst::ExcTake { dst } => {
+            (Some(*dst), Vec::new(), Vec::new(), false)
+        }
+        SsaInst::ExcThrow { val } => (None, vec![*val], Vec::new(), false),
+        SsaInst::AllocThunk { dst, closure, .. } => (Some(*dst), Vec::new(), vec![*closure], true),
+        SsaInst::Force { dst, src } => (Some(*dst), vec![*src], Vec::new(), true),
         SsaInst::StoreField { obj, val, .. } => (None, vec![*obj, *val], Vec::new(), false),
         SsaInst::MakeImmortal { obj } => (None, vec![*obj], Vec::new(), false),
         SsaInst::DropReuse { dst_token, src, .. } => {
             (Some(*dst_token), vec![*src], Vec::new(), true)
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
-            let is_call = matches!(op, PrimOp::Append | PrimOp::StrEq);
+            let is_call = matches!(
+                op,
+                PrimOp::Append
+                    | PrimOp::StrEq
+                    | PrimOp::RefSet
+                    | PrimOp::ArrayNew
+                    | PrimOp::ArrayGet
+            );
             (Some(*dst), vec![*lhs, *rhs], Vec::new(), is_call)
         }
         SsaInst::Select {
@@ -579,10 +610,15 @@ pub(crate) const DATA_OFF_HEAP_LIMIT: usize = 56;
 pub(crate) const DATA_OFF_ERR: usize = 64;
 pub(crate) const DATA_OFF_HOST_CTX: usize = 72;
 pub(crate) const DATA_OFF_HOST_FN: usize = 80;
-pub(crate) const NATIVE_DATA_SIZE: usize = 96;
+pub(crate) const DATA_OFF_HEAP_MIN: usize = 88;
+pub(crate) const DATA_OFF_HEAP_MAX: usize = 96;
+pub(crate) const DATA_OFF_EXC_ACTIVE: usize = 104;
+pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
+pub(crate) const NATIVE_DATA_SIZE: usize = 128;
 
 pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
 pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;
+pub(crate) const NATIVE_ERR_CYCLIC_THUNK: u64 = 3;
 pub(crate) const NATIVE_ERR_HEAP_LIMIT: u64 = 4;
 pub(crate) const NATIVE_ERR_HOST_EFFECT: u64 = 5;
 pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
@@ -628,6 +664,64 @@ pub(crate) fn program_has_exact_ops(program: &SsaProgram) -> bool {
                     .iter()
                     .any(|i| matches!(i, SsaInst::BigIntLit { .. }))
             })
+    })
+}
+
+pub(crate) fn program_has_str_ext_prims(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::UnOp {
+                        op: PrimOp::CharToStr | PrimOp::IntToStr,
+                        ..
+                    } | SsaInst::TriOp {
+                        op: PrimOp::StrSlice,
+                        ..
+                    }
+                )
+            })
+        })
+    })
+}
+
+pub(crate) fn program_has_mut_ops(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::UnOp {
+                        op: PrimOp::RefNew
+                            | PrimOp::RefGet
+                            | PrimOp::ArrayLen
+                            | PrimOp::BytesNew
+                            | PrimOp::BytesLen,
+                        ..
+                    } | SsaInst::BinOp {
+                        op: PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet | PrimOp::BytesGet,
+                        ..
+                    } | SsaInst::TriOp {
+                        op: PrimOp::ArraySet | PrimOp::BytesSet,
+                        ..
+                    }
+                )
+            })
+        })
+    })
+}
+
+pub(crate) fn program_has_exceptions(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::ExcThrow { .. } | SsaInst::ExcCheck { .. } | SsaInst::ExcTake { .. }
+                )
+            })
+        })
     })
 }
 
