@@ -13,7 +13,14 @@ pub const MCORE_BIN_MAGIC: &[u8; 4] = b"MCOR";
 pub const MCORE_BIN_FLAGS: u16 = 0;
 pub const MCORE_BIN_FLAG_HOST_EFFECTS: u16 = 0x0001;
 pub const MCORE_BIN_FLAG_BIGINT_LITS: u16 = 0x0002;
-pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS | MCORE_BIN_FLAG_BIGINT_LITS;
+pub const MCORE_BIN_FLAG_LETREC: u16 = 0x0004;
+pub const MCORE_BIN_FLAG_EXT_V2: u16 = 0x0008;
+pub const MCORE_BIN_FLAG_MUT_EXC_V2: u16 = 0x0010;
+pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS
+    | MCORE_BIN_FLAG_BIGINT_LITS
+    | MCORE_BIN_FLAG_LETREC
+    | MCORE_BIN_FLAG_EXT_V2
+    | MCORE_BIN_FLAG_MUT_EXC_V2;
 pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
 pub const MAX_EXACT_INT_WORDS: usize = 64;
 
@@ -86,6 +93,13 @@ pub struct FrontendHandler {
     pub body: FrontendExpr,
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrontendRecBinding {
+    pub name: String,
+    pub cycle_mode: CycleMode,
+    pub value: Box<FrontendExpr>,
+}
+
 #[derive(Debug, Clone)]
 pub enum FrontendExpr {
     Var(String),
@@ -100,6 +114,7 @@ pub enum FrontendExpr {
         neg: bool,
         words: Vec<u64>,
     },
+    FloatLit(f64),
     UnitLit,
     Erased,
     Let {
@@ -112,6 +127,10 @@ pub enum FrontendExpr {
         name: String,
         cycle_mode: CycleMode,
         value: Box<FrontendExpr>,
+        body: Box<FrontendExpr>,
+    },
+    LetRec {
+        bindings: Vec<FrontendRecBinding>,
         body: Box<FrontendExpr>,
     },
     Force(Box<FrontendExpr>),
@@ -177,6 +196,16 @@ pub enum FrontendExpr {
         pred: ConstraintPred,
         body: Box<FrontendExpr>,
     },
+    While {
+        cond: Box<FrontendExpr>,
+        body: Box<FrontendExpr>,
+    },
+    Throw(Box<FrontendExpr>),
+    TryCatch {
+        body: Box<FrontendExpr>,
+        catch_var: String,
+        handler: Box<FrontendExpr>,
+    },
 }
 
 impl PartialEq for FrontendExpr {
@@ -191,6 +220,11 @@ impl PartialEq for FrontendExpr {
                 }
                 (Self::IntLit(a), Self::IntLit(b)) => {
                     if a != b {
+                        return false;
+                    }
+                }
+                (Self::FloatLit(a), Self::FloatLit(b)) => {
+                    if a.to_bits() != b.to_bits() {
                         return false;
                     }
                 }
@@ -240,8 +274,53 @@ impl PartialEq for FrontendExpr {
                     stack.push((b1, b2));
                     stack.push((v1, v2));
                 }
-                (Self::Force(a), Self::Force(b)) | (Self::Resume(a), Self::Resume(b)) => {
+                (
+                    Self::LetRec {
+                        bindings: bs1,
+                        body: b1,
+                    },
+                    Self::LetRec {
+                        bindings: bs2,
+                        body: b2,
+                    },
+                ) => {
+                    if bs1.len() != bs2.len() {
+                        return false;
+                    }
+                    stack.push((b1, b2));
+                    for (r1, r2) in bs1.iter().zip(bs2.iter()) {
+                        if r1.name != r2.name || r1.cycle_mode != r2.cycle_mode {
+                            return false;
+                        }
+                        stack.push((&r1.value, &r2.value));
+                    }
+                }
+                (Self::Force(a), Self::Force(b))
+                | (Self::Resume(a), Self::Resume(b))
+                | (Self::Throw(a), Self::Throw(b)) => {
                     stack.push((a, b));
+                }
+                (Self::While { cond: c1, body: b1 }, Self::While { cond: c2, body: b2 }) => {
+                    stack.push((b1, b2));
+                    stack.push((c1, c2));
+                }
+                (
+                    Self::TryCatch {
+                        body: b1,
+                        catch_var: cv1,
+                        handler: h1,
+                    },
+                    Self::TryCatch {
+                        body: b2,
+                        catch_var: cv2,
+                        handler: h2,
+                    },
+                ) => {
+                    if cv1 != cv2 {
+                        return false;
+                    }
+                    stack.push((h1, h2));
+                    stack.push((b1, b2));
                 }
                 (
                     Self::Join {
@@ -506,6 +585,7 @@ impl Drop for FrontendExpr {
                 | FrontendExpr::StrLit(_)
                 | FrontendExpr::HostOpaqueLit { .. }
                 | FrontendExpr::BigIntLit { .. }
+                | FrontendExpr::FloatLit(_)
                 | FrontendExpr::UnitLit
                 | FrontendExpr::Erased => {}
                 FrontendExpr::Let { value, body, .. }
@@ -513,10 +593,26 @@ impl Drop for FrontendExpr {
                     push_box(value, work);
                     push_box(body, work);
                 }
+                FrontendExpr::LetRec { bindings, body } => {
+                    for rb in std::mem::take(bindings) {
+                        work.push(*rb.value);
+                    }
+                    push_box(body, work);
+                }
                 FrontendExpr::Force(e)
                 | FrontendExpr::Resume(e)
+                | FrontendExpr::Throw(e)
                 | FrontendExpr::Assume { body: e, .. } => {
                     push_box(e, work);
+                }
+                FrontendExpr::While { cond: value, body }
+                | FrontendExpr::TryCatch {
+                    body: value,
+                    handler: body,
+                    ..
+                } => {
+                    push_box(value, work);
+                    push_box(body, work);
                 }
                 FrontendExpr::Join { body, cont, .. } => {
                     push_box(body, work);
@@ -612,6 +708,7 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             neg: *neg,
             words: words.clone(),
         },
+        CoreExpr::FloatLit(bits) => FrontendExpr::FloatLit(f64::from_bits(*bits)),
         CoreExpr::UnitLit => FrontendExpr::UnitLit,
         CoreExpr::Erased => FrontendExpr::Erased,
         CoreExpr::Let {
@@ -634,6 +731,17 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             name: name.clone(),
             cycle_mode: *cycle_mode,
             value: Box::new(core_expr_to_frontend(value)),
+            body: Box::new(core_expr_to_frontend(body)),
+        },
+        CoreExpr::LetRec { bindings, body } => FrontendExpr::LetRec {
+            bindings: bindings
+                .iter()
+                .map(|b| FrontendRecBinding {
+                    name: b.name.clone(),
+                    cycle_mode: b.cycle_mode,
+                    value: Box::new(core_expr_to_frontend(&b.value)),
+                })
+                .collect(),
             body: Box::new(core_expr_to_frontend(body)),
         },
         CoreExpr::Force(e) => FrontendExpr::Force(Box::new(core_expr_to_frontend(e))),
@@ -746,6 +854,20 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             pred: pred.clone(),
             body: Box::new(core_expr_to_frontend(body)),
         },
+        CoreExpr::While { cond, body } => FrontendExpr::While {
+            cond: Box::new(core_expr_to_frontend(cond)),
+            body: Box::new(core_expr_to_frontend(body)),
+        },
+        CoreExpr::Throw(e) => FrontendExpr::Throw(Box::new(core_expr_to_frontend(e))),
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => FrontendExpr::TryCatch {
+            body: Box::new(core_expr_to_frontend(body)),
+            catch_var: catch_var.clone(),
+            handler: Box::new(core_expr_to_frontend(handler)),
+        },
     }
 }
 
@@ -847,6 +969,7 @@ fn lower_frontend_expr(
             neg: *neg,
             words: words.clone(),
         }),
+        FrontendExpr::FloatLit(v) => Ok(CoreExpr::FloatLit(v.to_bits())),
         FrontendExpr::UnitLit => Ok(CoreExpr::UnitLit),
         FrontendExpr::Erased => Ok(CoreExpr::Erased),
         FrontendExpr::Let {
@@ -876,6 +999,30 @@ fn lower_frontend_expr(
             value: Box::new(lower_frontend_expr(value, builtins)?),
             body: Box::new(lower_frontend_expr(body, builtins)?),
         }),
+        FrontendExpr::LetRec { bindings, body } => {
+            let mut seen = BTreeSet::new();
+            let mut core_bindings = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                if b.name.is_empty() {
+                    return Err(LowerError::new("empty binding name in LetRec"));
+                }
+                if !seen.insert(b.name.clone()) {
+                    return Err(LowerError::new(format!(
+                        "duplicate binding '{}' in LetRec",
+                        b.name
+                    )));
+                }
+                core_bindings.push(crate::mcore::CoreRecBinding {
+                    name: b.name.clone(),
+                    cycle_mode: b.cycle_mode,
+                    value: lower_frontend_expr(&b.value, builtins)?,
+                });
+            }
+            Ok(CoreExpr::LetRec {
+                bindings: core_bindings,
+                body: Box::new(lower_frontend_expr(body, builtins)?),
+            })
+        }
         FrontendExpr::Force(e) => Ok(CoreExpr::Force(Box::new(lower_frontend_expr(e, builtins)?))),
         FrontendExpr::Join {
             name,
@@ -1019,6 +1166,20 @@ fn lower_frontend_expr(
             pred: pred.clone(),
             body: Box::new(lower_frontend_expr(body, builtins)?),
         }),
+        FrontendExpr::While { cond, body } => Ok(CoreExpr::While {
+            cond: Box::new(lower_frontend_expr(cond, builtins)?),
+            body: Box::new(lower_frontend_expr(body, builtins)?),
+        }),
+        FrontendExpr::Throw(e) => Ok(CoreExpr::Throw(Box::new(lower_frontend_expr(e, builtins)?))),
+        FrontendExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => Ok(CoreExpr::TryCatch {
+            body: Box::new(lower_frontend_expr(body, builtins)?),
+            catch_var: catch_var.clone(),
+            handler: Box::new(lower_frontend_expr(handler, builtins)?),
+        }),
     }
 }
 
@@ -1105,8 +1266,22 @@ impl FrontendCoreModule {
     fn effective_binary_header(&self) -> (u16, u16) {
         let has_host_effects = !self.host_effects.is_empty();
         let has_bigint_lits = self.funcs.iter().any(|f| expr_has_bigint_lit(&f.body));
+        let has_letrec = self.funcs.iter().any(|f| expr_has_letrec(&f.body));
+        let has_ext_v2 = self
+            .ctors
+            .iter()
+            .any(|c| c.field_types.contains(&FrontendValType::Float64))
+            || self.funcs.iter().any(|f| {
+                f.ret_type == FrontendValType::Float64
+                    || f.param_types.contains(&FrontendValType::Float64)
+                    || expr_has_ext_v2(&f.body)
+            });
+        let has_mut_exc_v2 = self.funcs.iter().any(|f| expr_has_mut_exc_v2(&f.body));
         let has_v2_only = has_host_effects
             || has_bigint_lits
+            || has_letrec
+            || has_ext_v2
+            || has_mut_exc_v2
             || self
                 .ctors
                 .iter()
@@ -1123,6 +1298,15 @@ impl FrontendCoreModule {
             }
             if has_bigint_lits {
                 flags |= MCORE_BIN_FLAG_BIGINT_LITS;
+            }
+            if has_letrec {
+                flags |= MCORE_BIN_FLAG_LETREC;
+            }
+            if has_ext_v2 {
+                flags |= MCORE_BIN_FLAG_EXT_V2;
+            }
+            if has_mut_exc_v2 {
+                flags |= MCORE_BIN_FLAG_MUT_EXC_V2;
             }
             let ver = if has_v2_only {
                 MCORE_IR_SCHEMA_VERSION_V2 as u16
@@ -1513,18 +1697,35 @@ fn check_expr_depth(root: &FrontendExpr, max_depth: usize) -> Result<(), String>
             | FrontendExpr::StrLit(_)
             | FrontendExpr::HostOpaqueLit { .. }
             | FrontendExpr::BigIntLit { .. }
+            | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
             | FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push((body, next));
                 stack.push((value, next));
             }
+            FrontendExpr::LetRec { bindings, body } => {
+                stack.push((body, next));
+                for rb in bindings {
+                    stack.push((&rb.value, next));
+                }
+            }
             FrontendExpr::Force(e)
             | FrontendExpr::Resume(e)
+            | FrontendExpr::Throw(e)
             | FrontendExpr::Assume { body: e, .. } => {
                 stack.push((e, next));
             }
-            FrontendExpr::Join { body, cont, .. } => {
+            FrontendExpr::Join { body, cont, .. }
+            | FrontendExpr::While {
+                cond: body,
+                body: cont,
+            }
+            | FrontendExpr::TryCatch {
+                body,
+                handler: cont,
+                ..
+            } => {
                 stack.push((cont, next));
                 stack.push((body, next));
             }
@@ -1606,6 +1807,7 @@ fn collect_expr_strings<'a>(root: &'a FrontendExpr, strings: &mut StringInterner
             FrontendExpr::IntLit(_)
             | FrontendExpr::BoolLit(_)
             | FrontendExpr::BigIntLit { .. }
+            | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
             | FrontendExpr::Erased => {}
             FrontendExpr::Let {
@@ -1618,8 +1820,28 @@ fn collect_expr_strings<'a>(root: &'a FrontendExpr, strings: &mut StringInterner
                 stack.push(body);
                 stack.push(value);
             }
-            FrontendExpr::Force(e) | FrontendExpr::Resume(e) => {
+            FrontendExpr::LetRec { bindings, body } => {
+                stack.push(body);
+                for rb in bindings.iter().rev() {
+                    strings.intern(&rb.name);
+                    stack.push(&rb.value);
+                }
+            }
+            FrontendExpr::Force(e) | FrontendExpr::Resume(e) | FrontendExpr::Throw(e) => {
                 stack.push(e);
+            }
+            FrontendExpr::While { cond, body } => {
+                stack.push(body);
+                stack.push(cond);
+            }
+            FrontendExpr::TryCatch {
+                body,
+                catch_var,
+                handler,
+            } => {
+                strings.intern(catch_var);
+                stack.push(handler);
+                stack.push(body);
             }
             FrontendExpr::Join {
                 name,
@@ -1766,6 +1988,7 @@ const fn val_type_tag(vt: FrontendValType) -> u8 {
         FrontendValType::SmallInt => 2,
         FrontendValType::Unknown => 3,
         FrontendValType::HostOpaque => 4,
+        FrontendValType::Float64 => 5,
     }
 }
 
@@ -1776,6 +1999,7 @@ fn decode_val_type(tag: u8, version: u16) -> Result<FrontendValType, String> {
         2 => Ok(FrontendValType::SmallInt),
         3 => Ok(FrontendValType::Unknown),
         4 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => Ok(FrontendValType::HostOpaque),
+        5 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => Ok(FrontendValType::Float64),
         _ => Err(format!(
             "invalid ValType tag {tag} for schema_version {version}"
         )),
@@ -1799,18 +2023,42 @@ fn check_expr_bigint_bounds(root: &FrontendExpr) -> Result<(), String> {
             | FrontendExpr::BoolLit(_)
             | FrontendExpr::StrLit(_)
             | FrontendExpr::HostOpaqueLit { .. }
+            | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
             | FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push(body);
                 stack.push(value);
             }
+            FrontendExpr::LetRec { bindings, body } => {
+                let mut seen = BTreeSet::new();
+                for rb in bindings {
+                    if rb.name.is_empty() {
+                        return Err("LetRec binding has empty name".to_owned());
+                    }
+                    if !seen.insert(rb.name.as_str()) {
+                        return Err(format!("duplicate binding '{}' in LetRec", rb.name));
+                    }
+                    stack.push(&rb.value);
+                }
+                stack.push(body);
+            }
             FrontendExpr::Force(e)
             | FrontendExpr::Resume(e)
+            | FrontendExpr::Throw(e)
             | FrontendExpr::Assume { body: e, .. } => {
                 stack.push(e);
             }
-            FrontendExpr::Join { body, cont, .. } => {
+            FrontendExpr::Join { body, cont, .. }
+            | FrontendExpr::While {
+                cond: body,
+                body: cont,
+            }
+            | FrontendExpr::TryCatch {
+                body,
+                handler: cont,
+                ..
+            } => {
                 stack.push(cont);
                 stack.push(body);
             }
@@ -1869,8 +2117,28 @@ fn expr_has_bigint_lit(root: &FrontendExpr) -> bool {
     expr_any(root, &|e| matches!(e, FrontendExpr::BigIntLit { .. }))
 }
 
+fn expr_has_letrec(root: &FrontendExpr) -> bool {
+    expr_any(root, &|e| matches!(e, FrontendExpr::LetRec { .. }))
+}
+
 fn expr_has_host_opaque_lit(root: &FrontendExpr) -> bool {
     expr_any(root, &|e| matches!(e, FrontendExpr::HostOpaqueLit { .. }))
+}
+
+fn expr_has_ext_v2(root: &FrontendExpr) -> bool {
+    expr_any(root, &|e| match e {
+        FrontendExpr::FloatLit(_) => true,
+        FrontendExpr::Prim { op, .. } => (14..=47).contains(&prim_op_tag(*op)),
+        _ => false,
+    })
+}
+
+fn expr_has_mut_exc_v2(root: &FrontendExpr) -> bool {
+    expr_any(root, &|e| match e {
+        FrontendExpr::While { .. } | FrontendExpr::Throw(_) | FrontendExpr::TryCatch { .. } => true,
+        FrontendExpr::Prim { op, .. } => prim_op_tag(*op) >= 48,
+        _ => false,
+    })
 }
 
 fn expr_any(root: &FrontendExpr, pred: &dyn Fn(&FrontendExpr) -> bool) -> bool {
@@ -1886,18 +2154,35 @@ fn expr_any(root: &FrontendExpr, pred: &dyn Fn(&FrontendExpr) -> bool) -> bool {
             | FrontendExpr::StrLit(_)
             | FrontendExpr::HostOpaqueLit { .. }
             | FrontendExpr::BigIntLit { .. }
+            | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
             | FrontendExpr::Erased => {}
             FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push(body);
                 stack.push(value);
             }
+            FrontendExpr::LetRec { bindings, body } => {
+                stack.push(body);
+                for rb in bindings {
+                    stack.push(&rb.value);
+                }
+            }
             FrontendExpr::Force(e)
             | FrontendExpr::Resume(e)
+            | FrontendExpr::Throw(e)
             | FrontendExpr::Assume { body: e, .. } => {
                 stack.push(e);
             }
-            FrontendExpr::Join { body, cont, .. } => {
+            FrontendExpr::Join { body, cont, .. }
+            | FrontendExpr::While {
+                cond: body,
+                body: cont,
+            }
+            | FrontendExpr::TryCatch {
+                body,
+                handler: cont,
+                ..
+            } => {
                 stack.push(cont);
                 stack.push(body);
             }
@@ -2034,10 +2319,55 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         PrimOp::Ge => 11,
         PrimOp::Append => 12,
         PrimOp::StrEq => 13,
+        PrimOp::BitAnd => 14,
+        PrimOp::BitOr => 15,
+        PrimOp::BitXor => 16,
+        PrimOp::BitNot => 17,
+        PrimOp::Shl => 18,
+        PrimOp::AShr => 19,
+        PrimOp::LShr => 20,
+        PrimOp::UDiv => 21,
+        PrimOp::UMod => 22,
+        PrimOp::ULt => 23,
+        PrimOp::ULe => 24,
+        PrimOp::UGt => 25,
+        PrimOp::UGe => 26,
+        PrimOp::FAdd => 27,
+        PrimOp::FSub => 28,
+        PrimOp::FMul => 29,
+        PrimOp::FDiv => 30,
+        PrimOp::FNeg => 31,
+        PrimOp::FSqrt => 32,
+        PrimOp::FAbs => 33,
+        PrimOp::FEq => 34,
+        PrimOp::FNe => 35,
+        PrimOp::FLt => 36,
+        PrimOp::FLe => 37,
+        PrimOp::FGt => 38,
+        PrimOp::FGe => 39,
+        PrimOp::IntToFloat => 40,
+        PrimOp::FloatToInt => 41,
+        PrimOp::FRound32 => 42,
+        PrimOp::StrLen => 43,
+        PrimOp::StrByteAt => 44,
+        PrimOp::CharToStr => 45,
+        PrimOp::IntToStr => 46,
+        PrimOp::StrSlice => 47,
+        PrimOp::RefNew => 48,
+        PrimOp::RefGet => 49,
+        PrimOp::RefSet => 50,
+        PrimOp::ArrayNew => 51,
+        PrimOp::ArrayLen => 52,
+        PrimOp::ArrayGet => 53,
+        PrimOp::ArraySet => 54,
+        PrimOp::BytesNew => 55,
+        PrimOp::BytesLen => 56,
+        PrimOp::BytesGet => 57,
+        PrimOp::BytesSet => 58,
     }
 }
 
-fn decode_prim_op(tag: u8) -> Result<PrimOp, String> {
+fn decode_prim_op(tag: u8, version: u16) -> Result<PrimOp, String> {
     match tag {
         0 => Ok(PrimOp::Add),
         1 => Ok(PrimOp::Sub),
@@ -2053,6 +2383,57 @@ fn decode_prim_op(tag: u8) -> Result<PrimOp, String> {
         11 => Ok(PrimOp::Ge),
         12 => Ok(PrimOp::Append),
         13 => Ok(PrimOp::StrEq),
+        14..=47 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
+            14 => Ok(PrimOp::BitAnd),
+            15 => Ok(PrimOp::BitOr),
+            16 => Ok(PrimOp::BitXor),
+            17 => Ok(PrimOp::BitNot),
+            18 => Ok(PrimOp::Shl),
+            19 => Ok(PrimOp::AShr),
+            20 => Ok(PrimOp::LShr),
+            21 => Ok(PrimOp::UDiv),
+            22 => Ok(PrimOp::UMod),
+            23 => Ok(PrimOp::ULt),
+            24 => Ok(PrimOp::ULe),
+            25 => Ok(PrimOp::UGt),
+            26 => Ok(PrimOp::UGe),
+            27 => Ok(PrimOp::FAdd),
+            28 => Ok(PrimOp::FSub),
+            29 => Ok(PrimOp::FMul),
+            30 => Ok(PrimOp::FDiv),
+            31 => Ok(PrimOp::FNeg),
+            32 => Ok(PrimOp::FSqrt),
+            33 => Ok(PrimOp::FAbs),
+            34 => Ok(PrimOp::FEq),
+            35 => Ok(PrimOp::FNe),
+            36 => Ok(PrimOp::FLt),
+            37 => Ok(PrimOp::FLe),
+            38 => Ok(PrimOp::FGt),
+            39 => Ok(PrimOp::FGe),
+            40 => Ok(PrimOp::IntToFloat),
+            41 => Ok(PrimOp::FloatToInt),
+            42 => Ok(PrimOp::FRound32),
+            43 => Ok(PrimOp::StrLen),
+            44 => Ok(PrimOp::StrByteAt),
+            45 => Ok(PrimOp::CharToStr),
+            46 => Ok(PrimOp::IntToStr),
+            47 => Ok(PrimOp::StrSlice),
+            _ => unreachable!(),
+        },
+        48..=58 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
+            48 => Ok(PrimOp::RefNew),
+            49 => Ok(PrimOp::RefGet),
+            50 => Ok(PrimOp::RefSet),
+            51 => Ok(PrimOp::ArrayNew),
+            52 => Ok(PrimOp::ArrayLen),
+            53 => Ok(PrimOp::ArrayGet),
+            54 => Ok(PrimOp::ArraySet),
+            55 => Ok(PrimOp::BytesNew),
+            56 => Ok(PrimOp::BytesLen),
+            57 => Ok(PrimOp::BytesGet),
+            58 => Ok(PrimOp::BytesSet),
+            _ => unreachable!(),
+        },
         _ => Err(format!("invalid PrimOp tag {tag}")),
     }
 }
@@ -2094,6 +2475,7 @@ enum EncodeWork<'a> {
     Str(&'a str),
     Alt(&'a FrontendAlt),
     Handler(&'a FrontendHandler),
+    RecBinding(&'a FrontendRecBinding),
 }
 
 fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, out: &mut Vec<u8>) {
@@ -2113,6 +2495,11 @@ fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, out: &mut Vec<
                 encode_str_slice(&h.params, strings, out);
                 out.push(handler_kind_tag(h.kind));
                 stack.push(EncodeWork::Expr(&h.body));
+            }
+            EncodeWork::RecBinding(rb) => {
+                encode_uleb128(strings.id(&rb.name) as u64, out);
+                out.push(cycle_mode_tag(rb.cycle_mode));
+                stack.push(EncodeWork::Expr(&rb.value));
             }
             EncodeWork::Expr(expr) => match expr {
                 FrontendExpr::Var(v) => {
@@ -2341,6 +2728,37 @@ fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, out: &mut Vec<
                         encode_uleb128(w, out);
                     }
                 }
+                FrontendExpr::FloatLit(v) => {
+                    out.push(26);
+                    out.extend_from_slice(&v.to_bits().to_le_bytes());
+                }
+                FrontendExpr::LetRec { bindings, body } => {
+                    out.push(25);
+                    encode_uleb128(bindings.len() as u64, out);
+                    stack.push(EncodeWork::Expr(body));
+                    for rb in bindings.iter().rev() {
+                        stack.push(EncodeWork::RecBinding(rb));
+                    }
+                }
+                FrontendExpr::While { cond, body } => {
+                    out.push(27);
+                    stack.push(EncodeWork::Expr(body));
+                    stack.push(EncodeWork::Expr(cond));
+                }
+                FrontendExpr::Throw(e) => {
+                    out.push(28);
+                    stack.push(EncodeWork::Expr(e));
+                }
+                FrontendExpr::TryCatch {
+                    body,
+                    catch_var,
+                    handler,
+                } => {
+                    out.push(29);
+                    encode_uleb128(strings.id(catch_var) as u64, out);
+                    stack.push(EncodeWork::Expr(handler));
+                    stack.push(EncodeWork::Expr(body));
+                }
             },
         }
     }
@@ -2459,6 +2877,13 @@ enum DecodeFrame {
         cycle_mode: CycleMode,
         value: Option<FrontendExpr>,
     },
+    LetRec {
+        depth: usize,
+        total: usize,
+        bindings: Vec<FrontendRecBinding>,
+        pending_name: Option<String>,
+        pending_mode: Option<CycleMode>,
+    },
     Force,
     Join {
         depth: usize,
@@ -2567,6 +2992,16 @@ enum DecodeFrame {
     Assume {
         pred: ConstraintPred,
     },
+    While {
+        depth: usize,
+        cond: Option<FrontendExpr>,
+    },
+    Throw,
+    TryCatch {
+        depth: usize,
+        catch_var: String,
+        body: Option<FrontendExpr>,
+    },
 }
 
 fn decode_expr(
@@ -2654,7 +3089,7 @@ fn decode_expr(
                 }
             }
             11 => {
-                let op = decode_prim_op(cursor.read_u8()?)?;
+                let op = decode_prim_op(cursor.read_u8()?, version)?;
                 let count = cursor.read_count()?;
                 if count == 0 {
                     completed = Some(FrontendExpr::Prim {
@@ -2836,6 +3271,56 @@ fn decode_expr(
                 }
                 completed = Some(FrontendExpr::BigIntLit { neg, words });
             }
+            25 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    frames.push(DecodeFrame::LetRec {
+                        depth: next_depth,
+                        total: 0,
+                        bindings: Vec::new(),
+                        pending_name: None,
+                        pending_mode: None,
+                    });
+                } else {
+                    let name = cursor.read_str(strings)?;
+                    let cycle_mode = decode_cycle_mode(cursor.read_u8()?)?;
+                    frames.push(DecodeFrame::LetRec {
+                        depth: next_depth,
+                        total: count,
+                        bindings: Vec::with_capacity(count),
+                        pending_name: Some(name),
+                        pending_mode: Some(cycle_mode),
+                    });
+                }
+                next_depth += 1;
+            }
+            26 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let mut raw = [0u8; 8];
+                for slot in &mut raw {
+                    *slot = cursor.read_u8()?;
+                }
+                completed = Some(FrontendExpr::FloatLit(f64::from_le_bytes(raw)));
+            }
+            27 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                frames.push(DecodeFrame::While {
+                    depth: next_depth,
+                    cond: None,
+                });
+                next_depth += 1;
+            }
+            28 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                frames.push(DecodeFrame::Throw);
+                next_depth += 1;
+            }
+            29 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let catch_var = cursor.read_str(strings)?;
+                frames.push(DecodeFrame::TryCatch {
+                    depth: next_depth,
+                    catch_var,
+                    body: None,
+                });
+                next_depth += 1;
+            }
             other => return Err(format!("unknown FrontendExpr tag {other}")),
         }
 
@@ -2898,6 +3383,46 @@ fn decode_expr(
                         name,
                         cycle_mode,
                         value: Box::new(val),
+                        body: Box::new(expr),
+                    };
+                }
+                DecodeFrame::LetRec {
+                    depth,
+                    total,
+                    mut bindings,
+                    pending_name,
+                    pending_mode,
+                } => {
+                    if let (Some(name), Some(cycle_mode)) = (pending_name, pending_mode) {
+                        bindings.push(FrontendRecBinding {
+                            name,
+                            cycle_mode,
+                            value: Box::new(expr),
+                        });
+                        if bindings.len() < total {
+                            let next_name = cursor.read_str(strings)?;
+                            let next_mode = decode_cycle_mode(cursor.read_u8()?)?;
+                            frames.push(DecodeFrame::LetRec {
+                                depth,
+                                total,
+                                bindings,
+                                pending_name: Some(next_name),
+                                pending_mode: Some(next_mode),
+                            });
+                        } else {
+                            frames.push(DecodeFrame::LetRec {
+                                depth,
+                                total,
+                                bindings,
+                                pending_name: None,
+                                pending_mode: None,
+                            });
+                        }
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::LetRec {
+                        bindings,
                         body: Box::new(expr),
                     };
                 }
@@ -3349,6 +3874,49 @@ fn decode_expr(
                     expr = FrontendExpr::Assume {
                         pred,
                         body: Box::new(expr),
+                    };
+                }
+                DecodeFrame::While { depth, cond: None } => {
+                    frames.push(DecodeFrame::While {
+                        depth,
+                        cond: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::While {
+                    cond: Some(cond), ..
+                } => {
+                    expr = FrontendExpr::While {
+                        cond: Box::new(cond),
+                        body: Box::new(expr),
+                    };
+                }
+                DecodeFrame::Throw => {
+                    expr = FrontendExpr::Throw(Box::new(expr));
+                }
+                DecodeFrame::TryCatch {
+                    depth,
+                    catch_var,
+                    body: None,
+                } => {
+                    frames.push(DecodeFrame::TryCatch {
+                        depth,
+                        catch_var,
+                        body: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::TryCatch {
+                    catch_var,
+                    body: Some(body),
+                    ..
+                } => {
+                    expr = FrontendExpr::TryCatch {
+                        body: Box::new(body),
+                        catch_var,
+                        handler: Box::new(expr),
                     };
                 }
             }

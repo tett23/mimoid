@@ -29,6 +29,7 @@ pub(crate) const GL_HEAP_BASE: u32 = 6;
 
 pub(crate) const ERR_STEP_LIMIT: i32 = 1;
 pub(crate) const ERR_DEPTH_LIMIT: i32 = 2;
+pub(crate) const ERR_CYCLIC_THUNK: i32 = 3;
 pub(crate) const ERR_HEAP_LIMIT: i32 = 4;
 pub(crate) const ERR_HOST_EFFECT: i32 = 5;
 pub(crate) const ERR_NUMERIC_OVERFLOW: i32 = 6;
@@ -234,7 +235,7 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
     b
 }
 
-pub(crate) fn build_rt_alloc_checked(metering_active: bool) -> Vec<u8> {
+pub(crate) fn build_rt_alloc_checked(metering_active: bool, alloc_cookie: bool) -> Vec<u8> {
     // param 0: size (i32) -> ptr (i32)
     // local 1: cur (i32), local 2: next (i32), local 3: needed_pages (i32), local 4: aligned (i32), local 5: cost (i64)
     let mut b = Vec::new();
@@ -244,12 +245,16 @@ pub(crate) fn build_rt_alloc_checked(metering_active: bool) -> Vec<u8> {
     write_u32_leb(&mut b, 1);
     b.push(VALTYPE_I64);
 
-    // aligned = (size + 7) & -8
+    // aligned = ((size + 7) & -8) [+ 8 if alloc_cookie]
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 7);
     b.push(0x6A);
     push_i32_const(&mut b, -8);
     b.push(0x71);
+    if alloc_cookie {
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+    }
     push_local_set(&mut b, 4);
 
     if metering_active {
@@ -347,7 +352,16 @@ pub(crate) fn build_rt_alloc_checked(metering_active: bool) -> Vec<u8> {
     push_local_get(&mut b, 2);
     push_global_set(&mut b, GL_HEAP_PTR);
 
-    push_local_get(&mut b, 1);
+    if alloc_cookie {
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_0000_0001);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+    } else {
+        push_local_get(&mut b, 1);
+    }
     b.push(0x0B);
     b
 }

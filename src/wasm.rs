@@ -1,17 +1,19 @@
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    TAG_TRAMP_PACK, VReg,
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_THUNK, TAG_TRAMP_DONE,
+    TAG_TRAMP_MORE, TAG_TRAMP_PACK, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    THUNK_STATE_UNFORCED, VReg,
 };
 use crate::wasm_embed::{
-    HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, build_rt_alloc_checked,
-    build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel, build_rt_enter_call,
-    build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack,
-    build_rt_exact_unpack, build_rt_exit_call, build_rt_last_error, build_rt_list_range_precheck,
-    build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits,
+    ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
+    build_rt_alloc_checked, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
+    build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg,
+    build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call, build_rt_last_error,
+    build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
+    build_rt_set_limits,
 };
-use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple};
+use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -26,6 +28,9 @@ pub(crate) const VALTYPE_I64: u8 = 0x7E;
 pub(crate) const BLOCKTYPE_EMPTY: u8 = 0x40;
 const TAG_STRING: i32 = 0x5354_5200_u32 as i32; // "STR\0"
 const TAG_CLOSURE: i32 = 0x434C_4F53_u32 as i32; // "CLOS"
+const TAG_MUTREF: i32 = 0x4D52_4546_u32 as i32; // "MREF"
+const TAG_MUTARRAY: i32 = 0x4D41_5252_u32 as i32; // "MARR"
+const TAG_BYTEARRAY: i32 = 0x4241_5252_u32 as i32; // "BARR"
 
 pub(crate) const DATA_BASE: i32 = 1024;
 
@@ -79,12 +84,24 @@ struct ExtraRtFns {
     enter_call: Option<u32>,
     exit_call: Option<u32>,
     box_opaque: Option<u32>,
+    force: Option<u32>,
+    char_to_str: Option<u32>,
+    int_to_str: Option<u32>,
+    str_slice: Option<u32>,
     exact_unpack: Option<u32>,
     exact_pack: Option<u32>,
     exact_cmp_mag: Option<u32>,
     exact_cmp: Option<u32>,
     exact_neg: Option<u32>,
     exact_arith: Option<u32>,
+    ref_new: Option<u32>,
+    ref_get: Option<u32>,
+    ref_set: Option<u32>,
+    array_new: Option<u32>,
+    array_get: Option<u32>,
+    array_set: Option<u32>,
+    bytes_new: Option<u32>,
+    bytes_set: Option<u32>,
 }
 
 const RT_HELPER_COUNT: u32 = 11;
@@ -253,6 +270,37 @@ fn emit_wasm_with_flavor(
     let needs_heap_check = metering_active || opts.limits.heap_limit_bytes.is_some();
     let needs_scratch =
         needs_exact_helpers || (metering_active && host_imports.iter().any(|h| h.metered));
+    let has_thunks = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, SsaInst::AllocThunk { .. } | SsaInst::Force { .. }))
+        })
+    });
+    let has_str_ext_prims = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::UnOp {
+                        op: PrimOp::CharToStr | PrimOp::IntToStr,
+                        ..
+                    } | SsaInst::TriOp {
+                        op: PrimOp::StrSlice,
+                        ..
+                    }
+                )
+            })
+        })
+    });
+    let has_mut_ops = crate::native::program_has_mut_ops(program);
+    let has_exceptions = crate::native::program_has_exceptions(program);
+    let (exc_active_gl, exc_val_gl) = if has_exceptions {
+        let base = if needs_heap_check { 7 } else { 1 };
+        (Some(base), Some(base + 1))
+    } else {
+        (None, None)
+    };
 
     let mut extra_rt = ExtraRtFns::default();
     let mut next_rt = import_func_count + RT_HELPER_COUNT;
@@ -274,6 +322,24 @@ fn emit_wasm_with_flavor(
     }
     if needs_opaque_helper {
         extra_rt.box_opaque = Some(alloc_extra());
+    }
+    if has_thunks {
+        extra_rt.force = Some(alloc_extra());
+    }
+    if has_str_ext_prims {
+        extra_rt.char_to_str = Some(alloc_extra());
+        extra_rt.int_to_str = Some(alloc_extra());
+        extra_rt.str_slice = Some(alloc_extra());
+    }
+    if has_mut_ops {
+        extra_rt.ref_new = Some(alloc_extra());
+        extra_rt.ref_get = Some(alloc_extra());
+        extra_rt.ref_set = Some(alloc_extra());
+        extra_rt.array_new = Some(alloc_extra());
+        extra_rt.array_get = Some(alloc_extra());
+        extra_rt.array_set = Some(alloc_extra());
+        extra_rt.bytes_new = Some(alloc_extra());
+        extra_rt.bytes_set = Some(alloc_extra());
     }
     if needs_exact_helpers {
         extra_rt.exact_unpack = Some(alloc_extra());
@@ -404,6 +470,11 @@ fn emit_wasm_with_flavor(
         vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
         vec![VALTYPE_I32],
     );
+    let ty_i64_i64_i64_to_i64 = intern_type(
+        &mut types,
+        vec![VALTYPE_I64, VALTYPE_I64, VALTYPE_I64],
+        vec![VALTYPE_I64],
+    );
     let ty_i64_i64_i32_to_i64 = intern_type(
         &mut types,
         vec![VALTYPE_I64, VALTYPE_I64, VALTYPE_I32],
@@ -455,6 +526,24 @@ fn emit_wasm_with_flavor(
     }
     if extra_rt.box_opaque.is_some() {
         func_type_indices.push(ty_i32_i64_to_i64);
+    }
+    if extra_rt.force.is_some() {
+        func_type_indices.push(ty_i64_to_i64);
+    }
+    if extra_rt.str_slice.is_some() {
+        func_type_indices.push(ty_i64_to_i64); // char_to_str
+        func_type_indices.push(ty_i64_to_i64); // int_to_str
+        func_type_indices.push(ty_i64_i64_i64_to_i64); // str_slice
+    }
+    if extra_rt.ref_new.is_some() {
+        func_type_indices.push(ty_i64_to_i64); // ref_new
+        func_type_indices.push(ty_i64_to_i64); // ref_get
+        func_type_indices.push(ty_i64_i64_to_i64); // ref_set
+        func_type_indices.push(ty_i64_i64_to_i64); // array_new
+        func_type_indices.push(ty_i64_i64_to_i64); // array_get
+        func_type_indices.push(ty_i64_i64_i64_to_i64); // array_set
+        func_type_indices.push(ty_i64_to_i64); // bytes_new
+        func_type_indices.push(ty_i64_i64_i64_to_i64); // bytes_set
     }
     if extra_rt.exact_arith.is_some() {
         func_type_indices.push(ty_i64_i32_to_i32); // exact_unpack
@@ -563,10 +652,11 @@ fn emit_wasm_with_flavor(
         emit_section(&mut out, 5, &sec_mem);
     }
 
-    // Section 6: Global ($heap_ptr + optional metering globals)
+    // Section 6: Global ($heap_ptr + optional metering/exception globals)
     let mut sec_global = Vec::new();
+    let global_count = (if needs_heap_check { 7 } else { 1 }) + if has_exceptions { 2 } else { 0 };
     if needs_heap_check {
-        write_u32_leb(&mut sec_global, 7);
+        write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
         sec_global.push(VALTYPE_I32);
         sec_global.push(0x01);
@@ -613,11 +703,25 @@ fn emit_wasm_with_flavor(
         write_i32_leb(&mut sec_global, heap_init);
         sec_global.push(0x0B);
     } else {
-        write_u32_leb(&mut sec_global, 1);
+        write_u32_leb(&mut sec_global, global_count);
         sec_global.push(VALTYPE_I32);
         sec_global.push(0x01);
         sec_global.push(0x41);
         write_i32_leb(&mut sec_global, heap_init);
+        sec_global.push(0x0B);
+    }
+    if has_exceptions {
+        // $exc_active (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // $exc_val (mut i64)
+        sec_global.push(VALTYPE_I64);
+        sec_global.push(0x01);
+        sec_global.push(0x42);
+        write_i64_leb(&mut sec_global, 0);
         sec_global.push(0x0B);
     }
     emit_section(&mut out, 6, &sec_global);
@@ -685,16 +789,17 @@ fn emit_wasm_with_flavor(
 
     // Section 10: Code
     let has_entry = flavor != WasmFlavor::UnknownUnknown;
+    let alloc_cookie = extra_rt.ref_new.is_some() || extra_rt.force.is_some();
     let mut helpers: Vec<Vec<u8>> = vec![
         if needs_heap_check {
-            build_rt_alloc_checked(metering_active)
+            build_rt_alloc_checked(metering_active, alloc_cookie)
         } else {
-            build_rt_alloc()
+            build_rt_alloc(alloc_cookie)
         },
         build_rt_drop_reuse(),
         build_rt_append(rt),
         build_rt_str_eq(),
-        build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt),
+        build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
         build_rt_list_length(),
         build_rt_list_reverse(rt),
         if let Some(consume_fn) = extra_rt.consume_fuel {
@@ -702,9 +807,9 @@ fn emit_wasm_with_flavor(
         } else {
             build_rt_list_range(rt)
         },
-        build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt),
-        build_rt_rc_adjust(true),
-        build_rt_rc_adjust(false),
+        build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
+        build_rt_rc_adjust(true, heap_init, alloc_cookie),
+        build_rt_rc_adjust(false, heap_init, alloc_cookie),
     ];
     if extra_rt.reset_heap.is_some() {
         helpers.push(build_rt_reset_heap(heap_init, needs_heap_check));
@@ -719,6 +824,30 @@ fn emit_wasm_with_flavor(
     }
     if extra_rt.box_opaque.is_some() {
         helpers.push(build_rt_box_opaque(rt.alloc));
+    }
+    if let Some(force_fn_idx) = extra_rt.force {
+        helpers.push(build_rt_force(
+            rt,
+            force_fn_idx,
+            metering_active,
+            !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap,
+            exc_active_gl,
+        ));
+    }
+    if extra_rt.str_slice.is_some() {
+        helpers.push(build_rt_char_to_str(rt));
+        helpers.push(build_rt_int_to_str(rt));
+        helpers.push(build_rt_str_slice(rt));
+    }
+    if extra_rt.ref_new.is_some() {
+        helpers.push(build_rt_ref_new(rt));
+        helpers.push(build_rt_ref_get(rt));
+        helpers.push(build_rt_ref_set(rt));
+        helpers.push(build_rt_array_new(rt));
+        helpers.push(build_rt_array_get(rt));
+        helpers.push(build_rt_array_set(rt));
+        helpers.push(build_rt_bytes_new(rt));
+        helpers.push(build_rt_bytes_set());
     }
     if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn)) = (
         extra_rt.exact_unpack,
@@ -770,6 +899,8 @@ fn emit_wasm_with_flavor(
         extra_rt,
         tail_mode,
         metering_active,
+        exc_active_gl,
+        exc_val_gl,
     };
 
     for func in &program.funcs {
@@ -787,12 +918,12 @@ fn emit_wasm_with_flavor(
     match flavor {
         WasmFlavor::UnknownUnknown => {}
         WasmFlavor::WasiP1 => {
-            let body = build_wasip1_start(main_zero_arg);
+            let body = build_wasip1_start(main_zero_arg, exc_active_gl);
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
         }
         WasmFlavor::ComponentCore => {
-            let body = build_wasip2_run(main_zero_arg);
+            let body = build_wasip2_run(main_zero_arg, exc_active_gl);
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
         }
@@ -912,7 +1043,7 @@ pub(crate) fn write_i64_leb(out: &mut Vec<u8>, mut val: i64) {
     }
 }
 
-fn build_rt_alloc() -> Vec<u8> {
+fn build_rt_alloc(alloc_cookie: bool) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
     write_u32_leb(&mut b, 3);
@@ -933,6 +1064,11 @@ fn build_rt_alloc() -> Vec<u8> {
     b.push(0x41);
     write_i32_leb(&mut b, -8);
     b.push(0x71);
+    if alloc_cookie {
+        b.push(0x41);
+        write_i32_leb(&mut b, 8);
+        b.push(0x6A);
+    }
     b.push(0x6A);
     b.push(0x21);
     write_u32_leb(&mut b, 2);
@@ -968,8 +1104,23 @@ fn build_rt_alloc() -> Vec<u8> {
     b.push(0x24);
     write_u32_leb(&mut b, 0);
 
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
+    if alloc_cookie {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0x4D49_4D4F_0000_0001);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 0);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, 8);
+        b.push(0x6A);
+    } else {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+    }
     b.push(0x0B);
     b
 }
@@ -1038,7 +1189,7 @@ fn build_rt_drop_reuse() -> Vec<u8> {
     b
 }
 
-fn build_rt_rc_adjust(is_dup: bool) -> Vec<u8> {
+fn build_rt_rc_adjust(is_dup: bool, heap_init: i32, alloc_cookie: bool) -> Vec<u8> {
     // param 0: src (i64) -> ()
     // local 1: ptr (i32), local 2: rc (i32)
     let mut b = Vec::new();
@@ -1046,14 +1197,35 @@ fn build_rt_rc_adjust(is_dup: bool) -> Vec<u8> {
     write_u32_leb(&mut b, 2);
     b.push(VALTYPE_I32);
 
+    // Reject negative / >32-bit integer or Float64 bitpatterns before wrapping to i32.
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
     b.push(0x20);
     write_u32_leb(&mut b, 0);
     b.push(0xA7);
     b.push(0x22);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
-    write_i32_leb(&mut b, DATA_BASE);
+    write_i32_leb(&mut b, heap_init + if alloc_cookie { 8 } else { 0 });
     b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x23);
+    write_u32_leb(&mut b, 0); // global.get $heap_ptr
+    b.push(0x4F); // i32.ge_u
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x0F);
@@ -1071,19 +1243,37 @@ fn build_rt_rc_adjust(is_dup: bool) -> Vec<u8> {
 
     b.push(0x20);
     write_u32_leb(&mut b, 1);
-    b.push(0x41);
-    write_i32_leb(&mut b, 16);
-    b.push(0x6A);
     b.push(0x3F);
     b.push(0x00); // memory.size
     b.push(0x41);
     write_i32_leb(&mut b, 16);
     b.push(0x74); // i32.shl
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6B); // (memory.size << 16) - 16
     b.push(0x4B); // i32.gt_u
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x0F);
     b.push(0x0B);
+
+    if alloc_cookie {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, 8);
+        b.push(0x6B); // ptr - 8
+        b.push(0x29); // i64.load
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 0);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0x4D49_4D4F_0000_0001);
+        b.push(0x52); // i64.ne
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x0F);
+        b.push(0x0B);
+    }
 
     b.push(0x20);
     write_u32_leb(&mut b, 1);
@@ -1120,6 +1310,1609 @@ fn build_rt_rc_adjust(is_dup: bool) -> Vec<u8> {
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_force(
+    rt: RtFns,
+    force_fn_idx: u32,
+    metering_active: bool,
+    trap_on_error: bool,
+    exc_active_gl: Option<u32>,
+) -> Vec<u8> {
+    // param 0: val (i64) -> i64
+    // local 1: ptr (i32), local 2: state (i32, reused as inner ptr2), local 3: eval_mask (i32),
+    // local 4: clo (i64), local 5: res (i64), local 6: old_res (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I64);
+
+    // Reject 64-bit integers outside 32-bit Wasm linear address space.
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // ptr = i32.wrap(val)
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+
+    // if ptr < DATA_BASE || (ptr & 7) != 0 -> return val
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x49); // i32.lt_u
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71);
+    b.push(0x45);
+    b.push(0x45); // (ptr & 7) != 0
+    b.push(0x72); // i32.or
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // if ptr > ((memory.size << 16) - 32) -> return val (avoids u32 add overflow)
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x3F);
+    b.push(0x00);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(&mut b, 32);
+    b.push(0x6B); // (memory.size << 16) - 32
+    b.push(0x4B); // i32.gt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // if [ptr + 4] != TAG_THUNK -> return val
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_THUNK as i32);
+    b.push(0x47); // i32.ne
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // state = [ptr + 8]
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+
+    // if state == THUNK_EVALUATED (2)
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // if state == THUNK_BLACKHOLE (1) -> ERR_CYCLIC_THUNK (3)
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        b.push(0x41);
+        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
+        b.push(0x24);
+        write_u32_leb(&mut b, GL_ERROR);
+    }
+    if trap_on_error {
+        b.push(0x00); // unreachable
+    } else {
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x0F);
+    }
+    b.push(0x0B);
+
+    // state == UNFORCED (0): load clo=[ptr+16], eval_mask=i32.wrap([ptr+24])
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+
+    // [ptr+8]=BLACKHOLE, [ptr+12]=0, [ptr+16]=0
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+
+    // res = apply1(clo, 0)
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.apply1);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+
+    if let Some(ea) = exc_active_gl {
+        b.push(0x23);
+        write_u32_leb(&mut b, ea);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 12);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x0F);
+        b.push(0x0B);
+    }
+
+    if metering_active && !trap_on_error {
+        b.push(0x23);
+        write_u32_leb(&mut b, GL_ERROR);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x0F);
+        b.push(0x0B);
+    }
+
+    // If evaluation returned another thunk, iteratively force to WHNF before caching.
+    {
+        let force_fn = force_fn_idx;
+        // if res < 0x1_0000_0000
+        b.push(0x20);
+        write_u32_leb(&mut b, 5);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0x1_0000_0000);
+        b.push(0x53); // i64.lt_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        // local 2 (ptr2) = i32.wrap(res)
+        b.push(0x20);
+        write_u32_leb(&mut b, 5);
+        b.push(0xA7);
+        b.push(0x22);
+        write_u32_leb(&mut b, 2);
+        // Check DATA_BASE <= ptr2 <= (mem.size << 16) - 32 && (ptr2 & 7) == 0 && [ptr2+4] == TAG_THUNK
+        b.push(0x41);
+        write_i32_leb(&mut b, DATA_BASE);
+        b.push(0x4F); // i32.ge_u
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x3F);
+        b.push(0x00);
+        b.push(0x41);
+        write_i32_leb(&mut b, 16);
+        b.push(0x74);
+        b.push(0x41);
+        write_i32_leb(&mut b, 32);
+        b.push(0x6B);
+        b.push(0x4D); // i32.le_u
+        b.push(0x71); // i32.and
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 7);
+        b.push(0x71);
+        b.push(0x45); // (ptr2 & 7) == 0
+        b.push(0x71); // i32.and
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 4);
+        b.push(0x41);
+        write_i32_leb(&mut b, TAG_THUNK as i32);
+        b.push(0x46); // i32.eq
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        // old_res (local 6) = res (local 5)
+        b.push(0x20);
+        write_u32_leb(&mut b, 5);
+        b.push(0x21);
+        write_u32_leb(&mut b, 6);
+        // res = force(old_res)
+        b.push(0x20);
+        write_u32_leb(&mut b, 6);
+        b.push(0x10);
+        write_u32_leb(&mut b, force_fn);
+        b.push(0x21);
+        write_u32_leb(&mut b, 5);
+        // drop(old_res)
+        b.push(0x20);
+        write_u32_leb(&mut b, 6);
+        b.push(0x10);
+        write_u32_leb(&mut b, rt.drop);
+        if let Some(ea) = exc_active_gl {
+            b.push(0x23);
+            write_u32_leb(&mut b, ea);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(&mut b, 1);
+            b.push(0x20);
+            write_u32_leb(&mut b, 4);
+            b.push(0x37);
+            write_u32_leb(&mut b, 3);
+            write_u32_leb(&mut b, 16);
+            b.push(0x20);
+            write_u32_leb(&mut b, 1);
+            b.push(0x41);
+            write_i32_leb(&mut b, 1);
+            b.push(0x36);
+            write_u32_leb(&mut b, 2);
+            write_u32_leb(&mut b, 12);
+            b.push(0x20);
+            write_u32_leb(&mut b, 1);
+            b.push(0x41);
+            write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(&mut b, 2);
+            write_u32_leb(&mut b, 8);
+            b.push(0x42);
+            write_i64_leb(&mut b, 0);
+            b.push(0x0F);
+            b.push(0x0B);
+        }
+        if metering_active && !trap_on_error {
+            b.push(0x23);
+            write_u32_leb(&mut b, GL_ERROR);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x42);
+            write_i64_leb(&mut b, 0);
+            b.push(0x0F);
+            b.push(0x0B);
+        }
+        b.push(0x0B);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
+
+    // [ptr+24]=res, [ptr+12]=eval_mask, [ptr+8]=EVALUATED
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+
+    // drop consumed closure; dup res if eval_mask != 0
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_ref_new(rt: RtFns) -> Vec<u8> {
+    // param 0: init(i64) -> i64; local 1: ptr(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x41);
+    write_i32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_MUTREF);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_ref_get(rt: RtFns) -> Vec<u8> {
+    // param 0: r(i64) -> i64; local 1: p(i32), local 2: v(i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x45);
+    b.push(0x04);
+    b.push(VALTYPE_I64);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_ref_set(rt: RtFns) -> Vec<u8> {
+    // param 0: r(i64), param 1: val(i64) -> i64; local 2: p(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x0B);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_array_new(rt: RtFns) -> Vec<u8> {
+    // param 0: len(i64), param 1: init(i64) -> i64
+    // local 2: n(i32), 3: ptr(i32), 4: i(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x57); // <= 0
+    b.push(0x04);
+    b.push(VALTYPE_I32);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x0B);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6A);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_MUTARRAY);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x4A); // i32.gt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x48); // i32.lt_s
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_array_get(rt: RtFns) -> Vec<u8> {
+    // param 0: arr(i64), param 1: idx(i64) -> i64
+    // local 2: p(i32), local 3: val(i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x45);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53); // lt_s
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0xAD);
+    b.push(0x5A); // ge_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xA7);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_array_set(rt: RtFns) -> Vec<u8> {
+    // param 0: arr(i64), 1: idx(i64), 2: val(i64) -> i64
+    // local 3: p(i32), 4: slot(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x45);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53);
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0xAD);
+    b.push(0x5A);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xA7);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_bytes_new(rt: RtFns) -> Vec<u8> {
+    // param 0: len(i64) -> i64
+    // local 1: n(i32), 2: alloc_sz(i32), 3: ptr(i32), 4: off(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x57);
+    b.push(0x04);
+    b.push(VALTYPE_I32);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x0B);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x6A);
+    b.push(0x41);
+    write_i32_leb(&mut b, !7);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_BYTEARRAY);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x48);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x6A);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, 8);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x48);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_bytes_set() -> Vec<u8> {
+    // param 0: b(i64), 1: idx(i64), 2: val(i64) -> i64; local 3: p(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x45);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53);
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0xAD);
+    b.push(0x5A);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xA7);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0xA7);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_char_to_str(rt: RtFns) -> Vec<u8> {
+    // param 0: cp (i64) -> i64
+    // local 1: ptr (i32), local 2: c (i32), local 3: len (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+
+    // Replace invalid scalar values (< 0, > 0x10FFFF, or surrogate 0xD800..=0xDFFF) with 0xFFFD
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x10_FFFF);
+    b.push(0x56); // i64.gt_u (handles negative as well!)
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0xD800);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0xDFFF);
+    b.push(0x58); // i64.le_u
+    b.push(0x71);
+    b.push(0x72); // invalid
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0xFFFD);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+
+    // alloc 24 bytes: [0: rc=1, 4: TAG_STRING, 8: len, 12: 0, 16: 0i64]
+    b.push(0x41);
+    write_i32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_STRING);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+
+    // Encode UTF-8
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x7F);
+    b.push(0x4D); // <= 0x7F
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x05);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x7FF);
+    b.push(0x4D);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 2);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 6);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0xC0);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 17);
+    b.push(0x05);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0xFFFF);
+    b.push(0x4D);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 12);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0xE0);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 6);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 17);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 18);
+    b.push(0x05);
+
+    b.push(0x41);
+    write_i32_leb(&mut b, 4);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 18);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0xF0);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 12);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 17);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 6);
+    b.push(0x76);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 18);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x3F);
+    b.push(0x71);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x80);
+    b.push(0x72);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 19);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_int_to_str(rt: RtFns) -> Vec<u8> {
+    // param 0: n (i64) -> i64
+    // local 1: ptr (i32), local 2: len (i32), local 3: is_neg (i32), local 4: idx (i32),
+    // local 5: u (i64), local 6: tmp (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I64);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53); // i64.lt_s
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x7D);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0B);
+
+    // Count decimal digits
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x42);
+    write_i64_leb(&mut b, 10);
+    b.push(0x80); // i64.div_u
+    b.push(0x22);
+    write_u32_leb(&mut b, 6);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x52);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+
+    // alloc 40 bytes (16 header + 24 payload zeroed)
+    b.push(0x41);
+    write_i32_leb(&mut b, 40);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_STRING);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    for off in [16u32, 24, 32] {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, off);
+    }
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 45); // '-'
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x0B);
+
+    // Write digits backwards
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6B);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x42);
+    write_i64_leb(&mut b, 10);
+    b.push(0x82); // rem_u
+    b.push(0xA7);
+    b.push(0x41);
+    write_i32_leb(&mut b, 48);
+    b.push(0x6A);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x42);
+    write_i64_leb(&mut b, 10);
+    b.push(0x80);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6B);
+    b.push(0x22);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x4E); // idx >= is_neg
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_str_slice(rt: RtFns) -> Vec<u8> {
+    // param 0: s (i64), param 1: start (i64), param 2: req_len (i64) -> i64
+    // local 3: sp(i32), 4: slen(i32), 5: st(i32), 6: ln(i32), 7: out(i32), 8: i(i32), 9: alloc_sz(i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 7);
+    b.push(VALTYPE_I32);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 3);
+    b.push(0x45);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x0B);
+
+    // clamp start -> st (local 5)
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x57); // start <= 0
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0xAD);
+    b.push(0x59); // start >= slen
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xA7);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // clamp len -> ln (local 6) against (slen - st)
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x6B);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6); // max = slen - st
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x57); // req_len <= 0
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0xAD);
+    b.push(0x53); // req_len < max
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0xA7);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // alloc_sz = 16 + ((ln + 7) & !7)
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x6A);
+    b.push(0x41);
+    write_i32_leb(&mut b, !7);
+    b.push(0x71);
+    b.push(0x6A);
+    b.push(0x22);
+    write_u32_leb(&mut b, 9);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.alloc);
+    b.push(0x22);
+    write_u32_leb(&mut b, 7);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 0);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_STRING);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    // zero tail pad word at [out + alloc_sz - 8] if alloc_sz > 16
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x4A);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x6A);
+    b.push(0x41);
+    write_i32_leb(&mut b, 8);
+    b.push(0x6B);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x4F);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x6A);
+    b.push(0x2D);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x3A);
+    write_u32_leb(&mut b, 0);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0xAD);
     b.push(0x0B);
     b
 }
@@ -1502,12 +3295,17 @@ fn build_rt_str_eq() -> Vec<u8> {
     b
 }
 
-fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
-    build_rt_apply1_impl(has_table, ty_adapter, rt, false)
+fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns, force_fn: Option<u32>) -> Vec<u8> {
+    build_rt_apply1_impl(has_table, ty_adapter, rt, force_fn, false)
 }
 
-fn build_rt_apply1_step(has_table: bool, ty_adapter: u32, rt: RtFns) -> Vec<u8> {
-    build_rt_apply1_impl(has_table, ty_adapter, rt, true)
+fn build_rt_apply1_step(
+    has_table: bool,
+    ty_adapter: u32,
+    rt: RtFns,
+    force_fn: Option<u32>,
+) -> Vec<u8> {
+    build_rt_apply1_impl(has_table, ty_adapter, rt, force_fn, true)
 }
 
 fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u32) {
@@ -1556,7 +3354,13 @@ fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u
     b.push(0xAD); // i64.extend_i32_u
 }
 
-fn build_rt_apply1_impl(has_table: bool, ty_adapter: u32, rt: RtFns, is_step: bool) -> Vec<u8> {
+fn build_rt_apply1_impl(
+    has_table: bool,
+    ty_adapter: u32,
+    rt: RtFns,
+    force_fn: Option<u32>,
+    is_step: bool,
+) -> Vec<u8> {
     // param 0: clo (i64), param 1: arg (i64) -> i64
     // closure layout: [0: rc, 4: TAG_CLOSURE, 8: cap_count, 12: total_arity, 16: fn_id(i32), 20: step_fn_id(i32), 24+: caps(i64)]
     // locals: 2(ptr:i32), 3(cap_count:i32), 4(total_arity:i32), 5(new_ptr:i32), 6(i:i32), 7(step_or_done:i32), 8(tmp_val:i64)
@@ -1602,6 +3406,69 @@ fn build_rt_apply1_impl(has_table: bool, ty_adapter: u32, rt: RtFns, is_step: bo
     }
     b.push(0x0F);
     b.push(0x0B);
+
+    if let Some(force_idx) = force_fn {
+        // If closure pointer points to a TAG_THUNK, force it before reading closure metadata.
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, DATA_BASE);
+        b.push(0x4F); // ptr >= DATA_BASE (i32.ge_u)
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 7);
+        b.push(0x71); // ptr & 7
+        b.push(0x45); // == 0
+        b.push(0x71); // &&
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x3F);
+        b.push(0x00); // memory.size
+        b.push(0x41);
+        write_i32_leb(&mut b, 16);
+        b.push(0x74); // << 16
+        b.push(0x41);
+        write_i32_leb(&mut b, 32);
+        b.push(0x6B); // (memory.size << 16) - 32
+        b.push(0x4D); // ptr <= mem_bytes - 32 (i32.le_u)
+        b.push(0x71);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 4);
+        b.push(0x41);
+        write_i32_leb(&mut b, TAG_THUNK as i32);
+        b.push(0x46); // tag == TAG_THUNK
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 0);
+        b.push(0x10);
+        write_u32_leb(&mut b, force_idx);
+        b.push(0x22);
+        write_u32_leb(&mut b, 0);
+        b.push(0xA7);
+        b.push(0x22);
+        write_u32_leb(&mut b, 2);
+        b.push(0x45);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        if is_step {
+            b.push(0x21);
+            write_u32_leb(&mut b, 8);
+            emit_wrap_tramp_done(&mut b, rt, 8, 7);
+        }
+        b.push(0x0F);
+        b.push(0x0B);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
 
     // cap_count = [ptr+8], total_arity = [ptr+12]
     b.push(0x20);
@@ -2163,6 +4030,8 @@ struct WasmEmitEnv<'a> {
     extra_rt: ExtraRtFns,
     tail_mode: TailCallMode,
     metering_active: bool,
+    exc_active_gl: Option<u32>,
+    exc_val_gl: Option<u32>,
 }
 
 struct EmitCtx<'a> {
@@ -2179,6 +4048,8 @@ struct EmitCtx<'a> {
     extra_rt: ExtraRtFns,
     tail_mode: TailCallMode,
     metering_active: bool,
+    exc_active_gl: Option<u32>,
+    exc_val_gl: Option<u32>,
     vreg_types: &'a [ValType],
     vreg_to_local: BTreeMap<VReg, u32>,
     pc_local: u32,
@@ -2228,6 +4099,8 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         extra_rt: env.extra_rt,
         tail_mode: env.tail_mode,
         metering_active: env.metering_active,
+        exc_active_gl: env.exc_active_gl,
+        exc_val_gl: env.exc_val_gl,
         vreg_types: &func.vreg_types,
         vreg_to_local,
         pc_local,
@@ -2392,32 +4265,277 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
-        SsaInst::UnOp { dst, op, arg } => match op {
-            PrimOp::Neg => {
-                if ctx.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
-                    || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
-                {
-                    let neg_fn = ctx
+        SsaInst::ConstFloat { dst, bits } => {
+            b.push(0x42);
+            write_i64_leb(b, *bits as i64);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UnOp { dst, op, arg } => {
+            match op {
+                PrimOp::Neg => {
+                    if ctx.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                        || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
+                    {
+                        let neg_fn = ctx
+                            .extra_rt
+                            .exact_neg
+                            .ok_or_else(|| LowerError::new("missing exact_neg helper"))?;
+                        b.push(0x20);
+                        write_u32_leb(b, ctx.local_of(*arg));
+                        b.push(0x10);
+                        write_u32_leb(b, neg_fn);
+                    } else {
+                        b.push(0x42);
+                        write_i64_leb(b, 0);
+                        b.push(0x20);
+                        write_u32_leb(b, ctx.local_of(*arg));
+                        b.push(0x7D);
+                    }
+                }
+                PrimOp::BitNot => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x42);
+                    write_i64_leb(b, -1);
+                    b.push(0x85); // i64.xor
+                }
+                PrimOp::FNeg | PrimOp::FSqrt | PrimOp::FAbs | PrimOp::FRound32 => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xBF); // f64.reinterpret_i64
+                    match op {
+                        PrimOp::FNeg => b.push(0x9A),
+                        PrimOp::FAbs => b.push(0x99),
+                        PrimOp::FSqrt => b.push(0x9F),
+                        PrimOp::FRound32 => {
+                            b.push(0xB6); // f32.demote_f64
+                            b.push(0xBB); // f64.promote_f32
+                        }
+                        _ => unreachable!(),
+                    }
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+                PrimOp::IntToFloat => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xB9); // f64.convert_i64_s
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+                PrimOp::FloatToInt => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xBF); // f64.reinterpret_i64
+                    b.push(0xB0); // i64.trunc_f64_s
+                }
+                PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x22);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x45); // == 0
+                    b.push(0x04);
+                    b.push(VALTYPE_I64);
+                    b.push(0x42);
+                    write_i64_leb(b, 0);
+                    b.push(0x05);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x28); // i32.load
+                    write_u32_leb(b, 2);
+                    write_u32_leb(b, 8);
+                    b.push(0xAD); // i64.extend_i32_u
+                    b.push(0x0B);
+                }
+                PrimOp::RefNew => {
+                    let f = ctx
                         .extra_rt
-                        .exact_neg
-                        .ok_or_else(|| LowerError::new("missing exact_neg helper"))?;
+                        .ref_new
+                        .ok_or_else(|| LowerError::new("missing ref_new helper"))?;
                     b.push(0x20);
                     write_u32_leb(b, ctx.local_of(*arg));
                     b.push(0x10);
-                    write_u32_leb(b, neg_fn);
-                } else {
-                    b.push(0x42);
-                    write_i64_leb(b, 0);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::RefGet => {
+                    let f = ctx
+                        .extra_rt
+                        .ref_get
+                        .ok_or_else(|| LowerError::new("missing ref_get helper"))?;
                     b.push(0x20);
                     write_u32_leb(b, ctx.local_of(*arg));
-                    b.push(0x7D);
+                    b.push(0x10);
+                    write_u32_leb(b, f);
                 }
+                PrimOp::BytesNew => {
+                    let f = ctx
+                        .extra_rt
+                        .bytes_new
+                        .ok_or_else(|| LowerError::new("missing bytes_new helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::CharToStr => {
+                    let f = ctx
+                        .extra_rt
+                        .char_to_str
+                        .ok_or_else(|| LowerError::new("missing char_to_str helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::IntToStr => {
+                    let f = ctx
+                        .extra_rt
+                        .int_to_str
+                        .ok_or_else(|| LowerError::new("missing int_to_str helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                _ => return Err(LowerError::new("unsupported unary op")),
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::TriOp {
+            dst,
+            op,
+            arg0,
+            arg1,
+            arg2,
+        } => match op {
+            PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet => {
+                let f = match op {
+                    PrimOp::StrSlice => ctx
+                        .extra_rt
+                        .str_slice
+                        .ok_or_else(|| LowerError::new("missing str_slice helper"))?,
+                    PrimOp::ArraySet => ctx
+                        .extra_rt
+                        .array_set
+                        .ok_or_else(|| LowerError::new("missing array_set helper"))?,
+                    PrimOp::BytesSet => ctx
+                        .extra_rt
+                        .bytes_set
+                        .ok_or_else(|| LowerError::new("missing bytes_set helper"))?,
+                    _ => unreachable!(),
+                };
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg0));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg1));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg2));
+                b.push(0x10);
+                write_u32_leb(b, f);
                 b.push(0x21);
                 write_u32_leb(b, ctx.local_of(*dst));
             }
-            _ => return Err(LowerError::new("unsupported unary op")),
+            _ => return Err(LowerError::new("unsupported ternary op")),
         },
         SsaInst::BinOp { dst, op, lhs, rhs } => {
+            if matches!(op, PrimOp::UDiv | PrimOp::UMod) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x51); // i64.eq
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(if *op == PrimOp::UDiv { 0x80 } else { 0x82 });
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            if matches!(op, PrimOp::StrByteAt | PrimOp::BytesGet) {
+                // If s==0 || idx < 0 || idx >= [s+8] -> -1 else byte[s+16+idx]
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0xA7);
+                b.push(0x22);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x45);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x53); // idx < 0
+                b.push(0x72);
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, -1);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 8);
+                b.push(0xAD);
+                b.push(0x5A); // idx >= len
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, -1);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0xA7);
+                b.push(0x6A);
+                b.push(0x2D); // i32.load8_u
+                write_u32_leb(b, 0);
+                write_u32_leb(b, 16);
+                b.push(0xAD);
+                b.push(0x0B);
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            if matches!(op, PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet) {
+                let f = match op {
+                    PrimOp::RefSet => ctx
+                        .extra_rt
+                        .ref_set
+                        .ok_or_else(|| LowerError::new("missing ref_set helper"))?,
+                    PrimOp::ArrayNew => ctx
+                        .extra_rt
+                        .array_new
+                        .ok_or_else(|| LowerError::new("missing array_new helper"))?,
+                    PrimOp::ArrayGet => ctx
+                        .extra_rt
+                        .array_get
+                        .ok_or_else(|| LowerError::new("missing array_get helper"))?,
+                    _ => unreachable!(),
+                };
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x10);
+                write_u32_leb(b, f);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
             let is_exact = (ctx.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
                 || ctx.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
                 || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
@@ -2529,7 +4647,74 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     b.push(0x10);
                     write_u32_leb(b, ctx.rt.str_eq);
                 }
-                PrimOp::Neg => return Err(LowerError::new("neg in binop")),
+                PrimOp::BitAnd => b.push(0x83),
+                PrimOp::BitOr => b.push(0x84),
+                PrimOp::BitXor => b.push(0x85),
+                PrimOp::Shl => b.push(0x86),
+                PrimOp::AShr => b.push(0x87),
+                PrimOp::LShr => b.push(0x88),
+                PrimOp::ULt => {
+                    b.push(0x54);
+                    b.push(0xAC);
+                }
+                PrimOp::ULe => {
+                    b.push(0x58);
+                    b.push(0xAC);
+                }
+                PrimOp::UGt => {
+                    b.push(0x56);
+                    b.push(0xAC);
+                }
+                PrimOp::UGe => {
+                    b.push(0x5A);
+                    b.push(0xAC);
+                }
+                PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv => {
+                    // Convert both i64 bit operands on stack to f64 via drop+repush or scratch:
+                    // Pop rhs/lhs? Wait: rhs is on top of stack; simplest is emit clean local reloads!
+                    b.push(0x1A); // drop rhs
+                    b.push(0x1A); // drop lhs
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*lhs));
+                    b.push(0xBF);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*rhs));
+                    b.push(0xBF);
+                    b.push(match op {
+                        PrimOp::FAdd => 0xA0,
+                        PrimOp::FSub => 0xA1,
+                        PrimOp::FMul => 0xA2,
+                        PrimOp::FDiv => 0xA3,
+                        _ => unreachable!(),
+                    });
+                    b.push(0xBD);
+                }
+                PrimOp::FEq
+                | PrimOp::FNe
+                | PrimOp::FLt
+                | PrimOp::FLe
+                | PrimOp::FGt
+                | PrimOp::FGe => {
+                    b.push(0x1A);
+                    b.push(0x1A);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*lhs));
+                    b.push(0xBF);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*rhs));
+                    b.push(0xBF);
+                    b.push(match op {
+                        PrimOp::FEq => 0x61,
+                        PrimOp::FNe => 0x62,
+                        PrimOp::FLt => 0x63,
+                        PrimOp::FGt => 0x64,
+                        PrimOp::FLe => 0x65,
+                        PrimOp::FGe => 0x66,
+                        _ => unreachable!(),
+                    });
+                    b.push(0xAC);
+                }
+                _ => return Err(LowerError::new("unsupported binary op")),
             }
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
@@ -2768,6 +4953,122 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0xAD);
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::AllocThunk {
+            dst,
+            closure,
+            result_traced,
+        } => {
+            // 32-byte layout: [0: rc=1, 4: TAG_THUNK, 8: UNFORCED(0), 12: ptr_mask=1, 16: closure, 24: eval_mask]
+            b.push(0x41);
+            write_i32_leb(b, 32);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_THUNK as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*closure));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x42);
+            write_i64_leb(b, if *result_traced { 2 } else { 0 });
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 24);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::Force { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            if ctx.vreg_types.get(*src).copied() != Some(ValType::Scalar)
+                && let Some(force_fn) = ctx.extra_rt.force
+            {
+                b.push(0x10);
+                write_u32_leb(b, force_fn);
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ExcThrow { val } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            let ev = ctx
+                .exc_val_gl
+                .ok_or_else(|| LowerError::new("missing exc_val global"))?;
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            b.push(0x24);
+            write_u32_leb(b, ev);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x24);
+            write_u32_leb(b, ea);
+        }
+        SsaInst::ExcCheck { dst } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            b.push(0x23);
+            write_u32_leb(b, ea);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ExcTake { dst } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            let ev = ctx
+                .exc_val_gl
+                .ok_or_else(|| LowerError::new("missing exc_val global"))?;
+            b.push(0x41);
+            write_i32_leb(b, 0);
+            b.push(0x24);
+            write_u32_leb(b, ea);
+            b.push(0x23);
+            write_u32_leb(b, ev);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x24);
+            write_u32_leb(b, ev);
         }
         SsaInst::ClosureFlags { dst, closure } => {
             b.push(0x20);
@@ -3171,9 +5472,10 @@ enum EntrySink {
     },
 }
 
-fn build_wasip1_start(main_fn: Option<u32>) -> Vec<u8> {
+fn build_wasip1_start(main_fn: Option<u32>, exc_active_gl: Option<u32>) -> Vec<u8> {
     build_entry_func(
         main_fn,
+        exc_active_gl,
         EntrySink::WasiP1 {
             fd_write: 0,
             proc_exit: 1,
@@ -3181,9 +5483,10 @@ fn build_wasip1_start(main_fn: Option<u32>) -> Vec<u8> {
     )
 }
 
-fn build_wasip2_run(main_fn: Option<u32>) -> Vec<u8> {
+fn build_wasip2_run(main_fn: Option<u32>, exc_active_gl: Option<u32>) -> Vec<u8> {
     build_entry_func(
         main_fn,
+        exc_active_gl,
         EntrySink::Component {
             get_stdout: 0,
             write_flush: 1,
@@ -3192,7 +5495,7 @@ fn build_wasip2_run(main_fn: Option<u32>) -> Vec<u8> {
     )
 }
 
-fn build_entry_func(main_fn: Option<u32>, sink: EntrySink) -> Vec<u8> {
+fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: EntrySink) -> Vec<u8> {
     // locals: 0=val(i64), 1=u(i64), 2=ptr(i32), 3=len(i32), 4=is_neg(i32), 5=pos(i32), 6=stream(i32)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 2);
@@ -3213,6 +5516,15 @@ fn build_entry_func(main_fn: Option<u32>, sink: EntrySink) -> Vec<u8> {
         write_u32_leb(&mut b, main_idx);
         b.push(0x21);
         write_u32_leb(&mut b, 0);
+
+        if let Some(ea) = exc_active_gl {
+            b.push(0x23);
+            write_u32_leb(&mut b, ea);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x00); // unreachable trap on uncaught exception
+            b.push(0x0B);
+        }
 
         // Check whether val is an aligned heap TAG_STRING pointer.
         b.push(0x20);

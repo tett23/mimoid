@@ -1,7 +1,10 @@
 use mimoid::frontend_ir::MCORE_BIN_MAGIC;
 #[cfg(feature = "emet-frontend")]
 use mimoid::json::{JsonValue, parse_json};
-use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_binary};
+use mimoid::{
+    CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_mcore_binaries,
+    compile_mcore_binary, link_mcore_binaries,
+};
 #[cfg(feature = "emet-frontend")]
 use mimoid::{ast, compile_ast_json, compile_modules, emet};
 #[cfg(feature = "emet-frontend")]
@@ -64,7 +67,7 @@ impl Drop for TempObjGuard {
 
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
     );
     process::exit(2);
 }
@@ -78,6 +81,7 @@ fn main() {
 
     match args[1].as_str() {
         "compile" => run_compile(&args[2..]),
+        "link" => run_link(&args[2..]),
         "lower-emet" => run_lower_emet(&args[2..]),
         _ => print_usage_and_exit(),
     }
@@ -203,12 +207,58 @@ fn run_lower_emet(args: &[String]) {
     }
 }
 
+fn run_link(args: &[String]) {
+    let mut input_paths: Vec<String> = Vec::new();
+    let mut output_path: Option<String> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" => {
+                i += 1;
+                output_path = Some(req_arg(args, i, "-o"));
+            }
+            path => input_paths.push(path.to_owned()),
+        }
+        i += 1;
+    }
+    if input_paths.is_empty() {
+        eprintln!("mimoid link: missing input .mcor path(s)");
+        process::exit(2);
+    }
+    let Some(out_path) = output_path else {
+        eprintln!("mimoid link: missing -o <out>");
+        process::exit(2);
+    };
+    let mut buffers = Vec::with_capacity(input_paths.len());
+    for p in &input_paths {
+        buffers.push(read_input_bytes(p));
+    }
+    let slices: Vec<&[u8]> = buffers.iter().map(Vec::as_slice).collect();
+    let out_bytes = match link_mcore_binaries(&slices) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("mimoid: link error: {e}");
+            process::exit(1);
+        }
+    };
+    if out_path == "-" {
+        if let Err(e) = io::stdout().write_all(&out_bytes) {
+            eprintln!("mimoid: failed to write stdout: {e}");
+            process::exit(1);
+        }
+    } else if let Err(e) = fs::write(&out_path, &out_bytes) {
+        eprintln!("mimoid: failed to write '{out_path}': {e}");
+        process::exit(1);
+    }
+}
+
 fn run_compile(args: &[String]) {
     let mut input_path: Option<String> = None;
     let mut output_path: Option<String> = None;
     let mut source_path: Option<String> = None;
     let mut parser_path: Option<String> = None;
     let mut input_format = InputFormat::Auto;
+    let mut link_mcors: Vec<String> = Vec::new();
     let mut linker_mode = LinkerMode::Internal;
     let mut link_inputs: Vec<String> = Vec::new();
     let mut link_args: Vec<String> = Vec::new();
@@ -288,6 +338,10 @@ fn run_compile(args: &[String]) {
             "--mimoid-link" => {
                 i += 1;
                 mimoid_link_path = Some(PathBuf::from(req_arg(args, i, "--mimoid-link")));
+            }
+            "--link-mcor" => {
+                i += 1;
+                link_mcors.push(req_arg(args, i, "--link-mcor"));
             }
             "--dump-mcore" => dump_mcore = true,
             "--dump-mssa" => dump_mssa = true,
@@ -488,15 +542,40 @@ fn run_compile(args: &[String]) {
     };
 
     let compiled = match resolved {
-        ResolvedInput::McoreBinary => match compile_mcore_binary(&input_bytes, &effective_opts) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("mimoid: compile error: {e}");
-                process::exit(1);
+        ResolvedInput::McoreBinary => {
+            if link_mcors.is_empty() {
+                match compile_mcore_binary(&input_bytes, &effective_opts) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("mimoid: compile error: {e}");
+                        process::exit(1);
+                    }
+                }
+            } else {
+                let mut extra_bufs = Vec::with_capacity(link_mcors.len());
+                for p in &link_mcors {
+                    extra_bufs.push(read_input_bytes(p));
+                }
+                let mut all_slices: Vec<&[u8]> = Vec::with_capacity(1 + extra_bufs.len());
+                all_slices.push(&input_bytes);
+                for b in &extra_bufs {
+                    all_slices.push(b);
+                }
+                match compile_mcore_binaries(&all_slices, &effective_opts) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("mimoid: compile error: {e}");
+                        process::exit(1);
+                    }
+                }
             }
-        },
+        }
         #[cfg(feature = "emet-frontend")]
         ResolvedInput::AstJson(json) => {
+            if !link_mcors.is_empty() {
+                eprintln!("mimoid: --link-mcor requires MCOR binary primary input");
+                process::exit(2);
+            }
             if let (Some(src), Some(parser)) = (source_path.as_deref(), parser_path.as_deref()) {
                 match compile_with_imports(
                     &json,

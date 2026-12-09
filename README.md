@@ -10,7 +10,7 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) with optimization (`mCore`, `mSSA`), automatic CPS and trampoline fallback, deterministic fuel and depth metering, library emit modes, extended Emet support, and `mcore-ir v1/v2` (`MCOR`) input across all seven Tier-1 targets.
+`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) with optimization (`mCore`, `mSSA`), automatic CPS and trampoline fallback, general `LetRec` and updatable thunks (`TAG_THUNK`), unboxed `Float64`/bitwise/string/mutable primitives, `While`/`Throw`/`TryCatch`, deterministic fuel and depth metering, library emit modes, multi-module `MCOR` static linking (`mimoid link`, `--link-mcor`), extended Emet support, and `mcore-ir v1/v2` (`MCOR`) input across all seven Tier-1 targets.
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
 - [Current specification](docs/specifications.md) (in Japanese)
@@ -26,14 +26,14 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Experimental evaluation of IR design, optimizations, and using mold as a library](docs/research/ir-optimization-and-mold-evaluation.md) (in Japanese)
 - [Catalog of unneeded LLVM IR elements and required mimoid-specific optimizations](docs/research/llvm-ir-unneeded-elements.md) (in Japanese)
 - [Summary of mimoid design principles, IR inventory, implemented optimizations, and advantages over LLVM](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md) (in Japanese)
+- [Pass-rate report for the six-language E2E benchmark and OSS workloads](docs/research/six-language-e2e-pass-rates.md) (in Japanese)
 
 ## Target Languages and Approach
 
-The initial target languages are:
+The verified target languages are:
 
 - Emet (the functional language inside [tett23/golem](https://github.com/tett23/golem))
-- Haskell
-- Scala
+- Haskell, Scala 3, OCaml 5, F# 8, Koka 3, and Idris 2 (E2E verified via `MCOR` static linking; see [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md))
 
 For these languages, `mimoid` weakens support for mutability to maximize guarantees of purity and immutability, aiming for faster execution by reducing unnecessary branches and speculative execution.
 
@@ -63,7 +63,7 @@ The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budget
 
 Build and run tests with Cargo, or build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
-Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `compile_mcore_binary`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
+Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, statically link multiple `MCOR` modules via `mimoid link` or `mimoid compile --link-mcor`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `link_frontend_modules`, `link_mcore_binaries`, `compile_mcore_binary`, `compile_mcore_binaries`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
 While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.
 
 ```sh
