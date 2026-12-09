@@ -63,13 +63,15 @@ impl JsonValue {
     }
 }
 
+pub const JSON_MAX_DEPTH: usize = 512;
+
 pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
     };
     parser.skip_ws();
-    let val = parser.parse_value()?;
+    let val = parser.parse_value(0)?;
     parser.skip_ws();
     if parser.pos != parser.bytes.len() {
         return Err(parser.err("trailing characters after JSON value"));
@@ -121,7 +123,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_value(&mut self) -> Result<JsonValue, JsonError> {
+    fn parse_value(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
         self.skip_ws();
         match self.peek() {
             Some(b'n') => {
@@ -137,8 +139,8 @@ impl<'a> Parser<'a> {
                 Ok(JsonValue::Bool(false))
             }
             Some(b'"') => Ok(JsonValue::Str(self.parse_string()?)),
-            Some(b'[') => self.parse_array(),
-            Some(b'{') => self.parse_object(),
+            Some(b'[') => self.parse_array(depth),
+            Some(b'{') => self.parse_object(depth),
             Some(b'-' | b'0'..=b'9') => self.parse_number(),
             Some(b) => Err(self.err(format!("unexpected byte '{}'", b as char))),
             None => Err(self.err("unexpected EOF")),
@@ -272,7 +274,13 @@ impl<'a> Parser<'a> {
         Ok(JsonValue::Num(s.to_owned()))
     }
 
-    fn parse_array(&mut self) -> Result<JsonValue, JsonError> {
+    fn parse_array(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        let next_depth = depth + 1;
+        if next_depth > JSON_MAX_DEPTH {
+            return Err(self.err(format!(
+                "JSON nesting depth exceeds maximum {JSON_MAX_DEPTH}"
+            )));
+        }
         self.expect(b'[')?;
         self.skip_ws();
         let mut items = Vec::new();
@@ -281,7 +289,7 @@ impl<'a> Parser<'a> {
             return Ok(JsonValue::Array(items));
         }
         loop {
-            items.push(self.parse_value()?);
+            items.push(self.parse_value(next_depth)?);
             self.skip_ws();
             match self.next() {
                 Some(b',') => continue,
@@ -291,7 +299,13 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_object(&mut self) -> Result<JsonValue, JsonError> {
+    fn parse_object(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        let next_depth = depth + 1;
+        if next_depth > JSON_MAX_DEPTH {
+            return Err(self.err(format!(
+                "JSON nesting depth exceeds maximum {JSON_MAX_DEPTH}"
+            )));
+        }
         self.expect(b'{')?;
         self.skip_ws();
         let mut fields = Vec::new();
@@ -304,7 +318,7 @@ impl<'a> Parser<'a> {
             let key = self.parse_string()?;
             self.skip_ws();
             self.expect(b':')?;
-            let val = self.parse_value()?;
+            let val = self.parse_value(next_depth)?;
             fields.push((key, val));
             self.skip_ws();
             match self.next() {

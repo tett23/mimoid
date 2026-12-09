@@ -57,6 +57,7 @@ while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
     README | README.* | CONTRIBUTING | CONTRIBUTING.* | LICENSE | LICENSE.*) ;;
     docs/?*) ;;
+    fuzz/?*) ;;
     languages/*/README | languages/*/README.* | languages/*/docs/?* | languages/*/*.md) ;;
     languages/common/?*)
       mark_all_languages

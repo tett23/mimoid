@@ -58,20 +58,22 @@ git config core.hooksPath .githooks
 ```
 
 The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified.
-CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, running `changes`, `rust`, and `languages` jobs verified by the `ci` gate) and skips both `rust` and `languages` build/test jobs when changes touch only non-build documentation files (under `docs/`, root documentation files, or top-level `README*`/`*.md`/`docs/` inside `languages/*/`); non-doc changes isolated to specific `languages/<lang>/` crates test only those crates without triggering untouched languages or the root `rust` job.
+CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, running `changes`, `rust`, and `languages` jobs verified by the `ci` gate) and skips both `rust` and `languages` build/test jobs when changes touch only non-build documentation files (under `docs/`, root documentation files, or top-level `README*`/`*.md`/`docs/` inside `languages/*/`) or the independent `fuzz/` crate; non-doc changes isolated to specific `languages/<lang>/` crates test only those crates without triggering untouched languages or the root `rust` job.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
-Build and run tests with Cargo, build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`, or build the six standalone `libpeghs`-based language compilers under `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` via `sh scripts/build-languages.sh`.
+Build and run tests with Cargo, build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`, build the six standalone `libpeghs`-based language compilers under `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` via `sh scripts/build-languages.sh`, or run coverage-guided fuzzing in the isolated `fuzz/` package via `sh scripts/fuzz.sh --smoke 5`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
 Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, statically link multiple `MCOR` modules via `mimoid link` or `mimoid compile --link-mcor`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `link_frontend_modules`, `link_mcore_binaries`, `compile_mcore_binary`, `compile_mcore_binaries`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
 While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.
 
 ```sh
 cargo test --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016
+cargo test --locked --all-features --all-targets
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
+sh scripts/fuzz.sh --smoke 5
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
