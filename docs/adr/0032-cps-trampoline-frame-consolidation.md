@@ -1,6 +1,6 @@
 # ADR 0032: CPS トランポリン継続表現と引数パックの統合による確保回数とコードサイズ削減
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

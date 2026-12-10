@@ -14,7 +14,7 @@ use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
     BlockId, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BYTEARRAY,
     TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    TAG_TRAMP_PACK, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
+    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::sym::SymTable;
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -521,7 +521,8 @@ pub fn emit_aarch64_program_with_options(
     opts: &CompileOptions,
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
-    let rodata = RodataPool::collect(program);
+    let fn_lookup = NativeFuncLookup::from_program(program);
+    let rodata = RodataPool::collect(program, &fn_lookup);
     let mut asm = ArmAsm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -539,8 +540,6 @@ pub fn emit_aarch64_program_with_options(
         })
     });
     let host_indices = collect_host_indices(program);
-
-    let fn_lookup = NativeFuncLookup::from_program(program);
 
     let sym_name = |name: &str| -> String {
         match os {
@@ -574,6 +573,7 @@ pub fn emit_aarch64_program_with_options(
         has_thunks,
         !host_indices.is_empty(),
         &fn_lookup.adapter_funcs,
+        !fn_lookup.bounce_adapter_funcs.is_empty(),
         &user_sym,
     )?;
 
@@ -597,7 +597,7 @@ pub fn emit_aarch64_program_with_options(
         emit_ssa_func(&mut asm, func, &emit_env)?;
     }
 
-    // Emit closure adapters and dispatcher.
+    // Emit closure and bounce adapters and dispatchers.
     for (idx, func) in fn_lookup.adapter_funcs.iter().enumerate() {
         symbols.push(NativeSymbol {
             name: format!("__mimoid_adapter_{idx}"),
@@ -612,6 +612,22 @@ pub fn emit_aarch64_program_with_options(
         is_global: false,
     });
     emit_closure_dispatch(&mut asm, fn_lookup.adapter_funcs.len());
+    if !fn_lookup.bounce_adapter_funcs.is_empty() {
+        for (idx, func) in fn_lookup.bounce_adapter_funcs.iter().enumerate() {
+            symbols.push(NativeSymbol {
+                name: format!("__mimoid_bounce_adapter_{idx}"),
+                offset: asm.pos(),
+                is_global: false,
+            });
+            emit_bounce_adapter(&mut asm, func, &user_sym(&func.name));
+        }
+        symbols.push(NativeSymbol {
+            name: "__mimoid_apply_bounce".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_bounce_dispatch(&mut asm, fn_lookup.bounce_adapter_funcs.len());
+    }
 
     // Emit standalone executable entrypoint if requested.
     let mut extern_imports = Vec::new();
@@ -698,6 +714,7 @@ fn emit_rt_helpers<F>(
     has_thunks: bool,
     has_host_calls: bool,
     _adapter_funcs: &[&SsaFunc],
+    has_bounces: bool,
     _user_sym: &F,
 ) -> Result<(), LowerError>
 where
@@ -1001,6 +1018,11 @@ where
         asm.mov_imm64(T2, u64::from(TAG_CLOSURE));
         asm.cmp_reg(T1, T2);
         asm.b_cond_label(Cond::Eq, do_free);
+        if has_bounces {
+            asm.mov_imm64(T2, u64::from(TAG_TRAMP_MORE));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Eq, do_free);
+        }
         if has_mut_ops {
             asm.mov_imm64(T2, u64::from(TAG_MUTARRAY));
             asm.cmp_reg(T1, T2);
@@ -1532,6 +1554,10 @@ where
     asm.cmp_imm12(T3, 0);
     let step_val_call = asm.new_label();
     asm.b_cond_label(Cond::Lt, step_val_call);
+    if has_bounces {
+        asm.mov_imm64(T0, 0x3FFF_FFFF);
+        asm.and_reg(T3, T3, T0);
+    }
     asm.mov_reg(2, 1);
     asm.mov_reg(1, 0);
     asm.mov_reg(0, T3);
@@ -2915,15 +2941,95 @@ fn emit_exact_int_arm_helpers(
 fn emit_closure_adapter(asm: &mut ArmAsm, target: &SsaFunc, target_sym: &str) {
     // fn(clo: x0, arg: x1) -> i64
     let arity = target.params.len();
-    asm.mov_reg(T0, 0); // clo
-    asm.mov_reg(T1, 1); // new arg
-    for i in 0..arity.saturating_sub(1).min(8) {
-        asm.ldr_base(i as u8, T0, 24 + i * 8);
+    if arity <= 8 {
+        asm.mov_reg(T0, 0); // clo
+        asm.mov_reg(T1, 1); // new arg
+        for i in 0..arity.saturating_sub(1) {
+            asm.ldr_base(i as u8, T0, 24 + i * 8);
+        }
+        if arity >= 1 {
+            asm.mov_reg((arity - 1) as u8, T1);
+        }
+        asm.b_sym(target_sym);
+    } else {
+        let extra = arity - 8;
+        let frame = ((extra * 8) + 15) & !15;
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(frame as u32);
+        asm.mov_reg(T0, 0);
+        asm.mov_reg(T1, 1);
+        for i in 0..8 {
+            asm.ldr_base(i as u8, T0, 24 + i * 8);
+        }
+        for i in 8..(arity - 1) {
+            asm.ldr_base(T2, T0, 24 + i * 8);
+            asm.str_sp_off(T2, (i - 8) * 8);
+        }
+        asm.str_sp_off(T1, (arity - 1 - 8) * 8);
+        asm.bl_sym(target_sym);
+        asm.ldp_fp_lr_post();
+        asm.ret();
     }
-    if arity - 1 < 8 {
-        asm.mov_reg((arity - 1) as u8, T1);
+}
+
+fn emit_bounce_adapter(asm: &mut ArmAsm, target: &SsaFunc, target_sym: &str) {
+    // fn(bounce: x0) -> i64
+    let arity = target.params.len();
+    if arity == 0 {
+        asm.b_sym(target_sym);
+    } else if arity <= 8 {
+        asm.mov_reg(T0, 0);
+        for i in 0..arity {
+            asm.ldr_base(i as u8, T0, 24 + i * 8);
+        }
+        asm.b_sym(target_sym);
+    } else {
+        let extra = arity - 8;
+        let frame = ((extra * 8) + 15) & !15;
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(frame as u32);
+        asm.mov_reg(T0, 0);
+        for i in 0..8 {
+            asm.ldr_base(i as u8, T0, 24 + i * 8);
+        }
+        for i in 8..arity {
+            asm.ldr_base(T2, T0, 24 + i * 8);
+            asm.str_sp_off(T2, (i - 8) * 8);
+        }
+        asm.bl_sym(target_sym);
+        asm.ldp_fp_lr_post();
+        asm.ret();
     }
-    asm.b_sym(target_sym);
+}
+
+fn emit_bounce_dispatch(asm: &mut ArmAsm, count: usize) {
+    // fn(bounce: x0) -> i64
+    if count == 0 {
+        asm.mov_imm64(0, 0);
+        asm.ret();
+        return;
+    }
+    let invalid = asm.new_label();
+    let table = asm.new_label();
+    asm.cbz_label(0, invalid);
+    asm.ldrw_base(T0, 0, 16);
+    if count <= 4095 {
+        asm.cmp_imm12(T0, count as u32);
+    } else {
+        asm.mov_imm64(T1, count as u64);
+        asm.cmp_reg(T0, T1);
+    }
+    asm.b_cond_label(Cond::Cs, invalid);
+    asm.adr(T1, table);
+    asm.add_reg_lsl(T1, T1, T0, 2);
+    asm.br_reg(T1);
+    asm.bind(invalid);
+    asm.mov_imm64(0, 0);
+    asm.ret();
+    asm.bind(table);
+    for idx in 0..count {
+        asm.b_sym(&format!("__mimoid_bounce_adapter_{idx}"));
+    }
 }
 
 fn emit_closure_dispatch(asm: &mut ArmAsm, count: usize) {
@@ -4154,13 +4260,63 @@ where
             func,
             captures,
         } => {
+            if captures.is_empty()
+                && let Some(off) = env.rodata.closure_offsets.get(func)
+            {
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, T0);
+                asm.adrp_add(rd, RelocTarget::Rodata(*off));
+                store_loc(asm, dl, rd, slot_off);
+            } else {
+                let meta = env
+                    .fn_lookup
+                    .get(func)
+                    .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+                let fn_id = meta
+                    .adapter_idx
+                    .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+                let total_arity = meta.arity;
+                asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
+                asm.bl_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.cbz_label(0, bail);
+                }
+                asm.mov_imm64(T0, 1);
+                asm.strw_base(T0, 0, 0);
+                asm.mov_imm64(T0, u64::from(TAG_CLOSURE));
+                asm.strw_base(T0, 0, 4);
+                asm.mov_imm64(T0, captures.len() as u64);
+                asm.strw_base(T0, 0, 8);
+                asm.mov_imm64(T0, total_arity as u64);
+                asm.strw_base(T0, 0, 12);
+                asm.mov_imm64(T0, fn_id as u64);
+                asm.strw_base(T0, 0, 16);
+                let step_id = if func.starts_with("__tramp_k_") && meta.step_id >= 0 {
+                    meta.step_id | 0x4000_0000
+                } else {
+                    meta.step_id
+                };
+                asm.mov_imm64(T0, step_id as i64 as u64);
+                asm.strw_base(T0, 0, 20);
+                for (i, c) in captures.iter().enumerate() {
+                    let rc = load_loc(asm, loc_of(*c), T0, slot_off);
+                    asm.str_base(rc, 0, 24 + i * 8);
+                }
+                store_loc(asm, loc_of(*dst), 0, slot_off);
+            }
+        }
+        SsaInst::MakeBounceClosure {
+            dst,
+            func,
+            captures,
+        } => {
             let meta = env
                 .fn_lookup
                 .get(func)
-                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-            let fn_id = meta
-                .adapter_idx
-                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+            let bounce_id = meta
+                .bounce_adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
             let total_arity = meta.arity;
             asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
@@ -4169,16 +4325,15 @@ where
             }
             asm.mov_imm64(T0, 1);
             asm.strw_base(T0, 0, 0);
-            asm.mov_imm64(T0, u64::from(TAG_CLOSURE));
+            asm.mov_imm64(T0, u64::from(TAG_TRAMP_MORE));
             asm.strw_base(T0, 0, 4);
             asm.mov_imm64(T0, captures.len() as u64);
             asm.strw_base(T0, 0, 8);
             asm.mov_imm64(T0, total_arity as u64);
             asm.strw_base(T0, 0, 12);
-            asm.mov_imm64(T0, fn_id as u64);
+            asm.mov_imm64(T0, bounce_id as u64);
             asm.strw_base(T0, 0, 16);
-            let step_id = meta.step_id;
-            asm.mov_imm64(T0, step_id as i64 as u64);
+            asm.mov_imm64(T0, (-1_i64) as u64);
             asm.strw_base(T0, 0, 20);
             for (i, c) in captures.iter().enumerate() {
                 let rc = load_loc(asm, loc_of(*c), T0, slot_off);
@@ -4291,6 +4446,24 @@ where
                 }
             }
             emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_off, true);
+            if env.metering_active {
+                asm.bl_sym("__mimoid_leave_depth");
+                emit_err_check(asm);
+            }
+        }
+        SsaInst::ApplyBounce { dst, bounce } => {
+            if env.metering_active {
+                asm.bl_sym("__mimoid_enter_depth");
+                if let Some(bail) = bail_label {
+                    asm.cbnz_label(0, bail);
+                }
+            }
+            let rb = load_loc(asm, loc_of(*bounce), 0, slot_off);
+            if rb != 0 {
+                asm.mov_reg(0, rb);
+            }
+            asm.bl_sym("__mimoid_apply_bounce");
+            store_loc(asm, loc_of(*dst), 0, slot_off);
             if env.metering_active {
                 asm.bl_sym("__mimoid_leave_depth");
                 emit_err_check(asm);
@@ -4529,7 +4702,7 @@ fn emit_init_con_fields<L: Fn(VReg) -> RegLoc>(
     asm.mov_imm64(T0, fields.len() as u64);
     asm.strw_base(T0, 0, 8);
     let mut ptr_mask: u32 = 0;
-    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE && tag != TAG_TRAMP_PACK {
+    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE {
         for (idx, f) in fields.iter().enumerate() {
             if idx < 32
                 && func

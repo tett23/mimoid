@@ -6,8 +6,8 @@ use mimoid::mcore::{
     elaborate_and_optimize,
 };
 use mimoid::mssa::{
-    SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    TAG_TRAMP_PACK, infer_vreg_types, lower_to_ssa, lower_trampolines,
+    SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_TRAMP_DONE, infer_vreg_types,
+    lower_to_ssa, lower_trampolines,
 };
 use mimoid::native::aarch64::emit_aarch64_program;
 use mimoid::native::elf::emit_elf_obj;
@@ -406,34 +406,33 @@ fn adr0009_i2_tramp_pack_tag_and_ptr_mask() {
         &mut stats,
     );
 
-    let mut saw_tramp_pack = false;
+    let mut saw_make_bounce = false;
+    let mut saw_apply_bounce = false;
     let mut saw_tramp_done = false;
-    let mut saw_tramp_more = false;
     let mut saw_drop = false;
     for f in &ssa.funcs {
-        let mut pack_tags: BTreeMap<usize, u32> = BTreeMap::new();
+        assert!(
+            !f.name.ends_with("__tramp_thunk"),
+            "ADR 0032 consolidated trampolines must not emit __tramp_thunk: {}",
+            f.name
+        );
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::AllocCon { dst, tag, .. } = inst {
-                    pack_tags.insert(*dst, *tag);
-                    if *tag == TAG_TRAMP_PACK {
-                        saw_tramp_pack = true;
-                    } else if *tag == TAG_TRAMP_DONE {
-                        saw_tramp_done = true;
-                    } else if *tag == TAG_TRAMP_MORE {
-                        saw_tramp_more = true;
-                    }
-                }
-                if let SsaInst::MakeClosure { func, captures, .. } = inst
-                    && (func.ends_with("__tramp_thunk") || func.starts_with("__tramp_apply_step_"))
+                if let SsaInst::AllocCon { tag, .. } = inst
+                    && *tag == TAG_TRAMP_DONE
                 {
-                    assert_eq!(captures.len(), 1);
-                    assert_eq!(
-                        pack_tags.get(&captures[0]).copied(),
-                        Some(TAG_TRAMP_PACK),
-                        "trampoline pack in {} must use TAG_TRAMP_PACK",
+                    saw_tramp_done = true;
+                }
+                if let SsaInst::MakeBounceClosure { func, .. } = inst {
+                    saw_make_bounce = true;
+                    assert!(
+                        func.ends_with("__tramp_step") || func.starts_with("__tramp_apply_step_"),
+                        "unexpected MakeBounceClosure target in {}: {func}",
                         f.name
                     );
+                }
+                if matches!(inst, SsaInst::ApplyBounce { .. }) {
+                    saw_apply_bounce = true;
                 }
                 if matches!(inst, SsaInst::Drop { .. }) {
                     saw_drop = true;
@@ -441,9 +440,9 @@ fn adr0009_i2_tramp_pack_tag_and_ptr_mask() {
             }
         }
     }
-    assert!(saw_tramp_pack);
+    assert!(saw_make_bounce);
+    assert!(saw_apply_bounce);
     assert!(saw_tramp_done);
-    assert!(saw_tramp_more);
     assert!(saw_drop);
     assert!(stats.rc_drops_emitted > 0);
 
