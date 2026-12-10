@@ -1,0 +1,530 @@
+//! Dependency-free string interning (`SymTable`), dense symbol maps, and `BitSet`.
+
+/// Dense 32-bit symbol identifier allocated sequentially by [`SymTable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SymId(pub u32);
+
+impl SymId {
+    /// Returns the zero-based index as `usize`.
+    #[inline]
+    #[must_use]
+    pub const fn as_usize(self) -> usize {
+        self.0 as usize
+    }
+}
+
+/// Computes the 32-bit FNV-1a hash of `s`.
+#[inline]
+#[must_use]
+pub fn fnv1a_32(s: &str) -> u32 {
+    let mut h = 0x811c_9dc5u32;
+    for &b in s.as_bytes() {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SymSlot {
+    hash: u32,
+    id_plus_1: u32,
+}
+
+impl SymSlot {
+    const EMPTY: Self = Self {
+        hash: 0,
+        id_plus_1: 0,
+    };
+}
+
+/// Open-addressing FNV-1a string interner backed by a contiguous `Vec<String>` arena.
+#[derive(Debug, Clone, Default)]
+pub struct SymTable {
+    names: Vec<String>,
+    slots: Vec<SymSlot>,
+}
+
+impl SymTable {
+    /// Creates an empty symbol table without initial allocation.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+
+    /// Creates a symbol table pre-sized for at least `cap` distinct symbols.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        if cap == 0 {
+            return Self::new();
+        }
+        let slot_cap = ((cap.saturating_mul(10) / 7) + 1)
+            .max(16)
+            .next_power_of_two();
+        Self {
+            names: Vec::with_capacity(cap),
+            slots: vec![SymSlot::EMPTY; slot_cap],
+        }
+    }
+
+    /// Returns the number of interned symbols.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Returns `true` if no symbols have been interned.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// Clears all interned symbols while retaining allocated backing buffers.
+    pub fn clear(&mut self) {
+        self.names.clear();
+        self.slots.fill(SymSlot::EMPTY);
+    }
+
+    /// Returns the [`SymId`] for `s` if already interned.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, s: &str) -> Option<SymId> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let hash = fnv1a_32(s);
+        self.probe(hash, s).ok()
+    }
+
+    /// Resolves `id` back to its interned string slice.
+    #[inline]
+    #[must_use]
+    pub fn resolve(&self, id: SymId) -> &str {
+        &self.names[id.0 as usize]
+    }
+
+    /// Interns `s`, allocating a fresh [`SymId`] if not already present.
+    pub fn intern(&mut self, s: &str) -> SymId {
+        let hash = fnv1a_32(s);
+        if !self.slots.is_empty()
+            && let Ok(id) = self.probe(hash, s)
+        {
+            return id;
+        }
+        self.insert_new(hash, s.to_owned())
+    }
+
+    /// Interns an owned `String`, avoiding a copy if `s` is not yet present.
+    pub fn intern_owned(&mut self, s: String) -> SymId {
+        let hash = fnv1a_32(&s);
+        if !self.slots.is_empty()
+            && let Ok(id) = self.probe(hash, &s)
+        {
+            return id;
+        }
+        self.insert_new(hash, s)
+    }
+
+    #[inline]
+    fn probe(&self, hash: u32, s: &str) -> Result<SymId, usize> {
+        let mask = self.slots.len() - 1;
+        let mut idx = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot.id_plus_1 == 0 {
+                return Err(idx);
+            }
+            if slot.hash == hash {
+                let id = slot.id_plus_1 - 1;
+                if self.names[id as usize] == s {
+                    return Ok(SymId(id));
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn insert_new(&mut self, hash: u32, s: String) -> SymId {
+        self.ensure_capacity_for_one();
+        let slot_idx = match self.probe(hash, &s) {
+            Ok(id) => return id,
+            Err(idx) => idx,
+        };
+        let raw_id = self.names.len();
+        assert!(raw_id < (u32::MAX as usize), "SymTable overflow");
+        let id = raw_id as u32;
+        self.names.push(s);
+        self.slots[slot_idx] = SymSlot {
+            hash,
+            id_plus_1: id + 1,
+        };
+        SymId(id)
+    }
+
+    fn ensure_capacity_for_one(&mut self) {
+        if self.slots.is_empty() {
+            self.slots = vec![SymSlot::EMPTY; 16];
+            return;
+        }
+        if (self.names.len() + 1) * 10 > self.slots.len() * 7 {
+            let new_cap = (self.slots.len() * 2).max(16);
+            let mut new_slots = vec![SymSlot::EMPTY; new_cap];
+            let mask = new_cap - 1;
+            for (raw_id, name) in self.names.iter().enumerate() {
+                let hash = fnv1a_32(name);
+                let mut idx = (hash as usize) & mask;
+                while new_slots[idx].id_plus_1 != 0 {
+                    idx = (idx + 1) & mask;
+                }
+                new_slots[idx] = SymSlot {
+                    hash,
+                    id_plus_1: (raw_id as u32) + 1,
+                };
+            }
+            self.slots = new_slots;
+        }
+    }
+}
+
+/// Zero-copy open-addressing FNV-1a string interner borrowing `&'a str` slices.
+#[derive(Debug, Clone, Default)]
+pub struct RefSymTable<'a> {
+    names: Vec<&'a str>,
+    slots: Vec<SymSlot>,
+}
+
+impl<'a> RefSymTable<'a> {
+    /// Creates an empty borrowed symbol table.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            names: Vec::new(),
+            slots: Vec::new(),
+        }
+    }
+
+    /// Creates a borrowed symbol table pre-sized for `cap` distinct symbols.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        if cap == 0 {
+            return Self::new();
+        }
+        let slot_cap = ((cap.saturating_mul(10) / 7) + 1)
+            .max(16)
+            .next_power_of_two();
+        Self {
+            names: Vec::with_capacity(cap),
+            slots: vec![SymSlot::EMPTY; slot_cap],
+        }
+    }
+
+    /// Returns the number of interned symbols.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Returns `true` if empty.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// Returns the [`SymId`] for `s` if present.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, s: &str) -> Option<SymId> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let hash = fnv1a_32(s);
+        self.probe(hash, s).ok()
+    }
+
+    /// Resolves `id` back to its string slice.
+    #[inline]
+    #[must_use]
+    pub fn resolve(&self, id: SymId) -> &'a str {
+        self.names[id.0 as usize]
+    }
+
+    /// Interns `s`, allocating a fresh [`SymId`] if not already present.
+    pub fn intern(&mut self, s: &'a str) -> SymId {
+        let hash = fnv1a_32(s);
+        if !self.slots.is_empty()
+            && let Ok(id) = self.probe(hash, s)
+        {
+            return id;
+        }
+        self.ensure_capacity_for_one();
+        let slot_idx = match self.probe(hash, s) {
+            Ok(id) => return id,
+            Err(idx) => idx,
+        };
+        let raw_id = self.names.len();
+        assert!(raw_id < (u32::MAX as usize), "RefSymTable overflow");
+        let id = raw_id as u32;
+        self.names.push(s);
+        self.slots[slot_idx] = SymSlot {
+            hash,
+            id_plus_1: id + 1,
+        };
+        SymId(id)
+    }
+
+    #[inline]
+    fn probe(&self, hash: u32, s: &str) -> Result<SymId, usize> {
+        let mask = self.slots.len() - 1;
+        let mut idx = (hash as usize) & mask;
+        loop {
+            let slot = self.slots[idx];
+            if slot.id_plus_1 == 0 {
+                return Err(idx);
+            }
+            if slot.hash == hash {
+                let id = slot.id_plus_1 - 1;
+                if self.names[id as usize] == s {
+                    return Ok(SymId(id));
+                }
+            }
+            idx = (idx + 1) & mask;
+        }
+    }
+
+    fn ensure_capacity_for_one(&mut self) {
+        if self.slots.is_empty() {
+            self.slots = vec![SymSlot::EMPTY; 16];
+            return;
+        }
+        if (self.names.len() + 1) * 10 > self.slots.len() * 7 {
+            let new_cap = (self.slots.len() * 2).max(16);
+            let mut new_slots = vec![SymSlot::EMPTY; new_cap];
+            let mask = new_cap - 1;
+            for (raw_id, name) in self.names.iter().enumerate() {
+                let hash = fnv1a_32(name);
+                let mut idx = (hash as usize) & mask;
+                while new_slots[idx].id_plus_1 != 0 {
+                    idx = (idx + 1) & mask;
+                }
+                new_slots[idx] = SymSlot {
+                    hash,
+                    id_plus_1: (raw_id as u32) + 1,
+                };
+            }
+            self.slots = new_slots;
+        }
+    }
+}
+
+/// String-keyed dense map backed by [`SymTable`] and `Vec<V>`.
+#[derive(Debug, Clone, Default)]
+pub struct SymMap<V> {
+    syms: SymTable,
+    values: Vec<V>,
+}
+
+impl<V> SymMap<V> {
+    /// Creates an empty map.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            syms: SymTable::new(),
+            values: Vec::new(),
+        }
+    }
+
+    /// Creates a map pre-sized for `cap` entries.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            syms: SymTable::with_capacity(cap),
+            values: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Inserts or updates `key` with `val`, returning the previous value if overwritten.
+    pub fn insert(&mut self, key: &str, val: V) -> Option<V> {
+        let id = self.syms.intern(key);
+        let idx = id.as_usize();
+        if idx < self.values.len() {
+            Some(std::mem::replace(&mut self.values[idx], val))
+        } else {
+            debug_assert_eq!(idx, self.values.len());
+            self.values.push(val);
+            None
+        }
+    }
+
+    /// Returns a reference to the value for `key`.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.syms.get(key).map(|id| &self.values[id.as_usize()])
+    }
+
+    /// Returns a mutable reference to the value for `key`.
+    #[inline]
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.syms.get(key).map(|id| &mut self.values[id.as_usize()])
+    }
+
+    /// Returns `true` if `key` is present.
+    #[inline]
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.syms.get(key).is_some()
+    }
+
+    /// Returns the number of entries.
+    #[inline]
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Returns `true` if empty.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// Compact growable bitset indexed by `usize`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BitSet {
+    words: Vec<u64>,
+}
+
+impl BitSet {
+    /// Creates an empty bitset.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { words: Vec::new() }
+    }
+
+    /// Creates a zeroed bitset pre-allocated for `nbits` bits.
+    #[must_use]
+    pub fn with_bits(nbits: usize) -> Self {
+        let nwords = nbits.div_ceil(64);
+        Self {
+            words: vec![0; nwords],
+        }
+    }
+
+    /// Ensures space for at least `nbits` bits without clearing existing bits.
+    pub fn ensure_bits(&mut self, nbits: usize) {
+        let nwords = nbits.div_ceil(64);
+        if self.words.len() < nwords {
+            self.words.resize(nwords, 0);
+        }
+    }
+
+    /// Clears all bits while keeping capacity.
+    pub fn clear(&mut self) {
+        self.words.fill(0);
+    }
+
+    /// Sets bit `idx`, returning `true` if it was previously unset.
+    #[inline]
+    pub fn insert(&mut self, idx: usize) -> bool {
+        let word = idx >> 6;
+        let mask = 1u64 << (idx & 63);
+        if word >= self.words.len() {
+            self.words.resize(word + 1, 0);
+        }
+        let prev = self.words[word];
+        self.words[word] = prev | mask;
+        (prev & mask) == 0
+    }
+
+    /// Clears bit `idx`, returning `true` if it was previously set.
+    #[inline]
+    pub fn remove(&mut self, idx: usize) -> bool {
+        let word = idx >> 6;
+        if word >= self.words.len() {
+            return false;
+        }
+        let mask = 1u64 << (idx & 63);
+        let prev = self.words[word];
+        self.words[word] = prev & !mask;
+        (prev & mask) != 0
+    }
+
+    /// Returns `true` if bit `idx` is set.
+    #[inline]
+    #[must_use]
+    pub fn contains(&self, idx: usize) -> bool {
+        let word = idx >> 6;
+        word < self.words.len() && (self.words[word] & (1u64 << (idx & 63))) != 0
+    }
+
+    /// Unions `other` into `self`, returning `true` if any bit changed.
+    pub fn union_with(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (i, &ow) in other.words.iter().enumerate() {
+            if ow == 0 {
+                continue;
+            }
+            if i >= self.words.len() {
+                self.words.resize(i + 1, 0);
+            }
+            let old = self.words[i];
+            let merged = old | ow;
+            if merged != old {
+                self.words[i] = merged;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Returns `true` if no bits are set.
+    #[inline]
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    /// Iterates set bit indices in ascending order.
+    #[must_use]
+    pub fn iter(&self) -> BitSetIter<'_> {
+        BitSetIter {
+            words: &self.words,
+            word_idx: 0,
+            current: self.words.first().copied().unwrap_or(0),
+        }
+    }
+}
+
+/// Iterator over set bit indices in a [`BitSet`].
+pub struct BitSetIter<'a> {
+    words: &'a [u64],
+    word_idx: usize,
+    current: u64,
+}
+
+impl Iterator for BitSetIter<'_> {
+    type Item = usize;
+
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        while self.current == 0 {
+            self.word_idx += 1;
+            if self.word_idx >= self.words.len() {
+                return None;
+            }
+            self.current = self.words[self.word_idx];
+        }
+        let bit = self.current.trailing_zeros() as usize;
+        self.current &= self.current - 1;
+        Some((self.word_idx << 6) + bit)
+    }
+}

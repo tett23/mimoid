@@ -6,6 +6,7 @@ use crate::mssa::{
     THUNK_STATE_UNFORCED, VReg,
 };
 use crate::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
+use crate::sym::{RefSymTable, SymMap};
 use crate::wasm_embed::{
     ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
     build_rt_alloc_checked, build_rt_alloc_impl, build_rt_box_opaque, build_rt_cmp_mag,
@@ -352,20 +353,30 @@ fn emit_wasm_with_flavor(
     }
     let user_fn_base = next_rt;
 
-    let mut fn_indices: BTreeMap<String, u32> = BTreeMap::new();
-    for (i, func) in program.funcs.iter().enumerate() {
-        fn_indices.insert(func.name.clone(), user_fn_base + i as u32);
-    }
-
-    // Build closure dispatch adapters for user functions with arity >= 1.
-    let mut adapter_indices: BTreeMap<String, u32> = BTreeMap::new();
+    let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
+    let mut fn_meta = Vec::with_capacity(program.funcs.len());
     let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
     let adapter_base = user_fn_base + program.funcs.len() as u32;
-    for func in &program.funcs {
-        if !func.params.is_empty() {
+    for (i, func) in program.funcs.iter().enumerate() {
+        let adapter_idx = if !func.params.is_empty() {
             let table_idx = adapter_funcs.len() as u32;
-            adapter_indices.insert(func.name.clone(), table_idx);
             adapter_funcs.push(func);
+            Some(table_idx)
+        } else {
+            None
+        };
+        let id = fn_syms.intern(&func.name);
+        let entry = WasmFuncMeta {
+            wasm_idx: user_fn_base + i as u32,
+            arity: func.params.len(),
+            adapter_idx,
+            step_id: -1,
+        };
+        let idx = id.as_usize();
+        if idx < fn_meta.len() {
+            fn_meta[idx] = entry;
+        } else {
+            fn_meta.push(entry);
         }
     }
     let entry_fn_idx = adapter_base + adapter_funcs.len() as u32;
@@ -376,7 +387,7 @@ fn emit_wasm_with_flavor(
     } else {
         Vec::new()
     };
-    let mut string_addrs: BTreeMap<String, i32> = BTreeMap::new();
+    let mut string_addrs: SymMap<i32> = SymMap::new();
     let mut bigint_addrs: BTreeMap<(bool, Vec<u64>), i32> = BTreeMap::new();
     for func in &program.funcs {
         for bb in &func.blocks {
@@ -384,7 +395,7 @@ fn emit_wasm_with_flavor(
                 match inst {
                     SsaInst::ConstStr { text, .. } if !string_addrs.contains_key(text) => {
                         let addr = DATA_BASE + static_data.len() as i32;
-                        string_addrs.insert(text.clone(), addr);
+                        string_addrs.insert(text, addr);
                         // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 bytes + 8-byte pad
                         static_data.extend_from_slice(&i32::MAX.to_le_bytes());
                         static_data.extend_from_slice(&TAG_STRING.to_le_bytes());
@@ -570,7 +581,11 @@ fn emit_wasm_with_flavor(
         .funcs
         .iter()
         .find(|f| f.name == "main" && f.params.is_empty())
-        .and_then(|_| fn_indices.get("main").copied());
+        .and_then(|_| {
+            fn_syms
+                .get("main")
+                .map(|id| fn_meta[id.as_usize()].wasm_idx)
+        });
     match flavor {
         WasmFlavor::UnknownUnknown => {}
         WasmFlavor::WasiP1 => func_type_indices.push(ty_void),
@@ -881,25 +896,32 @@ fn emit_wasm_with_flavor(
         sec_code.extend_from_slice(&h);
     }
 
-    let mut fn_arities = BTreeMap::new();
-    let mut fn_step_ids = BTreeMap::new();
     for func in &program.funcs {
-        fn_arities.insert(func.name.clone(), func.params.len());
         let step_id = if func.returns_bounce {
-            adapter_indices.get(&func.name).map_or(-1, |&id| id as i32)
+            fn_syms
+                .get(&func.name)
+                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
+                .map_or(-1, |id| id as i32)
         } else if let Some(sf) = &func.step_func {
-            adapter_indices.get(sf).map_or(-1, |&id| id as i32)
+            fn_syms
+                .get(sf)
+                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
+                .map_or(-1, |id| id as i32)
         } else {
             -1
         };
-        fn_step_ids.insert(func.name.clone(), step_id);
+        if let Some(id) = fn_syms.get(&func.name) {
+            fn_meta[id.as_usize()].step_id = step_id;
+        }
     }
 
+    let fn_lookup = WasmFuncLookup {
+        syms: fn_syms,
+        meta: fn_meta,
+    };
+
     let mod_env = WasmEmitEnv {
-        fn_indices: &fn_indices,
-        fn_arities: &fn_arities,
-        adapter_indices: &adapter_indices,
-        fn_step_ids: &fn_step_ids,
+        fn_lookup: &fn_lookup,
         string_addrs: &string_addrs,
         bigint_addrs: &bigint_addrs,
         host_import_indices: &host_import_indices,
@@ -920,7 +942,7 @@ fn emit_wasm_with_flavor(
     }
 
     for func in &adapter_funcs {
-        let target_idx = fn_indices[&func.name];
+        let target_idx = fn_lookup.get(&func.name).expect("adapter target").wasm_idx;
         let body = build_closure_adapter(target_idx, func.params.len());
         write_u32_leb(&mut sec_code, body.len() as u32);
         sec_code.extend_from_slice(&body);
@@ -4006,12 +4028,29 @@ fn build_rt_list_range(rt: RtFns) -> Vec<u8> {
     b
 }
 
+#[derive(Clone, Copy)]
+struct WasmFuncMeta {
+    wasm_idx: u32,
+    arity: usize,
+    adapter_idx: Option<u32>,
+    step_id: i32,
+}
+
+struct WasmFuncLookup<'a> {
+    syms: RefSymTable<'a>,
+    meta: Vec<WasmFuncMeta>,
+}
+
+impl<'a> WasmFuncLookup<'a> {
+    #[inline]
+    fn get(&self, name: &str) -> Option<WasmFuncMeta> {
+        self.syms.get(name).map(|id| self.meta[id.as_usize()])
+    }
+}
+
 struct WasmEmitEnv<'a> {
-    fn_indices: &'a BTreeMap<String, u32>,
-    fn_arities: &'a BTreeMap<String, usize>,
-    adapter_indices: &'a BTreeMap<String, u32>,
-    fn_step_ids: &'a BTreeMap<String, i32>,
-    string_addrs: &'a BTreeMap<String, i32>,
+    fn_lookup: &'a WasmFuncLookup<'a>,
+    string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
     host_import_indices: &'a BTreeMap<(String, String), u32>,
     opaque_type_ids: &'a BTreeMap<String, u32>,
@@ -4025,11 +4064,8 @@ struct WasmEmitEnv<'a> {
 }
 
 struct EmitCtx<'a> {
-    fn_indices: &'a BTreeMap<String, u32>,
-    fn_arities: &'a BTreeMap<String, usize>,
-    adapter_indices: &'a BTreeMap<String, u32>,
-    fn_step_ids: &'a BTreeMap<String, i32>,
-    string_addrs: &'a BTreeMap<String, i32>,
+    fn_lookup: &'a WasmFuncLookup<'a>,
+    string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
     host_import_indices: &'a BTreeMap<(String, String), u32>,
     opaque_type_ids: &'a BTreeMap<String, u32>,
@@ -4041,29 +4077,33 @@ struct EmitCtx<'a> {
     exc_active_gl: Option<u32>,
     exc_val_gl: Option<u32>,
     vreg_types: &'a [ValType],
-    vreg_to_local: BTreeMap<VReg, u32>,
+    vreg_to_local: Vec<u32>,
     pc_local: u32,
     tmp_i32_local: u32,
     tmp_i64_base: u32,
 }
 
 impl<'a> EmitCtx<'a> {
+    #[inline]
     fn local_of(&self, v: VReg) -> u32 {
-        self.vreg_to_local[&v]
+        self.vreg_to_local[v]
     }
 }
 
 fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>, LowerError> {
-    let mut vreg_to_local = BTreeMap::new();
+    let mut vreg_to_local = vec![u32::MAX; func.num_vregs];
     let mut next_local = 0u32;
     for &p in &func.params {
-        vreg_to_local.insert(p, next_local);
+        if p >= vreg_to_local.len() {
+            vreg_to_local.resize(p + 1, u32::MAX);
+        }
+        vreg_to_local[p] = next_local;
         next_local += 1;
     }
     let non_param_start = next_local;
-    for r in 0..func.num_vregs {
-        if let std::collections::btree_map::Entry::Vacant(e) = vreg_to_local.entry(r) {
-            e.insert(next_local);
+    for slot in vreg_to_local.iter_mut().take(func.num_vregs) {
+        if *slot == u32::MAX {
+            *slot = next_local;
             next_local += 1;
         }
     }
@@ -4076,10 +4116,7 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     let tmp_i32_local = next_local + 1;
 
     let ctx = EmitCtx {
-        fn_indices: env.fn_indices,
-        fn_arities: env.fn_arities,
-        adapter_indices: env.adapter_indices,
-        fn_step_ids: env.fn_step_ids,
+        fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
         bigint_addrs: env.bigint_addrs,
         host_import_indices: env.host_import_indices,
@@ -4214,7 +4251,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, ctx.local_of(*dst));
         }
         SsaInst::ConstStr { dst, text } => {
-            let addr = ctx.string_addrs[text];
+            let addr = *ctx.string_addrs.get(text).expect("string literal address");
             b.push(0x42);
             write_i64_leb(b, addr as i64);
             b.push(0x21);
@@ -4872,9 +4909,10 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, 0);
         }
         SsaInst::Call { dst, func, args } => {
-            let idx = *ctx
-                .fn_indices
+            let idx = ctx
+                .fn_lookup
                 .get(func)
+                .map(|m| m.wasm_idx)
                 .ok_or_else(|| LowerError::new(format!("unknown function '{func}'")))?;
             if let Some(enter_fn) = ctx.extra_rt.enter_call {
                 b.push(0x42);
@@ -4900,11 +4938,14 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             func,
             captures,
         } => {
-            let fn_id = *ctx
-                .adapter_indices
+            let meta = ctx
+                .fn_lookup
                 .get(func)
                 .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-            let total_arity = ctx.fn_arities[func] as i32;
+            let fn_id = meta
+                .adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let total_arity = meta.arity as i32;
             let byte_size = 24 + (captures.len() as i32) * 8;
             b.push(0x41);
             write_i32_leb(b, byte_size);
@@ -4946,7 +4987,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x36);
             write_u32_leb(b, 2);
             write_u32_leb(b, 16);
-            let step_fn_id = ctx.fn_step_ids.get(func).copied().unwrap_or(-1);
+            let step_fn_id = meta.step_id;
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
             b.push(0x41);
@@ -5347,9 +5388,10 @@ fn emit_term(
             b.push(0x0F);
         }
         SsaTerm::TailCall { func: callee, args } => {
-            let idx = *ctx
-                .fn_indices
+            let idx = ctx
+                .fn_lookup
                 .get(callee)
+                .map(|m| m.wasm_idx)
                 .ok_or_else(|| LowerError::new(format!("unknown tail callee '{callee}'")))?;
             if let Some(consume_fn) = ctx.extra_rt.consume_fuel {
                 b.push(0x42);

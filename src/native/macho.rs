@@ -1,5 +1,5 @@
 use super::{NativeObject, RelocKind, RelocTarget, sha256};
-use std::collections::BTreeMap;
+use crate::sym::SymMap;
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const CPU_TYPE_ARM64: u32 = 0x0100_000C;
@@ -41,7 +41,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
     }
 
     let mut nsyms: Vec<MachoSym> = Vec::new();
-    let mut nsym_index: BTreeMap<String, u32> = BTreeMap::new();
+    let mut nsym_index: SymMap<u32> = SymMap::with_capacity(obj.symbols.len() + 4);
 
     // Local / global defined symbols in __TEXT,__text (sect 1).
     let mut locals = Vec::new();
@@ -105,7 +105,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
 
     for s in locals.into_iter().chain(globals).chain(undefs) {
         let idx = nsyms.len() as u32;
-        nsym_index.insert(s.name.clone(), idx);
+        nsym_index.insert(&s.name, idx);
         nsyms.push(s);
     }
 
@@ -391,12 +391,12 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
     let data_vm = vm_base + data_off as u64;
     let linkedit_vm = vm_base + linkedit_off as u64;
 
-    let mut sym_vm: BTreeMap<String, u64> = BTreeMap::new();
+    let mut sym_vm: SymMap<u64> = SymMap::with_capacity(obj.symbols.len() + imports.len());
     for s in &obj.symbols {
-        sym_vm.insert(s.name.clone(), text_vm + s.offset as u64);
+        sym_vm.insert(&s.name, text_vm + s.offset as u64);
     }
     for (idx, imp) in imports.iter().enumerate() {
-        sym_vm.insert(imp.clone(), stubs_vm + (idx * 12) as u64);
+        sym_vm.insert(imp, stubs_vm + (idx * 12) as u64);
     }
 
     // Patch all relocations directly.
