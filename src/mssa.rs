@@ -4,6 +4,7 @@ use crate::mcore::{
     CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
 };
 use crate::profiler::{PassTimingUs, measure_slot_us};
+use crate::sym::{BitSet, SymId, SymTable};
 use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -278,6 +279,67 @@ pub fn lower_to_ssa(
     lower_to_ssa_profiled(core, optimize, stats, None)
 }
 
+struct SsaFuncEnv {
+    syms: SymTable,
+    arities: Vec<usize>,
+    purities: Vec<Purity>,
+    zero_arity: BitSet,
+    small_int: BitSet,
+}
+
+impl SsaFuncEnv {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            syms: SymTable::with_capacity(cap),
+            arities: Vec::with_capacity(cap),
+            purities: Vec::with_capacity(cap),
+            zero_arity: BitSet::with_bits(cap),
+            small_int: BitSet::with_bits(cap),
+        }
+    }
+
+    fn register(&mut self, func: &CoreFunc, mark_zero_arity: bool) {
+        let id = self.syms.intern(&func.name);
+        let idx = id.as_usize();
+        if idx >= self.arities.len() {
+            self.arities.resize(idx + 1, 0);
+            self.purities.resize(idx + 1, Purity::PartialPure);
+        }
+        self.arities[idx] = func.params.len();
+        self.purities[idx] = func.purity;
+        if func.ret_type == ValType::SmallInt {
+            self.small_int.insert(idx);
+        }
+        if mark_zero_arity && func.params.is_empty() {
+            self.zero_arity.insert(idx);
+        }
+    }
+
+    #[inline]
+    fn arity(&self, name: &str) -> Option<usize> {
+        self.syms.get(name).map(|id| self.arities[id.as_usize()])
+    }
+
+    #[inline]
+    fn purity(&self, name: &str) -> Option<Purity> {
+        self.syms.get(name).map(|id| self.purities[id.as_usize()])
+    }
+
+    #[inline]
+    fn is_zero_arity(&self, name: &str) -> bool {
+        self.syms
+            .get(name)
+            .is_some_and(|id| self.zero_arity.contains(id.as_usize()))
+    }
+
+    #[inline]
+    fn is_small_int(&self, name: &str) -> bool {
+        self.syms
+            .get(name)
+            .is_some_and(|id| self.small_int.contains(id.as_usize()))
+    }
+}
+
 /// Lowers a `CoreProgram` to `SsaProgram`, optionally recording per-subpass timings when `timings` is `Some`.
 pub fn lower_to_ssa_profiled(
     core: &CoreProgram,
@@ -285,21 +347,11 @@ pub fn lower_to_ssa_profiled(
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
 ) -> Result<SsaProgram, LowerError> {
-    let mut func_arities = BTreeMap::new();
-    let mut zero_arity_funcs = BTreeSet::new();
-    let mut func_purities = BTreeMap::new();
-    let mut small_int_funcs = BTreeSet::new();
-    let mut existing_fn_names = BTreeSet::new();
+    let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
+    let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
     for f in &core.funcs {
-        func_arities.insert(f.name.clone(), f.params.len());
-        func_purities.insert(f.name.clone(), f.purity);
-        if f.ret_type == ValType::SmallInt {
-            small_int_funcs.insert(f.name.clone());
-        }
-        existing_fn_names.insert(f.name.clone());
-        if f.params.is_empty() {
-            zero_arity_funcs.insert(f.name.clone());
-        }
+        env.register(f, true);
+        existing_fn_names.intern(&f.name);
     }
 
     let has_exceptions = core.funcs.iter().any(|f| core_expr_has_exceptions(&f.body));
@@ -314,9 +366,7 @@ pub fn lower_to_ssa_profiled(
                     func,
                     &core.ctors,
                     &core.host_effects,
-                    &zero_arity_funcs,
-                    &func_arities,
-                    &func_purities,
+                    &env,
                     has_exceptions,
                     &mut lifted_thunks,
                     &mut thunk_counter,
@@ -326,13 +376,7 @@ pub fn lower_to_ssa_profiled(
             },
         )?;
         if optimize {
-            optimize_ssa_func(
-                &mut ssa,
-                &func_purities,
-                &small_int_funcs,
-                stats,
-                timings.as_deref_mut(),
-            );
+            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut());
         }
         ssa_funcs.push(ssa);
     }
@@ -340,11 +384,7 @@ pub fn lower_to_ssa_profiled(
     while idx < lifted_thunks.len() {
         let func = lifted_thunks[idx].clone();
         idx += 1;
-        func_arities.insert(func.name.clone(), func.params.len());
-        func_purities.insert(func.name.clone(), func.purity);
-        if func.ret_type == ValType::SmallInt {
-            small_int_funcs.insert(func.name.clone());
-        }
+        env.register(&func, false);
         let mut ssa = measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
             || {
@@ -352,9 +392,7 @@ pub fn lower_to_ssa_profiled(
                     &func,
                     &core.ctors,
                     &core.host_effects,
-                    &zero_arity_funcs,
-                    &func_arities,
-                    &func_purities,
+                    &env,
                     has_exceptions,
                     &mut lifted_thunks,
                     &mut thunk_counter,
@@ -364,13 +402,7 @@ pub fn lower_to_ssa_profiled(
             },
         )?;
         if optimize {
-            optimize_ssa_func(
-                &mut ssa,
-                &func_purities,
-                &small_int_funcs,
-                stats,
-                timings.as_deref_mut(),
-            );
+            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut());
         }
         ssa_funcs.push(ssa);
     }
@@ -388,8 +420,7 @@ pub fn lower_to_ssa_profiled(
 
 fn optimize_ssa_func(
     ssa: &mut SsaFunc,
-    func_purities: &BTreeMap<String, Purity>,
-    small_int_funcs: &BTreeSet<String>,
+    env: &SsaFuncEnv,
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
 ) {
@@ -403,9 +434,9 @@ fn optimize_ssa_func(
         licm_ssa(ssa, stats);
     });
     measure_slot_us(timings.map(|t| &mut t.cse_ssa_us), || {
-        cse_ssa(ssa, func_purities, stats);
-        reassociate_int_ops(ssa, small_int_funcs, stats);
-        cse_ssa(ssa, func_purities, stats);
+        cse_ssa_impl(ssa, PuritySource::Env(env), stats);
+        reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
+        cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         prune_loop_block_args_and_dce(ssa);
     });
 }
@@ -414,9 +445,7 @@ struct FuncBuilder<'a> {
     func_name: &'a str,
     ctors: &'a BTreeMap<String, CtorInfo>,
     host_effects: &'a [CoreHostEffect],
-    zero_arity_funcs: &'a BTreeSet<String>,
-    func_arities: &'a BTreeMap<String, usize>,
-    func_purities: &'a BTreeMap<String, Purity>,
+    fn_env: &'a SsaFuncEnv,
     has_exceptions: bool,
     catch_stack: Vec<BlockId>,
     next_vreg: usize,
@@ -429,7 +458,7 @@ struct FuncBuilder<'a> {
     field_from: BTreeMap<VReg, VReg>,
     lifted_thunks: &'a mut Vec<CoreFunc>,
     thunk_counter: &'a mut usize,
-    existing_fn_names: &'a mut BTreeSet<String>,
+    existing_fn_names: &'a mut SymTable,
     stats: &'a mut OptimizationStats,
 }
 
@@ -473,13 +502,11 @@ fn lower_func(
     func: &CoreFunc,
     ctors: &BTreeMap<String, CtorInfo>,
     host_effects: &[CoreHostEffect],
-    zero_arity_funcs: &BTreeSet<String>,
-    func_arities: &BTreeMap<String, usize>,
-    func_purities: &BTreeMap<String, Purity>,
+    fn_env: &SsaFuncEnv,
     has_exceptions: bool,
     lifted_thunks: &mut Vec<CoreFunc>,
     thunk_counter: &mut usize,
-    existing_fn_names: &mut BTreeSet<String>,
+    existing_fn_names: &mut SymTable,
     stats: &mut OptimizationStats,
 ) -> Result<SsaFunc, LowerError> {
     let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
@@ -487,9 +514,7 @@ fn lower_func(
         func_name: &func.name,
         ctors,
         host_effects,
-        zero_arity_funcs,
-        func_arities,
-        func_purities,
+        fn_env,
         has_exceptions,
         catch_stack: Vec::new(),
         next_vreg: 0,
@@ -1182,7 +1207,8 @@ fn outline_blackhole_closure(
     let fn_name = loop {
         let cand = format!("__mimoid_thunk_{}", *b.thunk_counter);
         *b.thunk_counter += 1;
-        if b.existing_fn_names.insert(cand.clone()) {
+        if b.existing_fn_names.get(&cand).is_none() {
+            b.existing_fn_names.intern(&cand);
             break cand;
         }
     };
@@ -1546,7 +1572,7 @@ fn lower_val_expr(
         CoreExpr::Var(name) => {
             if let Some(&r) = env.get(name) {
                 Ok(r)
-            } else if b.zero_arity_funcs.contains(name) {
+            } else if b.fn_env.is_zero_arity(name) {
                 let dst = b.fresh_vreg();
                 b.emit(SsaInst::Call {
                     dst,
@@ -1554,7 +1580,7 @@ fn lower_val_expr(
                     args: Vec::new(),
                 });
                 Ok(dst)
-            } else if b.func_arities.get(name).is_some_and(|&a| a > 0) {
+            } else if b.fn_env.arity(name).is_some_and(|a| a > 0) {
                 let dst = b.fresh_vreg();
                 b.emit(SsaInst::MakeClosure {
                     dst,
@@ -1757,7 +1783,7 @@ fn lower_val_expr(
                 func: func.clone(),
                 args: arg_regs,
             });
-            if b.func_purities.get(func) != Some(&Purity::TotalPure) {
+            if b.fn_env.purity(func) != Some(Purity::TotalPure) {
                 emit_exc_unwind_check(b);
             }
             Ok(dst)
@@ -2404,12 +2430,7 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
     }
 }
 
-fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
-    let sub = |r: &mut VReg| {
-        if let Some(&nr) = map.get(r) {
-            *r = nr;
-        }
-    };
+fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
     match inst {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
@@ -2475,12 +2496,15 @@ fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
     }
 }
 
-fn rewrite_term_uses(term: &mut SsaTerm, map: &BTreeMap<VReg, VReg>) {
-    let sub = |r: &mut VReg| {
+fn rewrite_inst_uses(inst: &mut SsaInst, map: &BTreeMap<VReg, VReg>) {
+    rewrite_inst_uses_with(inst, |r| {
         if let Some(&nr) = map.get(r) {
             *r = nr;
         }
-    };
+    });
+}
+
+fn rewrite_term_uses_with<F: FnMut(&mut VReg)>(term: &mut SsaTerm, mut sub: F) {
     match term {
         SsaTerm::Return { val } => sub(val),
         SsaTerm::TailCall { args, .. } | SsaTerm::Br { args, .. } => {
@@ -2497,11 +2521,19 @@ fn rewrite_term_uses(term: &mut SsaTerm, map: &BTreeMap<VReg, VReg>) {
             ..
         } => {
             sub(cond);
-            then_args.iter_mut().for_each(sub);
+            then_args.iter_mut().for_each(&mut sub);
             else_args.iter_mut().for_each(sub);
         }
         SsaTerm::Trap => {}
     }
+}
+
+fn rewrite_term_uses(term: &mut SsaTerm, map: &BTreeMap<VReg, VReg>) {
+    rewrite_term_uses_with(term, |r| {
+        if let Some(&nr) = map.get(r) {
+            *r = nr;
+        }
+    });
 }
 
 pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
@@ -2630,14 +2662,13 @@ pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
     }
 }
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ExprKey {
     ConstInt(i64),
     ConstBool(bool),
     UnOp(u8, VReg),
     BinOp(u8, VReg, VReg),
     Select(VReg, VReg, VReg),
-    Call(String, Vec<VReg>),
 }
 
 const fn prim_code(op: PrimOp) -> u8 {
@@ -2704,10 +2735,28 @@ const fn prim_code(op: PrimOp) -> u8 {
     }
 }
 
-fn resolve_reg(replacements: &BTreeMap<VReg, VReg>, mut r: VReg) -> VReg {
+#[derive(Clone, Copy)]
+enum PuritySource<'a> {
+    Map(&'a BTreeMap<String, Purity>),
+    Env(&'a SsaFuncEnv),
+}
+
+impl PuritySource<'_> {
+    #[inline]
+    fn is_total_pure(self, name: &str) -> bool {
+        match self {
+            Self::Map(m) => m.get(name) == Some(&Purity::TotalPure),
+            Self::Env(e) => e.purity(name) == Some(Purity::TotalPure),
+        }
+    }
+}
+
+#[inline]
+fn resolve_reg_vec(replacements: &[VReg], mut r: VReg) -> VReg {
     let mut steps = 0;
-    while let Some(&next) = replacements.get(&r) {
-        if next == r || steps > replacements.len() {
+    while r < replacements.len() {
+        let next = replacements[r];
+        if next == usize::MAX || next == r || steps > replacements.len() {
             break;
         }
         r = next;
@@ -2716,16 +2765,36 @@ fn resolve_reg(replacements: &BTreeMap<VReg, VReg>, mut r: VReg) -> VReg {
     r
 }
 
+#[inline]
+fn record_rep(replacements: &mut Vec<VReg>, has_rep: &mut bool, dst: VReg, val: VReg) {
+    if dst >= replacements.len() {
+        replacements.resize(dst + 1, usize::MAX);
+    }
+    replacements[dst] = val;
+    *has_rep = true;
+}
+
 pub fn cse_ssa(
     func: &mut SsaFunc,
     func_purities: &BTreeMap<String, Purity>,
     stats: &mut OptimizationStats,
 ) {
+    cse_ssa_impl(func, PuritySource::Map(func_purities), stats);
+}
+
+fn cse_ssa_impl(
+    func: &mut SsaFunc,
+    func_purities: PuritySource<'_>,
+    stats: &mut OptimizationStats,
+) {
     let reachable = compute_reachable_blocks(&func.blocks);
+    let num_vregs = func.num_vregs;
+    let multi_block = func.blocks.len() > 1;
     let mut global_map: BTreeMap<ExprKey, VReg> = BTreeMap::new();
-    let mut global_consts: BTreeMap<VReg, i64> = BTreeMap::new();
-    let mut global_bools: BTreeMap<VReg, bool> = BTreeMap::new();
-    let mut replacements: BTreeMap<VReg, VReg> = BTreeMap::new();
+    let mut global_consts: Vec<Option<i64>> = Vec::new();
+    let mut global_bools: Vec<Option<bool>> = Vec::new();
+    let mut replacements: Vec<VReg> = vec![usize::MAX; num_vregs];
+    let mut has_replacements = false;
 
     for bb_idx in 0..func.blocks.len() {
         if !reachable[bb_idx] {
@@ -2737,47 +2806,59 @@ pub fn cse_ssa(
             global_map.clone()
         };
         let mut local_consts = if bb_idx == 0 {
-            BTreeMap::new()
+            vec![None; num_vregs]
         } else {
             global_consts.clone()
         };
         let mut local_bools = if bb_idx == 0 {
-            BTreeMap::new()
+            vec![None; num_vregs]
         } else {
             global_bools.clone()
         };
         let mut new_insts = Vec::with_capacity(func.blocks[bb_idx].insts.len());
-        let mut local_calls: BTreeMap<ExprKey, (VReg, usize)> = BTreeMap::new();
+        let mut local_calls: BTreeMap<(String, Vec<VReg>), (VReg, usize)> = BTreeMap::new();
         let mut dup_inserts: Vec<(usize, VReg)> = Vec::new();
 
         for mut inst in std::mem::take(&mut func.blocks[bb_idx].insts) {
-            rewrite_inst_uses(&mut inst, &replacements);
+            if has_replacements {
+                rewrite_inst_uses_with(&mut inst, |r| {
+                    if *r < replacements.len() && replacements[*r] != usize::MAX {
+                        *r = replacements[*r];
+                    }
+                });
+            }
             match &inst {
                 SsaInst::Copy { dst, src } => {
-                    let root = resolve_reg(&replacements, *src);
-                    replacements.insert(*dst, root);
+                    let root = resolve_reg_vec(&replacements, *src);
+                    record_rep(&mut replacements, &mut has_replacements, *dst, root);
                     stats.cse_eliminated += 1;
                     continue;
                 }
                 SsaInst::ConstInt { dst, val } => {
                     let key = ExprKey::ConstInt(*val);
                     if let Some(&existing) = local_map.get(&key) {
-                        replacements.insert(*dst, existing);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         stats.cse_eliminated += 1;
                         continue;
                     }
                     local_map.insert(key, *dst);
-                    local_consts.insert(*dst, *val);
+                    if *dst >= local_consts.len() {
+                        local_consts.resize(*dst + 1, None);
+                    }
+                    local_consts[*dst] = Some(*val);
                 }
                 SsaInst::ConstBool { dst, val } => {
                     let key = ExprKey::ConstBool(*val);
                     if let Some(&existing) = local_map.get(&key) {
-                        replacements.insert(*dst, existing);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         stats.cse_eliminated += 1;
                         continue;
                     }
                     local_map.insert(key, *dst);
-                    local_bools.insert(*dst, *val);
+                    if *dst >= local_bools.len() {
+                        local_bools.resize(*dst + 1, None);
+                    }
+                    local_bools[*dst] = Some(*val);
                 }
                 SsaInst::BinOp { dst, op, lhs, rhs }
                     if is_pure_hoistable_inst(&inst)
@@ -2804,18 +2885,28 @@ pub fn cse_ssa(
                         || func.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
                         || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt);
                     if !involves_small_int
-                        && let (Some(&cl), Some(&cr)) =
-                            (local_consts.get(lhs), local_consts.get(rhs))
+                        && let (Some(cl), Some(cr)) = (
+                            local_consts.get(*lhs).copied().flatten(),
+                            local_consts.get(*rhs).copied().flatten(),
+                        )
                     {
                         if let Some(bval) = eval_const_int_cmp(*op, cl, cr) {
                             stats.cse_eliminated += 1;
                             let key = ExprKey::ConstBool(bval);
                             if let Some(&existing) = local_map.get(&key) {
-                                replacements.insert(*dst, existing);
+                                record_rep(
+                                    &mut replacements,
+                                    &mut has_replacements,
+                                    *dst,
+                                    existing,
+                                );
                                 continue;
                             }
                             local_map.insert(key, *dst);
-                            local_bools.insert(*dst, bval);
+                            if *dst >= local_bools.len() {
+                                local_bools.resize(*dst + 1, None);
+                            }
+                            local_bools[*dst] = Some(bval);
                             new_insts.push(SsaInst::ConstBool {
                                 dst: *dst,
                                 val: bval,
@@ -2826,11 +2917,19 @@ pub fn cse_ssa(
                             stats.cse_eliminated += 1;
                             let key = ExprKey::ConstInt(fv);
                             if let Some(&existing) = local_map.get(&key) {
-                                replacements.insert(*dst, existing);
+                                record_rep(
+                                    &mut replacements,
+                                    &mut has_replacements,
+                                    *dst,
+                                    existing,
+                                );
                                 continue;
                             }
                             local_map.insert(key, *dst);
-                            local_consts.insert(*dst, fv);
+                            if *dst >= local_consts.len() {
+                                local_consts.resize(*dst + 1, None);
+                            }
+                            local_consts[*dst] = Some(fv);
                             new_insts.push(SsaInst::ConstInt { dst: *dst, val: fv });
                             continue;
                         }
@@ -2852,7 +2951,7 @@ pub fn cse_ssa(
                         }
                         let key = ExprKey::BinOp(prim_code(*op), l, r);
                         if let Some(&existing) = local_map.get(&key) {
-                            replacements.insert(*dst, existing);
+                            record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                             stats.cse_eliminated += 1;
                             continue;
                         }
@@ -2863,7 +2962,9 @@ pub fn cse_ssa(
                     let involves_small_int = func.vreg_types.get(*arg).copied()
                         == Some(ValType::SmallInt)
                         || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt);
-                    if !involves_small_int && let Some(&c) = local_consts.get(arg) {
+                    if !involves_small_int
+                        && let Some(c) = local_consts.get(*arg).copied().flatten()
+                    {
                         let fv = match op {
                             PrimOp::Neg => c.wrapping_neg(),
                             PrimOp::BitNot => !c,
@@ -2872,17 +2973,20 @@ pub fn cse_ssa(
                         stats.cse_eliminated += 1;
                         let key = ExprKey::ConstInt(fv);
                         if let Some(&existing) = local_map.get(&key) {
-                            replacements.insert(*dst, existing);
+                            record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                             continue;
                         }
                         local_map.insert(key, *dst);
-                        local_consts.insert(*dst, fv);
+                        if *dst >= local_consts.len() {
+                            local_consts.resize(*dst + 1, None);
+                        }
+                        local_consts[*dst] = Some(fv);
                         new_insts.push(SsaInst::ConstInt { dst: *dst, val: fv });
                         continue;
                     }
                     let key = ExprKey::UnOp(prim_code(*op), *arg);
                     if let Some(&existing) = local_map.get(&key) {
-                        replacements.insert(*dst, existing);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         stats.cse_eliminated += 1;
                         continue;
                     }
@@ -2894,22 +2998,22 @@ pub fn cse_ssa(
                     then_val,
                     else_val,
                 } => {
-                    if let Some(&b) = local_bools.get(cond) {
+                    if let Some(b) = local_bools.get(*cond).copied().flatten() {
                         let chosen = if b { *then_val } else { *else_val };
-                        let root = resolve_reg(&replacements, chosen);
-                        replacements.insert(*dst, root);
+                        let root = resolve_reg_vec(&replacements, chosen);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, root);
                         stats.cse_eliminated += 1;
                         continue;
                     }
                     if then_val == else_val {
-                        let root = resolve_reg(&replacements, *then_val);
-                        replacements.insert(*dst, root);
+                        let root = resolve_reg_vec(&replacements, *then_val);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, root);
                         stats.cse_eliminated += 1;
                         continue;
                     }
                     let key = ExprKey::Select(*cond, *then_val, *else_val);
                     if let Some(&existing) = local_map.get(&key) {
-                        replacements.insert(*dst, existing);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         stats.cse_eliminated += 1;
                         continue;
                     }
@@ -2919,10 +3023,10 @@ pub fn cse_ssa(
                     dst,
                     func: callee,
                     args,
-                } if func_purities.get(callee) == Some(&Purity::TotalPure) => {
-                    let key = ExprKey::Call(callee.clone(), args.clone());
+                } if func_purities.is_total_pure(callee) => {
+                    let key = (callee.clone(), args.clone());
                     if let Some(&(existing, def_pos)) = local_calls.get(&key) {
-                        replacements.insert(*dst, existing);
+                        record_rep(&mut replacements, &mut has_replacements, *dst, existing);
                         dup_inserts.push((def_pos, existing));
                         stats.cse_eliminated += 1;
                         continue;
@@ -2938,26 +3042,42 @@ pub fn cse_ssa(
             new_insts.insert(def_pos + 1, SsaInst::Dup { src });
         }
         func.blocks[bb_idx].insts = new_insts;
-        rewrite_term_uses(&mut func.blocks[bb_idx].term, &replacements);
-        if bb_idx == 0 {
+        if has_replacements {
+            rewrite_term_uses_with(&mut func.blocks[bb_idx].term, |r| {
+                if *r < replacements.len() && replacements[*r] != usize::MAX {
+                    *r = replacements[*r];
+                }
+            });
+        }
+        if bb_idx == 0 && multi_block {
             global_map = local_map;
             global_consts = local_consts;
             global_bools = local_bools;
         }
     }
-    if !replacements.is_empty() {
-        let resolved: BTreeMap<VReg, VReg> = replacements
-            .keys()
-            .map(|&k| (k, resolve_reg(&replacements, k)))
-            .collect();
+    if has_replacements {
+        let mut resolved = vec![usize::MAX; replacements.len()];
+        for (k, &v) in replacements.iter().enumerate() {
+            if v != usize::MAX {
+                resolved[k] = resolve_reg_vec(&replacements, k);
+            }
+        }
         for (idx, bb) in func.blocks.iter_mut().enumerate() {
             if !reachable[idx] {
                 continue;
             }
             for inst in &mut bb.insts {
-                rewrite_inst_uses(inst, &resolved);
+                rewrite_inst_uses_with(inst, |r| {
+                    if *r < resolved.len() && resolved[*r] != usize::MAX {
+                        *r = resolved[*r];
+                    }
+                });
             }
-            rewrite_term_uses(&mut bb.term, &resolved);
+            rewrite_term_uses_with(&mut bb.term, |r| {
+                if *r < resolved.len() && resolved[*r] != usize::MAX {
+                    *r = resolved[*r];
+                }
+            });
         }
     }
 }
@@ -3388,7 +3508,23 @@ fn alloc_scalar_vreg(func: &mut SsaFunc) -> VReg {
     r
 }
 
-fn compute_small_int_taint(func: &SsaFunc, small_int_funcs: &BTreeSet<String>) -> Vec<bool> {
+#[derive(Clone, Copy)]
+enum SmallIntSource<'a> {
+    Set(&'a BTreeSet<String>),
+    Env(&'a SsaFuncEnv),
+}
+
+impl SmallIntSource<'_> {
+    #[inline]
+    fn contains(self, name: &str) -> bool {
+        match self {
+            Self::Set(s) => s.contains(name),
+            Self::Env(e) => e.is_small_int(name),
+        }
+    }
+}
+
+fn compute_small_int_taint(func: &SsaFunc, small_int_funcs: SmallIntSource<'_>) -> Vec<bool> {
     let n = func.num_vregs;
     let mut tainted = vec![false; n];
     for (r, &ty) in func.vreg_types.iter().enumerate() {
@@ -3491,6 +3627,14 @@ fn compute_small_int_taint(func: &SsaFunc, small_int_funcs: &BTreeSet<String>) -
 pub fn reassociate_int_ops(
     func: &mut SsaFunc,
     small_int_funcs: &BTreeSet<String>,
+    stats: &mut OptimizationStats,
+) {
+    reassociate_int_ops_impl(func, SmallIntSource::Set(small_int_funcs), stats);
+}
+
+fn reassociate_int_ops_impl(
+    func: &mut SsaFunc,
+    small_int_funcs: SmallIntSource<'_>,
     stats: &mut OptimizationStats,
 ) {
     let n = func.num_vregs;
@@ -3908,8 +4052,19 @@ pub fn lower_trampolines(
     tail_mode: TailCallMode,
     stats: &mut OptimizationStats,
 ) {
-    let mut participants: BTreeSet<String> = BTreeSet::new();
-    let func_names: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
+    let mut fn_syms = SymTable::with_capacity(program.funcs.len());
+    let mut arities = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let id = fn_syms.intern(&f.name);
+        let idx = id.as_usize();
+        if idx < arities.len() {
+            arities[idx] = f.params.len();
+        } else {
+            arities.push(f.params.len());
+        }
+    }
+    let fn_count = fn_syms.len();
+    let mut participants = BitSet::with_bits(fn_count);
 
     for f in &program.funcs {
         let mut is_seed =
@@ -3931,8 +4086,8 @@ pub fn lower_trampolines(
                 }
             }
         }
-        if is_seed {
-            participants.insert(f.name.clone());
+        if is_seed && let Some(id) = fn_syms.get(&f.name) {
+            participants.insert(id.as_usize());
         }
     }
 
@@ -3944,13 +4099,16 @@ pub fn lower_trampolines(
     loop {
         let mut added = false;
         for f in &program.funcs {
-            if !participants.contains(&f.name) {
+            let Some(fid) = fn_syms.get(&f.name) else {
+                continue;
+            };
+            if !participants.contains(fid.as_usize()) {
                 continue;
             }
             for bb in &f.blocks {
                 if let SsaTerm::TailCall { func: callee, .. } = &bb.term
-                    && func_names.contains(callee)
-                    && participants.insert(callee.clone())
+                    && let Some(cid) = fn_syms.get(callee)
+                    && participants.insert(cid.as_usize())
                 {
                     added = true;
                 }
@@ -3963,26 +4121,20 @@ pub fn lower_trampolines(
         }
     }
 
-    let arities: BTreeMap<String, usize> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), f.params.len()))
-        .collect();
-    let participant_param_types: BTreeMap<String, Vec<ValType>> = program
-        .funcs
-        .iter()
-        .filter(|f| participants.contains(&f.name))
-        .map(|f| {
-            let pts = f
+    let mut participant_param_types: Vec<Vec<ValType>> = vec![Vec::new(); fn_count];
+    for f in &program.funcs {
+        if let Some(id) = fn_syms.get(&f.name)
+            && participants.contains(id.as_usize())
+        {
+            participant_param_types[id.as_usize()] = f
                 .params
                 .iter()
                 .map(|r| f.vreg_types.get(*r).copied().unwrap_or(ValType::Unknown))
                 .collect();
-            (f.name.clone(), pts)
-        })
-        .collect();
+        }
+    }
 
-    let mut needed_call_thunks: BTreeSet<String> = BTreeSet::new();
+    let mut needed_call_thunks = BitSet::with_bits(fn_count);
     let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
     let mut step_funcs: Vec<SsaFunc> = Vec::new();
     let has_exc = program.funcs.iter().any(|pf| {
@@ -3997,12 +4149,16 @@ pub fn lower_trampolines(
     });
 
     for f in &mut program.funcs {
-        if !participants.contains(&f.name) {
+        let is_participant = fn_syms
+            .get(&f.name)
+            .is_some_and(|id| participants.contains(id.as_usize()));
+        if !is_participant {
             // Non-participant tail-calling a participant calls the driver wrapper cleanly.
             let mut extra_vregs = f.num_vregs;
             for bb in &mut f.blocks {
                 if let SsaTerm::TailCall { func: callee, args } = &bb.term
-                    && participants.contains(callee)
+                    && let Some(cid) = fn_syms.get(callee)
+                    && participants.contains(cid.as_usize())
                 {
                     let dst = extra_vregs;
                     extra_vregs += 1;
@@ -4046,8 +4202,10 @@ pub fn lower_trampolines(
                     bb.term = SsaTerm::Return { val: dst };
                 }
                 SsaTerm::TailCall { func: callee, args } => {
-                    if participants.contains(&callee) {
-                        needed_call_thunks.insert(callee.clone());
+                    if let Some(cid) = fn_syms.get(&callee)
+                        && participants.contains(cid.as_usize())
+                    {
+                        needed_call_thunks.insert(cid.as_usize());
                         let pack = step.num_vregs;
                         let thunk = step.num_vregs + 1;
                         let more = step.num_vregs + 2;
@@ -4314,8 +4472,14 @@ pub fn lower_trampolines(
 
     program.funcs.extend(step_funcs);
 
-    for callee in needed_call_thunks {
-        let arity = arities[&callee];
+    let mut sorted_thunks: Vec<SymId> =
+        needed_call_thunks.iter().map(|i| SymId(i as u32)).collect();
+    sorted_thunks.sort_unstable_by(|&a, &b| fn_syms.resolve(a).cmp(fn_syms.resolve(b)));
+
+    for callee_id in sorted_thunks {
+        let callee_idx = callee_id.as_usize();
+        let callee = fn_syms.resolve(callee_id);
+        let arity = arities[callee_idx];
         let mut insts = Vec::with_capacity(arity + 2);
         let mut loaded_args = Vec::with_capacity(arity);
         let mut next_vreg = 2usize;
@@ -4345,11 +4509,10 @@ pub fn lower_trampolines(
         if vt.len() > 1 {
             vt[1] = ValType::Scalar;
         }
-        if let Some(callee_pts) = participant_param_types.get(&callee) {
-            for (idx, &v) in loaded_args.iter().enumerate() {
-                if v < vt.len() {
-                    vt[v] = callee_pts.get(idx).copied().unwrap_or(ValType::Unknown);
-                }
+        let callee_pts = &participant_param_types[callee_idx];
+        for (idx, &v) in loaded_args.iter().enumerate() {
+            if v < vt.len() {
+                vt[v] = callee_pts.get(idx).copied().unwrap_or(ValType::Unknown);
             }
         }
         if res < vt.len() {
@@ -4528,54 +4691,68 @@ fn collect_live_vregs(func: &SsaFunc) -> Vec<bool> {
 }
 
 pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    let mut closure_captured: BTreeSet<String> = BTreeSet::new();
+    let mut fn_syms = SymTable::with_capacity(program.funcs.len());
+    let mut func_ids = Vec::with_capacity(program.funcs.len());
+    let mut func_ret_types = Vec::with_capacity(program.funcs.len());
+    let mut func_param_types: Vec<Vec<ValType>> = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let id = fn_syms.intern(&f.name);
+        let idx = id.as_usize();
+        func_ids.push(idx);
+        let pts: Vec<ValType> = f
+            .params
+            .iter()
+            .map(|r| f.vreg_types.get(*r).copied().unwrap_or(ValType::Unknown))
+            .collect();
+        if idx < func_ret_types.len() {
+            func_ret_types[idx] = f.ret_type;
+            func_param_types[idx] = pts;
+        } else {
+            func_ret_types.push(f.ret_type);
+            func_param_types.push(pts);
+        }
+    }
+    let fn_count = fn_syms.len();
+    let mut closure_captured = BitSet::with_bits(fn_count);
     for f in &program.funcs {
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::MakeClosure { func, .. } = inst {
-                    closure_captured.insert(func.clone());
+                if let SsaInst::MakeClosure { func, .. } = inst
+                    && let Some(id) = fn_syms.get(func)
+                {
+                    closure_captured.insert(id.as_usize());
                 }
             }
         }
     }
 
-    let mut func_ret_types: BTreeMap<String, ValType> = program
+    let reachable_per_func: Vec<Vec<bool>> = program
         .funcs
         .iter()
-        .map(|f| (f.name.clone(), f.ret_type))
+        .map(|f| compute_reachable_blocks(&f.blocks))
         .collect();
-    let mut func_param_types: BTreeMap<String, Vec<ValType>> = program
-        .funcs
-        .iter()
-        .map(|f| {
-            let pts = f
-                .params
-                .iter()
-                .map(|r| f.vreg_types.get(*r).copied().unwrap_or(ValType::Unknown))
-                .collect();
-            (f.name.clone(), pts)
-        })
-        .collect();
+    let mut incoming_set = BitSet::with_bits(fn_count);
+    let mut incoming_args: Vec<Vec<Option<ValType>>> = vec![Vec::new(); fn_count];
 
     let max_iters = program.funcs.len() * 2 + 4;
     for _ in 0..max_iters {
         let mut changed = false;
-        for func in &mut program.funcs {
-            if let Some(pts) = func_param_types.get(&func.name) {
-                for (idx, &r) in func.params.iter().enumerate() {
-                    if r < func.vreg_types.len()
-                        && func.vreg_types[r] == ValType::Unknown
-                        && let Some(&pt) = pts.get(idx)
-                        && pt != ValType::Unknown
-                    {
-                        func.vreg_types[r] = pt;
-                    }
+        for (fi, func) in program.funcs.iter_mut().enumerate() {
+            let fid = func_ids[fi];
+            let pts = &func_param_types[fid];
+            for (idx, &r) in func.params.iter().enumerate() {
+                if r < func.vreg_types.len()
+                    && func.vreg_types[r] == ValType::Unknown
+                    && let Some(&pt) = pts.get(idx)
+                    && pt != ValType::Unknown
+                {
+                    func.vreg_types[r] = pt;
                 }
             }
-            infer_func_vreg_types(func, &func_ret_types);
+            infer_func_vreg_types(func, &fn_syms, &func_ret_types);
 
             if func.ret_type == ValType::Unknown {
-                let reachable = compute_reachable_blocks(&func.blocks);
+                let reachable = &reachable_per_func[fi];
                 let mut ret_acc: Option<ValType> = None;
                 for (bi, bb) in func.blocks.iter().enumerate() {
                     if !reachable[bi] {
@@ -4592,10 +4769,9 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                         }
                         SsaTerm::TailCall { func: callee, .. } => {
                             if callee != &func.name {
-                                let ty = func_ret_types
+                                let ty = fn_syms
                                     .get(callee)
-                                    .copied()
-                                    .unwrap_or(ValType::Unknown);
+                                    .map_or(ValType::Unknown, |id| func_ret_types[id.as_usize()]);
                                 ret_acc = join_val_type(ret_acc, Some(ty));
                             }
                         }
@@ -4607,29 +4783,34 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                 }
                 if let Some(inferred_ret) = ret_acc
                     && inferred_ret != ValType::Unknown
-                    && func_ret_types.get(&func.name).copied() != Some(inferred_ret)
+                    && func_ret_types[fid] != inferred_ret
                 {
-                    func_ret_types.insert(func.name.clone(), inferred_ret);
+                    func_ret_types[fid] = inferred_ret;
                     changed = true;
                 }
             }
         }
 
         // Propagate direct Call / TailCall argument types to internal non-captured callees.
-        let mut incoming_args: BTreeMap<String, Vec<Option<ValType>>> = BTreeMap::new();
-        for func in &program.funcs {
-            let reachable = compute_reachable_blocks(&func.blocks);
+        incoming_set.clear();
+        for (fi, func) in program.funcs.iter().enumerate() {
+            let reachable = &reachable_per_func[fi];
             for (bi, bb) in func.blocks.iter().enumerate() {
                 if !reachable[bi] {
                     continue;
                 }
                 let mut record_call = |callee: &str, args: &[VReg]| {
-                    let entry = incoming_args
-                        .entry(callee.to_owned())
-                        .or_insert_with(|| vec![None; args.len()]);
-                    if entry.len() != args.len() {
+                    let Some(cid) = fn_syms.get(callee) else {
+                        return;
+                    };
+                    let idx = cid.as_usize();
+                    if incoming_set.insert(idx) {
+                        incoming_args[idx].clear();
+                        incoming_args[idx].resize(args.len(), None);
+                    } else if incoming_args[idx].len() != args.len() {
                         return;
                     }
+                    let entry = &mut incoming_args[idx];
                     for (i, &a) in args.iter().enumerate() {
                         let ty = func.vreg_types.get(a).copied().unwrap_or(ValType::Unknown);
                         entry[i] = join_val_type(entry[i], Some(ty));
@@ -4648,13 +4829,14 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                 }
             }
         }
-        for func in &program.funcs {
-            if func.is_pub || func.name == "main" || closure_captured.contains(&func.name) {
+        for (fi, func) in program.funcs.iter().enumerate() {
+            let fid = func_ids[fi];
+            if func.is_pub || func.name == "main" || closure_captured.contains(fid) {
                 continue;
             }
-            if let Some(callees_args) = incoming_args.get(&func.name)
-                && let Some(pts) = func_param_types.get_mut(&func.name)
-            {
+            if incoming_set.contains(fid) {
+                let callees_args = &incoming_args[fid];
+                let pts = &mut func_param_types[fid];
                 for (i, &inc) in callees_args.iter().enumerate() {
                     if let Some(ty) = inc
                         && ty != ValType::Unknown
@@ -4672,11 +4854,9 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
         }
     }
 
-    for func in &mut program.funcs {
-        if func.ret_type == ValType::Unknown
-            && let Some(&inferred_ret) = func_ret_types.get(&func.name)
-            && inferred_ret != ValType::Unknown
-        {
+    for (fi, func) in program.funcs.iter_mut().enumerate() {
+        let inferred_ret = func_ret_types[func_ids[fi]];
+        if func.ret_type == ValType::Unknown && inferred_ret != ValType::Unknown {
             func.ret_type = inferred_ret;
         }
     }
@@ -4740,7 +4920,7 @@ fn update_vreg_type(types: &mut [Option<ValType>], reg: VReg, incoming: Option<V
     }
 }
 
-fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, ValType>) {
+fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types: &[ValType]) {
     let n = func.num_vregs;
     let mut types: Vec<Option<ValType>> = vec![None; n];
 
@@ -4903,10 +5083,9 @@ fn infer_func_vreg_types(func: &mut SsaFunc, func_ret_types: &BTreeMap<String, V
                     SsaInst::Call {
                         dst, func: callee, ..
                     } => {
-                        let ty = func_ret_types
+                        let ty = fn_syms
                             .get(callee)
-                            .copied()
-                            .unwrap_or(ValType::Unknown);
+                            .map_or(ValType::Unknown, |id| func_ret_types[id.as_usize()]);
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::LoadField { dst, .. } => {

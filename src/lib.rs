@@ -13,6 +13,7 @@ pub mod mcore;
 pub mod mssa;
 pub mod native;
 pub mod profiler;
+pub mod sym;
 pub mod wasm;
 pub(crate) mod wasm_embed;
 

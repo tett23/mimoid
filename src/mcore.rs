@@ -1,7 +1,9 @@
 use crate::builtins::{CtorInfo, ValType};
 use crate::profiler::{PassTimingUs, measure_slot_us};
+use crate::sym::{BitSet, RefSymTable, SymId, SymMap, SymTable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::rc::Rc;
 
 #[cfg(feature = "emet-frontend")]
 pub use super::emet::elaborate_and_optimize;
@@ -488,14 +490,19 @@ fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet<String>) {
 }
 
 fn prune_unreachable_funcs(program: &mut CoreProgram) {
-    let known: BTreeMap<String, usize> = program
-        .funcs
-        .iter()
-        .enumerate()
-        .map(|(i, f)| (f.name.clone(), i))
-        .collect();
-    if known.is_empty() {
+    if program.funcs.is_empty() {
         return;
+    }
+    let mut known = RefSymTable::with_capacity(program.funcs.len());
+    let mut name_to_idx = Vec::with_capacity(program.funcs.len());
+    for (i, f) in program.funcs.iter().enumerate() {
+        let id = known.intern(&f.name);
+        let idx = id.as_usize();
+        if idx < name_to_idx.len() {
+            name_to_idx[idx] = i;
+        } else {
+            name_to_idx.push(i);
+        }
     }
     let mut reachable = vec![false; program.funcs.len()];
     let mut queue = std::collections::VecDeque::new();
@@ -508,16 +515,19 @@ fn prune_unreachable_funcs(program: &mut CoreProgram) {
     if queue.is_empty() {
         return;
     }
-    let mut referenced = Vec::new();
+    if queue.len() == program.funcs.len() {
+        return;
+    }
+    let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
     while let Some(idx) = queue.pop_front() {
-        referenced.clear();
-        collect_func_refs_iter(&program.funcs[idx].body, &known, &mut referenced);
-        for callee_idx in referenced.drain(..) {
-            if !reachable[callee_idx] {
-                reachable[callee_idx] = true;
-                queue.push_back(callee_idx);
-            }
-        }
+        collect_func_refs_iter(
+            &program.funcs[idx].body,
+            &known,
+            &name_to_idx,
+            &mut stack,
+            &mut reachable,
+            &mut queue,
+        );
     }
     let mut keep_iter = reachable.into_iter();
     program.funcs.retain(|_| keep_iter.next().unwrap_or(false));
@@ -525,26 +535,42 @@ fn prune_unreachable_funcs(program: &mut CoreProgram) {
 
 fn collect_func_refs_iter<'a>(
     root: &'a CoreExpr,
-    known: &BTreeMap<String, usize>,
-    out: &mut Vec<usize>,
+    known: &RefSymTable<'_>,
+    name_to_idx: &[usize],
+    stack: &mut Vec<&'a CoreExpr>,
+    reachable: &mut [bool],
+    queue: &mut std::collections::VecDeque<usize>,
 ) {
-    let mut stack: Vec<&'a CoreExpr> = vec![root];
+    stack.clear();
+    stack.push(root);
     while let Some(expr) = stack.pop() {
         match expr {
             CoreExpr::Var(name) => {
-                if let Some(&idx) = known.get(name) {
-                    out.push(idx);
+                if let Some(id) = known.get(name) {
+                    let idx = name_to_idx[id.as_usize()];
+                    if !reachable[idx] {
+                        reachable[idx] = true;
+                        queue.push_back(idx);
+                    }
                 }
             }
             CoreExpr::App { func, args, .. } => {
-                if let Some(&idx) = known.get(func) {
-                    out.push(idx);
+                if let Some(id) = known.get(func) {
+                    let idx = name_to_idx[id.as_usize()];
+                    if !reachable[idx] {
+                        reachable[idx] = true;
+                        queue.push_back(idx);
+                    }
                 }
                 stack.extend(args);
             }
             CoreExpr::Closure { func, captures } => {
-                if let Some(&idx) = known.get(func) {
-                    out.push(idx);
+                if let Some(id) = known.get(func) {
+                    let idx = name_to_idx[id.as_usize()];
+                    if !reachable[idx] {
+                        reachable[idx] = true;
+                        queue.push_back(idx);
+                    }
                 }
                 stack.extend(captures);
             }
@@ -696,13 +722,12 @@ fn count_resumes(expr: &CoreExpr) -> usize {
 }
 
 pub fn infer_expr_purity(expr: &CoreExpr) -> Purity {
-    infer_expr_purity_with_funcs(expr, &BTreeMap::new(), &BTreeSet::new())
+    infer_expr_purity_with_funcs(expr, None)
 }
 
 fn infer_expr_purity_with_funcs(
     expr: &CoreExpr,
-    func_purities: &BTreeMap<String, Purity>,
-    non_rec_funcs: &BTreeSet<String>,
+    ctx: Option<(&RefSymTable<'_>, &[Purity], &BitSet)>,
 ) -> Purity {
     match expr {
         CoreExpr::Var(_)
@@ -735,48 +760,24 @@ fn infer_expr_purity_with_funcs(
                 Purity::TotalPure
             };
             for a in args {
-                p = p.max(infer_expr_purity_with_funcs(
-                    a,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(a, ctx));
             }
             p
         }
         CoreExpr::Let { value, body, .. } => {
-            infer_expr_purity_with_funcs(value, func_purities, non_rec_funcs).max(
-                infer_expr_purity_with_funcs(body, func_purities, non_rec_funcs),
-            )
+            infer_expr_purity_with_funcs(value, ctx).max(infer_expr_purity_with_funcs(body, ctx))
         }
         CoreExpr::LetThunk { value, body, .. } => Purity::PartialPure
-            .max(infer_expr_purity_with_funcs(
-                value,
-                func_purities,
-                non_rec_funcs,
-            ))
-            .max(infer_expr_purity_with_funcs(
-                body,
-                func_purities,
-                non_rec_funcs,
-            )),
+            .max(infer_expr_purity_with_funcs(value, ctx))
+            .max(infer_expr_purity_with_funcs(body, ctx)),
         CoreExpr::LetRec { bindings, body } => {
             let mut p = Purity::PartialPure;
             for b in bindings {
-                p = p.max(infer_expr_purity_with_funcs(
-                    &b.value,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(&b.value, ctx));
             }
-            p.max(infer_expr_purity_with_funcs(
-                body,
-                func_purities,
-                non_rec_funcs,
-            ))
+            p.max(infer_expr_purity_with_funcs(body, ctx))
         }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) => {
-            infer_expr_purity_with_funcs(e, func_purities, non_rec_funcs)
-        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => infer_expr_purity_with_funcs(e, ctx),
         CoreExpr::While { .. } | CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => {
             Purity::MutOrHostEffect
         }
@@ -784,24 +785,12 @@ fn infer_expr_purity_with_funcs(
             cond,
             then_br,
             else_br,
-        } => infer_expr_purity_with_funcs(cond, func_purities, non_rec_funcs)
-            .max(infer_expr_purity_with_funcs(
-                then_br,
-                func_purities,
-                non_rec_funcs,
-            ))
-            .max(infer_expr_purity_with_funcs(
-                else_br,
-                func_purities,
-                non_rec_funcs,
-            )),
+        } => infer_expr_purity_with_funcs(cond, ctx)
+            .max(infer_expr_purity_with_funcs(then_br, ctx))
+            .max(infer_expr_purity_with_funcs(else_br, ctx)),
         CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => {
             fields.iter().fold(Purity::TotalPure, |acc, f| {
-                acc.max(infer_expr_purity_with_funcs(
-                    f,
-                    func_purities,
-                    non_rec_funcs,
-                ))
+                acc.max(infer_expr_purity_with_funcs(f, ctx))
             })
         }
         CoreExpr::Case {
@@ -809,58 +798,38 @@ fn infer_expr_purity_with_funcs(
             alts,
             default,
         } => {
-            let mut p = infer_expr_purity_with_funcs(scrutinee, func_purities, non_rec_funcs);
+            let mut p = infer_expr_purity_with_funcs(scrutinee, ctx);
             for a in alts {
-                p = p.max(infer_expr_purity_with_funcs(
-                    &a.body,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(&a.body, ctx));
             }
             if let Some(d) = default {
-                p = p.max(infer_expr_purity_with_funcs(
-                    d,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(d, ctx));
             }
             p
         }
         CoreExpr::App { func, args, .. } => {
             let mut p = args.iter().fold(Purity::TotalPure, |acc, a| {
-                acc.max(infer_expr_purity_with_funcs(
-                    a,
-                    func_purities,
-                    non_rec_funcs,
-                ))
+                acc.max(infer_expr_purity_with_funcs(a, ctx))
             });
-            let callee_p = if non_rec_funcs.contains(func)
-                && func_purities.get(func) == Some(&Purity::TotalPure)
+            let callee_p = if let Some((syms, purities, non_rec_funcs)) = ctx
+                && let Some(id) = syms.get(func)
             {
-                Purity::TotalPure
+                let idx = id.as_usize();
+                if non_rec_funcs.contains(idx) && purities[idx] == Purity::TotalPure {
+                    Purity::TotalPure
+                } else {
+                    Purity::PartialPure.max(purities[idx])
+                }
             } else {
-                Purity::PartialPure.max(
-                    func_purities
-                        .get(func)
-                        .copied()
-                        .unwrap_or(Purity::PartialPure),
-                )
+                Purity::PartialPure
             };
             p = p.max(callee_p);
             p
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            let mut p = Purity::PartialPure.max(infer_expr_purity_with_funcs(
-                closure,
-                func_purities,
-                non_rec_funcs,
-            ));
+            let mut p = Purity::PartialPure.max(infer_expr_purity_with_funcs(closure, ctx));
             for a in args {
-                p = p.max(infer_expr_purity_with_funcs(
-                    a,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(a, ctx));
             }
             p
         }
@@ -870,68 +839,64 @@ fn infer_expr_purity_with_funcs(
             handlers,
             ret,
         } => {
-            let mut p = infer_expr_purity_with_funcs(body, func_purities, non_rec_funcs);
+            let mut p = infer_expr_purity_with_funcs(body, ctx);
             for h in handlers {
-                p = p.max(infer_expr_purity_with_funcs(
-                    &h.body,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(&h.body, ctx));
             }
             if let Some((_, r)) = ret {
-                p = p.max(infer_expr_purity_with_funcs(
-                    r,
-                    func_purities,
-                    non_rec_funcs,
-                ));
+                p = p.max(infer_expr_purity_with_funcs(r, ctx));
             }
             p
         }
         CoreExpr::Join { body, cont, .. } => {
-            infer_expr_purity_with_funcs(body, func_purities, non_rec_funcs).max(
-                infer_expr_purity_with_funcs(cont, func_purities, non_rec_funcs),
-            )
+            infer_expr_purity_with_funcs(body, ctx).max(infer_expr_purity_with_funcs(cont, ctx))
         }
         CoreExpr::Jump { args, .. } => args.iter().fold(Purity::TotalPure, |acc, a| {
-            acc.max(infer_expr_purity_with_funcs(
-                a,
-                func_purities,
-                non_rec_funcs,
-            ))
+            acc.max(infer_expr_purity_with_funcs(a, ctx))
         }),
-        CoreExpr::Assume { body, .. } => {
-            infer_expr_purity_with_funcs(body, func_purities, non_rec_funcs)
-        }
+        CoreExpr::Assume { body, .. } => infer_expr_purity_with_funcs(body, ctx),
     }
 }
 
 fn propagate_interprocedural_purity(program: &mut CoreProgram) {
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if program.funcs.is_empty() {
+        return;
+    }
+    let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     for f in &program.funcs {
-        let mut calls = BTreeSet::new();
-        collect_app_targets(&f.body, &mut calls);
-        adj.insert(f.name.clone(), calls);
+        fn_syms.intern(&f.name);
+    }
+    let n = fn_syms.len();
+    let mut adj = vec![Vec::new(); n];
+    let mut purities = vec![Purity::TotalPure; n];
+    let mut seen_edges = BitSet::with_bits(n);
+    let mut func_ids = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let id = fn_syms.get(&f.name).expect("interned").as_usize();
+        func_ids.push(id);
+        seen_edges.clear();
+        adj[id].clear();
+        collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
+        purities[id] = infer_expr_purity(&f.body);
     }
 
-    let non_rec_funcs: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| !is_recursive_in_graph(&f.name, &adj))
-        .map(|f| f.name.clone())
-        .collect();
-
-    let mut purities: BTreeMap<String, Purity> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), infer_expr_purity(&f.body)))
-        .collect();
+    let mut non_rec_funcs = BitSet::with_bits(n);
+    let mut visited = BitSet::with_bits(n);
+    let mut stack = Vec::with_capacity(16);
+    for &id in &func_ids {
+        if !is_recursive_in_graph_id(id, &adj, &mut visited, &mut stack) {
+            non_rec_funcs.insert(id);
+        }
+    }
 
     loop {
         let mut changed = false;
-        for f in &program.funcs {
-            let next_p = infer_expr_purity_with_funcs(&f.body, &purities, &non_rec_funcs);
-            if purities.get(&f.name).copied() != Some(next_p) {
-                purities.insert(f.name.clone(), next_p);
+        for (idx, f) in program.funcs.iter().enumerate() {
+            let id = func_ids[idx];
+            let next_p =
+                infer_expr_purity_with_funcs(&f.body, Some((&fn_syms, &purities, &non_rec_funcs)));
+            if purities[id] != next_p {
+                purities[id] = next_p;
                 changed = true;
             }
         }
@@ -939,20 +904,19 @@ fn propagate_interprocedural_purity(program: &mut CoreProgram) {
             break;
         }
     }
+    drop(fn_syms);
 
-    for f in &mut program.funcs {
-        if let Some(&p) = purities.get(&f.name) {
-            f.purity = p;
-        }
+    for (idx, f) in program.funcs.iter_mut().enumerate() {
+        f.purity = purities[func_ids[idx]];
     }
 }
 
-fn collect_func_arities(program: &CoreProgram) -> BTreeMap<String, usize> {
-    program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), f.params.len()))
-        .collect()
+fn collect_func_arities(program: &CoreProgram) -> SymMap<usize> {
+    let mut map = SymMap::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        map.insert(&f.name, f.params.len());
+    }
+    map
 }
 
 fn run_phase1_passes(
@@ -991,8 +955,8 @@ fn run_phase1_passes(
     let func_arities = collect_func_arities(program);
     let mut erased_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for func in &mut program.funcs {
-        let mut scope = SimplifyScope::new(&func.params, &func_arities);
         let mut ctx = SimplifyCtx::new(fresh, stats);
+        let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
         measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.simplify_core_us),
             || {
@@ -1053,8 +1017,8 @@ fn run_phase1_passes(
             let mut simplified = false;
             for func in &mut program.funcs {
                 let prev = func.body.clone();
-                let mut scope = SimplifyScope::new(&func.params, &func_arities);
                 let mut ctx = SimplifyCtx::new(fresh, stats);
+                let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
                 func.body = simplify_core(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                     &mut scope,
@@ -1193,12 +1157,125 @@ const TAG_EFF_YIELD: u32 = 0x4546_594C;
 const TAG_EFF_ARGS: u32 = 0x4546_4152;
 
 struct EffectProgramInfo {
-    eff_ops: BTreeMap<String, BTreeSet<String>>,
+    fn_syms: SymTable,
+    eff_ops: Vec<BTreeSet<String>>,
     tr_op_arities: BTreeMap<String, usize>,
-    tail_resumptive_funcs: BTreeSet<String>,
-    bounce_funcs: BTreeSet<String>,
+    tail_resumptive_funcs: BitSet,
+    bounce_funcs: BitSet,
     op_ids: BTreeMap<String, i64>,
-    fn_bounce_closures: BTreeSet<String>,
+    fn_bounce_closures: BitSet,
+}
+
+impl EffectProgramInfo {
+    #[inline]
+    fn is_tr(&self, name: &str) -> bool {
+        self.fn_syms
+            .get(name)
+            .is_some_and(|id| self.tail_resumptive_funcs.contains(id.as_usize()))
+    }
+
+    #[inline]
+    fn is_bounce(&self, name: &str) -> bool {
+        self.fn_syms
+            .get(name)
+            .is_some_and(|id| self.bounce_funcs.contains(id.as_usize()))
+    }
+
+    #[inline]
+    fn has_bounce_closures(&self, name: &str) -> bool {
+        self.fn_syms
+            .get(name)
+            .is_some_and(|id| self.fn_bounce_closures.contains(id.as_usize()))
+    }
+
+    #[inline]
+    fn ops(&self, name: &str) -> Option<&BTreeSet<String>> {
+        self.fn_syms.get(name).and_then(|id| {
+            let s = &self.eff_ops[id.as_usize()];
+            if s.is_empty() { None } else { Some(s) }
+        })
+    }
+}
+
+fn program_has_effects(program: &CoreProgram) -> bool {
+    let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
+    for f in &program.funcs {
+        stack.clear();
+        stack.push(&f.body);
+        while let Some(expr) = stack.pop() {
+            match expr {
+                CoreExpr::Perform { .. } | CoreExpr::Handle { .. } => return true,
+                CoreExpr::Let { value, body, .. }
+                | CoreExpr::LetThunk { value, body, .. }
+                | CoreExpr::Join {
+                    body, cont: value, ..
+                } => {
+                    stack.push(value);
+                    stack.push(body);
+                }
+                CoreExpr::LetRec { bindings, body } => {
+                    for b in bindings {
+                        stack.push(&b.value);
+                    }
+                    stack.push(body);
+                }
+                CoreExpr::Force(e)
+                | CoreExpr::Resume(e)
+                | CoreExpr::Throw(e)
+                | CoreExpr::Assume { body: e, .. } => stack.push(e),
+                CoreExpr::While { cond, body } => {
+                    stack.push(cond);
+                    stack.push(body);
+                }
+                CoreExpr::TryCatch { body, handler, .. } => {
+                    stack.push(body);
+                    stack.push(handler);
+                }
+                CoreExpr::Prim { args, .. }
+                | CoreExpr::App { args, .. }
+                | CoreExpr::BuiltinCall { args, .. }
+                | CoreExpr::MakeCon { fields: args, .. }
+                | CoreExpr::Closure { captures: args, .. }
+                | CoreExpr::Jump { args, .. } => stack.extend(args),
+                CoreExpr::CallClosure { closure, args, .. } => {
+                    stack.push(closure);
+                    stack.extend(args);
+                }
+                CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                } => {
+                    stack.push(cond);
+                    stack.push(then_br);
+                    stack.push(else_br);
+                }
+                CoreExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
+                } => {
+                    stack.push(scrutinee);
+                    for a in alts {
+                        stack.push(&a.body);
+                    }
+                    if let Some(d) = default {
+                        stack.push(d);
+                    }
+                }
+                CoreExpr::Var(_)
+                | CoreExpr::IntLit(_)
+                | CoreExpr::BoolLit(_)
+                | CoreExpr::StrLit(_)
+                | CoreExpr::HostOpaqueLit { .. }
+                | CoreExpr::BigIntLit { .. }
+                | CoreExpr::FloatLit(_)
+                | CoreExpr::UnitLit
+                | CoreExpr::Erased => {}
+            }
+        }
+    }
+    false
 }
 
 fn lower_algebraic_effects(
@@ -1206,6 +1283,9 @@ fn lower_algebraic_effects(
     fresh: &mut usize,
     stats: &mut OptimizationStats,
 ) {
+    if !program_has_effects(program) {
+        return;
+    }
     let info = analyze_program_effects(program);
     let mut lifted = Vec::new();
     let mut top_fns: BTreeSet<String> = program.funcs.iter().map(|f| f.name.clone()).collect();
@@ -1215,15 +1295,27 @@ fn lower_algebraic_effects(
     }
 
     let mut needs_eff_runtime = !info.bounce_funcs.is_empty();
-    let mut bounce_returning_funcs = info.bounce_funcs.clone();
+    let mut bounce_returning_funcs: BTreeSet<String> = info
+        .bounce_funcs
+        .iter()
+        .map(|id| info.fn_syms.resolve(SymId(id as u32)).to_owned())
+        .collect();
     let mut handle_dispatch_funcs = BTreeSet::new();
-    let mut func_ops = info.eff_ops.clone();
+    let mut func_ops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (idx, ops) in info.eff_ops.iter().enumerate() {
+        if !ops.is_empty() {
+            func_ops.insert(
+                info.fn_syms.resolve(SymId(idx as u32)).to_owned(),
+                ops.clone(),
+            );
+        }
+    }
 
     for func in &mut program.funcs {
-        let in_bounce_fn = info.bounce_funcs.contains(&func.name);
-        let fn_has_bounce_closures = info.fn_bounce_closures.contains(&func.name);
+        let in_bounce_fn = info.is_bounce(&func.name);
+        let fn_has_bounce_closures = info.has_bounce_closures(&func.name);
         if !info.bounce_funcs.is_empty() {
-            let allowed = info.eff_ops.get(&func.name).cloned().unwrap_or_default();
+            let allowed = info.ops(&func.name).cloned().unwrap_or_default();
             func.body = mark_uncaught_effect_calls(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                 &allowed,
@@ -1259,12 +1351,12 @@ fn lower_algebraic_effects(
         }
         let mut transformed_lifted = Vec::new();
         for func in &mut program.funcs {
-            if info.bounce_funcs.contains(&func.name) {
+            if info.is_bounce(&func.name) {
                 let mut bctx = BounceCtx {
                     bounce_funcs: &mut bounce_returning_funcs,
                     handle_dispatch_funcs: &handle_dispatch_funcs,
                     op_ids: &info.op_ids,
-                    has_bounce_closures: info.fn_bounce_closures.contains(&func.name),
+                    has_bounce_closures: info.has_bounce_closures(&func.name),
                     top_fns: &mut top_fns,
                 };
                 func.body = bounce_transform_expr(
@@ -1586,16 +1678,15 @@ fn collect_call_edges_for_closures(
     }
 }
 
-fn compute_fn_closure_targets(
-    program: &CoreProgram,
-) -> (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>) {
-    let mut all_targets = BTreeSet::new();
-    let mut env_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut flow_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut ret_closures: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut fn_calls: BTreeMap<String, Vec<(String, Vec<CoreExpr>)>> = BTreeMap::new();
+fn compute_fn_closure_targets(program: &CoreProgram, fn_syms: &SymTable) -> Vec<BitSet> {
+    let n = fn_syms.len();
+    let mut env_closures = vec![BitSet::with_bits(n); n];
+    let mut flow_closures = vec![BitSet::with_bits(n); n];
+    let mut ret_closures = vec![BitSet::with_bits(n); n];
+    let mut fn_calls: Vec<Vec<(SymId, Vec<CoreExpr>)>> = vec![Vec::new(); n];
 
     for f in &program.funcs {
+        let fid = fn_syms.get(&f.name).expect("interned").as_usize();
         let mut var_clo = BTreeMap::new();
         let mut non_callee_vars = BTreeSet::new();
         let mut bare_escaping = BTreeSet::new();
@@ -1613,79 +1704,76 @@ fn compute_fn_closure_targets(
                 escaping.insert(t);
             }
         }
-        all_targets.extend(all_local.iter().cloned());
-        env_closures.insert(f.name.clone(), all_local);
-        flow_closures.insert(f.name.clone(), escaping.clone());
-        ret_closures.insert(f.name.clone(), escaping);
+        for t in &all_local {
+            if let Some(tid) = fn_syms.get(t) {
+                env_closures[fid].insert(tid.as_usize());
+            }
+        }
+        for t in &escaping {
+            if let Some(tid) = fn_syms.get(t) {
+                flow_closures[fid].insert(tid.as_usize());
+                ret_closures[fid].insert(tid.as_usize());
+            }
+        }
 
-        let mut calls = Vec::new();
-        collect_call_edges_for_closures(&f.body, &mut calls);
-        fn_calls.insert(f.name.clone(), calls);
+        let mut raw_calls = Vec::new();
+        collect_call_edges_for_closures(&f.body, &mut raw_calls);
+        fn_calls[fid] = raw_calls
+            .into_iter()
+            .filter_map(|(callee, args)| fn_syms.get(&callee).map(|cid| (cid, args)))
+            .collect();
     }
 
+    let mut direct_clos: Vec<usize> = Vec::new();
+    let mut tmp_set = BitSet::with_bits(n);
     loop {
         let mut changed = false;
         for f in &program.funcs {
-            let calls = &fn_calls[&f.name];
-            let caller_flow = flow_closures.get(&f.name).cloned().unwrap_or_default();
-            for (callee, args) in calls {
-                if !env_closures.contains_key(callee) {
-                    continue;
-                }
+            let fid = fn_syms.get(&f.name).expect("interned").as_usize();
+            let caller_flow_nonempty = !flow_closures[fid].is_empty();
+            for (cid_sym, args) in &fn_calls[fid] {
+                let cid = cid_sym.as_usize();
                 let mut has_opaque_arg = false;
-                let mut direct_clos = Vec::new();
+                direct_clos.clear();
                 for a in args {
                     if let CoreExpr::Closure { func, .. } = a {
-                        direct_clos.push(func.clone());
+                        if let Some(tid) = fn_syms.get(func) {
+                            direct_clos.push(tid.as_usize());
+                        }
                     } else if !is_scalar_non_closure_expr(a) {
                         has_opaque_arg = true;
                     }
                 }
-                for t in direct_clos {
-                    changed |= env_closures
-                        .entry(callee.clone())
-                        .or_default()
-                        .insert(t.clone());
-                    changed |= flow_closures.entry(callee.clone()).or_default().insert(t);
+                for &tid in &direct_clos {
+                    changed |= env_closures[cid].insert(tid);
+                    changed |= flow_closures[cid].insert(tid);
                 }
-                if has_opaque_arg && !caller_flow.is_empty() {
-                    let ec = env_closures.entry(callee.clone()).or_default();
-                    for t in &caller_flow {
-                        changed |= ec.insert(t.clone());
-                    }
-                    let fc = flow_closures.entry(callee.clone()).or_default();
-                    for t in &caller_flow {
-                        changed |= fc.insert(t.clone());
-                    }
+                if has_opaque_arg && caller_flow_nonempty {
+                    tmp_set.clear();
+                    tmp_set.union_with(&flow_closures[fid]);
+                    changed |= env_closures[cid].union_with(&tmp_set);
+                    changed |= flow_closures[cid].union_with(&tmp_set);
                 }
-                let callee_ret = ret_closures.get(callee).cloned().unwrap_or_default();
-                if !callee_ret.is_empty() {
-                    let ec = env_closures.entry(f.name.clone()).or_default();
-                    let fc = flow_closures.entry(f.name.clone()).or_default();
-                    let rc = ret_closures.entry(f.name.clone()).or_default();
-                    for t in &callee_ret {
-                        changed |= ec.insert(t.clone());
-                        changed |= fc.insert(t.clone());
-                        if !is_scalar_non_closure_expr(&f.body) {
-                            changed |= rc.insert(t.clone());
-                        }
+                if !ret_closures[cid].is_empty() {
+                    tmp_set.clear();
+                    tmp_set.union_with(&ret_closures[cid]);
+                    changed |= env_closures[fid].union_with(&tmp_set);
+                    changed |= flow_closures[fid].union_with(&tmp_set);
+                    if !is_scalar_non_closure_expr(&f.body) {
+                        changed |= ret_closures[fid].union_with(&tmp_set);
                     }
                 }
             }
-            // If f uses CallClosure, closures in env_closures[f] might receive args from flow or return closures to f.
-            let targets_in_f = env_closures.get(&f.name).cloned().unwrap_or_default();
-            for t in &targets_in_f {
-                if !env_closures.contains_key(t) {
-                    continue;
-                }
-                let t_ret = ret_closures.get(t).cloned().unwrap_or_default();
-                if !t_ret.is_empty() {
-                    let ec = env_closures.entry(f.name.clone()).or_default();
-                    let fc = flow_closures.entry(f.name.clone()).or_default();
-                    for rt in &t_ret {
-                        changed |= ec.insert(rt.clone());
-                        changed |= fc.insert(rt.clone());
+            if !env_closures[fid].is_empty() {
+                let mut t_ret_union = BitSet::with_bits(n);
+                for tid in env_closures[fid].iter() {
+                    if !ret_closures[tid].is_empty() {
+                        t_ret_union.union_with(&ret_closures[tid]);
                     }
+                }
+                if !t_ret_union.is_empty() {
+                    changed |= env_closures[fid].union_with(&t_ret_union);
+                    changed |= flow_closures[fid].union_with(&t_ret_union);
                 }
             }
         }
@@ -1694,38 +1782,39 @@ fn compute_fn_closure_targets(
         }
     }
 
-    (all_targets, env_closures)
+    env_closures
 }
 
-fn closure_ops_for_targets(
-    targets: &BTreeSet<String>,
-    can_perform: &BTreeMap<String, BTreeSet<String>>,
-) -> BTreeSet<String> {
-    targets
-        .iter()
-        .filter_map(|t| can_perform.get(t))
-        .flatten()
-        .cloned()
-        .collect()
+fn closure_ops_for_targets(targets: &BitSet, can_perform: &[BTreeSet<String>]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for tid in targets.iter() {
+        out.extend(can_perform[tid].iter().cloned());
+    }
+    out
 }
 
 fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
-    let (closure_targets, fn_closure_targets) = compute_fn_closure_targets(program);
+    let mut fn_syms = SymTable::with_capacity(program.funcs.len());
+    let mut func_ids = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        func_ids.push(fn_syms.intern(&f.name).as_usize());
+    }
+    let n = fn_syms.len();
+    let fn_closure_targets = compute_fn_closure_targets(program, &fn_syms);
 
-    let mut can_perform: BTreeMap<String, BTreeSet<String>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), BTreeSet::new()))
-        .collect();
-
+    let mut can_perform: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
     loop {
         let mut changed = false;
-        for f in &program.funcs {
-            let fn_targets = &fn_closure_targets[&f.name];
-            let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
-            let next = uncaught_ops_in_expr(&f.body, &can_perform, &closure_ops);
-            if can_perform.get(&f.name) != Some(&next) {
-                can_perform.insert(f.name.clone(), next);
+        for (fi, f) in program.funcs.iter().enumerate() {
+            let fid = func_ids[fi];
+            let closure_ops = closure_ops_for_targets(&fn_closure_targets[fid], &can_perform);
+            let next = uncaught_ops_in_expr(
+                &f.body,
+                FuncOps::Indexed(&fn_syms, &can_perform),
+                &closure_ops,
+            );
+            if can_perform[fid] != next {
+                can_perform[fid] = next;
                 changed = true;
             }
         }
@@ -1734,21 +1823,20 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let mut reachable: BTreeMap<String, BTreeSet<String>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), BTreeSet::new()))
-        .collect();
+    let mut reachable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
     let mut op_kinds: BTreeMap<String, BTreeSet<HandlerKind>> = BTreeMap::new();
     let mut op_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     let mut all_handled_ops = BTreeSet::new();
+    let empty_caught = BTreeSet::new();
 
-    for f in &program.funcs {
-        let fn_targets = &fn_closure_targets[&f.name];
+    for (fi, f) in program.funcs.iter().enumerate() {
+        let fid = func_ids[fi];
+        let fn_targets = &fn_closure_targets[fid];
         let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
         collect_handle_reachability(
             &f.body,
-            &BTreeSet::new(),
+            &empty_caught,
+            &fn_syms,
             &can_perform,
             fn_targets,
             &closure_ops,
@@ -1762,18 +1850,18 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     // Propagate handled op reachability across callees inside effectful functions.
     loop {
         let mut changed = false;
-        for f in &program.funcs {
-            let Some(caller_reach) = reachable.get(&f.name).cloned() else {
-                continue;
-            };
-            if caller_reach.is_empty() {
+        for (fi, f) in program.funcs.iter().enumerate() {
+            let fid = func_ids[fi];
+            if reachable[fid].is_empty() {
                 continue;
             }
-            let fn_targets = &fn_closure_targets[&f.name];
+            let caller_reach = reachable[fid].clone();
+            let fn_targets = &fn_closure_targets[fid];
             let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
             changed |= propagate_reachability_in_expr(
                 &f.body,
                 &caller_reach,
+                &fn_syms,
                 &can_perform,
                 fn_targets,
                 &closure_ops,
@@ -1785,18 +1873,22 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let mut eff_ops: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for f in &program.funcs {
-        let cp = can_perform.get(&f.name).cloned().unwrap_or_default();
-        let rc = reachable.get(&f.name).cloned().unwrap_or_default();
-        let inter: BTreeSet<String> = cp.intersection(&rc).cloned().collect();
-        if !inter.is_empty() {
-            eff_ops.insert(f.name.clone(), inter);
+    let mut eff_ops: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    for &fid in &func_ids {
+        if can_perform[fid].is_empty() || reachable[fid].is_empty() {
+            continue;
         }
+        eff_ops[fid] = can_perform[fid]
+            .intersection(&reachable[fid])
+            .cloned()
+            .collect();
     }
 
-    let mut bounce_funcs = BTreeSet::new();
-    for (fname, ops) in &eff_ops {
+    let mut bounce_funcs = BitSet::with_bits(n);
+    for (fid, ops) in eff_ops.iter().enumerate() {
+        if ops.is_empty() {
+            continue;
+        }
         let needs_bounce = ops.iter().any(|op| {
             op_kinds
                 .get(op)
@@ -1804,27 +1896,29 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
                 || op_arities.get(op).is_some_and(|arities| arities.len() > 1)
         });
         if needs_bounce {
-            bounce_funcs.insert(fname.clone());
+            bounce_funcs.insert(fid);
         }
     }
 
     loop {
         let mut changed = false;
-        for f in &program.funcs {
-            let has_bounce_closures = fn_closure_targets[&f.name]
+        for (fi, f) in program.funcs.iter().enumerate() {
+            let fid = func_ids[fi];
+            let has_bounce_closures = fn_closure_targets[fid]
                 .iter()
                 .any(|t| bounce_funcs.contains(t));
-            if eff_ops.contains_key(&f.name)
-                && !bounce_funcs.contains(&f.name)
+            if !eff_ops[fid].is_empty()
+                && !bounce_funcs.contains(fid)
                 && expr_calls_bounce_uncaught(
                     &f.body,
-                    &BTreeSet::new(),
+                    &empty_caught,
+                    &fn_syms,
                     &bounce_funcs,
                     &eff_ops,
                     has_bounce_closures,
                 )
             {
-                bounce_funcs.insert(f.name.clone());
+                bounce_funcs.insert(fid);
                 changed = true;
             }
         }
@@ -1833,17 +1927,18 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let fn_bounce_closures: BTreeSet<String> = fn_closure_targets
-        .into_iter()
-        .filter(|(_, targets)| targets.iter().any(|t| bounce_funcs.contains(t)))
-        .map(|(fname, _)| fname)
-        .collect();
-    let _ = closure_targets;
-    let tail_resumptive_funcs: BTreeSet<String> = eff_ops
-        .keys()
-        .filter(|name| !bounce_funcs.contains(*name))
-        .cloned()
-        .collect();
+    let mut fn_bounce_closures = BitSet::with_bits(n);
+    for (fid, targets) in fn_closure_targets.iter().enumerate() {
+        if targets.iter().any(|t| bounce_funcs.contains(t)) {
+            fn_bounce_closures.insert(fid);
+        }
+    }
+    let mut tail_resumptive_funcs = BitSet::with_bits(n);
+    for (fid, ops) in eff_ops.iter().enumerate() {
+        if !ops.is_empty() && !bounce_funcs.contains(fid) {
+            tail_resumptive_funcs.insert(fid);
+        }
+    }
 
     let op_ids: BTreeMap<String, i64> = all_handled_ops
         .into_iter()
@@ -1863,6 +1958,7 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         .collect();
 
     EffectProgramInfo {
+        fn_syms,
         eff_ops,
         tr_op_arities,
         tail_resumptive_funcs,
@@ -1872,9 +1968,25 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     }
 }
 
+#[derive(Clone, Copy)]
+enum FuncOps<'a> {
+    Map(&'a BTreeMap<String, BTreeSet<String>>),
+    Indexed(&'a SymTable, &'a [BTreeSet<String>]),
+}
+
+impl<'a> FuncOps<'a> {
+    #[inline]
+    fn get(self, name: &str) -> Option<&'a BTreeSet<String>> {
+        match self {
+            Self::Map(m) => m.get(name),
+            Self::Indexed(syms, ops) => syms.get(name).map(|id| &ops[id.as_usize()]),
+        }
+    }
+}
+
 fn uncaught_ops_in_expr(
     expr: &CoreExpr,
-    func_ops: &BTreeMap<String, BTreeSet<String>>,
+    func_ops: FuncOps<'_>,
     closure_ops: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
@@ -1987,10 +2099,11 @@ fn uncaught_ops_in_expr(
 fn collect_handle_reachability(
     expr: &CoreExpr,
     caught: &BTreeSet<String>,
-    can_perform: &BTreeMap<String, BTreeSet<String>>,
-    closure_targets: &BTreeSet<String>,
+    fn_syms: &SymTable,
+    can_perform: &[BTreeSet<String>],
+    closure_targets: &BitSet,
     closure_ops: &BTreeSet<String>,
-    reachable: &mut BTreeMap<String, BTreeSet<String>>,
+    reachable: &mut [BTreeSet<String>],
     op_kinds: &mut BTreeMap<String, BTreeSet<HandlerKind>>,
     op_arities: &mut BTreeMap<String, BTreeSet<usize>>,
     all_handled_ops: &mut BTreeSet<String>,
@@ -2021,6 +2134,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     &h.body,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2033,6 +2147,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 body,
                 &inner_caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2045,6 +2160,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     r,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2060,13 +2176,11 @@ fn collect_handle_reachability(
             func,
             captures: args,
         } => {
-            if let Some(fops) = can_perform.get(func) {
-                for op in fops {
+            if let Some(fid) = fn_syms.get(func) {
+                let fidx = fid.as_usize();
+                for op in &can_perform[fidx] {
                     if caught.contains(op) {
-                        reachable
-                            .entry(func.clone())
-                            .or_default()
-                            .insert(op.clone());
+                        reachable[fidx].insert(op.clone());
                     }
                 }
             }
@@ -2074,6 +2188,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     a,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2085,21 +2200,17 @@ fn collect_handle_reachability(
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            for target in closure_targets {
-                if let Some(tops) = can_perform.get(target) {
-                    for op in tops {
-                        if caught.contains(op) && closure_ops.contains(op) {
-                            reachable
-                                .entry(target.clone())
-                                .or_default()
-                                .insert(op.clone());
-                        }
+            for target in closure_targets.iter() {
+                for op in &can_perform[target] {
+                    if caught.contains(op) && closure_ops.contains(op) {
+                        reachable[target].insert(op.clone());
                     }
                 }
             }
             collect_handle_reachability(
                 closure,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2112,6 +2223,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     a,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2130,6 +2242,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 value,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2141,6 +2254,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 body,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2155,6 +2269,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     &b.value,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2167,6 +2282,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 body,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2180,6 +2296,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 e,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2193,6 +2310,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 e,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2206,6 +2324,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 cond,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2217,6 +2336,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 body,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2230,6 +2350,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 body,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2241,6 +2362,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 handler,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2259,6 +2381,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     a,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2278,6 +2401,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     sub,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2296,6 +2420,7 @@ fn collect_handle_reachability(
             collect_handle_reachability(
                 scrutinee,
                 caught,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2308,6 +2433,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     &a.body,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2321,6 +2447,7 @@ fn collect_handle_reachability(
                 collect_handle_reachability(
                     d,
                     caught,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2338,10 +2465,11 @@ fn collect_handle_reachability(
 fn propagate_reachability_in_expr(
     expr: &CoreExpr,
     caller_reach: &BTreeSet<String>,
-    can_perform: &BTreeMap<String, BTreeSet<String>>,
-    closure_targets: &BTreeSet<String>,
+    fn_syms: &SymTable,
+    can_perform: &[BTreeSet<String>],
+    closure_targets: &BitSet,
     closure_ops: &BTreeSet<String>,
-    reachable: &mut BTreeMap<String, BTreeSet<String>>,
+    reachable: &mut [BTreeSet<String>],
 ) -> bool {
     let mut changed = false;
     match expr {
@@ -2359,6 +2487,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     &h.body,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2368,6 +2497,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 body,
                 &inner_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2377,6 +2507,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     r,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2389,11 +2520,11 @@ fn propagate_reachability_in_expr(
             func,
             captures: args,
         } => {
-            if let Some(fops) = can_perform.get(func) {
-                let entry = reachable.entry(func.clone()).or_default();
-                for op in fops {
+            if let Some(fid) = fn_syms.get(func) {
+                let fidx = fid.as_usize();
+                for op in &can_perform[fidx] {
                     if caller_reach.contains(op) {
-                        changed |= entry.insert(op.clone());
+                        changed |= reachable[fidx].insert(op.clone());
                     }
                 }
             }
@@ -2401,6 +2532,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     a,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2409,19 +2541,17 @@ fn propagate_reachability_in_expr(
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            for target in closure_targets {
-                if let Some(tops) = can_perform.get(target) {
-                    let entry = reachable.entry(target.clone()).or_default();
-                    for op in tops {
-                        if caller_reach.contains(op) && closure_ops.contains(op) {
-                            changed |= entry.insert(op.clone());
-                        }
+            for target in closure_targets.iter() {
+                for op in &can_perform[target] {
+                    if caller_reach.contains(op) && closure_ops.contains(op) {
+                        changed |= reachable[target].insert(op.clone());
                     }
                 }
             }
             changed |= propagate_reachability_in_expr(
                 closure,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2431,6 +2561,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     a,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2446,6 +2577,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 value,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2454,6 +2586,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2465,6 +2598,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     &b.value,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2474,6 +2608,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2484,6 +2619,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 e,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2494,6 +2630,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 e,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2504,6 +2641,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 cond,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2512,6 +2650,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2522,6 +2661,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2530,6 +2670,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 handler,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2545,6 +2686,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     a,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2561,6 +2703,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     sub,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2576,6 +2719,7 @@ fn propagate_reachability_in_expr(
             changed |= propagate_reachability_in_expr(
                 scrutinee,
                 caller_reach,
+                fn_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
@@ -2585,6 +2729,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     &a.body,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2595,6 +2740,7 @@ fn propagate_reachability_in_expr(
                 changed |= propagate_reachability_in_expr(
                     d,
                     caller_reach,
+                    fn_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
@@ -2610,42 +2756,52 @@ fn propagate_reachability_in_expr(
 fn expr_calls_bounce_uncaught(
     expr: &CoreExpr,
     caught: &BTreeSet<String>,
-    bounce_funcs: &BTreeSet<String>,
-    eff_ops: &BTreeMap<String, BTreeSet<String>>,
+    fn_syms: &SymTable,
+    bounce_funcs: &BitSet,
+    eff_ops: &[BTreeSet<String>],
     has_bounce_closures: bool,
 ) -> bool {
     match expr {
         CoreExpr::App { func, args, .. } => {
-            (bounce_funcs.contains(func)
-                && eff_ops.get(func).is_some_and(|ops| !ops.is_subset(caught)))
-                || args.iter().any(|a| {
-                    expr_calls_bounce_uncaught(
-                        a,
-                        caught,
-                        bounce_funcs,
-                        eff_ops,
-                        has_bounce_closures,
-                    )
-                })
+            (fn_syms.get(func).is_some_and(|id| {
+                let fid = id.as_usize();
+                bounce_funcs.contains(fid)
+                    && !eff_ops[fid].is_empty()
+                    && !eff_ops[fid].is_subset(caught)
+            })) || args.iter().any(|a| {
+                expr_calls_bounce_uncaught(
+                    a,
+                    caught,
+                    fn_syms,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
+            })
         }
         CoreExpr::Closure { func, captures } => {
-            (bounce_funcs.contains(func)
-                && eff_ops.get(func).is_some_and(|ops| !ops.is_subset(caught)))
-                || captures.iter().any(|c| {
-                    expr_calls_bounce_uncaught(
-                        c,
-                        caught,
-                        bounce_funcs,
-                        eff_ops,
-                        has_bounce_closures,
-                    )
-                })
+            (fn_syms.get(func).is_some_and(|id| {
+                let fid = id.as_usize();
+                bounce_funcs.contains(fid)
+                    && !eff_ops[fid].is_empty()
+                    && !eff_ops[fid].is_subset(caught)
+            })) || captures.iter().any(|c| {
+                expr_calls_bounce_uncaught(
+                    c,
+                    caught,
+                    fn_syms,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
+            })
         }
         CoreExpr::CallClosure { closure, args, .. } => {
             has_bounce_closures
                 || expr_calls_bounce_uncaught(
                     closure,
                     caught,
+                    fn_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
@@ -2654,6 +2810,7 @@ fn expr_calls_bounce_uncaught(
                     expr_calls_bounce_uncaught(
                         a,
                         caught,
+                        fn_syms,
                         bounce_funcs,
                         eff_ops,
                         has_bounce_closures,
@@ -2671,6 +2828,7 @@ fn expr_calls_bounce_uncaught(
                 if expr_calls_bounce_uncaught(
                     &h.body,
                     caught,
+                    fn_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
@@ -2679,31 +2837,53 @@ fn expr_calls_bounce_uncaught(
                 }
             }
             if let Some((_, r)) = ret
-                && expr_calls_bounce_uncaught(r, caught, bounce_funcs, eff_ops, has_bounce_closures)
+                && expr_calls_bounce_uncaught(
+                    r,
+                    caught,
+                    fn_syms,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
             {
                 return true;
             }
-            expr_calls_bounce_uncaught(body, &inner, bounce_funcs, eff_ops, has_bounce_closures)
+            expr_calls_bounce_uncaught(
+                body,
+                &inner,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
         CoreExpr::Let { value, body, .. }
         | CoreExpr::LetThunk { value, body, .. }
         | CoreExpr::Join {
             body, cont: value, ..
         } => {
-            expr_calls_bounce_uncaught(value, caught, bounce_funcs, eff_ops, has_bounce_closures)
-                || expr_calls_bounce_uncaught(
-                    body,
-                    caught,
-                    bounce_funcs,
-                    eff_ops,
-                    has_bounce_closures,
-                )
+            expr_calls_bounce_uncaught(
+                value,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            ) || expr_calls_bounce_uncaught(
+                body,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings.iter().any(|b| {
                 expr_calls_bounce_uncaught(
                     &b.value,
                     caught,
+                    fn_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
@@ -2711,64 +2891,105 @@ fn expr_calls_bounce_uncaught(
             }) || expr_calls_bounce_uncaught(
                 body,
                 caught,
+                fn_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
             )
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            expr_calls_bounce_uncaught(e, caught, bounce_funcs, eff_ops, has_bounce_closures)
+            expr_calls_bounce_uncaught(
+                e,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
-        CoreExpr::Throw(e) => {
-            expr_calls_bounce_uncaught(e, caught, bounce_funcs, eff_ops, has_bounce_closures)
-        }
+        CoreExpr::Throw(e) => expr_calls_bounce_uncaught(
+            e,
+            caught,
+            fn_syms,
+            bounce_funcs,
+            eff_ops,
+            has_bounce_closures,
+        ),
         CoreExpr::While { cond, body } => {
-            expr_calls_bounce_uncaught(cond, caught, bounce_funcs, eff_ops, has_bounce_closures)
-                || expr_calls_bounce_uncaught(
-                    body,
-                    caught,
-                    bounce_funcs,
-                    eff_ops,
-                    has_bounce_closures,
-                )
+            expr_calls_bounce_uncaught(
+                cond,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            ) || expr_calls_bounce_uncaught(
+                body,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            expr_calls_bounce_uncaught(body, caught, bounce_funcs, eff_ops, has_bounce_closures)
-                || expr_calls_bounce_uncaught(
-                    handler,
-                    caught,
-                    bounce_funcs,
-                    eff_ops,
-                    has_bounce_closures,
-                )
+            expr_calls_bounce_uncaught(
+                body,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            ) || expr_calls_bounce_uncaught(
+                handler,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args.iter().any(|a| {
-            expr_calls_bounce_uncaught(a, caught, bounce_funcs, eff_ops, has_bounce_closures)
+            expr_calls_bounce_uncaught(
+                a,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }),
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => {
-            expr_calls_bounce_uncaught(cond, caught, bounce_funcs, eff_ops, has_bounce_closures)
-                || expr_calls_bounce_uncaught(
-                    then_br,
-                    caught,
-                    bounce_funcs,
-                    eff_ops,
-                    has_bounce_closures,
-                )
-                || expr_calls_bounce_uncaught(
-                    else_br,
-                    caught,
-                    bounce_funcs,
-                    eff_ops,
-                    has_bounce_closures,
-                )
+            expr_calls_bounce_uncaught(
+                cond,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            ) || expr_calls_bounce_uncaught(
+                then_br,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            ) || expr_calls_bounce_uncaught(
+                else_br,
+                caught,
+                fn_syms,
+                bounce_funcs,
+                eff_ops,
+                has_bounce_closures,
+            )
         }
         CoreExpr::Case {
             scrutinee,
@@ -2778,6 +2999,7 @@ fn expr_calls_bounce_uncaught(
             expr_calls_bounce_uncaught(
                 scrutinee,
                 caught,
+                fn_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
@@ -2785,12 +3007,20 @@ fn expr_calls_bounce_uncaught(
                 expr_calls_bounce_uncaught(
                     &a.body,
                     caught,
+                    fn_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
                 )
             }) || default.as_deref().is_some_and(|d| {
-                expr_calls_bounce_uncaught(d, caught, bounce_funcs, eff_ops, has_bounce_closures)
+                expr_calls_bounce_uncaught(
+                    d,
+                    caught,
+                    fn_syms,
+                    bounce_funcs,
+                    eff_ops,
+                    has_bounce_closures,
+                )
             })
         }
         _ => false,
@@ -2806,10 +3036,12 @@ fn lower_tail_resumptive_cross_fn(
     stats: &mut OptimizationStats,
 ) {
     for func in &mut program.funcs {
-        if !info.tail_resumptive_funcs.contains(&func.name) {
+        let Some(ops) = info.ops(&func.name) else {
+            continue;
+        };
+        if !info.is_tr(&func.name) {
             continue;
         }
-        let ops = &info.eff_ops[&func.name];
         let mut new_params: Vec<String> = ops.iter().map(|op| format!("__ev_{op}")).collect();
         let ev_count = new_params.len();
         let mut new_types = vec![ValType::HeapPtr; ev_count];
@@ -2824,8 +3056,10 @@ fn lower_tail_resumptive_cross_fn(
 
     for func in &mut program.funcs {
         let mut ev_map = BTreeMap::new();
-        if info.tail_resumptive_funcs.contains(&func.name) {
-            for op in &info.eff_ops[&func.name] {
+        if info.is_tr(&func.name)
+            && let Some(ops) = info.ops(&func.name)
+        {
+            for op in ops {
                 let param_len = info.tr_op_arities.get(op).copied().unwrap_or(0);
                 ev_map.insert(op.clone(), (CoreExpr::Var(format!("__ev_{op}")), param_len));
             }
@@ -2882,7 +3116,8 @@ fn rewrite_tr_evidence(
                 )
             });
 
-            let calls_tr = expr_calls_any_in_set(&body, &info.tail_resumptive_funcs);
+            let calls_tr =
+                expr_calls_any_in_bitset(&body, &info.fn_syms, &info.tail_resumptive_funcs);
             if !calls_tr {
                 let rewritten_body =
                     rewrite_tr_evidence(*body, ev_map, info, fresh, lifted, top_fns, stats);
@@ -2904,7 +3139,8 @@ fn rewrite_tr_evidence(
                 rewrite_tr_evidence(*body, &inner_ev, info, fresh, lifted, top_fns, stats);
 
             let all_tr = rewritten_handlers.iter().all(is_single_shot_tr_handler);
-            let calls_bounce = expr_calls_any_in_set(&rewritten_body, &info.bounce_funcs);
+            let calls_bounce =
+                expr_calls_any_in_bitset(&rewritten_body, &info.fn_syms, &info.bounce_funcs);
             if all_tr && !calls_bounce {
                 stats.tail_resumptive_handlers += 1;
                 rewritten_body = inline_tail_resumptive(rewritten_body, &rewritten_handlers, fresh);
@@ -2935,12 +3171,12 @@ fn rewrite_tr_evidence(
             func,
             args,
             is_tail,
-        } if info.tail_resumptive_funcs.contains(&func) => {
+        } if info.is_tr(&func) => {
             let new_args: Vec<CoreExpr> = args
                 .into_iter()
                 .map(|a| rewrite_tr_evidence(a, ev_map, info, fresh, lifted, top_fns, stats))
                 .collect();
-            let needed = &info.eff_ops[&func];
+            let needed = info.ops(&func).expect("tr func has ops");
             if let Some(missing) = needed.iter().find(|op| !ev_map.contains_key(*op)) {
                 return CoreExpr::Perform {
                     eff: None,
@@ -2957,12 +3193,12 @@ fn rewrite_tr_evidence(
                 is_tail,
             }
         }
-        CoreExpr::Closure { func, captures } if info.tail_resumptive_funcs.contains(&func) => {
+        CoreExpr::Closure { func, captures } if info.is_tr(&func) => {
             let new_caps: Vec<CoreExpr> = captures
                 .into_iter()
                 .map(|c| rewrite_tr_evidence(c, ev_map, info, fresh, lifted, top_fns, stats))
                 .collect();
-            let needed = &info.eff_ops[&func];
+            let needed = info.ops(&func).expect("tr func has ops");
             if let Some(missing) = needed.iter().find(|op| !ev_map.contains_key(*op)) {
                 return CoreExpr::Perform {
                     eff: None,
@@ -3112,98 +3348,103 @@ fn lift_tr_evidence_closure(
     }
 }
 
-fn expr_calls_any_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
+fn expr_calls_any_in_bitset(root: &CoreExpr, fn_syms: &SymTable, targets: &BitSet) -> bool {
     if targets.is_empty() {
         return false;
     }
-    contains_call_in_set(expr, targets) || expr_references_closure_in_set(expr, targets)
-}
-
-fn expr_references_closure_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
-    match expr {
-        CoreExpr::Closure { func, captures } => {
-            targets.contains(func)
-                || captures
-                    .iter()
-                    .any(|c| expr_references_closure_in_set(c, targets))
+    let mut stack: Vec<&CoreExpr> = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            CoreExpr::App { func, args, .. } => {
+                if let Some(id) = fn_syms.get(func)
+                    && targets.contains(id.as_usize())
+                {
+                    return true;
+                }
+                stack.extend(args);
+            }
+            CoreExpr::Closure { func, captures } => {
+                if let Some(id) = fn_syms.get(func)
+                    && targets.contains(id.as_usize())
+                {
+                    return true;
+                }
+                stack.extend(captures);
+            }
+            CoreExpr::Let { value, body, .. }
+            | CoreExpr::LetThunk { value, body, .. }
+            | CoreExpr::Join {
+                body, cont: value, ..
+            } => {
+                stack.push(value);
+                stack.push(body);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Assume { body: e, .. }
+            | CoreExpr::Throw(e) => stack.push(e),
+            CoreExpr::While { cond, body } => {
+                stack.push(cond);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(body);
+                stack.push(handler);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::MakeCon { fields: args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::Perform { args, .. }
+            | CoreExpr::Jump { args, .. } => stack.extend(args),
+            CoreExpr::CallClosure { closure, args, .. } => {
+                stack.push(closure);
+                stack.extend(args);
+            }
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(cond);
+                stack.push(then_br);
+                stack.push(else_br);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                stack.push(scrutinee);
+                for a in alts {
+                    stack.push(&a.body);
+                }
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                stack.push(body);
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                if let Some((_, r)) = ret {
+                    stack.push(r);
+                }
+            }
+            _ => {}
         }
-        CoreExpr::Let { value, body, .. }
-        | CoreExpr::LetThunk { value, body, .. }
-        | CoreExpr::Join {
-            body, cont: value, ..
-        } => {
-            expr_references_closure_in_set(value, targets)
-                || expr_references_closure_in_set(body, targets)
-        }
-        CoreExpr::LetRec { bindings, body } => {
-            bindings
-                .iter()
-                .any(|b| expr_references_closure_in_set(&b.value, targets))
-                || expr_references_closure_in_set(body, targets)
-        }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            expr_references_closure_in_set(e, targets)
-        }
-        CoreExpr::Throw(e) => expr_references_closure_in_set(e, targets),
-        CoreExpr::While { cond, body } => {
-            expr_references_closure_in_set(cond, targets)
-                || expr_references_closure_in_set(body, targets)
-        }
-        CoreExpr::TryCatch { body, handler, .. } => {
-            expr_references_closure_in_set(body, targets)
-                || expr_references_closure_in_set(handler, targets)
-        }
-        CoreExpr::Prim { args, .. }
-        | CoreExpr::MakeCon { fields: args, .. }
-        | CoreExpr::App { args, .. }
-        | CoreExpr::BuiltinCall { args, .. }
-        | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => args
-            .iter()
-            .any(|a| expr_references_closure_in_set(a, targets)),
-        CoreExpr::CallClosure { closure, args, .. } => {
-            expr_references_closure_in_set(closure, targets)
-                || args
-                    .iter()
-                    .any(|a| expr_references_closure_in_set(a, targets))
-        }
-        CoreExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            expr_references_closure_in_set(cond, targets)
-                || expr_references_closure_in_set(then_br, targets)
-                || expr_references_closure_in_set(else_br, targets)
-        }
-        CoreExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            expr_references_closure_in_set(scrutinee, targets)
-                || alts
-                    .iter()
-                    .any(|a| expr_references_closure_in_set(&a.body, targets))
-                || default
-                    .as_deref()
-                    .is_some_and(|d| expr_references_closure_in_set(d, targets))
-        }
-        CoreExpr::Handle {
-            body,
-            handlers,
-            ret,
-        } => {
-            expr_references_closure_in_set(body, targets)
-                || handlers
-                    .iter()
-                    .any(|h| expr_references_closure_in_set(&h.body, targets))
-                || ret
-                    .as_ref()
-                    .is_some_and(|(_, r)| expr_references_closure_in_set(r, targets))
-        }
-        _ => false,
     }
+    false
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3229,15 +3470,19 @@ fn emit_bounce_handle_for_outer(
     } else {
         &empty_closures
     };
-    let mut remaining = uncaught_ops_in_expr(&body, func_ops, closure_ops);
+    let mut remaining = uncaught_ops_in_expr(&body, FuncOps::Map(func_ops), closure_ops);
     for op in handled_ops {
         remaining.remove(op);
     }
     for h in handlers {
-        remaining.extend(uncaught_ops_in_expr(&h.body, func_ops, closure_ops));
+        remaining.extend(uncaught_ops_in_expr(
+            &h.body,
+            FuncOps::Map(func_ops),
+            closure_ops,
+        ));
     }
     if let Some((_, r)) = &ret {
-        remaining.extend(uncaught_ops_in_expr(r, func_ops, closure_ops));
+        remaining.extend(uncaught_ops_in_expr(r, FuncOps::Map(func_ops), closure_ops));
     }
     let emit_bounce = in_bounce_fn || !remaining.is_disjoint(outer_ops);
     let lowered = lower_handle_on_bounce(
@@ -6324,10 +6569,9 @@ fn mark_uncaught_effect_calls(
             args,
             is_tail,
         } => {
-            if info.bounce_funcs.contains(&func)
+            if info.is_bounce(&func)
                 && let Some(missing) = info
-                    .eff_ops
-                    .get(&func)
+                    .ops(&func)
                     .and_then(|ops| ops.iter().find(|op| !caught.contains(*op)))
             {
                 return CoreExpr::Perform {
@@ -6602,6 +6846,138 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
         | CoreExpr::UnitLit
         | CoreExpr::Erased => {}
     }
+}
+
+fn collect_app_target_ids(
+    root: &CoreExpr,
+    fn_syms: &RefSymTable<'_>,
+    seen: &mut BitSet,
+    out: &mut Vec<SymId>,
+) {
+    let mut stack: Vec<&CoreExpr> = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            CoreExpr::App { func, args, .. } => {
+                if let Some(id) = fn_syms.get(func)
+                    && seen.insert(id.as_usize())
+                {
+                    out.push(id);
+                }
+                stack.extend(args);
+            }
+            CoreExpr::Closure { func, captures } => {
+                if let Some(id) = fn_syms.get(func)
+                    && seen.insert(id.as_usize())
+                {
+                    out.push(id);
+                }
+                stack.extend(captures);
+            }
+            CoreExpr::Let { value, body, .. }
+            | CoreExpr::LetThunk { value, body, .. }
+            | CoreExpr::Join {
+                body, cont: value, ..
+            } => {
+                stack.push(value);
+                stack.push(body);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::Perform { args, .. }
+            | CoreExpr::Jump { args, .. }
+            | CoreExpr::MakeCon { fields: args, .. } => stack.extend(args),
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(cond);
+                stack.push(then_br);
+                stack.push(else_br);
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Assume { body: e, .. }
+            | CoreExpr::Throw(e) => stack.push(e),
+            CoreExpr::While { cond, body } => {
+                stack.push(cond);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(body);
+                stack.push(handler);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                stack.push(scrutinee);
+                for alt in alts {
+                    stack.push(&alt.body);
+                }
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+            }
+            CoreExpr::CallClosure { closure, args, .. } => {
+                stack.push(closure);
+                stack.extend(args);
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                stack.push(body);
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                if let Some((_, ret_body)) = ret {
+                    stack.push(ret_body);
+                }
+            }
+            CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased => {}
+        }
+    }
+}
+
+fn is_recursive_in_graph_id(
+    start: usize,
+    adj: &[Vec<SymId>],
+    visited: &mut BitSet,
+    stack: &mut Vec<usize>,
+) -> bool {
+    visited.clear();
+    stack.clear();
+    for &n in &adj[start] {
+        stack.push(n.as_usize());
+    }
+    while let Some(cur) = stack.pop() {
+        if cur == start {
+            return true;
+        }
+        if visited.insert(cur) {
+            for &n in &adj[cur] {
+                stack.push(n.as_usize());
+            }
+        }
+    }
+    false
 }
 
 fn expr_node_count(expr: &CoreExpr) -> usize {
@@ -6897,49 +7273,44 @@ fn propagate_tail_flag(expr: CoreExpr, allow_tail: bool) -> CoreExpr {
     })
 }
 
-fn is_recursive_in_graph(start: &str, adj: &BTreeMap<String, BTreeSet<String>>) -> bool {
-    let mut visited = BTreeSet::new();
-    let mut stack: Vec<String> = adj
-        .get(start)
-        .map(|s| s.iter().cloned().collect())
-        .unwrap_or_default();
-    while let Some(cur) = stack.pop() {
-        if cur == start {
-            return true;
-        }
-        if visited.insert(cur.clone())
-            && let Some(nexts) = adj.get(&cur)
-        {
-            for n in nexts {
-                stack.push(n.clone());
-            }
-        }
-    }
-    false
-}
-
 pub fn inline_small_funcs(
     program: &mut CoreProgram,
     fresh: &mut usize,
     stats: &mut OptimizationStats,
 ) -> bool {
-    let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if program.funcs.is_empty() {
+        return false;
+    }
+    let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     for f in &program.funcs {
-        let mut calls = BTreeSet::new();
-        collect_app_targets(&f.body, &mut calls);
-        adj.insert(f.name.clone(), calls);
+        fn_syms.intern(&f.name);
+    }
+    let n = fn_syms.len();
+    let mut adj = vec![Vec::new(); n];
+    let mut seen_edges = BitSet::with_bits(n);
+    for f in &program.funcs {
+        let id = fn_syms.get(&f.name).expect("interned").as_usize();
+        seen_edges.clear();
+        adj[id].clear();
+        collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
     }
 
-    let mut non_rec_candidates: BTreeMap<String, (Vec<String>, CoreExpr)> = BTreeMap::new();
+    let mut non_rec_candidates: SymMap<(Vec<String>, CoreExpr)> = SymMap::new();
+    let mut visited = BitSet::with_bits(n);
+    let mut stack = Vec::with_capacity(16);
     for f in &program.funcs {
-        if f.name == "main" || f.params.is_empty() || is_recursive_in_graph(&f.name, &adj) {
+        let id = fn_syms.get(&f.name).expect("interned").as_usize();
+        if f.name == "main"
+            || f.params.is_empty()
+            || is_recursive_in_graph_id(id, &adj, &mut visited, &mut stack)
+        {
             continue;
         }
         if f.purity <= Purity::PartialPure
             && expr_node_count(&f.body) <= 32
             && !has_control_ops(&f.body)
         {
-            non_rec_candidates.insert(f.name.clone(), (f.params.clone(), f.body.clone()));
+            non_rec_candidates.insert(&f.name, (f.params.clone(), f.body.clone()));
         }
     }
     if non_rec_candidates.is_empty() {
@@ -6960,7 +7331,7 @@ pub fn inline_small_funcs(
                         .get(&func)
                         .is_some_and(|(ps, _)| ps.len() == args.len()) =>
                 {
-                    let (ps, tmpl) = non_rec_candidates[&func].clone();
+                    let (ps, tmpl) = non_rec_candidates.get(&func).cloned().expect("checked");
                     let mut renames = BTreeMap::new();
                     let mut bound_names = Vec::with_capacity(ps.len());
                     for p in &ps {
@@ -6993,9 +7364,97 @@ pub fn inline_small_funcs(
 }
 
 fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
-    let mut fv = BTreeSet::new();
-    collect_free_vars(expr, &mut fv);
-    fv.contains(target)
+    match expr {
+        CoreExpr::Var(v) => v == target,
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => occurs_in_expr(target, value) || (name != target && occurs_in_expr(target, body)),
+        CoreExpr::LetRec { bindings, body } => {
+            if bindings.iter().any(|b| b.name == target) {
+                return false;
+            }
+            bindings.iter().any(|b| occurs_in_expr(target, &b.value))
+                || occurs_in_expr(target, body)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. }
+        | CoreExpr::Closure { captures: args, .. } => {
+            args.iter().any(|a| occurs_in_expr(target, a))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            occurs_in_expr(target, cond)
+                || occurs_in_expr(target, then_br)
+                || occurs_in_expr(target, else_br)
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Assume { body: e, .. }
+        | CoreExpr::Throw(e) => occurs_in_expr(target, e),
+        CoreExpr::While { cond, body } => {
+            occurs_in_expr(target, cond) || occurs_in_expr(target, body)
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            occurs_in_expr(target, body) || (catch_var != target && occurs_in_expr(target, handler))
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            occurs_in_expr(target, scrutinee)
+                || alts.iter().any(|alt| {
+                    !alt.bindings.iter().any(|b| b == target) && occurs_in_expr(target, &alt.body)
+                })
+                || default
+                    .as_deref()
+                    .is_some_and(|d| occurs_in_expr(target, d))
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            (!params.iter().any(|p| p == target) && occurs_in_expr(target, body))
+                || occurs_in_expr(target, cont)
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            occurs_in_expr(target, closure) || args.iter().any(|a| occurs_in_expr(target, a))
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            occurs_in_expr(target, body)
+                || handlers.iter().any(|h| {
+                    !h.params.iter().any(|p| p == target) && occurs_in_expr(target, &h.body)
+                })
+                || ret
+                    .as_ref()
+                    .is_some_and(|(v, b)| v != target && occurs_in_expr(target, b))
+        }
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => false,
+    }
 }
 
 pub fn sink_conditional_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
@@ -7289,7 +7748,8 @@ struct IntFact {
 }
 
 struct SimplifyCtx<'a> {
-    consumed_linear: BTreeSet<String>,
+    vars: SymTable,
+    consumed_linear: BitSet,
     fresh: &'a mut usize,
     stats: &'a mut OptimizationStats,
 }
@@ -7297,60 +7757,145 @@ struct SimplifyCtx<'a> {
 impl<'a> SimplifyCtx<'a> {
     fn new(fresh: &'a mut usize, stats: &'a mut OptimizationStats) -> Self {
         Self {
-            consumed_linear: BTreeSet::new(),
+            vars: SymTable::new(),
+            consumed_linear: BitSet::new(),
             fresh,
             stats,
         }
     }
 }
 
+type ClosureScopeMap = Rc<BTreeMap<SymId, (String, Vec<CoreExpr>)>>;
+type CtorScopeMap = Rc<BTreeMap<SymId, (u32, String, Vec<CoreExpr>)>>;
+
 #[derive(Debug, Clone)]
 struct SimplifyScope<'a> {
-    func_arities: &'a BTreeMap<String, usize>,
-    local_vars: BTreeSet<String>,
-    facts: BTreeMap<String, IntFact>,
-    copy_subst: BTreeMap<String, String>,
-    closures: BTreeMap<String, (String, Vec<CoreExpr>)>,
-    ctors: BTreeMap<String, (u32, String, Vec<CoreExpr>)>,
-    linear_scruts: BTreeMap<String, CoreExpr>,
+    func_arities: &'a SymMap<usize>,
+    local_vars: Rc<BitSet>,
+    facts: Option<Rc<BTreeMap<SymId, IntFact>>>,
+    copy_subst: Option<Rc<BTreeMap<SymId, SymId>>>,
+    closures: Option<ClosureScopeMap>,
+    ctors: Option<CtorScopeMap>,
+    linear_scruts: Option<Rc<BTreeMap<SymId, CoreExpr>>>,
 }
 
 impl<'a> SimplifyScope<'a> {
-    fn new(params: &[String], func_arities: &'a BTreeMap<String, usize>) -> Self {
+    fn new(params: &[String], func_arities: &'a SymMap<usize>, vars: &mut SymTable) -> Self {
+        let mut local_vars = BitSet::with_bits(params.len());
+        for p in params {
+            let id = vars.intern(p);
+            local_vars.insert(id.as_usize());
+        }
         Self {
             func_arities,
-            local_vars: params.iter().cloned().collect(),
-            facts: BTreeMap::new(),
-            copy_subst: BTreeMap::new(),
-            closures: BTreeMap::new(),
-            ctors: BTreeMap::new(),
-            linear_scruts: BTreeMap::new(),
+            local_vars: Rc::new(local_vars),
+            facts: None,
+            copy_subst: None,
+            closures: None,
+            ctors: None,
+            linear_scruts: None,
         }
     }
 
-    fn resolve_var<'b>(&'b self, name: &'b str) -> &'b str {
-        self.copy_subst.get(name).map_or(name, String::as_str)
+    #[inline]
+    fn resolve_var_id(&self, name: &str, vars: &mut SymTable) -> SymId {
+        let id = vars.intern(name);
+        if let Some(ref subst) = self.copy_subst
+            && let Some(&target_id) = subst.get(&id)
+        {
+            return target_id;
+        }
+        id
     }
 
+    #[inline]
+    fn resolve_var<'b>(&self, name: &'b str, vars: &'b SymTable) -> &'b str {
+        let Some(ref subst) = self.copy_subst else {
+            return name;
+        };
+        let Some(id) = vars.get(name) else {
+            return name;
+        };
+        subst
+            .get(&id)
+            .map_or(name, |&target_id| vars.resolve(target_id))
+    }
+
+    #[inline]
     fn without_linear(&self) -> Self {
-        let mut next = self.clone();
-        next.linear_scruts.clear();
-        next
+        Self {
+            func_arities: self.func_arities,
+            local_vars: Rc::clone(&self.local_vars),
+            facts: self.facts.clone(),
+            copy_subst: self.copy_subst.clone(),
+            closures: self.closures.clone(),
+            ctors: self.ctors.clone(),
+            linear_scruts: None,
+        }
     }
 
-    fn invalidate_var(&mut self, bound: &str) {
-        self.facts.remove(bound);
-        self.copy_subst.remove(bound);
-        self.copy_subst.retain(|_, target| target != bound);
-        self.closures.remove(bound);
-        self.closures
-            .retain(|_, (_, caps)| !caps.iter().any(|c| occurs_in_expr(bound, c)));
-        self.ctors.remove(bound);
-        self.ctors
-            .retain(|_, (_, _, fields)| !fields.iter().any(|f| occurs_in_expr(bound, f)));
-        self.linear_scruts.remove(bound);
-        self.linear_scruts
-            .retain(|_, expr| !occurs_in_expr(bound, expr));
+    fn bind_local(&mut self, id: SymId) {
+        if !self.local_vars.contains(id.as_usize()) {
+            Rc::make_mut(&mut self.local_vars).insert(id.as_usize());
+        }
+    }
+
+    fn invalidate_var(&mut self, bound: SymId, bound_name: &str) {
+        if let Some(ref rc) = self.facts
+            && rc.contains_key(&bound)
+        {
+            let m = Rc::make_mut(self.facts.as_mut().unwrap());
+            m.remove(&bound);
+            if m.is_empty() {
+                self.facts = None;
+            }
+        }
+        if let Some(ref rc) = self.copy_subst
+            && (rc.contains_key(&bound) || rc.values().any(|&target| target == bound))
+        {
+            let m = Rc::make_mut(self.copy_subst.as_mut().unwrap());
+            m.remove(&bound);
+            m.retain(|_, &mut target| target != bound);
+            if m.is_empty() {
+                self.copy_subst = None;
+            }
+        }
+        if let Some(ref rc) = self.closures
+            && (rc.contains_key(&bound)
+                || rc
+                    .values()
+                    .any(|(_, caps)| caps.iter().any(|c| occurs_in_expr(bound_name, c))))
+        {
+            let m = Rc::make_mut(self.closures.as_mut().unwrap());
+            m.remove(&bound);
+            m.retain(|_, (_, caps)| !caps.iter().any(|c| occurs_in_expr(bound_name, c)));
+            if m.is_empty() {
+                self.closures = None;
+            }
+        }
+        if let Some(ref rc) = self.ctors
+            && (rc.contains_key(&bound)
+                || rc
+                    .values()
+                    .any(|(_, _, fields)| fields.iter().any(|f| occurs_in_expr(bound_name, f))))
+        {
+            let m = Rc::make_mut(self.ctors.as_mut().unwrap());
+            m.remove(&bound);
+            m.retain(|_, (_, _, fields)| !fields.iter().any(|f| occurs_in_expr(bound_name, f)));
+            if m.is_empty() {
+                self.ctors = None;
+            }
+        }
+        if let Some(ref rc) = self.linear_scruts
+            && (rc.contains_key(&bound) || rc.values().any(|expr| occurs_in_expr(bound_name, expr)))
+        {
+            let m = Rc::make_mut(self.linear_scruts.as_mut().unwrap());
+            m.remove(&bound);
+            m.retain(|_, expr| !occurs_in_expr(bound_name, expr));
+            if m.is_empty() {
+                self.linear_scruts = None;
+            }
+        }
     }
 }
 
@@ -7666,7 +8211,7 @@ fn simplify_call_closure(
     args: Vec<CoreExpr>,
     is_tail: bool,
     scope: &SimplifyScope<'_>,
-    fresh: &mut usize,
+    ctx: &mut SimplifyCtx<'_>,
 ) -> CoreExpr {
     if let CoreExpr::Let {
         name,
@@ -7675,21 +8220,18 @@ fn simplify_call_closure(
         purity,
     } = closure
     {
-        let mut arg_fv = BTreeSet::new();
-        for a in &args {
-            collect_free_vars(a, &mut arg_fv);
-        }
-        let (name, body) = if arg_fv.contains(&name) {
-            *fresh += 1;
-            let nn = format!("{name}__s{}", *fresh);
-            let renamed = rename_single_var(*body, &name, &nn, fresh);
+        let (name, body) = if args.iter().any(|a| occurs_in_expr(&name, a)) {
+            *ctx.fresh += 1;
+            let nn = format!("{name}__s{}", *ctx.fresh);
+            let renamed = rename_single_var(*body, &name, &nn, ctx.fresh);
             (nn, renamed)
         } else {
             (name, *body)
         };
         let mut inner_scope = scope.without_linear();
-        inner_scope.invalidate_var(&name);
-        inner_scope.local_vars.insert(name.clone());
+        let name_id = ctx.vars.intern(&name);
+        inner_scope.invalidate_var(name_id, &name);
+        inner_scope.bind_local(name_id);
         return CoreExpr::Let {
             name,
             value,
@@ -7698,7 +8240,7 @@ fn simplify_call_closure(
                 args,
                 is_tail,
                 &inner_scope,
-                fresh,
+                ctx,
             )),
             purity,
         };
@@ -7706,13 +8248,24 @@ fn simplify_call_closure(
 
     let resolved = match &closure {
         CoreExpr::Closure { func, captures } => Some((func.clone(), captures.clone())),
-        CoreExpr::Var(v) => scope.closures.get(v).cloned().or_else(|| {
-            if !scope.local_vars.contains(v) && scope.func_arities.get(v).is_some_and(|&a| a > 0) {
-                Some((v.clone(), Vec::new()))
-            } else {
-                None
-            }
-        }),
+        CoreExpr::Var(v) => {
+            let from_scope = scope
+                .closures
+                .as_ref()
+                .and_then(|m| ctx.vars.get(v).and_then(|id| m.get(&id)))
+                .cloned();
+            from_scope.or_else(|| {
+                let is_local = ctx
+                    .vars
+                    .get(v)
+                    .is_some_and(|id| scope.local_vars.contains(id.as_usize()));
+                if !is_local && scope.func_arities.get(v).is_some_and(|&a| a > 0) {
+                    Some((v.clone(), Vec::new()))
+                } else {
+                    None
+                }
+            })
+        }
         _ => None,
     };
 
@@ -7732,7 +8285,7 @@ fn simplify_call_closure(
         if total < arity {
             let mut all_caps = captures;
             all_caps.extend(args);
-            let (pre_lets, atomic_caps) = extract_non_atomic_exprs(all_caps, "cap", fresh);
+            let (pre_lets, atomic_caps) = extract_non_atomic_exprs(all_caps, "cap", ctx.fresh);
             return wrap_lets(
                 pre_lets,
                 CoreExpr::Closure {
@@ -7847,13 +8400,22 @@ fn simplify_case(
     ctx: &mut SimplifyCtx<'_>,
 ) -> CoreExpr {
     let s_scrut = if let CoreExpr::Var(ref v) = scrutinee {
-        let resolved = scope.resolve_var(v).to_owned();
-        if let Some(lin_val) = scope.linear_scruts.remove(&resolved) {
-            ctx.consumed_linear.insert(resolved);
-            lin_val
+        let resolved = scope.resolve_var(v, &ctx.vars).to_owned();
+        let lin_match = if let Some(ref mut lin) = scope.linear_scruts
+            && let Some(rid) = ctx.vars.get(&resolved)
+            && lin.contains_key(&rid)
+        {
+            let m = Rc::make_mut(lin);
+            let lin_val = m.remove(&rid).expect("checked");
+            if m.is_empty() {
+                scope.linear_scruts = None;
+            }
+            ctx.consumed_linear.insert(rid.as_usize());
+            Some(lin_val)
         } else {
-            CoreExpr::Var(resolved)
-        }
+            None
+        };
+        lin_match.unwrap_or(CoreExpr::Var(resolved))
     } else {
         let mut scrut_scope = scope.without_linear();
         simplify_core(scrutinee, &mut scrut_scope, ctx)
@@ -7875,8 +8437,14 @@ fn simplify_case(
                 return folded;
             }
         }
-        CoreExpr::Var(ref v) if scope.ctors.contains_key(v) => {
-            let (tag, _, fields) = scope.ctors[v].clone();
+        CoreExpr::Var(ref v)
+            if scope
+                .ctors
+                .as_ref()
+                .is_some_and(|m| ctx.vars.get(v).is_some_and(|id| m.contains_key(&id))) =>
+        {
+            let id = ctx.vars.get(v).expect("checked");
+            let (tag, _, fields) = scope.ctors.as_ref().expect("checked")[&id].clone();
             let mut branch_scope = scope.without_linear();
             if let Some(folded) = fold_case_with_ctor(
                 tag,
@@ -8035,8 +8603,9 @@ fn simplify_case_branches(
         .map(|alt| {
             let mut alt_scope = scope.without_linear();
             for b in &alt.bindings {
-                alt_scope.invalidate_var(b);
-                alt_scope.local_vars.insert(b.clone());
+                let bid = ctx.vars.intern(b);
+                alt_scope.invalidate_var(bid, b);
+                alt_scope.bind_local(bid);
             }
             CoreAlt {
                 tag: alt.tag,
@@ -8063,13 +8632,22 @@ fn simplify_core(
     ctx: &mut SimplifyCtx<'_>,
 ) -> CoreExpr {
     match expr {
-        CoreExpr::Var(v) => CoreExpr::Var(scope.resolve_var(&v).to_owned()),
+        CoreExpr::Var(v) => {
+            if let Some(ref subst) = scope.copy_subst
+                && let Some(id) = ctx.vars.get(&v)
+                && let Some(&target_id) = subst.get(&id)
+            {
+                return CoreExpr::Var(ctx.vars.resolve(target_id).to_owned());
+            }
+            CoreExpr::Var(v)
+        }
         CoreExpr::Assume { pred, body } => {
             match &pred {
                 ConstraintPred::GtZero(v) => {
-                    let rv = scope.resolve_var(v).to_owned();
-                    scope.facts.insert(
-                        rv,
+                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
+                    facts.insert(
+                        rv_id,
                         IntFact {
                             gt_zero: true,
                             ge_zero: true,
@@ -8079,9 +8657,10 @@ fn simplify_core(
                     );
                 }
                 ConstraintPred::GeZero(v) => {
-                    let rv = scope.resolve_var(v).to_owned();
-                    scope.facts.insert(
-                        rv,
+                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
+                    facts.insert(
+                        rv_id,
                         IntFact {
                             gt_zero: false,
                             ge_zero: true,
@@ -8091,9 +8670,10 @@ fn simplify_core(
                     );
                 }
                 ConstraintPred::NeZero(v) => {
-                    let rv = scope.resolve_var(v).to_owned();
-                    scope.facts.insert(
-                        rv,
+                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
+                    facts.insert(
+                        rv_id,
                         IntFact {
                             gt_zero: false,
                             ge_zero: false,
@@ -8148,17 +8728,34 @@ fn simplify_core(
                 && !contains_builtin_call(&val)
             {
                 let mut s = scope.clone();
-                s.linear_scruts
-                    .retain(|k, expr| !occurs_in_expr(k, &val) && !occurs_in_expr(&name, expr));
+                if let Some(ref lin) = s.linear_scruts {
+                    let any_drop = lin.iter().any(|(&k_id, expr)| {
+                        occurs_in_expr(ctx.vars.resolve(k_id), &val) || occurs_in_expr(&name, expr)
+                    });
+                    if any_drop {
+                        let m = Rc::make_mut(s.linear_scruts.as_mut().unwrap());
+                        let vars = &ctx.vars;
+                        m.retain(|&k_id, expr| {
+                            !occurs_in_expr(vars.resolve(k_id), &val)
+                                && !occurs_in_expr(&name, expr)
+                        });
+                        if m.is_empty() {
+                            s.linear_scruts = None;
+                        }
+                    }
+                }
                 s
             } else {
                 scope.without_linear()
             };
 
             let copy_target = if let CoreExpr::Var(ref src) = val {
-                let resolved = scope.resolve_var(src).to_owned();
-                if scope.local_vars.contains(&resolved) && resolved != name {
-                    Some(resolved)
+                let resolved = scope.resolve_var(src, &ctx.vars);
+                if let Some(rid) = ctx.vars.get(resolved)
+                    && scope.local_vars.contains(rid.as_usize())
+                    && resolved != name
+                {
+                    Some(rid)
                 } else {
                     None
                 }
@@ -8166,9 +8763,11 @@ fn simplify_core(
                 None
             };
             let fn_target = if let CoreExpr::Var(ref src) = val {
-                if !scope.local_vars.contains(src)
-                    && scope.func_arities.get(src).is_some_and(|&a| a > 0)
-                {
+                let is_local = ctx
+                    .vars
+                    .get(src)
+                    .is_some_and(|id| scope.local_vars.contains(id.as_usize()));
+                if !is_local && scope.func_arities.get(src).is_some_and(|&a| a > 0) {
                     Some(src.clone())
                 } else {
                     None
@@ -8177,13 +8776,15 @@ fn simplify_core(
                 None
             };
 
-            body_scope.invalidate_var(&name);
-            body_scope.local_vars.insert(name.clone());
+            let name_id = ctx.vars.intern(&name);
+            body_scope.invalidate_var(name_id, &name);
+            body_scope.bind_local(name_id);
 
             match &val {
                 CoreExpr::IntLit(c) => {
-                    body_scope.facts.insert(
-                        name.clone(),
+                    let facts = Rc::make_mut(body_scope.facts.get_or_insert_with(Default::default));
+                    facts.insert(
+                        name_id,
                         IntFact {
                             gt_zero: *c > 0,
                             ge_zero: *c >= 0,
@@ -8193,36 +8794,45 @@ fn simplify_core(
                     );
                 }
                 CoreExpr::Closure { func, captures } => {
-                    body_scope
-                        .closures
-                        .insert(name.clone(), (func.clone(), captures.clone()));
+                    let closures =
+                        Rc::make_mut(body_scope.closures.get_or_insert_with(Default::default));
+                    closures.insert(name_id, (func.clone(), captures.clone()));
                 }
                 CoreExpr::MakeCon {
                     tag,
                     ctor_name,
                     fields,
                 } => {
-                    body_scope
-                        .ctors
-                        .insert(name.clone(), (*tag, ctor_name.clone(), fields.clone()));
+                    let ctors = Rc::make_mut(body_scope.ctors.get_or_insert_with(Default::default));
+                    ctors.insert(name_id, (*tag, ctor_name.clone(), fields.clone()));
                 }
                 _ => {
-                    if let Some(target) = copy_target {
-                        body_scope.copy_subst.insert(name.clone(), target);
+                    if let Some(target_id) = copy_target {
+                        let subst = Rc::make_mut(
+                            body_scope.copy_subst.get_or_insert_with(Default::default),
+                        );
+                        subst.insert(name_id, target_id);
                     } else if let Some(func) = fn_target {
-                        body_scope.closures.insert(name.clone(), (func, Vec::new()));
+                        let closures =
+                            Rc::make_mut(body_scope.closures.get_or_insert_with(Default::default));
+                        closures.insert(name_id, (func, Vec::new()));
                     } else if pre_lets.is_empty()
                         && expr_produces_makecon(&val)
                         && expr_node_count(&val) <= CASE_OF_CASE_SCRUT_LIMIT
                         && count_var_uses(&name, &body) == 1
                     {
-                        body_scope.linear_scruts.insert(name.clone(), val.clone());
+                        let lin = Rc::make_mut(
+                            body_scope
+                                .linear_scruts
+                                .get_or_insert_with(Default::default),
+                        );
+                        lin.insert(name_id, val.clone());
                     }
                 }
             }
 
             let body = simplify_core(*body, &mut body_scope, ctx);
-            if ctx.consumed_linear.remove(&name) {
+            if ctx.consumed_linear.remove(name_id.as_usize()) {
                 return wrap_lets(pre_lets, body);
             }
             let inferred_p = infer_expr_purity(&val);
@@ -8251,8 +8861,9 @@ fn simplify_core(
             body,
         } => {
             let mut inner_scope = scope.without_linear();
-            inner_scope.invalidate_var(&name);
-            inner_scope.local_vars.insert(name.clone());
+            let name_id = ctx.vars.intern(&name);
+            inner_scope.invalidate_var(name_id, &name);
+            inner_scope.bind_local(name_id);
             let val = simplify_core(*value, &mut inner_scope, ctx);
             let body = simplify_core(*body, &mut inner_scope, ctx);
             CoreExpr::LetThunk {
@@ -8265,8 +8876,9 @@ fn simplify_core(
         CoreExpr::LetRec { bindings, body } => {
             let mut inner_scope = scope.without_linear();
             for b in &bindings {
-                inner_scope.invalidate_var(&b.name);
-                inner_scope.local_vars.insert(b.name.clone());
+                let bid = ctx.vars.intern(&b.name);
+                inner_scope.invalidate_var(bid, &b.name);
+                inner_scope.bind_local(bid);
             }
             let new_bindings = bindings
                 .into_iter()
@@ -8290,8 +8902,9 @@ fn simplify_core(
         } => {
             let mut body_scope = scope.without_linear();
             for p in &params {
-                body_scope.invalidate_var(p);
-                body_scope.local_vars.insert(p.clone());
+                let pid = ctx.vars.intern(p);
+                body_scope.invalidate_var(pid, p);
+                body_scope.bind_local(pid);
             }
             let sbody = simplify_core(*body, &mut body_scope, ctx);
             let mut cont_scope = scope.without_linear();
@@ -8315,8 +8928,9 @@ fn simplify_core(
                 .map(|h| {
                     let mut h_scope = scope.without_linear();
                     for p in &h.params {
-                        h_scope.invalidate_var(p);
-                        h_scope.local_vars.insert(p.clone());
+                        let pid = ctx.vars.intern(p);
+                        h_scope.invalidate_var(pid, p);
+                        h_scope.bind_local(pid);
                     }
                     CoreHandler {
                         op: h.op,
@@ -8328,8 +8942,9 @@ fn simplify_core(
                 .collect();
             let sret = ret.map(|(v, b)| {
                 let mut r_scope = scope.without_linear();
-                r_scope.invalidate_var(&v);
-                r_scope.local_vars.insert(v.clone());
+                let vid = ctx.vars.intern(&v);
+                r_scope.invalidate_var(vid, &v);
+                r_scope.bind_local(vid);
                 (v, Box::new(simplify_core(*b, &mut r_scope, ctx)))
             });
             CoreExpr::Handle {
@@ -8347,14 +8962,18 @@ fn simplify_core(
             if op == PrimOp::Gt
                 && sargs.len() == 2
                 && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
-                && scope.facts.get(v).is_some_and(|f| f.gt_zero)
+                && let Some(ref facts) = scope.facts
+                && let Some(vid) = ctx.vars.get(v)
+                && facts.get(&vid).is_some_and(|f| f.gt_zero)
             {
                 return CoreExpr::BoolLit(true);
             }
             if op == PrimOp::Ge
                 && sargs.len() == 2
                 && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
-                && scope.facts.get(v).is_some_and(|f| f.ge_zero)
+                && let Some(ref facts) = scope.facts
+                && let Some(vid) = ctx.vars.get(v)
+                && facts.get(&vid).is_some_and(|f| f.ge_zero)
             {
                 return CoreExpr::BoolLit(true);
             }
@@ -8428,7 +9047,7 @@ fn simplify_core(
                 .into_iter()
                 .map(|a| simplify_core(a, &mut sub_scope, ctx))
                 .collect();
-            simplify_call_closure(s_closure, s_args, is_tail, scope, ctx.fresh)
+            simplify_call_closure(s_closure, s_args, is_tail, scope, ctx)
         }
         CoreExpr::Case {
             scrutinee,
@@ -8443,8 +9062,9 @@ fn simplify_core(
             let mut body_scope = scope.without_linear();
             let sbody = simplify_core(*body, &mut body_scope, ctx);
             let mut h_scope = scope.without_linear();
-            h_scope.invalidate_var(&catch_var);
-            h_scope.local_vars.insert(catch_var.clone());
+            let cid = ctx.vars.intern(&catch_var);
+            h_scope.invalidate_var(cid, &catch_var);
+            h_scope.bind_local(cid);
             let shandler = simplify_core(*handler, &mut h_scope, ctx);
             CoreExpr::TryCatch {
                 body: Box::new(sbody),
@@ -9166,69 +9786,6 @@ fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bo
         CoreExpr::TryCatch { body, handler, .. } => {
             contains_eager_call_in_set(body, targets)
                 || contains_eager_call_in_set(handler, targets)
-        }
-        _ => false,
-    }
-}
-
-fn contains_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
-    match expr {
-        CoreExpr::App { func, args, .. } => {
-            targets.contains(func) || args.iter().any(|a| contains_call_in_set(a, targets))
-        }
-        CoreExpr::CallClosure { closure, args, .. } => {
-            contains_call_in_set(closure, targets)
-                || args.iter().any(|a| contains_call_in_set(a, targets))
-        }
-        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            contains_call_in_set(value, targets) || contains_call_in_set(body, targets)
-        }
-        CoreExpr::LetRec { bindings, body } => {
-            bindings
-                .iter()
-                .any(|b| contains_call_in_set(&b.value, targets))
-                || contains_call_in_set(body, targets)
-        }
-        CoreExpr::Join { body, cont, .. } => {
-            contains_call_in_set(body, targets) || contains_call_in_set(cont, targets)
-        }
-        CoreExpr::Jump { args, .. }
-        | CoreExpr::Prim { args, .. }
-        | CoreExpr::BuiltinCall { args, .. }
-        | CoreExpr::MakeCon { fields: args, .. }
-        | CoreExpr::Perform { args, .. }
-        | CoreExpr::Closure { captures: args, .. } => {
-            args.iter().any(|a| contains_call_in_set(a, targets))
-        }
-        CoreExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            contains_call_in_set(cond, targets)
-                || contains_call_in_set(then_br, targets)
-                || contains_call_in_set(else_br, targets)
-        }
-        CoreExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            contains_call_in_set(scrutinee, targets)
-                || alts.iter().any(|a| contains_call_in_set(&a.body, targets))
-                || default
-                    .as_ref()
-                    .is_some_and(|d| contains_call_in_set(d, targets))
-        }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            contains_call_in_set(e, targets)
-        }
-        CoreExpr::Throw(e) => contains_call_in_set(e, targets),
-        CoreExpr::While { cond, body } => {
-            contains_call_in_set(cond, targets) || contains_call_in_set(body, targets)
-        }
-        CoreExpr::TryCatch { body, handler, .. } => {
-            contains_call_in_set(body, targets) || contains_call_in_set(handler, targets)
         }
         _ => false,
     }

@@ -3,9 +3,9 @@ use super::{
     DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_MAX,
     DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
     NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
-    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject,
-    NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind,
-    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
+    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeFuncLookup,
+    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc,
+    RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
     collect_host_indices, host_opaque_type_id, plan_parallel_copies, program_has_exact_ops,
     program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
@@ -16,8 +16,9 @@ use crate::mssa::{
     TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
     TAG_TRAMP_PACK, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
+use crate::sym::SymTable;
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const REG_FRAME: u8 = 29;
 const REG_SP: u8 = 31;
@@ -539,28 +540,7 @@ pub fn emit_aarch64_program_with_options(
     });
     let host_indices = collect_host_indices(program);
 
-    let mut fn_arities: BTreeMap<String, usize> = BTreeMap::new();
-    let mut adapter_indices: BTreeMap<String, usize> = BTreeMap::new();
-    let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
-    for f in &program.funcs {
-        fn_arities.insert(f.name.clone(), f.params.len());
-        if !f.params.is_empty() {
-            let id = adapter_funcs.len();
-            adapter_indices.insert(f.name.clone(), id);
-            adapter_funcs.push(f);
-        }
-    }
-    let mut fn_step_ids: BTreeMap<String, i32> = BTreeMap::new();
-    for f in &program.funcs {
-        let sid = if f.returns_bounce {
-            adapter_indices.get(&f.name).map_or(-1, |&id| id as i32)
-        } else if let Some(sf) = &f.step_func {
-            adapter_indices.get(sf).map_or(-1, |&id| id as i32)
-        } else {
-            -1
-        };
-        fn_step_ids.insert(f.name.clone(), sid);
-    }
+    let fn_lookup = NativeFuncLookup::from_program(program);
 
     let sym_name = |name: &str| -> String {
         match os {
@@ -593,16 +573,14 @@ pub fn emit_aarch64_program_with_options(
         has_exceptions,
         has_thunks,
         !host_indices.is_empty(),
-        &adapter_funcs,
+        &fn_lookup.adapter_funcs,
         &user_sym,
     )?;
 
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
         rodata: &rodata,
-        fn_arities: &fn_arities,
-        adapter_indices: &adapter_indices,
-        fn_step_ids: &fn_step_ids,
+        fn_lookup: &fn_lookup,
         host_indices: &host_indices,
         os,
         opts,
@@ -620,7 +598,7 @@ pub fn emit_aarch64_program_with_options(
     }
 
     // Emit closure adapters and dispatcher.
-    for (idx, func) in adapter_funcs.iter().enumerate() {
+    for (idx, func) in fn_lookup.adapter_funcs.iter().enumerate() {
         symbols.push(NativeSymbol {
             name: format!("__mimoid_adapter_{idx}"),
             offset: asm.pos(),
@@ -633,13 +611,14 @@ pub fn emit_aarch64_program_with_options(
         offset: asm.pos(),
         is_global: false,
     });
-    emit_closure_dispatch(&mut asm, adapter_funcs.len());
+    emit_closure_dispatch(&mut asm, fn_lookup.adapter_funcs.len());
 
     // Emit standalone executable entrypoint if requested.
     let mut extern_imports = Vec::new();
-    let mut extern_set: BTreeSet<String> = BTreeSet::new();
+    let mut extern_set = SymTable::new();
     let mut push_import = |name: String| {
-        if extern_set.insert(name.clone()) {
+        if extern_set.get(&name).is_none() {
+            extern_set.intern(&name);
             extern_imports.push(name);
         }
     };
@@ -3089,9 +3068,7 @@ fn emit_os_exit(asm: &mut ArmAsm, os: NativeOsKind) {
 
 struct ArmEmitEnv<'a, F> {
     rodata: &'a RodataPool,
-    fn_arities: &'a BTreeMap<String, usize>,
-    adapter_indices: &'a BTreeMap<String, usize>,
-    fn_step_ids: &'a BTreeMap<String, i32>,
+    fn_lookup: &'a NativeFuncLookup<'a>,
     host_indices: &'a BTreeMap<(Option<String>, String), usize>,
     os: NativeOsKind,
     opts: &'a CompileOptions,
@@ -3205,7 +3182,7 @@ fn count_cmp_reg_uses(
     op: PrimOp,
     lhs: VReg,
     rhs: VReg,
-    const_ints: &BTreeMap<VReg, i64>,
+    const_ints: &[Option<i64>],
     is_fused: bool,
     reg_uses: &mut [usize],
 ) {
@@ -3215,11 +3192,11 @@ fn count_cmp_reg_uses(
         }
     };
     if is_fused && matches!(op, PrimOp::Eq | PrimOp::Ne) {
-        if const_ints.get(&rhs) == Some(&0) {
+        if const_ints.get(rhs).copied().flatten() == Some(0) {
             bump(lhs);
             return;
         }
-        if const_ints.get(&lhs) == Some(&0) {
+        if const_ints.get(lhs).copied().flatten() == Some(0) {
             bump(rhs);
             return;
         }
@@ -3234,7 +3211,7 @@ fn count_cmp_reg_uses(
     }
 }
 
-fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usize>, Vec<bool>) {
+fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>, Vec<bool>) {
     let mut const_state: Vec<Option<Option<i64>>> = vec![None; func.num_vregs];
     let mut uses = vec![0usize; func.num_vregs];
     let poison = |state: &mut Vec<Option<Option<i64>>>, v: VReg| {
@@ -3279,11 +3256,7 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usiz
             }
         }
     }
-    let const_ints: BTreeMap<VReg, i64> = const_state
-        .into_iter()
-        .enumerate()
-        .filter_map(|(v, s)| s.flatten().map(|c| (v, c)))
-        .collect();
+    let const_ints: Vec<Option<i64>> = const_state.into_iter().map(Option::flatten).collect();
 
     let mut reg_uses = vec![0usize; func.num_vregs];
     let bump_reg = |reg_uses: &mut Vec<usize>, v: VReg| {
@@ -3358,15 +3331,18 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usiz
     }
 
     let absorbed_consts = (0..func.num_vregs)
-        .map(|v| const_ints.contains_key(&v) && reg_uses[v] == 0)
+        .map(|v| const_ints[v].is_some() && reg_uses[v] == 0)
         .collect();
     (const_ints, uses, absorbed_consts)
 }
 
-fn small_imm12(const_ints: &BTreeMap<VReg, i64>, v: VReg) -> Option<u32> {
+#[inline]
+fn small_imm12(const_ints: &[Option<i64>], v: VReg) -> Option<u32> {
     const_ints
-        .get(&v)
-        .and_then(|&c| u32::try_from(c).ok())
+        .get(v)
+        .copied()
+        .flatten()
+        .and_then(|c| u32::try_from(c).ok())
         .filter(|&u| u <= 4095)
 }
 
@@ -3423,7 +3399,7 @@ fn emit_int_cmp<L: Fn(VReg) -> RegLoc>(
     cond: Cond,
     lhs: VReg,
     rhs: VReg,
-    const_ints: &BTreeMap<VReg, i64>,
+    const_ints: &[Option<i64>],
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
 ) -> Cond {
@@ -3560,7 +3536,7 @@ fn emit_ssa_inst<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
     inst: &SsaInst,
-    const_ints: &BTreeMap<VReg, i64>,
+    const_ints: &[Option<i64>],
     absorbed_consts: &[bool],
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
@@ -4156,7 +4132,7 @@ where
             asm.strw_base(T1, ro, 0);
         }
         SsaInst::Call { dst, func, args } => {
-            if !env.fn_arities.contains_key(func) {
+            if !env.fn_lookup.contains(func) {
                 return Err(LowerError::new(format!("unknown function '{func}'")));
             }
             if env.metering_active {
@@ -4178,11 +4154,14 @@ where
             func,
             captures,
         } => {
-            let fn_id = *env
-                .adapter_indices
+            let meta = env
+                .fn_lookup
                 .get(func)
                 .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-            let total_arity = env.fn_arities[func];
+            let fn_id = meta
+                .adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let total_arity = meta.arity;
             asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
             if let Some(bail) = bail_label {
@@ -4198,7 +4177,7 @@ where
             asm.strw_base(T0, 0, 12);
             asm.mov_imm64(T0, fn_id as u64);
             asm.strw_base(T0, 0, 16);
-            let step_id = env.fn_step_ids.get(func).copied().unwrap_or(-1);
+            let step_id = meta.step_id;
             asm.mov_imm64(T0, step_id as i64 as u64);
             asm.strw_base(T0, 0, 20);
             for (i, c) in captures.iter().enumerate() {
@@ -4578,7 +4557,7 @@ fn emit_ssa_term<F, L>(
     bb_insts_len: usize,
     term: &SsaTerm,
     fused_cmp: Option<(PrimOp, VReg, VReg)>,
-    const_ints: &BTreeMap<VReg, i64>,
+    const_ints: &[Option<i64>],
     block_labels: &[usize],
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
@@ -4622,9 +4601,9 @@ where
         if let Some((op, lhs, rhs)) = fused_cmp {
             let cond = int_cmp_cond(op).expect("verified int cmp op");
             let eq_zero_vreg = if matches!(op, PrimOp::Eq | PrimOp::Ne) {
-                if const_ints.get(&rhs) == Some(&0) {
+                if const_ints.get(rhs).copied().flatten() == Some(0) {
                     Some(lhs)
-                } else if const_ints.get(&lhs) == Some(&0) {
+                } else if const_ints.get(lhs).copied().flatten() == Some(0) {
                     Some(rhs)
                 } else {
                     None
@@ -4674,7 +4653,7 @@ where
             asm.ret();
         }
         SsaTerm::TailCall { func: callee, args } => {
-            if !env.fn_arities.contains_key(callee) {
+            if !env.fn_lookup.contains(callee) {
                 return Err(LowerError::new(format!("unknown function '{callee}'")));
             }
             emit_call_args(asm, args, loc_of, slot_off, tmp_slot);

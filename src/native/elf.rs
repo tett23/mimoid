@@ -1,5 +1,5 @@
 use super::{NativeObject, NativeOsKind, RelocKind, RelocTarget};
-use std::collections::BTreeMap;
+use crate::sym::SymMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfMachine {
@@ -58,9 +58,9 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     let rodata_vm = EXEC_VM_BASE + rodata_off as u64;
     let data_vm = EXEC_VM_BASE + data_off as u64;
 
-    let mut sym_vm: BTreeMap<String, u64> = BTreeMap::new();
+    let mut sym_vm: SymMap<u64> = SymMap::with_capacity(obj.symbols.len());
     for s in &obj.symbols {
-        sym_vm.insert(s.name.clone(), text_vm + s.offset as u64);
+        sym_vm.insert(&s.name, text_vm + s.offset as u64);
     }
 
     for r in &obj.relocs {
@@ -267,9 +267,9 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
     let data_vm = vm_base + data_off as u64;
     let dynamic_vm = vm_base + dynamic_off as u64;
 
-    let mut sym_vm: BTreeMap<String, u64> = BTreeMap::new();
+    let mut sym_vm: SymMap<u64> = SymMap::with_capacity(obj.symbols.len());
     for s in &obj.symbols {
-        sym_vm.insert(s.name.clone(), text_vm + s.offset as u64);
+        sym_vm.insert(&s.name, text_vm + s.offset as u64);
     }
     for r in &obj.relocs {
         let insn_vm = text_vm + r.offset as u64;
@@ -552,9 +552,9 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     let mut text = obj.text.clone();
     let note = build_target_note(os);
 
-    let mut sym_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sym_map: SymMap<usize> = SymMap::with_capacity(obj.symbols.len());
     for s in &obj.symbols {
-        sym_map.insert(s.name.clone(), s.offset);
+        sym_map.insert(&s.name, s.offset);
     }
 
     // Section indices:
@@ -601,12 +601,13 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
             value: 0,
         }, // 3: STT_SECTION .data
     ];
-    let mut sym_idx_map: BTreeMap<String, u32> = BTreeMap::new();
+    let mut sym_idx_map: SymMap<u32> =
+        SymMap::with_capacity(obj.symbols.len() + obj.extern_imports.len());
 
     // Local symbols first (ELF requirement: sh_info = first global symbol index).
     for s in obj.symbols.iter().filter(|s| !s.is_global) {
         let idx = syms.len() as u32;
-        sym_idx_map.insert(s.name.clone(), idx);
+        sym_idx_map.insert(&s.name, idx);
         syms.push(ElfSym {
             name: push_cstr(&mut strtab, &s.name),
             info: 0x02, // STB_LOCAL | STT_FUNC
@@ -617,7 +618,7 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     let first_global = syms.len() as u32;
     for s in obj.symbols.iter().filter(|s| s.is_global) {
         let idx = syms.len() as u32;
-        sym_idx_map.insert(s.name.clone(), idx);
+        sym_idx_map.insert(&s.name, idx);
         syms.push(ElfSym {
             name: push_cstr(&mut strtab, &s.name),
             info: 0x12, // STB_GLOBAL | STT_FUNC
@@ -627,7 +628,7 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
     }
     for imp in &obj.extern_imports {
         let idx = syms.len() as u32;
-        sym_idx_map.insert(imp.clone(), idx);
+        sym_idx_map.insert(imp, idx);
         syms.push(ElfSym {
             name: push_cstr(&mut strtab, imp),
             info: 0x10, // STB_GLOBAL | STT_NOTYPE

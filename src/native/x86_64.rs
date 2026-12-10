@@ -3,11 +3,11 @@ use super::{
     DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_MAX,
     DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
     NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
-    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject,
-    NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind,
-    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices,
-    host_opaque_type_id, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeFuncLookup,
+    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc,
+    RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan,
+    collect_host_indices, host_opaque_type_id, plan_parallel_copies, program_has_exact_ops,
+    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
@@ -16,8 +16,9 @@ use crate::mssa::{
     TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
     THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
+use crate::sym::SymTable;
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -565,28 +566,7 @@ pub fn emit_x86_64_program_with_options(
     });
     let host_indices = collect_host_indices(program);
 
-    let mut fn_arities: BTreeMap<String, usize> = BTreeMap::new();
-    let mut adapter_indices: BTreeMap<String, usize> = BTreeMap::new();
-    let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
-    for f in &program.funcs {
-        fn_arities.insert(f.name.clone(), f.params.len());
-        if !f.params.is_empty() {
-            let id = adapter_funcs.len();
-            adapter_indices.insert(f.name.clone(), id);
-            adapter_funcs.push(f);
-        }
-    }
-    let mut fn_step_ids: BTreeMap<String, i32> = BTreeMap::new();
-    for f in &program.funcs {
-        let sid = if f.returns_bounce {
-            adapter_indices.get(&f.name).map_or(-1, |&id| id as i32)
-        } else if let Some(sf) = &f.step_func {
-            adapter_indices.get(sf).map_or(-1, |&id| id as i32)
-        } else {
-            -1
-        };
-        fn_step_ids.insert(f.name.clone(), sid);
-    }
+    let fn_lookup = NativeFuncLookup::from_program(program);
 
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
     let user_sym = |name: &str| -> String {
@@ -615,9 +595,7 @@ pub fn emit_x86_64_program_with_options(
 
     let emit_env = X64EmitEnv {
         rodata: &rodata,
-        fn_arities: &fn_arities,
-        adapter_indices: &adapter_indices,
-        fn_step_ids: &fn_step_ids,
+        fn_lookup: &fn_lookup,
         host_indices: &host_indices,
         opts,
         metering_active,
@@ -632,7 +610,7 @@ pub fn emit_x86_64_program_with_options(
         emit_ssa_func(&mut asm, func, &emit_env)?;
     }
 
-    for (idx, func) in adapter_funcs.iter().enumerate() {
+    for (idx, func) in fn_lookup.adapter_funcs.iter().enumerate() {
         symbols.push(NativeSymbol {
             name: format!("__mimoid_adapter_{idx}"),
             offset: asm.pos(),
@@ -645,12 +623,13 @@ pub fn emit_x86_64_program_with_options(
         offset: asm.pos(),
         is_global: false,
     });
-    emit_closure_dispatch(&mut asm, adapter_funcs.len());
+    emit_closure_dispatch(&mut asm, fn_lookup.adapter_funcs.len());
 
     let mut extern_imports = Vec::new();
-    let mut extern_set = BTreeSet::new();
+    let mut extern_set = SymTable::new();
     let mut push_import = |name: String| {
-        if extern_set.insert(name.clone()) {
+        if extern_set.get(&name).is_none() {
+            extern_set.intern(&name);
             extern_imports.push(name);
         }
     };
@@ -3155,9 +3134,7 @@ fn emit_exe_entry(asm: &mut X64Asm, main_sym: Option<&str>, has_exceptions: bool
 
 struct X64EmitEnv<'a, F> {
     rodata: &'a RodataPool,
-    fn_arities: &'a BTreeMap<String, usize>,
-    adapter_indices: &'a BTreeMap<String, usize>,
-    fn_step_ids: &'a BTreeMap<String, i32>,
+    fn_lookup: &'a NativeFuncLookup<'a>,
     host_indices: &'a BTreeMap<(Option<String>, String), usize>,
     opts: &'a CompileOptions,
     metering_active: bool,
@@ -4046,7 +4023,7 @@ where
             asm.store_m32(ro, 0, RCX);
         }
         SsaInst::Call { dst, func, args } => {
-            if !env.fn_arities.contains_key(func) {
+            if !env.fn_lookup.contains(func) {
                 return Err(LowerError::new(format!("unknown function '{func}'")));
             }
             if env.metering_active {
@@ -4069,11 +4046,14 @@ where
             func,
             captures,
         } => {
-            let fn_id = *env
-                .adapter_indices
+            let meta = env
+                .fn_lookup
                 .get(func)
                 .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-            let total_arity = env.fn_arities[func];
+            let fn_id = meta
+                .adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let total_arity = meta.arity;
             asm.mov_ri64(RDI, (24 + captures.len() * 8) as i64);
             asm.call_sym("__mimoid_alloc");
             if let Some(bail) = bail_label {
@@ -4090,7 +4070,7 @@ where
             asm.store_m32(RAX, 12, RCX);
             asm.mov_ri64(RCX, fn_id as i64);
             asm.store_m32(RAX, 16, RCX);
-            let step_id = env.fn_step_ids.get(func).copied().unwrap_or(-1);
+            let step_id = meta.step_id;
             asm.mov_ri64(RCX, i64::from(step_id));
             asm.store_m32(RAX, 20, RCX);
             for (i, c) in captures.iter().enumerate() {
@@ -4514,7 +4494,7 @@ where
             asm.ret();
         }
         SsaTerm::TailCall { func: callee, args } => {
-            if !env.fn_arities.contains_key(callee) {
+            if !env.fn_lookup.contains(callee) {
                 return Err(LowerError::new(format!("unknown function '{callee}'")));
             }
             emit_call_args(asm, args, loc_of, slot_disp, tmp_disp);

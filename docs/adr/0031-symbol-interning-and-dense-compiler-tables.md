@@ -1,6 +1,6 @@
 # ADR 0031: シンボル ID インターンと密配列化によるコンパイラ高速化
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

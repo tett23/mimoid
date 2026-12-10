@@ -7,6 +7,7 @@ use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg};
 use crate::profiler::{NativeArtifactProfile, NativeSymbolCategories};
+use crate::sym::{BitSet, RefSymTable, SymMap};
 use crate::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -216,8 +217,8 @@ pub(super) fn allocate_linear_scan_excluding(
     }
 
     let nb = func.blocks.len();
-    let mut blk_uses: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
-    let mut blk_defs: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut blk_uses: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
+    let mut blk_defs: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
     let mut blk_succs: Vec<Vec<BlockId>> = vec![Vec::new(); nb];
 
     for (bi, bb) in func.blocks.iter().enumerate() {
@@ -227,7 +228,7 @@ pub(super) fn allocate_linear_scan_excluding(
         for inst in &bb.insts {
             let (def, pre_uses, post_uses, _) = inst_defs_uses(inst, &func.vreg_types);
             for u in pre_uses.into_iter().chain(post_uses) {
-                if !blk_defs[bi].contains(&u) {
+                if !blk_defs[bi].contains(u) {
                     blk_uses[bi].insert(u);
                 }
             }
@@ -237,28 +238,26 @@ pub(super) fn allocate_linear_scan_excluding(
         }
         let (tuses, tpost, succs, _) = term_uses_succs(&bb.term, cfg.direct_tail_arg_limit);
         for u in tuses.into_iter().chain(tpost) {
-            if !blk_defs[bi].contains(&u) {
+            if !blk_defs[bi].contains(u) {
                 blk_uses[bi].insert(u);
             }
         }
         blk_succs[bi] = succs;
     }
 
-    let mut live_in: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
-    let mut live_out: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); nb];
+    let mut live_in: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
+    let mut live_out: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
     let mut changed = true;
     while changed {
         changed = false;
         for bi in (0..nb).rev() {
-            let mut out = BTreeSet::new();
+            let mut out = BitSet::with_bits(n);
             for &s in &blk_succs[bi] {
-                for &v in &live_in[s] {
-                    out.insert(v);
-                }
+                out.union_with(&live_in[s]);
             }
             let mut lin = blk_uses[bi].clone();
-            for &v in &out {
-                if !blk_defs[bi].contains(&v) {
+            for v in out.iter() {
+                if !blk_defs[bi].contains(v) {
                     lin.insert(v);
                 }
             }
@@ -344,13 +343,13 @@ pub(super) fn allocate_linear_scan_excluding(
     }
 
     for bi in 0..nb {
-        for &v in &live_in[bi] {
+        for v in live_in[bi].iter() {
             if v < n {
                 start[v] = start[v].min(blk_start[bi]);
                 end[v] = end[v].max(blk_start[bi]);
             }
         }
-        for &v in &live_out[bi] {
+        for v in live_out[bi].iter() {
             if v < n {
                 start[v] = start[v].min(blk_end[bi]);
                 end[v] = end[v].max(blk_end[bi]);
@@ -640,9 +639,82 @@ pub struct NativeObject {
     pub entry_offset: Option<usize>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct NativeFuncMeta {
+    pub arity: usize,
+    pub adapter_idx: Option<usize>,
+    pub step_id: i32,
+}
+
+pub(crate) struct NativeFuncLookup<'a> {
+    syms: RefSymTable<'a>,
+    meta: Vec<NativeFuncMeta>,
+    pub adapter_funcs: Vec<&'a SsaFunc>,
+}
+
+impl<'a> NativeFuncLookup<'a> {
+    pub fn from_program(program: &'a SsaProgram) -> Self {
+        let mut syms = RefSymTable::with_capacity(program.funcs.len());
+        let mut meta = Vec::with_capacity(program.funcs.len());
+        let mut adapter_funcs: Vec<&'a SsaFunc> = Vec::new();
+        for f in &program.funcs {
+            let adapter_idx = if !f.params.is_empty() {
+                let id = adapter_funcs.len();
+                adapter_funcs.push(f);
+                Some(id)
+            } else {
+                None
+            };
+            let sym_id = syms.intern(&f.name);
+            let entry = NativeFuncMeta {
+                arity: f.params.len(),
+                adapter_idx,
+                step_id: -1,
+            };
+            let idx = sym_id.as_usize();
+            if idx < meta.len() {
+                meta[idx] = entry;
+            } else {
+                meta.push(entry);
+            }
+        }
+        for f in &program.funcs {
+            let sid = if f.returns_bounce {
+                syms.get(&f.name)
+                    .and_then(|id| meta[id.as_usize()].adapter_idx)
+                    .map_or(-1, |id| id as i32)
+            } else if let Some(sf) = &f.step_func {
+                syms.get(sf)
+                    .and_then(|id| meta[id.as_usize()].adapter_idx)
+                    .map_or(-1, |id| id as i32)
+            } else {
+                -1
+            };
+            if let Some(id) = syms.get(&f.name) {
+                meta[id.as_usize()].step_id = sid;
+            }
+        }
+        Self {
+            syms,
+            meta,
+            adapter_funcs,
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, name: &str) -> Option<NativeFuncMeta> {
+        self.syms.get(name).map(|id| self.meta[id.as_usize()])
+    }
+
+    #[inline]
+    pub fn contains(&self, name: &str) -> bool {
+        self.syms.get(name).is_some()
+    }
+}
+
 pub struct RodataPool {
     pub bytes: Vec<u8>,
-    pub offsets: BTreeMap<String, usize>,
+    pub offsets: SymMap<usize>,
     pub bigint_offsets: BTreeMap<(bool, Vec<u64>), usize>,
 }
 
@@ -795,7 +867,7 @@ pub(crate) fn small_int_imm_native(neg: bool, trimmed_words: &[u64]) -> Option<i
 impl RodataPool {
     pub fn collect(program: &SsaProgram) -> Self {
         let mut bytes = Vec::new();
-        let mut offsets = BTreeMap::new();
+        let mut offsets = SymMap::new();
         let mut bigint_offsets = BTreeMap::new();
         for func in &program.funcs {
             for bb in &func.blocks {
@@ -803,7 +875,7 @@ impl RodataPool {
                     match inst {
                         SsaInst::ConstStr { text, .. } if !offsets.contains_key(text) => {
                             let off = bytes.len();
-                            offsets.insert(text.clone(), off);
+                            offsets.insert(text, off);
                             // Header: [rc=i32::MAX, tag=TAG_STRING, byte_len, 0] + UTF-8 + 8-byte pad
                             bytes.extend_from_slice(&i32::MAX.to_le_bytes());
                             bytes.extend_from_slice(&TAG_STRING.to_le_bytes());
