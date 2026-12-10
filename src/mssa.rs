@@ -28,6 +28,7 @@ pub struct SsaProgram {
     pub funcs: Vec<SsaFunc>,
     pub ctors: BTreeMap<String, CtorInfo>,
     pub host_effects: Vec<CoreHostEffect>,
+    pub reachable_ctors: Option<BTreeSet<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -341,6 +342,7 @@ pub fn lower_to_ssa(
         funcs: ssa_funcs,
         ctors: core.ctors.clone(),
         host_effects: core.host_effects.clone(),
+        reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
     infer_vreg_types(&mut program, stats);
     Ok(program)

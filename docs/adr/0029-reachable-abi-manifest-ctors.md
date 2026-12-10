@@ -1,6 +1,6 @@
 # ADR 0029: `AbiManifest` における到達可能コンストラクタの選別によるバイナリサイズ削減
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

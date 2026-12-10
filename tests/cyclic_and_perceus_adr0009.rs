@@ -584,6 +584,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
             }],
             ctors: BTreeMap::new(),
             host_effects: Vec::new(),
+            reachable_ctors: None,
         };
         let mut stats = OptimizationStats::default();
         infer_vreg_types(&mut prog, &mut stats);
@@ -676,6 +677,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
         }],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     };
     let mut heap_stats = OptimizationStats::default();
     infer_vreg_types(&mut heap_prog, &mut heap_stats);

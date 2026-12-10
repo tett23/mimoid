@@ -382,6 +382,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
         funcs,
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     }
 }
 
@@ -409,6 +410,7 @@ fn adr0027_i2_native_dispatch_jump_table_o1_and_oob_returns_zero() {
         }],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     };
     let arm_zero = emit_aarch64_program(&zero_prog, NativeOsKind::Darwin, false).unwrap();
     let (_, _, arm_zero_rels) = symbol_relocs(&arm_zero, "__mimoid_dispatch");
@@ -839,6 +841,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
         funcs: std::mem::take(&mut funcs),
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     };
 
     let arm_obj = emit_aarch64_program(&prog, NativeOsKind::Darwin, false).unwrap();
@@ -1064,6 +1067,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
         ],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     }
 }
 

@@ -670,6 +670,7 @@ fn build_stress_ssa_program() -> SsaProgram {
         ],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     }
 }
 
@@ -845,6 +846,7 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
         funcs: vec![id_fn, tail6, rex_sib_tail6_caller],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     };
 
     let native_obj =

@@ -4800,6 +4800,7 @@ mod tests {
             }],
             ctors: Default::default(),
             host_effects: vec![],
+            reachable_ctors: None,
         };
         let _ = CoreProgram {
             funcs: vec![],
