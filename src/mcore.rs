@@ -1,4 +1,5 @@
 use crate::builtins::{CtorInfo, ValType};
+use crate::profiler::{PassTimingUs, measure_slot_us};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -324,20 +325,46 @@ impl fmt::Display for LowerError {
 impl std::error::Error for LowerError {}
 
 pub fn optimize_core_program(
+    program: CoreProgram,
+    optimize: bool,
+) -> (CoreProgram, OptimizationStats) {
+    optimize_core_program_profiled(program, optimize, None)
+}
+
+/// Optimizes a `CoreProgram`, optionally recording per-subpass timings when `timings` is `Some`.
+pub fn optimize_core_program_profiled(
     mut program: CoreProgram,
     optimize: bool,
+    mut timings: Option<&mut PassTimingUs>,
 ) -> (CoreProgram, OptimizationStats) {
     let mut fresh = 0usize;
     let mut stats = OptimizationStats::default();
     if optimize {
-        run_phase1_passes(&mut program, &mut fresh, &mut stats);
-        prune_unreachable_funcs(&mut program);
+        run_phase1_passes(&mut program, &mut fresh, &mut stats, timings.as_deref_mut());
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.prune_unreachable_funcs_us),
+            || prune_unreachable_funcs(&mut program),
+        );
     } else {
-        lower_algebraic_effects(&mut program, &mut fresh, &mut stats);
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.lower_algebraic_effects_us),
+            || lower_algebraic_effects(&mut program, &mut fresh, &mut stats),
+        );
     }
-    rewrite_non_tail_recursion(&mut program, &mut fresh, &mut stats);
+    measure_slot_us(
+        timings
+            .as_deref_mut()
+            .map(|t| &mut t.rewrite_non_tail_recursion_us),
+        || rewrite_non_tail_recursion(&mut program, &mut fresh, &mut stats),
+    );
     if optimize {
-        prune_unreachable_funcs(&mut program);
+        measure_slot_us(timings.map(|t| &mut t.prune_unreachable_funcs_us), || {
+            prune_unreachable_funcs(&mut program)
+        });
     }
     (program, stats)
 }
@@ -928,78 +955,123 @@ fn collect_func_arities(program: &CoreProgram) -> BTreeMap<String, usize> {
         .collect()
 }
 
-fn run_phase1_passes(program: &mut CoreProgram, fresh: &mut usize, stats: &mut OptimizationStats) {
-    specialize_typeclasses(program, stats);
-    lower_algebraic_effects(program, fresh, stats);
+fn run_phase1_passes(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+    stats: &mut OptimizationStats,
+    mut timings: Option<&mut PassTimingUs>,
+) {
+    measure_slot_us(
+        timings
+            .as_deref_mut()
+            .map(|t| &mut t.specialize_typeclasses_us),
+        || specialize_typeclasses(program, stats),
+    );
+    measure_slot_us(
+        timings
+            .as_deref_mut()
+            .map(|t| &mut t.lower_algebraic_effects_us),
+        || lower_algebraic_effects(program, fresh, stats),
+    );
 
-    for func in &mut program.funcs {
-        func.body =
-            sink_conditional_thunks(std::mem::replace(&mut func.body, CoreExpr::UnitLit), stats);
-        func.body = strictify_thunks(std::mem::replace(&mut func.body, CoreExpr::UnitLit), stats);
-    }
+    measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.thunk_transforms_us),
+        || {
+            for func in &mut program.funcs {
+                func.body = sink_conditional_thunks(
+                    std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                    stats,
+                );
+                func.body =
+                    strictify_thunks(std::mem::replace(&mut func.body, CoreExpr::UnitLit), stats);
+            }
+        },
+    );
 
     let func_arities = collect_func_arities(program);
     let mut erased_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for func in &mut program.funcs {
         let mut scope = SimplifyScope::new(&func.params, &func_arities);
         let mut ctx = SimplifyCtx::new(fresh, stats);
-        func.body = simplify_core(
-            std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-            &mut scope,
-            &mut ctx,
+        measure_slot_us(
+            timings.as_deref_mut().map(|t| &mut t.simplify_core_us),
+            || {
+                func.body = simplify_core(
+                    std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                    &mut scope,
+                    &mut ctx,
+                );
+            },
         );
-        erase_unused_dependent_params(func, stats);
-        if !func.erased_params.is_empty() {
-            erased_map.insert(func.name.clone(), func.erased_params.clone());
-        }
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.erase_dependent_args_us),
+            || {
+                erase_unused_dependent_params(func, stats);
+                if !func.erased_params.is_empty() {
+                    erased_map.insert(func.name.clone(), func.erased_params.clone());
+                }
+            },
+        );
         func.purity = infer_expr_purity(&func.body);
     }
     if !erased_map.is_empty() {
-        for func in &mut program.funcs {
-            if let Some(erased) = erased_map.get(&func.name) {
-                let mut new_params = Vec::new();
-                let mut new_param_types = Vec::new();
-                for (i, p) in func.params.iter().enumerate() {
-                    if !erased.contains(&i) {
-                        new_params.push(p.clone());
-                        new_param_types
-                            .push(func.param_types.get(i).copied().unwrap_or(ValType::Unknown));
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.erase_dependent_args_us),
+            || {
+                for func in &mut program.funcs {
+                    if let Some(erased) = erased_map.get(&func.name) {
+                        let mut new_params = Vec::new();
+                        let mut new_param_types = Vec::new();
+                        for (i, p) in func.params.iter().enumerate() {
+                            if !erased.contains(&i) {
+                                new_params.push(p.clone());
+                                new_param_types.push(
+                                    func.param_types.get(i).copied().unwrap_or(ValType::Unknown),
+                                );
+                            }
+                        }
+                        func.params = new_params;
+                        func.param_types = new_param_types;
                     }
+                    func.body = strip_erased_call_args(
+                        std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                        &erased_map,
+                    );
                 }
-                func.params = new_params;
-                func.param_types = new_param_types;
-            }
-            func.body = strip_erased_call_args(
-                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-                &erased_map,
-            );
-        }
+            },
+        );
     }
 
-    for _ in 0..4 {
-        let inlined = inline_small_funcs(program, fresh, stats);
-        let func_arities = collect_func_arities(program);
-        let mut simplified = false;
-        for func in &mut program.funcs {
-            let prev = func.body.clone();
-            let mut scope = SimplifyScope::new(&func.params, &func_arities);
-            let mut ctx = SimplifyCtx::new(fresh, stats);
-            func.body = simplify_core(
-                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-                &mut scope,
-                &mut ctx,
-            );
-            if func.body != prev {
-                simplified = true;
+    measure_slot_us(timings.map(|t| &mut t.simplify_core_us), || {
+        for _ in 0..4 {
+            let inlined = inline_small_funcs(program, fresh, stats);
+            let func_arities = collect_func_arities(program);
+            let mut simplified = false;
+            for func in &mut program.funcs {
+                let prev = func.body.clone();
+                let mut scope = SimplifyScope::new(&func.params, &func_arities);
+                let mut ctx = SimplifyCtx::new(fresh, stats);
+                func.body = simplify_core(
+                    std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                    &mut scope,
+                    &mut ctx,
+                );
+                if func.body != prev {
+                    simplified = true;
+                }
+                func.purity = infer_expr_purity(&func.body);
             }
-            func.purity = infer_expr_purity(&func.body);
+            if !inlined && !simplified {
+                break;
+            }
         }
-        if !inlined && !simplified {
-            break;
-        }
-    }
 
-    propagate_interprocedural_purity(program);
+        propagate_interprocedural_purity(program);
+    });
 }
 
 fn strip_erased_call_args(

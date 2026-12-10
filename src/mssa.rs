@@ -3,6 +3,7 @@ use crate::builtins::{CtorInfo, ValType};
 use crate::mcore::{
     CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
 };
+use crate::profiler::{PassTimingUs, measure_slot_us};
 use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -274,6 +275,16 @@ pub fn lower_to_ssa(
     optimize: bool,
     stats: &mut OptimizationStats,
 ) -> Result<SsaProgram, LowerError> {
+    lower_to_ssa_profiled(core, optimize, stats, None)
+}
+
+/// Lowers a `CoreProgram` to `SsaProgram`, optionally recording per-subpass timings when `timings` is `Some`.
+pub fn lower_to_ssa_profiled(
+    core: &CoreProgram,
+    optimize: bool,
+    stats: &mut OptimizationStats,
+    mut timings: Option<&mut PassTimingUs>,
+) -> Result<SsaProgram, LowerError> {
     let mut func_arities = BTreeMap::new();
     let mut zero_arity_funcs = BTreeSet::new();
     let mut func_purities = BTreeMap::new();
@@ -292,23 +303,37 @@ pub fn lower_to_ssa(
     let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     for func in &core.funcs {
-        let mut ssa = lower_func(
-            func,
-            &core.ctors,
-            &core.host_effects,
-            &zero_arity_funcs,
-            &func_arities,
-            &func_purities,
-            has_exceptions,
-            &mut lifted_thunks,
-            &mut thunk_counter,
-            &mut existing_fn_names,
-            stats,
+        let mut ssa = measure_slot_us(
+            timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
+            || {
+                lower_func(
+                    func,
+                    &core.ctors,
+                    &core.host_effects,
+                    &zero_arity_funcs,
+                    &func_arities,
+                    &func_purities,
+                    has_exceptions,
+                    &mut lifted_thunks,
+                    &mut thunk_counter,
+                    &mut existing_fn_names,
+                    stats,
+                )
+            },
         )?;
         if optimize {
-            if_convert_diamonds(&mut ssa, stats);
-            licm_ssa(&mut ssa, stats);
-            cse_ssa(&mut ssa, &func_purities, stats);
+            measure_slot_us(
+                timings
+                    .as_deref_mut()
+                    .map(|t| &mut t.if_convert_diamonds_us),
+                || if_convert_diamonds(&mut ssa, stats),
+            );
+            measure_slot_us(timings.as_deref_mut().map(|t| &mut t.licm_ssa_us), || {
+                licm_ssa(&mut ssa, stats);
+            });
+            measure_slot_us(timings.as_deref_mut().map(|t| &mut t.cse_ssa_us), || {
+                cse_ssa(&mut ssa, &func_purities, stats);
+            });
         }
         ssa_funcs.push(ssa);
     }
@@ -318,23 +343,37 @@ pub fn lower_to_ssa(
         idx += 1;
         func_arities.insert(func.name.clone(), func.params.len());
         func_purities.insert(func.name.clone(), func.purity);
-        let mut ssa = lower_func(
-            &func,
-            &core.ctors,
-            &core.host_effects,
-            &zero_arity_funcs,
-            &func_arities,
-            &func_purities,
-            has_exceptions,
-            &mut lifted_thunks,
-            &mut thunk_counter,
-            &mut existing_fn_names,
-            stats,
+        let mut ssa = measure_slot_us(
+            timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
+            || {
+                lower_func(
+                    &func,
+                    &core.ctors,
+                    &core.host_effects,
+                    &zero_arity_funcs,
+                    &func_arities,
+                    &func_purities,
+                    has_exceptions,
+                    &mut lifted_thunks,
+                    &mut thunk_counter,
+                    &mut existing_fn_names,
+                    stats,
+                )
+            },
         )?;
         if optimize {
-            if_convert_diamonds(&mut ssa, stats);
-            licm_ssa(&mut ssa, stats);
-            cse_ssa(&mut ssa, &func_purities, stats);
+            measure_slot_us(
+                timings
+                    .as_deref_mut()
+                    .map(|t| &mut t.if_convert_diamonds_us),
+                || if_convert_diamonds(&mut ssa, stats),
+            );
+            measure_slot_us(timings.as_deref_mut().map(|t| &mut t.licm_ssa_us), || {
+                licm_ssa(&mut ssa, stats);
+            });
+            measure_slot_us(timings.as_deref_mut().map(|t| &mut t.cse_ssa_us), || {
+                cse_ssa(&mut ssa, &func_purities, stats);
+            });
         }
         ssa_funcs.push(ssa);
     }
@@ -344,7 +383,9 @@ pub fn lower_to_ssa(
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
-    infer_vreg_types(&mut program, stats);
+    measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
+        infer_vreg_types(&mut program, stats)
+    });
     Ok(program)
 }
 

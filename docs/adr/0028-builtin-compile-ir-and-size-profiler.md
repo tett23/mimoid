@@ -1,6 +1,6 @@
 # ADR 0028: 組み込みコンパイルパイプライン、IR 構造、およびバイナリサイズ プロファイラ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
