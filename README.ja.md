@@ -10,7 +10,8 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は `Cargo.toml` の外部依存を持たない純粋 Rust による中間表現（`mCore`、`mSSA`）、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、`Float64`・ビット・拡張文字列・可変セル/配列・`While`・同期例外、末尾最適化不可時の自動 CPS とトランポリン変換、決定論的燃料計量とライブラリ出力、複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）、拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）、および `mcore-ir v1/v2`（`MCOR`）入力が第 1 級ターゲット全 7 環境向けに動作している。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust 製の組み込み可能なコンパイラバックエンドとして、`mcore-ir v1/v2`（`MCOR`）入力と拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）を第 1 級ターゲット全 7 環境向けにコンパイルできる。
+最適化および実行基盤として、`mCore` と `mSSA` の最適化（DCE、整数算術再結合、およびコンパイラ全体のシンボル ID インターン高速化）、単一バウンスクロージャ統合による自動 CPS とトランポリン変換、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、非ボックス化 `Float64`、ビット演算、拡張文字列演算、可変プリミティブ、`While`、同期例外（`Throw` と `TryCatch`）、決定論的燃料および再帰深さ計量、到達可能コンストラクタ選別 `AbiManifest` とライブラリ出力、組み込みコンパイル/IR/サイズプロファイラ（`--profile`、`--profile-json`）、ならびに複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）を備えている。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
 - [仕様書](docs/specifications.md)
@@ -26,8 +27,9 @@ README.ja.md はその日本語訳である。
 - [IR 設計と高速化最適化および mold ライブラリ利用の試作評価](docs/research/ir-optimization-and-mold-evaluation.md)
 - [mimoid において不要な LLVM IR 要素と必要な特有最適化の整理](docs/research/llvm-ir-unneeded-elements.md)
 - [mimoid の設計原則、IR 体系、高速化手法、および LLVM への優位性の総括](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md)
-- [6 言語 E2E スイート（公式ベンチマーク・OSS ワークロード）の通過率報告](docs/research/six-language-e2e-pass-rates.md)
-- [Emet 実行・コンパイルおよびフロントエンドのプロファイリング結果と高速化候補](docs/research/emet-and-mimoid-profiler-optimization-candidates.md)
+- [6 言語 E2E スイート（公式ベンチマークと OSS ワークロード）の通過率報告](docs/research/six-language-e2e-pass-rates.md)
+- [Emet の実行とコンパイルおよびフロントエンドのプロファイリング結果と高速化候補](docs/research/emet-and-mimoid-profiler-optimization-candidates.md)
+- [IR 最適化、生成コードサイズ、およびコンパイル速度の計測ベースライン](docs/research/ir-optimization-size-and-compile-speed-baseline.md)
 
 ## 対象言語と方針
 
@@ -59,22 +61,26 @@ git config core.hooksPath .githooks
 ```
 
 pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。
-CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*`・`*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
+CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*` や `*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。
+また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
 
-ビルドとテストは Cargo で実行する。また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。さらに独立パッケージ `fuzz/` に対して `sh scripts/fuzz.sh --smoke 5` でカバレッジ駆動のスモークファジングを実行できる。
+ビルドとテストは Cargo で実行する。
+また、`scripts/build-compiler.sh` でスタンドアロンコンパイラ（`target/compiler/emetc`）を、`scripts/build-languages.sh` で `languages/` 配下の 6 言語独立コンパイラバイナリ群を生成し、`--target` と `--emit` で外部リンカなしのクロスコンパイルを実行できる。
+さらに独立パッケージ `fuzz/` に対して `sh scripts/fuzz.sh --smoke 5` でカバレッジ駆動のスモークファジングを実行できる。
 コアの依存ゼロ方針を保ったまま `rui314/mold` ライブラリで複数オブジェクトや外部ライブラリをリンクする場合は、独立クレート `linker/`（`mimoid-link`）をビルドして `--linker mold` から利用する。
-他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、`mimoid::frontend_ir` クレート API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
+他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、クレートルート `mimoid` の API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
 さらに、`lower-emet` で Emet AST JSON を `MCOR` バイナリへ変換でき、`--no-default-features` で JSON と Emet アダプタを除外し、`--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。
 
 ```sh
 cargo test --all-targets
 cargo test --locked --all-features --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test host_effects_metering_and_embed_abi_adr0018 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027 --test builtin_profiler_adr0028 --test reachable_abi_ctors_adr0029 --test mssa_dce_reassoc_and_valtype_adr0030 --test symbol_interning_speed_adr0031 --test cps_trampoline_consolidation_adr0032
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
 sh scripts/fuzz.sh --smoke 5
+cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm --profile
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 

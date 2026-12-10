@@ -10,7 +10,8 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) with optimization (`mCore`, `mSSA`), automatic CPS and trampoline fallback, general `LetRec` and updatable thunks (`TAG_THUNK`), unboxed `Float64`/bitwise/string/mutable primitives, `While`/`Throw`/`TryCatch`, deterministic fuel and depth metering, library emit modes, multi-module `MCOR` static linking (`mimoid link`, `--link-mcor`), extended Emet support, and `mcore-ir v1/v2` (`MCOR`) input across all seven Tier-1 targets.
+`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) targeting all seven Tier-1 targets across `mcore-ir v1/v2` (`MCOR`) input and extended Emet.
+Its pipeline provides `mCore` and `mSSA` optimizations (DCE, integer arithmetic reassociation, and compiler-wide symbol interning), automatic CPS and consolidated bounce-closure trampolines, general `LetRec` and updatable thunks (`TAG_THUNK`), unboxed `Float64`/bitwise/string/mutable primitives, `While`/`Throw`/`TryCatch`, deterministic fuel and depth metering, library emit modes with reachable `AbiManifest` constructors, built-in compile/IR/size profiling (`--profile`, `--profile-json`), and multi-module `MCOR` static linking (`mimoid link`, `--link-mcor`).
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
 - [Current specification](docs/specifications.md) (in Japanese)
@@ -28,6 +29,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Summary of mimoid design principles, IR inventory, implemented optimizations, and advantages over LLVM](docs/research/mimoid-ir-optimizations-and-llvm-advantages.md) (in Japanese)
 - [Pass-rate report for the six-language E2E benchmark and OSS workloads](docs/research/six-language-e2e-pass-rates.md) (in Japanese)
 - [Profiler investigation and optimization candidates for Emet and mimoid](docs/research/emet-and-mimoid-profiler-optimization-candidates.md) (in Japanese)
+- [IR optimization, generated code size, and compile-speed baseline](docs/research/ir-optimization-size-and-compile-speed-baseline.md) (in Japanese)
 
 ## Target Languages and Approach
 
@@ -70,11 +72,12 @@ While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-featur
 ```sh
 cargo test --all-targets
 cargo test --locked --all-features --all-targets
-cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027
+cargo test --locked --no-default-features --lib --bins --test frontend_core_ir_adr0011 --test binary_mcore_and_crate_api_adr0016 --test host_effects_metering_and_embed_abi_adr0018 --test fuzz_regression_adr0026 --test runtime_and_codegen_speed_adr0027 --test builtin_profiler_adr0028 --test reachable_abi_ctors_adr0029 --test mssa_dce_reassoc_and_valtype_adr0030 --test symbol_interning_speed_adr0031 --test cps_trampoline_consolidation_adr0032
 cargo test --manifest-path linker/Cargo.toml --locked
 sh scripts/build-compiler.sh
 sh scripts/run-benchmarks.sh --quick
 sh scripts/fuzz.sh --smoke 5
+cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm --profile
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
