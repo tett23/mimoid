@@ -6,6 +6,7 @@ pub mod x86_64;
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg};
+use crate::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use crate::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -847,11 +848,85 @@ pub fn emit_native(
     emit_native_with_options(program, &opts, &AbiManifest::default())
 }
 
+/// Summarizes native `.text`/`.rodata`/`.data` sizes, AArch64 metrics, and 5-way symbol categories.
+#[must_use]
+pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> NativeArtifactProfile {
+    let aarch64_metrics = match target {
+        TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => {
+            Some(measure_aarch64_text_metrics(&obj.text))
+        }
+        _ => None,
+    };
+
+    let mut ordered: Vec<(usize, usize, &str)> = obj
+        .symbols
+        .iter()
+        .enumerate()
+        .map(|(idx, s)| (s.offset, idx, s.name.as_str()))
+        .collect();
+    ordered.sort_by_key(|&(offset, idx, _)| (offset, idx));
+
+    let mut unique: Vec<(usize, &str)> = Vec::with_capacity(ordered.len());
+    for (offset, _, name) in ordered {
+        if unique
+            .last()
+            .is_some_and(|&(prev_off, _)| prev_off == offset)
+        {
+            continue;
+        }
+        unique.push((offset, name));
+    }
+
+    let mut categories = NativeSymbolCategories::default();
+    for (i, &(offset, name)) in unique.iter().enumerate() {
+        let end = unique.get(i + 1).map_or(obj.text.len(), |&(next_off, _)| {
+            next_off.min(obj.text.len())
+        });
+        let bytes = end.saturating_sub(offset.min(obj.text.len()));
+        let bucket = if obj.entry_offset == Some(offset) || name.starts_with("__mimoid_adapter_") {
+            if obj.entry_offset == Some(offset) {
+                &mut categories.runtime_or_entry
+            } else {
+                &mut categories.adapter
+            }
+        } else if name.starts_with("__mimoid_") || name.starts_with("___mimoid_") {
+            &mut categories.runtime_or_entry
+        } else if name.ends_with("__direct") {
+            &mut categories.direct_rec
+        } else if name.ends_with("__cps") || name.contains("__tramp_") {
+            &mut categories.cps_tramp
+        } else {
+            &mut categories.user
+        };
+        bucket.symbols += 1;
+        bucket.bytes += bytes;
+    }
+
+    NativeArtifactProfile {
+        text_bytes: obj.text.len(),
+        rodata_bytes: obj.rodata.len(),
+        data_bytes: obj.data_size,
+        total_symbols: unique.len(),
+        aarch64_metrics,
+        categories,
+    }
+}
+
 pub fn emit_native_with_options(
     program: &SsaProgram,
     opts: &CompileOptions,
-    _abi: &AbiManifest,
+    abi: &AbiManifest,
 ) -> Result<Vec<u8>, LowerError> {
+    emit_native_with_options_profiled(program, opts, abi, false).map(|(bytes, _)| bytes)
+}
+
+/// Emits native code and, when `collect_profile` is `true`, returns [`NativeArtifactProfile`].
+pub fn emit_native_with_options_profiled(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    _abi: &AbiManifest,
+    collect_profile: bool,
+) -> Result<(Vec<u8>, Option<NativeArtifactProfile>), LowerError> {
     let target = opts.target;
     let emit = opts.emit;
     let as_exe = matches!(emit, EmitKind::Auto | EmitKind::Exe);
@@ -863,15 +938,17 @@ pub fn emit_native_with_options(
                 opts,
                 as_exe,
             )?;
-            match emit {
-                EmitKind::Auto | EmitKind::Exe => Ok(macho::emit_macho_exe(&obj)),
-                EmitKind::Obj => Ok(macho::emit_macho_obj(&obj)),
+            let prof = collect_profile.then(|| profile_native_object(&obj, target));
+            let bytes = match emit {
+                EmitKind::Auto | EmitKind::Exe => macho::emit_macho_exe(&obj),
+                EmitKind::Obj => macho::emit_macho_obj(&obj),
                 EmitKind::StaticLib => {
                     let o = macho::emit_macho_obj(&obj);
-                    Ok(build_ar_archive(&o, &obj, true))
+                    build_ar_archive(&o, &obj, true)
                 }
-                EmitKind::SharedLib => Ok(macho::emit_macho_dylib(&obj)),
-            }
+                EmitKind::SharedLib => macho::emit_macho_dylib(&obj),
+            };
+            Ok((bytes, prof))
         }
         TargetTriple::Aarch64UnknownLinuxGnu => {
             let obj = aarch64::emit_aarch64_program_with_options(
@@ -880,28 +957,24 @@ pub fn emit_native_with_options(
                 opts,
                 as_exe || emit == EmitKind::SharedLib,
             )?;
-            match emit {
-                EmitKind::Auto | EmitKind::Exe => Ok(elf::emit_elf_exe(
-                    &obj,
-                    elf::ElfMachine::Aarch64,
-                    NativeOsKind::LinuxGnu,
-                )),
-                EmitKind::Obj => Ok(elf::emit_elf_obj(
-                    &obj,
-                    elf::ElfMachine::Aarch64,
-                    NativeOsKind::LinuxGnu,
-                )),
+            let prof = collect_profile.then(|| profile_native_object(&obj, target));
+            let bytes = match emit {
+                EmitKind::Auto | EmitKind::Exe => {
+                    elf::emit_elf_exe(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                }
+                EmitKind::Obj => {
+                    elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                }
                 EmitKind::StaticLib => {
                     let o =
                         elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu);
-                    Ok(build_ar_archive(&o, &obj, false))
+                    build_ar_archive(&o, &obj, false)
                 }
-                EmitKind::SharedLib => Ok(elf::emit_elf_dylib(
-                    &obj,
-                    elf::ElfMachine::Aarch64,
-                    NativeOsKind::LinuxGnu,
-                )),
-            }
+                EmitKind::SharedLib => {
+                    elf::emit_elf_dylib(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                }
+            };
+            Ok((bytes, prof))
         }
         TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => {
             let os = if target == TargetTriple::X86_64UnknownLinuxMusl {
@@ -915,17 +988,19 @@ pub fn emit_native_with_options(
                 opts,
                 as_exe || emit == EmitKind::SharedLib,
             )?;
-            match emit {
+            let prof = collect_profile.then(|| profile_native_object(&obj, target));
+            let bytes = match emit {
                 EmitKind::Auto | EmitKind::Exe => {
-                    Ok(elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os))
+                    elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os)
                 }
-                EmitKind::Obj => Ok(elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os)),
+                EmitKind::Obj => elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os),
                 EmitKind::StaticLib => {
                     let o = elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os);
-                    Ok(build_ar_archive(&o, &obj, false))
+                    build_ar_archive(&o, &obj, false)
                 }
-                EmitKind::SharedLib => Ok(elf::emit_elf_dylib(&obj, elf::ElfMachine::X86_64, os)),
-            }
+                EmitKind::SharedLib => elf::emit_elf_dylib(&obj, elf::ElfMachine::X86_64, os),
+            };
+            Ok((bytes, prof))
         }
         TargetTriple::Wasm32UnknownUnknown
         | TargetTriple::Wasm32Wasip1

@@ -67,7 +67,7 @@ impl Drop for TempObjGuard {
 
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
     );
     process::exit(2);
 }
@@ -266,6 +266,8 @@ fn run_compile(args: &[String]) {
     let mut dump_mcore = false;
     let mut dump_mssa = false;
     let mut show_stats = false;
+    let mut show_profile = false;
+    let mut show_profile_json = false;
     let mut opts = CompileOptions::default();
 
     let mut i = 0;
@@ -346,6 +348,8 @@ fn run_compile(args: &[String]) {
             "--dump-mcore" => dump_mcore = true,
             "--dump-mssa" => dump_mssa = true,
             "--stats" => show_stats = true,
+            "--profile" => show_profile = true,
+            "--profile-json" => show_profile_json = true,
             "--no-tail-call" => opts.tail_call_mode = TailCallMode::PlainCall,
             "--no-opt" => opts.optimize = false,
             path if input_path.is_none() => input_path = Some(path.to_owned()),
@@ -412,6 +416,7 @@ fn run_compile(args: &[String]) {
     }
 
     opts.emit_ir_dumps = dump_mcore || dump_mssa;
+    opts.enable_profiling = show_profile || show_profile_json;
     let mut effective_opts = opts.clone();
     if linker_mode == LinkerMode::Mold {
         effective_opts.emit = EmitKind::Obj;
@@ -689,6 +694,12 @@ fn run_compile(args: &[String]) {
     }
     if show_stats {
         eprintln!("=== stats ===\n{:#?}", compiled.stats);
+    }
+    if show_profile && let Some(profile) = &compiled.profile {
+        eprint!("{}", profile.format_report());
+    }
+    if show_profile_json && let Some(profile) = &compiled.profile {
+        eprintln!("{}", profile.to_json_string());
     }
 }
 

@@ -12,6 +12,7 @@ pub mod json;
 pub mod mcore;
 pub mod mssa;
 pub mod native;
+pub mod profiler;
 pub mod wasm;
 pub(crate) mod wasm_embed;
 
@@ -28,6 +29,11 @@ pub use frontend_ir::{
 };
 pub use mcore::{OptimizationStats, PrimOp, Purity};
 pub use native::{NativeCodeMetrics, measure_aarch64_text_metrics};
+pub use profiler::{
+    ArtifactSizeBreakdown, CompileProfile, IrCategoryStats, IrProfileSummary,
+    NativeArtifactProfile, NativeSymbolCategories, NativeSymbolCategoryStats, PassTimingUs,
+    ProfileTimer, WasmFuncSize, WasmSectionSize, WasmSizeSummary,
+};
 pub use wasm::TailCallMode;
 
 /// Tier-1 compilation targets supported by `mimoid`.
@@ -203,6 +209,7 @@ pub struct CompileOptions {
     pub host_dispatch: HostDispatchMode,
     pub symbol_prefix: Option<String>,
     pub emit_ir_dumps: bool,
+    pub enable_profiling: bool,
 }
 
 impl Default for CompileOptions {
@@ -217,6 +224,7 @@ impl Default for CompileOptions {
             host_dispatch: HostDispatchMode::ContextTable,
             symbol_prefix: None,
             emit_ir_dumps: true,
+            enable_profiling: false,
         }
     }
 }
@@ -474,6 +482,7 @@ pub struct CompileOutput {
     pub mssa_ir: String,
     pub stats: OptimizationStats,
     pub abi: AbiManifest,
+    pub profile: Option<CompileProfile>,
 }
 
 /// Machine-readable category for [`CompileError`].
@@ -541,9 +550,15 @@ pub fn compile_mcore_binary(
     bytes: &[u8],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let module = frontend_ir::parse_frontend_core_binary(bytes)
-        .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
-    compile_frontend_core(&module, opts)
+    let mut prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    let module = profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
+        || frontend_ir::parse_frontend_core_binary(bytes),
+    )
+    .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
+    compile_frontend_core_with_profile(&module, opts, prof_ctx)
 }
 
 /// Compiles a single `FrontendCoreModule` (`mcore-ir v1` or `v2`) into the selected target artifact.
@@ -551,9 +566,25 @@ pub fn compile_frontend_core(
     module: &frontend_ir::FrontendCoreModule,
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let program = frontend_ir::lower_frontend_core(module)
-        .map_err(|e| CompileError::classify_message(CompileErrorKind::Validation, e.to_string()))?;
-    compile_core_program(program, opts)
+    let prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    compile_frontend_core_with_profile(module, opts, prof_ctx)
+}
+
+fn compile_frontend_core_with_profile(
+    module: &frontend_ir::FrontendCoreModule,
+    opts: &CompileOptions,
+    mut prof_ctx: Option<(ProfileTimer, PassTimingUs)>,
+) -> Result<CompileOutput, CompileError> {
+    let program = profiler::measure_slot_us(
+        prof_ctx
+            .as_mut()
+            .map(|(_, t)| &mut t.lower_frontend_core_us),
+        || frontend_ir::lower_frontend_core(module),
+    )
+    .map_err(|e| CompileError::classify_message(CompileErrorKind::Validation, e.to_string()))?;
+    compile_core_program_with_profile(program, opts, prof_ctx)
 }
 
 /// Links multiple validated `FrontendCoreModule`s (`mcore-ir v1`/`v2`) into a single merged module.
@@ -699,13 +730,22 @@ pub fn compile_mcore_binaries(
             "expected at least one MCOR binary input to compile",
         ));
     }
-    let mut modules = Vec::with_capacity(inputs.len());
-    for bytes in inputs {
-        let m = frontend_ir::parse_frontend_core_binary(bytes)
-            .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
-        modules.push(m);
-    }
-    compile_frontend_cores(&modules, opts)
+    let mut prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    let modules = profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
+        || {
+            let mut modules = Vec::with_capacity(inputs.len());
+            for bytes in inputs {
+                let m = frontend_ir::parse_frontend_core_binary(bytes)
+                    .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
+                modules.push(m);
+            }
+            Ok::<_, CompileError>(modules)
+        },
+    )?;
+    compile_frontend_cores_with_profile(&modules, opts, prof_ctx)
 }
 
 /// Compiles one or more `FrontendCoreModule`s (`mcore-ir v1` or `v2`) into the selected target artifact.
@@ -713,13 +753,30 @@ pub fn compile_frontend_cores(
     modules: &[frontend_ir::FrontendCoreModule],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let linked = link_frontend_modules(modules)?;
-    compile_frontend_core(&linked, opts)
+    let prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    compile_frontend_cores_with_profile(modules, opts, prof_ctx)
 }
 
-fn compile_core_program(
+fn compile_frontend_cores_with_profile(
+    modules: &[frontend_ir::FrontendCoreModule],
+    opts: &CompileOptions,
+    mut prof_ctx: Option<(ProfileTimer, PassTimingUs)>,
+) -> Result<CompileOutput, CompileError> {
+    let linked = profiler::measure_slot_us(
+        prof_ctx
+            .as_mut()
+            .map(|(_, t)| &mut t.lower_frontend_core_us),
+        || link_frontend_modules(modules),
+    )?;
+    compile_frontend_core_with_profile(&linked, opts, prof_ctx)
+}
+
+fn compile_core_program_with_profile(
     program: mcore::CoreProgram,
     opts: &CompileOptions,
+    mut prof_ctx: Option<(ProfileTimer, PassTimingUs)>,
 ) -> Result<CompileOutput, CompileError> {
     if opts.target == TargetTriple::Wasm32Wasip2 && opts.emit.is_library() {
         return Err(CompileError::new(
@@ -728,33 +785,58 @@ fn compile_core_program(
         ));
     }
     let effective_opt = opts.optimize && opts.limits.metering != MeteringMode::Exact;
-    let (core, mut stats) = mcore::optimize_core_program(program, effective_opt);
+    let (core, mut stats) = mcore::optimize_core_program_profiled(
+        program,
+        effective_opt,
+        prof_ctx.as_mut().map(|(_, t)| t),
+    );
     let mcore_ir = if opts.emit_ir_dumps {
-        core.to_string()
+        profiler::measure_slot_us(prof_ctx.as_mut().map(|(_, t)| &mut t.ir_dumps_us), || {
+            core.to_string()
+        })
     } else {
         String::new()
     };
-    let mut ssa = mssa::lower_to_ssa(&core, effective_opt, &mut stats)
-        .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
-    mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats);
+    let mut ssa = mssa::lower_to_ssa_profiled(
+        &core,
+        effective_opt,
+        &mut stats,
+        prof_ctx.as_mut().map(|(_, t)| t),
+    )
+    .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
+    profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.lower_trampolines_us),
+        || mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats),
+    );
     let mssa_ir = if opts.emit_ir_dumps {
-        ssa.to_string()
+        profiler::measure_slot_us(prof_ctx.as_mut().map(|(_, t)| &mut t.ir_dumps_us), || {
+            ssa.to_string()
+        })
     } else {
         String::new()
     };
-    let abi = AbiManifest::from_ssa(&ssa);
-    let artifact = match opts.target {
-        TargetTriple::Wasm32UnknownUnknown | TargetTriple::Wasm32Wasip1 => {
-            wasm::emit_wasm_with_options(&ssa, opts, &abi)
-        }
-        TargetTriple::Wasm32Wasip2 => component::emit_component(&ssa, opts.tail_call_mode),
-        TargetTriple::Aarch64AppleDarwin
-        | TargetTriple::Aarch64UnknownLinuxGnu
-        | TargetTriple::X86_64UnknownLinuxGnu
-        | TargetTriple::X86_64UnknownLinuxMusl => {
-            native::emit_native_with_options(&ssa, opts, &abi)
-        }
-    }
+    let abi = profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.abi_manifest_us),
+        || AbiManifest::from_ssa(&ssa),
+    );
+    let profiling_enabled = prof_ctx.is_some();
+    let (artifact, native_profile) = profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.backend_codegen_us),
+        || match opts.target {
+            TargetTriple::Wasm32UnknownUnknown | TargetTriple::Wasm32Wasip1 => {
+                wasm::emit_wasm_with_options(&ssa, opts, &abi).map(|b| (b, None))
+            }
+            TargetTriple::Wasm32Wasip2 => {
+                component::emit_component(&ssa, opts.tail_call_mode).map(|b| (b, None))
+            }
+            TargetTriple::Aarch64AppleDarwin
+            | TargetTriple::Aarch64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl => {
+                native::emit_native_with_options_profiled(&ssa, opts, &abi, profiling_enabled)
+            }
+        },
+    )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Backend, e.to_string()))?;
     let wasm = match opts.target {
         TargetTriple::Wasm32UnknownUnknown
@@ -762,6 +844,47 @@ fn compile_core_program(
         | TargetTriple::Wasm32Wasip2 => artifact.clone(),
         _ => Vec::new(),
     };
+    let profile = prof_ctx.map(|(total_timer, mut timings_us)| {
+        let ir = profiler::summarize_ir(&core, &ssa);
+        let wasm_summary = if !wasm.is_empty() {
+            Some(wasm::inspect_wasm_sizes(&wasm))
+        } else {
+            None
+        };
+        let (
+            wasm_sections,
+            wasm_code_funcs,
+            wasm_code_body_bytes,
+            wasm_top_funcs,
+            abi_custom_section_bytes,
+        ) = match wasm_summary {
+            Some(w) => (
+                w.sections,
+                w.code_funcs,
+                w.code_body_bytes,
+                w.top_funcs,
+                w.abi_custom_section_bytes,
+            ),
+            None => (Vec::new(), 0, 0, Vec::new(), 0),
+        };
+        timings_us.total_us = total_timer.elapsed_us();
+        CompileProfile {
+            target: opts.target,
+            timings_us,
+            ir,
+            artifact: ArtifactSizeBreakdown {
+                total_bytes: artifact.len(),
+                wasm_sections,
+                wasm_code_funcs,
+                wasm_code_body_bytes,
+                wasm_top_funcs,
+                abi_custom_section_bytes,
+                abi_exports: abi.exports.len(),
+                abi_ctors: abi.ctors.len(),
+                native: native_profile,
+            },
+        }
+    });
     Ok(CompileOutput {
         target: opts.target,
         artifact,
@@ -770,15 +893,22 @@ fn compile_core_program(
         mssa_ir,
         stats,
         abi,
+        profile,
     })
 }
 
 /// Compiles an Emet AST JSON (produced by `peg-hs` over `grammar/Emet.hpeg`) into a WebAssembly module.
 #[cfg(feature = "emet-frontend")]
 pub fn compile_ast_json(json: &str, opts: &CompileOptions) -> Result<CompileOutput, CompileError> {
-    let module = ast::parse_module_json(json)
-        .map_err(|e| CompileError::new(CompileErrorKind::Decode, e.to_string()))?;
-    compile_modules(&[module], opts)
+    let mut prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    let module = profiler::measure_slot_us(
+        prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
+        || ast::parse_module_json(json),
+    )
+    .map_err(|e| CompileError::new(CompileErrorKind::Decode, e.to_string()))?;
+    compile_modules_with_profile(&[module], opts, prof_ctx)
 }
 
 /// Compiles one or more pre-parsed Emet AST modules (imported modules followed by the entry module).
@@ -787,9 +917,26 @@ pub fn compile_modules(
     modules: &[ast::Module],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let fc = emet::lower_modules_to_frontend_core(modules)
-        .map_err(|e| CompileError::new(CompileErrorKind::Lowering, e.to_string()))?;
-    compile_frontend_core(&fc, opts)
+    let prof_ctx = opts
+        .enable_profiling
+        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+    compile_modules_with_profile(modules, opts, prof_ctx)
+}
+
+#[cfg(feature = "emet-frontend")]
+fn compile_modules_with_profile(
+    modules: &[ast::Module],
+    opts: &CompileOptions,
+    mut prof_ctx: Option<(ProfileTimer, PassTimingUs)>,
+) -> Result<CompileOutput, CompileError> {
+    let fc = profiler::measure_slot_us(
+        prof_ctx
+            .as_mut()
+            .map(|(_, t)| &mut t.lower_frontend_core_us),
+        || emet::lower_modules_to_frontend_core(modules),
+    )
+    .map_err(|e| CompileError::new(CompileErrorKind::Lowering, e.to_string()))?;
+    compile_frontend_core_with_profile(&fc, opts, prof_ctx)
 }
 
 const fn abi_val_tag(vt: ValType) -> u8 {
