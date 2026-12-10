@@ -195,6 +195,17 @@ pub(super) fn term_uses_succs(
 /// and call-crossing-aware linear scan.
 #[must_use]
 pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllocPlan {
+    allocate_linear_scan_excluding(func, cfg, &[])
+}
+
+/// Allocates physical registers or spill indices while skipping vregs marked in `skip_vregs`
+/// (such as immediate-absorbed `ConstInt`s that are never materialized into registers).
+#[must_use]
+pub(super) fn allocate_linear_scan_excluding(
+    func: &SsaFunc,
+    cfg: &RegAllocConfig<'_>,
+    skip_vregs: &[bool],
+) -> RegAllocPlan {
     let n = func.num_vregs;
     if n == 0 {
         return RegAllocPlan {
@@ -349,6 +360,9 @@ pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllo
 
     let mut intervals: Vec<(usize, usize, VReg, bool)> = Vec::with_capacity(n);
     for v in 0..n {
+        if skip_vregs.get(v).copied() == Some(true) {
+            continue;
+        }
         if start[v] == usize::MAX {
             start[v] = 0;
             end[v] = 0;
@@ -442,7 +456,9 @@ pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllo
 
     let locs = (0..n)
         .map(|v| {
-            if let Some(r) = reg_of[v] {
+            if skip_vregs.get(v).copied() == Some(true) {
+                RegLoc::Reg(0)
+            } else if let Some(r) = reg_of[v] {
                 RegLoc::Reg(r)
             } else {
                 RegLoc::Stack(spill_idx[v].unwrap())
