@@ -4,7 +4,7 @@ use crate::mcore::{
     CoreExpr, CoreFunc, CoreHostEffect, CoreProgram, LowerError, OptimizationStats, PrimOp, Purity,
 };
 use crate::profiler::{PassTimingUs, measure_slot_us};
-use crate::sym::{BitSet, SymId, SymTable};
+use crate::sym::{BitSet, SymTable};
 use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -14,7 +14,6 @@ pub type VReg = usize;
 
 pub const TAG_TRAMP_DONE: u32 = 0x5452_444E;
 pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
-pub const TAG_TRAMP_PACK: u32 = 0x5452_504B;
 pub const TAG_HOST_OPAQUE: u32 = 0x484F_5051; // "HOPQ"
 pub const TAG_BIGINT: u32 = 0x4249_4E54; // "BINT"
 pub const TAG_THUNK: u32 = 0x5448_4E4B; // "THNK"
@@ -175,6 +174,11 @@ pub enum SsaInst {
         func: String,
         captures: Vec<VReg>,
     },
+    MakeBounceClosure {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+    },
     ClosureFlags {
         dst: VReg,
         closure: VReg,
@@ -188,6 +192,10 @@ pub enum SsaInst {
         dst: VReg,
         closure: VReg,
         args: Vec<VReg>,
+    },
+    ApplyBounce {
+        dst: VReg,
+        bounce: VReg,
     },
     Builtin {
         dst: VReg,
@@ -2321,11 +2329,13 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::LoadField { dst, .. }
         | SsaInst::Call { dst, .. }
         | SsaInst::MakeClosure { dst, .. }
+        | SsaInst::MakeBounceClosure { dst, .. }
         | SsaInst::AllocThunk { dst, .. }
         | SsaInst::Force { dst, .. }
         | SsaInst::ClosureFlags { dst, .. }
         | SsaInst::ApplyClosure { dst, .. }
         | SsaInst::ApplyClosureStep { dst, .. }
+        | SsaInst::ApplyBounce { dst, .. }
         | SsaInst::Builtin { dst, .. }
         | SsaInst::HostCall { dst, .. }
         | SsaInst::Copy { dst, .. }
@@ -2358,11 +2368,13 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::LoadField { dst, .. }
         | SsaInst::Call { dst, .. }
         | SsaInst::MakeClosure { dst, .. }
+        | SsaInst::MakeBounceClosure { dst, .. }
         | SsaInst::AllocThunk { dst, .. }
         | SsaInst::Force { dst, .. }
         | SsaInst::ClosureFlags { dst, .. }
         | SsaInst::ApplyClosure { dst, .. }
         | SsaInst::ApplyClosureStep { dst, .. }
+        | SsaInst::ApplyBounce { dst, .. }
         | SsaInst::Builtin { dst, .. }
         | SsaInst::HostCall { dst, .. }
         | SsaInst::Copy { dst, .. }
@@ -2396,6 +2408,7 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::LoadTag { src: arg, .. }
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
+        | SsaInst::ApplyBounce { bounce: arg, .. }
         | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
@@ -2412,6 +2425,9 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         SsaInst::AllocCon { fields, .. }
         | SsaInst::Call { args: fields, .. }
         | SsaInst::MakeClosure {
+            captures: fields, ..
+        }
+        | SsaInst::MakeBounceClosure {
             captures: fields, ..
         }
         | SsaInst::Builtin { args: fields, .. }
@@ -2454,6 +2470,7 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::LoadTag { src: arg, .. }
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
+        | SsaInst::ApplyBounce { bounce: arg, .. }
         | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
@@ -2480,6 +2497,9 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         SsaInst::AllocCon { fields, .. }
         | SsaInst::Call { args: fields, .. }
         | SsaInst::MakeClosure {
+            captures: fields, ..
+        }
+        | SsaInst::MakeBounceClosure {
             captures: fields, ..
         }
         | SsaInst::Builtin { args: fields, .. }
@@ -4053,22 +4073,14 @@ pub fn lower_trampolines(
     stats: &mut OptimizationStats,
 ) {
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
-    let mut arities = Vec::with_capacity(program.funcs.len());
     for f in &program.funcs {
-        let id = fn_syms.intern(&f.name);
-        let idx = id.as_usize();
-        if idx < arities.len() {
-            arities[idx] = f.params.len();
-        } else {
-            arities.push(f.params.len());
-        }
+        fn_syms.intern(&f.name);
     }
     let fn_count = fn_syms.len();
     let mut participants = BitSet::with_bits(fn_count);
 
     for f in &program.funcs {
-        let mut is_seed =
-            f.name == "__tramp_id" || f.name.ends_with("__cps") || f.name.starts_with("__tramp_k_");
+        let mut is_seed = f.name.ends_with("__cps") || f.name.starts_with("__tramp_k_");
         if !is_seed {
             for bb in &f.blocks {
                 match &bb.term {
@@ -4121,20 +4133,6 @@ pub fn lower_trampolines(
         }
     }
 
-    let mut participant_param_types: Vec<Vec<ValType>> = vec![Vec::new(); fn_count];
-    for f in &program.funcs {
-        if let Some(id) = fn_syms.get(&f.name)
-            && participants.contains(id.as_usize())
-        {
-            participant_param_types[id.as_usize()] = f
-                .params
-                .iter()
-                .map(|r| f.vreg_types.get(*r).copied().unwrap_or(ValType::Unknown))
-                .collect();
-        }
-    }
-
-    let mut needed_call_thunks = BitSet::with_bits(fn_count);
     let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
     let mut step_funcs: Vec<SsaFunc> = Vec::new();
     let has_exc = program.funcs.iter().any(|pf| {
@@ -4205,25 +4203,12 @@ pub fn lower_trampolines(
                     if let Some(cid) = fn_syms.get(&callee)
                         && participants.contains(cid.as_usize())
                     {
-                        needed_call_thunks.insert(cid.as_usize());
-                        let pack = step.num_vregs;
-                        let thunk = step.num_vregs + 1;
-                        let more = step.num_vregs + 2;
-                        step.num_vregs += 3;
-                        bb.insts.push(SsaInst::AllocCon {
-                            dst: pack,
-                            tag: TAG_TRAMP_PACK,
-                            fields: args,
-                        });
-                        bb.insts.push(SsaInst::MakeClosure {
-                            dst: thunk,
-                            func: format!("{callee}__tramp_thunk"),
-                            captures: vec![pack],
-                        });
-                        bb.insts.push(SsaInst::AllocCon {
+                        let more = step.num_vregs;
+                        step.num_vregs += 1;
+                        bb.insts.push(SsaInst::MakeBounceClosure {
                             dst: more,
-                            tag: TAG_TRAMP_MORE,
-                            fields: vec![thunk],
+                            func: format!("{callee}__tramp_step"),
+                            captures: args,
                         });
                         bb.term = SsaTerm::Return { val: more };
                     } else {
@@ -4256,27 +4241,15 @@ pub fn lower_trampolines(
                     } else {
                         let arity = args.len();
                         needed_apply_arities.insert(arity);
-                        let mut fields = Vec::with_capacity(1 + arity);
-                        fields.push(closure);
-                        fields.extend(args);
-                        let pack = step.num_vregs;
-                        let thunk = step.num_vregs + 1;
-                        let more = step.num_vregs + 2;
-                        step.num_vregs += 3;
-                        bb.insts.push(SsaInst::AllocCon {
-                            dst: pack,
-                            tag: TAG_TRAMP_PACK,
-                            fields,
-                        });
-                        bb.insts.push(SsaInst::MakeClosure {
-                            dst: thunk,
-                            func: format!("__tramp_apply_step_{arity}"),
-                            captures: vec![pack],
-                        });
-                        bb.insts.push(SsaInst::AllocCon {
+                        let mut captures = Vec::with_capacity(1 + arity);
+                        captures.push(closure);
+                        captures.extend(args);
+                        let more = step.num_vregs;
+                        step.num_vregs += 1;
+                        bb.insts.push(SsaInst::MakeBounceClosure {
                             dst: more,
-                            tag: TAG_TRAMP_MORE,
-                            fields: vec![thunk],
+                            func: format!("__tramp_apply_step_{arity}"),
+                            captures,
                         });
                         bb.term = SsaTerm::Return { val: more };
                     }
@@ -4301,11 +4274,9 @@ pub fn lower_trampolines(
         let tag_v = next_vreg + 2;
         let more_tag_v = next_vreg + 3;
         let is_more_v = next_vreg + 4;
-        let thunk_v = next_vreg + 5;
-        let zero_v = next_vreg + 6;
-        let next_b = next_vreg + 7;
-        let res_v = next_vreg + 8;
-        next_vreg += 9;
+        let next_b = next_vreg + 5;
+        let res_v = next_vreg + 6;
+        next_vreg += 7;
 
         let next_step_bb = if has_exc { 4 } else { 1 };
         let bb0 = SsaBlock {
@@ -4369,21 +4340,10 @@ pub fn lower_trampolines(
             id: 2,
             params: Vec::new(),
             insts: vec![
-                SsaInst::LoadField {
-                    dst: thunk_v,
-                    src: loop_b,
-                    index: 0,
-                },
-                SsaInst::ConstInt {
-                    dst: zero_v,
-                    val: 0,
-                },
-                SsaInst::ApplyClosure {
+                SsaInst::ApplyBounce {
                     dst: next_b,
-                    closure: thunk_v,
-                    args: vec![zero_v],
+                    bounce: loop_b,
                 },
-                SsaInst::Drop { src: thunk_v },
                 SsaInst::Drop { src: loop_b },
             ],
             term: SsaTerm::Br {
@@ -4463,133 +4423,82 @@ pub fn lower_trampolines(
         }
         f.vreg_types[init_b] = ValType::HeapPtr;
         f.vreg_types[loop_b] = ValType::HeapPtr;
-        f.vreg_types[thunk_v] = ValType::HeapPtr;
         f.vreg_types[next_b] = ValType::HeapPtr;
         f.vreg_types[res_v] = f.ret_type;
-        stats.rc_drops_emitted += 3;
+        stats.rc_drops_emitted += 2;
         stats.trampolines_lowered += 1;
     }
 
     program.funcs.extend(step_funcs);
 
-    let mut sorted_thunks: Vec<SymId> =
-        needed_call_thunks.iter().map(|i| SymId(i as u32)).collect();
-    sorted_thunks.sort_unstable_by(|&a, &b| fn_syms.resolve(a).cmp(fn_syms.resolve(b)));
-
-    for callee_id in sorted_thunks {
-        let callee_idx = callee_id.as_usize();
-        let callee = fn_syms.resolve(callee_id);
-        let arity = arities[callee_idx];
-        let mut insts = Vec::with_capacity(arity + 2);
-        let mut loaded_args = Vec::with_capacity(arity);
-        let mut next_vreg = 2usize;
-        for idx in 0..arity {
-            let v = next_vreg;
-            next_vreg += 1;
-            insts.push(SsaInst::LoadField {
-                dst: v,
-                src: 0, // pack
-                index: idx,
-            });
-            loaded_args.push(v);
-        }
-        insts.push(SsaInst::Drop { src: 0 });
-        let res = next_vreg;
-        next_vreg += 1;
-        insts.push(SsaInst::Call {
-            dst: res,
-            func: format!("{callee}__tramp_step"),
-            args: loaded_args.clone(),
-        });
-        stats.rc_drops_emitted += 1;
-        let mut vt = vec![ValType::Unknown; next_vreg];
-        if !vt.is_empty() {
-            vt[0] = ValType::HeapPtr;
-        }
-        if vt.len() > 1 {
-            vt[1] = ValType::Scalar;
-        }
-        let callee_pts = &participant_param_types[callee_idx];
-        for (idx, &v) in loaded_args.iter().enumerate() {
-            if v < vt.len() {
-                vt[v] = callee_pts.get(idx).copied().unwrap_or(ValType::Unknown);
-            }
-        }
-        if res < vt.len() {
-            vt[res] = ValType::HeapPtr;
-        }
-        program.funcs.push(SsaFunc {
-            name: format!("{callee}__tramp_thunk"),
-            is_pub: false,
-            params: vec![0, 1],
-            borrowed_params: BTreeSet::new(),
-            returns_bounce: true,
-            step_func: None,
-            blocks: vec![SsaBlock {
-                id: 0,
-                params: Vec::new(),
-                insts,
-                term: SsaTerm::Return { val: res },
-            }],
-            num_vregs: next_vreg,
-            vreg_types: vt,
-            ret_type: ValType::HeapPtr,
-            purity: Purity::PartialPure,
-        });
-    }
-
     for arity in needed_apply_arities {
-        let mut next_vreg = 2usize;
-        let clo = next_vreg;
-        next_vreg += 1;
-        let mut insts_bb0 = vec![SsaInst::LoadField {
-            dst: clo,
-            src: 0, // pack
-            index: 0,
-        }];
-        let mut loaded_args = Vec::with_capacity(arity);
-        for idx in 0..arity {
-            let v = next_vreg;
-            next_vreg += 1;
-            insts_bb0.push(SsaInst::LoadField {
-                dst: v,
-                src: 0,
-                index: idx + 1,
-            });
-            loaded_args.push(v);
-        }
-        insts_bb0.push(SsaInst::Drop { src: 0 });
-        stats.rc_drops_emitted += 1;
+        let params: Vec<VReg> = (0..=arity).collect();
+        let arg_vregs: Vec<VReg> = (1..=arity).collect();
+        let mut next_vreg = 1 + arity;
         let flags_v = next_vreg;
         let neg1_v = next_vreg + 1;
         let is_step_v = next_vreg + 2;
-        next_vreg += 3;
-        insts_bb0.push(SsaInst::ClosureFlags {
-            dst: flags_v,
-            closure: clo,
-        });
-        insts_bb0.push(SsaInst::ConstInt {
-            dst: neg1_v,
-            val: -1,
-        });
-        insts_bb0.push(SsaInst::BinOp {
-            dst: is_step_v,
-            op: PrimOp::Gt,
-            lhs: flags_v,
-            rhs: neg1_v,
-        });
+        let oneshot_thresh = next_vreg + 3;
+        let is_oneshot = next_vreg + 4;
+        next_vreg += 5;
+
+        let bb0 = SsaBlock {
+            id: 0,
+            params: Vec::new(),
+            insts: vec![
+                SsaInst::ClosureFlags {
+                    dst: flags_v,
+                    closure: 0,
+                },
+                SsaInst::ConstInt {
+                    dst: neg1_v,
+                    val: -1,
+                },
+                SsaInst::BinOp {
+                    dst: is_step_v,
+                    op: PrimOp::Gt,
+                    lhs: flags_v,
+                    rhs: neg1_v,
+                },
+            ],
+            term: SsaTerm::CondBr {
+                cond: is_step_v,
+                then_target: 1,
+                then_args: Vec::new(),
+                else_target: 2,
+                else_args: Vec::new(),
+            },
+        };
 
         let step_res = next_vreg;
         next_vreg += 1;
         let bb1 = SsaBlock {
             id: 1,
             params: Vec::new(),
-            insts: vec![SsaInst::ApplyClosureStep {
-                dst: step_res,
-                closure: clo,
-                args: loaded_args.clone(),
-            }],
-            term: SsaTerm::Return { val: step_res },
+            insts: vec![
+                SsaInst::ApplyClosureStep {
+                    dst: step_res,
+                    closure: 0,
+                    args: arg_vregs.clone(),
+                },
+                SsaInst::ConstInt {
+                    dst: oneshot_thresh,
+                    val: 0x4000_0000,
+                },
+                SsaInst::BinOp {
+                    dst: is_oneshot,
+                    op: PrimOp::Ge,
+                    lhs: flags_v,
+                    rhs: oneshot_thresh,
+                },
+            ],
+            term: SsaTerm::CondBr {
+                cond: is_oneshot,
+                then_target: 3,
+                then_args: Vec::new(),
+                else_target: 4,
+                else_args: Vec::new(),
+            },
         };
 
         let val_res = next_vreg;
@@ -4601,8 +4510,8 @@ pub fn lower_trampolines(
             insts: vec![
                 SsaInst::ApplyClosure {
                     dst: val_res,
-                    closure: clo,
-                    args: loaded_args,
+                    closure: 0,
+                    args: arg_vregs,
                 },
                 SsaInst::AllocCon {
                     dst: done_res,
@@ -4613,43 +4522,40 @@ pub fn lower_trampolines(
             term: SsaTerm::Return { val: done_res },
         };
 
-        let bb0 = SsaBlock {
-            id: 0,
+        let bb3 = SsaBlock {
+            id: 3,
             params: Vec::new(),
-            insts: insts_bb0,
-            term: SsaTerm::CondBr {
-                cond: is_step_v,
-                then_target: 1,
-                then_args: Vec::new(),
-                else_target: 2,
-                else_args: Vec::new(),
-            },
+            insts: vec![SsaInst::Drop { src: 0 }],
+            term: SsaTerm::Return { val: step_res },
+        };
+        stats.rc_drops_emitted += 1;
+
+        let bb4 = SsaBlock {
+            id: 4,
+            params: Vec::new(),
+            insts: Vec::new(),
+            term: SsaTerm::Return { val: step_res },
         };
 
         let mut vt = vec![ValType::Unknown; next_vreg];
         if !vt.is_empty() {
             vt[0] = ValType::HeapPtr;
         }
-        if vt.len() > 1 {
-            vt[1] = ValType::Scalar;
-        }
-        if clo < vt.len() {
-            vt[clo] = ValType::HeapPtr;
-        }
-        if step_res < vt.len() {
-            vt[step_res] = ValType::HeapPtr;
-        }
-        if done_res < vt.len() {
-            vt[done_res] = ValType::HeapPtr;
-        }
+        vt[flags_v] = ValType::Scalar;
+        vt[neg1_v] = ValType::Scalar;
+        vt[is_step_v] = ValType::Scalar;
+        vt[oneshot_thresh] = ValType::Scalar;
+        vt[is_oneshot] = ValType::Scalar;
+        vt[step_res] = ValType::HeapPtr;
+        vt[done_res] = ValType::HeapPtr;
         program.funcs.push(SsaFunc {
             name: format!("__tramp_apply_step_{arity}"),
             is_pub: false,
-            params: vec![0, 1],
+            params,
             borrowed_params: BTreeSet::new(),
             returns_bounce: true,
             step_func: None,
-            blocks: vec![bb0, bb1, bb2],
+            blocks: vec![bb0, bb1, bb2, bb3, bb4],
             num_vregs: next_vreg,
             vreg_types: vt,
             ret_type: ValType::HeapPtr,
@@ -4717,7 +4623,8 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
     for f in &program.funcs {
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::MakeClosure { func, .. } = inst
+                if let SsaInst::MakeClosure { func, .. } | SsaInst::MakeBounceClosure { func, .. } =
+                    inst
                     && let Some(id) = fn_syms.get(func)
                 {
                     closure_captured.insert(id.as_usize());
@@ -5056,6 +4963,7 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                     SsaInst::AllocCon { dst, .. }
                     | SsaInst::AllocReuse { dst, .. }
                     | SsaInst::MakeClosure { dst, .. }
+                    | SsaInst::MakeBounceClosure { dst, .. }
                     | SsaInst::AllocThunk { dst, .. }
                     | SsaInst::ConstStr { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
@@ -5104,7 +5012,7 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                             .unwrap_or(ValType::Unknown);
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
-                    SsaInst::ApplyClosureStep { dst, .. } => {
+                    SsaInst::ApplyClosureStep { dst, .. } | SsaInst::ApplyBounce { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
                     }
                     SsaInst::Copy { dst, src } => {

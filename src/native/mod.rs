@@ -143,13 +143,15 @@ pub(super) fn inst_defs_uses(
             }
         }
         SsaInst::Call { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
-        SsaInst::MakeClosure { dst, captures, .. } => {
+        SsaInst::MakeClosure { dst, captures, .. }
+        | SsaInst::MakeBounceClosure { dst, captures, .. } => {
             (Some(*dst), Vec::new(), captures.clone(), true)
         }
         SsaInst::ApplyClosure { dst, closure, args }
         | SsaInst::ApplyClosureStep { dst, closure, args } => {
             (Some(*dst), vec![*closure], args.clone(), true)
         }
+        SsaInst::ApplyBounce { dst, bounce } => (Some(*dst), vec![*bounce], Vec::new(), true),
         SsaInst::Builtin { dst, name, args } => {
             let is_call = matches!(
                 name.as_str(),
@@ -643,6 +645,7 @@ pub struct NativeObject {
 pub(crate) struct NativeFuncMeta {
     pub arity: usize,
     pub adapter_idx: Option<usize>,
+    pub bounce_adapter_idx: Option<usize>,
     pub step_id: i32,
 }
 
@@ -650,13 +653,25 @@ pub(crate) struct NativeFuncLookup<'a> {
     syms: RefSymTable<'a>,
     meta: Vec<NativeFuncMeta>,
     pub adapter_funcs: Vec<&'a SsaFunc>,
+    pub bounce_adapter_funcs: Vec<&'a SsaFunc>,
 }
 
 impl<'a> NativeFuncLookup<'a> {
     pub fn from_program(program: &'a SsaProgram) -> Self {
+        let mut bounce_target_names: BTreeSet<&str> = BTreeSet::new();
+        for f in &program.funcs {
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let SsaInst::MakeBounceClosure { func, .. } = inst {
+                        bounce_target_names.insert(func.as_str());
+                    }
+                }
+            }
+        }
         let mut syms = RefSymTable::with_capacity(program.funcs.len());
         let mut meta = Vec::with_capacity(program.funcs.len());
         let mut adapter_funcs: Vec<&'a SsaFunc> = Vec::new();
+        let mut bounce_adapter_funcs: Vec<&'a SsaFunc> = Vec::new();
         for f in &program.funcs {
             let adapter_idx = if !f.params.is_empty() {
                 let id = adapter_funcs.len();
@@ -665,10 +680,18 @@ impl<'a> NativeFuncLookup<'a> {
             } else {
                 None
             };
+            let bounce_adapter_idx = if bounce_target_names.contains(f.name.as_str()) {
+                let id = bounce_adapter_funcs.len();
+                bounce_adapter_funcs.push(f);
+                Some(id)
+            } else {
+                None
+            };
             let sym_id = syms.intern(&f.name);
             let entry = NativeFuncMeta {
                 arity: f.params.len(),
                 adapter_idx,
+                bounce_adapter_idx,
                 step_id: -1,
             };
             let idx = sym_id.as_usize();
@@ -698,6 +721,7 @@ impl<'a> NativeFuncLookup<'a> {
             syms,
             meta,
             adapter_funcs,
+            bounce_adapter_funcs,
         }
     }
 
@@ -716,6 +740,7 @@ pub struct RodataPool {
     pub bytes: Vec<u8>,
     pub offsets: SymMap<usize>,
     pub bigint_offsets: BTreeMap<(bool, Vec<u64>), usize>,
+    pub closure_offsets: SymMap<usize>,
 }
 
 pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
@@ -865,11 +890,20 @@ pub(crate) fn small_int_imm_native(neg: bool, trimmed_words: &[u64]) -> Option<i
 }
 
 impl RodataPool {
-    pub fn collect(program: &SsaProgram) -> Self {
+    pub(crate) fn collect(program: &SsaProgram, fn_lookup: &NativeFuncLookup<'_>) -> Self {
         let mut bytes = Vec::new();
         let mut offsets = SymMap::new();
         let mut bigint_offsets = BTreeMap::new();
+        let mut closure_offsets = SymMap::new();
         for func in &program.funcs {
+            let mut immortal_vregs = BitSet::with_bits(func.num_vregs);
+            for bb in &func.blocks {
+                for inst in &bb.insts {
+                    if let SsaInst::MakeImmortal { obj } = inst {
+                        immortal_vregs.insert(*obj);
+                    }
+                }
+            }
             for bb in &func.blocks {
                 for inst in &bb.insts {
                     match inst {
@@ -910,6 +944,33 @@ impl RodataPool {
                                 }
                             }
                         }
+                        SsaInst::MakeClosure {
+                            dst,
+                            func: target,
+                            captures,
+                        } if captures.is_empty()
+                            && !immortal_vregs.contains(*dst)
+                            && !closure_offsets.contains_key(target) =>
+                        {
+                            if let Some(meta) = fn_lookup.get(target)
+                                && let Some(fn_id) = meta.adapter_idx
+                            {
+                                let off = bytes.len();
+                                closure_offsets.insert(target, off);
+                                let step_id =
+                                    if target.starts_with("__tramp_k_") && meta.step_id >= 0 {
+                                        meta.step_id | 0x4000_0000
+                                    } else {
+                                        meta.step_id
+                                    };
+                                bytes.extend_from_slice(&i32::MAX.to_le_bytes());
+                                bytes.extend_from_slice(&TAG_CLOSURE.to_le_bytes());
+                                bytes.extend_from_slice(&0u32.to_le_bytes());
+                                bytes.extend_from_slice(&(meta.arity as u32).to_le_bytes());
+                                bytes.extend_from_slice(&(fn_id as u32).to_le_bytes());
+                                bytes.extend_from_slice(&step_id.to_le_bytes());
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -919,6 +980,7 @@ impl RodataPool {
             bytes,
             offsets,
             bigint_offsets,
+            closure_offsets,
         }
     }
 }
@@ -971,7 +1033,10 @@ pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> Native
             next_off.min(obj.text.len())
         });
         let bytes = end.saturating_sub(offset.min(obj.text.len()));
-        let bucket = if obj.entry_offset == Some(offset) || name.starts_with("__mimoid_adapter_") {
+        let bucket = if obj.entry_offset == Some(offset)
+            || name.starts_with("__mimoid_adapter_")
+            || name.starts_with("__mimoid_bounce_adapter_")
+        {
             if obj.entry_offset == Some(offset) {
                 &mut categories.runtime_or_entry
             } else {

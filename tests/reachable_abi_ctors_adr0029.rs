@@ -415,8 +415,8 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
     };
     let out = compile_frontend_core(&module, &opts).unwrap();
     assert!(
-        out.mcore_ir.contains("__TrampEnv"),
-        "expected __TrampEnv in mcore_ir to exercise trampoline env filtering"
+        !out.mcore_ir.contains("__TrampEnv"),
+        "ADR 0032 abolishes synthesized __TrampEnv in mcore_ir"
     );
     assert!(
         !out.abi.ctors.iter().any(|c| c.name.starts_with("__")),

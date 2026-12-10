@@ -2,8 +2,7 @@ use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
     BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_THUNK, TAG_TRAMP_DONE,
-    TAG_TRAMP_MORE, TAG_TRAMP_PACK, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_UNFORCED, VReg,
+    TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use crate::sym::{RefSymTable, SymMap};
@@ -16,7 +15,7 @@ use crate::wasm_embed::{
     build_rt_reset_heap, build_rt_set_limits,
 };
 use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TailCallMode {
@@ -353,6 +352,17 @@ fn emit_wasm_with_flavor(
     }
     let user_fn_base = next_rt;
 
+    let mut bounce_target_names: BTreeSet<&str> = BTreeSet::new();
+    for func in &program.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::MakeBounceClosure { func: target, .. } = inst {
+                    bounce_target_names.insert(target.as_str());
+                }
+            }
+        }
+    }
+
     let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     let mut fn_meta = Vec::with_capacity(program.funcs.len());
     let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
@@ -370,6 +380,7 @@ fn emit_wasm_with_flavor(
             wasm_idx: user_fn_base + i as u32,
             arity: func.params.len(),
             adapter_idx,
+            bounce_adapter_idx: None,
             step_id: -1,
         };
         let idx = id.as_usize();
@@ -379,9 +390,38 @@ fn emit_wasm_with_flavor(
             fn_meta.push(entry);
         }
     }
-    let entry_fn_idx = adapter_base + adapter_funcs.len() as u32;
+    let mut bounce_adapter_funcs: Vec<&SsaFunc> = Vec::new();
+    for func in &program.funcs {
+        if bounce_target_names.contains(func.name.as_str()) {
+            let table_idx = (adapter_funcs.len() + bounce_adapter_funcs.len()) as u32;
+            bounce_adapter_funcs.push(func);
+            if let Some(id) = fn_syms.get(&func.name) {
+                fn_meta[id.as_usize()].bounce_adapter_idx = Some(table_idx);
+            }
+        }
+    }
+    for func in &program.funcs {
+        let step_id = if func.returns_bounce {
+            fn_syms
+                .get(&func.name)
+                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
+                .map_or(-1, |id| id as i32)
+        } else if let Some(sf) = &func.step_func {
+            fn_syms
+                .get(sf)
+                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
+                .map_or(-1, |id| id as i32)
+        } else {
+            -1
+        };
+        if let Some(id) = fn_syms.get(&func.name) {
+            fn_meta[id.as_usize()].step_id = step_id;
+        }
+    }
+    let bounce_adapter_base = adapter_base + adapter_funcs.len() as u32;
+    let entry_fn_idx = bounce_adapter_base + bounce_adapter_funcs.len() as u32;
 
-    // Collect static string/bignum literals into Wasm Data segment starting at DATA_BASE.
+    // Collect static string/bignum literals and immortal 0-capture closures into Wasm Data segment.
     let mut static_data: Vec<u8> = if needs_scratch {
         vec![0u8; SCRATCH_RESERVED_BYTES as usize]
     } else {
@@ -389,6 +429,31 @@ fn emit_wasm_with_flavor(
     };
     let mut string_addrs: SymMap<i32> = SymMap::new();
     let mut bigint_addrs: BTreeMap<(bool, Vec<u64>), i32> = BTreeMap::new();
+    let mut closure_addrs: SymMap<i32> = SymMap::new();
+    let mut immortal_closure_targets: BTreeSet<&str> = BTreeSet::new();
+    for func in &program.funcs {
+        let mut imm_vregs = BTreeSet::new();
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::MakeImmortal { obj } = inst {
+                    imm_vregs.insert(*obj);
+                }
+            }
+        }
+        if !imm_vregs.is_empty() {
+            for bb in &func.blocks {
+                for inst in &bb.insts {
+                    if let SsaInst::MakeClosure {
+                        dst, func: target, ..
+                    } = inst
+                        && imm_vregs.contains(dst)
+                    {
+                        immortal_closure_targets.insert(target.as_str());
+                    }
+                }
+            }
+        }
+    }
     for func in &program.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
@@ -430,6 +495,34 @@ fn emit_wasm_with_flavor(
                             }
                         }
                     }
+                    SsaInst::MakeClosure {
+                        func: target,
+                        captures,
+                        ..
+                    } if captures.is_empty()
+                        && !immortal_closure_targets.contains(target.as_str())
+                        && !closure_addrs.contains_key(target) =>
+                    {
+                        if let Some(id) = fn_syms.get(target) {
+                            let meta = fn_meta[id.as_usize()];
+                            if let Some(fn_id) = meta.adapter_idx {
+                                let addr = DATA_BASE + static_data.len() as i32;
+                                closure_addrs.insert(target, addr);
+                                let step_id =
+                                    if target.starts_with("__tramp_k_") && meta.step_id >= 0 {
+                                        meta.step_id | 0x4000_0000
+                                    } else {
+                                        meta.step_id
+                                    };
+                                static_data.extend_from_slice(&i32::MAX.to_le_bytes());
+                                static_data.extend_from_slice(&TAG_CLOSURE.to_le_bytes());
+                                static_data.extend_from_slice(&0u32.to_le_bytes());
+                                static_data.extend_from_slice(&(meta.arity as u32).to_le_bytes());
+                                static_data.extend_from_slice(&fn_id.to_le_bytes());
+                                static_data.extend_from_slice(&step_id.to_le_bytes());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -457,6 +550,11 @@ fn emit_wasm_with_flavor(
         vec![VALTYPE_I32, VALTYPE_I64],
         vec![VALTYPE_I64],
     );
+    let ty_bounce_adapter = if !bounce_adapter_funcs.is_empty() {
+        intern_type(&mut types, vec![VALTYPE_I32], vec![VALTYPE_I64])
+    } else {
+        0
+    };
     let ty_void = intern_type(&mut types, vec![], vec![]);
     let ty_empty_to_i32 = intern_type(&mut types, vec![], vec![VALTYPE_I32]);
     let ty_empty_to_i64 = intern_type(&mut types, vec![], vec![VALTYPE_I64]);
@@ -577,6 +675,9 @@ fn emit_wasm_with_flavor(
     for _ in &adapter_funcs {
         func_type_indices.push(ty_adapter);
     }
+    for _ in &bounce_adapter_funcs {
+        func_type_indices.push(ty_bounce_adapter);
+    }
     let main_zero_arg = program
         .funcs
         .iter()
@@ -654,13 +755,14 @@ fn emit_wasm_with_flavor(
     }
     emit_section(&mut out, 3, &sec_func);
 
-    // Section 4: Table (1 funcref table for closure adapters)
-    if !adapter_funcs.is_empty() {
+    // Section 4: Table (1 funcref table for closure and bounce adapters)
+    let total_table_funcs = adapter_funcs.len() + bounce_adapter_funcs.len();
+    if total_table_funcs > 0 {
         let mut sec_table = Vec::new();
         write_u32_leb(&mut sec_table, 1);
         sec_table.push(0x70); // funcref
         sec_table.push(0x00); // min only
-        write_u32_leb(&mut sec_table, adapter_funcs.len() as u32);
+        write_u32_leb(&mut sec_table, total_table_funcs as u32);
         emit_section(&mut out, 4, &sec_table);
     }
 
@@ -793,17 +895,20 @@ fn emit_wasm_with_flavor(
     }
     emit_section(&mut out, 7, &sec_export);
 
-    // Section 9: Element (populate funcref table with adapters)
-    if !adapter_funcs.is_empty() {
+    // Section 9: Element (populate funcref table with closure and bounce adapters)
+    if total_table_funcs > 0 {
         let mut sec_elem = Vec::new();
         write_u32_leb(&mut sec_elem, 1);
         write_u32_leb(&mut sec_elem, 0); // active segment, table 0
         sec_elem.push(0x41);
         write_i32_leb(&mut sec_elem, 0);
         sec_elem.push(0x0B);
-        write_u32_leb(&mut sec_elem, adapter_funcs.len() as u32);
+        write_u32_leb(&mut sec_elem, total_table_funcs as u32);
         for idx in 0..adapter_funcs.len() {
             write_u32_leb(&mut sec_elem, adapter_base + idx as u32);
+        }
+        for idx in 0..bounce_adapter_funcs.len() {
+            write_u32_leb(&mut sec_elem, bounce_adapter_base + idx as u32);
         }
         emit_section(&mut out, 9, &sec_elem);
     }
@@ -828,7 +933,13 @@ fn emit_wasm_with_flavor(
         } else {
             build_rt_list_range(rt)
         },
-        build_rt_apply1_step(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
+        build_rt_apply1_step(
+            !adapter_funcs.is_empty(),
+            !bounce_adapter_funcs.is_empty(),
+            ty_adapter,
+            rt,
+            extra_rt.force,
+        ),
         build_rt_rc_adjust(true, heap_init, freelist_base, alloc_cookie),
         build_rt_rc_adjust(false, heap_init, freelist_base, alloc_cookie),
     ];
@@ -887,32 +998,16 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_exact_arith(unpack_fn, pack_fn, cmp_mag_fn));
     }
 
-    let total_funcs =
-        helpers.len() + program.funcs.len() + adapter_funcs.len() + usize::from(has_entry);
+    let total_funcs = helpers.len()
+        + program.funcs.len()
+        + adapter_funcs.len()
+        + bounce_adapter_funcs.len()
+        + usize::from(has_entry);
     let mut sec_code = Vec::new();
     write_u32_leb(&mut sec_code, total_funcs as u32);
     for h in helpers {
         write_u32_leb(&mut sec_code, h.len() as u32);
         sec_code.extend_from_slice(&h);
-    }
-
-    for func in &program.funcs {
-        let step_id = if func.returns_bounce {
-            fn_syms
-                .get(&func.name)
-                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
-                .map_or(-1, |id| id as i32)
-        } else if let Some(sf) = &func.step_func {
-            fn_syms
-                .get(sf)
-                .and_then(|id| fn_meta[id.as_usize()].adapter_idx)
-                .map_or(-1, |id| id as i32)
-        } else {
-            -1
-        };
-        if let Some(id) = fn_syms.get(&func.name) {
-            fn_meta[id.as_usize()].step_id = step_id;
-        }
     }
 
     let fn_lookup = WasmFuncLookup {
@@ -924,11 +1019,13 @@ fn emit_wasm_with_flavor(
         fn_lookup: &fn_lookup,
         string_addrs: &string_addrs,
         bigint_addrs: &bigint_addrs,
+        closure_addrs: &closure_addrs,
         host_import_indices: &host_import_indices,
         opaque_type_ids: &opaque_type_ids,
         default_host_module: &opts.host_import_module,
         rt,
         extra_rt,
+        ty_bounce_adapter,
         tail_mode,
         metering_active,
         exc_active_gl,
@@ -944,6 +1041,15 @@ fn emit_wasm_with_flavor(
     for func in &adapter_funcs {
         let target_idx = fn_lookup.get(&func.name).expect("adapter target").wasm_idx;
         let body = build_closure_adapter(target_idx, func.params.len());
+        write_u32_leb(&mut sec_code, body.len() as u32);
+        sec_code.extend_from_slice(&body);
+    }
+    for func in &bounce_adapter_funcs {
+        let target_idx = fn_lookup
+            .get(&func.name)
+            .expect("bounce adapter target")
+            .wasm_idx;
+        let body = build_bounce_adapter(target_idx, func.params.len());
         write_u32_leb(&mut sec_code, body.len() as u32);
         sec_code.extend_from_slice(&body);
     }
@@ -3308,16 +3414,17 @@ fn build_rt_str_eq() -> Vec<u8> {
 }
 
 fn build_rt_apply1(has_table: bool, ty_adapter: u32, rt: RtFns, force_fn: Option<u32>) -> Vec<u8> {
-    build_rt_apply1_impl(has_table, ty_adapter, rt, force_fn, false)
+    build_rt_apply1_impl(has_table, false, ty_adapter, rt, force_fn, false)
 }
 
 fn build_rt_apply1_step(
     has_table: bool,
+    has_bounces: bool,
     ty_adapter: u32,
     rt: RtFns,
     force_fn: Option<u32>,
 ) -> Vec<u8> {
-    build_rt_apply1_impl(has_table, ty_adapter, rt, force_fn, true)
+    build_rt_apply1_impl(has_table, has_bounces, ty_adapter, rt, force_fn, true)
 }
 
 fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u32) {
@@ -3368,6 +3475,7 @@ fn emit_wrap_tramp_done(b: &mut Vec<u8>, rt: RtFns, val_local: u32, ptr_local: u
 
 fn build_rt_apply1_impl(
     has_table: bool,
+    has_bounces: bool,
     ty_adapter: u32,
     rt: RtFns,
     force_fn: Option<u32>,
@@ -3529,6 +3637,11 @@ fn build_rt_apply1_impl(
         write_u32_leb(&mut b, 1);
         b.push(0x20);
         write_u32_leb(&mut b, 7);
+        if has_bounces {
+            b.push(0x41);
+            write_i32_leb(&mut b, 0x3FFF_FFFF);
+            b.push(0x71); // i32.and
+        }
         b.push(0x11);
         write_u32_leb(&mut b, ty_adapter);
         write_u32_leb(&mut b, 0);
@@ -3726,6 +3839,23 @@ fn build_closure_adapter(target_fn_idx: u32, arity: usize) -> Vec<u8> {
     }
     b.push(0x20);
     write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, target_fn_idx);
+    b.push(0x0B);
+    b
+}
+
+fn build_bounce_adapter(target_fn_idx: u32, arity: usize) -> Vec<u8> {
+    // param 0: bounce_ptr (i32) -> i64
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0); // 0 extra locals
+    for i in 0..arity {
+        b.push(0x20);
+        write_u32_leb(&mut b, 0);
+        b.push(0x29); // i64.load
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, (24 + i * 8) as u32);
+    }
     b.push(0x10);
     write_u32_leb(&mut b, target_fn_idx);
     b.push(0x0B);
@@ -4033,6 +4163,7 @@ struct WasmFuncMeta {
     wasm_idx: u32,
     arity: usize,
     adapter_idx: Option<u32>,
+    bounce_adapter_idx: Option<u32>,
     step_id: i32,
 }
 
@@ -4052,11 +4183,13 @@ struct WasmEmitEnv<'a> {
     fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    closure_addrs: &'a SymMap<i32>,
     host_import_indices: &'a BTreeMap<(String, String), u32>,
     opaque_type_ids: &'a BTreeMap<String, u32>,
     default_host_module: &'a str,
     rt: RtFns,
     extra_rt: ExtraRtFns,
+    ty_bounce_adapter: u32,
     tail_mode: TailCallMode,
     metering_active: bool,
     exc_active_gl: Option<u32>,
@@ -4067,11 +4200,13 @@ struct EmitCtx<'a> {
     fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    closure_addrs: &'a SymMap<i32>,
     host_import_indices: &'a BTreeMap<(String, String), u32>,
     opaque_type_ids: &'a BTreeMap<String, u32>,
     default_host_module: &'a str,
     rt: RtFns,
     extra_rt: ExtraRtFns,
+    ty_bounce_adapter: u32,
     tail_mode: TailCallMode,
     metering_active: bool,
     exc_active_gl: Option<u32>,
@@ -4119,11 +4254,13 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
         bigint_addrs: env.bigint_addrs,
+        closure_addrs: env.closure_addrs,
         host_import_indices: env.host_import_indices,
         opaque_type_ids: env.opaque_type_ids,
         default_host_module: env.default_host_module,
         rt: env.rt,
         extra_rt: env.extra_rt,
+        ty_bounce_adapter: env.ty_bounce_adapter,
         tail_mode: env.tail_mode,
         metering_active: env.metering_active,
         exc_active_gl: env.exc_active_gl,
@@ -4938,6 +5075,15 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             func,
             captures,
         } => {
+            if captures.is_empty()
+                && let Some(&addr) = ctx.closure_addrs.get(func)
+            {
+                b.push(0x42);
+                write_i64_leb(b, i64::from(addr));
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
             let meta = ctx
                 .fn_lookup
                 .get(func)
@@ -4987,11 +5133,91 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x36);
             write_u32_leb(b, 2);
             write_u32_leb(b, 16);
-            let step_fn_id = meta.step_id;
+            let step_fn_id = if func.starts_with("__tramp_k_") && meta.step_id >= 0 {
+                meta.step_id | 0x4000_0000
+            } else {
+                meta.step_id
+            };
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
             b.push(0x41);
             write_i32_leb(b, step_fn_id);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
+            for (idx, c) in captures.iter().enumerate() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*c));
+                b.push(0x37);
+                write_u32_leb(b, 3);
+                write_u32_leb(b, (24 + idx * 8) as u32);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::MakeBounceClosure {
+            dst,
+            func,
+            captures,
+        } => {
+            let meta = ctx
+                .fn_lookup
+                .get(func)
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+            let bounce_id = meta
+                .bounce_adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+            let total_arity = meta.arity as i32;
+            let byte_size = 24 + (captures.len() as i32) * 8;
+            b.push(0x41);
+            write_i32_leb(b, byte_size);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            // rc=1, tag=TAG_TRAMP_MORE, cap_count, total_arity, fn_id=bounce_id, step_fn_id=-1
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_TRAMP_MORE as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, captures.len() as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, total_arity);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, bounce_id as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, -1);
             b.push(0x36);
             write_u32_leb(b, 2);
             write_u32_leb(b, 20);
@@ -5174,6 +5400,33 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, exit_fn);
             }
         }
+        SsaInst::ApplyBounce { dst, bounce } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*bounce));
+            b.push(0xA7); // i32.wrap_i64
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28); // i32.load offset=16 (bounce_id)
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 16);
+            b.push(0x11); // call_indirect
+            write_u32_leb(b, ctx.ty_bounce_adapter);
+            write_u32_leb(b, 0);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+        }
         SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
             ("List.length", [xs]) => {
                 b.push(0x20);
@@ -5342,7 +5595,7 @@ fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[
     write_u32_leb(b, 2);
     write_u32_leb(b, 8);
     let mut ptr_mask: u32 = 0;
-    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE && tag != TAG_TRAMP_PACK {
+    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE {
         for (idx, f) in fields.iter().enumerate() {
             if idx < 32
                 && ctx

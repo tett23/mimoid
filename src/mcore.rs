@@ -372,7 +372,7 @@ pub fn optimize_core_program_profiled(
 }
 
 /// Returns `true` if `name` is a compiler/runtime-internal constructor name
-/// (such as `__TrampEnv`, `__EffDone`, `__EffYield`, or `__EffArgs`) that
+/// (such as `__EffDone`, `__EffYield`, or `__EffArgs`) that
 /// must never be exposed in `AbiManifest.ctors`.
 #[must_use]
 pub fn is_internal_ctor_name(name: &str) -> bool {
@@ -10533,60 +10533,24 @@ fn make_cps_cont(
     let cont_fn_name = format!("__tramp_k_{}", *fresh);
     *fresh += 1;
 
-    if caps.len() <= 1 {
-        let mut params = caps.clone();
-        params.push(hole_var.to_owned());
-        let param_types = vec![ValType::Unknown; params.len()];
-        lifted_conts.push(CoreFunc {
-            name: cont_fn_name.clone(),
-            is_pub: false,
-            params,
-            param_types,
-            ret_type: ValType::Unknown,
-            erased_params: BTreeSet::new(),
-            constraints: Vec::new(),
-            assumes: Vec::new(),
-            purity: infer_expr_purity(&cont_body),
-            body: cont_body,
-        });
-        CoreExpr::Closure {
-            func: cont_fn_name,
-            captures: caps.into_iter().map(CoreExpr::Var).collect(),
-        }
-    } else {
-        let env_var = format!("__tramp_env_{}", *fresh);
-        *fresh += 1;
-        let unpacked_body = CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var(env_var.clone())),
-            alts: vec![CoreAlt {
-                tag: 0,
-                ctor_name: "__TrampEnv".to_owned(),
-                bindings: caps.clone(),
-                body: cont_body,
-            }],
-            default: None,
-        };
-        lifted_conts.push(CoreFunc {
-            name: cont_fn_name.clone(),
-            is_pub: false,
-            params: vec![env_var, hole_var.to_owned()],
-            param_types: vec![ValType::HeapPtr, ValType::Unknown],
-            ret_type: ValType::Unknown,
-            erased_params: BTreeSet::new(),
-            constraints: Vec::new(),
-            assumes: Vec::new(),
-            purity: infer_expr_purity(&unpacked_body),
-            body: unpacked_body,
-        });
-        let env_pack = CoreExpr::MakeCon {
-            tag: 0,
-            ctor_name: "__TrampEnv".to_owned(),
-            fields: caps.into_iter().map(CoreExpr::Var).collect(),
-        };
-        CoreExpr::Closure {
-            func: cont_fn_name,
-            captures: vec![env_pack],
-        }
+    let mut params = caps.clone();
+    params.push(hole_var.to_owned());
+    let param_types = vec![ValType::Unknown; params.len()];
+    lifted_conts.push(CoreFunc {
+        name: cont_fn_name.clone(),
+        is_pub: false,
+        params,
+        param_types,
+        ret_type: ValType::Unknown,
+        erased_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: infer_expr_purity(&cont_body),
+        body: cont_body,
+    });
+    CoreExpr::Closure {
+        func: cont_fn_name,
+        captures: caps.into_iter().map(CoreExpr::Var).collect(),
     }
 }
 
