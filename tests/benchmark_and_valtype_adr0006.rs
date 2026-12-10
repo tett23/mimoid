@@ -506,6 +506,7 @@ fn adr0006_i3_join_semilattice_widens_mixed_types_to_unknown() {
         }],
         ctors: BTreeMap::<String, CtorInfo>::new(),
         host_effects: Vec::new(),
+        reachable_ctors: None,
     };
 
     let mut stats = OptimizationStats::default();

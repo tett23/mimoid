@@ -277,6 +277,13 @@ impl AbiManifest {
         let ctors = ssa
             .ctors
             .iter()
+            .filter(|(name, _)| {
+                !mcore::is_internal_ctor_name(name)
+                    && ssa
+                        .reachable_ctors
+                        .as_ref()
+                        .is_none_or(|set| set.contains(name.as_str()))
+            })
             .map(|(name, info)| AbiCtorSig {
                 name: name.clone(),
                 tag: info.tag,

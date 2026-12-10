@@ -342,6 +342,124 @@ pub fn optimize_core_program(
     (program, stats)
 }
 
+/// Returns `true` if `name` is a compiler/runtime-internal constructor name
+/// (such as `__TrampEnv`, `__EffDone`, `__EffYield`, or `__EffArgs`) that
+/// must never be exposed in `AbiManifest.ctors`.
+#[must_use]
+pub fn is_internal_ctor_name(name: &str) -> bool {
+    name.starts_with("__")
+}
+
+/// Collects all non-internal constructor names referenced by `MakeCon` or
+/// `Case` (`CoreAlt`) expressions across `program.funcs`.
+#[must_use]
+pub fn collect_reachable_ctors(program: &CoreProgram) -> BTreeSet<String> {
+    let mut ctors = BTreeSet::new();
+    for func in &program.funcs {
+        collect_expr_ctors_iter(&func.body, &mut ctors);
+    }
+    ctors
+}
+
+fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet<String>) {
+    let mut stack: Vec<&'a CoreExpr> = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            CoreExpr::MakeCon {
+                ctor_name, fields, ..
+            } => {
+                if !is_internal_ctor_name(ctor_name) {
+                    out.insert(ctor_name.clone());
+                }
+                stack.extend(fields);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                stack.push(scrutinee);
+                for a in alts {
+                    if !is_internal_ctor_name(&a.ctor_name) {
+                        out.insert(a.ctor_name.clone());
+                    }
+                    stack.push(&a.body);
+                }
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+            }
+            CoreExpr::Let { value, body, .. }
+            | CoreExpr::LetThunk { value, body, .. }
+            | CoreExpr::Join {
+                body, cont: value, ..
+            } => {
+                stack.push(value);
+                stack.push(body);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Throw(e)
+            | CoreExpr::Assume { body: e, .. } => stack.push(e),
+            CoreExpr::While { cond, body } => {
+                stack.push(cond);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(body);
+                stack.push(handler);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::App { args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::Closure { captures: args, .. }
+            | CoreExpr::Perform { args, .. }
+            | CoreExpr::Jump { args, .. } => stack.extend(args),
+            CoreExpr::CallClosure { closure, args, .. } => {
+                stack.push(closure);
+                stack.extend(args);
+            }
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(cond);
+                stack.push(then_br);
+                stack.push(else_br);
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                stack.push(body);
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                if let Some((_, r)) = ret {
+                    stack.push(r);
+                }
+            }
+            CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased => {}
+        }
+    }
+}
+
 fn prune_unreachable_funcs(program: &mut CoreProgram) {
     let known: BTreeMap<String, usize> = program
         .funcs
