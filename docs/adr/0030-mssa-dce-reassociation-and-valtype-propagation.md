@@ -1,6 +1,6 @@
 # ADR 0030: `mSSA` デッドコード除去、不変式再結合、未使用ブロック引数削減、AArch64 定数非物質化、および `ValType` 継承改善
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

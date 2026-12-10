@@ -5,16 +5,16 @@ use super::{
     NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
     NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeObject,
     NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc, RelocKind,
-    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan, collect_host_indices,
-    host_opaque_type_id, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
+    collect_host_indices, host_opaque_type_id, plan_parallel_copies, program_has_exact_ops,
+    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BYTEARRAY, TAG_HOST_OPAQUE,
-    TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, TAG_TRAMP_PACK,
-    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
+    BlockId, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BYTEARRAY,
+    TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
+    TAG_TRAMP_PACK, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -3183,7 +3183,58 @@ fn emit_call_args<L>(
     emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }
 
-fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usize>) {
+fn detect_fused_cmp(
+    func: &SsaFunc,
+    bb: &SsaBlock,
+    use_counts: &[usize],
+) -> Option<(PrimOp, VReg, VReg)> {
+    match (&bb.term, bb.insts.last()) {
+        (SsaTerm::CondBr { cond, .. }, Some(SsaInst::BinOp { dst, op, lhs, rhs }))
+            if *dst == *cond
+                && use_counts.get(*dst).copied() == Some(1)
+                && !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
+                && int_cmp_cond(*op).is_some() =>
+        {
+            Some((*op, *lhs, *rhs))
+        }
+        _ => None,
+    }
+}
+
+fn count_cmp_reg_uses(
+    op: PrimOp,
+    lhs: VReg,
+    rhs: VReg,
+    const_ints: &BTreeMap<VReg, i64>,
+    is_fused: bool,
+    reg_uses: &mut [usize],
+) {
+    let mut bump = |v: VReg| {
+        if v < reg_uses.len() {
+            reg_uses[v] += 1;
+        }
+    };
+    if is_fused && matches!(op, PrimOp::Eq | PrimOp::Ne) {
+        if const_ints.get(&rhs) == Some(&0) {
+            bump(lhs);
+            return;
+        }
+        if const_ints.get(&lhs) == Some(&0) {
+            bump(rhs);
+            return;
+        }
+    }
+    if small_imm12(const_ints, rhs).is_some() {
+        bump(lhs);
+    } else if small_imm12(const_ints, lhs).is_some() {
+        bump(rhs);
+    } else {
+        bump(lhs);
+        bump(rhs);
+    }
+}
+
+fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usize>, Vec<bool>) {
     let mut const_state: Vec<Option<Option<i64>>> = vec![None; func.num_vregs];
     let mut uses = vec![0usize; func.num_vregs];
     let poison = |state: &mut Vec<Option<Option<i64>>>, v: VReg| {
@@ -3228,12 +3279,88 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (BTreeMap<VReg, i64>, Vec<usiz
             }
         }
     }
-    let const_ints = const_state
+    let const_ints: BTreeMap<VReg, i64> = const_state
         .into_iter()
         .enumerate()
         .filter_map(|(v, s)| s.flatten().map(|c| (v, c)))
         .collect();
-    (const_ints, uses)
+
+    let mut reg_uses = vec![0usize; func.num_vregs];
+    let bump_reg = |reg_uses: &mut Vec<usize>, v: VReg| {
+        if v < reg_uses.len() {
+            reg_uses[v] += 1;
+        }
+    };
+    for bb in &func.blocks {
+        let fused_cmp = detect_fused_cmp(func, bb, &uses);
+        let emit_len = if fused_cmp.is_some() {
+            bb.insts.len() - 1
+        } else {
+            bb.insts.len()
+        };
+        for inst in &bb.insts[..emit_len] {
+            match inst {
+                SsaInst::BinOp { dst, op, lhs, rhs }
+                    if !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
+                        && !matches!(
+                            op,
+                            PrimOp::Append
+                                | PrimOp::StrEq
+                                | PrimOp::RefSet
+                                | PrimOp::ArrayNew
+                                | PrimOp::ArrayGet
+                        ) =>
+                {
+                    if *op == PrimOp::Add {
+                        if small_imm12(&const_ints, *rhs).is_some() {
+                            bump_reg(&mut reg_uses, *lhs);
+                        } else if small_imm12(&const_ints, *lhs).is_some() {
+                            bump_reg(&mut reg_uses, *rhs);
+                        } else {
+                            bump_reg(&mut reg_uses, *lhs);
+                            bump_reg(&mut reg_uses, *rhs);
+                        }
+                    } else if *op == PrimOp::Sub && small_imm12(&const_ints, *rhs).is_some() {
+                        bump_reg(&mut reg_uses, *lhs);
+                    } else if int_cmp_cond(*op).is_some() {
+                        count_cmp_reg_uses(*op, *lhs, *rhs, &const_ints, false, &mut reg_uses);
+                    } else {
+                        bump_reg(&mut reg_uses, *lhs);
+                        bump_reg(&mut reg_uses, *rhs);
+                    }
+                }
+                _ => {
+                    let (_, pre_uses, post_uses, _) = super::inst_defs_uses(inst, &func.vreg_types);
+                    for u in pre_uses.into_iter().chain(post_uses) {
+                        bump_reg(&mut reg_uses, u);
+                    }
+                }
+            }
+        }
+        if let Some((op, lhs, rhs)) = fused_cmp {
+            count_cmp_reg_uses(op, lhs, rhs, &const_ints, true, &mut reg_uses);
+            if let SsaTerm::CondBr {
+                then_args,
+                else_args,
+                ..
+            } = &bb.term
+            {
+                for &u in then_args.iter().chain(else_args.iter()) {
+                    bump_reg(&mut reg_uses, u);
+                }
+            }
+        } else {
+            let (tuses, tpost, _, _) = super::term_uses_succs(&bb.term, 8);
+            for u in tuses.into_iter().chain(tpost) {
+                bump_reg(&mut reg_uses, u);
+            }
+        }
+    }
+
+    let absorbed_consts = (0..func.num_vregs)
+        .map(|v| const_ints.contains_key(&v) && reg_uses[v] == 0)
+        .collect();
+    (const_ints, uses, absorbed_consts)
 }
 
 fn small_imm12(const_ints: &BTreeMap<VReg, i64>, v: VReg) -> Option<u32> {
@@ -3328,8 +3455,8 @@ where
     let outgoing_bytes = outgoing_extra * 8;
     let max_bargs = max_block_arg_count(func);
     let max_host = max_host_call_slots(func);
-    let plan = allocate_linear_scan(func, &AARCH64_REGALLOC_CFG);
-    let (const_ints, use_counts) = collect_const_ints_and_uses(func);
+    let (const_ints, use_counts, absorbed_consts) = collect_const_ints_and_uses(func);
+    let plan = allocate_linear_scan_excluding(func, &AARCH64_REGALLOC_CFG, &absorbed_consts);
     let spill_base = outgoing_bytes;
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
@@ -3379,17 +3506,7 @@ where
 
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
-        let fused_cmp = match (&bb.term, bb.insts.last()) {
-            (SsaTerm::CondBr { cond, .. }, Some(SsaInst::BinOp { dst, op, lhs, rhs }))
-                if *dst == *cond
-                    && use_counts.get(*dst).copied() == Some(1)
-                    && !super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst)
-                    && int_cmp_cond(*op).is_some() =>
-            {
-                Some((*op, *lhs, *rhs))
-            }
-            _ => None,
-        };
+        let fused_cmp = detect_fused_cmp(func, bb, &use_counts);
         let emit_len = if fused_cmp.is_some() {
             bb.insts.len() - 1
         } else {
@@ -3401,6 +3518,7 @@ where
                 func,
                 inst,
                 &const_ints,
+                &absorbed_consts,
                 &loc_of,
                 &slot_off,
                 &tmp_slot,
@@ -3443,6 +3561,7 @@ fn emit_ssa_inst<F, L>(
     func: &SsaFunc,
     inst: &SsaInst,
     const_ints: &BTreeMap<VReg, i64>,
+    absorbed_consts: &[bool],
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
     tmp_slot: &impl Fn(usize) -> usize,
@@ -3462,6 +3581,9 @@ where
     };
     match inst {
         SsaInst::ConstInt { dst, val } => {
+            if absorbed_consts.get(*dst).copied() == Some(true) {
+                return Ok(());
+            }
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             asm.mov_imm64(rd, *val as u64);
