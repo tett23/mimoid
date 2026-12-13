@@ -1,4 +1,5 @@
 mod cfg;
+mod dce;
 pub(crate) use cfg::compact_cfg;
 
 use crate::TargetTriple;
@@ -356,7 +357,17 @@ pub fn lower_to_ssa_profiled(
     core: &CoreProgram,
     optimize: bool,
     stats: &mut OptimizationStats,
+    timings: Option<&mut PassTimingUs>,
+) -> Result<SsaProgram, LowerError> {
+    lower_to_ssa_profiled_with_worklist(core, optimize, stats, timings, false)
+}
+
+pub(crate) fn lower_to_ssa_profiled_with_worklist(
+    core: &CoreProgram,
+    optimize: bool,
+    stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
+    worklist_dce: bool,
 ) -> Result<SsaProgram, LowerError> {
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
@@ -387,7 +398,7 @@ pub fn lower_to_ssa_profiled(
             },
         )?;
         if optimize {
-            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut());
+            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut(), worklist_dce);
         }
         ssa_funcs.push(ssa);
     }
@@ -413,7 +424,7 @@ pub fn lower_to_ssa_profiled(
             },
         )?;
         if optimize {
-            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut());
+            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut(), worklist_dce);
         }
         ssa_funcs.push(ssa);
     }
@@ -434,6 +445,7 @@ fn optimize_ssa_func(
     env: &SsaFuncEnv,
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
+    worklist_dce: bool,
 ) {
     measure_slot_us(
         timings
@@ -448,7 +460,7 @@ fn optimize_ssa_func(
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
-        prune_loop_block_args_and_dce(ssa);
+        prune_loop_block_args_and_dce(ssa, worklist_dce);
     });
 }
 
@@ -3233,21 +3245,7 @@ pub fn dce_ssa(func: &mut SsaFunc) -> bool {
     }
     let mut any_changed = false;
     loop {
-        let mut uses = vec![0usize; n];
-        for bb in &func.blocks {
-            for inst in &bb.insts {
-                for u in inst_inputs(inst) {
-                    if u < n {
-                        uses[u] += 1;
-                    }
-                }
-            }
-            for u in term_inputs(&bb.term) {
-                if u < n {
-                    uses[u] += 1;
-                }
-            }
-        }
+        let uses = dce::use_counts(func);
         let mut changed = false;
         for bb in &mut func.blocks {
             let before = bb.insts.len();
@@ -3509,9 +3507,13 @@ fn compact_vregs(func: &mut SsaFunc) {
     func.vreg_types = new_types;
 }
 
-fn prune_loop_block_args_and_dce(func: &mut SsaFunc) {
+fn prune_loop_block_args_and_dce(func: &mut SsaFunc, worklist_dce: bool) {
     loop {
-        let mut changed = dce_ssa(func);
+        let mut changed = if worklist_dce {
+            dce::eliminate_with_worklist(func)
+        } else {
+            dce_ssa(func)
+        };
         changed |= prune_loop_block_args(func);
         if !changed {
             break;

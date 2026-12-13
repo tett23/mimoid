@@ -52,6 +52,10 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 この段階では、Tarjan の強連結成分（SCC）分解による一般 `LetRec` のトポロジカル降下と 32 バイト更新可能サンク `TAG_THUNK`（`0x5448_4E4B`、`Unforced` / `Blackhole` / `Evaluated` 状態機械、および再入 `ERR_CYCLIC_THUNK = 3` 停止）、循環データ構造を伴う `LetThunk` のフィールド後埋め（`StoreField`）と不死化（`MakeImmortal`）、自己末尾再帰および `While` 式の CFG ループ変換、相互末尾再帰の `TailCall` 維持、借用推論（`LoadField` 由来値の `DropReuse` 抑止を含む）、および同期例外 `Throw` と `TryCatch` の状態フラグ（`EXC_ACTIVE` と `EXC_VAL`）検査付き巻き戻しを行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)）。
 あわせて最適化パスとして、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、64 ビットラップ整数加減算（`Add` および `Sub`）のループ不変式を含む再結合、未参照純粋命令と不変ループブロック引数を除去する `dce_ssa` および `prune_loop_block_args`、ならびに `Case`、`App`、および `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化を行う（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
 
+最適化を有効にし、燃料計量を無効にしたコンパイルのデッド命令除去では、用途数が 0 になった除去可能命令を作業リストに入れる。
+取り除いた命令のオペランドの用途数を更新し、最後に除去対象だけを取り除く。
+残る命令の順序と削除判定は従来の反復方式と同じで、重複定義がある関数では反復方式を用いる（[ADR 0044](adr/0044-mssa-worklist-dead-instruction-elimination.md)）。
+
 `mSSA` での値種別管理と参照カウント挿入では、半束結合および関数間固定点伝播に基づく仮想レジスタ `VReg` ごとの `ValType` 推論（`Scalar`、`Float64`、`HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown`）を用いる（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
 `infer_vreg_types` は、`ValType::Scalar` と推論されたレジスタへの冗長な `Dup` および `Drop` 命令を削除して `rc_scalar_skipped` を計上し、`collect_live_vregs` で取得した生存レジスタのみを対象に `scalar_vregs`、`heap_ptr_vregs`、`small_int_vregs`、および `unknown_vregs` を集計する（[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
 実際のコード生成では、Wasm 側が `ValType::Scalar` の `Dup` と `Drop` をスキップし、ネイティブ 4 ターゲット側が `may_be_heap_ptr` により `Scalar` と非ボックス化 `Float64` の両方で `dup` と `drop` を省略する。

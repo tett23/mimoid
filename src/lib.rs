@@ -837,11 +837,12 @@ fn compile_core_program_with_profile(
     } else {
         String::new()
     };
-    let mut ssa = mssa::lower_to_ssa_profiled(
+    let mut ssa = mssa::lower_to_ssa_profiled_with_worklist(
         &core,
         effective_opt,
         &mut stats,
         prof_ctx.as_mut().map(|(_, t)| t),
+        opts.limits.metering == MeteringMode::Disabled,
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
     profiler::measure_slot_us(
