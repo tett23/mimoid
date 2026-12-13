@@ -964,6 +964,7 @@ int main(void) {
         false,
     )
     .unwrap();
+    assert!(!metered_obj.is_empty());
     #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
     {
         let c_code = r#"
