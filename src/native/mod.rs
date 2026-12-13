@@ -1161,10 +1161,29 @@ pub fn emit_native_with_options_profiled(
     }
 }
 
+const AR_HEADER_LEN: usize = 60;
+
 fn push_ar_header(out: &mut Vec<u8>, name: &str, size: usize) {
     let hdr = format!("{name:<16}0           0     0     100644  {size:<10}`\n");
-    debug_assert_eq!(hdr.len(), 60);
+    debug_assert_eq!(hdr.len(), AR_HEADER_LEN);
     out.extend_from_slice(hdr.as_bytes());
+}
+
+fn darwin_ar_name_len(name: &str) -> usize {
+    (AR_HEADER_LEN + name.len()).next_multiple_of(8) - AR_HEADER_LEN
+}
+
+fn push_darwin_ar_member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+    // Darwin uses BSD extended names to align the payload. The member's
+    // declared size includes the inline name and the padding after the payload.
+    debug_assert!(out.len().is_multiple_of(8));
+    let name_len = darwin_ar_name_len(name);
+    let data_len = data.len().next_multiple_of(8);
+    push_ar_header(out, &format!("#1/{name_len}"), name_len + data_len);
+    out.extend_from_slice(name.as_bytes());
+    out.resize(out.len() + name_len - name.len(), 0);
+    out.extend_from_slice(data);
+    out.resize(out.len() + data_len - data.len(), b'\n');
 }
 
 fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u8> {
@@ -1178,14 +1197,8 @@ fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u
     out.extend_from_slice(b"!<arch>\n");
 
     let mut symtab_body = Vec::new();
-    let sym_member_name = if darwin { "__.SYMDEF" } else { "/" };
-    let obj_member_name = if darwin {
-        "mimoid_mod.o"
-    } else {
-        "mimoid_mod.o/"
-    };
-
     if darwin {
+        let sym_member_name = "__.SYMDEF";
         let mut strtab = Vec::new();
         let mut str_offs = Vec::with_capacity(globals.len());
         for g in &globals {
@@ -1193,13 +1206,13 @@ fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u
             strtab.extend_from_slice(g.as_bytes());
             strtab.push(0);
         }
-        while !strtab.len().is_multiple_of(8) {
-            strtab.push(0);
-        }
+        strtab.resize(strtab.len().next_multiple_of(8), 0);
         let table_bytes = (globals.len() * 8) as u32;
         let sym_body_len = 4 + table_bytes as usize + 4 + strtab.len();
-        let padded_sym_len = (sym_body_len + 7) & !7;
-        let member_hdr_off = (8 + 60 + padded_sym_len) as u32;
+        let member_hdr_off = (out.len()
+            + AR_HEADER_LEN
+            + darwin_ar_name_len(sym_member_name)
+            + sym_body_len.next_multiple_of(8)) as u32;
         symtab_body.extend_from_slice(&table_bytes.to_le_bytes());
         for &so in &str_offs {
             symtab_body.extend_from_slice(&so.to_le_bytes());
@@ -1207,29 +1220,31 @@ fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u
         }
         symtab_body.extend_from_slice(&(strtab.len() as u32).to_le_bytes());
         symtab_body.extend_from_slice(&strtab);
-    } else {
-        let mut strtab = Vec::new();
-        for g in &globals {
-            strtab.extend_from_slice(g.as_bytes());
-            strtab.push(0);
-        }
-        let sym_body_len = 4 + globals.len() * 4 + strtab.len();
-        let padded_sym_len = (sym_body_len + 1) & !1;
-        let member_hdr_off = (8 + 60 + padded_sym_len) as u32;
-        symtab_body.extend_from_slice(&(globals.len() as u32).to_be_bytes());
-        for _ in &globals {
-            symtab_body.extend_from_slice(&member_hdr_off.to_be_bytes());
-        }
-        symtab_body.extend_from_slice(&strtab);
+
+        push_darwin_ar_member(&mut out, sym_member_name, &symtab_body);
+        push_darwin_ar_member(&mut out, "mimoid_mod.o", obj_bytes);
+        return out;
     }
 
-    push_ar_header(&mut out, sym_member_name, symtab_body.len());
+    let mut strtab = Vec::new();
+    for g in &globals {
+        strtab.extend_from_slice(g.as_bytes());
+        strtab.push(0);
+    }
+    let sym_body_len = 4 + globals.len() * 4 + strtab.len();
+    let member_hdr_off = (out.len() + AR_HEADER_LEN + sym_body_len.next_multiple_of(2)) as u32;
+    symtab_body.extend_from_slice(&(globals.len() as u32).to_be_bytes());
+    for _ in &globals {
+        symtab_body.extend_from_slice(&member_hdr_off.to_be_bytes());
+    }
+    symtab_body.extend_from_slice(&strtab);
+
+    push_ar_header(&mut out, "/", symtab_body.len());
     out.extend_from_slice(&symtab_body);
     if !symtab_body.len().is_multiple_of(2) {
         out.push(b'\n');
     }
-
-    push_ar_header(&mut out, obj_member_name, obj_bytes.len());
+    push_ar_header(&mut out, "mimoid_mod.o/", obj_bytes.len());
     out.extend_from_slice(obj_bytes);
     if !obj_bytes.len().is_multiple_of(2) {
         out.push(b'\n');
@@ -1319,4 +1334,69 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
         digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
     }
     digest
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0018_i5_darwin_archive_has_aligned_members_and_symbol_offsets() {
+        let obj = NativeObject {
+            text: vec![],
+            rodata: vec![],
+            data_size: 0,
+            symbols: vec![NativeSymbol {
+                name: "_exported".to_owned(),
+                offset: 0,
+                is_global: true,
+            }],
+            relocs: vec![],
+            extern_imports: vec![],
+            entry_offset: None,
+        };
+        let obj_bytes = [0xA5; 13];
+        let archive = build_ar_archive(&obj_bytes, &obj, true);
+        assert_eq!(&archive[..8], b"!<arch>\n");
+
+        let read_member = |header_offset: usize, expected_name: &[u8]| {
+            let header = &archive[header_offset..header_offset + 60];
+            let name_len: usize = std::str::from_utf8(&header[..16])
+                .unwrap()
+                .trim_end()
+                .strip_prefix("#1/")
+                .expect("Darwin member needs a BSD extended name")
+                .parse()
+                .unwrap();
+            let size: usize = std::str::from_utf8(&header[48..58])
+                .unwrap()
+                .trim_end()
+                .parse()
+                .unwrap();
+            let name_offset = header_offset + 60;
+            let payload_offset = name_offset + name_len;
+            let end = name_offset + size;
+            assert!(archive[name_offset..payload_offset].starts_with(expected_name));
+            assert!(
+                archive[name_offset + expected_name.len()..payload_offset]
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            assert_eq!(payload_offset % 8, 0);
+            assert_eq!(end % 8, 0);
+            (&archive[payload_offset..end], end)
+        };
+
+        let (index, object_header) = read_member(8, b"__.SYMDEF");
+        let index_word = |offset| u32::from_le_bytes(index[offset..offset + 4].try_into().unwrap());
+        assert_eq!(index_word(0), 8);
+        assert_eq!(index_word(4), 0);
+        assert_eq!(index_word(8) as usize, object_header);
+        assert!(index[16..].starts_with(b"_exported\0"));
+
+        let (payload, archive_end) = read_member(object_header, b"mimoid_mod.o");
+        assert_eq!(payload.len(), 16);
+        assert_eq!(&payload[..obj_bytes.len()], &obj_bytes);
+        assert_eq!(archive_end, archive.len());
+    }
 }

@@ -52,6 +52,9 @@ README.ja.md はその日本語訳である。
 - `wasm32-wasip1`
 - `wasm32-wasip2`
 
+Wasm の通常最適化では、燃料計量を無効にしている場合に、単純な制御フローを構造化した分岐とループとして出力する。
+ほかの複数ブロック関数はディスパッチ方式で出力する（[ADR 0046](docs/adr/0046-wasm-structured-simple-control-flow.md)）。
+
 ## 開発
 
 クローン後、Git のフックを有効化する。

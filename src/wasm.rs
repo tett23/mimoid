@@ -1048,6 +1048,7 @@ fn emit_wasm_with_flavor(
     };
 
     let mod_env = WasmEmitEnv {
+        direct_control_flow: opts.optimize && !metering_active,
         fn_lookup: &fn_lookup,
         string_addrs: &string_addrs,
         bigint_addrs: &bigint_addrs,
@@ -4212,6 +4213,7 @@ impl<'a> WasmFuncLookup<'a> {
 }
 
 struct WasmEmitEnv<'a> {
+    direct_control_flow: bool,
     fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
@@ -4332,6 +4334,11 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         return Ok(b);
     }
 
+    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func)? {
+        b.push(0x0B);
+        return Ok(b);
+    }
+
     b.push(0x41);
     write_i32_leb(&mut b, 0);
     b.push(0x21);
@@ -4365,6 +4372,128 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     b.push(0x00);
     b.push(0x0B);
     Ok(b)
+}
+
+/// Direct emission for shapes whose complete CFG is recognized up front.
+fn emit_structured_control_flow(
+    ctx: &EmitCtx<'_>,
+    bytes: &mut Vec<u8>,
+    func: &SsaFunc,
+) -> Result<bool, LowerError> {
+    let blocks = &func.blocks;
+    let terminal =
+        |id: BlockId| !matches!(blocks[id].term, SsaTerm::Br { .. } | SsaTerm::CondBr { .. });
+    let emit_block = |out: &mut Vec<u8>, id: BlockId| -> Result<(), LowerError> {
+        for inst in &blocks[id].insts {
+            emit_inst(ctx, out, inst)?;
+        }
+        Ok(())
+    };
+    let emit_terminal =
+        |out: &mut Vec<u8>, id: BlockId| emit_term(ctx, out, func, id, &blocks[id].term, None);
+    let test = |out: &mut Vec<u8>, cond: VReg, invert: bool| {
+        out.push(0x20); // local.get
+        write_u32_leb(out, ctx.local_of(cond));
+        out.push(0x50); // i64.eqz
+        if !invert {
+            out.push(0x45); // i32.eqz
+        }
+    };
+    if let SsaTerm::CondBr {
+        cond,
+        then_target,
+        then_args,
+        else_target,
+        else_args,
+    } = &blocks[0].term
+        && *then_target != 0
+        && *else_target != 0
+        && then_target != else_target
+    {
+        let left = *then_target;
+        let right = *else_target;
+        let join = match (&blocks[left].term, &blocks[right].term) {
+            (SsaTerm::Br { target: a, .. }, SsaTerm::Br { target: b, .. })
+                if blocks.len() == 4 && a == b && ![0, left, right].contains(a) && terminal(*a) =>
+            {
+                Some(*a)
+            }
+            _ if blocks.len() == 3 && terminal(left) && terminal(right) => None,
+            _ => return Ok(false),
+        };
+        emit_block(bytes, 0)?;
+        test(bytes, *cond, false);
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        for (arm_index, (id, args)) in [(left, then_args), (right, else_args)]
+            .into_iter()
+            .enumerate()
+        {
+            if arm_index == 1 {
+                bytes.push(0x05); // else
+            }
+            emit_edge_args(ctx, bytes, func, id, args);
+            emit_block(bytes, id)?;
+            if let SsaTerm::Br { target, args } = &blocks[id].term {
+                emit_edge_args(ctx, bytes, func, *target, args);
+            } else {
+                emit_terminal(bytes, id)?;
+            }
+        }
+        bytes.push(0x0B);
+        if let Some(join) = join {
+            emit_block(bytes, join)?;
+            emit_terminal(bytes, join)?;
+        } else {
+            bytes.push(0x00); // both arms terminate
+        }
+        return Ok(true);
+    }
+    if blocks.len() == 4
+        && let SsaTerm::Br {
+            target: header,
+            args: enter_args,
+        } = &blocks[0].term
+        && *header != 0
+        && let SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } = &blocks[*header].term
+        && ![0, *header].contains(then_target)
+        && ![0, *header].contains(else_target)
+        && then_target != else_target
+    {
+        let side_is_backedge = |id: BlockId| matches!(&blocks[id].term, SsaTerm::Br { target, .. } if target == header);
+        let (body, body_args, exit, exit_args, exit_on_false) =
+            if side_is_backedge(*then_target) && terminal(*else_target) {
+                (*then_target, then_args, *else_target, else_args, true)
+            } else if side_is_backedge(*else_target) && terminal(*then_target) {
+                (*else_target, else_args, *then_target, then_args, false)
+            } else {
+                return Ok(false);
+            };
+        emit_block(bytes, 0)?;
+        emit_edge_args(ctx, bytes, func, *header, enter_args);
+        bytes.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
+        emit_block(bytes, *header)?;
+        test(bytes, *cond, exit_on_false);
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        emit_edge_args(ctx, bytes, func, exit, exit_args);
+        bytes.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
+        emit_edge_args(ctx, bytes, func, body, body_args);
+        emit_block(bytes, body)?;
+        let SsaTerm::Br { args, .. } = &blocks[body].term else {
+            unreachable!()
+        };
+        emit_edge_args(ctx, bytes, func, *header, args);
+        bytes.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]); // br loop; end loop; end block
+        emit_block(bytes, exit)?;
+        emit_terminal(bytes, exit)?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 fn max_block_arg_count(func: &SsaFunc) -> usize {
@@ -5788,6 +5917,20 @@ fn emit_branch_assign(
     target: BlockId,
     args: &[VReg],
 ) {
+    emit_edge_args(ctx, b, func, target, args);
+    b.push(0x41);
+    write_i32_leb(b, target as i32);
+    b.push(0x21);
+    write_u32_leb(b, ctx.pc_local);
+}
+
+fn emit_edge_args(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    func: &SsaFunc,
+    target: BlockId,
+    args: &[VReg],
+) {
     let target_params = &func.blocks[target].params;
     for (i, a) in args.iter().enumerate() {
         b.push(0x20);
@@ -5801,10 +5944,6 @@ fn emit_branch_assign(
         b.push(0x21);
         write_u32_leb(b, ctx.local_of(*param));
     }
-    b.push(0x41);
-    write_i32_leb(b, target as i32);
-    b.push(0x21);
-    write_u32_leb(b, ctx.pc_local);
 }
 
 enum EntrySink {
