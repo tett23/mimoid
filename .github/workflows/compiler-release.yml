@@ -1,0 +1,121 @@
+name: Compiler release bundles
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths:
+      - '.github/workflows/compiler-release.yml'
+      - 'scripts/*-compiler*.sh'
+      - 'scripts/fetch-release-parser.sh'
+      - 'scripts/fetch-libpeghs.sh'
+      - 'scripts/build-languages.sh'
+      - 'scripts/test-release-assets.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compiler-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GHC_VERSION: '9.10.3'
+  CABAL_VERSION: '3.16.1.0'
+  RUST_VERSION: '1.100.0'
+
+jobs:
+  bundle:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            host: x86_64-unknown-linux-gnu
+            peg_hs_platform: x86_64-linux
+          - runner: macos-15
+            host: aarch64-apple-darwin
+            peg_hs_platform: aarch64-macos
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      HOST: ${{ matrix.host }}
+      PEG_HS_PLATFORM: ${{ matrix.peg_hs_platform }}
+      TAG: ${{ github.ref_type == 'tag' && github.ref_name || format('v0.0.0-ci.{0}', github.run_number) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: ${{ env.GHC_VERSION }}
+          cabal-version: ${{ env.CABAL_VERSION }}
+          cabal-update: false
+      - name: Install Rust and its WASI target
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-wasip1
+          rustup default "$RUST_VERSION"
+      - name: Install Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev
+      - name: Test release checks
+        run: sh scripts/test-release-assets.sh
+      - name: Get the fixed parser tools
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          parser="$RUNNER_TEMP/parser"
+          sh scripts/fetch-release-parser.sh "$PEG_HS_PLATFORM" "$parser"
+          echo "$parser/peg-hs-0.1.0-rc10-$PEG_HS_PLATFORM" >> "$GITHUB_PATH"
+          echo "PEG_RUNTIME_SRC=$parser/peg-runtime-0.1.0.0/src" >> "$GITHUB_ENV"
+          echo "PEG_RUNTIME_LICENSE=$parser/peg-runtime-0.1.0.0/LICENSE" >> "$GITHUB_ENV"
+      - name: Build Emet and the six embedded frontends
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIBPEGHS_STATIC: '1'
+          CARGO_INCREMENTAL: '0'
+        run: |
+          sh scripts/build-compiler.sh
+          LIBPEGHS_CACHE_DIR="$RUNNER_TEMP/libpeghs" CARGO_TARGET_DIR="$RUNNER_TEMP/frontends" sh scripts/build-languages.sh
+      - name: Verify the relocated distribution
+        run: |
+          commit=$(git rev-parse HEAD)
+          sh scripts/package-compilers.sh "$TAG" "$HOST" "$commit" "$RUNNER_TEMP/out" \
+            "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$RUNNER_TEMP/libpeghs"
+          sh scripts/test-release-assets.sh "$RUNNER_TEMP/out/mimoid-$TAG-$HOST.tar.gz" "$HOST"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: compilers-${{ matrix.host }}
+          path: ${{ runner.temp }}/out/*
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: bundle
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: compilers-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/out
+      - name: Attach verified bundles to the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          sh scripts/attach-compiler-release.sh "$TAG" "$commit" "$RUNNER_TEMP/out"

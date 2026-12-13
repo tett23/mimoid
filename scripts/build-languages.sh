@@ -21,10 +21,12 @@ for lang in $langs; do
   fi
   echo "=== Building languages/$lang ==="
   LIBPEGHS_DIR="$libpeghs_dir" CARGO_INCREMENTAL=0 \
-    cargo build --release --manifest-path "$manifest"
+    cargo build --locked --release --manifest-path "$manifest"
 done
 
 echo "All language compilers built successfully:"
 for lang in $langs; do
-  ls -lh "$repo_root/languages/$lang/target/release"/mimoid-* 2>/dev/null || true
+  bin_name=$lang
+  [ "$lang" != haskell ] || bin_name=hs
+  ls -lh "${CARGO_TARGET_DIR:-$repo_root/languages/$lang/target}/release/mimoid-$bin_name"
 done

@@ -90,6 +90,12 @@ cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm 
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
+## 配布パッケージ
+
+[GitHub Releases](https://github.com/tett23/mimoid/releases) では Apple Silicon macOS と x86-64 Linux 向けのアーカイブを配布する。
+各アーカイブの `bin/` に、Emet、Haskell、Scala 3、OCaml、F#、Koka、Idris 2 のコンパイラを収録する。
+アーカイブは `SHA256SUMS` と照合し、同梱の文書で実行時依存を確認できる。
+
 ## License
 
 [MIT](LICENSE)
