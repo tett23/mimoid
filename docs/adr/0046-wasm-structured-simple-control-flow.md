@@ -1,6 +1,6 @@
 # ADR 0046: Wasm の単純な CFG の直接構造化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
