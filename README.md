@@ -52,6 +52,8 @@ For these languages, `mimoid` weakens support for mutability to maximize guarant
 - `wasm32-wasip1`
 - `wasm32-wasip2`
 
+When optimization is enabled and fuel metering is disabled, the Wasm backend emits structured branches and loops for simple control-flow graphs. Other multi-block functions use the dispatcher. See [ADR 0046](docs/adr/0046-wasm-structured-simple-control-flow.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.

@@ -514,7 +514,7 @@ fn assert_matches_golden(
 }
 
 #[test]
-fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
+fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
         (
             "empty",
@@ -589,8 +589,8 @@ fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
             mixed_effect_module(),
             GoldenExpected {
                 wasm: (
-                    4915,
-                    "ae0ea8b890714041627c0cf2d1a1093d961ebf2ba2aa5c6e412f9433df803fad",
+                    4735,
+                    "e983980102072818ee1abc097698ac5c696bd247a3e3d4bf3907e1c5c49d1ee4",
                 ),
                 mcore: (
                     3481,
@@ -664,8 +664,8 @@ fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        10633,
-                        "ec8b6293a0d298a7777c34521b9fbef39781c6f741d077cdcc7a66f41ca7f943",
+                        9800,
+                        "15b0f3fd1f5b6a7dd57867a1cdd903399c270818b20d2726b747c3779efd4990",
                     ),
                     mcore: (
                         13320,
@@ -711,8 +711,8 @@ fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        424411,
-                        "f9ba3fbe355a1628bf96074c079cee11e683a57b40d6069898e24a8b5e49287b",
+                        382761,
+                        "6de80723d7fab4b5fd734a72841c97806c4b6d1b7978b8b9efa76546c3ea132e",
                     ),
                     mcore: (
                         683415,
