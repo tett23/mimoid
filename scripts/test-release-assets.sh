@@ -39,18 +39,17 @@ if sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"; t
   exit 1
 fi
 mv "$work/missing-archive" "$archive"
-printf 'mismatch\n' >> "$archive"
+cp "$archive.sha256" "$work/pristine-checksum"
+printf '%064d  %s\n' 0 "$(basename "$archive")" > "$archive.sha256"
 if sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"; then
   echo "accepted archive with wrong checksum" >&2
   exit 1
 fi
 
+mv "$work/pristine-checksum" "$archive.sha256"
+
 # A local stand-in for GitHub keeps the test independent of a repository and token.
 # A previously published release must be checked without uploading replacements.
-(
-  cd "$release_dir"
-  shasum -a 256 "$(basename "$archive")" > "$(basename "$archive").sha256"
-)
 sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"
 mkdir "$work/commands" "$work/remote"
 cp "$release_dir/"*.tar.gz "$release_dir/SHA256SUMS" "$work/remote/"

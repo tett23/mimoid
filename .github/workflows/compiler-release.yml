@@ -18,7 +18,7 @@ permissions:
 
 concurrency:
   group: compiler-release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   GHC_VERSION: '9.10.3'
