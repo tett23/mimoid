@@ -1,6 +1,6 @@
 # ADR 0044: mSSA のデッド命令除去の作業リスト化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

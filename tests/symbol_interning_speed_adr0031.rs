@@ -514,6 +514,105 @@ fn assert_matches_golden(
 }
 
 #[test]
+fn adr0044_i2_i3_modes_and_abi() {
+    use mimoid::MeteringMode;
+    use mimoid::frontend_ir::FrontendHostEffect;
+
+    let mut module = mixed_effect_module();
+    let operations = ["collect", "flush"];
+    module
+        .host_effects
+        .extend(operations.map(|name| FrontendHostEffect {
+            eff: None,
+            op: name.to_owned(),
+            params: vec![FrontendValType::Scalar],
+            ret: FrontendValType::Scalar,
+            purity: Purity::MutOrHostEffect,
+            import_module: Some("test".to_owned()),
+            import_name: Some(name.to_owned()),
+            metered: true,
+        }));
+    module.funcs.push(FrontendFunc {
+        name: "call_hosts".to_owned(),
+        is_pub: true,
+        params: vec![],
+        param_types: vec![],
+        ret_type: FrontendValType::Scalar,
+        constraints: vec![],
+        erased_params: BTreeSet::new(),
+        assumes: vec![],
+        body: FrontendExpr::Prim {
+            op: PrimOp::Add,
+            args: operations
+                .into_iter()
+                .map(|op| FrontendExpr::Perform {
+                    eff: None,
+                    op: op.to_owned(),
+                    args: vec![FrontendExpr::IntLit(42)],
+                })
+                .collect(),
+        },
+    });
+
+    // These goldens come from the iterative DCE in 85d2d9f.
+    // The module hash also covers the host imports and their signatures.
+    for (label, optimize, metering, size, hash) in [
+        (
+            "opt",
+            true,
+            MeteringMode::Disabled,
+            4880,
+            "bf067ba8c31d89c05ca33f8b74654f10e2f3025204f377ea477072006370afd7",
+        ),
+        (
+            "no-opt",
+            false,
+            MeteringMode::Disabled,
+            5188,
+            "e57dd849f61947075e9dade35c95350999327e009310872b669f1aa60626ea8c",
+        ),
+        (
+            "aggregated",
+            true,
+            MeteringMode::Aggregated,
+            8242,
+            "3d3b522082dcd9315e7c7820d9ec7db4206b3b52a92c278b21fc589bd6285374",
+        ),
+        (
+            "exact",
+            true,
+            MeteringMode::Exact,
+            8392,
+            "1c075305166883e3e6a90229d07de1a5988fdfca307154f298ad40bd98783dc7",
+        ),
+    ] {
+        let options = CompileOptions {
+            optimize,
+            limits: mimoid::ResourceLimits {
+                metering,
+                ..Default::default()
+            },
+            ..CompileOptions::default()
+        };
+        let output = compile_frontend_core(&module, &options).expect("compile Wasm");
+        assert_eq!(
+            (output.artifact.len(), sha256_hex(&output.artifact).as_str()),
+            (size, hash),
+            "{label}: Wasm output changed",
+        );
+        let abi = output.abi.to_custom_section_bytes();
+        assert_eq!(
+            (abi.len(), sha256_hex(&abi).as_str()),
+            (
+                97,
+                "db0eb62932138631edfce8c377bfad6de29de9e93d497b6bd3ea72e030a77c87"
+            ),
+            "{label}: ABI manifest changed",
+        );
+    }
+}
+
+#[test]
 fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
         (
