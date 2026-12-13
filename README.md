@@ -67,7 +67,9 @@ The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budget
 Build and run tests with Cargo, build the standalone Emet compiler toolchain (`target/compiler/emetc`) supporting zero-external-linker cross-compilation via `--target` and `--emit`, build the six standalone `libpeghs`-based language compilers under `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` via `sh scripts/build-languages.sh`, or run coverage-guided fuzzing in the isolated `fuzz/` package via `sh scripts/fuzz.sh --smoke 5`.
 To link multiple native object files or external libraries using `rui314/mold` as a Rust library without adding dependencies to the core crate, build and invoke the separate `linker/` (`mimoid-link`) crate via `--linker mold`.
 Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, statically link multiple `MCOR` modules via `mimoid link` or `mimoid compile --link-mcor`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `link_frontend_modules`, `link_mcore_binaries`, `compile_mcore_binary`, `compile_mcore_binaries`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
-While `lower-emet` converts Emet AST JSON to `MCOR` binary, `--no-default-features` builds the backend without the `emet-frontend` adapter or JSON parser.
+With the Emet frontend enabled, `compile` and `lower-emet` accept one binary Emet AST from a file or standard input using `--input-format ast-cbor`.
+The CBOR decoder reads the input incrementally, and `lower-emet` writes MCOR.
+The `--no-default-features` build excludes the Emet frontend and its AST decoders.
 
 ```sh
 cargo test --all-targets

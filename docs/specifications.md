@@ -98,13 +98,19 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
-`mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
+`mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 `--dump-mcore` および `--dump-mssa` のいずれも指定されないとき、`mimoid compile` は `opts.emit_ir_dumps = false` で実行して不要な IR 文字列整形を省く（ライブラリ既定の `CompileOptions::default().emit_ir_dumps = true` は維持、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)）。
 `--profile` または `--profile-json` を指定した場合は、[src/profiler.rs](../src/profiler.rs) によってパス別所要マイクロ秒（非 WASI `wasm32` でも安全に `0` を返すガード付き）、IR サマリ `IrProfileSummary`、および Wasm セクションとネイティブシンボルカテゴリ別サイズ内訳を stderr へ出力する（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 
 `mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->` は、複数の `MCOR` バイナリを決定論的に連結した単一の `MCOR` バイナリを生成する（[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
 `--input-format auto` では先頭 4 バイトが `b"MCOR"` であればバイナリ `mcore-ir` として処理し、`b"MCOR"` 以外の入力で `--no-default-features` ビルド時または廃止済み `mcore-ir` JSON（`schema_version` のみを持ち `decls` を持たない入力）が渡された場合、ならびに `--input-format mcore-ir` へ非 `MCOR` 入力や `--source` と `--parser` の併用が渡された場合は終了コード `2` で拒否する（[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)）。
-`emet-frontend` 有効時は `mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]` で Emet AST を `MCOR` バイナリ形式の `mcore-ir v1` へ変換でき、`--no-default-features` ビルド時に `ast` 入力や `lower-emet` が渡された場合は終了コード `2` で拒否する。
+`emet-frontend` 有効時は `mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]` で Emet AST を `MCOR` バイナリ形式の `mcore-ir v1` へ変換でき、`--no-default-features` ビルド時に `ast` 入力や `lower-emet` が渡された場合は終了コード `2` で拒否する。
+
+`--input-format ast-cbor` は Emet AST 1 モジュールを標準入力またはファイルから逐次復号する。
+入力は `decls` に配列を持つマップで、確定長または不定長の配列、マップ、UTF-8 テキスト文字列を受け付ける。
+CLI は復号した項目の後で EOF を確認してから出力する。
+途中の EOF、不正な CBOR、末尾の余分なデータは終了コード 1 を返す。
+`--link-mcor` との併用や `emet-frontend` の無効時は終了コード 2 を返す（[ADR 0035](adr/0035-streaming-cbor-ast-input.md)）。
 
 既定の `--linker internal` では、外部リンカを使わずにコード出力を生成する。
 ネイティブ 4 ターゲットかつ `--emit auto` または `--emit exe` の出力には Unix 上で実行権限（`0o755`）を付与し、`--emit obj`、`--emit staticlib`、`--emit sharedlib`、および `wasm32-*` ターゲットには実行権限を付けない（[ADR 0017](adr/0017-tail-resumptive-unit-args-and-showcase-alignment.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。

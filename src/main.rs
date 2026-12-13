@@ -6,12 +6,14 @@ use mimoid::{
     compile_mcore_binary, link_mcore_binaries,
 };
 #[cfg(feature = "emet-frontend")]
-use mimoid::{ast, compile_ast_json, compile_modules, emet};
+use mimoid::{ast, compile_ast_cbor, compile_ast_json, compile_modules, emet};
 #[cfg(feature = "emet-frontend")]
 use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
+#[cfg(feature = "emet-frontend")]
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -39,6 +41,7 @@ enum InputFormat {
     #[default]
     Auto,
     Ast,
+    AstCbor,
     McoreIr,
 }
 
@@ -47,9 +50,10 @@ impl InputFormat {
         match s {
             "auto" => Ok(Self::Auto),
             "ast" => Ok(Self::Ast),
+            "ast-cbor" => Ok(Self::AstCbor),
             "mcore-ir" => Ok(Self::McoreIr),
             _ => Err(format!(
-                "unsupported input format '{s}' (expected auto|ast|mcore-ir)"
+                "unsupported input format '{s}' (expected auto|ast|ast-cbor|mcore-ir)"
             )),
         }
     }
@@ -67,7 +71,7 @@ impl Drop for TempObjGuard {
 
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <ast.json|-> -o <out.mcore|-> [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]"
     );
     process::exit(2);
 }
@@ -106,6 +110,19 @@ fn read_input_bytes(in_path: &str) -> Vec<u8> {
     }
 }
 
+#[cfg(feature = "emet-frontend")]
+fn with_cbor_input<T>(in_path: &str, decode: impl FnOnce(&mut dyn BufRead) -> T) -> T {
+    if in_path == "-" {
+        decode(&mut io::stdin().lock())
+    } else {
+        let file = fs::File::open(in_path).unwrap_or_else(|e| {
+            eprintln!("mimoid: failed to read '{in_path}': {e}");
+            process::exit(1);
+        });
+        decode(&mut BufReader::new(file))
+    }
+}
+
 fn run_lower_emet(args: &[String]) {
     #[cfg(not(feature = "emet-frontend"))]
     {
@@ -120,6 +137,7 @@ fn run_lower_emet(args: &[String]) {
         let mut output_path: Option<String> = None;
         let mut source_path: Option<String> = None;
         let mut parser_path: Option<String> = None;
+        let mut input_format = InputFormat::Ast;
 
         let mut i = 0;
         while i < args.len() {
@@ -127,6 +145,20 @@ fn run_lower_emet(args: &[String]) {
                 "-o" => {
                     i += 1;
                     output_path = Some(req_arg(args, i, "-o"));
+                }
+                "--input-format" => {
+                    i += 1;
+                    let spec = req_arg(args, i, "--input-format");
+                    input_format = match spec.as_str() {
+                        "ast" => InputFormat::Ast,
+                        "ast-cbor" => InputFormat::AstCbor,
+                        _ => {
+                            eprintln!(
+                                "mimoid: unsupported lower-emet input format '{spec}' (expected ast|ast-cbor)"
+                            );
+                            process::exit(2);
+                        }
+                    };
                 }
                 "--source" => {
                     i += 1;
@@ -148,7 +180,7 @@ fn run_lower_emet(args: &[String]) {
         }
 
         let Some(in_path) = input_path else {
-            eprintln!("mimoid: missing input AST JSON path (or '-')");
+            eprintln!("mimoid: missing input AST path (or '-')");
             process::exit(2);
         };
         let Some(out_path) = output_path else {
@@ -160,31 +192,28 @@ fn run_lower_emet(args: &[String]) {
             process::exit(2);
         }
 
-        let input_bytes = read_input_bytes(&in_path);
-        let json = match String::from_utf8(input_bytes) {
-            Ok(s) => s,
-            Err(e) => {
+        let module = if input_format == InputFormat::AstCbor {
+            with_cbor_input(&in_path, |input| ast::parse_module_cbor(input))
+        } else {
+            let json = String::from_utf8(read_input_bytes(&in_path)).unwrap_or_else(|e| {
                 eprintln!("mimoid: lower-emet input is not valid UTF-8: {e}");
                 process::exit(1);
-            }
-        };
+            });
+            ast::parse_module_json(&json)
+        }
+        .unwrap_or_else(|e| {
+            eprintln!("mimoid: lower-emet error: {e}");
+            process::exit(1);
+        });
         let modules = match (source_path.as_deref(), parser_path.as_deref()) {
             (Some(src), Some(parser)) => {
-                match load_ast_modules_with_imports(&json, Path::new(src), Path::new(parser)) {
-                    Ok(m) => m,
-                    Err(e) => {
+                load_ast_modules_with_imports(module, Path::new(src), Path::new(parser))
+                    .unwrap_or_else(|e| {
                         eprintln!("mimoid: lower-emet error: {e}");
                         process::exit(1);
-                    }
-                }
+                    })
             }
-            _ => match ast::parse_module_json(&json) {
-                Ok(m) => vec![m],
-                Err(e) => {
-                    eprintln!("mimoid: lower-emet error: {e}");
-                    process::exit(1);
-                }
-            },
+            _ => vec![module],
         };
 
         let fc = match emet::lower_modules_to_frontend_core(&modules) {
@@ -249,6 +278,138 @@ fn run_link(args: &[String]) {
     } else if let Err(e) = fs::write(&out_path, &out_bytes) {
         eprintln!("mimoid: failed to write '{out_path}': {e}");
         process::exit(1);
+    }
+}
+
+enum ResolvedInput {
+    McoreBinary(Vec<u8>),
+    #[cfg(feature = "emet-frontend")]
+    AstJson(String),
+    AstCbor,
+}
+
+fn resolve_legacy_input(
+    in_path: &str,
+    input_format: InputFormat,
+    has_import_options: bool,
+) -> ResolvedInput {
+    let input_bytes = read_input_bytes(in_path);
+    match input_format {
+        InputFormat::McoreIr => {
+            if !input_bytes.starts_with(MCORE_BIN_MAGIC) {
+                eprintln!(
+                    "mimoid: --input-format mcore-ir requires MCOR binary input (mcore-ir JSON is removed)"
+                );
+                process::exit(2);
+            }
+            ResolvedInput::McoreBinary(input_bytes)
+        }
+        InputFormat::Auto => {
+            if input_bytes.starts_with(MCORE_BIN_MAGIC) {
+                if has_import_options {
+                    eprintln!(
+                        "mimoid: --source and --parser cannot be combined with MCOR binary input"
+                    );
+                    process::exit(2);
+                }
+                ResolvedInput::McoreBinary(input_bytes)
+            } else {
+                #[cfg(not(feature = "emet-frontend"))]
+                {
+                    eprintln!("mimoid: non-MCOR input requires the 'emet-frontend' feature");
+                    process::exit(2);
+                }
+                #[cfg(feature = "emet-frontend")]
+                {
+                    let json = match std::str::from_utf8(&input_bytes) {
+                        Ok(s) => s.to_owned(),
+                        Err(e) => {
+                            eprintln!(
+                                "mimoid: compile error: input is not MCOR binary or valid UTF-8: {e}"
+                            );
+                            process::exit(1);
+                        }
+                    };
+                    let root = match parse_json(&json) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            eprintln!("mimoid: compile error: {e}");
+                            process::exit(1);
+                        }
+                    };
+                    if !matches!(root, JsonValue::Object(_)) {
+                        eprintln!("mimoid: compile error: expected top-level JSON object");
+                        process::exit(2);
+                    }
+                    let has_schema_version = root.get("schema_version").is_some();
+                    let has_decls = root.get("decls").is_some();
+                    match (has_schema_version, has_decls) {
+                        (true, true) => {
+                            eprintln!(
+                                "mimoid: ambiguous input JSON: contains both 'schema_version' and 'decls'"
+                            );
+                            process::exit(2);
+                        }
+                        (true, false) => {
+                            eprintln!(
+                                "mimoid: deprecated mcore-ir JSON is no longer supported; use MCOR binary format"
+                            );
+                            process::exit(2);
+                        }
+                        (false, true) => ResolvedInput::AstJson(json),
+                        (false, false) => {
+                            eprintln!(
+                                "mimoid: cannot auto-detect input format: expected MCOR binary or Emet AST JSON with 'decls'"
+                            );
+                            process::exit(2);
+                        }
+                    }
+                }
+            }
+        }
+        InputFormat::Ast => {
+            #[cfg(not(feature = "emet-frontend"))]
+            {
+                unreachable!()
+            }
+            #[cfg(feature = "emet-frontend")]
+            {
+                if input_bytes.starts_with(MCORE_BIN_MAGIC) {
+                    eprintln!(
+                        "mimoid: input is MCOR binary, which conflicts with --input-format ast"
+                    );
+                    process::exit(2);
+                }
+                let json = match std::str::from_utf8(&input_bytes) {
+                    Ok(s) => s.to_owned(),
+                    Err(e) => {
+                        eprintln!("mimoid: compile error: AST input is not valid UTF-8: {e}");
+                        process::exit(1);
+                    }
+                };
+                let root = match parse_json(&json) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        eprintln!("mimoid: compile error: {e}");
+                        process::exit(1);
+                    }
+                };
+                if !matches!(root, JsonValue::Object(_)) {
+                    eprintln!("mimoid: compile error: expected top-level JSON object");
+                    process::exit(2);
+                }
+                let has_schema_version = root.get("schema_version").is_some();
+                let has_decls = root.get("decls").is_some();
+                if has_schema_version && !has_decls {
+                    eprintln!(
+                        "mimoid: deprecated mcore-ir JSON ('schema_version') conflicts with --input-format ast"
+                    );
+                    process::exit(2);
+                }
+                ResolvedInput::AstJson(json)
+            }
+        }
+        InputFormat::AstCbor => unreachable!(),
     }
 }
 
@@ -372,8 +533,13 @@ fn run_compile(args: &[String]) {
 
     #[cfg(not(feature = "emet-frontend"))]
     {
-        if input_format == InputFormat::Ast {
-            eprintln!("mimoid: --input-format ast requires the 'emet-frontend' feature");
+        let emet_format = match input_format {
+            InputFormat::Ast => Some("ast"),
+            InputFormat::AstCbor => Some("ast-cbor"),
+            _ => None,
+        };
+        if let Some(format) = emet_format {
+            eprintln!("mimoid: --input-format {format} requires the 'emet-frontend' feature");
             process::exit(2);
         }
         if source_path.is_some() || parser_path.is_some() {
@@ -422,133 +588,22 @@ fn run_compile(args: &[String]) {
         effective_opts.emit = EmitKind::Obj;
     }
 
-    let input_bytes = read_input_bytes(&in_path);
-
-    enum ResolvedInput {
-        McoreBinary,
-        #[cfg(feature = "emet-frontend")]
-        AstJson(String),
-    }
-
-    let resolved = match input_format {
-        InputFormat::McoreIr => {
-            if !input_bytes.starts_with(MCORE_BIN_MAGIC) {
-                eprintln!(
-                    "mimoid: --input-format mcore-ir requires MCOR binary input (mcore-ir JSON is removed)"
-                );
-                process::exit(2);
-            }
-            ResolvedInput::McoreBinary
+    let resolved = if input_format == InputFormat::AstCbor {
+        if !link_mcors.is_empty() {
+            eprintln!("mimoid: --link-mcor requires MCOR binary primary input");
+            process::exit(2);
         }
-        InputFormat::Auto => {
-            if input_bytes.starts_with(MCORE_BIN_MAGIC) {
-                if source_path.is_some() || parser_path.is_some() {
-                    eprintln!(
-                        "mimoid: --source and --parser cannot be combined with MCOR binary input"
-                    );
-                    process::exit(2);
-                }
-                ResolvedInput::McoreBinary
-            } else {
-                #[cfg(not(feature = "emet-frontend"))]
-                {
-                    eprintln!("mimoid: non-MCOR input requires the 'emet-frontend' feature");
-                    process::exit(2);
-                }
-                #[cfg(feature = "emet-frontend")]
-                {
-                    let json = match std::str::from_utf8(&input_bytes) {
-                        Ok(s) => s.to_owned(),
-                        Err(e) => {
-                            eprintln!(
-                                "mimoid: compile error: input is not MCOR binary or valid UTF-8: {e}"
-                            );
-                            process::exit(1);
-                        }
-                    };
-                    let root = match parse_json(&json) {
-                        Ok(v) => v,
-                        Err(e) => {
-                            eprintln!("mimoid: compile error: {e}");
-                            process::exit(1);
-                        }
-                    };
-                    if !matches!(root, JsonValue::Object(_)) {
-                        eprintln!("mimoid: compile error: expected top-level JSON object");
-                        process::exit(2);
-                    }
-                    let has_schema_version = root.get("schema_version").is_some();
-                    let has_decls = root.get("decls").is_some();
-                    match (has_schema_version, has_decls) {
-                        (true, true) => {
-                            eprintln!(
-                                "mimoid: ambiguous input JSON: contains both 'schema_version' and 'decls'"
-                            );
-                            process::exit(2);
-                        }
-                        (true, false) => {
-                            eprintln!(
-                                "mimoid: deprecated mcore-ir JSON is no longer supported; use MCOR binary format"
-                            );
-                            process::exit(2);
-                        }
-                        (false, true) => ResolvedInput::AstJson(json),
-                        (false, false) => {
-                            eprintln!(
-                                "mimoid: cannot auto-detect input format: expected MCOR binary or Emet AST JSON with 'decls'"
-                            );
-                            process::exit(2);
-                        }
-                    }
-                }
-            }
-        }
-        InputFormat::Ast => {
-            #[cfg(not(feature = "emet-frontend"))]
-            {
-                unreachable!()
-            }
-            #[cfg(feature = "emet-frontend")]
-            {
-                if input_bytes.starts_with(MCORE_BIN_MAGIC) {
-                    eprintln!(
-                        "mimoid: input is MCOR binary, which conflicts with --input-format ast"
-                    );
-                    process::exit(2);
-                }
-                let json = match std::str::from_utf8(&input_bytes) {
-                    Ok(s) => s.to_owned(),
-                    Err(e) => {
-                        eprintln!("mimoid: compile error: AST input is not valid UTF-8: {e}");
-                        process::exit(1);
-                    }
-                };
-                let root = match parse_json(&json) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        eprintln!("mimoid: compile error: {e}");
-                        process::exit(1);
-                    }
-                };
-                if !matches!(root, JsonValue::Object(_)) {
-                    eprintln!("mimoid: compile error: expected top-level JSON object");
-                    process::exit(2);
-                }
-                let has_schema_version = root.get("schema_version").is_some();
-                let has_decls = root.get("decls").is_some();
-                if has_schema_version && !has_decls {
-                    eprintln!(
-                        "mimoid: deprecated mcore-ir JSON ('schema_version') conflicts with --input-format ast"
-                    );
-                    process::exit(2);
-                }
-                ResolvedInput::AstJson(json)
-            }
-        }
+        ResolvedInput::AstCbor
+    } else {
+        resolve_legacy_input(
+            &in_path,
+            input_format,
+            source_path.is_some() || parser_path.is_some(),
+        )
     };
 
     let compiled = match resolved {
-        ResolvedInput::McoreBinary => {
+        ResolvedInput::McoreBinary(input_bytes) => {
             if link_mcors.is_empty() {
                 match compile_mcore_binary(&input_bytes, &effective_opts) {
                     Ok(c) => c,
@@ -584,7 +639,7 @@ fn run_compile(args: &[String]) {
             }
             if let (Some(src), Some(parser)) = (source_path.as_deref(), parser_path.as_deref()) {
                 match compile_with_imports(
-                    &json,
+                    ast::parse_module_json(&json),
                     Path::new(src),
                     Path::new(parser),
                     &effective_opts,
@@ -603,6 +658,29 @@ fn run_compile(args: &[String]) {
                         process::exit(1);
                     }
                 }
+            }
+        }
+        ResolvedInput::AstCbor => {
+            #[cfg(not(feature = "emet-frontend"))]
+            unreachable!();
+            #[cfg(feature = "emet-frontend")]
+            {
+                let result = match (source_path.as_deref(), parser_path.as_deref()) {
+                    (Some(src), Some(parser)) => compile_with_imports(
+                        with_cbor_input(&in_path, |input| ast::parse_module_cbor(input)),
+                        Path::new(src),
+                        Path::new(parser),
+                        &effective_opts,
+                    ),
+                    _ => {
+                        with_cbor_input(&in_path, |input| compile_ast_cbor(input, &effective_opts))
+                            .map_err(|e| e.to_string())
+                    }
+                };
+                result.unwrap_or_else(|e| {
+                    eprintln!("mimoid: compile error: {e}");
+                    process::exit(1);
+                })
             }
         }
     };
@@ -793,11 +871,10 @@ fn req_arg(args: &[String], idx: usize, flag: &str) -> String {
 
 #[cfg(feature = "emet-frontend")]
 fn load_ast_modules_with_imports(
-    root_json: &str,
+    root_module: ast::Module,
     root_source: &Path,
     parser: &Path,
 ) -> Result<Vec<ast::Module>, String> {
-    let root_module = ast::parse_module_json(root_json).map_err(|e| e.to_string())?;
     let mut visited = BTreeSet::new();
     if let Ok(canon) = fs::canonicalize(root_source) {
         visited.insert(canon);
@@ -818,12 +895,13 @@ fn load_ast_modules_with_imports(
 
 #[cfg(feature = "emet-frontend")]
 fn compile_with_imports(
-    root_json: &str,
+    decoded_root: Result<ast::Module, ast::AstError>,
     root_source: &Path,
     parser: &Path,
     opts: &CompileOptions,
 ) -> Result<mimoid::CompileOutput, String> {
-    let modules = load_ast_modules_with_imports(root_json, root_source, parser)?;
+    let root_module = decoded_root.map_err(|e| e.to_string())?;
+    let modules = load_ast_modules_with_imports(root_module, root_source, parser)?;
     compile_modules(&modules, opts).map_err(|e| e.to_string())
 }
 

@@ -1,6 +1,6 @@
 # ADR 0035: Emet AST を CBOR ストリームで受け取る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

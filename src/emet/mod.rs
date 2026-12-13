@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod builtins;
+mod cbor;
 pub mod lower;
 
 pub use lower::{

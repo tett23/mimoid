@@ -942,12 +942,29 @@ fn compile_core_program_with_profile(
 /// Compiles an Emet AST JSON (produced by `peg-hs` over `grammar/Emet.hpeg`) into a WebAssembly module.
 #[cfg(feature = "emet-frontend")]
 pub fn compile_ast_json(json: &str, opts: &CompileOptions) -> Result<CompileOutput, CompileError> {
+    compile_ast(opts, || ast::parse_module_json(json))
+}
+
+/// Compiles a single Emet AST read incrementally from a CBOR input stream.
+#[cfg(feature = "emet-frontend")]
+pub fn compile_ast_cbor(
+    input: impl std::io::BufRead,
+    opts: &CompileOptions,
+) -> Result<CompileOutput, CompileError> {
+    compile_ast(opts, || ast::parse_module_cbor(input))
+}
+
+#[cfg(feature = "emet-frontend")]
+fn compile_ast(
+    opts: &CompileOptions,
+    decode: impl FnOnce() -> Result<ast::Module, ast::AstError>,
+) -> Result<CompileOutput, CompileError> {
     let mut prof_ctx = opts
         .enable_profiling
         .then(|| (ProfileTimer::start(), PassTimingUs::default()));
     let module = profiler::measure_slot_us(
         prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
-        || ast::parse_module_json(json),
+        decode,
     )
     .map_err(|e| CompileError::new(CompileErrorKind::Decode, e.to_string()))?;
     compile_modules_with_profile(&[module], opts, prof_ctx)
