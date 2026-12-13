@@ -120,6 +120,13 @@ Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit stati
 Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
 `sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
 
+## リリース用コンパイラの配布
+
+GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。
+各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
+各アーカイブはタグが指すコミットからビルドし、展開後に 7 言語のコンパイルで検証する。
+公開前に両ホストのアーカイブと `SHA256SUMS` をリリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)）。
+
 ## 回帰ベンチマーク基盤と静的命令計量
 
 [benchmarks/](../benchmarks) 配下に 7 種類の共通ワークロード（`workloads.emet` および `workloads.json` の 6 種と、循環 `LetThunk` を用いた無限リストワークロード `cyclic_ones.emet` および `cyclic_ones.json`）、8 段階フリーリスト計測付き C ドライバ `driver.c`、および Node.js 検証ドライバ `driver.js` を備える（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)）。

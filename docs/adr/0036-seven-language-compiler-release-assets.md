@@ -1,6 +1,6 @@
 # ADR 0036: リリースに 7 言語のコンパイラを同梱する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

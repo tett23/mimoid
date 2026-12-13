@@ -34,11 +34,11 @@ ghc -O2 -Wall -outputdir "$out_dir/hs-build" \
   "$repo_root/frontend/app/Main.hs"
 
 # 3. Build standalone native mimoid backend binary.
-cargo build --release --manifest-path "$repo_root/Cargo.toml"
+cargo build --locked --release --manifest-path "$repo_root/Cargo.toml"
 cp "$repo_root/target/release/mimoid" "$out_dir/mimoid"
 
 # 4. Build mimoid compiler itself as WebAssembly (wasm32-wasip1).
-cargo build --release --target wasm32-wasip1 --manifest-path "$repo_root/Cargo.toml"
+cargo build --locked --release --target wasm32-wasip1 --manifest-path "$repo_root/Cargo.toml"
 cp "$repo_root/target/wasm32-wasip1/release/mimoid.wasm" "$out_dir/mimoid.wasm"
 
 # 5. Generate unified standalone compiler driver (emetc).

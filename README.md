@@ -81,6 +81,12 @@ cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm 
 ./target/compiler/emetc examples/showcase.emet -o /tmp/showcase.wasm --target wasm32-wasip2
 ```
 
+## Release packages
+
+Compiler bundles for Apple Silicon macOS and x86-64 Linux are attached to published [GitHub Releases](https://github.com/tett23/mimoid/releases).
+Each archive contains the Emet, Haskell, Scala 3, OCaml, F#, Koka, and Idris 2 compiler commands in `bin/`.
+Check the archive against `SHA256SUMS` and refer to its included runtime requirements before running a compiler.
+
 ## License
 
 [MIT](LICENSE)
