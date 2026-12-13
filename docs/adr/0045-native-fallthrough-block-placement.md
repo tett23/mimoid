@@ -1,6 +1,6 @@
 # ADR 0045: ネイティブの fall-through を増やすブロック配置
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

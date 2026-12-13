@@ -1,6 +1,6 @@
 # ADR 0041: 分岐末尾の共通スカラー演算の統合
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0039: 固定幅整数の局所簡約
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

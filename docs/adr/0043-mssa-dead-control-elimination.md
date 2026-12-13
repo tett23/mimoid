@@ -1,6 +1,6 @@
 # ADR 0043: 停止性を保つ mSSA のデッド制御除去
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0040: mSSA の中継辺の引数合成
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

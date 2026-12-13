@@ -1,6 +1,6 @@
 # ADR 0047: mSSA の疎な条件付き定数伝播
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

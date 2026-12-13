@@ -1,6 +1,6 @@
 # ADR 0038: 支配木を使った mSSA の共通部分式除去
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 

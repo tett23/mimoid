@@ -1,6 +1,6 @@
 # ADR 0042: 命令を複製しない mSSA のジャンプスレッディング
 
-Status: proposed
+Status: discarded
 
 ## 文脈
 
