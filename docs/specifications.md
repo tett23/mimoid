@@ -88,6 +88,11 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 | `x86_64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | `ET_REL`（`.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | System V AMD64（`cmovne`, `jmp rel32`）、Linux `syscall`、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
 | `x86_64-unknown-linux-musl` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | `ET_REL`（非 PLT `R_X86_64_PC32`, `.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | System V AMD64（`cmovne`, `jmp rel32`）、静的ターゲットノート付き（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
 
+Wasm の通常最適化では、燃料計量を無効にしている場合に、単純なダイヤ形と単一入口・単一ラッチの単純なループを直接構造化する。
+ダイヤ形は `if`、ループは `block` と `loop` で出力し、分岐先のブロック引数は並列代入する。
+直接構造化の条件を満たさない複数ブロック関数は、`pc` と `br_table` でディスパッチする。
+公開 ABI とホストインポートは維持する（[ADR 0046](adr/0046-wasm-structured-simple-control-flow.md)）。
+
 組み込み向け実行資源管理として `CompileOptions::limits: ResourceLimits`（既定 `MeteringMode::Disabled`、無追加命令）を備え、`Aggregated` または `Exact` 指定時には関数入口、ループバックエッジ、非末尾再帰（末尾呼び出しは深さ加算 `+0`）、および割り当て前検証を計量し、超過時は状態コード（`1 = StepLimitExceeded`、`2 = DepthLimitExceeded`、`3 = CyclicThunk`、`4 = HeapLimitExceeded`、`5 = HostEffectError`、`6 = NumericOverflow`）を記録して `TrapMode::WasmTrap` ではトラップ、ネイティブ向けの `TrapMode::StructuredError` ではシグナルを出さず安全に戻る（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)）。
 あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 
