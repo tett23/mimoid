@@ -60,7 +60,7 @@ After cloning the repository, enable the Git hooks.
 git config core.hooksPath .githooks
 ```
 
-The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified.
+The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified. CI runs [adr-guard v0.14.0](https://github.com/tett23/adr-guard/releases/tag/v0.14.0).
 CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, running `changes`, `rust`, and `languages` jobs verified by the `ci` gate) and skips both `rust` and `languages` build/test jobs when changes touch only non-build documentation files (under `docs/`, root documentation files, or top-level `README*`/`*.md`/`docs/` inside `languages/*/`) or the independent `fuzz/` crate; non-doc changes isolated to specific `languages/<lang>/` crates test only those crates without triggering untouched languages or the root `rust` job.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 

@@ -122,7 +122,7 @@ Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）�
 
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
 
-CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、および [ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md) に基づき、`.github/workflows/docs.yml`（`adr` ジョブによる `adr-guard` 検査）と `.github/workflows/ci.yml`（`changes`、`rust`、`languages` の各ジョブと `ci` ゲート）の 2 ワークフローで構成する。
+CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、および [ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md) に基づき、`.github/workflows/docs.yml`（`adr` ジョブによる adr-guard v0.14.0 の検査。[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)）と `.github/workflows/ci.yml`（`changes`、`rust`、`languages` の各ジョブと `ci` ゲート）の 2 ワークフローで構成する。
 `scripts/ci/changed-paths.sh`、`scripts/ci/needs-build.sh`（既定、`--languages`、および `--list`）、`scripts/ci/docs-refs.sh`、および `scripts/ci/gate.sh` により、ビルドやテストの入力として明示されていない文書ファイル（ルートおよび `languages/<lang>/` 配下直下の `README*` と `*.md` や `docs/?*` と `languages/*/docs/?*`）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` の両ジョブをスキップし、`changes` ジョブ内のスクリプトおよび参照検査だけは常に実行する。
 `languages/<lang>/` の非文書ファイルのみを変更した場合は該当言語クレートだけ（`languages/common/` や `scripts/fetch-libpeghs.sh` または `scripts/build-languages.sh` の変更時は `common` と全 6 言語クレート）を `languages` マトリクスで検証して `rust` ジョブを省略する。
 それ以外のルート変更では `rust` ジョブでフォーマット、Clippy、テスト、全 7 つの第 1 級ターゲットの `cargo check` を実行し、触れていない言語クレートは再ビルドせず、[予算一覧](budgets.md)に定めた 300 秒以内で完了する。

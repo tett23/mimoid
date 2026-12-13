@@ -60,7 +60,7 @@ README.ja.md はその日本語訳である。
 git config core.hooksPath .githooks
 ```
 
-pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。
+pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。CI では [adr-guard v0.14.0](https://github.com/tett23/adr-guard/releases/tag/v0.14.0) を使う。
 CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*` や `*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。
 また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
