@@ -93,6 +93,21 @@ clang "$dir/driver.c" "$dir/choose.o" -o "$dir/choose"
 実行時間やコンパイル時間は測定対象に含めていない。
 変換の実装後は、同じ入力とターゲットで基本ブロック数、生成コードサイズ、実行結果を照合し、既存のワークロードで実行時間とコンパイル時間を反復計測する。
 
+## 実装前後の計測を再現する
+
+[計測スクリプト](../../benchmarks/mssa-cfg/measure.sh) は Apple Silicon Mac 上で、二つの release バイナリを交互に実行して IR 数、出力サイズ、コンパイル時間、実行時間を集計する。
+比較には同じ Rust ツールチェーンで `CARGO_INCREMENTAL=0 cargo build --release --locked` を実行して作ったバイナリを使う。
+実行には Node.js と C コンパイラも必要である。
+
+```sh
+sh benchmarks/mssa-cfg/measure.sh /path/to/before/mimoid /path/to/after/mimoid ./mssa-cfg-results
+```
+
+第 3 引数にはまだ存在しないディレクトリを指定する。
+通常モードはコンパイルを 31 ペア、実行時間を 21 ペアと、同一 Node.js プロセスでの補足計測を行う。
+末尾に `--quick` を付けると、コンパイルと実行を 2 ペアずつ行って計測手順と戻り値を確認できる。
+出力ディレクトリの `summary.txt` に集計結果、`raw/` に生ログと生成物、通常モードの `choose-paired.json` に補足計測を保存する。
+
 ## 参考文献
 
 - [P1] mimoid、`cd073b4` の [条件分岐変換と到達可能性探索](../../src/mssa.rs#L2171)、[デッドコード除去](../../src/mssa.rs#L3226)。2026-12-13 参照。
