@@ -11,7 +11,7 @@ README.ja.md はその日本語訳である。
 ## 状態
 
 現在は `Cargo.toml` の外部依存を持たない純粋 Rust 製の組み込み可能なコンパイラバックエンドとして、`mcore-ir v1/v2`（`MCOR`）入力と拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）を第 1 級ターゲット全 7 環境向けにコンパイルできる。
-最適化および実行基盤として、`mCore` と `mSSA` の最適化（DCE、整数算術再結合、およびコンパイラ全体のシンボル ID インターン高速化）、単一バウンスクロージャ統合による自動 CPS とトランポリン変換、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、非ボックス化 `Float64`、ビット演算、拡張文字列演算、可変プリミティブ、`While`、同期例外（`Throw` と `TryCatch`）、決定論的燃料および再帰深さ計量、到達可能コンストラクタ選別 `AbiManifest` とライブラリ出力、組み込みコンパイル/IR/サイズプロファイラ（`--profile`、`--profile-json`）、ならびに複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）を備えている。
+最適化および実行基盤として、`mCore` と `mSSA` の最適化（DCE、制御フローの圧縮、整数算術再結合、およびコンパイラ全体のシンボル ID インターン高速化）、単一バウンスクロージャ統合による自動 CPS とトランポリン変換、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、非ボックス化 `Float64`、ビット演算、拡張文字列演算、可変プリミティブ、`While`、同期例外（`Throw` と `TryCatch`）、決定論的燃料および再帰深さ計量、到達可能コンストラクタ選別 `AbiManifest` とライブラリ出力、組み込みコンパイル/IR/サイズプロファイラ（`--profile`、`--profile-json`）、ならびに複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）を備えている。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
 - [仕様書](docs/specifications.md)

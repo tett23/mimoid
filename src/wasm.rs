@@ -112,7 +112,7 @@ pub fn emit_wasm(program: &SsaProgram, tail_mode: TailCallMode) -> Result<Vec<u8
         tail_call_mode: tail_mode,
         ..CompileOptions::default()
     };
-    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::UnknownUnknown).map(|(b, _)| b)
+    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::UnknownUnknown, None).map(|(b, _)| b)
 }
 
 pub fn emit_wasm_wasip1(
@@ -124,13 +124,22 @@ pub fn emit_wasm_wasip1(
         target: TargetTriple::Wasm32Wasip1,
         ..CompileOptions::default()
     };
-    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::WasiP1).map(|(b, _)| b)
+    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::WasiP1, None).map(|(b, _)| b)
 }
 
 pub fn emit_wasm_with_options(
     program: &SsaProgram,
     opts: &CompileOptions,
     abi: &AbiManifest,
+) -> Result<Vec<u8>, LowerError> {
+    emit_wasm_with_imports(program, opts, abi, None)
+}
+
+pub(crate) fn emit_wasm_with_imports(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    abi: &AbiManifest,
+    host_imports: Option<WasmHostImportCollection>,
 ) -> Result<Vec<u8>, LowerError> {
     let flavor = match opts.target {
         TargetTriple::Wasm32UnknownUnknown => WasmFlavor::UnknownUnknown,
@@ -143,28 +152,42 @@ pub fn emit_wasm_with_options(
         TargetTriple::Wasm32Wasip2 => WasmFlavor::ComponentCore,
         _ => return Err(LowerError::new("not a wasm target")),
     };
-    emit_wasm_with_flavor(program, opts, Some(abi), flavor).map(|(b, _)| b)
+    emit_wasm_with_flavor(program, opts, Some(abi), flavor, host_imports).map(|(b, _)| b)
 }
 
 pub fn emit_wasm_for_component(
     program: &SsaProgram,
     tail_mode: TailCallMode,
 ) -> Result<(Vec<u8>, u32), LowerError> {
+    emit_component_core_with_imports(program, tail_mode, None)
+}
+
+pub(crate) fn emit_component_core_with_imports(
+    program: &SsaProgram,
+    tail_mode: TailCallMode,
+    host_imports: Option<WasmHostImportCollection>,
+) -> Result<(Vec<u8>, u32), LowerError> {
     let opts = CompileOptions {
         tail_call_mode: tail_mode,
         target: TargetTriple::Wasm32Wasip2,
         ..CompileOptions::default()
     };
-    emit_wasm_with_flavor(program, &opts, None, WasmFlavor::ComponentCore)
+    emit_wasm_with_flavor(
+        program,
+        &opts,
+        None,
+        WasmFlavor::ComponentCore,
+        host_imports,
+    )
 }
 
-type WasmHostImportCollection = (
-    Vec<HostImportSpec>,
-    BTreeMap<(String, String), u32>,
-    BTreeMap<String, u32>,
-);
+pub(crate) struct WasmHostImportCollection {
+    imports: Vec<HostImportSpec>,
+    relative_indices: BTreeMap<(String, String), u32>,
+    opaque_type_ids: BTreeMap<String, u32>,
+}
 
-fn collect_wasm_host_imports(
+pub(crate) fn collect_wasm_host_imports(
     program: &SsaProgram,
     default_module: &str,
 ) -> WasmHostImportCollection {
@@ -216,7 +239,11 @@ fn collect_wasm_host_imports(
             }
         }
     }
-    (imports, index_map, opaque_ids)
+    WasmHostImportCollection {
+        imports,
+        relative_indices: index_map,
+        opaque_type_ids: opaque_ids,
+    }
 }
 
 fn emit_wasm_with_flavor(
@@ -224,6 +251,7 @@ fn emit_wasm_with_flavor(
     opts: &CompileOptions,
     abi: Option<&AbiManifest>,
     flavor: WasmFlavor,
+    host_imports: Option<WasmHostImportCollection>,
 ) -> Result<(Vec<u8>, u32), LowerError> {
     let tail_mode = opts.tail_call_mode;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;
@@ -231,8 +259,12 @@ fn emit_wasm_with_flavor(
     let mut out = Vec::new();
     out.extend_from_slice(b"\0asm\x01\x00\x00\x00");
 
-    let (host_imports, host_import_rel, opaque_type_ids) =
-        collect_wasm_host_imports(program, &opts.host_import_module);
+    let WasmHostImportCollection {
+        imports: host_imports,
+        relative_indices: host_import_rel,
+        opaque_type_ids,
+    } = host_imports
+        .unwrap_or_else(|| collect_wasm_host_imports(program, &opts.host_import_module));
     let wasi_import_count: u32 = match flavor {
         WasmFlavor::UnknownUnknown => 0,
         WasmFlavor::WasiP1 => 2,
@@ -4286,7 +4318,12 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         write_u32_leb(&mut b, consume_fn);
     }
 
-    if func.blocks.len() == 1 {
+    if func.blocks.len() == 1
+        && !matches!(
+            func.blocks[0].term,
+            SsaTerm::Br { .. } | SsaTerm::CondBr { .. }
+        )
+    {
         for inst in &func.blocks[0].insts {
             emit_inst(&ctx, &mut b, inst)?;
         }

@@ -657,34 +657,35 @@ fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
     {
         let single = include_str!("../benchmarks/workloads.json");
         let rep50 = workloads_50x_json();
+        // The workload snapshots include the CFG compaction introduced by ADR 0034.
         let ast_cases = [
             (
                 "workloads_1x",
                 single,
                 GoldenExpected {
                     wasm: (
-                        10705,
-                        "a6c8c254a2c6ac14538ce50b952b72cee239d1fee5d4714ed78c72a7d0f5a1ef",
+                        10633,
+                        "ec8b6293a0d298a7777c34521b9fbef39781c6f741d077cdcc7a66f41ca7f943",
                     ),
                     mcore: (
                         13320,
                         "aa5c154f5a99ea6c7bd0958698df4dabb7d4abee043d47e94d92dc4b2bdd7b3b",
                     ),
                     mssa: (
-                        29302,
-                        "0c435eeb92fc11c9f83cdbf0a89ed1f76dc1d0beb3ea7320d06776a7bdf12070",
+                        29128,
+                        "7b7d0295fc29f356d75b90b316e4766548451c39e4b2168c3417cf43e9ae436c",
                     ),
                     abi: (
                         212,
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        16883,
-                        "43a7928e393139f2eb19135c6644fd185251695e7a2d2d083530148763989d5f",
+                        16875,
+                        "3a36cbfea80dfd9b270fa8674122f73bee33602c4c81943dd0e69392bf86eb89",
                     ),
                     x64: (
-                        19992,
-                        "f6698fc78c71c306f0a1266fccc514ee32ec0b69c0696d58f628a6295b215474",
+                        19976,
+                        "911b70e6943dc3328937e623ff882e7fac7236593c6b5b86543badea3f1ca6bb",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -710,28 +711,28 @@ fn adr0031_i1_interned_tables_produce_byte_identical_wasm_and_obj() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        428011,
-                        "4f3f14d1baa07ecef894e0292d9d8c5223be9ec7f03f310ba0a3acdcedca31dc",
+                        424411,
+                        "f9ba3fbe355a1628bf96074c079cee11e683a57b40d6069898e24a8b5e49287b",
                     ),
                     mcore: (
                         683415,
                         "e651645cbfd1d29e4290bcc3cf29d28e1da74e71b11157e1dccef4bf1c5a789a",
                     ),
                     mssa: (
-                        1427587,
-                        "19b1126fa188927f46b75199edc024880ad09b8e73c4035735233ddba46bfd10",
+                        1418887,
+                        "ea2239074250f2fead7d325e9dbb9bcb0887f2cc33063f52dce6c2cfa118d65f",
                     ),
                     abi: (
                         12772,
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        663845,
-                        "c135e61334705e63d595ad99e82f20e1d6ffdf4f0fe11f08a522ea86fb647ea7",
+                        663245,
+                        "995f183a827c39ff5c158f0538bef1d9f66857fcafec18bd7b49914a4b59f631",
                     ),
                     x64: (
-                        769464,
-                        "e65d50b428bd0a9b03fb9e843758c2111db5da6d366e8d8d3a9b3da66056541b",
+                        768312,
+                        "50d02ab3df27247e4bd262afbda7f9a55ddf52f8761864c439bdbe48ba4acc1c",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,
