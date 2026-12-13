@@ -163,6 +163,8 @@ jobs:
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
       - name: Fetch libpeghs
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: sh scripts/fetch-libpeghs.sh
       - name: Check language formatting and Clippy
         if: matrix.os == 'ubuntu-latest'
