@@ -261,8 +261,19 @@ pub enum Expr {
 }
 
 pub fn parse_module_json(json: &str) -> Result<Module, AstError> {
-    let val = parse_json(json).map_err(|e| AstError::new(e.to_string()))?;
-    let decls_val = req_array(&val, "decls")?;
+    let value = parse_json(json).map_err(|e| AstError::new(e.to_string()))?;
+    decode_module(&value)
+}
+
+/// Reads one CBOR-encoded Emet AST and checks that the input ends after it.
+pub fn parse_module_cbor(input: impl std::io::BufRead) -> Result<Module, AstError> {
+    let value = super::cbor::decode(input)?;
+    decode_module(&value)
+        .map_err(|err| AstError::new(format!("invalid Emet AST in CBOR item at byte 0: {err}")))
+}
+
+fn decode_module(value: &JsonValue) -> Result<Module, AstError> {
+    let decls_val = req_array(value, "decls")?;
     let mut decls = Vec::with_capacity(decls_val.len());
     for d in decls_val {
         decls.push(decode_decl(d)?);
