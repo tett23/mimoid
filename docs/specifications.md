@@ -69,6 +69,17 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 変換後の mSSA をコード生成、IR ダンプ、プロファイルに用いる。
 公開 ABI と Wasm のホストインポート一覧は維持する（[ADR 0034](adr/0034-mssa-cfg-compaction.md)）。
 
+CI の比較では、目的とした合成入力での削減と、既存入力での利得を照合した。
+既存入力での効果が限定的だった最適化は、次の理由で破棄した。
+各候補の数値と生ログは [CI 計測と採否](benchmarks/2026-12-13-llvm-optimization-ci.md) に記録した。
+
+- [ADR 0038](adr/0038-mssa-dominator-scoped-cse.md) の支配木 CSE は合成入力の重複を除いたが、入口テーブルの複製を減らした版でも既存入力のコンパイル時間を短縮できなかった。
+- [ADR 0039](adr/0039-mssa-fixed-width-integer-identities.md) の固定幅整数の局所簡約は既存入力の出力を変えず、`choose512` のコンパイル時間が増えた。
+- [ADR 0040](adr/0040-mssa-compose-forwarding-edges.md) の中継辺の引数合成、[ADR 0041](adr/0041-mssa-sink-common-scalar-tails.md) の共通スカラー末尾、[ADR 0043](adr/0043-mssa-dead-control-elimination.md) のデッド制御除去は合成入力で適用できたが、既存入力での削減を確認できなかった。
+- [ADR 0042](adr/0042-mssa-jump-threading-without-cloning.md) のジャンプスレッディングは合成入力の分岐を減らしたが、既存入力の生成物は等しく、`workloads` の Wasm コンパイル時間が増えた。
+- [ADR 0045](adr/0045-native-fallthrough-block-placement.md) の AArch64 ブロック配置は `.text` を 36 B 縮小したが、実行時間の短縮を判別できなかった。
+- [ADR 0047](adr/0047-mssa-sparse-conditional-constant-propagation.md) の SCCP は `showcase` の Wasm を 11 B 縮小したが、標準入力の出力は等しく、`workloads` の Wasm コンパイル時間が増えた。
+
 トランポリン降格とは別に、`lower_to_ssa_profiled` は `collect_reachable_ctors` により `SsaProgram.reachable_ctors` を設定し、`AbiManifest::from_ssa` は `__` で始まる内部名を除外しつつ到達可能なデータコンストラクタのみを `AbiManifest.ctors` へ出力する（[ADR 0029](adr/0029-reachable-abi-manifest-ctors.md)）。
 
 フロントエンドから引き継いだ `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` の各情報はコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` として `CoreFunc` と `CtorInfo` 経由で `mSSA` へ渡される（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
