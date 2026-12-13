@@ -62,6 +62,13 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 この降格では、単一ヒープ確保のバウンスクロージャ生成命令 `SsaInst::MakeBounceClosure`（ヘッダタグ `TAG_TRAMP_MORE`）、末尾呼び出し側ステップ関数 `{callee}__tramp_step`、末尾クロージャ適用側ステップ関数 `__tramp_apply_step_{arity}`、バウンス専用呼出 `SsaInst::ApplyBounce`、完了セル `TAG_TRAMP_DONE`、およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags` と `ApplyClosureStep`）を用いる（[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
+
+最適化を有効にし、燃料計量を無効にしたコンパイルでは、トランポリン降下後に mSSA の制御フローを圧縮する。
+入口から到達不能なブロックを削除し、引数をそのまま転送する空ブロックを除く。
+分岐先の番号が分岐元より大きい無条件分岐は、流入辺が 1 本で、各引数と対応するパラメータの値種別が一致するときに両方のブロックを連結する。
+変換後の mSSA をコード生成、IR ダンプ、プロファイルに用いる。
+公開 ABI と Wasm のホストインポート一覧は維持する（[ADR 0034](adr/0034-mssa-cfg-compaction.md)）。
+
 トランポリン降格とは別に、`lower_to_ssa_profiled` は `collect_reachable_ctors` により `SsaProgram.reachable_ctors` を設定し、`AbiManifest::from_ssa` は `__` で始まる内部名を除外しつつ到達可能なデータコンストラクタのみを `AbiManifest.ctors` へ出力する（[ADR 0029](adr/0029-reachable-abi-manifest-ctors.md)）。
 
 フロントエンドから引き継いだ `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` の各情報はコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` として `CoreFunc` と `CtorInfo` 経由で `mSSA` へ渡される（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。

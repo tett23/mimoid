@@ -1,6 +1,6 @@
 # ADR 0034: mSSA の到達不能ブロック削除と分岐の統合
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

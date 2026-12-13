@@ -198,6 +198,8 @@ impl Default for ResourceLimits {
     }
 }
 
+const DEFAULT_HOST_IMPORT_MODULE: &str = "golem_host";
+
 /// Compilation options for `mimoid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
@@ -221,7 +223,7 @@ impl Default for CompileOptions {
             target: TargetTriple::Wasm32UnknownUnknown,
             emit: EmitKind::Auto,
             limits: ResourceLimits::default(),
-            host_import_module: "golem_host".to_owned(),
+            host_import_module: DEFAULT_HOST_IMPORT_MODULE.to_owned(),
             host_dispatch: HostDispatchMode::ContextTable,
             symbol_prefix: None,
             emit_ir_dumps: true,
@@ -781,6 +783,36 @@ fn compile_frontend_cores_with_profile(
     compile_frontend_core_with_profile(&linked, opts, prof_ctx)
 }
 
+fn prepare_codegen_ir(
+    ssa: &mut mssa::SsaProgram,
+    opts: &CompileOptions,
+    mut timings: Option<&mut PassTimingUs>,
+) -> (AbiManifest, Option<wasm::WasmHostImportCollection>) {
+    let abi = profiler::measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.abi_manifest_us),
+        || AbiManifest::from_ssa(ssa),
+    );
+    if !opts.optimize || opts.limits.metering != MeteringMode::Disabled {
+        return (abi, None);
+    }
+
+    // Preserve imports and opaque type IDs in their original order before removing blocks.
+    let import_module = match opts.target {
+        TargetTriple::Wasm32UnknownUnknown | TargetTriple::Wasm32Wasip1 => {
+            Some(opts.host_import_module.as_str())
+        }
+        TargetTriple::Wasm32Wasip2 => Some(DEFAULT_HOST_IMPORT_MODULE),
+        _ => None,
+    };
+    let wasm_imports = import_module.map(|module| {
+        profiler::measure_slot_us(timings.map(|t| &mut t.backend_codegen_us), || {
+            wasm::collect_wasm_host_imports(ssa, module)
+        })
+    });
+    mssa::compact_cfg(ssa);
+    (abi, wasm_imports)
+}
+
 fn compile_core_program_with_profile(
     program: mcore::CoreProgram,
     opts: &CompileOptions,
@@ -816,6 +848,11 @@ fn compile_core_program_with_profile(
         prof_ctx.as_mut().map(|(_, t)| &mut t.lower_trampolines_us),
         || mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats),
     );
+    let (abi, wasm_imports) = prepare_codegen_ir(
+        &mut ssa,
+        opts,
+        prof_ctx.as_mut().map(|(_, timings)| timings),
+    );
     let mssa_ir = if opts.emit_ir_dumps {
         profiler::measure_slot_us(prof_ctx.as_mut().map(|(_, t)| &mut t.ir_dumps_us), || {
             ssa.to_string()
@@ -823,19 +860,16 @@ fn compile_core_program_with_profile(
     } else {
         String::new()
     };
-    let abi = profiler::measure_slot_us(
-        prof_ctx.as_mut().map(|(_, t)| &mut t.abi_manifest_us),
-        || AbiManifest::from_ssa(&ssa),
-    );
     let profiling_enabled = prof_ctx.is_some();
     let (artifact, native_profile) = profiler::measure_slot_us(
         prof_ctx.as_mut().map(|(_, t)| &mut t.backend_codegen_us),
         || match opts.target {
             TargetTriple::Wasm32UnknownUnknown | TargetTriple::Wasm32Wasip1 => {
-                wasm::emit_wasm_with_options(&ssa, opts, &abi).map(|b| (b, None))
+                wasm::emit_wasm_with_imports(&ssa, opts, &abi, wasm_imports).map(|b| (b, None))
             }
             TargetTriple::Wasm32Wasip2 => {
-                component::emit_component(&ssa, opts.tail_call_mode).map(|b| (b, None))
+                component::emit_component_with_imports(&ssa, opts.tail_call_mode, wasm_imports)
+                    .map(|b| (b, None))
             }
             TargetTriple::Aarch64AppleDarwin
             | TargetTriple::Aarch64UnknownLinuxGnu

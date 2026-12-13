@@ -1,3 +1,6 @@
+mod cfg;
+pub(crate) use cfg::compact_cfg;
+
 use crate::TargetTriple;
 use crate::builtins::{CtorInfo, ValType};
 use crate::mcore::{
