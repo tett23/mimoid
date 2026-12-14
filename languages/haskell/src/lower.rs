@@ -376,6 +376,17 @@ impl LowerCtx {
                 cd.child_rules("ArgType").len()
             };
             let tag = self.register_ctor(&cname, arity);
+            if !fds.is_empty() {
+                let names = fds
+                    .iter()
+                    .flat_map(|fd| fd.child_rules("VarId"))
+                    .map(|v| v.collect_text().trim().to_owned())
+                    .collect();
+                self.shared
+                    .borrow_mut()
+                    .ctor_fields
+                    .insert(cname.clone(), names);
+            }
             // Generate record field selector functions if record syntax is used.
             let mut field_idx = 0usize;
             for fd in fds {
@@ -1647,7 +1658,145 @@ impl LowerCtx {
         }
     }
 
+    /// A simple expression with its record braces: `C {f = e}` builds `C` with the fields
+    /// in declaration order, and `e {f = e'}` rebuilds the value of `e` with `f` replaced
+    /// (ADR 0048).
     fn lower_simple_expr(
+        &mut self,
+        se: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let recs = se.child_rules("RecordBraces");
+        if recs.is_empty() {
+            return self.lower_simple_atom(se, env, scope);
+        }
+        let con = se
+            .child_rule("QName")
+            .map(|q| self.qname(q))
+            .filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()));
+        let (base, updates) = match con {
+            Some(c) => (self.lower_record_con(&c, recs[0], env, scope)?, &recs[1..]),
+            None => (self.lower_simple_atom(se, env, scope)?, &recs[..]),
+        };
+        updates
+            .iter()
+            .try_fold(base, |acc, rb| self.lower_record_update(acc, rb, env, scope))
+    }
+
+    fn field_binds<'n>(&self, rb: &'n CstNode) -> Vec<(String, &'n CstNode)> {
+        rb.child_rules("FieldBind")
+            .into_iter()
+            .filter_map(|fb| {
+                let name = self.resolve_qual(fb.child_rule("QVarId")?.collect_text().trim());
+                Some((name, fb.child_rule("Expr")?))
+            })
+            .collect()
+    }
+
+    fn record_ctor(&self, c: &str) -> Result<(String, u32, Vec<String>), String> {
+        let (cname, tag, arity) = self
+            .lookup_ctor(c)
+            .ok_or_else(|| format!("unknown record constructor '{c}'"))?;
+        let fields = self.shared.borrow().ctor_fields.get(c).cloned();
+        match fields {
+            Some(fs) => Ok((cname, tag, fs)),
+            None if arity == 0 => Ok((cname, tag, Vec::new())),
+            None => Err(format!("constructor '{c}' has no record fields")),
+        }
+    }
+
+    fn lower_record_con(
+        &mut self,
+        c: &str,
+        rb: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let (cname, tag, fields) = self.record_ctor(c)?;
+        let binds = self.field_binds(rb);
+        if let Some((n, _)) = binds.iter().find(|(n, _)| !fields.contains(n)) {
+            return Err(format!("constructor '{c}' has no field '{n}'"));
+        }
+        let args = fields
+            .iter()
+            .map(|f| match binds.iter().find(|(n, _)| n == f) {
+                Some((_, e)) => self.lower_expr(e, env, scope).map(|t| t.expr),
+                None => Ok(hs_error(&format!(
+                    "missing field '{f}' in record construction '{c}'"
+                ))),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(TypedExpr::scalar(make_con(tag, cname, args)))
+    }
+
+    fn lower_record_update(
+        &mut self,
+        base: TypedExpr,
+        rb: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let binds = self.field_binds(rb);
+        let vals = binds
+            .iter()
+            .map(|(n, e)| {
+                let v = self.fresh_name("_ru");
+                self.lower_expr(e, env, scope)
+                    .map(|t| (n.clone(), v, t.expr))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let candidates: Vec<(String, Vec<String>)> = self
+            .shared
+            .borrow()
+            .ctor_fields
+            .iter()
+            .filter(|(_, fs)| vals.iter().all(|(n, _, _)| fs.contains(n)))
+            .map(|(c, fs)| (c.clone(), fs.clone()))
+            .collect();
+        if candidates.is_empty() {
+            let names: Vec<&str> = vals.iter().map(|(n, _, _)| n.as_str()).collect();
+            return Err(format!("no constructor has the fields {names:?}"));
+        }
+        let alts = candidates
+            .iter()
+            .map(|(c, fs)| {
+                let (cname, tag, _) = self.record_ctor(c)?;
+                let binders: Vec<String> = fs.iter().map(|_| self.fresh_name("_rf")).collect();
+                let fields = fs
+                    .iter()
+                    .zip(&binders)
+                    .map(|(f, b)| {
+                        vals.iter()
+                            .find(|(n, _, _)| n == f)
+                            .map_or_else(|| var(b), |(_, v, _)| var(v))
+                    })
+                    .collect();
+                Ok(FrontendAlt {
+                    tag,
+                    ctor_name: cname.clone(),
+                    bindings: binders,
+                    body: make_con(tag, cname, fields),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let sv = self.fresh_name("_rub");
+        let rebuilt = let_in(
+            &sv,
+            base.expr,
+            case_expr(
+                var(&sv),
+                alts,
+                Some(hs_error("no matching field in record update")),
+            ),
+        );
+        Ok(TypedExpr::scalar(vals.into_iter().rev().fold(
+            rebuilt,
+            |acc, (_, v, e)| let_in(v, e, acc),
+        )))
+    }
+
+    fn lower_simple_atom(
         &mut self,
         se: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2998,6 +3147,9 @@ impl LowerCtx {
     }
 
     fn lower_lam_pat(&mut self, lp: &CstNode) -> Result<Pat, String> {
+        if let Some(ap) = lp.child_rule("AsPat") {
+            return self.lower_as_pat(ap);
+        }
         if lp.child_rule("Underscore").is_some() {
             return Ok(Pat::Wild);
         }
@@ -3016,7 +3168,52 @@ impl LowerCtx {
         Ok(Pat::Wild)
     }
 
+    /// `v@p`: binds the matched value to `v` and matches `p` (ADR 0048).
+    fn lower_as_pat(&mut self, ap: &CstNode) -> Result<Pat, String> {
+        let v = ap
+            .child_rule("VarId")
+            .map(|n| n.collect_text().trim().to_owned())
+            .unwrap_or_default();
+        let inner = match ap.child_rule("SimpleExpr") {
+            Some(se) => self.lower_simple_pat(se)?,
+            None => Pat::Wild,
+        };
+        Ok(Pat::As(v, Box::new(inner)))
+    }
+
+    /// `C {f = p}`: the pattern of `C` with `p` at the position of `f` and `_` elsewhere
+    /// (ADR 0048).
+    fn lower_record_pat(&mut self, se: &CstNode, rb: &CstNode) -> Result<Pat, String> {
+        let c = se
+            .child_rule("QName")
+            .map(|q| self.qname(q))
+            .unwrap_or_default();
+        let (cname, tag, fields) = self.record_ctor(&c)?;
+        let binds = self.field_binds(rb);
+        if let Some((n, _)) = binds.iter().find(|(n, _)| !fields.contains(n)) {
+            return Err(format!("constructor '{c}' has no field '{n}'"));
+        }
+        let args = fields
+            .iter()
+            .map(|f| match binds.iter().find(|(n, _)| n == f) {
+                Some((_, e)) => self.lower_pat_node(e),
+                None => Ok(Pat::Wild),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Pat::Con {
+            ctor: cname,
+            tag,
+            args,
+        })
+    }
+
     fn lower_simple_pat(&mut self, se: &CstNode) -> Result<Pat, String> {
+        if let Some(ap) = se.child_rule("AsPat") {
+            return self.lower_as_pat(ap);
+        }
+        if let Some(rb) = se.child_rule("RecordBraces") {
+            return self.lower_record_pat(se, rb);
+        }
         if se.child_rule("Underscore").is_some() {
             return Ok(Pat::Wild);
         }
@@ -4560,6 +4757,11 @@ fn clean_hs_name(qn: &CstNode) -> String {
         return inner.trim().to_owned();
     }
     raw
+}
+
+/// A runtime error, raised as an `ErrorCall` exception.
+fn hs_error(msg: &str) -> FrontendExpr {
+    throw_expr(make_con(TAG_ERROR_CALL, "ErrorCall", vec![str_lit(msg)]))
 }
 
 /// Modules whose qualified names the lowering matches literally (`S.foldl'`), so their
