@@ -1,6 +1,6 @@
 # ADR 0053: 型の分からない位置の値を一様な表現にして、整数をポインタと取り違えない
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

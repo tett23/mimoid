@@ -1,6 +1,6 @@
 # ADR 0009: 循環 LetThunk、テール保持 FBIP 再利用、および Perceus 参照カウント解放
 
-Status: superseded [{"part":"不変条件 I4 における tree_fbip のフリーリストヒット検証","by":["docs/adr/0014-bounded-direct-recursion-with-trampoline-fallback.md"],"kind":"replace"}]
+Status: superseded [{"part":"不変条件 I4 における tree_fbip のフリーリストヒット検証","by":["docs/adr/0014-bounded-direct-recursion-with-trampoline-fallback.md"],"kind":"replace"},{"part":"不変条件 I2 のうち、一般の構築子の ptr_mask は HeapPtr の欄だけにビットを立てるという部分","by":["docs/adr/0053-uniform-representation-for-values-in-untyped-positions.md"],"kind":"replace"}]
 
 ## 文脈
 
