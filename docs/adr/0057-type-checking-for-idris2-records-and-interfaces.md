@@ -1,6 +1,6 @@
 # ADR 0057: 型の検査を言語のフロントエンドの共通の部品にし、Idris 2 の `record` と `interface` を型で下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

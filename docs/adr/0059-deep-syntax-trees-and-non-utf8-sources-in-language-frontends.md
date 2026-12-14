@@ -1,6 +1,6 @@
 # ADR 0059: 言語のフロントエンドで、深い構文木と UTF-8 でないソースを受け付ける
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
