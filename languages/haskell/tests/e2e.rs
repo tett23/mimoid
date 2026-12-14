@@ -772,6 +772,28 @@ main = do
     assert_hs_runs("Adr0048CaseWhere.hs", src, "11\n10\n");
 }
 
+// A2: peg-runtime's Syntax.hs (lines 371 to 403) gives a case alternative its own
+// `where`, and the function a `where` of its own below the `case`.
+#[test]
+fn adr0048_a2_where_of_case_alternative_then_where_of_function() {
+    let src = r#"module Main where
+f :: Int -> Int
+f c = case c of
+  0 -> k
+  n -> go n
+    where
+      go x = x + k
+  where
+    k = 2
+
+main :: IO ()
+main = do
+  print (f 0)
+  print (f 3)
+"#;
+    assert_hs_runs("Adr0048AltWhere.hs", src, "2\n5\n");
+}
+
 #[test]
 fn adr0048_i3_empty_record_pattern_matches_positional_constructor() {
     let src = r#"module Main where

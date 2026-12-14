@@ -148,7 +148,7 @@ FunBind(i :: Int) :: ()
 FunBind <- FunBindAt(_col, i)
 
 FunBindAt(col :: Int, i :: Int) :: ()
-FunBindAt <- LhsExpr(i) FunRhs(col, i) WhereClause(col)? AtEnd(i)
+FunBindAt <- LhsExpr(i) FunRhs(col, i) (&{ _col > col } WhereClause(col))? AtEnd(i)
 
 LhsExpr(i :: Int) :: ()
 LhsExpr <- AppExpr(i) (Cont(i) InfixOp AppExpr(i))*
