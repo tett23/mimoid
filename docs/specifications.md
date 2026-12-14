@@ -146,6 +146,25 @@ Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit stati
 Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
 `sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
 
+Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパーサーと peg-runtime が使う次の構文を読む（[ADR 0048](adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md)）。
+
+- 構築子の引数は、`data` と `newtype` の宣言の行より深く字下げした位置だけで読む。宣言の行と同じか浅い字下げの次の行は、次の宣言である。
+- `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
+- 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
+- 構築子の引数とレコードのフィールドの型は、正格の印 `!` を付けてよい。構築子の引数は構築の前に評価されるので、下ろしは印を捨てる。
+- 型は `forall s.` で量化してよい。量化は型の検査に使わない。
+- レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
+- as パターン `v@p` を読む。
+- `case` の選択肢より浅く字下げした `where` は、`case` を含む関数の `where` として読む。
+
+これらの構文は次のように下ろす。
+
+- 修飾した名前と演算子は、`import` が持ち込んだ修飾（モジュールの名前と `as` の名前）を外した名前に解決する。ただし、下ろしが修飾した名前で照合する `Data.Map`、`Data.Map.Strict`、`Data.Set` の修飾は外さない。
+- レコードの構築は、フィールドを宣言の順に並べた構築子の適用になる。指定しなかったフィールドがあると、構築子の引数は構築の前に評価されるので、構築のときに `ErrorCall` を投げる。更新は、指定したフィールドを全て持つ構築子ごとに値を分解し、そのフィールドだけを差し替えて組み直す。パターンは、指定したフィールドの位置にそのパターンを、他の位置に `_` を置いた構築子のパターンになる。レコードの構文で宣言しなかった構築子には、`C {}` だけを使える。
+- `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
+
+peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
+
 Haskell のフロントエンド（`mimoid-hs`）は、下ろしで解決できない名前をコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 名前は、局所の束縛、そのモジュールの最上位の定義、値の構築子、組み込みの照合、利用者のモジュールの `import` の順に探す。
 どれにも見つからない名前は、関数の呼び出し、値としての参照、演算子、バッククォートの中置のいずれで使っても `unknown function '<名前>'` のエラーになる。
