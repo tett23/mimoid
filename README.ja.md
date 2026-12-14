@@ -30,6 +30,7 @@ README.ja.md はその日本語訳である。
 - [6 言語 E2E スイート（公式ベンチマークと OSS ワークロード）の通過率報告](docs/research/six-language-e2e-pass-rates.md)
 - [Emet の実行とコンパイルおよびフロントエンドのプロファイリング結果と高速化候補](docs/research/emet-and-mimoid-profiler-optimization-candidates.md)
 - [IR 最適化、生成コードサイズ、およびコンパイル速度の計測ベースライン](docs/research/ir-optimization-size-and-compile-speed-baseline.md)
+- [6 言語の人気ライブラリを用いたコンパイル検査](docs/research/six-language-popular-library-compilation-trial.md)
 
 最適化を有効にし、燃料計量を無効にした場合、mSSA のデッド命令除去は作業リストで未使用の命令列を取り除く（[ADR 0044](docs/adr/0044-mssa-worklist-dead-instruction-elimination.md)）。
 

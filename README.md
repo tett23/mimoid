@@ -30,6 +30,7 @@ Design decisions and invariants are recorded in `docs/adr/`, current behavior in
 - [Pass-rate report for the six-language E2E benchmark and OSS workloads](docs/research/six-language-e2e-pass-rates.md) (in Japanese)
 - [Profiler investigation and optimization candidates for Emet and mimoid](docs/research/emet-and-mimoid-profiler-optimization-candidates.md) (in Japanese)
 - [IR optimization, generated code size, and compile-speed baseline](docs/research/ir-optimization-size-and-compile-speed-baseline.md) (in Japanese)
+- [Compilation trial of popular libraries in the six languages](docs/research/six-language-popular-library-compilation-trial.md) (in Japanese)
 
 When optimization is enabled and fuel metering is disabled, mSSA dead-instruction elimination uses a worklist to remove chains of unused instructions. See [ADR 0044](docs/adr/0044-mssa-worklist-dead-instruction-elimination.md).
 
