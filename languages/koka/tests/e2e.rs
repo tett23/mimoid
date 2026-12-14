@@ -437,57 +437,77 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
-    // Recorded before ADR 0051 was implemented.
-    let cases: [(&str, bool, &[&str]); 4] = [
+    // Recorded before ADR 0051 was implemented. ADR 0052 qualifies every top-level function
+    // with the module path (public ones too) and the names the lowering generates with the
+    // module path and the input index (`kokalib__f0__`); the functions and their order are
+    // unchanged. The entry source that imports other files is compiled with them.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+    let cases: [Case; 4] = [
         (
             KOKA_OFFICIAL,
+            &[],
             true,
             &[
-                "tak",
+                "kokaofficial__tak",
                 "kokaofficial__is_safe",
                 "kokaofficial__search_queens",
-                "queens_count",
-                "sieve_sum",
-                "newton_sqrt",
-                "try_test",
+                "kokaofficial__queens_count",
+                "kokaofficial__sieve_sum",
+                "kokaofficial__newton_sqrt",
+                "kokaofficial__try_test",
                 "kokaofficial__eff_program",
-                "test_effects",
+                "kokaofficial__test_effects",
                 "kokaofficial__main",
                 "mimoid_entry",
             ],
         ),
         (
             KOKA_LIB,
+            &[],
             false,
             &[
-                "balance",
+                "kokalib__balance",
                 "kokalib__ins",
-                "rb_insert",
-                "rb_lookup",
-                "rb_fold_sum",
-                "kokalib__loop_152",
-                "run_containers_state",
+                "kokalib__rb_insert",
+                "kokalib__rb_lookup",
+                "kokalib__rb_fold_sum",
+                "kokalib__f0__loop_152",
+                "kokalib__run_containers_state",
             ],
         ),
         (
             KOKA_PARSER,
+            &[],
             false,
             &[
                 "kokaparser__parse_ws",
                 "kokaparser__is_digit",
                 "kokaparser__parse_digits",
-                "parse_factor",
+                "kokaparser__parse_factor",
                 "kokaparser__parse_term_tail",
                 "kokaparser__parse_term",
                 "kokaparser__parse_expr_tail",
                 "kokaparser__parse_expr_go",
-                "eval_expr",
+                "kokaparser__eval_expr",
             ],
         ),
-        (KOKA_MAIN, true, &["kokamain__main", "mimoid_entry"]),
+        (
+            KOKA_MAIN,
+            &[("kokalib.kk", KOKA_LIB), ("kokaparser.kk", KOKA_PARSER)],
+            true,
+            &["kokamain__main", "mimoid_entry"],
+        ),
     ];
-    for (src, is_entry, want) in cases {
-        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    for (src, deps, is_entry, want) in cases {
+        let names = if deps.is_empty() {
+            adr0051_fn_names(src, is_entry)
+        } else {
+            let mut inputs = vec![("adr0051.kk", src)];
+            inputs.extend_from_slice(deps);
+            let mods = compile_all(&inputs).expect("compile");
+            mods[0].funcs.iter().map(|f| f.name.clone()).collect()
+        };
+        assert_eq!(names, want);
     }
 }
 
@@ -751,6 +771,21 @@ fn adr0052_i3_unresolved_constructor_is_reported() {
 }
 
 #[test]
+fn adr0052_i3_unresolved_name_inside_match_arm_is_reported() {
+    adr0052_assert_error(
+        &[("main.kk", "fun main()\n  match 1\n    _ -> println(g(1))\n")],
+        "main.kk:3:18: unresolved name `g`",
+    );
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "fun main()\n  val (a, b) = (1, 2)\n  println(g(a + b))\n",
+        )],
+        "main.kk:3:11: unresolved name `g`",
+    );
+}
+
+#[test]
 fn adr0052_i3_standard_library_imports_are_skipped_but_not_guessed() {
     assert_program_prints(
         &[(
@@ -808,7 +843,7 @@ fn adr0052_i4_order_of_non_entry_inputs_does_not_change_output() {
     for order in orders {
         let mut inputs = vec![("main.kk", main)];
         inputs.extend_from_slice(&order);
-        assert_program_prints(&inputs, "5100\n");
+        assert_program_prints(&inputs, "5101\n");
     }
 }
 
