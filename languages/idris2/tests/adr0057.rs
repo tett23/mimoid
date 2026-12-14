@@ -1,0 +1,174 @@
+//! ADR 0057: type checking of Idris 2 programs, `record`s and `interface`s by type.
+
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_idris2::lower::FRONTEND;
+use mimoid_lang_common::cli::compile_program;
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use std::path::Path;
+
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {
+    let inputs: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &inputs)
+}
+
+fn assert_prints(src: &str, expected: &str) {
+    let mods = compile_all(&[("Main.idr", src)]).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+fn assert_error(src: &str, want: &str) {
+    let err = compile_all(&[("Main.idr", src)]).expect_err("must not compile");
+    assert!(err.contains(want), "want `{want}`, got: {err}");
+}
+
+const SH: &str = "interface Sh a where\n  sh : a -> String\n\nSh Int where\n  sh = show\n\n";
+
+const SH_LIST: &str =
+    "Sh a => Sh (List a) where\n  sh [] = \"\"\n  sh (x :: xs) = sh x ++ sh xs\n\n";
+
+const AB: &str = "record A where\n  constructor MkA\n  name : String\n\nrecord B where\n  constructor MkB\n  name : String\n  size : Int\n\n";
+
+#[test]
+fn adr0057_i1_body_type_against_the_declaration_is_a_mismatch() {
+    assert_error(
+        "module Main\n\nf : Int -> Int\nf x = \"a\"\n\nmain : IO ()\nmain = putStrLn (show (f 1))\n",
+        "4:7: type mismatch",
+    );
+}
+
+#[test]
+fn adr0057_i1_argument_type_against_the_declaration_is_a_mismatch() {
+    assert_error(
+        "module Main\n\nf : Int -> Int\nf x = x\n\nmain : IO ()\nmain = putStrLn (show (f \"a\"))\n",
+        "type mismatch",
+    );
+}
+
+#[test]
+fn adr0057_i2_record_is_a_single_constructor_value() {
+    assert_prints(
+        "module Main\n\nrecord P where\n  constructor MkP\n  x, y : Int\n\nsumP : P -> Int\nsumP (MkP a b) = a + b\n\nmain : IO ()\nmain = do\n  putStrLn (show (MkP 1 2).y)\n  putStrLn (show (sumP (MkP 3 4)))\n",
+        "2\n7\n",
+    );
+}
+
+#[test]
+fn adr0057_i2_record_without_constructor_clause_gets_a_hidden_constructor() {
+    let src = "module Main\n\nrecord Q where\n  qa : Int\n  qb, qc : String\n\nbump : Q -> Q\nbump q = { qa := qa q + 1 } q\n\nmain : IO ()\nmain = putStrLn \"ok\"\n";
+    let mods = compile_all(&[("Main.idr", src)]).expect("compile program");
+    let ctor = mods[0]
+        .ctors
+        .iter()
+        .find(|c| c.name.contains("__mkQ"))
+        .expect("hidden constructor");
+    assert_eq!(ctor.arity, 3);
+    assert_e2e_wasm_and_native(&mods, "ok\n");
+}
+
+#[test]
+fn adr0057_i3_same_named_fields_are_selected_by_type() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{AB}main : IO ()\nmain = do\n  putStrLn (name (MkA \"x\") ++ name (MkB \"y\" 3))\n  let b = MkB \"z\" 4\n  putStrLn (b.name ++ show b.size)\n  putStrLn (B.name b)\n"
+        ),
+        "xy\nz4\nz\n",
+    );
+}
+
+#[test]
+fn adr0057_i3_projection_section_is_selected_by_type() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{AB}names : List B -> List String\nnames bs = map (.name) bs\n\njoin : List String -> String\njoin [] = \"\"\njoin (s :: ss) = s ++ join ss\n\nmain : IO ()\nmain = putStrLn (join (names [MkB \"p\" 1, MkB \"q\" 2]))\n"
+        ),
+        "pq\n",
+    );
+}
+
+#[test]
+fn adr0057_i4_update_replaces_only_the_named_fields() {
+    assert_prints(
+        "module Main\n\nrecord P where\n  constructor MkP\n  x, y : Int\n\nmain : IO ()\nmain = do\n  let p = MkP 1 2\n  let q = { x := 5 } p\n  let r = { y $= (+ 10), x := 7 } p\n  putStrLn (show p.x ++ \" \" ++ show q.x ++ \" \" ++ show q.y)\n  putStrLn (show r.x ++ \" \" ++ show r.y)\n",
+        "1 5 2\n7 12\n",
+    );
+}
+
+#[test]
+fn adr0057_i5_result_only_method_uses_the_inferred_instance() {
+    assert_prints(
+        "module Main\n\ninterface Mon a where\n  neutral : a\n\nMon Int where\n  neutral = 0\n\nMon String where\n  neutral = \"e\"\n\nmain : IO ()\nmain = do\n  putStrLn (show (the Int neutral))\n  putStrLn (the String neutral)\n",
+        "0\ne\n",
+    );
+}
+
+#[test]
+fn adr0057_i5_method_selected_by_the_declared_result_type() {
+    assert_prints(
+        "module Main\n\ninterface Mon a where\n  neutral : a\n\nMon Int where\n  neutral = 41\n\nMon String where\n  neutral = \"s\"\n\nn : Int\nn = neutral + 1\n\ns : String\ns = neutral\n\nmain : IO ()\nmain = putStrLn (show n ++ s)\n",
+        "42s\n",
+    );
+}
+
+#[test]
+fn adr0057_i6_constrained_implementation_resolves_its_context() {
+    assert_prints(
+        &format!("module Main\n\n{SH}{SH_LIST}main : IO ()\nmain = putStrLn (sh [1, 2])\n"),
+        "12\n",
+    );
+}
+
+#[test]
+fn adr0057_i6_constrained_function_receives_the_dictionary() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{SH}{SH_LIST}twice : Sh a => a -> String\ntwice x = sh x ++ sh x\n\nmain : IO ()\nmain = putStrLn (twice [3, 4])\n"
+        ),
+        "3434\n",
+    );
+}
+
+#[test]
+fn adr0057_i6_default_method_and_parent_interface() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{SH}interface Sh a => Desc a where\n  desc : a -> String\n  desc x = \"<\" ++ sh x ++ \">\"\n  tag : a -> String\n\nDesc Int where\n  tag _ = \"int\"\n\nboth : Desc a => a -> String\nboth x = desc x ++ tag x ++ sh x\n\nmain : IO ()\nmain = putStrLn (both 5)\n"
+        ),
+        "<5>int5\n",
+    );
+}
+
+#[test]
+fn adr0057_i7_missing_implementation_is_an_error() {
+    assert_error(
+        &format!("module Main\n\n{SH}main : IO ()\nmain = putStrLn (sh \"a\")\n"),
+        "no implementation of `Sh` for `String`",
+    );
+}
+
+#[test]
+fn adr0057_i7_undetermined_type_of_a_projection_is_an_error() {
+    assert_error(
+        &format!(
+            "module Main\n\n{AB}Pick : Bool -> Type\nPick True = A\nPick False = B\n\nmk : (b : Bool) -> Pick b\nmk True = MkA \"x\"\nmk False = MkB \"y\" 1\n\nmain : IO ()\nmain = putStrLn (name (mk True))\n"
+        ),
+        "cannot determine the type for `name`",
+    );
+}
+
+#[test]
+fn adr0057_i8_named_implementation_is_used_only_when_named() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{SH}[rev] Sh Int where\n  sh x = \"r\"\n\ng : Sh a => a -> String\ng x = sh x\n\nmain : IO ()\nmain = do\n  putStrLn (g @{{rev}} 1)\n  putStrLn (g 1)\n"
+        ),
+        "r\n1\n",
+    );
+}
+
+#[test]
+fn adr0057_i10_implementation_of_another_module_is_a_candidate() {
+    let lib = "module Lib\n\npublic export\ninterface Sh a where\n  sh : a -> String\n\npublic export\nSh Int where\n  sh x = show (x + 0)\n\npublic export\nrecord P where\n  constructor MkP\n  px : Int\n\nexport\ndescribe : Sh a => a -> String\ndescribe x = \"=\" ++ sh x\n";
+    let main = "module Main\n\nimport Lib\n\nmain : IO ()\nmain = do\n  putStrLn (sh 1)\n  putStrLn (describe 2)\n  putStrLn (show (MkP 3).px)\n";
+    let mods = compile_all(&[("Main.idr", main), ("Lib.idr", lib)]).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, "1\n=2\n3\n");
+}

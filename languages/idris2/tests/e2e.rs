@@ -283,7 +283,7 @@ fn adr0051_i1_implementation_is_reported() {
 #[test]
 fn adr0051_i1_interface_default_is_reported() {
     adr0051_assert_unsupported(
-        "interface Sz a where\n  sz : a -> Int\n  sz _ = 0\n",
+        "interface Sz a b | a where\n  sz : a -> b -> Int\n  sz _ _ = 0\n",
         1,
         1,
         "IfaceDecl",
@@ -293,7 +293,7 @@ fn adr0051_i1_interface_default_is_reported() {
 #[test]
 fn adr0051_i1_record_is_reported() {
     adr0051_assert_unsupported(
-        "record P where\n  constructor MkP\n  x : Int\n",
+        "record P where\n  constructor MkP\n  {x : Int}\n",
         1,
         1,
         "RecordDecl",
@@ -323,7 +323,7 @@ fn adr0051_i1_unsupported_inside_mutual_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  x : Int\n",
+        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  {x : Int}\n",
         4,
         1,
         "RecordDecl",
@@ -1144,7 +1144,7 @@ fn adr0056_i3_qualified_reference_finds_the_innermost_namespace() {
 #[test]
 fn adr0056_i1_unsupported_declaration_inside_namespace_is_reported() {
     adr0051_assert_unsupported(
-        "namespace N\n  record P where\n    constructor MkP\n    x : Int\n",
+        "namespace N\n  record P where\n    constructor MkP\n    {x : Int}\n",
         2,
         3,
         "RecordDecl",
