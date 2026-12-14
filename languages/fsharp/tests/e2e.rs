@@ -380,8 +380,10 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
-    // Recorded before ADR 0051 was implemented. The entry source FS_MAIN is compiled with
-    // the files it uses (ADR 0052).
+    // Recorded before ADR 0051 was implemented. ADR 0052 qualifies the names the lowering
+    // generates with the module path and the input index (`FsOfficial__f0__`); the functions
+    // and their order are unchanged. The entry source FS_MAIN is compiled with the files it
+    // uses.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
     let cases: [Case; 4] = [
         (
@@ -390,13 +392,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             true,
             &[
                 "FsOfficial__tak",
-                "FsOfficial__isSafe_4",
-                "FsOfficial__search_16",
+                "FsOfficial__f0__isSafe_4",
+                "FsOfficial__f0__search_16",
                 "FsOfficial__queensCount",
                 "FsOfficial__sieveSum",
                 "FsOfficial__newtonSqrt",
                 "FsOfficial__tryTest",
-                "FsOfficial__main_entry0",
+                "FsOfficial__f0__main_entry0",
                 "FsOfficial__main",
                 "mimoid_entry",
             ],
@@ -432,7 +434,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             FS_MAIN,
             &[("FsLib.fs", FS_LIB), ("FsParser.fs", FS_PARSER)],
             true,
-            &["FsMain__main_entry0", "FsMain__main", "mimoid_entry"],
+            &["FsMain__f0__main_entry0", "FsMain__main", "mimoid_entry"],
         ),
     ];
     for (src, deps, is_entry, want) in cases {
