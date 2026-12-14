@@ -1703,16 +1703,18 @@ impl LowerCtx {
             .collect()
     }
 
+    /// The constructor `c` and its field names. A constructor declared without record
+    /// syntax has unnamed fields, so only `C {}` can use it.
     fn record_ctor(&self, c: &str) -> Result<(String, u32, Vec<String>), String> {
         let (cname, tag, arity) = self
             .lookup_ctor(c)
             .ok_or_else(|| format!("unknown record constructor '{c}'"))?;
         let fields = self.shared.borrow().ctor_fields.get(c).cloned();
-        match fields {
-            Some(fs) => Ok((cname, tag, fs)),
-            None if arity == 0 => Ok((cname, tag, Vec::new())),
-            None => Err(format!("constructor '{c}' has no record fields")),
-        }
+        Ok((
+            cname,
+            tag,
+            fields.unwrap_or_else(|| vec![String::new(); arity]),
+        ))
     }
 
     fn lower_record_con(

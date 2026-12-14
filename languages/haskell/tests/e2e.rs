@@ -430,3 +430,40 @@ fn adr0048_i5_existing_haskell_e2e_unchanged() {
     adr0024_i2_haskell_lazy_fibs_ioref_e2e();
     adr0024_i2_haskell_extensions_state_bits_e2e();
 }
+
+// A2: peg-runtime's Internal.hs puts the `where` of a function below a `case` whose
+// alternatives are indented deeper.
+#[test]
+fn adr0048_a2_where_below_case_belongs_to_function() {
+    let src = r#"module Main where
+f :: Maybe Int -> Int
+f m = case m of
+    Just n -> n + k
+    Nothing -> k
+  where
+    k = 10
+
+main :: IO ()
+main = do
+  print (f (Just 1))
+  print (f Nothing)
+"#;
+    assert_hs_runs("Adr0048CaseWhere.hs", src, "11\n10\n");
+}
+
+#[test]
+fn adr0048_i3_empty_record_pattern_matches_positional_constructor() {
+    let src = r#"module Main where
+data R = A Int Int | B
+
+isA :: R -> Int
+isA A {} = 1
+isA B {} = 0
+
+main :: IO ()
+main = do
+  print (isA (A 1 2))
+  print (isA B)
+"#;
+    assert_hs_runs("Adr0048RecEmpty.hs", src, "1\n0\n");
+}
