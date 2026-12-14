@@ -2,11 +2,13 @@
 
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, if_else,
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
     unescape_string, unit, var,
 };
+use mimoid_lang_common::names::{ModuleInterface, NameEnv};
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -43,15 +45,39 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
     Ok(out.cst.debug_tree(8))
 }
 
+/// The Idris 2 frontend for the two-phase CLI driver (ADR 0052).
+pub const FRONTEND: ModuleFrontend = ModuleFrontend {
+    parse,
+    collect_interface,
+    compile_source,
+    dump_cst,
+};
+
+pub fn parse(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, IDRIS2_TRIVIA)?.cst)
+}
+
+pub fn collect_interface(
+    _path: &Path,
+    _cst: &CstNode,
+    input_index: usize,
+) -> Result<ModuleInterface, String> {
+    Ok(ModuleInterface {
+        input_index,
+        modules: Vec::new(),
+    })
+}
+
 pub fn compile_source(
     path: &Path,
-    source: &str,
+    cst: &CstNode,
+    _input_index: usize,
     is_entry: bool,
+    _env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
-    let cst = grammar()?.parse_cst(source, IDRIS2_TRIVIA)?.cst;
     let mod_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
     let mut ctx = LowerCtx::new(clean_sym(mod_stem));
-    ctx.lower_program(&cst, is_entry)?;
+    ctx.lower_program(cst, is_entry)?;
     Ok(make_module("idris2", ctx.ctors, ctx.funcs))
 }
 
