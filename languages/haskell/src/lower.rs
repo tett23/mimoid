@@ -525,9 +525,11 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
         | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
         | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" => 2,
+        | "shiftRInt" | "bytesGet" | "arrayGet" | "arrayNew" => 2,
+        "bytesSet" | "arraySet" => 3,
         "negInt" | "negDouble" | "absDouble" | "intToDouble" | "truncDouble" | "ord" | "chr"
-        | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO" => 1,
+        | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO" | "bytesLen"
+        | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" => 1,
         _ => return None,
     })
 }
@@ -610,6 +612,10 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "writeIORef" => "_hs_io_writeref",
         "catch" => "_hs_io_catch",
         "throwIO" => "_hs_io_throw",
+        "bytesNew" => "_hs_io_bytesnew",
+        "bytesSet" => "_hs_io_bytesset",
+        "arrayNew" => "_hs_io_arraynew",
+        "arraySet" => "_hs_io_arrayset",
         _ => return None,
     })
 }
@@ -712,6 +718,51 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
             ),
         ),
         simple_fn("_hs_io_throw", false, p("e,w"), throw_expr(force(var("e")))),
+        simple_fn(
+            "_hs_io_bytesnew",
+            false,
+            p("n,w"),
+            prim(PrimOp::BytesNew, vec![unbox(Boxed::Int, var("n"))]),
+        ),
+        simple_fn(
+            "_hs_io_bytesset",
+            false,
+            p("b,i,x,w"),
+            let_in(
+                "_u",
+                prim(
+                    PrimOp::BytesSet,
+                    vec![
+                        force(var("b")),
+                        unbox(Boxed::Int, var("i")),
+                        unbox(Boxed::Int, var("x")),
+                    ],
+                ),
+                unit(),
+            ),
+        ),
+        simple_fn(
+            "_hs_io_arraynew",
+            false,
+            p("n,x,w"),
+            prim(
+                PrimOp::ArrayNew,
+                vec![unbox(Boxed::Int, var("n")), var("x")],
+            ),
+        ),
+        simple_fn(
+            "_hs_io_arrayset",
+            false,
+            p("a,i,x,w"),
+            let_in(
+                "_u",
+                prim(
+                    PrimOp::ArraySet,
+                    vec![force(var("a")), unbox(Boxed::Int, var("i")), var("x")],
+                ),
+                unit(),
+            ),
+        ),
     ]
 }
 
@@ -1060,6 +1111,20 @@ impl Lw<'_> {
                 let t = self.fresh("_seq");
                 let_in(t, force(a), b)
             }
+            "bytesLen" => box_val(Boxed::Int, prim(PrimOp::BytesLen, vec![force(next())])),
+            "bytesGet" => {
+                let b = force(next());
+                let i = unbox(Boxed::Int, next());
+                box_val(Boxed::Int, prim(PrimOp::BytesGet, vec![b, i]))
+            }
+            "arrayLen" => box_val(Boxed::Int, prim(PrimOp::ArrayLen, vec![force(next())])),
+            "arrayGet" => {
+                let a = force(next());
+                let i = unbox(Boxed::Int, next());
+                prim(PrimOp::ArrayGet, vec![a, i])
+            }
+            "runIO" => call_closure(force(next()), vec![unit()]),
+            "unsafeCoerce" => next(),
             _ => return Err(format!("unknown builtin 'prim'{name}'")),
         })
     }
@@ -1370,10 +1435,12 @@ impl Lw<'_> {
             return Ok(box_val(Boxed::Char, int(parse_hs_char(&text(c)))));
         }
         if let Some(s) = lit.child_rule("StrLit") {
-            if self.info.lits.contains_key(&key(lit)) {
-                return Err("unsupported: OverloadedStrings".to_owned());
-            }
-            return Ok(str_list(&str_lit_text(s)));
+            let chars = str_list(&str_lit_text(s));
+            return match self.info.lits.get(&key(lit)).cloned() {
+                Some(LitTy::Dict(d)) => self.method("IsString", "fromString", &d, vec![chars]),
+                Some(_) => Err("internal: a string literal of a numeric type".to_owned()),
+                None => Ok(chars),
+            };
         }
         Err(format!("unsupported literal '{}'", text(lit)))
     }
