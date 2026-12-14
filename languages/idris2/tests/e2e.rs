@@ -243,12 +243,11 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str =
-    "namespace N\n  f : Int -> Int\n  f x = x + 1\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
+const ADR0051_A2_SRC: &str = "parameters (n : Int)\n  f : Int -> Int\n  f x = x + n\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
 
 #[test]
-fn adr0051_i1_namespace_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "NamespaceDecl");
+fn adr0051_i1_unsupported_inside_namespace_is_reported() {
+    adr0051_assert_unsupported("namespace N\n  %runElab foo\n", 2, 3, "RunElabDecl");
 }
 
 #[test]
@@ -314,10 +313,10 @@ fn adr0051_i1_transform_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_inside_mutual_is_reported() {
     adr0051_assert_unsupported(
-        "mutual\n  f : Int -> Int\n  f x = x\n  namespace N\n    g : Int\n    g = 1\n",
+        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    g : Int\n    g = n\n",
         4,
         3,
-        "NamespaceDecl",
+        "ParamDecls",
     );
 }
 
@@ -452,10 +451,10 @@ fn adr0051_i3_first_of_two_unsupported_is_reported() {
         "RunElabDecl",
     );
     adr0051_assert_unsupported(
-        "namespace N\n  g : Int\n  g = 1\n\n%runElab foo\n",
+        "parameters (n : Int)\n  g : Int\n  g = n\n\n%runElab foo\n",
         1,
         1,
-        "NamespaceDecl",
+        "ParamDecls",
     );
 }
 
@@ -477,7 +476,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("NamespaceDecl"),
+        stdout.contains("=== CST") && stdout.contains("ParamDecls"),
         "stdout: {stdout}"
     );
 }
@@ -499,7 +498,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "idris2: {}:1:1: unsupported declaration `NamespaceDecl`",
+        "idris2: {}:1:1: unsupported declaration `ParamDecls`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
