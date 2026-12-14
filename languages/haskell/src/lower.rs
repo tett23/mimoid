@@ -51,7 +51,19 @@ pub fn parse_module(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, HASKELL_TRIVIA)?.cst)
 }
 
+/// Type-checks one source file with the base library modules it imports, then lowers it
+/// (ADR 0049).
 pub fn compile_source(
+    path: &Path,
+    source: &str,
+    is_entry: bool,
+) -> Result<FrontendCoreModule, String> {
+    crate::program::check_program(&[(path.to_path_buf(), source.to_owned())])?;
+    lower_untyped(path, source, is_entry)
+}
+
+/// Lowers one source file without type information.
+pub(crate) fn lower_untyped(
     path: &Path,
     source: &str,
     is_entry: bool,

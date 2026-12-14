@@ -171,16 +171,34 @@ where
     F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String>,
     D: Fn(&str) -> Result<String, String>,
 {
-    if let Err(msg) = run_inner(lang, compile_source, dump_cst_fn) {
+    let per_file = |files: &[(PathBuf, String)]| {
+        files
+            .iter()
+            .enumerate()
+            .map(|(idx, (p, src))| compile_source(p, src, idx == 0))
+            .collect::<Result<Vec<_>, String>>()
+    };
+    run_program_compiler_cli(lang, per_file, dump_cst_fn)
+}
+
+/// Execute the compiler CLI for a language that compiles all its sources together.
+/// `compile_program(files)` gets every input with its source (the first is the entry) and
+/// returns the modules to link.
+pub fn run_program_compiler_cli<G, D>(lang: &str, compile_program: G, dump_cst_fn: D) -> !
+where
+    G: Fn(&[(PathBuf, String)]) -> Result<Vec<FrontendCoreModule>, String>,
+    D: Fn(&str) -> Result<String, String>,
+{
+    if let Err(msg) = run_inner(lang, compile_program, dump_cst_fn) {
         eprintln!("{lang}: {msg}");
         exit(1);
     }
     exit(0);
 }
 
-fn run_inner<F, D>(lang: &str, compile_source: F, dump_cst_fn: D) -> Result<(), String>
+fn run_inner<G, D>(lang: &str, compile_program: G, dump_cst_fn: D) -> Result<(), String>
 where
-    F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String>,
+    G: Fn(&[(PathBuf, String)]) -> Result<Vec<FrontendCoreModule>, String>,
     D: Fn(&str) -> Result<String, String>,
 {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -260,12 +278,15 @@ where
 
     let out_p = out_path.ok_or("missing required -o <output>")?;
 
-    let mut mods = Vec::with_capacity(inputs.len());
-    for (idx, p) in inputs.iter().enumerate() {
-        let src =
-            fs::read_to_string(p).map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        mods.push(compile_source(p, &src, idx == 0)?);
-    }
+    let files = inputs
+        .iter()
+        .map(|p| {
+            fs::read_to_string(p)
+                .map(|src| (p.clone(), src))
+                .map_err(|e| format!("failed to read '{}': {e}", p.display()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mods = compile_program(&files)?;
 
     let linked = if mods.len() == 1 {
         mods.into_iter().next().unwrap()

@@ -123,7 +123,7 @@ pub fn check_program(files: &[(PathBuf, String)]) -> Result<Vec<(String, TypeInf
         } else {
             &l.stem
         });
-        let root = l.root.clone();
+        let root = crate::derive::derived_instances(&l.root)?;
         let m = ModSrc {
             name: l.name.clone(),
             sym: sym.clone(),
@@ -208,4 +208,17 @@ fn collect_fixities(root: &CstNode, fix: &mut crate::types::Fixities) {
             fix.insert(o, (prec, assoc));
         }
     }
+}
+
+/// Type-checks the user sources together, then lowers each of them (the first is the
+/// entry) into the modules to link.
+pub fn compile_program(
+    files: &[(PathBuf, String)],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    check_program(files)?;
+    files
+        .iter()
+        .enumerate()
+        .map(|(idx, (p, src))| crate::lower::lower_untyped(p, src, idx == 0))
+        .collect()
 }

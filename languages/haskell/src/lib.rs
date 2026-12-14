@@ -1,3 +1,4 @@
+pub mod derive;
 pub mod infer;
 pub mod lower;
 pub mod program;

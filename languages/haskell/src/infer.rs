@@ -569,6 +569,9 @@ fn display_ty(t: &Ty) -> String {
 /// Converts type expressions with a map from type variable names to types.
 struct TyConv<'a, 'p> {
     inf: &'a Infer<'p>,
+    /// Nesting of `type_expr`: a `forall` below the top binds its variables to
+    /// `GHC.Exts.Any`, since quantification is not checked (ADR 0048).
+    depth: usize,
     vars: BTreeMap<String, Ty>,
     /// Make a new variable for an unknown name (with `next`), or fail.
     allow_new: bool,
@@ -590,6 +593,31 @@ impl TyConv<'_, '_> {
 
     /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type.
     fn type_expr(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
+        let bound: Vec<String> = match te.child_rule("Forall") {
+            Some(fa) if self.depth > 0 => fa
+                .child_rules("TyParam")
+                .iter()
+                .filter_map(|p| p.child_rule("VarId").map(text))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let saved: Vec<(String, Option<Ty>)> = bound
+            .iter()
+            .map(|v| (v.clone(), self.vars.insert(v.clone(), tcon("GHC.Exts.Any"))))
+            .collect();
+        self.depth += 1;
+        let r = self.type_expr_inner(te);
+        self.depth -= 1;
+        for (v, old) in saved {
+            match old {
+                Some(t) => self.vars.insert(v, t),
+                None => self.vars.remove(&v),
+            };
+        }
+        r
+    }
+
+    fn type_expr_inner(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
         let mut apps: Vec<&CstNode> = Vec::new();
         let mut seps: Vec<String> = Vec::new();
         for c in &te.children {
@@ -1057,6 +1085,7 @@ impl Infer<'_> {
             let pend = std::cell::RefCell::new(&mut pending);
             let mut conv = TyConv {
                 inf: self,
+                depth: 0,
                 vars: BTreeMap::new(),
                 allow_new: true,
                 next: Box::new(|| {
@@ -2074,6 +2103,7 @@ impl Infer<'_> {
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {
             inf: self,
+            depth: 0,
             vars: BTreeMap::new(),
             allow_new: true,
             next: Box::new(|| {
@@ -2673,6 +2703,7 @@ impl<'p> Infer<'p> {
                     .collect();
                 let (_, rhs) = TyConv {
                     inf: self,
+                    depth: 0,
                     vars,
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -2806,6 +2837,7 @@ impl<'p> Infer<'p> {
             {
                 let mut conv = TyConv {
                     inf: self,
+                    depth: 0,
                     vars,
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -2881,6 +2913,7 @@ impl<'p> Infer<'p> {
             Some(ctx) => {
                 let mut conv = TyConv {
                     inf: self,
+                    depth: 0,
                     vars: BTreeMap::from([(tv.clone(), Ty::Gen(0))]),
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
@@ -2898,6 +2931,7 @@ impl<'p> Infer<'p> {
                     let counter = std::cell::Cell::new(1u32);
                     let mut conv = TyConv {
                         inf: self,
+                        depth: 0,
                         vars: BTreeMap::from([(tv.clone(), Ty::Gen(0))]),
                         allow_new: true,
                         next: Box::new(|| {
@@ -2978,6 +3012,7 @@ impl<'p> Infer<'p> {
         let counter = std::cell::Cell::new(0u32);
         let mut conv = TyConv {
             inf: self,
+            depth: 0,
             vars: BTreeMap::new(),
             allow_new: true,
             next: Box::new(|| {

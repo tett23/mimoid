@@ -163,11 +163,13 @@ fn haskell_official_e2e() {
 
 #[test]
 fn haskell_multi_module_e2e() {
-    let m_main = compile_source(Path::new("HsMain.hs"), HS_MAIN, true).expect("compile main");
-    let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
-    let m_parser =
-        compile_source(Path::new("HsParser.hs"), HS_PARSER, false).expect("compile parser");
-    assert_e2e_wasm_and_native(&[m_main, m_lib, m_parser], "575 99\n");
+    let mods = compile_files(&[
+        ("HsMain.hs", HS_MAIN),
+        ("HsLib.hs", HS_LIB),
+        ("HsParser.hs", HS_PARSER),
+    ])
+    .expect("compile program");
+    assert_e2e_wasm_and_native(&mods, "575 99\n");
 }
 
 #[test]
@@ -260,7 +262,13 @@ import Helper
 main :: P.IO ()
 main = P.print (P.noSuchFn 1)
 "#;
-    assert_unknown("QualLibUnknown.hs", src, "P.noSuchFn");
+    let helper = "module Helper where\n\nnoSuchFn :: Int -> Int\nnoSuchFn x = x\n";
+    let err = compile_files(&[("QualLibUnknown.hs", src), ("Helper.hs", helper)])
+        .expect_err("expected a compile error");
+    assert!(
+        err.contains("unknown function 'P.noSuchFn'"),
+        "unexpected error: {err}"
+    );
 }
 
 #[test]
@@ -358,9 +366,8 @@ main :: IO ()
 main = print (runContainersMtl 15)
 "#;
     for (name, main) in [("QMain.hs", qualified), ("OMain.hs", open)] {
-        let m_main = compile_source(Path::new(name), main, true).expect("compile main");
-        let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
-        assert_e2e_wasm_and_native(&[m_main, m_lib], "575\n");
+        let mods = compile_files(&[(name, main), ("HsLib.hs", HS_LIB)]).expect("compile program");
+        assert_e2e_wasm_and_native(&mods, "575\n");
     }
 }
 
@@ -460,6 +467,7 @@ main = print (second (S 1 2))
 fn adr0048_i1_deriving_qualified_class() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (Int, print)
 newtype T = T Int deriving (P.Eq)
 main = print 1
 "#;
@@ -470,6 +478,7 @@ main = print 1
 fn adr0048_i1_qualified_operator_section() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (print)
 f = (P.negate P.. P.negate)
 main = print (f 1)
 "#;
@@ -480,6 +489,7 @@ main = print (f 1)
 fn adr0048_i1_qualified_operator_infix_and_section() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (print)
 g = (P.+ 2)
 main = do
   print (1 P.+ 2)
@@ -618,7 +628,7 @@ import Control.Exception (catch, SomeException)
 
 main :: IO ()
 main = do
-  r <- catch (do { Just n <- return Nothing; print n; return 0 }) (\(_ :: SomeException) -> return 77)
+  r <- catch (do { Just n <- return (Nothing :: Maybe Int); print n; return 0 }) (\(_ :: SomeException) -> return 77)
   print r
 "#;
     assert_hs_runs("Adr0048DoFail.hs", src, "77\n");
@@ -791,4 +801,40 @@ fn adr0049_i1_let_bound_function_is_polymorphic() {
         "module Main where\nmain :: IO ()\nmain = let ident x = x in print (ident (1 :: Int), ident True)\n",
     )])
     .unwrap();
+}
+
+/// Compiles several modules together (ADR 0049: the type check needs every module).
+fn compile_files(
+    files: &[(&str, &str)],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let fs: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(n, s)| (std::path::PathBuf::from(n), (*s).to_owned()))
+        .collect();
+    mimoid_hs::program::compile_program(&fs)
+}
+
+#[test]
+fn adr0049_i1_derived_instances_type_check() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nimport qualified Prelude as P\nimport Prelude (IO, Int, print, (==), compare)\ndata Shape a = Circle a | Rect { w :: a, h :: a } | Empty deriving (P.Eq, P.Ord, P.Show)\nmain :: IO ()\nmain = print (Circle (1 :: Int) == Empty, compare (Rect 1 2) (Rect 1 (3 :: Int)), Rect 1 (2 :: Int))\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_derived_show_needs_field_instance() {
+    assert_type_error(
+        "module Main where\ndata Opaque = Opaque\ndata Box = Box Opaque deriving Show\nmain :: IO ()\nmain = print (Box Opaque)\n",
+        "Show",
+    );
+}
+
+#[test]
+fn adr0049_i1_unsupported_deriving_is_error() {
+    assert_type_error(
+        "module Main where\ndata Box a = Box a deriving Functor\nmain :: IO ()\nmain = return ()\n",
+        "deriving Functor",
+    );
 }
