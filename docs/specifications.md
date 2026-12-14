@@ -163,9 +163,16 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしで解決でき�
 
 `prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
 
+型の推論（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）は、`mimoid_hs::program::check_program` として実装した段階にあり、まだコンパイルに組み込んでいない。
+この関数は、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、取り込みの順に型検査する。
+標準のライブラリのソースは `languages/haskell/lib/` に置き、バイナリに埋め込む。
+推論は Haskell 98 の Hindley-Milner と単一引数の型クラスで、型の不一致、インスタンスの欠落、シグネチャより一般でない定義、数のクラスの既定（`Int`、次に `Double`）で決まらない曖昧な型変数、無限の型をエラーにする。
+
 Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパーサーと peg-runtime が使う次の構文を読む（[ADR 0048](adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md)）。
 
 - 構築子の引数は、`data` と `newtype` の宣言の行より深く字下げした位置だけで読む。宣言の行と同じか浅い字下げの次の行は、次の宣言である。
+- `data`、`newtype`、`type`、`class` の型の引数と `instance` の型も、宣言の行より深く字下げした位置だけで読む。このため、構築子の無い `data T a` の次の行の型の宣言は、次の宣言として読む（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+- 型の位置の `[]` は、リストの型構築子である（`instance Functor []`）。
 - `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
 - 構築子の引数とレコードのフィールドの型は、正格の印 `!` を付けてよい。構築子の引数は構築の前に評価されるので、下ろしは印を捨てる。

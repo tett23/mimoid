@@ -47,6 +47,10 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
     Ok(out.cst.debug_tree(8))
 }
 
+pub fn parse_module(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, HASKELL_TRIVIA)?.cst)
+}
+
 pub fn compile_source(
     path: &Path,
     source: &str,
@@ -280,9 +284,7 @@ impl LowerCtx {
     /// without its qualifier.
     fn builtin_name(&self, raw: &str) -> String {
         match split_qual(raw) {
-            Some((q, name)) if self.lib_quals.contains(q) => {
-                name.to_owned()
-            }
+            Some((q, name)) if self.lib_quals.contains(q) => name.to_owned(),
             _ => raw.to_owned(),
         }
     }
@@ -4871,7 +4873,7 @@ impl LowerCtx {
     }
 }
 
-fn clean_hs_sym(s: &str) -> String {
+pub(crate) fn clean_hs_sym(s: &str) -> String {
     let trimmed = s.trim();
     let mut out = String::with_capacity(trimmed.len() + 4);
     for ch in trimmed.chars() {

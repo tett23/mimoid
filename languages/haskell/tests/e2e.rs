@@ -669,3 +669,126 @@ main = do
 "#;
     assert_hs_runs("Adr0048RecEmpty.hs", src, "1\n0\n");
 }
+
+// ---------------------------------------------------------------------------
+// ADR 0049 I1: type inference over user modules and the base library. The pass is not
+// yet wired into compilation; these tests run it on its own.
+// ---------------------------------------------------------------------------
+
+fn check(files: &[(&str, &str)]) -> Result<(), String> {
+    let fs: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(n, s)| (std::path::PathBuf::from(n), (*s).to_owned()))
+        .collect();
+    mimoid_hs::program::check_program(&fs).map(|_| ())
+}
+
+fn assert_type_error(src: &str, needle: &str) {
+    let err = check(&[("Main.hs", src)]).expect_err("expected a type error");
+    assert!(err.contains(needle), "error {err:?} lacks {needle:?}");
+}
+
+#[test]
+fn adr0049_i1_base_library_type_checks() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nimport Data.IORef\nimport Data.Char\nimport Data.Bits\nimport Control.Monad\nimport Control.Exception\nimport Control.Monad.State.Strict\nimport qualified Data.Map.Strict as M\nimport qualified Data.Set as S\nmain :: IO ()\nmain = return ()\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_existing_programs_type_check() {
+    check(&[("Main.hs", HS_OFFICIAL)]).unwrap();
+    check(&[
+        ("Main.hs", HS_MAIN),
+        ("HsLib.hs", HS_LIB),
+        ("HsParser.hs", HS_PARSER),
+    ])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_pure_is_chosen_by_result_type() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nf :: Int -> Maybe Int\nf x = pure (x + 1)\ng :: Int -> [Int]\ng x = return x\nmain :: IO ()\nmain = do\n  r <- pure (f 1)\n  print (r, g 2)\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_user_class_with_superclass_and_default() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nclass Show a => Pretty a where\n  pretty :: a -> String\n  pretty x = \"<\" ++ show x ++ \">\"\ninstance Pretty Int\ninstance Pretty a => Pretty [a] where\n  pretty xs = concatMap pretty xs\nmain :: IO ()\nmain = putStrLn (pretty [1, 2 :: Int])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_polymorphic_recursion_through_signature() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nlen :: [a] -> Int\nlen [] = 0\nlen (_:xs) = 1 + len xs\nmain :: IO ()\nmain = print (len \"abc\" + len [True])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_mismatch_is_error() {
+    assert_type_error(
+        "module Main where\nmain :: IO ()\nmain = print (1 + True)\n",
+        "Bool",
+    );
+}
+
+#[test]
+fn adr0049_i1_missing_instance_is_error() {
+    assert_type_error(
+        "module Main where\ndata T = T\nmain :: IO ()\nmain = print T\n",
+        "Show",
+    );
+}
+
+#[test]
+fn adr0049_i1_signature_too_general_is_error() {
+    assert_type_error(
+        "module Main where\nf :: a -> a\nf x = x + 1\nmain :: IO ()\nmain = print (f (1 :: Int))\n",
+        "Num",
+    );
+}
+
+#[test]
+fn adr0049_i1_ambiguous_type_is_error() {
+    assert_type_error(
+        "module Main where\nmain :: IO ()\nmain = print []\n",
+        "ambiguous type variable",
+    );
+}
+
+#[test]
+fn adr0049_i1_occurs_check_is_error() {
+    assert_type_error(
+        "module Main where\nf x = x x\nmain :: IO ()\nmain = return ()\n",
+        "infinite",
+    );
+}
+
+#[test]
+fn adr0049_i1_numeric_defaulting_int_then_double() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nmain :: IO ()\nmain = print (2 ^ 10, 1.5 * 2, length [1, 2, 3])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_let_bound_function_is_polymorphic() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nmain :: IO ()\nmain = let ident x = x in print (ident (1 :: Int), ident True)\n",
+    )])
+    .unwrap();
+}
