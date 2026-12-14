@@ -197,3 +197,274 @@ main = do
     let m = compile_source(Path::new("IdrExt.idr"), src, true).expect("compile IdrExt");
     assert_e2e_wasm_and_native(&[m], "57 8 6\n");
 }
+
+// ADR 0051: unsupported declarations are reported, not silently dropped.
+
+fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
+    let err = compile_source(Path::new("Adr0051.idr"), src, true)
+        .expect_err("must report an unsupported declaration");
+    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
+    assert!(err.contains(&want), "want `{want}`, got: {err}");
+}
+
+fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
+    let m = compile_source(Path::new("Adr0051.idr"), src, is_entry).expect("compile");
+    m.funcs.iter().map(|f| f.name.clone()).collect()
+}
+
+fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0051_idris2_{}_{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+const ADR0051_A2_SRC: &str =
+    "namespace N\n  f : Int -> Int\n  f x = x + 1\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
+
+#[test]
+fn adr0051_i1_namespace_is_reported() {
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "NamespaceDecl");
+}
+
+#[test]
+fn adr0051_i1_parameters_is_reported() {
+    adr0051_assert_unsupported(
+        "parameters (n : Int)\n  f : Int -> Int\n  f x = x + n\n",
+        1,
+        1,
+        "ParamDecls",
+    );
+}
+
+#[test]
+fn adr0051_i1_using_is_reported() {
+    adr0051_assert_unsupported(
+        "using (a : Type)\n  f : a -> a\n  f x = x\n",
+        1,
+        1,
+        "UsingDecls",
+    );
+}
+
+#[test]
+fn adr0051_i1_implementation_is_reported() {
+    adr0051_assert_unsupported(
+        "data D = A | B\n\nimplementation Show D where\n  show A = \"A\"\n  show B = \"B\"\n",
+        3,
+        1,
+        "ImplDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_interface_default_is_reported() {
+    adr0051_assert_unsupported(
+        "interface Sz a where\n  sz : a -> Int\n  sz _ = 0\n",
+        1,
+        1,
+        "IfaceDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_record_is_reported() {
+    adr0051_assert_unsupported(
+        "record P where\n  constructor MkP\n  x : Int\n",
+        1,
+        1,
+        "RecordDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_run_elab_is_reported() {
+    adr0051_assert_unsupported("%runElab foo\n", 1, 1, "RunElabDecl");
+}
+
+#[test]
+fn adr0051_i1_transform_is_reported() {
+    adr0051_assert_unsupported("%transform \"t\" f = g\n", 1, 1, "TransformDecl");
+}
+
+#[test]
+fn adr0051_i1_unsupported_inside_mutual_is_reported() {
+    adr0051_assert_unsupported(
+        "mutual\n  f : Int -> Int\n  f x = x\n  namespace N\n    g : Int\n    g = 1\n",
+        4,
+        3,
+        "NamespaceDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_unsupported_after_lowered_is_reported() {
+    adr0051_assert_unsupported(
+        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  x : Int\n",
+        4,
+        1,
+        "RecordDecl",
+    );
+}
+
+#[test]
+fn adr0051_i2_empty_source_is_unchanged() {
+    assert_eq!(adr0051_fn_names("", true), Vec::<String>::new());
+    assert_eq!(adr0051_fn_names("", false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_no_code_only_source_is_unchanged() {
+    let src = "module M\n\nimport Data.List\n\n%default total\n\ninfixl 5 +++\n\ndata D = A | B\n\nf : Int -> Int\n\ninterface Sz a where\n  sz : a -> Int\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_failing_block_is_ok() {
+    let src = "module M\n\nfailing \"Mismatch\"\n  g : Int\n  g = \"a\"\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_existing_e2e_sources_are_unchanged() {
+    // Recorded before ADR 0051 was implemented.
+    let cases: [(&str, bool, &[&str]); 3] = [
+        (
+            LIB_ALG_IDR,
+            false,
+            &[
+                "vdot",
+                "vmapSum",
+                "tak",
+                "ack",
+                "_lam_43",
+                "_rt_LibAlg__foldl",
+                "_rt_LibAlg__sm_insert",
+                "_lam_46",
+                "LibAlg__go_38",
+                "treeMapSum",
+                "_lam_74",
+                "_lam_97",
+                "LibAlg__loop_51",
+                "mutBench",
+                "LibAlg__go_108",
+                "newtonSqrt",
+            ],
+        ),
+        (
+            OFFICIAL_MAIN_IDR,
+            true,
+            &["_lam_5", "Main__main", "mimoid_entry"],
+        ),
+        (
+            PARSER_IDR,
+            true,
+            &[
+                "Main__eval",
+                "Main__goNum_25",
+                "Main__lexAll",
+                "_lam_60",
+                "_rt_Main__term_fn",
+                "_rt_Main__terminal",
+                "Main__pNum",
+                "_lam_64",
+                "_lam_75",
+                "_lam_81",
+                "_lam_85",
+                "_rt_Main__alt_fn",
+                "_rt_Main__alt",
+                "Main__pAtom",
+                "_lam_94",
+                "_lam_100",
+                "_rt_Main__rev",
+                "_rt_Main__many_go",
+                "_rt_Main__many_fn",
+                "_rt_Main__many",
+                "_lam_107",
+                "_rt_Main__foldl",
+                "_lam_109",
+                "_lam_112",
+                "Main__pMul",
+                "_lam_121",
+                "_lam_127",
+                "_lam_134",
+                "_lam_136",
+                "_lam_139",
+                "Main__pAdd",
+                "_rt_Main__unpack",
+                "_lam_142",
+                "_rt_Main__map",
+                "Main__main",
+                "mimoid_entry",
+            ],
+        ),
+    ];
+    for (src, is_entry, want) in cases {
+        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    }
+}
+
+#[test]
+fn adr0051_i3_first_of_two_unsupported_is_reported() {
+    adr0051_assert_unsupported(
+        "%runElab foo\n\nnamespace N\n  g : Int\n  g = 1\n",
+        1,
+        1,
+        "RunElabDecl",
+    );
+    adr0051_assert_unsupported(
+        "namespace N\n  g : Int\n  g = 1\n\n%runElab foo\n",
+        1,
+        1,
+        "NamespaceDecl",
+    );
+}
+
+#[test]
+fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
+    let dir = adr0051_tmp_dir("i4");
+    let src = dir.join("Main.idr");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-idris2"))
+        .arg(&src)
+        .arg("--dump-cst")
+        .output()
+        .expect("run mimoid-idris2");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("=== CST") && stdout.contains("NamespaceDecl"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn adr0051_i5_cli_exits_one_without_output() {
+    let dir = adr0051_tmp_dir("i5");
+    let src = dir.join("Main.idr");
+    let obj = dir.join("main.o");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-idris2"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .args(["--emit", "obj"])
+        .output()
+        .expect("run mimoid-idris2");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!obj.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!(
+        "idris2: {}:1:1: unsupported declaration `NamespaceDecl`",
+        src.display()
+    );
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}

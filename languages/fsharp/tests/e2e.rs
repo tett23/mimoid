@@ -247,3 +247,229 @@ let main _ =
     let m = compile_source(Path::new("FsPipe.fs"), src, true).expect("compile FsPipe");
     assert_e2e_wasm_and_native(&[m], "22\nok\n");
 }
+
+// ADR 0051: unsupported declarations are reported, not silently dropped.
+
+fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
+    let err = compile_source(Path::new("Adr0051.fs"), src, true)
+        .expect_err("must report an unsupported declaration");
+    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
+    assert!(err.contains(&want), "want `{want}`, got: {err}");
+}
+
+fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
+    let m = compile_source(Path::new("Adr0051.fs"), src, is_entry).expect("compile");
+    m.funcs.iter().map(|f| f.name.clone()).collect()
+}
+
+fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0051_fsharp_{}_{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+const ADR0051_A2_SRC: &str = "namespace N\n\nmodule M =\n    let f x = x + 1\n";
+
+#[test]
+fn adr0051_i1_namespace_is_reported() {
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "Namespace");
+}
+
+#[test]
+fn adr0051_i1_headerless_file_is_reported() {
+    adr0051_assert_unsupported("let f x = x + 1\n", 1, 1, "ModuleDeclsAt");
+}
+
+#[test]
+fn adr0051_i1_nested_module_is_reported() {
+    adr0051_assert_unsupported(
+        "module A\n\nmodule B =\n    let f x = x + 1\n",
+        3,
+        1,
+        "ModuleDefn",
+    );
+}
+
+#[test]
+fn adr0051_i1_exception_is_reported() {
+    adr0051_assert_unsupported("module A\n\nexception Boom of int\n", 3, 1, "ExceptionDefn");
+}
+
+#[test]
+fn adr0051_i1_top_do_is_reported() {
+    adr0051_assert_unsupported("module A\n\ndo printfn \"hi\"\n", 3, 1, "SeqItem");
+}
+
+#[test]
+fn adr0051_i1_top_expr_is_reported() {
+    adr0051_assert_unsupported("module A\n\nprintfn \"hi\"\n", 3, 1, "SeqItem");
+}
+
+#[test]
+fn adr0051_i1_type_member_is_reported() {
+    adr0051_assert_unsupported(
+        "module A\n\ntype P =\n    { X: int }\n    member this.Twice = this.X * 2\n",
+        3,
+        6,
+        "TypeDefn",
+    );
+}
+
+#[test]
+fn adr0051_i1_extern_is_reported() {
+    adr0051_assert_unsupported(
+        "module A\n\nextern int puts(string s)\n",
+        3,
+        1,
+        "ExternDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_unreadable_binding_head_is_reported() {
+    adr0051_assert_unsupported("module A\n\nlet () = printfn \"hi\"\n", 3, 5, "Binding");
+}
+
+#[test]
+fn adr0051_i1_unsupported_after_lowered_is_reported() {
+    adr0051_assert_unsupported(
+        "module A\n\nlet f x = x + 1\n\nexception Boom of int\n",
+        5,
+        1,
+        "ExceptionDefn",
+    );
+}
+
+#[test]
+fn adr0051_i2_empty_source_is_unchanged() {
+    assert_eq!(adr0051_fn_names("", true), Vec::<String>::new());
+    assert_eq!(adr0051_fn_names("", false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_no_code_only_source_is_unchanged() {
+    let src = "module A\n\nopen System\n\ntype Num = int\n\ntype Shape =\n    | Circle of int\n    | Square of int\n\ntype IShape =\n    abstract member Area: int\n\nval f : int -> int\n\n#nowarn \"40\"\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_existing_e2e_sources_are_unchanged() {
+    // Recorded before ADR 0051 was implemented.
+    let cases: [(&str, bool, &[&str]); 4] = [
+        (
+            FS_OFFICIAL,
+            true,
+            &[
+                "FsOfficial__tak",
+                "FsOfficial__isSafe_4",
+                "FsOfficial__search_16",
+                "FsOfficial__queensCount",
+                "FsOfficial__sieveSum",
+                "FsOfficial__newtonSqrt",
+                "FsOfficial__tryTest",
+                "FsOfficial__main_entry0",
+                "FsOfficial__main",
+                "mimoid_entry",
+            ],
+        ),
+        (
+            FS_LIB,
+            false,
+            &[
+                "FsLib__makeBlack",
+                "FsLib__balance",
+                "FsLib__ins",
+                "FsLib__insert",
+                "FsLib__lookup",
+                "FsLib__stepState",
+                "FsLib__runContainersState",
+            ],
+        ),
+        (
+            FS_PARSER,
+            false,
+            &[
+                "FsParser__skipWs",
+                "FsParser__parseNat",
+                "FsParser__parseFactor",
+                "FsParser__parseTerm",
+                "FsParser__parseExpr",
+                "FsParser__evalExprStr",
+            ],
+        ),
+        (
+            FS_MAIN,
+            true,
+            &["FsMain__main_entry0", "FsMain__main", "mimoid_entry"],
+        ),
+    ];
+    for (src, is_entry, want) in cases {
+        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    }
+}
+
+#[test]
+fn adr0051_i3_first_of_two_unsupported_is_reported() {
+    adr0051_assert_unsupported(
+        "module A\n\nexception Boom of int\n\nmodule B =\n    let f x = x\n",
+        3,
+        1,
+        "ExceptionDefn",
+    );
+    adr0051_assert_unsupported(
+        "module A\n\nmodule B =\n    let f x = x\n\nexception Boom of int\n",
+        3,
+        1,
+        "ModuleDefn",
+    );
+}
+
+#[test]
+fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
+    let dir = adr0051_tmp_dir("i4");
+    let src = dir.join("N.fs");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-fsharp"))
+        .arg(&src)
+        .arg("--dump-cst")
+        .output()
+        .expect("run mimoid-fsharp");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("=== CST") && stdout.contains("Namespace"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn adr0051_i5_cli_exits_one_without_output() {
+    let dir = adr0051_tmp_dir("i5");
+    let src = dir.join("N.fs");
+    let obj = dir.join("n.o");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-fsharp"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .args(["--emit", "obj"])
+        .output()
+        .expect("run mimoid-fsharp");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!obj.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!(
+        "fsharp: {}:1:1: unsupported declaration `Namespace`",
+        src.display()
+    );
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
