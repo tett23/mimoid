@@ -1,6 +1,6 @@
 # ADR 0056: OCaml、F#、Idris 2、Scala 3 のフロントエンドで、入れ子のモジュールと名前空間を下ろす
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
