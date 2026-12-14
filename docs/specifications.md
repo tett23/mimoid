@@ -146,6 +146,23 @@ Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit stati
 Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
 `sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
 
+Haskell のフロントエンド（`mimoid-hs`）は、下ろしで解決できない名前をコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+名前は、局所の束縛、そのモジュールの最上位の定義、値の構築子、組み込みの照合、利用者のモジュールの `import` の順に探す。
+どれにも見つからない名前は、関数の呼び出し、値としての参照、演算子、バッククォートの中置のいずれで使っても `unknown function '<名前>'` のエラーになる。
+`M.noSuchFn` のような修飾した名前も同じ扱いで、`M` が標準のライブラリのモジュール（`Prelude`、`Numeric`、`Data.`、`Control.`、`System.`、`GHC.`、`Text.`、`Unsafe.`、`Debug.`、`Foreign.` で始まるもの）の別名なら、組み込みの照合に無い名前はエラーになる。
+エラーのとき、`mimoid-hs` は 1 で終わり、実行ファイルも MCOR も書かない。
+
+利用者のモジュールから取り込んだ名前は、`import` の形に応じて解決する。
+`import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の関数として扱う。
+`import qualified M as L` の後の `L.f` は、修飾を外した `f` の公開の関数を呼ぶ。
+取り込んだ名前が実際に公開されているかは、各ファイルを別々に下ろすため検査しない。
+
+組み込みの関数のうち、下ろしが引数の形から誤った値になると分かるものも、コンパイルのエラー（`unsupported argument for '<名前>': String (ADR 0049)` など）にする。
+対象は、リストの関数（`length`、`sum`、`head`、`tail`、`null`、`reverse`、`take`、`drop`、`map`、`filter`、`foldr`、`foldl`、`foldl'`、`zip`、`zipWith`）のリストの位置に文字列か浮動小数点数を渡すことと、`show` と `print` に文字列か浮動小数点数を渡すことである。
+下ろしは型を推論しないため、文字列のリテラルや型の宣言で文字列と分かる値だけを検出する。
+
+`prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。
