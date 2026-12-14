@@ -148,6 +148,8 @@ struct SharedState {
     known_ctors: BTreeMap<String, (String, u32, usize)>,
     eta_cache: BTreeMap<String, String>,
     rt_emitted: BTreeSet<String>,
+    /// Record field names of each constructor, in declaration order (ADR 0048).
+    ctor_fields: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -160,6 +162,9 @@ struct LowerCtx {
     monad_mode: MonadMode,
     exports: Option<BTreeSet<String>>,
     entry_target: Option<String>,
+    /// Import qualifiers (`as` names and module names) whose qualified names resolve to
+    /// the unqualified name (ADR 0048).
+    qual_aliases: BTreeSet<String>,
 }
 
 impl LowerCtx {
@@ -196,6 +201,7 @@ impl LowerCtx {
                 known_ctors,
                 eta_cache: BTreeMap::new(),
                 rt_emitted: BTreeSet::new(),
+                ctor_fields: BTreeMap::new(),
             })),
             fn_sigs: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
@@ -203,6 +209,7 @@ impl LowerCtx {
             monad_mode: MonadMode::Io,
             exports: None,
             entry_target: None,
+            qual_aliases: BTreeSet::new(),
         }
     }
 
@@ -228,6 +235,20 @@ impl LowerCtx {
         } else {
             clean_hs_sym(raw)
         }
+    }
+
+    /// Resolves a qualified name (`P.negate`, `P..`) to the name in the module it is
+    /// qualified with. Every module is linked by unqualified names, so this drops the
+    /// qualifier of an imported module (ADR 0048).
+    fn resolve_qual(&self, raw: &str) -> String {
+        match split_qual(raw) {
+            Some((q, name)) if self.qual_aliases.contains(q) => name.to_owned(),
+            _ => raw.to_owned(),
+        }
+    }
+
+    fn qname(&self, qn: &CstNode) -> String {
+        self.resolve_qual(&clean_hs_name(qn))
     }
 
     fn is_exported(&self, raw: &str) -> bool {
@@ -258,6 +279,11 @@ impl LowerCtx {
             return Ok(());
         };
         let top_decls = blk.child_rules("TopDecl");
+        self.qual_aliases = top_decls
+            .iter()
+            .filter_map(|td| td.child_rule("ImportDecl"))
+            .flat_map(import_qualifiers)
+            .collect();
 
         // Flatten top-level decls + instance method decls.
         let mut all_decls: Vec<&CstNode> = Vec::new();
@@ -823,7 +849,7 @@ impl LowerCtx {
                 if let Some(inner) = txt.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
                     txt = inner.to_owned();
                 }
-                ops.push(txt);
+                ops.push(self.resolve_qual(&txt));
             }
         }
         if ops.is_empty() {
@@ -1073,7 +1099,7 @@ impl LowerCtx {
         if ses.len() == 1 {
             return self.lower_simple_expr(ses[0], env, scope);
         }
-        let head_name = ses[0].child_rule("QName").map(clean_hs_name);
+        let head_name = ses[0].child_rule("QName").map(|q| self.qname(q));
         let mut args = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
             args.push(self.lower_simple_expr(s, env, scope)?);
@@ -1637,7 +1663,7 @@ impl LowerCtx {
             return self.lower_list_expr(le, env, scope);
         }
         if let Some(qn) = se.child_rule("QName") {
-            let raw = clean_hs_name(qn);
+            let raw = self.qname(qn);
             match raw.as_str() {
                 "True" => return Ok(TypedExpr::scalar(bool_lit(true))),
                 "False" | "otherwise" => {
@@ -1744,9 +1770,11 @@ impl LowerCtx {
             })
             .map(|c| {
                 let t = c.collect_text().trim().to_owned();
-                t.strip_prefix('`')
+                let t = t
+                    .strip_prefix('`')
                     .and_then(|s| s.strip_suffix('`'))
-                    .map_or(t.clone(), str::to_owned)
+                    .map_or(t.clone(), str::to_owned);
+                self.resolve_qual(&t)
             });
         if let Some(op) = op_opt {
             let arg = self.lower_expr(es[0], env, scope)?;
@@ -2891,7 +2919,7 @@ impl LowerCtx {
         }
         let head = ses[0]
             .child_rule("QName")
-            .map(clean_hs_name)
+            .map(|q| self.qname(q))
             .unwrap_or_default();
         let mut pats = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
@@ -2960,7 +2988,7 @@ impl LowerCtx {
         }
         let cname = ses[0]
             .child_rule("QName")
-            .map(clean_hs_name)
+            .map(|q| self.qname(q))
             .unwrap_or_default();
         let mut args = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
@@ -2983,7 +3011,7 @@ impl LowerCtx {
             return self.lower_list_pat(le);
         }
         if let Some(qn) = lp.child_rule("QName") {
-            return Ok(self.name_to_pat(&clean_hs_name(qn)));
+            return Ok(self.name_to_pat(&self.qname(qn)));
         }
         Ok(Pat::Wild)
     }
@@ -3002,7 +3030,7 @@ impl LowerCtx {
             return self.lower_list_pat(le);
         }
         if let Some(qn) = se.child_rule("QName") {
-            return Ok(self.name_to_pat(&clean_hs_name(qn)));
+            return Ok(self.name_to_pat(&self.qname(qn)));
         }
         Ok(Pat::Wild)
     }
@@ -4532,6 +4560,46 @@ fn clean_hs_name(qn: &CstNode) -> String {
         return inner.trim().to_owned();
     }
     raw
+}
+
+/// Modules whose qualified names the lowering matches literally (`S.foldl'`), so their
+/// qualifiers are kept.
+const LITERAL_QUALIFIED_MODULES: &[&str] = &["Data.Map", "Data.Map.Strict", "Data.Set"];
+
+/// The qualifiers an import brings into scope: the module name and its `as` name.
+fn import_qualifiers(imp: &CstNode) -> Vec<String> {
+    let ids: Vec<String> = imp
+        .child_rules("ModId")
+        .iter()
+        .map(|m| m.collect_text().trim().to_owned())
+        .collect();
+    match ids.first() {
+        Some(module) if !LITERAL_QUALIFIED_MODULES.contains(&module.as_str()) => ids,
+        _ => Vec::new(),
+    }
+}
+
+/// Splits `M.N.name` (or `M.N.op`) into `("M.N", "name")`; `None` for an unqualified name.
+fn split_qual(raw: &str) -> Option<(&str, &str)> {
+    fn qual_end(raw: &str, start: usize) -> usize {
+        let rest = &raw[start..];
+        let seg = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '\''))
+            .unwrap_or(rest.len());
+        let is_qual_seg = seg > 0
+            && rest.starts_with(|c: char| c.is_ascii_uppercase())
+            && rest[seg..].starts_with('.')
+            && seg + 1 < rest.len();
+        if is_qual_seg {
+            qual_end(raw, start + seg + 1)
+        } else {
+            start
+        }
+    }
+    match qual_end(raw, 0) {
+        0 => None,
+        end => Some((&raw[..end - 1], &raw[end..])),
+    }
 }
 
 fn pat_list_depth(p: &Pat) -> usize {
