@@ -12,7 +12,7 @@ use mimoid_lang_common::ir::{
     rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
@@ -137,17 +137,39 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, OCAML_TRIVIA)?.cst)
 }
 
-/// The module and names one file defines (ADR 0052). Without an `.mli`, every top-level
-/// name is public. Top-level `module U = M` aliases are listed as `NameKind::Module` names
-/// whose symbol is the dotted target path.
+/// The modules and names one file defines (ADR 0052): the file module, then each nested
+/// `module M = struct .. end` as its own entry with its full path (ADR 0056). Without an
+/// `.mli`, every name is public; a signature on a nested module is ignored. `module U = M`
+/// aliases are listed as `NameKind::Module` names whose symbol is the dotted target path.
+/// `include M` is recorded in the entry's `includes`, resolved against the nested modules of
+/// this file from the including module outward; `include struct .. end` is part of the module.
 pub fn collect_interface(
     path: &Path,
     cst: &CstNode,
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
     let module = module_path_from_path(path);
+    let st = cst.child_rule("Structure");
+    let mut nested = BTreeSet::new();
+    nested_module_paths(&module, st, &mut nested);
+    let mut modules = Vec::new();
+    collect_module(&module, st, input_index, &nested, &mut modules);
+    Ok(ModuleInterface {
+        input_index,
+        modules,
+    })
+}
+
+/// Push the entry of the module `module` whose body is `st`, then those of its nested modules.
+fn collect_module(
+    module: &ModulePath,
+    st: Option<&CstNode>,
+    input_index: usize,
+    nested: &BTreeSet<ModulePath>,
+    out: &mut Vec<ModuleEntry>,
+) {
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
-    let items = structure_items(cst);
+    let items = flat_items(st);
     ctx.register_items(&items);
     let functions = ctx.module_fns.iter().map(|(name, &arity)| ExportedName {
         name: name.clone(),
@@ -181,10 +203,36 @@ pub fn collect_interface(
         })
     });
     let names = functions.chain(ctors).chain(aliases).collect();
-    Ok(ModuleInterface {
-        input_index,
-        modules: vec![(module, names)],
-    })
+    let includes = items
+        .iter()
+        .filter_map(|si| plain_module_path(si.child_rule("IncludeStmt")?))
+        .map(|qual| include_target(module, &qual, nested))
+        .collect();
+    out.push(ModuleEntry {
+        includes,
+        ..ModuleEntry::new(module.clone(), names)
+    });
+    for (name, body) in nested_structs(&items) {
+        collect_module(&module.child(&name), body, input_index, nested, out);
+    }
+}
+
+/// Every nested module path under `module` whose body is `st` (ADR 0056).
+fn nested_module_paths(module: &ModulePath, st: Option<&CstNode>, out: &mut BTreeSet<ModulePath>) {
+    for (name, body) in nested_structs(&flat_items(st)) {
+        let path = module.child(&name);
+        nested_module_paths(&path, body, out);
+        out.insert(path);
+    }
+}
+
+/// The module that `include qual` inside `from` names: a nested module of this file, searched
+/// from `from` outward, else the path as written (ADR 0056).
+fn include_target(from: &ModulePath, qual: &[String], nested: &BTreeSet<ModulePath>) -> ModulePath {
+    from.ancestors()
+        .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
+        .find(|p| nested.contains(p))
+        .unwrap_or_else(|| ModulePath(qual.to_vec()))
 }
 
 pub fn compile_source(
@@ -211,15 +259,60 @@ fn module_path_from_path(path: &Path) -> ModulePath {
     ModulePath(vec![name])
 }
 
-fn structure_items(root: &CstNode) -> Vec<&CstNode> {
-    root.child_rule("Structure")
-        .map(|st| {
-            st.child_rules("StructureElement")
-                .into_iter()
-                .filter_map(|se| se.child_rule("StructureItem"))
-                .collect()
-        })
-        .unwrap_or_default()
+/// The `StructureItem`s of a `Structure` (none for an empty one).
+fn items_of(st: Option<&CstNode>) -> Vec<&CstNode> {
+    st.map(|st| {
+        st.child_rules("StructureElement")
+            .into_iter()
+            .filter_map(|se| se.child_rule("StructureItem"))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Like [`items_of`], with the items of `include struct .. end` in place of the include
+/// (ADR 0056).
+fn flat_items(st: Option<&CstNode>) -> Vec<&CstNode> {
+    items_of(st)
+        .into_iter()
+        .flat_map(
+            |si| match si.child_rule("IncludeStmt").and_then(struct_of) {
+                Some(body) => flat_items(body),
+                None => vec![si],
+            },
+        )
+        .collect()
+}
+
+/// The body of `struct .. end` when the `ModuleExpr` child of `node` (a `ModuleBindingBody`
+/// without functor arguments, with or without a signature, or an `IncludeStmt`) is exactly
+/// that: `Some(None)` for an empty structure, `None` for any other module expression.
+fn struct_of(node: &CstNode) -> Option<Option<&CstNode>> {
+    let me = node.child_rule("ModuleExpr")?;
+    let [app] = me.children.as_slice() else {
+        return None;
+    };
+    (app.kind == "ModuleExprApp" && app.has_token("struct")).then(|| app.child_rule("Structure"))
+}
+
+/// The name and body of `module M = struct .. end` (or `module M : S = struct .. end`).
+fn nested_struct(lsi: &CstNode) -> Option<(String, Option<&CstNode>)> {
+    let mb = lsi.child_rule("ModuleBinding")?;
+    let name = mb
+        .child_rule("ModuleName")?
+        .collect_text()
+        .trim()
+        .to_owned();
+    let body = struct_of(mb.child_rule("ModuleBindingBody")?)?;
+    Some((name, body))
+}
+
+/// The nested modules among `items`, in source order.
+fn nested_structs<'a>(items: &[&'a CstNode]) -> Vec<(String, Option<&'a CstNode>)> {
+    items
+        .iter()
+        .filter_map(|si| nested_struct(si.child_rule("LocalStructureItem")?))
+        .collect()
 }
 
 /// `module U = A.B` without functor arguments or a type constraint: `(U, [A, B])`.
@@ -407,7 +500,7 @@ impl LowerCtx {
     fn register_items(&mut self, items: &[&CstNode]) {
         for si in items {
             if let Some(lsi) = si.child_rule("LocalStructureItem") {
-                self.register_local_structure_item(lsi);
+                self.register_local_structure_item(lsi, false);
             } else if let Some(lb) = si.child_rule("LetBindings")
                 && let Some(lbn) = lb.child_rule("LetBindingsNoExt")
             {
@@ -422,10 +515,24 @@ impl LowerCtx {
         let Some(st) = root.child_rule("Structure") else {
             return Ok(());
         };
-        let items = structure_items(root);
-        self.register_items(&items);
-        // Pass 2: lower top-level let bindings; report any other declaration that
-        // produces code as unsupported, in source order (ADR 0051).
+        self.register_items(&flat_items(Some(st)));
+        self.lower_structure(Some(st), is_entry)?;
+        if is_entry
+            && let Some(ref target) = self.entry_target
+            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
+        {
+            self.funcs.push(make_mimoid_entry(target));
+        }
+        Ok(())
+    }
+
+    /// Pass 2 over a registered structure: lower its let bindings, nested modules and
+    /// includes; report any other declaration that produces code as unsupported, in source
+    /// order (ADR 0051).
+    fn lower_structure(&mut self, st: Option<&CstNode>, is_entry: bool) -> Result<(), String> {
+        let Some(st) = st else {
+            return Ok(());
+        };
         for ch in st.children.iter().filter(|c| !c.is_token) {
             match ch.kind.as_str() {
                 "StructureElement" => {
@@ -439,17 +546,50 @@ impl LowerCtx {
                 _ => return Err(unsupported_declaration(ch)),
             }
         }
-        if is_entry
-            && let Some(ref target) = self.entry_target
-            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
-        {
-            self.funcs.push(make_mimoid_entry(target));
-        }
         Ok(())
     }
 
+    /// `module M = struct .. end`: lower the structure as the module `<current>.M` (ADR 0056).
+    /// The names, constructors, `open`s and aliases of the nested module end with it; those of
+    /// the enclosing modules stay visible inside it.
+    fn lower_nested_module(&mut self, name: &str, body: Option<&CstNode>) -> Result<(), String> {
+        let inner = self.module_path.child(name);
+        let saved_path = std::mem::replace(&mut self.module_path, inner);
+        let saved_fns = std::mem::take(&mut self.module_fns);
+        let saved_ctors = self.known_ctors.clone();
+        let saved_opens = self.opens.len();
+        let saved_aliases = self.aliases.clone();
+        self.register_items(&flat_items(body));
+        let res = self.lower_structure(body, false);
+        self.module_path = saved_path;
+        self.module_fns = saved_fns;
+        self.known_ctors = saved_ctors;
+        self.opens.truncate(saved_opens);
+        self.aliases = saved_aliases;
+        res
+    }
+
+    /// `include M` (ADR 0056): the names of an input or nested module come in through the
+    /// name environment; a standard-library module is skipped; any other module is unknown.
+    /// `include struct .. end` is lowered as part of this module. Other module expressions
+    /// (functor applications) are unsupported (ADR 0051).
+    fn lower_include(&mut self, inc: &CstNode, is_entry: bool) -> Result<(), String> {
+        if let Some(body) = struct_of(inc) {
+            return self.lower_structure(body, is_entry);
+        }
+        let Some(path) = plain_module_path(inc) else {
+            return Err(unsupported_declaration(inc));
+        };
+        match self.resolve_module_ref(&path) {
+            Some(_) => Ok(()),
+            None if is_stdlib_module(&path) => Ok(()),
+            None => Err(unknown_module(inc, &path.join("."))),
+        }
+    }
+
     /// Classify one `StructureItem` (ADR 0051).
-    /// Lowered: `let` without an extension. Resolved (ADR 0052): `open M`, `module U = M`.
+    /// Lowered: `let` without an extension, `module M = struct .. end` and `include` (ADR 0056).
+    /// Resolved (ADR 0052): `open M`, `module U = M`.
     /// No-code: `type` (also `+=`), `exception`, `val`, `module type`, `class type`, floating
     /// attributes.
     /// Everything else is an unsupported declaration.
@@ -468,9 +608,10 @@ impl LowerCtx {
                 };
                 match decl.kind.as_str() {
                     "OpenDecl" => self.open_module(decl),
-                    "ModuleBinding" => match module_alias(item) {
-                        Some((name, target)) => self.bind_module_alias(decl, name, &target),
-                        None => Err(unsupported_declaration(decl)),
+                    "ModuleBinding" => match (module_alias(item), nested_struct(item)) {
+                        (Some((name, target)), _) => self.bind_module_alias(decl, name, &target),
+                        (None, Some((name, body))) => self.lower_nested_module(&name, body),
+                        (None, None) => Err(unsupported_declaration(decl)),
                     },
                     "TypeDecls" | "StrTypeExtension" | "StrExceptionDecl" | "SigExceptionDecl"
                     | "ValueDescription" | "ModuleTypeDecl" | "ClassTypeDecls"
@@ -478,11 +619,14 @@ impl LowerCtx {
                     _ => Err(unsupported_declaration(decl)),
                 }
             }
+            "IncludeStmt" => self.lower_include(item, is_entry),
             _ => Err(unsupported_declaration(item)),
         }
     }
 
-    fn register_local_structure_item(&mut self, lsi: &CstNode) {
+    /// Register the types, exceptions and extensions of `lsi`. With `flatten_modules` (a `let
+    /// module` structure), those of a module binding's structure are registered in this module.
+    fn register_local_structure_item(&mut self, lsi: &CstNode, flatten_modules: bool) {
         if let Some(td) = lsi.child_rule("TypeDecls") {
             self.register_type_decls(td);
         }
@@ -510,9 +654,9 @@ impl LowerCtx {
             let cname = ci.collect_text().trim().to_owned();
             self.register_ctor(cname, 1);
         }
-        if let Some(mb) = lsi.child_rule("ModuleBinding") {
+        if flatten_modules && let Some(mb) = lsi.child_rule("ModuleBinding") {
             for inner_lsi in mb.find_all("LocalStructureItem") {
-                self.register_local_structure_item(inner_lsi);
+                self.register_local_structure_item(inner_lsi, true);
             }
         }
     }
@@ -630,8 +774,9 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Resolve the qualifier `M` of `M.x`: a module path among the inputs, then an alias,
-    /// then a path relative to an opened module, latest `open` first (ADR 0052).
+    /// Resolve the qualifier `M` of `M.x`: a nested module, searched from the current module
+    /// outward (ADR 0056), then a module path among the inputs, then an alias, then a path
+    /// relative to an opened module, latest `open` first (ADR 0052).
     fn resolve_module_ref(&self, qual: &[String]) -> Option<ModRef> {
         let classify = |p: ModulePath| -> Option<ModRef> {
             if p == self.module_path {
@@ -643,6 +788,9 @@ impl LowerCtx {
             }
         };
         let (first, rest) = qual.split_first()?;
+        if let Some(p) = self.env.find_nested_module(&self.module_path, qual) {
+            return classify(p);
+        }
         if let Some(r) = classify(ModulePath(qual.to_vec())) {
             return Some(r);
         }
@@ -682,30 +830,36 @@ impl LowerCtx {
     }
 
     /// Resolve a function or value reference that is not a local variable: this module, then
-    /// opened modules, latest first; a qualified path through its module (ADR 0052).
-    /// Returns `(symbol, arity)`.
+    /// the enclosing modules outward (ADR 0056), then opened modules, latest first; a qualified
+    /// path through its module (ADR 0052). Names that `include` brings in come from the name
+    /// environment. Returns `(symbol, arity)`.
     fn resolve_value(&self, path: &[String]) -> Option<(String, usize)> {
         let (name, qual) = path.split_last()?;
-        let foreign = |m: &ModulePath| {
-            let n = self.env.lookup_public_kind(m, name, |k| {
-                matches!(k, NameKind::Function { .. } | NameKind::Value)
-            })?;
+        let is_value = |k: &NameKind| matches!(k, NameKind::Function { .. } | NameKind::Value);
+        let pair = |n: &ExportedName| {
             let arity = match n.kind {
                 NameKind::Function { arity } => arity,
                 _ => 0,
             };
-            Some((n.symbol.clone(), arity))
+            (n.symbol.clone(), arity)
         };
-        let own = || {
+        let foreign = |m: &ModulePath| self.env.lookup_public_kind(m, name, is_value).map(pair);
+        let current = || {
             self.module_fns
                 .get(name)
                 .map(|&arity| (self.top_sym(name), arity))
         };
         if qual.is_empty() {
-            return own().or_else(|| self.opens.iter().rev().find_map(foreign));
+            return current()
+                .or_else(|| {
+                    self.env
+                        .lookup_in_chain(&self.module_path, name, is_value)
+                        .map(|(_, n)| pair(n))
+                })
+                .or_else(|| self.opens.iter().rev().find_map(foreign));
         }
         match self.resolve_module_ref(qual)? {
-            ModRef::Own => own(),
+            ModRef::Own => current().or_else(|| foreign(&self.module_path)),
             ModRef::Input(m) => foreign(&m),
         }
     }
@@ -728,14 +882,24 @@ impl LowerCtx {
                 _ => None,
             }
         };
+        let is_ctor = |k: &NameKind| matches!(k, NameKind::Constructor { .. });
         let found = if qual.is_empty() {
             self.known_ctors
                 .get(name)
                 .cloned()
+                .or_else(|| {
+                    let (m, _) = self.env.lookup_in_chain(&self.module_path, name, is_ctor)?;
+                    foreign(&m)
+                })
                 .or_else(|| self.opens.iter().rev().find_map(foreign))
         } else {
             match self.resolve_module_ref(qual) {
-                Some(ModRef::Own) => self.known_ctors.get(name).cloned(),
+                Some(ModRef::Own) => self
+                    .known_ctors
+                    .get(name)
+                    .filter(|(sym, _, _)| *sym == self.top_sym(name))
+                    .cloned()
+                    .or_else(|| foreign(&self.module_path)),
                 Some(ModRef::Input(m)) => foreign(&m),
                 None => None,
             }
@@ -756,8 +920,10 @@ impl LowerCtx {
 
     /// The last step for an unqualified constructor (ADR 0054): the one public constructor
     /// of that name among all inputs; two or more are an `ambiguous constructor` error that
-    /// lists the modules in name order, none is an `unresolved name` error.
+    /// lists the modules in name order, none is an `unresolved name` error. A constructor that
+    /// `include` re-exports under another module counts once (ADR 0056).
     fn unique_ctor(&self, cl: &CstNode, name: &str) -> Result<(String, u32, usize), String> {
+        let mut seen = BTreeSet::new();
         let found: Vec<_> = self
             .env
             .constructors_named(name)
@@ -767,6 +933,7 @@ impl LowerCtx {
                 NameKind::Constructor { tag, arity } => Some((m, (n.symbol.clone(), tag, arity))),
                 _ => None,
             })
+            .filter(|(_, (sym, _, _))| seen.insert(sym.clone()))
             .collect();
         match found.as_slice() {
             [] => Err(unresolved_name(cl)),
@@ -1756,7 +1923,7 @@ impl LowerCtx {
             match module_alias(lsi) {
                 Some((name, target)) => self.bind_module_alias(mb, name, &target)?,
                 None => {
-                    self.register_local_structure_item(lsi);
+                    self.register_local_structure_item(lsi, true);
                     if let Some(name) = mb.child_rule("ModuleName") {
                         self.aliases.insert(
                             name.collect_text().trim().to_owned(),
@@ -1766,7 +1933,7 @@ impl LowerCtx {
                 }
             }
         } else {
-            self.register_local_structure_item(lsi);
+            self.register_local_structure_item(lsi, true);
         }
         let res = self.lower_seq_expr(body_seq, env, scope);
         self.opens.truncate(saved_opens);
