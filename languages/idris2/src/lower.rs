@@ -9,7 +9,7 @@ use mimoid_lang_common::ir::{
     unescape_string, unit, var,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
@@ -150,7 +150,7 @@ pub fn collect_interface(
     let names = functions.chain(ctors).chain(reexports).collect();
     Ok(ModuleInterface {
         input_index,
-        modules: vec![(module, names)],
+        modules: vec![ModuleEntry::new(module, names)],
     })
 }
 
@@ -438,6 +438,7 @@ impl LowerCtx {
             if self.names.has_module(&imp.path) {
                 add(&mut scope, &imp.path, qualifier);
                 let reexports: Vec<ModulePath> = self.names.modules[&imp.path]
+                    .names
                     .iter()
                     .filter(|n| n.public && matches!(n.kind, NameKind::Module))
                     .map(|n| ModulePath::from_dotted(&n.symbol))

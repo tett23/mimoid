@@ -9,7 +9,7 @@ use mimoid_lang_common::ir::{
     try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
@@ -147,7 +147,7 @@ pub fn collect_interface(
     let names = functions.chain(ctors).collect();
     Ok(ModuleInterface {
         input_index,
-        modules: vec![(module, names)],
+        modules: vec![ModuleEntry::new(module, names)],
     })
 }
 

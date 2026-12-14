@@ -2,7 +2,7 @@
 
 use mimoid_lang_common::ir::Fresh;
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, Pos, Span, unknown_module, unresolved_name};
@@ -99,11 +99,14 @@ fn adr0052_unknown_module_message_has_line_column_and_name() {
 fn adr0052_name_env_merges_interfaces_and_looks_up_names() {
     let a = ModuleInterface {
         input_index: 1,
-        modules: vec![(ModulePath::from_dotted("A"), vec![fname("f", "A")])],
+        modules: vec![ModuleEntry::new(
+            ModulePath::from_dotted("A"),
+            vec![fname("f", "A")],
+        )],
     };
     let b = ModuleInterface {
         input_index: 2,
-        modules: vec![(
+        modules: vec![ModuleEntry::new(
             ModulePath::from_dotted("B"),
             vec![
                 fname("f", "B"),
@@ -139,11 +142,17 @@ fn adr0052_name_env_merges_interfaces_and_looks_up_names() {
 fn adr0052_i4_name_env_does_not_depend_on_interface_order() {
     let a = ModuleInterface {
         input_index: 1,
-        modules: vec![(ModulePath::from_dotted("A"), vec![fname("f", "A")])],
+        modules: vec![ModuleEntry::new(
+            ModulePath::from_dotted("A"),
+            vec![fname("f", "A")],
+        )],
     };
     let b = ModuleInterface {
         input_index: 2,
-        modules: vec![(ModulePath::from_dotted("B"), vec![fname("f", "B")])],
+        modules: vec![ModuleEntry::new(
+            ModulePath::from_dotted("B"),
+            vec![fname("f", "B")],
+        )],
     };
     assert_eq!(
         NameEnv::from_interfaces(&[a.clone(), b.clone()]),

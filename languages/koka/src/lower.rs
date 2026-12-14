@@ -11,7 +11,7 @@ use mimoid_lang_common::ir::{
     simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{
@@ -207,7 +207,7 @@ pub fn collect_interface(
     let names = declared_names(cst, &module);
     Ok(ModuleInterface {
         input_index,
-        modules: vec![(module, names)],
+        modules: vec![ModuleEntry::new(module, names)],
     })
 }
 

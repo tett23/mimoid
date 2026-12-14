@@ -9,7 +9,7 @@ use mimoid_lang_common::ir::{
     str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
@@ -106,7 +106,10 @@ pub fn collect_interface(
 ) -> Result<ModuleInterface, String> {
     Ok(ModuleInterface {
         input_index,
-        modules: interface_modules(cst),
+        modules: interface_modules(cst)
+            .into_iter()
+            .map(|(path, names)| ModuleEntry::new(path, names))
+            .collect(),
     })
 }
 
@@ -811,6 +814,7 @@ impl LowerCtx {
         self.env
             .modules
             .get(path)?
+            .names
             .iter()
             .find(|n| {
                 n.name == name
