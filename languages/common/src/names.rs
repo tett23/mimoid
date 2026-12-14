@@ -121,6 +121,20 @@ impl NameEnv {
         self.find(path, name, |n| n.public && pred(&n.kind))
     }
 
+    /// Every constructor named `name`, from all modules, in module-name order (ADR 0054).
+    #[must_use]
+    pub fn constructors_named(&self, name: &str) -> Vec<(&ModulePath, &ExportedName)> {
+        self.modules
+            .iter()
+            .flat_map(|(path, names)| {
+                names
+                    .iter()
+                    .filter(move |n| n.name == name && is_constructor(n))
+                    .map(move |n| (path, n))
+            })
+            .collect()
+    }
+
     fn find(
         &self,
         path: &ModulePath,

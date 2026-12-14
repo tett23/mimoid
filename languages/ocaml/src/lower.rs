@@ -745,9 +745,42 @@ impl LowerCtx {
             "Some" => Some(("Some".to_owned(), TAG_SOME, 1)),
             _ => None,
         };
-        let (sym, tag, arity) = found.or_else(builtin).ok_or_else(|| unresolved_name(cl))?;
+        let (sym, tag, arity) = match found.or_else(builtin) {
+            Some(r) => r,
+            None if qual.is_empty() => self.unique_ctor(cl, name)?,
+            None => return Err(unresolved_name(cl)),
+        };
         self.ctors.register_fixed(sym.clone(), tag, arity);
         Ok((sym, tag, arity))
+    }
+
+    /// The last step for an unqualified constructor (ADR 0054): the one public constructor
+    /// of that name among all inputs; two or more are an `ambiguous constructor` error that
+    /// lists the modules in name order, none is an `unresolved name` error.
+    fn unique_ctor(&self, cl: &CstNode, name: &str) -> Result<(String, u32, usize), String> {
+        let found: Vec<_> = self
+            .env
+            .constructors_named(name)
+            .into_iter()
+            .filter(|(_, n)| n.public)
+            .filter_map(|(m, n)| match n.kind {
+                NameKind::Constructor { tag, arity } => Some((m, (n.symbol.clone(), tag, arity))),
+                _ => None,
+            })
+            .collect();
+        match found.as_slice() {
+            [] => Err(unresolved_name(cl)),
+            [(_, r)] => Ok(r.clone()),
+            many => Err(format!(
+                "{}:{}: ambiguous constructor `{name}` (candidates: {})",
+                cl.span.start.line,
+                cl.span.start.column,
+                many.iter()
+                    .map(|(m, _)| format!("`{}`", m.dotted()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     fn lower_top_let_bindings(&mut self, lbn: &CstNode, is_entry: bool) -> Result<(), String> {
