@@ -999,3 +999,110 @@ fn adr0052_i6_later_open_shadows_earlier_open() {
         "41\n",
     );
 }
+
+// ADR 0054: unqualified constructors of other modules resolve when the name is unique.
+
+const ADR0054_LEAF_A: &str = "type t = Leaf of int\nlet get = function Leaf x -> x\n";
+const ADR0054_LEAF_B: &str = "type u = Leaf of int\nlet get = function Leaf x -> x * 100\n";
+
+#[test]
+fn adr0054_i1_unique_constructor_resolves_without_qualification() {
+    assert_program_prints(
+        &[("main_ml.ml", MAIN_ML), ("lib_ml.ml", LIB_ML)],
+        "15 22 83 57 199\n",
+    );
+    // Patterns use the same step.
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "let () = print_int (match A.make 7 with Leaf x -> x); print_newline ()\n",
+            ),
+            ("a.ml", "type t = Leaf of int\nlet make x = Leaf x\n"),
+        ],
+        "7\n",
+    );
+}
+
+#[test]
+fn adr0054_i2_constructor_in_two_modules_is_ambiguous() {
+    let err = compile_all(&[
+        ("main.ml", "let () = print_int (A.get (Leaf 1))\n"),
+        ("b.ml", ADR0054_LEAF_B),
+        ("a.ml", ADR0054_LEAF_A),
+    ])
+    .expect_err("must be rejected");
+    assert!(
+        err.contains("main.ml:1:28: ambiguous constructor `Leaf`"),
+        "got: {err}"
+    );
+    let (a, b) = (err.find("`A`"), err.find("`B`"));
+    assert!(
+        a.is_some() && b.is_some() && a < b,
+        "candidates in name order: {err}"
+    );
+}
+
+#[test]
+fn adr0054_i3_opened_module_constructor_wins() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open A\nlet () = print_int (A.get (Leaf 5)); print_newline ()\n",
+            ),
+            ("a.ml", ADR0054_LEAF_A),
+            ("b.ml", ADR0054_LEAF_B),
+        ],
+        "5\n",
+    );
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open B\nlet () = print_int (B.get (Leaf 5)); print_newline ()\n",
+            ),
+            ("a.ml", ADR0054_LEAF_A),
+            ("b.ml", ADR0054_LEAF_B),
+        ],
+        "500\n",
+    );
+}
+
+#[test]
+fn adr0054_i1_constructor_in_no_module_is_unresolved() {
+    adr0052_assert_error(
+        &[
+            ("main.ml", "let () = print_int (A.f (Leaf 1))\n"),
+            ("a.ml", "let f x = 1\n"),
+        ],
+        "main.ml:1:26: unresolved name `Leaf`",
+    );
+}
+
+#[test]
+fn adr0054_i4_unqualified_function_of_another_module_is_unresolved() {
+    adr0052_assert_error(
+        &[
+            ("main.ml", "let () = print_int (sum_tree (Lib_ml.Leaf 1))\n"),
+            ("lib_ml.ml", LIB_ML),
+        ],
+        "main.ml:1:21: unresolved name `sum_tree`",
+    );
+}
+
+#[test]
+fn adr0054_i5_order_of_non_entry_inputs_does_not_matter() {
+    let main = (
+        "main.ml",
+        "let () = print_int (B.get (Leaf 3) + A.n); print_newline ()\n",
+    );
+    let a = ("a.ml", "let n = 1\n");
+    let b = ("b.ml", ADR0054_LEAF_B);
+    assert_program_prints(&[main, a, b], "301\n");
+    assert_program_prints(&[main, b, a], "301\n");
+    let amb = ("main.ml", "let () = print_int (A.get (Leaf 1))\n");
+    let e1 = compile_all(&[amb, ("a.ml", ADR0054_LEAF_A), b]).expect_err("ambiguous");
+    let e2 = compile_all(&[amb, b, ("a.ml", ADR0054_LEAF_A)]).expect_err("ambiguous");
+    assert_eq!(e1, e2);
+}
