@@ -15,6 +15,36 @@ static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both produce `expected_stdout`.
 pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, false);
+    let wasm_stdout = String::from_utf8(wasm_stdout).expect("utf8 wasm stdout");
+    let native_stdout = String::from_utf8(native_stdout).expect("utf8 native stdout");
+    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
+    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+}
+
+/// Like [`assert_e2e_wasm_and_native`], comparing the raw stdout bytes, which need not be
+/// UTF-8 (ADR 0059).
+pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_stdout: &[u8]) {
+    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, true);
+    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
+    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+}
+
+/// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
+/// writes string bytes as they are instead of decoding them as UTF-8.
+fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
+    // The compiler recurses on deep expressions; give it the stack the CLI gives it.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes))
+            .expect("spawn e2e thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn compile_and_run(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
     let linked = if mods.len() == 1 {
         mods[0].clone()
     } else {
@@ -41,6 +71,11 @@ pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: 
     let js_path = tmp.join("run.mjs");
     fs::write(&wasm_path, &wasm_out.artifact).expect("write wasm");
     let wasm_lit = format!("{:?}", wasm_path.to_string_lossy());
+    let decode = if raw_bytes {
+        "new Uint8Array(mem.buffer, p + 16, len).slice()"
+    } else {
+        "dec.decode(new Uint8Array(mem.buffer, p + 16, len))"
+    };
     let js_src = format!(
         r#"import fs from 'node:fs';
 const bytes = fs.readFileSync({wasm_lit});
@@ -51,7 +86,7 @@ function readStr(ptrBig) {{
   if (!p) return "";
   const dv = new DataView(mem.buffer);
   const len = dv.getUint32(p + 8, true);
-  return dec.decode(new Uint8Array(mem.buffer, p + 16, len));
+  return {decode};
 }}
 const imports = {{
   golem_host: {{
@@ -76,7 +111,7 @@ instance.exports['mimoid_entry']();
         "node wasm execution failed: stderr={}",
         String::from_utf8_lossy(&wasm_res.stderr)
     );
-    let wasm_stdout = String::from_utf8(wasm_res.stdout).expect("utf8 wasm stdout");
+    let wasm_stdout = wasm_res.stdout;
 
     let native_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         TargetTriple::Aarch64AppleDarwin
@@ -94,9 +129,6 @@ instance.exports['mimoid_entry']();
         "native execution failed: stderr={}",
         String::from_utf8_lossy(&native_res.stderr)
     );
-    let native_stdout = String::from_utf8(native_res.stdout).expect("utf8 native stdout");
     let _ = fs::remove_dir_all(&tmp);
-
-    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
-    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+    (wasm_stdout, native_res.stdout)
 }
