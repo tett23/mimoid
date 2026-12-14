@@ -39,16 +39,9 @@ struct Loaded {
     is_lib: bool,
 }
 
-fn module_name(root: &CstNode, stem: &str) -> String {
+fn module_name(root: &CstNode) -> String {
     root.child_rule("ModId")
-        .map(|m| m.collect_text().trim().to_owned())
-        .unwrap_or_else(|| {
-            if stem.is_empty() {
-                "Main".to_owned()
-            } else {
-                "Main".to_owned()
-            }
-        })
+        .map_or_else(|| "Main".to_owned(), |m| m.collect_text().trim().to_owned())
 }
 
 fn has_pragma(src: &str, ext: &str) -> bool {
@@ -60,19 +53,38 @@ fn has_pragma(src: &str, ext: &str) -> bool {
         .any(|l| l.contains("LANGUAGE") && l.contains(ext))
 }
 
+/// A module after type inference: the CST with its derived instances, and what
+/// inference recorded on it.
+pub struct Analyzed {
+    pub name: String,
+    pub sym: String,
+    pub is_lib: bool,
+    pub is_entry: bool,
+    pub root: CstNode,
+    pub info: TypeInfo,
+}
+
 /// Type-checks the user sources with the base library modules they import, in import
 /// order, and returns the inference results of each module.
 pub fn check_program(files: &[(PathBuf, String)]) -> Result<Vec<(String, TypeInfo)>, String> {
+    let (_, mods) = analyze_program(files)?;
+    Ok(mods.into_iter().map(|m| (m.name, m.info)).collect())
+}
+
+/// Type-checks the program and keeps what the lowering needs: the program-wide
+/// declarations and the modules in import order.
+pub fn analyze_program(files: &[(PathBuf, String)]) -> Result<(Program, Vec<Analyzed>), String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
     for (path, src) in files {
         let root = parse_module(src)?;
+        crate::lower::check_reserved_names(&root)?;
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Main")
             .to_owned();
-        let name = module_name(&root, &stem);
+        let name = module_name(&root);
         if loaded.iter().any(|l| l.name == name) {
             return Err(format!("module '{name}' is given twice"));
         }
@@ -138,9 +150,16 @@ pub fn check_program(files: &[(PathBuf, String)]) -> Result<Vec<(String, TypeInf
                 e
             }
         })?;
-        mods.push((l.name.clone(), ti));
+        mods.push(Analyzed {
+            name: l.name.clone(),
+            sym,
+            is_lib: l.is_lib,
+            is_entry: i == 0,
+            root,
+            info: ti,
+        });
     }
-    Ok(mods)
+    Ok((prog, mods))
 }
 
 fn topo_order(loaded: &[Loaded]) -> Result<Vec<usize>, String> {
@@ -210,15 +229,23 @@ fn collect_fixities(root: &CstNode, fix: &mut crate::types::Fixities) {
     }
 }
 
-/// Type-checks the user sources together, then lowers each of them (the first is the
-/// entry) into the modules to link.
+/// Type-checks the user sources together with the base library modules they import,
+/// then lowers the whole program, directed by the inferred types, into one module whose
+/// entry is the first source's `main`.
 pub fn compile_program(
     files: &[(PathBuf, String)],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    check_program(files)?;
-    files
+    let (prog, mods) = analyze_program(files)?;
+    let lms: Vec<crate::lower::LowerModule> = mods
         .iter()
-        .enumerate()
-        .map(|(idx, (p, src))| crate::lower::lower_untyped(p, src, idx == 0))
-        .collect()
+        .map(|m| crate::lower::LowerModule {
+            name: &m.name,
+            sym: &m.sym,
+            is_lib: m.is_lib,
+            is_entry: m.is_entry,
+            root: &m.root,
+            info: &m.info,
+        })
+        .collect();
+    Ok(vec![crate::lower::lower_program(&prog, &lms)?])
 }

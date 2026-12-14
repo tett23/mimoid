@@ -213,6 +213,8 @@ impl Scheme {
 pub struct ClassInfo {
     pub name: String,
     pub module: String,
+    /// The symbol prefix of the declaring module (for default method symbols).
+    pub module_sym: String,
     pub supers: Vec<String>,
     pub methods: Vec<(String, Scheme)>,
     /// Default methods: name and number of argument patterns.

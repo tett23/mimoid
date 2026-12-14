@@ -327,26 +327,135 @@ main = print (M.size (M.fromList [(1, 2)]))
     );
 }
 
-#[test]
-fn adr0049_i2_fmap_on_maybe_is_error() {
-    let src = r#"module Main where
+// ADR 0049 boundary table. Expected values are the output of GHC 9.10.3 on the same
+// programs (`ghc-9.10.3 -O0`).
 
-main :: IO ()
-main = print (fmap (\r -> r + 1) (Just 3))
+const HS_ST: &str = r#"module Main where
+
+newtype St a = St (Int -> (a, Int))
+
+runSt :: St a -> Int -> (a, Int)
+runSt (St f) s = f s
+
+instance Functor St where
+  fmap f (St g) = St (\s -> let (a, s') = g s in (f a, s'))
+
+instance Applicative St where
+  pure x = St (\s -> (x, s))
+  St f <*> St g = St (\s -> let (h, s1) = f s
+                                (a, s2) = g s1
+                            in (h a, s2))
+
+instance Monad St where
+  St g >>= k = St (\s -> let (a, s') = g s in runSt (k a) s')
+
+instance MonadFail St where
+  fail msg = St (\_ -> error msg)
+
+getSt :: St Int
+getSt = St (\s -> (s, s))
 "#;
-    assert_unknown("FmapMaybe.hs", src, "fmap");
+
+/// I1, I6: `do` on a user-defined `Monad` instance; `return` is the instance's.
+#[test]
+fn adr0049_i1_i6_user_monad_do() {
+    let src = format!(
+        "{HS_ST}\nviaDo :: St Int\nviaDo = do\n  x <- getSt\n  return (x * 10)\n\nmain :: IO ()\nmain = print (fst (runSt viaDo 4))\n"
+    );
+    assert_hs_runs("Adr0049StDo.hs", &src, "40\n");
 }
 
+/// I1: the same computation written with the instance's `>>=` and `pure`.
 #[test]
-fn adr0049_i2_length_of_string_is_not_silently_zero() {
-    // `length "abc"` gave 0. Until the source base library lands, the lowering rejects it.
+fn adr0049_i1_user_monad_explicit_bind() {
+    let src = format!(
+        "{HS_ST}\nviaBind :: St Int\nviaBind = getSt >>= \\x -> pure (x * 10)\n\nmain :: IO ()\nmain = print (fst (runSt viaBind 4))\n"
+    );
+    assert_hs_runs("Adr0049StBind.hs", &src, "40\n");
+}
+
+/// I1: a tuple pattern bound in `do` on a user-defined monad.
+#[test]
+fn adr0049_i1_user_monad_do_tuple_pattern() {
+    let src = format!(
+        "{HS_ST}\ntuplePat :: St Int\ntuplePat = do\n  (a, b) <- St (\\s -> ((s, s + 1), s))\n  pure (a + b)\n\nmain :: IO ()\nmain = print (fst (runSt tuplePat 4))\n"
+    );
+    assert_hs_runs("Adr0049StTuple.hs", &src, "9\n");
+}
+
+/// I1: a failed constructor pattern in `do` stops the program with a runtime error
+/// (GHC 9.10.3 exits with 1 through the `MonadFail` instance).
+#[test]
+fn adr0049_i1_user_monad_do_pattern_failure_is_runtime_error() {
+    let src = format!(
+        "{HS_ST}\nfailing :: St Int\nfailing = do\n  Just n <- St (\\s -> (Nothing, s))\n  pure n\n\nmain :: IO ()\nmain = print (fst (runSt failing 4))\n"
+    );
+    let dir = std::env::temp_dir().join(format!("mimoid-hs-adr0049-i1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("Main.hs");
+    std::fs::write(&src_path, src).expect("write source");
+    let exe = dir.join("main.exe");
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--emit", "exe"])
+        .output()
+        .expect("run mimoid-hs");
+    assert!(
+        built.status.success(),
+        "compile failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().expect("run exe");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!run.status.success(), "expected a runtime error");
+    assert!(
+        run.stdout.is_empty(),
+        "unexpected output: {}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+/// I2, I3: `length` of a string (it gave 0 before the base library).
+#[test]
+fn adr0049_i2_i3_length_of_string() {
+    let src = "module Main where\n\nmain :: IO ()\nmain = putStrLn (show (length \"abc\"))\n";
+    assert_hs_runs("Adr0049LenStr.hs", src, "3\n");
+}
+
+/// I3: `fmap` on `Maybe` (it was an unknown function before the base library).
+#[test]
+fn adr0049_i3_fmap_on_maybe() {
+    let src = "module Main where\n\nmain :: IO ()\nmain = do\n  print (fmap (+ 1) (Just 3))\n  print (fmap (\\r -> r + 1) (Just 3))\n";
+    assert_hs_runs("Adr0049FmapMaybe.hs", src, "Just 4\nJust 4\n");
+}
+
+/// I3: `show` of a Double has GHC's format.
+#[test]
+fn adr0049_i3_show_double() {
     let src = r#"module Main where
 
 main :: IO ()
-main = putStrLn (show (length "abc"))
+main = do
+  print (1.5 :: Double)
+  print (0.1 :: Double)
+  print (1.0e-2 :: Double)
+  print (1.0e7 :: Double)
+  print (9999999.0 :: Double)
+  print (123456.789 :: Double)
+  print (-2.5 :: Double)
+  print (Just (-2.5 :: Double))
+  print (1 / 3 :: Double)
+  print (2 / 0 :: Double)
+  print (0 :: Double)
+  print (5.0e-324 :: Double)
+  print (1.7976931348623157e308 :: Double)
+  print (fromIntegral (3 :: Int) * 0.1 :: Double)
+  print (100 :: Double)
 "#;
-    let err = compile_err("LenStr.hs", src);
-    assert!(err.contains("'length'"), "unexpected error: {err}");
+    let want = "1.5\n0.1\n1.0e-2\n1.0e7\n9999999.0\n123456.789\n-2.5\nJust (-2.5)\n0.3333333333333333\nInfinity\n0.0\n5.0e-324\n1.7976931348623157e308\n0.30000000000000004\n100.0\n";
+    assert_hs_runs("Adr0049ShowDouble.hs", src, want);
 }
 
 #[test]

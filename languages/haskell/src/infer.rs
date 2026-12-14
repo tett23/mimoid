@@ -29,10 +29,8 @@ pub enum ValKind {
     Ctor,
     /// A class method.
     Method { class: String },
-    /// A signature without a definition in the base library: the lowering's builtin of
-    /// the same name.
-    Builtin,
-    /// A reserved `prim'` builtin of the base library.
+    /// A reserved `prim'` builtin of the base library: a signature without a definition,
+    /// which the lowering implements with operations of the intermediate representation.
     Prim,
 }
 
@@ -91,6 +89,8 @@ pub struct Program {
     pub classes: BTreeMap<String, ClassInfo>,
     pub instances: Vec<InstInfo>,
     pub fixities: Fixities,
+    /// Every constructor of every module, exported or not, by module and name.
+    pub ctors: BTreeMap<(String, String), CtorInfo>,
 }
 
 // ---------------------------------------------------------------------------
@@ -135,6 +135,11 @@ pub struct TypeInfo {
     pub lits: HashMap<Key, LitTy>,
     /// The `Monad` dictionary of each `do` block.
     pub dos: HashMap<Key, Dict>,
+    /// Numeric literal patterns: what the literal becomes and the `Eq` dictionary of the
+    /// comparison.
+    pub lit_pats: HashMap<Key, (LitTy, Dict)>,
+    /// The `Enum` dictionary of each arithmetic sequence (`ListExpr` with `..`).
+    pub enums: HashMap<Key, Dict>,
     /// The type of every expression node (`Expr`, `SimpleExpr`, ...) that was inferred.
     pub types: HashMap<Key, Ty>,
     /// Dictionary parameters of top-level bindings, by name.
@@ -208,7 +213,7 @@ fn type_entity_id(t: &TypeEntity) -> String {
 // CST helpers
 // ---------------------------------------------------------------------------
 
-fn text(n: &CstNode) -> String {
+pub(crate) fn text(n: &CstNode) -> String {
     n.collect_text().trim().to_owned()
 }
 
@@ -220,21 +225,24 @@ fn strip_parens(t: &str) -> String {
         .to_owned()
 }
 
-fn name_of(qn: &CstNode) -> String {
+pub(crate) fn name_of(qn: &CstNode) -> String {
     strip_parens(&text(qn))
 }
 
-fn is_conname(raw: &str) -> bool {
+pub(crate) fn is_conname(raw: &str) -> bool {
     let b = base_of(raw);
     b.starts_with(|c: char| c.is_ascii_uppercase()) || b.starts_with(':')
 }
 
-fn rules<'a>(n: &'a CstNode) -> impl Iterator<Item = &'a CstNode> {
+/// An import list: whether it hides, and each name with its listed constructors.
+type ImportSpec = (bool, Vec<(String, Option<Vec<String>>)>);
+
+fn rules(n: &CstNode) -> impl Iterator<Item = &CstNode> {
     n.children.iter().filter(|c| !c.is_token)
 }
 
 /// The operator of an `InfixOp` node or a `$` token, backticks removed.
-fn op_text(n: &CstNode) -> String {
+pub(crate) fn op_text(n: &CstNode) -> String {
     let t = text(n);
     t.strip_prefix('`')
         .and_then(|s| s.strip_suffix('`'))
@@ -242,7 +250,7 @@ fn op_text(n: &CstNode) -> String {
 }
 
 /// The operators of an `OpExpr`, with their nodes.
-fn op_nodes(oe: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn op_nodes(oe: &CstNode) -> Vec<&CstNode> {
     oe.children
         .iter()
         .filter(|c| (c.is_token && c.text.trim() == "$") || (!c.is_token && c.kind == "InfixOp"))
@@ -324,6 +332,8 @@ pub struct Infer<'p> {
     locals: Vec<BTreeMap<String, LocalVar>>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     lit_raw: Vec<(Key, usize, bool)>,
+    litpat_raw: Vec<(Key, usize, usize)>,
+    enum_raw: Vec<(Key, usize)>,
     do_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
     binding_dicts: BTreeMap<String, Vec<String>>,
@@ -714,10 +724,10 @@ impl TyConv<'_, '_> {
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
             TypeEntity::Synonym { params, rhs } => {
-                if args.len() < params as usize {
+                if args.len() < params {
                     return Err(format!("type synonym '{raw}' needs {params} arguments"));
                 }
-                let (now, rest) = args.split_at(params as usize);
+                let (now, rest) = args.split_at(params);
                 let expanded = rhs.map_gen(&|i| now[i as usize].clone());
                 Ok(tapps(expanded, rest.to_vec()))
             }
@@ -823,7 +833,7 @@ impl Infer<'_> {
         out
     }
 
-    fn from_givens(&self, p: &Pred) -> Option<Dict> {
+    fn given_dict(&self, p: &Pred) -> Option<Dict> {
         let pz = Pred {
             class: p.class.clone(),
             ty: self.zonk(&p.ty),
@@ -899,7 +909,7 @@ impl Infer<'_> {
             let mut progressed = false;
             let mut retry = Vec::new();
             for w in now {
-                if let Some(d) = self.from_givens(&w.pred) {
+                if let Some(d) = self.given_dict(&w.pred) {
                     self.ev[w.id] = Some(Ev::Dict(d));
                     progressed = true;
                     continue;
@@ -1365,10 +1375,11 @@ impl Infer<'_> {
             self.unify_at(&elem, &t, "a list element")?;
         }
         if is_range {
-            self.want(Pred {
+            let id = self.want(Pred {
                 class: "Enum".to_owned(),
                 ty: elem.clone(),
             });
+            self.enum_raw.push((key(le), id));
         }
         Ok(list(elem))
     }
@@ -1591,7 +1602,7 @@ impl Infer<'_> {
     }
 }
 
-fn field_name(fb: &CstNode) -> String {
+pub(crate) fn field_name(fb: &CstNode) -> String {
     let raw = fb.child_rule("QVarId").map(text).unwrap_or_default();
     base_of(&raw).to_owned()
 }
@@ -1808,23 +1819,24 @@ impl Infer<'_> {
     }
 
     fn lit_pat(&mut self, lit: &CstNode) -> R<PatRes> {
-        let t = if lit.child_rule("IntLit").is_some() {
+        let numeric = if lit.child_rule("IntLit").is_some() {
+            Some("Num")
+        } else if lit.child_rule("FloatLit").is_some() {
+            Some("Fractional")
+        } else {
+            None
+        };
+        let t = if let Some(class) = numeric {
             let v = self.fresh();
-            self.want(Pred {
-                class: "Num".to_owned(),
+            let num = self.want(Pred {
+                class: class.to_owned(),
                 ty: v.clone(),
             });
-            self.want(Pred {
+            let eq = self.want(Pred {
                 class: "Eq".to_owned(),
                 ty: v.clone(),
             });
-            v
-        } else if lit.child_rule("FloatLit").is_some() {
-            let v = self.fresh();
-            self.want(Pred {
-                class: "Fractional".to_owned(),
-                ty: v.clone(),
-            });
+            self.litpat_raw.push((key(lit), num, eq));
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
@@ -1928,13 +1940,13 @@ impl Infer<'_> {
 
 /// A group of declarations: function bindings (clauses with the same name), pattern
 /// bindings, and signatures.
-struct Group<'a> {
-    funs: Vec<(String, Vec<&'a CstNode>)>,
-    pats: Vec<&'a CstNode>,
-    sigs: BTreeMap<String, &'a CstNode>,
+pub(crate) struct Group<'a> {
+    pub(crate) funs: Vec<(String, Vec<&'a CstNode>)>,
+    pub(crate) pats: Vec<&'a CstNode>,
+    pub(crate) sigs: BTreeMap<String, &'a CstNode>,
 }
 
-fn group_decls<'a>(decls: &[&'a CstNode]) -> Group<'a> {
+pub(crate) fn group_decls<'a>(decls: &[&'a CstNode]) -> Group<'a> {
     let mut g = Group {
         funs: Vec::new(),
         pats: Vec::new(),
@@ -2216,9 +2228,8 @@ impl Infer<'_> {
             let mut names = BTreeSet::new();
             pattern_binders(pb, &mut names);
             for n in names {
-                if !schemes.contains_key(&n) {
-                    let t = self.fresh();
-                    schemes.insert(n, Scheme::mono(t));
+                if let std::collections::btree_map::Entry::Vacant(e) = schemes.entry(n) {
+                    e.insert(Scheme::mono(self.fresh()));
                 }
             }
         }
@@ -2493,6 +2504,8 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         locals: Vec::new(),
         occ_raw: Vec::new(),
         lit_raw: Vec::new(),
+        litpat_raw: Vec::new(),
+        enum_raw: Vec::new(),
         do_raw: Vec::new(),
         types_raw: Vec::new(),
         binding_dicts: BTreeMap::new(),
@@ -2508,12 +2521,23 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     let n_old = inf.prog.instances.len();
     let info = inf.finish(n_old)?;
     let iface = inf.interface(m)?;
+    let own_ctors: Vec<CtorInfo> = inf
+        .scope
+        .ctors
+        .values()
+        .flatten()
+        .filter(|c| c.module == m.name && c.name != ":")
+        .cloned()
+        .collect();
     let new_classes = std::mem::take(&mut inf.new_classes);
     let new_instances = std::mem::take(&mut inf.new_instances);
     drop(inf);
     prog.classes.extend(new_classes);
     prog.instances.extend(new_instances);
     prog.ifaces.insert(m.name.clone(), iface);
+    for c in own_ctors {
+        prog.ctors.insert((c.module.clone(), c.name.clone()), c);
+    }
     Ok(info)
 }
 
@@ -2597,7 +2621,7 @@ impl<'p> Infer<'p> {
         module: &str,
         qualified: bool,
         alias: Option<&str>,
-        spec: Option<(bool, Vec<(String, Option<Vec<String>>)>)>,
+        spec: Option<ImportSpec>,
     ) -> R<()> {
         let iface = self
             .prog
@@ -2776,23 +2800,18 @@ impl<'p> Infer<'p> {
                 }
                 continue;
             }
-            if !m.is_lib {
+            if !m.is_lib || !n.starts_with("prim'") {
                 return Err(format!(
                     "the type signature for '{n}' lacks an accompanying binding"
                 ));
             }
-            let kind = if n.starts_with("prim'") {
-                ValKind::Prim
-            } else {
-                ValKind::Builtin
-            };
             self.own_top.insert(
                 n.clone(),
                 ValInfo {
                     name: n.clone(),
                     module: self.module.clone(),
                     scheme,
-                    kind,
+                    kind: ValKind::Prim,
                 },
             );
         }
@@ -2996,6 +3015,7 @@ impl<'p> Infer<'p> {
             ClassInfo {
                 name: name.clone(),
                 module: self.module.clone(),
+                module_sym: m.sym.clone(),
                 supers,
                 methods,
                 defaults,
@@ -3289,24 +3309,19 @@ impl<'p> Infer<'p> {
                 },
             );
         }
-        for (k, id, is_frac) in std::mem::take(&mut self.lit_raw) {
-            let d = self.finalize(id)?;
-            let lt = match &d {
-                Dict::Inst { inst, .. } => {
-                    let i = self.instance(*inst);
-                    match i.head.head_con() {
-                        Some("Prelude.Int") => LitTy::Int,
-                        Some("Prelude.Double") => LitTy::Double,
-                        _ => LitTy::Dict(d.clone()),
-                    }
-                }
-                _ => LitTy::Dict(d.clone()),
-            };
-            let _ = is_frac;
+        for (k, id, _) in std::mem::take(&mut self.lit_raw) {
+            let lt = self.lit_ty(self.finalize(id)?);
             info.lits.insert(k, lt);
         }
         for (k, id) in std::mem::take(&mut self.do_raw) {
             info.dos.insert(k, self.finalize(id)?);
+        }
+        for (k, num, eq) in std::mem::take(&mut self.litpat_raw) {
+            let lt = self.lit_ty(self.finalize(num)?);
+            info.lit_pats.insert(k, (lt, self.finalize(eq)?));
+        }
+        for (k, id) in std::mem::take(&mut self.enum_raw) {
+            info.enums.insert(k, self.finalize(id)?);
         }
         for (k, t) in std::mem::take(&mut self.types_raw) {
             let z = self.zonk(&t);
@@ -3317,6 +3332,19 @@ impl<'p> Infer<'p> {
         info.module_instances = (n..n + self.new_instances.len()).collect();
         info.default_methods = std::mem::take(&mut self.default_methods);
         Ok(info)
+    }
+
+    /// What a literal with the `Num` (or `Fractional`) dictionary `d` becomes.
+    fn lit_ty(&self, d: Dict) -> LitTy {
+        let head = match &d {
+            Dict::Inst { inst, .. } => self.instance(*inst).head.head_con().map(str::to_owned),
+            _ => None,
+        };
+        match head.as_deref() {
+            Some("Prelude.Int") => LitTy::Int,
+            Some("Prelude.Double") => LitTy::Double,
+            _ => LitTy::Dict(d),
+        }
     }
 
     fn interface(&self, m: &ModSrc) -> R<ModIface> {
@@ -3444,7 +3472,7 @@ impl<'p> Infer<'p> {
 }
 
 /// Variables bound by a pattern binding's left-hand side.
-fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
+pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
     fn go(n: &CstNode, out: &mut BTreeSet<String>) {
         if n.is_token {
             return;

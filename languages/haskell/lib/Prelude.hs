@@ -1,8 +1,8 @@
 -- The Prelude of mimoid-hs (ADR 0049).
 --
--- A type signature without a binding declares a builtin: the lowering implements the
--- name. Names starting with prim' are the reserved builtins that call operations of
--- the intermediate representation.
+-- A type signature without a binding declares a reserved builtin: its name starts with
+-- prim', and the lowering implements it with operations of the intermediate
+-- representation. Everything else is defined here in Haskell.
 module Prelude where
 
 data Bool = False | True
@@ -24,53 +24,162 @@ type FilePath = String
 
 -- Reserved builtins ----------------------------------------------------------
 
-prim'addInt, prim'subInt, prim'mulInt, prim'quotInt, prim'remInt, prim'divInt, prim'modInt :: Int -> Int -> Int
-prim'negInt, prim'absInt, prim'signumInt :: Int -> Int
+prim'addInt, prim'subInt, prim'mulInt, prim'quotInt, prim'remInt :: Int -> Int -> Int
+prim'negInt :: Int -> Int
 prim'eqInt, prim'neInt, prim'ltInt, prim'leInt, prim'gtInt, prim'geInt :: Int -> Int -> Bool
-prim'showInt :: Int -> String
 prim'addDouble, prim'subDouble, prim'mulDouble, prim'divDouble :: Double -> Double -> Double
 prim'negDouble, prim'absDouble :: Double -> Double
 prim'eqDouble, prim'neDouble, prim'ltDouble, prim'leDouble, prim'gtDouble, prim'geDouble :: Double -> Double -> Bool
 prim'intToDouble :: Int -> Double
-prim'showDouble :: Double -> String
+prim'truncDouble :: Double -> Int
 prim'eqChar, prim'neChar, prim'ltChar, prim'leChar, prim'gtChar, prim'geChar :: Char -> Char -> Bool
 prim'ord :: Char -> Int
 prim'chr :: Int -> Char
 prim'ioPure :: a -> IO a
 prim'ioBind :: IO a -> (a -> IO b) -> IO b
 prim'ioThen :: IO a -> IO b -> IO b
+prim'putStr :: String -> IO ()
 prim'error :: String -> a
 prim'seq :: a -> b -> b
 
--- Builtins of the lowering -----------------------------------------------------
+-- Basic functions --------------------------------------------------------------
+
+-- `show` of an Int, digit by digit; the digits of a negative number are taken from the
+-- negative value, so that minBound shows correctly.
+prim'showInt :: Int -> String
+prim'showInt n = if n < 0 then '-' : showNegDigits n "" else showNegDigits (negate n) ""
+
+showNegDigits :: Int -> String -> String
+showNegDigits n acc =
+  let q = prim'quotInt n 10
+      c = prim'chr (48 - prim'remInt n 10)
+  in if q == 0 then c : acc else showNegDigits q (c : acc)
+
+putStr :: String -> IO ()
+putStr s = prim'putStr s
 
 putStrLn :: String -> IO ()
+putStrLn s = prim'putStr (s ++ "\n")
+
 (.) :: (b -> c) -> (a -> b) -> a -> c
+(.) f g = \x -> f (g x)
+
 ($) :: (a -> b) -> a -> b
+($) f x = f x
+
 (++) :: [a] -> [a] -> [a]
+(++) [] ys = ys
+(++) (x:xs) ys = x : (xs ++ ys)
+
 (!!) :: [a] -> Int -> a
+(!!) (x:xs) n = if n == 0 then x else xs !! (n - 1)
+(!!) [] _ = error "Prelude.!!: index too large"
+
 (&&), (||) :: Bool -> Bool -> Bool
+(&&) True x = x
+(&&) False _ = False
+(||) True _ = True
+(||) False x = x
+
 not :: Bool -> Bool
+not True = False
+not False = True
+
 otherwise :: Bool
+otherwise = True
+
 fst :: (a, b) -> a
+fst (a, _) = a
+
 snd :: (a, b) -> b
+snd (_, b) = b
+
 id :: a -> a
+id x = x
+
 const :: a -> b -> a
+const x _ = x
+
 map :: (a -> b) -> [a] -> [b]
+map _ [] = []
+map f (x:xs) = f x : map f xs
+
 filter :: (a -> Bool) -> [a] -> [a]
+filter _ [] = []
+filter p (x:xs) = if p x then x : filter p xs else filter p xs
+
 foldr :: (a -> b -> b) -> b -> [a] -> b
-foldl, foldl' :: (b -> a -> b) -> b -> [a] -> b
+foldr _ z [] = z
+foldr f z (x:xs) = f x (foldr f z xs)
+
+foldl :: (b -> a -> b) -> b -> [a] -> b
+foldl _ z [] = z
+foldl f z (x:xs) = foldl f (f z x) xs
+
+foldl' :: (b -> a -> b) -> b -> [a] -> b
+foldl' _ z [] = z
+foldl' f z (x:xs) = let z' = f z x in prim'seq z' (foldl' f z' xs)
+
 length :: [a] -> Int
+length xs = lengthFrom 0 xs
+
+lengthFrom :: Int -> [a] -> Int
+lengthFrom n [] = n
+lengthFrom n (_:xs) = lengthFrom (n + 1) xs
+
 head :: [a] -> a
+head (x:_) = x
+head [] = error "Prelude.head: empty list"
+
 tail :: [a] -> [a]
+tail (_:xs) = xs
+tail [] = error "Prelude.tail: empty list"
+
 null :: [a] -> Bool
+null [] = True
+null _ = False
+
 reverse :: [a] -> [a]
-take, drop :: Int -> [a] -> [a]
+reverse l = reverseOnto l []
+
+reverseOnto :: [a] -> [a] -> [a]
+reverseOnto [] acc = acc
+reverseOnto (x:xs) acc = reverseOnto xs (x : acc)
+
+take :: Int -> [a] -> [a]
+take n xs = if n <= 0 then [] else case xs of
+  [] -> []
+  (y:ys) -> y : take (n - 1) ys
+
+drop :: Int -> [a] -> [a]
+drop n xs = if n <= 0 then xs else case xs of
+  [] -> []
+  (_:ys) -> drop (n - 1) ys
+
 zip :: [a] -> [b] -> [(a, b)]
+zip (a:as) (b:bs) = (a, b) : zip as bs
+zip _ _ = []
+
 zipWith :: (a -> b -> c) -> [a] -> [b] -> [c]
+zipWith f (a:as) (b:bs) = f a b : zipWith f as bs
+zipWith _ _ _ = []
+
 repeat :: a -> [a]
+repeat x = x : repeat x
+
 iterate :: (a -> a) -> a -> [a]
+iterate f x = x : iterate f (f x)
+
+-- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
 round :: Double -> Int
+round x =
+  let n = prim'truncDouble x
+      r = x - prim'intToDouble n
+      half = if x < 0.0 then 0.0 - r else r
+      away = if x < 0.0 then n - 1 else n + 1
+  in if half > 0.5 then away
+     else if half < 0.5 then n
+     else if even n then n else away
 
 -- Classes ----------------------------------------------------------------------
 
@@ -164,22 +273,25 @@ instance Num Int where
   (-) = prim'subInt
   (*) = prim'mulInt
   negate = prim'negInt
-  abs = prim'absInt
-  signum = prim'signumInt
-  fromInteger = id
+  abs n = if n < 0 then prim'negInt n else n
+  signum n = if n < 0 then -1 else if n == 0 then 0 else 1
+  fromInteger x = x
 
 instance Integral Int where
   quot = prim'quotInt
   rem = prim'remInt
-  div = prim'divInt
-  mod = prim'modInt
-  toInteger = id
+  div a b = let q = prim'quotInt a b
+                r = prim'remInt a b
+            in if r /= 0 && (r < 0) /= (b < 0) then q - 1 else q
+  mod a b = let r = prim'remInt a b
+            in if r /= 0 && (r < 0) /= (b < 0) then r + b else r
+  toInteger x = x
 
 instance Enum Int where
   succ x = x + 1
   pred x = x - 1
-  toEnum = id
-  fromEnum = id
+  toEnum x = x
+  fromEnum x = x
 
 instance Show Int where
   showsPrec d n = showParen (d > 6 && n < 0) (showString (prim'showInt n))
@@ -207,10 +319,12 @@ instance Num Double where
 
 instance Fractional Double where
   (/) = prim'divDouble
-  fromRational = id
+  fromRational x = x
 
 instance Show Double where
-  showsPrec d x = showParen (d > 6 && x < 0.0) (showString (prim'showDouble x))
+  showsPrec d x
+    | x < 0.0 || isNegativeZero x = showParen (d > 6) (showString (prim'showDouble x))
+    | otherwise = showString (prim'showDouble x)
 
 instance Eq Char where
   (==) = prim'eqChar
@@ -411,7 +525,7 @@ undefined :: a
 undefined = prim'error "Prelude.undefined"
 
 seq :: a -> b -> b
-seq = prim'seq
+seq a b = prim'seq a b
 
 ($!) :: (a -> b) -> a -> b
 f $! x = prim'seq x (f x)
@@ -626,3 +740,233 @@ gcd a b = if b == 0 then abs a else gcd b (a `rem` b)
 
 subtract :: Num a => a -> a -> a
 subtract x y = y - x
+
+-- Arithmetic sequences ([a ..], [a .. b], [a, b ..], [a, b .. c]) -------------------
+
+enumFrom :: Enum a => a -> [a]
+enumFrom x = map toEnum (enumFromInt (fromEnum x))
+
+enumFromTo :: Enum a => a -> a -> [a]
+enumFromTo x y = map toEnum (enumFromToInt (fromEnum x) (fromEnum y))
+
+enumFromThen :: Enum a => a -> a -> [a]
+enumFromThen x y = map toEnum (enumFromThenInt (fromEnum x) (fromEnum y))
+
+enumFromThenTo :: Enum a => a -> a -> a -> [a]
+enumFromThenTo x y z = map toEnum (enumFromThenToInt (fromEnum x) (fromEnum y) (fromEnum z))
+
+enumFromInt :: Int -> [Int]
+enumFromInt n = n : enumFromInt (n + 1)
+
+enumFromToInt :: Int -> Int -> [Int]
+enumFromToInt n m = if n > m then [] else n : enumFromToInt (n + 1) m
+
+enumFromThenInt :: Int -> Int -> [Int]
+enumFromThenInt n n' = n : enumFromThenInt n' (n' + n' - n)
+
+enumFromThenToInt :: Int -> Int -> Int -> [Int]
+enumFromThenToInt n n' m
+  | n' >= n = if n > m then [] else n : enumFromThenToInt n' (n' + n' - n) m
+  | otherwise = if n < m then [] else n : enumFromThenToInt n' (n' + n' - n) m
+
+-- Double ----------------------------------------------------------------------------
+
+isNaN :: Double -> Bool
+isNaN x = x /= x
+
+isInfinite :: Double -> Bool
+isInfinite x = x /= 0.0 && x == x * 2.0
+
+isNegativeZero :: Double -> Bool
+isNegativeZero x = x == 0.0 && 1.0 / x < 0.0
+
+-- `show` of a Double as GHC writes it: the shortest digits that read back as the same
+-- number (floatToDigits of GHC.Float, after Burger and Dybvig), in positional notation
+-- for 0.1 <= x < 10^7 and in scientific notation otherwise. The intermediate
+-- representation has no conversion from a Double to a string, so this is written here
+-- on top of the arithmetic builtins.
+prim'showDouble :: Double -> String
+prim'showDouble x
+  | isNaN x = "NaN"
+  | isInfinite x = if x < 0.0 then "-Infinity" else "Infinity"
+  | x < 0.0 || isNegativeZero x = '-' : showPosDouble (negate x)
+  | otherwise = showPosDouble x
+
+showPosDouble :: Double -> String
+showPosDouble x =
+  let (is, e) = floatToDigits x
+      ds = map (\d -> prim'chr (d + 48)) is
+  in if e < 0 || e > 7 then showDigitsExp ds e else showDigitsFixed ds e
+
+showDigitsExp :: String -> Int -> String
+showDigitsExp ds e = case ds of
+  "0" -> "0.0e0"
+  [d] -> d : ".0e" ++ prim'showInt (e - 1)
+  (d:ds') -> d : '.' : ds' ++ "e" ++ prim'showInt (e - 1)
+  [] -> "0.0e0"
+
+showDigitsFixed :: String -> Int -> String
+showDigitsFixed ds e
+  | e <= 0 = "0." ++ replicate (negate e) '0' ++ ds
+  | otherwise = fixedGo e "" ds
+
+fixedGo :: Int -> String -> String -> String
+fixedGo 0 s rs = digitsOrZero (reverse s) ++ '.' : digitsOrZero rs
+fixedGo n s [] = fixedGo (n - 1) ('0' : s) []
+fixedGo n s (r:rs) = fixedGo (n - 1) (r : s) rs
+
+digitsOrZero :: String -> String
+digitsOrZero [] = "0"
+digitsOrZero ls = ls
+
+-- The mantissa and the exponent of a positive finite Double, as GHC's decodeFloat:
+-- x = m * 2^e with 2^52 <= m < 2^53. Halving and doubling are exact.
+decodeDouble :: Double -> (Int, Int)
+decodeDouble x = decodeGo x 0
+
+decodeGo :: Double -> Int -> (Int, Int)
+decodeGo y e
+  | y >= 9007199254740992.0 = decodeGo (y / 2.0) (e + 1)
+  | y < 4503599627370496.0 = decodeGo (y * 2.0) (e - 1)
+  | otherwise = (prim'truncDouble y, e)
+
+-- GHC.Float.floatToDigits 10 for a Double x >= 0.
+floatToDigits :: Double -> ([Int], Int)
+floatToDigits x
+  | x == 0.0 = ([0], 0)
+  | otherwise =
+      let (f0, e0) = decodeDouble x
+          n = (-1074) - e0
+          f = if n > 0 then prim'quotInt f0 (pow2Int n) else f0
+          e = if n > 0 then e0 + n else e0
+          hidden = f == 4503599627370496
+          bf = bnFromInt f
+          (r, s, mUp, mDn) =
+            if e >= 0 then
+              let be = bnPow2 e in
+              if hidden
+                then (bnMulPow2 (e + 2) bf, bnFromInt 4, bnMulPow2 1 be, be)
+                else (bnMulPow2 (e + 1) bf, bnFromInt 2, be, be)
+            else if e > (-1074) && hidden
+              then (bnMulPow2 2 bf, bnPow2 (negate e + 2), bnFromInt 2, bnFromInt 1)
+              else (bnMulPow2 1 bf, bnPow2 (negate e + 1), bnFromInt 1, bnFromInt 1)
+          lx = 52 + e0
+          k1 = prim'quotInt (lx * 8651) 28738
+          k0 = if lx >= 0 then k1 + 1 else k1
+          k = fdFixup r s mUp k0
+          rds = if k >= 0
+                  then fdGen [] r (bnMulPow10 k s) mUp mDn
+                  else let bk = bnMulPow10 (negate k) (bnFromInt 1)
+                       in fdGen [] (bnMul bk r) s (bnMul bk mUp) (bnMul bk mDn)
+      in (reverse rds, k)
+
+fdFixup :: [Int] -> [Int] -> [Int] -> Int -> Int
+fdFixup r s mUp n
+  | n >= 0 = if bnCompare (bnAdd r mUp) (bnMulPow10 n s) /= GT then n else fdFixup r s mUp (n + 1)
+  | otherwise = if bnCompare (bnMulPow10 (negate n) (bnAdd r mUp)) s /= GT then n else fdFixup r s mUp (n + 1)
+
+fdGen :: [Int] -> [Int] -> [Int] -> [Int] -> [Int] -> [Int]
+fdGen ds rn sN mUpN mDnN =
+  let (dn, rn') = bnQuotRemSmall (bnMulSmall 10 rn) sN
+      mUpN' = bnMulSmall 10 mUpN
+      mDnN' = bnMulSmall 10 mDnN
+      low = bnCompare rn' mDnN' == LT
+      high = bnCompare (bnAdd rn' mUpN') sN == GT
+  in if low && not high then dn : ds
+     else if high && not low then dn + 1 : ds
+     else if low && high
+       then (if bnCompare (bnMulSmall 2 rn') sN == LT then dn : ds else dn + 1 : ds)
+       else fdGen (dn : ds) rn' sN mUpN' mDnN'
+
+pow2Int :: Int -> Int
+pow2Int n = if n <= 0 then 1 else 2 * pow2Int (n - 1)
+
+-- Natural numbers for floatToDigits: little-endian limbs in base 10000, without
+-- high zero limbs.
+
+bnBase :: Int
+bnBase = 10000
+
+bnFromInt :: Int -> [Int]
+bnFromInt n = if n == 0 then [] else prim'remInt n bnBase : bnFromInt (prim'quotInt n bnBase)
+
+bnNorm :: [Int] -> [Int]
+bnNorm xs = reverse (dropWhile (\d -> d == 0) (reverse xs))
+
+bnAdd :: [Int] -> [Int] -> [Int]
+bnAdd xs ys = bnAddC 0 xs ys
+
+bnAddC :: Int -> [Int] -> [Int] -> [Int]
+bnAddC c [] [] = if c == 0 then [] else [c]
+bnAddC c (x:xs) [] = bnAddC1 c x xs []
+bnAddC c [] (y:ys) = bnAddC1 c y [] ys
+bnAddC c (x:xs) (y:ys) = bnAddC1 c (x + y) xs ys
+
+bnAddC1 :: Int -> Int -> [Int] -> [Int] -> [Int]
+bnAddC1 c t xs ys =
+  let v = t + c
+  in if v >= bnBase then (v - bnBase) : bnAddC 1 xs ys else v : bnAddC 0 xs ys
+
+-- xs - ys for xs >= ys.
+bnSub :: [Int] -> [Int] -> [Int]
+bnSub xs ys = bnNorm (bnSubB 0 xs ys)
+
+bnSubB :: Int -> [Int] -> [Int] -> [Int]
+bnSubB _ [] _ = []
+bnSubB b (x:xs) [] = bnSubB1 (x - b) xs []
+bnSubB b (x:xs) (y:ys) = bnSubB1 (x - y - b) xs ys
+
+bnSubB1 :: Int -> [Int] -> [Int] -> [Int]
+bnSubB1 v xs ys = if v < 0 then (v + bnBase) : bnSubB 1 xs ys else v : bnSubB 0 xs ys
+
+-- k * xs for 0 <= k <= 10000.
+bnMulSmall :: Int -> [Int] -> [Int]
+bnMulSmall k xs = if k == 0 then [] else bnMulSmallC k 0 xs
+
+bnMulSmallC :: Int -> Int -> [Int] -> [Int]
+bnMulSmallC _ c [] = if c == 0 then [] else bnFromInt c
+bnMulSmallC k c (x:xs) =
+  let v = k * x + c
+  in prim'remInt v bnBase : bnMulSmallC k (prim'quotInt v bnBase) xs
+
+bnMul :: [Int] -> [Int] -> [Int]
+bnMul [] _ = []
+bnMul (x:xs) ys = bnAdd (bnMulSmall x ys) (bnShift (bnMul xs ys))
+
+bnShift :: [Int] -> [Int]
+bnShift [] = []
+bnShift xs = 0 : xs
+
+bnMulPow2 :: Int -> [Int] -> [Int]
+bnMulPow2 n xs
+  | n >= 13 = bnMulPow2 (n - 13) (bnMulSmall 8192 xs)
+  | otherwise = bnMulSmall (pow2Int n) xs
+
+bnPow2 :: Int -> [Int]
+bnPow2 n = bnMulPow2 n (bnFromInt 1)
+
+bnMulPow10 :: Int -> [Int] -> [Int]
+bnMulPow10 n xs
+  | n >= 4 = bnMulPow10 (n - 4) (bnShift xs)
+  | n == 3 = bnMulSmall 1000 xs
+  | n == 2 = bnMulSmall 100 xs
+  | n == 1 = bnMulSmall 10 xs
+  | otherwise = xs
+
+bnCompare :: [Int] -> [Int] -> Ordering
+bnCompare xs ys =
+  let lx = length xs
+      ly = length ys
+  in if lx /= ly then compare lx ly else bnCompareHigh (reverse xs) (reverse ys)
+
+bnCompareHigh :: [Int] -> [Int] -> Ordering
+bnCompareHigh (x:xs) (y:ys) = if x == y then bnCompareHigh xs ys else compare x y
+bnCompareHigh _ _ = EQ
+
+-- (q, r) with xs = q * ys + r, for a quotient below 10.
+bnQuotRemSmall :: [Int] -> [Int] -> (Int, [Int])
+bnQuotRemSmall xs ys = bnQuotRemGo 0 xs ys
+
+bnQuotRemGo :: Int -> [Int] -> [Int] -> (Int, [Int])
+bnQuotRemGo q xs ys =
+  if bnCompare xs ys == LT then (q, xs) else bnQuotRemGo (q + 1) (bnSub xs ys) ys
