@@ -202,6 +202,19 @@ OCaml のフロントエンドは、修飾も `open` も無い構築子が上の
 二つ以上あれば `` ambiguous constructor `<名前>` `` のエラーにし、候補のモジュールを名前の順に添える。
 この段は、関数と値の名前、レコードのフィールドには使わない。
 
+OCaml、F#、Idris 2、Scala 3 のフロントエンドは、入れ子のモジュールと名前空間を下ろす（[ADR 0056](adr/0056-nested-modules-and-namespaces-in-language-frontends.md)）。
+下ろす形は、OCaml の `module M = struct ... end` と `module M : S = struct ... end`、F# の `namespace`（一つのファイルに複数、`namespace rec`、`namespace global`）と入れ子の `module M =`、Idris 2 の `namespace N`、Scala 3 の `object` の中の `object` と `package a { ... }` である。
+入れ子のモジュールの完全な名前は、外のモジュールの完全な名前に入れ子の名前を足したもので、中の定義の記号と構築子のタグはこの名前で修飾する。
+F# の `namespace` も `module` の見出しも無いファイルは、ファイル名の語幹の先頭を大文字にした名前のモジュールになる。
+修飾しない名前は、今いるモジュールから外側のモジュールへ順に探し、内側の名前が外側の名前を隠す。
+修飾した参照 `N.f` の `N` は、今いるモジュールから外側へ順に入れ子のモジュールを探してから、上の順で探す。
+入れ子の中の `open` と `import` は、その入れ子の終わりまで効く。
+Idris 2 の同じファイルの二つの `namespace` が同じ名前を定義し、修飾せずに使うと `ambiguous name` のエラーになる。
+F# の `[<AutoOpen>]` を付けた `module` は、外の `namespace` か `module` を `open` すると一緒に `open` され、同じ名前空間のほかのファイルからは `open` せずに使える。
+OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M` の公開の名前を今のモジュールの名前として `M` の記号のまま持ち込み、`include struct ... end` は中の定義を今のモジュールに直接書いたものとして下ろす。
+OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
+OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

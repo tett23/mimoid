@@ -377,7 +377,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "module M = struct let f x = x + 1 end\n\nlet () = print_int 1\n";
+const ADR0051_A2_SRC: &str = "module M = F(X)\n\nlet () = print_int 1\n";
 
 #[test]
 fn adr0051_i1_module_binding_is_reported() {
@@ -406,7 +406,7 @@ fn adr0051_i1_class_is_reported() {
 
 #[test]
 fn adr0051_i1_include_is_reported() {
-    adr0051_assert_unsupported("include List\n", 1, 1, "IncludeStmt");
+    adr0051_assert_unsupported("include F(X)\n", 1, 1, "IncludeStmt");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn adr0051_i1_pattern_let_is_reported() {
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
-    adr0051_assert_unsupported("let f x = x\n\ninclude List\n", 3, 1, "IncludeStmt");
+    adr0051_assert_unsupported("let f x = x\n\ninclude F(X)\n", 3, 1, "IncludeStmt");
 }
 
 #[test]
@@ -599,13 +599,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "include List\n\nclass point = object method x = 1 end\n",
+        "include F(X)\n\nclass point = object method x = 1 end\n",
         1,
         1,
         "IncludeStmt",
     );
     adr0051_assert_unsupported(
-        "class point = object method x = 1 end\n\ninclude List\n",
+        "class point = object method x = 1 end\n\ninclude F(X)\n",
         1,
         1,
         "ClassDecls",
@@ -1105,4 +1105,155 @@ fn adr0054_i5_order_of_non_entry_inputs_does_not_matter() {
     let e1 = compile_all(&[amb, ("a.ml", ADR0054_LEAF_A), b]).expect_err("ambiguous");
     let e2 = compile_all(&[amb, b, ("a.ml", ADR0054_LEAF_A)]).expect_err("ambiguous");
     assert_eq!(e1, e2);
+}
+
+// ADR 0056: nested modules (`module M = struct .. end`) and `include`.
+
+fn adr0056_fn_names(inputs: &[(&str, &str)]) -> Vec<String> {
+    compile_all(inputs)
+        .expect("compile program")
+        .iter()
+        .flat_map(|m| m.funcs.iter().map(|f| f.name.clone()))
+        .collect()
+}
+
+#[test]
+fn adr0056_i1_nested_module_definitions_are_qualified() {
+    let main = "module A = struct\n  type t = K of int\n  let f x = x + 1\nend\n\nmodule S : sig val g : int -> int end = struct let g x = x * 2 end\n\nlet () =\n  print_int (A.f 41); print_string \" \";\n  print_int (match A.K 3 with A.K n -> n); print_string \" \";\n  print_int (S.g 21); print_newline ()\n";
+    assert_program_prints(&[("main.ml", main)], "42 3 42\n");
+    let names = adr0056_fn_names(&[("main.ml", main)]);
+    assert!(names.iter().any(|n| n == "Main__A__f"), "{names:?}");
+    assert!(names.iter().any(|n| n == "Main__S__g"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "Main__f"), "{names:?}");
+    // Another file reaches the nested module through the full path.
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "let () = print_int (Lib.A.f 41); print_newline ()\n",
+            ),
+            ("lib.ml", "module A = struct let f x = x + 1 end\n"),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0056_i3_qualified_reference_finds_the_innermost_nested_module() {
+    let main = "module B = struct let f x = x + 100 end\n\nmodule A = struct\n  module B = struct let f x = x end\n  let g x = B.f x\nend\n\nlet () = print_int (A.g 42); print_string \" \"; print_int (B.f 1); print_newline ()\n";
+    assert_program_prints(
+        &[("main.ml", main), ("b.ml", "let f x = x + 1000\n")],
+        "42 101\n",
+    );
+}
+
+#[test]
+fn adr0056_i2_inner_definition_shadows_outer() {
+    let main = "let f x = x + 100\nlet k x = x * 10\n\nmodule A = struct\n  let f x = x + 1\n  let g x = f x\n  let h x = k x\nend\n\nlet () = print_int (A.g 41); print_string \" \"; print_int (A.h 4); print_string \" \"; print_int (f 0); print_newline ()\n";
+    assert_program_prints(&[("main.ml", main)], "42 40 100\n");
+}
+
+#[test]
+fn adr0056_i4_open_inside_nested_module_ends_with_it() {
+    let m = ("m.ml", "let f x = x + 1\n");
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "module A = struct\n  open M\n  let g x = f x\nend\n\nlet () = print_int (A.g 41); print_newline ()\n",
+            ),
+            m,
+        ],
+        "42\n",
+    );
+    adr0052_assert_error(
+        &[
+            (
+                "main.ml",
+                "module A = struct\n  open M\n  let g x = f x\nend\nlet () = print_int (f 1)\n",
+            ),
+            m,
+        ],
+        "main.ml:5:21: unresolved name `f`",
+    );
+}
+
+#[test]
+fn adr0056_i5_include_reexports_names_with_their_symbols() {
+    let main = (
+        "main.ml",
+        "let () =\n  print_int (Cur.f 41); print_string \" \";\n  print_int (Cur.g 1); print_string \" \";\n  print_int (Cur.h 21); print_string \" \";\n  print_int (Cur.k 7); print_string \" \";\n  print_int (match Cur.K 5 with M.K n -> n); print_newline ()\n",
+    );
+    let cur = (
+        "cur.ml",
+        "include M\nlet g x = f x + 1\ninclude struct let h x = x * 2 end\nmodule N = struct let k x = x end\ninclude N\ninclude List\n",
+    );
+    let m = ("m.ml", "type t = K of int\nlet f x = x + 1\n");
+    assert_program_prints(&[main, cur, m], "42 3 42 7 5\n");
+    let names = adr0056_fn_names(&[main, cur, m]);
+    assert!(names.iter().any(|n| n == "M__f"), "{names:?}");
+    assert!(names.iter().any(|n| n == "Cur__h"), "{names:?}");
+    assert!(names.iter().any(|n| n == "Cur__N__k"), "{names:?}");
+    assert!(
+        !names.iter().any(|n| n == "Cur__f" || n == "Cur__k"),
+        "{names:?}"
+    );
+    adr0052_assert_error(
+        &[("main.ml", "include Nope\nlet () = print_int 1\n")],
+        "main.ml:1:1: unknown module `Nope`",
+    );
+}
+
+#[test]
+fn adr0056_i1_functor_application_stays_unsupported() {
+    adr0052_assert_error(
+        &[(
+            "main.ml",
+            "module F (X : sig end) = struct let f x = x end\nlet () = print_int 1\n",
+        )],
+        "main.ml:1:1: unsupported declaration `ModuleBinding`",
+    );
+    adr0052_assert_error(
+        &[(
+            "main.ml",
+            "module X = struct end\nmodule M = F(X)\nlet () = print_int 1\n",
+        )],
+        "main.ml:2:1: unsupported declaration `ModuleBinding`",
+    );
+    adr0052_assert_error(
+        &[("main.ml", "include F(X)\nlet () = print_int 1\n")],
+        "main.ml:1:1: unsupported declaration `IncludeStmt`",
+    );
+    adr0052_assert_error(
+        &[(
+            "main.ml",
+            "module rec M : sig val f : int -> int end = struct let f x = x end\nlet () = print_int 1\n",
+        )],
+        "main.ml:1:1: unsupported declaration `RecModuleBindings`",
+    );
+}
+
+#[test]
+fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
+    let main = (
+        "main.ml",
+        "let () = print_int (C.D.h 5); print_string \" \"; print_int (C.f 1); print_newline ()\n",
+    );
+    let deps = [
+        ("a.ml", "module In = struct let f x = x + 1 end\n"),
+        (
+            "b.ml",
+            "include A.In\nmodule G = struct let g x = f x * 2 end\n",
+        ),
+        (
+            "c.ml",
+            "include B\nmodule D = struct let h x = B.G.g x + f 0 end\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    for perm in perms {
+        let mut inputs = vec![main];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13 2\n");
+    }
 }

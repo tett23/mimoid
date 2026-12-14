@@ -352,16 +352,19 @@ fn adr0051_i1_extension_is_reported() {
 
 #[test]
 fn adr0051_i1_package_body_is_reported() {
-    adr0051_assert_unsupported("package p:\n  def f(x: Int): Int = x\n", 1, 1, "Packaging");
+    // ADR 0056 lowers `package p { ... }`; a `val` inside one stays unsupported.
+    adr0051_assert_unsupported("package p:\n  val x = 1\n", 2, 7, "PatDef");
 }
 
 #[test]
 fn adr0051_i1_object_in_object_is_reported() {
     adr0051_assert_unsupported(
-        "object O:\n  object I:\n    def f(x: Int): Int = x\n",
-        2,
-        10,
-        "ObjectDef",
+        // ADR 0056 lowers an `object` inside an `object`; a `val` inside one stays
+        // unsupported.
+        "object O:\n  object I:\n    val y = 1\n",
+        3,
+        9,
+        "PatDef",
     );
 }
 
@@ -1052,4 +1055,198 @@ fn adr0052_i7_private_member_is_visible_within_its_module() {
         ],
         "42\n",
     );
+}
+
+// ADR 0056: nested `object`s and `package a { ... }` blocks.
+
+const ADR0056_UTIL: &str = "object Util:\n  def f(x: Int): Int = x * 1000\n";
+
+fn adr0056_fn_names(mods: &[FrontendCoreModule]) -> Vec<String> {
+    mods.iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.clone())
+        .collect()
+}
+
+#[test]
+fn adr0056_i1_nested_object_definitions_are_qualified() {
+    let nested = "object A:\n  object B:\n    def f(x: Int): Int = x + 1\n";
+    let main = adr0052_main("println(A.B.f(41))");
+    let inputs = [("Main.scala", main.as_str()), ("A.scala", nested)];
+    assert_program_prints(&inputs, "42\n");
+    let names = adr0056_fn_names(&compile_all(&inputs).expect("compile"));
+    assert!(names.contains(&"A__B__f".to_owned()), "{names:?}");
+    // Three levels, braces.
+    let deep = "object A {\n  object B {\n    object C {\n      def f(x: Int): Int = x + 2\n    }\n  }\n}\n";
+    assert_program_prints(
+        &[
+            ("Main.scala", &adr0052_main("println(A.B.C.f(40))")),
+            ("A.scala", deep),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0056_i1_packaging_block_definitions_are_qualified() {
+    let block = "package a {\n  object C {\n    def f(x: Int): Int = x + 1\n  }\n  def g(x: Int): Int = x * 2\n}\n";
+    let main = adr0052_main("println(a.C.f(a.g(20) + 1))");
+    let inputs = [("Main.scala", main.as_str()), ("A.scala", block)];
+    assert_program_prints(&inputs, "42\n");
+    let names = adr0056_fn_names(&compile_all(&inputs).expect("compile"));
+    for want in ["a__C__f", "a__g"] {
+        assert!(names.contains(&want.to_owned()), "{want} not in {names:?}");
+    }
+}
+
+#[test]
+fn adr0056_i1_nested_packagings_after_a_package_clause_are_qualified() {
+    let block = "package p\n\npackage a:\n  package b:\n    object C:\n      def f(x: Int): Int = x + 1\n  object D:\n    def f(x: Int): Int = x + 2\n";
+    let main = adr0052_main("println(p.a.b.C.f(p.a.D.f(38) + 1))");
+    let inputs = [("Main.scala", main.as_str()), ("P.scala", block)];
+    assert_program_prints(&inputs, "42\n");
+    let names = adr0056_fn_names(&compile_all(&inputs).expect("compile"));
+    for want in ["p__a__b__C__f", "p__a__D__f"] {
+        assert!(names.contains(&want.to_owned()), "{want} not in {names:?}");
+    }
+    // `import` of a packaging block's object.
+    assert_program_prints(
+        &[
+            (
+                "Main.scala",
+                &adr0052_main_with("import p.a.b.C\n", "println(C.f(41))"),
+            ),
+            ("P.scala", block),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0056_i2_inner_definition_shadows_outer() {
+    let a = "object A:\n  def f(x: Int): Int = x + 1\n  def k(x: Int): Int = x + 10\n  object B:\n    def f(x: Int): Int = x * 100\n    def g(x: Int): Int = f(x) + k(0)\n  def h(x: Int): Int = f(x)\n";
+    assert_program_prints(
+        &[
+            (
+                "Main.scala",
+                &adr0052_main("println(A.B.g(2).toString + \" \" + A.h(2).toString)"),
+            ),
+            ("A.scala", a),
+        ],
+        "210 3\n",
+    );
+    // A packaging block's names are seen from the objects inside it, and shadowed by them.
+    let p = "package q {\n  def f(x: Int): Int = x + 1\n  def k(x: Int): Int = x + 10\n  object O {\n    def f(x: Int): Int = x * 100\n    def g(x: Int): Int = f(x) + k(0)\n  }\n}\n";
+    assert_program_prints(
+        &[
+            ("Main.scala", &adr0052_main("println(q.O.g(2))")),
+            ("Q.scala", p),
+        ],
+        "210\n",
+    );
+}
+
+#[test]
+fn adr0056_i3_qualified_reference_searches_nested_modules_outward_first() {
+    let a = "object A:\n  object B:\n    def f(x: Int): Int = x + 1\n  def g(x: Int): Int = B.f(x)\n  object C:\n    def h(x: Int): Int = B.f(x) + Util.f(0)\n";
+    let b = "object B:\n  def f(x: Int): Int = x * 1000\n";
+    assert_program_prints(
+        &[
+            (
+                "Main.scala",
+                &adr0052_main(
+                    "println(A.g(41).toString + \" \" + A.C.h(41).toString + \" \" + B.f(1).toString)",
+                ),
+            ),
+            ("A.scala", a),
+            ("B.scala", b),
+            ("Util.scala", ADR0056_UTIL),
+        ],
+        "42 42 1000\n",
+    );
+}
+
+#[test]
+fn adr0056_i3_private_nested_object_is_visible_only_inside_its_enclosing_module() {
+    let a = "object A:\n  private object B:\n    def f(x: Int): Int = x + 1\n    private def p(x: Int): Int = x\n  def g(x: Int): Int = B.f(x)\n";
+    assert_program_prints(
+        &[
+            ("Main.scala", &adr0052_main("println(A.g(41))")),
+            ("A.scala", a),
+        ],
+        "42\n",
+    );
+    adr0052_assert_error(
+        &[
+            ("Main.scala", &adr0052_main("println(A.B.f(41))")),
+            ("A.scala", a),
+        ],
+        "Main.scala:3:13: unresolved name `A.B.f`",
+    );
+    let a2 = "object A:\n  object B:\n    private def p(x: Int): Int = x\n  def g(x: Int): Int = B.p(x)\n";
+    adr0052_assert_error(
+        &[
+            ("Main.scala", &adr0052_main("println(A.g(41))")),
+            ("A.scala", a2),
+        ],
+        "A.scala:4:24: unresolved name `B.p`",
+    );
+}
+
+#[test]
+fn adr0056_i4_import_inside_nested_scope_ends_with_it() {
+    let a = "object A:\n  object B:\n    import Util.f\n    def g(x: Int): Int = f(x)\n  def h(x: Int): Int = f(x)\n";
+    adr0052_assert_error(
+        &[
+            ("Main.scala", &adr0052_main("println(A.B.g(1))")),
+            ("A.scala", a),
+            ("Util.scala", ADR0056_UTIL),
+        ],
+        "A.scala:5:24: unresolved name `f`",
+    );
+    let ok = "object A:\n  object B:\n    import Util.f\n    def g(x: Int): Int = f(x)\n";
+    assert_program_prints(
+        &[
+            ("Main.scala", &adr0052_main("println(A.B.g(1))")),
+            ("A.scala", ok),
+            ("Util.scala", ADR0056_UTIL),
+        ],
+        "1000\n",
+    );
+    let p =
+        "package q {\n  import Util.f\n  def g(x: Int): Int = f(x)\n}\ndef h(x: Int): Int = f(x)\n";
+    adr0052_assert_error(
+        &[
+            ("Main.scala", &adr0052_main("println(q.g(1))")),
+            ("Q.scala", p),
+            ("Util.scala", ADR0056_UTIL),
+        ],
+        "Q.scala:5:22: unresolved name `f`",
+    );
+}
+
+#[test]
+fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
+    let main = adr0052_main("println(r.C.h(5))");
+    let deps = [
+        (
+            "A.scala",
+            "object A:\n  object N:\n    def f(x: Int): Int =\n      val k = (y: Int) => y + 1\n      k(x)\n",
+        ),
+        (
+            "B.scala",
+            "package q {\n  object B {\n    object M {\n      import A.N.f\n      def g(x: Int): Int = f(x) * 2\n    }\n  }\n}\n",
+        ),
+        (
+            "C.scala",
+            "package r:\n  object C:\n    def h(x: Int): Int =\n      val k = (y: Int) => q.B.M.g(y) + A.N.f(0)\n      k(x)\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![("Main.scala", main.as_str())];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
 }

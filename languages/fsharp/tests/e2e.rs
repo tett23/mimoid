@@ -294,26 +294,21 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "namespace N\n\nmodule M =\n    let f x = x + 1\n";
+const ADR0051_A2_SRC: &str = "namespace N\n\nexception Boom of int\n";
 
 #[test]
 fn adr0051_i1_namespace_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "Namespace");
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 3, 1, "ExceptionDefn");
 }
 
 #[test]
 fn adr0051_i1_headerless_file_is_reported() {
-    adr0051_assert_unsupported("let f x = x + 1\n", 1, 1, "ModuleDeclsAt");
+    adr0051_assert_unsupported("exception Boom of int\n", 1, 1, "ExceptionDefn");
 }
 
 #[test]
 fn adr0051_i1_nested_module_is_reported() {
-    adr0051_assert_unsupported(
-        "module A\n\nmodule B =\n    let f x = x + 1\n",
-        3,
-        1,
-        "ModuleDefn",
-    );
+    adr0051_assert_unsupported("module A\n\nmodule B = List\n", 3, 1, "ModuleDefn");
 }
 
 #[test]
@@ -459,7 +454,7 @@ fn adr0051_i3_first_of_two_unsupported_is_reported() {
         "ExceptionDefn",
     );
     adr0051_assert_unsupported(
-        "module A\n\nmodule B =\n    let f x = x\n\nexception Boom of int\n",
+        "module A\n\nmodule B = List\n\nexception Boom of int\n",
         3,
         1,
         "ModuleDefn",
@@ -506,7 +501,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "fsharp: {}:1:1: unsupported declaration `Namespace`",
+        "fsharp: {}:3:1: unsupported declaration `ExceptionDefn`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -824,4 +819,152 @@ fn adr0052_i7_private_name_is_used_within_its_module_and_internal_is_visible() {
         &[("Main.fs", &main), ("Util.fs", ADR0052_PRIVATE_UTIL)],
         "42\n42\n",
     );
+}
+
+// ADR 0056: namespaces, nested modules and header-less files.
+
+fn adr0056_fn_names(inputs: &[(&str, &str)]) -> Vec<String> {
+    compile_all(inputs)
+        .expect("compile program")
+        .iter()
+        .flat_map(|m| m.funcs.iter().map(|f| f.name.clone()))
+        .collect()
+}
+
+const ADR0056_NS_LIB: &str =
+    "namespace A\n\nmodule B =\n    let private p x = x\n    let f x = p x + 1\n";
+
+#[test]
+fn adr0056_i1_namespace_nested_module_is_qualified_and_opened() {
+    let main = adr0052_main("open A\n", "    printfn \"%d\" (B.f 41)\n");
+    let inputs = [("Main.fs", main.as_str()), ("Lib.fs", ADR0056_NS_LIB)];
+    assert_program_prints(&inputs, "42\n");
+    let names = adr0056_fn_names(&inputs);
+    assert!(names.iter().any(|n| n == "A__B__f"), "{names:?}");
+    // `namespace rec` and a module nested two levels deep, through the full path.
+    let deep = "namespace rec A.R\n\nmodule M =\n    module N =\n        let g x = x * 2\n";
+    let main = adr0052_main("", "    printfn \"%d\" (A.R.M.N.g 21)\n");
+    assert_program_prints(&[("Main.fs", &main), ("Deep.fs", deep)], "42\n");
+    // A `private` name of a nested module is hidden from other modules.
+    let main = adr0052_main("open A\n", "    printfn \"%d\" (B.p 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("Lib.fs", ADR0056_NS_LIB)],
+        "Main.fs:6:19: unresolved name `B.p`",
+    );
+}
+
+#[test]
+fn adr0056_i1_headerless_file_is_the_module_of_its_capitalized_stem() {
+    let util = "let private g x = x\n\nlet f x = g x + 1\n";
+    let main = adr0052_main("", "    printfn \"%d\" (Util.f 41)\n");
+    assert_program_prints(&[("Main.fs", &main), ("util.fs", util)], "42\n");
+    let names = adr0056_fn_names(&[("Main.fs", &main), ("util.fs", util)]);
+    assert!(names.iter().any(|n| n == "Util__f"), "{names:?}");
+    let main = adr0052_main("", "    printfn \"%d\" (Util.g 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("util.fs", util)],
+        "Main.fs:5:19: unresolved name `Util.g`",
+    );
+}
+
+const ADR0056_AUTO_OPEN: &str = "namespace A\n\n[<AutoOpen>]\nmodule X =\n    let f x = x + 1\n\n[<RequireQualifiedAccess>]\nmodule Q =\n    let q x = x * 2\n";
+
+#[test]
+fn adr0056_i6_auto_open_module_is_opened_with_its_namespace() {
+    let main = adr0052_main(
+        "open A\n",
+        "    printfn \"%d\" (f 41)\n    printfn \"%d\" (Q.q 21)\n",
+    );
+    assert_program_prints(
+        &[("Main.fs", &main), ("X.fs", ADR0056_AUTO_OPEN)],
+        "42\n42\n",
+    );
+    // Another file of the same namespace uses it without `open`.
+    let y = "namespace A\n\nmodule Y =\n    let g x = f x * 2\n";
+    let main = adr0052_main("", "    printfn \"%d\" (A.Y.g 20)\n");
+    assert_program_prints(
+        &[("Main.fs", &main), ("Y.fs", y), ("X.fs", ADR0056_AUTO_OPEN)],
+        "42\n",
+    );
+    // Without opening the namespace, the name is not visible.
+    let main = adr0052_main("", "    printfn \"%d\" (f 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("X.fs", ADR0056_AUTO_OPEN)],
+        "Main.fs:5:19: unresolved name `f`",
+    );
+}
+
+const ADR0056_TWO_NS: &str = "namespace A\n\nmodule M =\n    let f x = x + 1\n\nnamespace B\n\nmodule M =\n    let f x = x + 2\n\nnamespace global\n\nmodule G =\n    let h x = x * 3\n";
+
+#[test]
+fn adr0056_i1_two_namespaces_in_one_file_are_two_module_tables() {
+    let path = Path::new("Two.fs");
+    let cst = parse(ADR0056_TWO_NS).expect("parse");
+    let iface = collect_interface(path, &cst, 0).expect("interface");
+    let paths: Vec<String> = iface.modules.iter().map(|m| m.path.dotted()).collect();
+    for want in ["A", "A.M", "B", "B.M", "G"] {
+        assert!(paths.iter().any(|p| p == want), "{paths:?}");
+    }
+    let main = adr0052_main(
+        "",
+        "    printfn \"%d\" (A.M.f 40)\n    printfn \"%d\" (B.M.f 40)\n    printfn \"%d\" (G.h 14)\n",
+    );
+    assert_program_prints(
+        &[("Main.fs", &main), ("Two.fs", ADR0056_TWO_NS)],
+        "41\n42\n42\n",
+    );
+}
+
+#[test]
+fn adr0056_i2_inner_definition_shadows_outer() {
+    let main = "module Main\n\nlet f x = x + 100\nlet k x = x * 10\n\nmodule A =\n    let f x = x + 1\n    let g x = f x\n    let h x = k x\n\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d\" (A.g 41)\n    printfn \"%d\" (A.h 4)\n    printfn \"%d\" (f 0)\n    0\n";
+    assert_program_prints(&[("Main.fs", main)], "42\n40\n100\n");
+}
+
+#[test]
+fn adr0056_i3_qualified_reference_finds_the_innermost_nested_module() {
+    let main = "module Main\n\nmodule B =\n    let f x = x + 100\n\nmodule A =\n    module B =\n        let f x = x\n    let g x = B.f x\n\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d\" (A.g 42)\n    printfn \"%d\" (B.f 1)\n    0\n";
+    assert_program_prints(
+        &[
+            ("Main.fs", main),
+            ("B.fs", "module B\n\nlet f x = x + 1000\n"),
+        ],
+        "42\n101\n",
+    );
+}
+
+#[test]
+fn adr0056_i4_open_inside_nested_module_ends_with_it() {
+    let m = ("M.fs", "module M\n\nlet f x = x + 1\n");
+    let head = "module Main\n\nmodule A =\n    open M\n    let g x = f x\n\n[<EntryPoint>]\nlet main _ =\n";
+    let ok = format!("{head}    printfn \"%d\" (A.g 41)\n    0\n");
+    assert_program_prints(&[("Main.fs", &ok), m], "42\n");
+    let bad = format!("{head}    printfn \"%d\" (f 1)\n    0\n");
+    adr0052_assert_error(&[("Main.fs", &bad), m], "Main.fs:9:19: unresolved name `f`");
+}
+
+#[test]
+fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
+    let main = adr0052_main("", "    printfn \"%d\" (C.D.h 5)\n");
+    let deps = [
+        (
+            "A.fs",
+            "namespace Lib\n\n[<AutoOpen>]\nmodule Core =\n    let f x = x + 1\n",
+        ),
+        (
+            "B.fs",
+            "namespace Lib\n\nmodule G =\n    let g x = f x * 2\n",
+        ),
+        (
+            "c.fs",
+            "open Lib\n\nmodule D =\n    let h x = G.g x + f 0\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![("Main.fs", main.as_str())];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
 }

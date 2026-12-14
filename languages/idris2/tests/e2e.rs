@@ -243,12 +243,11 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str =
-    "namespace N\n  f : Int -> Int\n  f x = x + 1\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
+const ADR0051_A2_SRC: &str = "parameters (n : Int)\n  f : Int -> Int\n  f x = x + n\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
 
 #[test]
-fn adr0051_i1_namespace_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "NamespaceDecl");
+fn adr0051_i1_unsupported_inside_namespace_is_reported() {
+    adr0051_assert_unsupported("namespace N\n  %runElab foo\n", 2, 3, "RunElabDecl");
 }
 
 #[test]
@@ -314,10 +313,10 @@ fn adr0051_i1_transform_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_inside_mutual_is_reported() {
     adr0051_assert_unsupported(
-        "mutual\n  f : Int -> Int\n  f x = x\n  namespace N\n    g : Int\n    g = 1\n",
+        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    g : Int\n    g = n\n",
         4,
         3,
-        "NamespaceDecl",
+        "ParamDecls",
     );
 }
 
@@ -452,10 +451,10 @@ fn adr0051_i3_first_of_two_unsupported_is_reported() {
         "RunElabDecl",
     );
     adr0051_assert_unsupported(
-        "namespace N\n  g : Int\n  g = 1\n\n%runElab foo\n",
+        "parameters (n : Int)\n  g : Int\n  g = n\n\n%runElab foo\n",
         1,
         1,
-        "NamespaceDecl",
+        "ParamDecls",
     );
 }
 
@@ -477,7 +476,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("NamespaceDecl"),
+        stdout.contains("=== CST") && stdout.contains("ParamDecls"),
         "stdout: {stdout}"
     );
 }
@@ -499,7 +498,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "idris2: {}:1:1: unsupported declaration `NamespaceDecl`",
+        "idris2: {}:1:1: unsupported declaration `ParamDecls`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -1057,4 +1056,123 @@ fn adr0052_i7_private_names_are_visible_in_their_own_module() {
         ],
         "42\n",
     );
+}
+
+// ADR 0056: `namespace` blocks are lowered as nested modules.
+
+fn adr0056_fn_names(inputs: &[(&str, &str)]) -> Vec<String> {
+    compile_all(inputs)
+        .expect("compile program")
+        .iter()
+        .flat_map(|m| m.funcs.iter().map(|f| f.name.clone()))
+        .collect()
+}
+
+const ADR0056_I1_MAIN: &str = "module Main\n\nnamespace N\n  public export\n  data T = K Int\n\n  export\n  f : Int -> Int\n  f x = x + 1\n\n  namespace Deep\n    export\n    g : Int -> Int\n    g x = x * 2\n\nunK : T -> Int\nunK (K n) = n\n\nmain : IO ()\nmain = do\n  printLn (f 41)\n  printLn (N.f 41)\n  printLn (Main.N.f 41)\n  printLn (unK (N.K 3))\n  printLn (N.Deep.g 21)\n  printLn (g 21)\n";
+
+#[test]
+fn adr0056_i1_namespace_definitions_are_qualified_and_usable_unqualified() {
+    let main = ("Main.idr", ADR0056_I1_MAIN);
+    assert_program_prints(&[main], "42\n42\n42\n3\n42\n42\n");
+    let names = adr0056_fn_names(&[main]);
+    assert!(names.iter().any(|n| n == "Main__N__f"), "{names:?}");
+    assert!(names.iter().any(|n| n == "Main__N__Deep__g"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "Main__f"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "Main__g"), "{names:?}");
+}
+
+const ADR0056_LIB: &str = "module Lib\n\nnamespace N\n  h : Int -> Int\n  h x = x\n\n  export\n  f : Int -> Int\n  f x = h x + 1\n\n  namespace Deep\n    public export\n    data T = K Int\n";
+
+#[test]
+fn adr0056_i1_other_files_reach_namespaces_through_the_module() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Lib\nimport Lib as L\n\nunK : Lib.N.Deep.T -> Int\nunK (Lib.N.Deep.K n) = n\n\nmain : IO ()\nmain = do\n  printLn (Lib.N.f 41)\n  printLn (L.N.f 41)\n  printLn (unK (Lib.N.Deep.K 7))\n",
+            ),
+            ("Lib.idr", ADR0056_LIB),
+        ],
+        "42\n42\n7\n",
+    );
+    // A name without `export` stays private to its file (ADR 0052 `I7`).
+    adr0052_assert_error(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Lib\nmain : IO ()\nmain = printLn (Lib.N.h 1)\n",
+            ),
+            ("Lib.idr", ADR0056_LIB),
+        ],
+        "Main.idr:4:17: unresolved name `Lib.N.h`",
+    );
+}
+
+const ADR0056_TWO_NS: &str = "module Main\n\nnamespace A\n  export\n  f : Int -> Int\n  f x = x + 1\n\nnamespace B\n  export\n  f : Int -> Int\n  f x = x + 2\n\n";
+
+#[test]
+fn adr0056_i2_same_name_in_two_namespaces_used_unqualified_is_ambiguous() {
+    let main = format!("{ADR0056_TWO_NS}main : IO ()\nmain = printLn (f 40)\n");
+    adr0052_assert_error(&[("Main.idr", &main)], "Main.idr:14:17: ambiguous name `f`");
+    let main = format!(
+        "{ADR0056_TWO_NS}namespace C\n  export\n  g : Int -> Int\n  g x = A.f x + B.f x\n\nmain : IO ()\nmain = do\n  printLn (A.f 40)\n  printLn (B.f 40)\n  printLn (g 0)\n"
+    );
+    assert_program_prints(&[("Main.idr", &main)], "41\n42\n3\n");
+}
+
+#[test]
+fn adr0056_i2_inner_definition_shadows_outer() {
+    let main = "module Main\n\nf : Int -> Int\nf x = x + 100\n\nk : Int -> Int\nk x = x * 10\n\nnamespace N\n  export\n  f : Int -> Int\n  f x = x + 1\n\n  export\n  g : Int -> Int\n  g x = f x\n\n  export\n  h : Int -> Int\n  h x = k x\n\nnamespace M\n  export\n  u : Int -> Int\n  u x = h x + 2\n\nmain : IO ()\nmain = do\n  printLn (N.g 41)\n  printLn (N.h 4)\n  printLn (f 0)\n  printLn (M.u 4)\n";
+    assert_program_prints(&[("Main.idr", main)], "42\n40\n100\n42\n");
+}
+
+#[test]
+fn adr0056_i3_qualified_reference_finds_the_innermost_namespace() {
+    let main = "module Main\nimport B\n\nnamespace B\n  export\n  f : Int -> Int\n  f x = x + 100\n\nnamespace A\n  namespace B\n    export\n    f : Int -> Int\n    f x = x\n\n  export\n  g : Int -> Int\n  g x = B.f x\n\nmain : IO ()\nmain = do\n  printLn (A.g 42)\n  printLn (B.f 1)\n";
+    assert_program_prints(
+        &[
+            ("Main.idr", main),
+            (
+                "B.idr",
+                "module B\nexport\nf : Int -> Int\nf x = x + 1000\n",
+            ),
+        ],
+        "42\n101\n",
+    );
+}
+
+#[test]
+fn adr0056_i1_unsupported_declaration_inside_namespace_is_reported() {
+    adr0051_assert_unsupported(
+        "namespace N\n  record P where\n    constructor MkP\n    x : Int\n",
+        2,
+        3,
+        "RecordDecl",
+    );
+}
+
+#[test]
+fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
+    let main = adr0052_main("import C\nmain : IO ()\nmain = printLn (C.D.h 5)\n");
+    let deps = [
+        (
+            "A.idr",
+            "module A\nnamespace In\n  export\n  f : Int -> Int\n  f x = x + 1\n",
+        ),
+        (
+            "B.idr",
+            "module B\nimport A\nnamespace G\n  export\n  g : Int -> Int\n  g x = A.In.f x * 2\n",
+        ),
+        (
+            "C.idr",
+            "module C\nimport B\nnamespace D\n  export\n  h : Int -> Int\n  h x = B.G.g x + 1\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![("Main.idr", main.as_str())];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
 }

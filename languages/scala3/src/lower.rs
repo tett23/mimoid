@@ -9,7 +9,7 @@ use mimoid_lang_common::ir::{
     str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
-    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
     qualified_symbol,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
@@ -97,7 +97,8 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
 
 /// The modules and names one file defines (ADR 0052): the definitions at the top of the
 /// file belong to its `package` path, those of an `object` to the package path plus the
-/// object name, and the cases of an `enum` to the path of the enum. `private` and
+/// object name, and the cases of an `enum` to the path of the enum. A nested `object` or a
+/// `package a { ... }` block adds its name to the enclosing path (ADR 0056). `private` and
 /// `protected` members are not public.
 pub fn collect_interface(
     _path: &Path,
@@ -106,7 +107,10 @@ pub fn collect_interface(
 ) -> Result<ModuleInterface, String> {
     Ok(ModuleInterface {
         input_index,
-        modules: interface_modules(cst),
+        modules: interface_modules(cst)
+            .into_iter()
+            .map(|(path, names)| ModuleEntry::new(path, names))
+            .collect(),
     })
 }
 
@@ -176,18 +180,33 @@ fn is_private(stat: &CstNode) -> bool {
     })
 }
 
-fn interface_modules(cst: &CstNode) -> Vec<(ModulePath, Vec<ExportedName>)> {
+type InterfaceModules = Vec<(ModulePath, Vec<ExportedName>)>;
+
+fn interface_modules(cst: &CstNode) -> InterfaceModules {
     let stats = top_stats(cst);
     let package = package_path(&stats);
     // The enclosing packages, so that `import a.*` of a package with only subpackages resolves.
-    let mut out: Vec<(ModulePath, Vec<ExportedName>)> = (0..package.0.len())
+    let mut out: InterfaceModules = (0..package.0.len())
         .map(|k| (ModulePath(package.0[..k].to_vec()), Vec::new()))
         .collect();
+    collect_stats(&package, &stats, &mut out);
+    out
+}
+
+/// The names of the top statements `stats` of the package `module`, and of the modules
+/// nested in them (ADR 0056): `object`s and `package a { ... }` blocks.
+fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceModules) {
     let mut names = Vec::new();
-    for stat in &stats {
+    for stat in stats {
         if let Some(pkg) = stat.child_rule("Packaging") {
             if let Some(obj) = pkg.child_rule("ObjectDef") {
-                collect_object(&package, obj, &mut out);
+                collect_object(module, obj, true, &mut names, out);
+            } else if let Some((path, body)) = packaging_block(module, pkg) {
+                out.extend(
+                    (module.0.len() + 1..path.0.len())
+                        .map(|k| (ModulePath(path.0[..k].to_vec()), Vec::new())),
+                );
+                collect_stats(&path, &body, out);
             }
             continue;
         }
@@ -196,13 +215,34 @@ fn interface_modules(cst: &CstNode) -> Vec<(ModulePath, Vec<ExportedName>)> {
         };
         let public = !is_private(stat);
         if let Some(dd) = def.child_rule("DefDef") {
-            names.extend(def_export(&package, dd, public));
+            names.extend(def_export(module, dd, public));
         } else if let Some(tmpl) = def.child_rule("TmplDef") {
-            collect_tmpl(&package, tmpl, public, &mut names, &mut out);
+            collect_tmpl(module, tmpl, public, &mut names, out);
         }
     }
-    out.push((package, names));
-    out
+    out.push((module.clone(), names));
+}
+
+/// The full path and the top statements of a `package a.b { ... }` block inside `module`
+/// (ADR 0056): `module` plus `a.b`, plus the `package` clauses without a body at the top of
+/// the block. `None` for a `package` clause without a body.
+fn packaging_block<'a>(
+    module: &ModulePath,
+    pkg: &'a CstNode,
+) -> Option<(ModulePath, Vec<&'a CstNode>)> {
+    let body = pkg.child_rule("PackageBody")?;
+    let qual = pkg.child_rule("QualId")?;
+    let stats = top_stats(body);
+    let path = ModulePath(
+        module
+            .0
+            .iter()
+            .cloned()
+            .chain(qual.child_rules("Id").into_iter().map(node_id_text))
+            .chain(package_path(&stats).0)
+            .collect(),
+    );
+    Some((path, stats))
 }
 
 fn collect_tmpl(
@@ -210,10 +250,10 @@ fn collect_tmpl(
     tmpl: &CstNode,
     public: bool,
     names: &mut Vec<ExportedName>,
-    out: &mut Vec<(ModulePath, Vec<ExportedName>)>,
+    out: &mut InterfaceModules,
 ) {
     if let Some(obj) = tmpl.child_rule("ObjectDef") {
-        collect_object(module, obj, out);
+        collect_object(module, obj, public, names, out);
     } else if let Some(cd) = tmpl.child_rule("ClassDef") {
         if let Some((symbol, name, fields)) = class_ctor(module, cd) {
             names.push(ctor_export(name, symbol, fields.len(), public));
@@ -229,15 +269,26 @@ fn collect_tmpl(
     }
 }
 
+/// The names of an `object` in `module`, and of the `object`s nested in it (ADR 0056). The
+/// object itself is a `Module` name of `module`, not public when it is `private` or
+/// `protected` (ADR 0052 `I7`).
 fn collect_object(
     module: &ModulePath,
     obj: &CstNode,
-    out: &mut Vec<(ModulePath, Vec<ExportedName>)>,
+    public: bool,
+    parent: &mut Vec<ExportedName>,
+    out: &mut InterfaceModules,
 ) {
     let Some(name) = obj.child_rule("Id").map(node_id_text) else {
         return;
     };
     let path = module.child(&name);
+    parent.push(ExportedName {
+        symbol: qualified_symbol(module, &name),
+        name,
+        kind: NameKind::Module,
+        public,
+    });
     let mut names = Vec::new();
     for ts in template_stats(obj) {
         let Some(def) = ts.child_rule("Def") else {
@@ -246,9 +297,7 @@ fn collect_object(
         let public = !is_private(ts);
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(def_export(&path, dd, public));
-        } else if let Some(tmpl) = def.child_rule("TmplDef")
-            && tmpl.child_rule("ObjectDef").is_none()
-        {
+        } else if let Some(tmpl) = def.child_rule("TmplDef") {
             collect_tmpl(&path, tmpl, public, &mut names, out);
         }
     }
@@ -455,6 +504,13 @@ impl TypedExpr {
     }
 }
 
+/// A lexically enclosing module: a package (or `package a { ... }` block) or an `object`.
+#[derive(Debug, Clone)]
+struct Scope {
+    path: ModulePath,
+    package: bool,
+}
+
 struct LowerCtx {
     ctors: CtorRegistry,
     funcs: Vec<FrontendFunc>,
@@ -467,13 +523,13 @@ struct LowerCtx {
     /// The names of all inputs (ADR 0052).
     env: Rc<NameEnv>,
     input_index: usize,
-    /// The `package` of this file.
-    package: ModulePath,
     /// The module being lowered: the package, or the package plus an `object` name.
     module_path: ModulePath,
-    /// The names this file defines at the top of its package (ADR 0052: they come before
-    /// imports; those of other files of the package come after).
-    file_pkg_names: BTreeSet<String>,
+    /// The enclosing packages and objects, outermost first (ADR 0056).
+    scopes: Vec<Scope>,
+    /// The names this file defines in each of its modules (ADR 0052: the names of a package
+    /// that this file defines come before imports; those of other files come after).
+    file_names: BTreeMap<ModulePath, BTreeSet<String>>,
     /// The imports in scope, in source order.
     imports: Vec<ImportItem>,
     /// The name generators of the modules lowered so far, by module path.
@@ -501,9 +557,9 @@ impl LowerCtx {
             entry_target: None,
             env,
             input_index,
-            package: ModulePath::default(),
             module_path: ModulePath::default(),
-            file_pkg_names: BTreeSet::new(),
+            scopes: Vec::new(),
+            file_names: BTreeMap::new(),
             imports: Vec::new(),
             fresh_by_module: BTreeMap::new(),
             arm: Rc::new(ArmState::default()),
@@ -521,9 +577,9 @@ impl LowerCtx {
             entry_target: None,
             env: self.env.clone(),
             input_index: self.input_index,
-            package: self.package.clone(),
             module_path: self.module_path.clone(),
-            file_pkg_names: self.file_pkg_names.clone(),
+            scopes: self.scopes.clone(),
+            file_names: self.file_names.clone(),
             imports: self.imports.clone(),
             fresh_by_module: BTreeMap::new(),
             arm: self.arm.clone(),
@@ -561,8 +617,13 @@ impl LowerCtx {
         }
     }
 
-    /// Enter the module `path`: switch to its name generator. Returns the previous module.
-    fn enter_module(&mut self, path: ModulePath) -> (ModulePath, Fresh) {
+    /// Enter the module `path` (a package or an `object`): switch to its name generator and
+    /// open its scope. Returns the previous module.
+    fn enter_module(&mut self, path: ModulePath, package: bool) -> (ModulePath, Fresh) {
+        self.scopes.push(Scope {
+            path: path.clone(),
+            package,
+        });
         let fresh = self
             .fresh_by_module
             .remove(&path)
@@ -573,6 +634,7 @@ impl LowerCtx {
     }
 
     fn leave_module(&mut self, (prev_module, prev_fresh): (ModulePath, Fresh)) {
+        self.scopes.pop();
         let fresh = std::mem::replace(&mut self.fresh, prev_fresh);
         let path = std::mem::replace(&mut self.module_path, prev_module);
         self.fresh_by_module.insert(path, fresh);
@@ -581,16 +643,28 @@ impl LowerCtx {
     fn lower_compilation_unit(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
         let stats = top_stats(root);
         let package = package_path(&stats);
-        self.file_pkg_names = interface_modules(root)
-            .into_iter()
-            .rev()
-            .find(|(p, _)| *p == package)
-            .map(|(_, names)| names.into_iter().map(|n| n.name).collect())
-            .unwrap_or_default();
-        self.package = package.clone();
-        let outer = self.enter_module(package);
+        for (path, names) in interface_modules(root) {
+            self.file_names
+                .entry(path)
+                .or_default()
+                .extend(names.into_iter().map(|n| n.name));
+        }
+        let outer = self.enter_module(package, true);
+        self.lower_top_stats(&stats, is_entry)?;
+        self.leave_module(outer);
+        if is_entry
+            && let Some(ref target) = self.entry_target
+            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
+        {
+            self.funcs.push(make_mimoid_entry(target));
+        }
+        Ok(())
+    }
+
+    /// Lower the top statements of the current package.
+    fn lower_top_stats(&mut self, stats: &[&CstNode], is_entry: bool) -> Result<(), String> {
         // Pass 1: register enums & case classes first so ctors are known before functions.
-        for stat in &stats {
+        for stat in stats {
             if let Some(def) = stat.child_rule("Def")
                 && let Some(tmpl) = def.child_rule("TmplDef")
             {
@@ -603,21 +677,30 @@ impl LowerCtx {
         }
         // Pass 2: lower objects and top-level definitions (ADR 0051: every other
         // declaration is either no-code or reported as unsupported, in source order).
-        for stat in &stats {
+        for stat in stats {
             self.lower_top_stat(stat, is_entry)?;
-        }
-        self.leave_module(outer);
-        if is_entry
-            && let Some(ref target) = self.entry_target
-            && !self.funcs.iter().any(|f| f.name == "mimoid_entry")
-        {
-            self.funcs.push(make_mimoid_entry(target));
         }
         Ok(())
     }
 
+    /// Lower a `package a { ... }` block (ADR 0056): its statements belong to the module
+    /// `path`, and its imports end with it.
+    fn lower_packaging(
+        &mut self,
+        path: ModulePath,
+        stats: &[&CstNode],
+        is_entry: bool,
+    ) -> Result<(), String> {
+        let outer = self.enter_module(path, true);
+        let outer_imports = self.imports.len();
+        self.lower_top_stats(stats, is_entry)?;
+        self.imports.truncate(outer_imports);
+        self.leave_module(outer);
+        Ok(())
+    }
+
     /// Classify one `TopStat` (ADR 0051).
-    /// Lowered: `def`, `object` (also `package object`).
+    /// Lowered: `def`, `object` (also `package object`), `package a { ... }` (ADR 0056).
     /// No-code: `import`/`export`, `end` markers, `type`, a `package` clause without a body,
     /// `enum`/`class`/`trait` without body definitions (registered in pass 1).
     /// Everything else is an unsupported declaration.
@@ -631,6 +714,9 @@ impl LowerCtx {
         if let Some(pkg) = stat.child_rule("Packaging") {
             if let Some(obj) = pkg.child_rule("ObjectDef") {
                 return self.lower_object(obj, is_entry);
+            }
+            if let Some((path, stats)) = packaging_block(&self.module_path, pkg) {
+                return self.lower_packaging(path, &stats, is_entry);
             }
             if pkg.child_rule("PackageBody").is_none() {
                 return Ok(());
@@ -811,6 +897,7 @@ impl LowerCtx {
         self.env
             .modules
             .get(path)?
+            .names
             .iter()
             .find(|n| {
                 n.name == name
@@ -821,26 +908,27 @@ impl LowerCtx {
             .cloned()
     }
 
-    /// Resolve an unqualified name that is not a local (ADR 0052): the current module (with
-    /// its private names) and the definitions at the top of this file's package, then the
-    /// imports (a named import beats a wildcard one; two of the same strength that give
-    /// different definitions are an error), then the other files of the same package.
-    /// Builtins are the caller's.
+    /// Resolve an unqualified name that is not a local (ADR 0052, ADR 0056 `I2`): the
+    /// enclosing scopes from the innermost outward (an `object` with its private names, a
+    /// package with the definitions this file gives it), then the imports (a named import
+    /// beats a wildcard one; two of the same strength that give different definitions are an
+    /// error), then the other files of the enclosing packages, innermost first. Builtins are
+    /// the caller's.
     fn resolve_name(
         &self,
         name: &str,
         want: fn(&NameKind) -> bool,
         node: &CstNode,
     ) -> Result<Option<ExportedName>, String> {
-        if self.module_path != self.package
-            && let Some(n) = self.find_in(&self.module_path, name, false, want)
-        {
-            return Ok(Some(n));
-        }
-        if self.file_pkg_names.contains(name)
-            && let Some(n) = self.find_in(&self.package, name, false, want)
-        {
-            return Ok(Some(n));
+        for s in self.scopes.iter().rev() {
+            let own = !s.package
+                || self
+                    .file_names
+                    .get(&s.path)
+                    .is_some_and(|names| names.contains(name));
+            if own && let Some(n) = self.find_in(&s.path, name, false, want) {
+                return Ok(Some(n));
+            }
         }
         let named = self
             .imports
@@ -871,14 +959,21 @@ impl LowerCtx {
         if let Some(n) = unique_name(wild, name, node)? {
             return Ok(Some(n));
         }
-        Ok(self.find_in(&self.package, name, false, want))
+        Ok(self
+            .scopes
+            .iter()
+            .rev()
+            .filter(|s| s.package)
+            .find_map(|s| self.find_in(&s.path, name, false, want)))
     }
 
-    /// Resolve the module that `parts` names (ADR 0052): a full module path, an imported
-    /// module or its alias, a module relative to a wildcard import, then a module relative
-    /// to the current module and its enclosing modules up to the package.
+    /// Resolve the module that `parts` names: a module nested in the enclosing scopes, from
+    /// the innermost outward (ADR 0056 `I3`), then (ADR 0052) a full module path, an imported
+    /// module or its alias, and a module relative to a wildcard import. A module inside a
+    /// `private` or `protected` object is found only from inside that object's parent.
     fn resolve_module_ref(&self, parts: &[String]) -> Option<ModulePath> {
-        let has = |p: ModulePath| self.env.has_module(&p).then_some(p);
+        let has =
+            |p: ModulePath| (self.env.has_module(&p) && self.module_accessible(&p)).then_some(p);
         match parts.split_first() {
             None => return None,
             Some((root, rest)) if root == "_root_" => {
@@ -889,6 +984,14 @@ impl LowerCtx {
                 };
             }
             Some(_) => {}
+        }
+        if let Some(p) = self
+            .scopes
+            .iter()
+            .rev()
+            .find_map(|s| has(ModulePath([&s.path.0[..], parts].concat())))
+        {
+            return Some(p);
         }
         if let Some(p) = has(ModulePath(parts.to_vec())) {
             return Some(p);
@@ -913,15 +1016,25 @@ impl LowerCtx {
                 return Some(p);
             }
         }
-        let mut base = self.module_path.0.clone();
-        loop {
-            if let Some(p) = has(ModulePath([&base[..], parts].concat())) {
-                return Some(p);
-            }
-            if base.len() <= self.package.0.len() || base.pop().is_none() {
-                return None;
-            }
-        }
+        None
+    }
+
+    /// Whether the current module may name `path`: every `private` or `protected` object on
+    /// the way to it is seen from inside its parent (ADR 0052 `I7`, ADR 0056).
+    fn module_accessible(&self, path: &ModulePath) -> bool {
+        (1..=path.0.len()).all(|k| {
+            let parent = &path.0[..k - 1];
+            let hidden = self
+                .env
+                .modules
+                .get(&ModulePath(parent.to_vec()))
+                .is_some_and(|e| {
+                    e.names
+                        .iter()
+                        .any(|n| n.name == path.0[k - 1] && n.kind == NameKind::Module && !n.public)
+                });
+            !hidden || self.module_path.0.starts_with(parent)
+        })
     }
 
     /// Resolve a qualified name `M.f` (or `M.f.g...`, where the parts after `f` are member
@@ -1023,7 +1136,7 @@ impl LowerCtx {
             .map(node_id_text)
             .ok_or("object missing Id")?;
         let tstats = template_stats(obj);
-        let outer = self.enter_module(self.module_path.child(&obj_name));
+        let outer = self.enter_module(self.module_path.child(&obj_name), false);
         let outer_imports = self.imports.len();
 
         // Register all defs inside the object first so mutual/forward calls work.
@@ -1047,8 +1160,8 @@ impl LowerCtx {
             }
         }
 
-        // ADR 0051: lowered `def`; no-code `import`, `end`, `type`, and `enum`/`class`/`trait`
-        // without body definitions; everything else is unsupported.
+        // ADR 0051: lowered `def` and `object` (ADR 0056); no-code `import`, `end`, `type`,
+        // and `enum`/`class`/`trait` without body definitions; everything else is unsupported.
         for ts in &tstats {
             if let Some(imp) = ts.child_rule("Import") {
                 self.push_import(imp)?;
@@ -1064,6 +1177,10 @@ impl LowerCtx {
                 continue;
             }
             if let Some(tmpl) = def.child_rule("TmplDef") {
+                if let Some(obj) = tmpl.child_rule("ObjectDef") {
+                    self.lower_object(obj, is_entry)?;
+                    continue;
+                }
                 if let Some(cd) = tmpl
                     .child_rule("ClassDef")
                     .or_else(|| tmpl.child_rule("EnumDef"))
