@@ -22,14 +22,83 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Control.Monad", include_str!("../lib/Control/Monad.hs")),
     (
+        "Control.Monad.ST",
+        include_str!("../lib/Control/Monad/ST.hs"),
+    ),
+    (
+        "Control.Monad.ST.Unsafe",
+        include_str!("../lib/Control/Monad/ST/Unsafe.hs"),
+    ),
+    (
         "Control.Monad.State.Strict",
         include_str!("../lib/Control/Monad/State/Strict.hs"),
     ),
+    (
+        "Data.Array.Unboxed",
+        include_str!("../lib/Data/Array/Unboxed.hs"),
+    ),
     ("Data.Bits", include_str!("../lib/Data/Bits.hs")),
+    ("Data.ByteString", include_str!("../lib/Data/ByteString.hs")),
+    (
+        "Data.ByteString.Builder",
+        include_str!("../lib/Data/ByteString/Builder.hs"),
+    ),
+    (
+        "Data.ByteString.Internal",
+        include_str!("../lib/Data/ByteString/Internal.hs"),
+    ),
+    (
+        "Data.ByteString.Lazy",
+        include_str!("../lib/Data/ByteString/Lazy.hs"),
+    ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),
+    (
+        "Data.IntMap.Strict",
+        include_str!("../lib/Data/IntMap/Strict.hs"),
+    ),
+    ("Data.IntSet", include_str!("../lib/Data/IntSet.hs")),
+    ("Data.List", include_str!("../lib/Data/List.hs")),
+    (
+        "Data.Map.Internal",
+        include_str!("../lib/Data/Map/Internal.hs"),
+    ),
     ("Data.Map.Strict", include_str!("../lib/Data/Map/Strict.hs")),
+    ("Data.Maybe", include_str!("../lib/Data/Maybe.hs")),
+    ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Set", include_str!("../lib/Data/Set.hs")),
+    (
+        "Data.Set.Internal",
+        include_str!("../lib/Data/Set/Internal.hs"),
+    ),
+    ("Data.String", include_str!("../lib/Data/String.hs")),
+    ("Data.Text", include_str!("../lib/Data/Text.hs")),
+    ("Data.Text.Array", include_str!("../lib/Data/Text/Array.hs")),
+    (
+        "Data.Text.Encoding",
+        include_str!("../lib/Data/Text/Encoding.hs"),
+    ),
+    (
+        "Data.Text.Encoding.Error",
+        include_str!("../lib/Data/Text/Encoding/Error.hs"),
+    ),
+    (
+        "Data.Text.Internal",
+        include_str!("../lib/Data/Text/Internal.hs"),
+    ),
+    ("Data.Text.Lazy", include_str!("../lib/Data/Text/Lazy.hs")),
+    (
+        "Data.Text.Lazy.Builder",
+        include_str!("../lib/Data/Text/Lazy/Builder.hs"),
+    ),
+    (
+        "Data.Text.Unsafe",
+        include_str!("../lib/Data/Text/Unsafe.hs"),
+    ),
+    ("Data.Word", include_str!("../lib/Data/Word.hs")),
+    ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
+    ("Numeric", include_str!("../lib/Numeric.hs")),
+    ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
 
 struct Loaded {

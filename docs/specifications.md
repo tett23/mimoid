@@ -168,9 +168,26 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 
 標準のライブラリは Haskell のソースで書いて `languages/haskell/lib/` に置き、バイナリに埋め込む。
 下ろしは、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、一つのモジュールにまとめて下ろす。
-定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、例外、`rt_putstr`）で実装する。
+定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、`rt_putstr`）で実装する。
 `prim'` で始まらない名前に定義が無いと、標準のライブラリの中でもエラーになる。
 `Double` の `show` は GHC と同じ形にする。元の数に読み戻せる最短の桁を、`0.1` 以上 `10^7` 未満では小数で、ほかでは指数で書く。
+
+標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+`Prelude` の `foldMap` と `mconcat` はリストだけに定義し、`Foldable` のクラスは持たない。
+
+| モジュール | 作り |
+| --- | --- |
+| `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。 |
+| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
+| `Data.Map.Strict`、`Data.IntMap.Strict`、`Data.Set`、`Data.IntSet` | `Data.Map.Internal` と `Data.Set.Internal` の重み平衡木（containers と同じく delta = 3、ratio = 2）で作る。`IntMap` と `IntSet` は、`Int` を鍵にした木の `newtype` である。`Data.Map.Strict` と `Data.IntMap.Strict` は値を評価してから入れる。`union` は、両方にある鍵では左の値を残す。 |
+| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。遅延の `ByteString` は正格のものの `newtype`、`Builder` はバイトの差分リストである。 |
+| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
+| `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
+| `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
+| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。 |
+| `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。 |
+| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
 
 下ろしは推論の結果に従う（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 型クラスは辞書で渡す。
@@ -179,7 +196,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `pure` と `return` は、推論した型の `Monad` のインスタンスのものを使う。
 `do` は、そのブロックの型の `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
 `do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
-文字列のリテラルは文字のリスト（`[Char]`）にする。
+文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Double`、`Char` の値は、生の 64 ビットの値を一つの欄に持つ箱（GHC の `I#`、`D#`、`C#` に当たる構築子 `_HsI`、`_HsD`、`_HsC`）に入れる。
 箱の欄の型は、`Int` と `Char` では `Scalar`、`Double` では `Float64` とする。

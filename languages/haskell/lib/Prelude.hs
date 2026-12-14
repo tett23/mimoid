@@ -595,6 +595,13 @@ x <$ m = fmap (const x) m
 (=<<) :: Monad m => (a -> m b) -> m a -> m b
 f =<< m = m >>= f
 
+-- `foldMap` and `mconcat` on lists (the Foldable class is not provided).
+foldMap :: Monoid m => (a -> m) -> [a] -> m
+foldMap f xs = foldr (\x acc -> f x <> acc) mempty xs
+
+mconcat :: Monoid a => [a] -> a
+mconcat xs = foldr (<>) mempty xs
+
 mapM :: Monad m => (a -> m b) -> [a] -> m [b]
 mapM _ [] = return []
 mapM f (x:xs) = f x >>= \y -> mapM f xs >>= \ys -> return (y : ys)

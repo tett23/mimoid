@@ -969,3 +969,216 @@ fn adr0049_i1_unsupported_deriving_is_error() {
         "deriving Functor",
     );
 }
+
+// ADR 0049 I3: the functions of the base library give GHC's values. The expected
+// outputs are those of GHC 9.10.3 on the same programs (`ghc-9.10.3 -e main`).
+
+#[test]
+fn adr0049_i3_runst_and_stref() {
+    let src = r#"module Main where
+import Control.Monad.ST (runST)
+import Data.STRef (newSTRef, modifySTRef', readSTRef, writeSTRef)
+
+main :: IO ()
+main = do
+  print (runST (do { r <- newSTRef 1; modifySTRef' r (+ 1); readSTRef r }))
+  print (runST (do { r <- newSTRef (10 :: Int); writeSTRef r 3; modifySTRef' r (* 7); readSTRef r }))
+"#;
+    assert_hs_runs("Adr0049I3St.hs", src, "2\n21\n");
+}
+
+#[test]
+fn adr0049_i3_intmap() {
+    let src = r#"module Main where
+import qualified Data.IntMap.Strict as IM
+
+main :: IO ()
+main = do
+  print (IM.lookup 1 (IM.insertWith (+) 1 2 (IM.insert 1 3 IM.empty)))
+  print (IM.lookup 2 (IM.adjust (* 10) 2 (IM.insert 2 4 IM.empty)))
+  print (IM.lookup 2 (IM.delete 2 (IM.insert 2 4 IM.empty)))
+"#;
+    assert_hs_runs("Adr0049I3IntMap.hs", src, "Just 5\nJust 40\nNothing\n");
+}
+
+#[test]
+fn adr0049_i3_map() {
+    let src = r#"module Main where
+import qualified Data.Map.Strict as M
+
+main :: IO ()
+main = do
+  print (M.lookup 2 (M.union (M.singleton 1 "a") (M.singleton 2 "b")))
+  print (M.lookup 1 (M.union (M.singleton 1 "left") (M.singleton 1 "right")))
+  print (M.lookup 'k' (M.insertWith (++) 'k' "new" (M.singleton 'k' "old")))
+  print (M.lookup 3 (M.delete 3 (M.singleton 3 True)))
+  print (M.lookup (5 :: Int) (foldr (\k m -> M.insertWith (+) k 1 m) M.empty [5, 1, 5, 9, 5 :: Int]))
+"#;
+    assert_hs_runs(
+        "Adr0049I3Map.hs",
+        src,
+        "Just \"b\"\nJust \"left\"\nJust \"newold\"\nNothing\nJust 3\n",
+    );
+}
+
+#[test]
+fn adr0049_i3_set_and_intset() {
+    let src = r#"module Main where
+import qualified Data.Set as S
+import qualified Data.IntSet as IS
+
+main :: IO ()
+main = do
+  print (S.toAscList (S.union (S.singleton 3) (S.singleton 1)))
+  print (S.toAscList (foldr (\x s -> S.union (S.singleton x) s) S.empty [5, 2, 8, 2, 1 :: Int]))
+  print (IS.member 2 (IS.delete 2 (IS.singleton 2)))
+  print (IS.member 4 (IS.union (IS.singleton 3) (IS.singleton 4)))
+  print (IS.null IS.empty, IS.null (IS.singleton 0))
+"#;
+    assert_hs_runs(
+        "Adr0049I3Set.hs",
+        src,
+        "[1,3]\n[1,2,5,8]\nFalse\nTrue\n(True,False)\n",
+    );
+}
+
+#[test]
+fn adr0049_i3_text_and_unsafe() {
+    let src = r#"module Main where
+import qualified Data.Text as T
+import qualified Data.Text.Unsafe as TU
+
+main :: IO ()
+main = do
+  print (T.length (T.pack "あa"))
+  print (TU.lengthWord8 (T.pack "あa"))
+  print (T.uncons (T.pack "あa"))
+  print (T.break (== 'a') (T.pack "xyab"))
+  print (T.concat [T.pack "ab", T.pack "", T.pack "c"])
+  print (T.intercalate (T.pack ", ") [T.pack "x", T.pack "y", T.pack "z"])
+  print (T.replicate 3 (T.pack "ab"))
+  print (T.unlines [T.pack "a", T.pack "b"])
+  print (T.foldl' (\n c -> n * 10 + fromEnum c - 48) 0 (T.pack "123"))
+  print (TU.takeWord8 3 (TU.dropWord8 1 (T.pack "aあb")))
+  print (case TU.iter (T.pack "aあb") 1 of TU.Iter c d -> (c, d))
+"#;
+    assert_hs_runs(
+        "Adr0049I3Text.hs",
+        src,
+        "2\n4\nJust ('\\12354',\"a\")\n(\"xy\",\"ab\")\n\"abc\"\n\"x, y, z\"\n\"ababab\"\n\"a\\nb\\n\"\n123\n\"\\12354\"\n('\\12354',3)\n",
+    );
+}
+
+#[test]
+fn adr0049_i3_bytestring_encoding_and_builder() {
+    let src = r#"module Main where
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as B
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+
+main :: IO ()
+main = do
+  print (BS.length (TE.encodeUtf8 (T.pack "あ")))
+  print (BS.length (BL.toStrict (B.toLazyByteString (B.word16BE 258))))
+  print (BS.unpack (BL.toStrict (B.toLazyByteString (B.word8 1 <> B.word16BE 258 <> B.word32BE 16909060 <> B.word64BE 1))))
+  print (BS.unpack (BL.toStrict (B.toLazyByteString (B.byteString (BS.pack [7, 8])))))
+  print (BS.unpack (BS.take 2 (BS.pack [1, 2, 3])))
+  print (fmap BS.unpack (BS.stripPrefix (BS.pack [1, 2]) (BS.pack [1, 2, 3])))
+  print (fmap BS.unpack (BS.stripPrefix (BS.pack [2]) (BS.pack [1, 2, 3])))
+  print (TE.decodeUtf8' (BS.pack [0xE3, 0x81, 0x82, 0x61]))
+  print (either (const "error") T.unpack (TE.decodeUtf8' (BS.pack [0x61, 0xFF])))
+  print (TE.decodeUtf8Lenient (BS.pack [0x61, 0xFF, 0x62]))
+  print (fst (TE.validateUtf8Chunk (BS.pack [0x61, 0x62, 0xC3])))
+  print (fst (TE.validateUtf8Chunk (BS.pack [0x61, 0xFF, 0x62])))
+"#;
+    assert_hs_runs(
+        "Adr0049I3Bytes.hs",
+        src,
+        "3\n2\n[1,1,2,1,2,3,4,0,0,0,0,0,0,0,1]\n[7,8]\n[1,2]\nJust [3]\nNothing\nRight \"\\12354a\"\n\"error\"\n\"a\\65533b\"\n2\n1\n",
+    );
+}
+
+#[test]
+fn adr0049_i3_list_maybe_numeric_bits() {
+    let src = r#"module Main where
+import Data.List (partition, sortOn)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Bits (shiftL, (.|.))
+import Numeric (showHex)
+
+main :: IO ()
+main = do
+  print (sortOn negate [1, 3, 2])
+  print (partition even [1, 2, 3])
+  print (showHex 255 "")
+  print (shiftL 1 4 .|. 1 :: Int)
+  print (sortOn snd [(1, 'c'), (2, 'a'), (3, 'b'), (4, 'a')])
+  print (fromMaybe 0 Nothing, fromMaybe 0 (Just 5))
+  print (listToMaybe [7, 8], listToMaybe ([] :: [Int]))
+  print (showHex 0 "", showHex 4096 "!")
+"#;
+    assert_hs_runs(
+        "Adr0049I3Lists.hs",
+        src,
+        "[3,2,1]\n([2],[1,3])\n\"ff\"\n17\n[(2,'a'),(4,'a'),(3,'b'),(1,'c')]\n(0,5)\n(Just 7,Nothing)\n(\"0\",\"1000!\")\n",
+    );
+}
+
+#[test]
+fn adr0049_i3_lazy_text_builder_and_uarray() {
+    let src = r#"module Main where
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Builder as B
+import Data.Array.Unboxed (UArray, listArray, bounds, (!))
+
+arr :: UArray Int Int
+arr = listArray (0, 3) [10, 20, 30, 40]
+
+main :: IO ()
+main = do
+  print (TL.toStrict (B.toLazyText (B.fromText (T.pack "ab") <> B.fromString "cd" <> B.singleton 'e')))
+  print (arr ! 2, bounds arr)
+"#;
+    assert_hs_runs("Adr0049I3TextLazy.hs", src, "\"abcde\"\n(30,(0,3))\n");
+}
+
+#[test]
+fn adr0049_i3_overloaded_strings_and_coerce() {
+    let src = r#"{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Builder as B
+import GHC.Exts (Any)
+import Unsafe.Coerce (unsafeCoerce)
+
+greeting :: Text
+greeting = "hello, " <> "world"
+
+built :: B.Builder
+built = "[" <> B.fromText greeting <> "]"
+
+toAny :: Maybe Int -> Any
+toAny = unsafeCoerce
+
+fromAny :: Any -> Maybe Int
+fromAny = unsafeCoerce
+
+main :: IO ()
+main = do
+  print greeting
+  print (T.length greeting, greeting == "hello, world", compare greeting "help")
+  print (TL.toStrict (B.toLazyText built))
+  print (fromAny (toAny (Just 7)))
+  putStrLn (T.unpack "plain")
+"#;
+    assert_hs_runs(
+        "Adr0049I3Overloaded.hs",
+        src,
+        "\"hello, world\"\n(12,True,LT)\n\"[hello, world]\"\nJust 7\nplain\n",
+    );
+}
