@@ -187,6 +187,21 @@ Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、下ろし方
 このとき CLI は 1 で終わり、出力ファイルを作らない。
 CLI は、構文エラーなど `compile_source` が返す他のエラーにも `<ファイル>: ` を頭に付ける。
 
+Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
+モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
+関数と構築子の記号はモジュールの名前で修飾し、ラムダなど下ろしが作る名前は `<モジュール>__f<入力の番号>__<名前>` の形にする。
+構築子のタグは修飾した名前から作り、組み込みの構築子（`None`、`Some`、`Just`、`Nil` など）のタグは変えない。
+CLI は、全ての入力を構文解析し、各ファイルの公開の名前を集めて表を作ってから、各ファイルを下ろす。
+修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
+同じ強さで二つのモジュールから持ち込んだ名前を使うと `ambiguous name` のエラーに、どこにも見つからない名前は `` <行>:<列>: unresolved name `<名前>` `` のエラーになり、推測した記号は出さない。
+入力に無いモジュールを `import` や `open` で名指すと `` unknown module `<名前>` `` のエラーになる。
+ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`List`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす。
+非公開の名前（Scala 3 と F# の `private`、Idris 2 の `export` の無い定義、Koka の `pub` の無い定義）は、ほかのモジュールから見えない。
+
+OCaml のフロントエンドは、修飾も `open` も無い構築子が上の順で見つからないとき、全ての入力のモジュールに同じ名前の公開の構築子が一つだけあれば、その構築子に解決する（[ADR 0054](adr/0054-ocaml-constructors-from-other-modules-without-qualification.md)）。
+二つ以上あれば `` ambiguous constructor `<名前>` `` のエラーにし、候補のモジュールを名前の順に添える。
+この段は、関数と値の名前、レコードのフィールドには使わない。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

@@ -1,6 +1,6 @@
 # ADR 0054: OCaml のフロントエンドで、修飾も `open` も無い別のモジュールの構築子を、名前が一つに決まるときに解決する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

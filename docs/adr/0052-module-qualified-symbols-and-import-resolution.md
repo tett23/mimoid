@@ -1,6 +1,6 @@
 # ADR 0052: 言語のフロントエンドで、記号をモジュールで修飾し、`import` と `open` を解決する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

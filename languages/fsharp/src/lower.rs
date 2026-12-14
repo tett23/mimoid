@@ -2,14 +2,21 @@
 
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
     try_catch, unescape_string, unit, var, while_loop,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
+use mimoid_lang_common::names::{
+    ExportedName, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
+    qualified_symbol,
+};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unknown_module, unsupported_declaration};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 const FSHARP_GRAMMAR: &str = include_str!("../grammar/FSharp.hpeg");
@@ -22,6 +29,46 @@ const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
+
+/// Root namespaces of the .NET and F# standard libraries. An `open` of one of them, or of a
+/// namespace or module under them, is skipped instead of reported as an unknown module until
+/// a later ADR adds the standard library (ADR 0052).
+pub const STDLIB_ROOTS: &[&str] = &["System", "Microsoft", "FSharp"];
+
+/// FSharp.Core modules that are opened by their short name (`open List`). An `open` of one
+/// of them is skipped like [`STDLIB_ROOTS`] (ADR 0052). A module among the inputs with the
+/// same name takes precedence.
+pub const STDLIB_MODULES: &[&str] = &[
+    "Array",
+    "Array2D",
+    "Array3D",
+    "Array4D",
+    "Async",
+    "Checked",
+    "Event",
+    "ExtraTopLevelOperators",
+    "LanguagePrimitives",
+    "Lazy",
+    "List",
+    "Map",
+    "Observable",
+    "Operators",
+    "Option",
+    "Printf",
+    "Result",
+    "Seq",
+    "Set",
+    "String",
+    "ValueOption",
+];
+
+fn is_stdlib_module(path: &[String]) -> bool {
+    match path {
+        [] => false,
+        [one] => STDLIB_ROOTS.contains(&one.as_str()) || STDLIB_MODULES.contains(&one.as_str()),
+        [first, ..] => STDLIB_ROOTS.contains(&first.as_str()),
+    }
+}
 
 fn grammar() -> Result<&'static PeghsGrammar, String> {
     static GRAMMAR: OnceLock<PeghsGrammar> = OnceLock::new();
@@ -40,15 +87,121 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
     Ok(out.cst.debug_tree(8))
 }
 
+/// The F# frontend for the two-phase CLI driver (ADR 0052).
+pub const FRONTEND: ModuleFrontend = ModuleFrontend {
+    parse,
+    collect_interface,
+    compile_source,
+    dump_cst,
+};
+
+pub fn parse(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst)
+}
+
+/// The module and names one file defines (ADR 0052). Only a file headed by `module A.B`
+/// defines a module (ADR 0051 reports the others when the file is lowered). `private`
+/// functions and the union cases of a `private` type are not public; `internal` ones are.
+/// A union case is listed under its own name and under `Type.Case`.
+pub fn collect_interface(
+    _path: &Path,
+    cst: &CstNode,
+    input_index: usize,
+) -> Result<ModuleInterface, String> {
+    let Some(nm) = named_module(cst) else {
+        return Ok(ModuleInterface {
+            input_index,
+            modules: Vec::new(),
+        });
+    };
+    let module = named_module_path(nm);
+    let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
+    let decls = module_decls(nm);
+    ctx.register_decls(&decls);
+    let functions = ctx.module_fns.iter().map(|name| {
+        let symbol = ctx.top_sym(name);
+        let arity = ctx.fn_arities.get(&symbol).copied().unwrap_or(0);
+        ExportedName {
+            name: name.clone(),
+            kind: if arity == 0 {
+                NameKind::Value
+            } else {
+                NameKind::Function { arity }
+            },
+            symbol,
+            public: !ctx.private_names.contains(name),
+        }
+    });
+    let ctors = ctx
+        .known_ctors
+        .iter()
+        .map(|(name, (symbol, tag, arity))| ExportedName {
+            name: name.clone(),
+            symbol: symbol.clone(),
+            kind: NameKind::Constructor {
+                tag: *tag,
+                arity: *arity,
+            },
+            public: !ctx.private_names.contains(name),
+        });
+    let names = functions.chain(ctors).collect();
+    Ok(ModuleInterface {
+        input_index,
+        modules: vec![(module, names)],
+    })
+}
+
 pub fn compile_source(
     _path: &Path,
-    source: &str,
+    cst: &CstNode,
+    input_index: usize,
     is_entry: bool,
+    env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
-    let cst = grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst;
-    let mut ctx = LowerCtx::new();
-    ctx.lower_file(&cst, is_entry)?;
-    Ok(make_module("fsharp", ctx.ctors, ctx.funcs.take()))
+    let module =
+        named_module(cst).map_or_else(|| ModulePath(vec!["Main".to_owned()]), named_module_path);
+    let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
+    ctx.lower_file(cst, is_entry)?;
+    let ctors = ctx.ctors.borrow().clone();
+    let funcs = ctx.funcs.take();
+    Ok(make_module("fsharp", ctors, funcs))
+}
+
+/// The `module A.B` header of a file, if the file has one.
+fn named_module(root: &CstNode) -> Option<&CstNode> {
+    root.child_rule("FileBody")?.child_rule("NamedModule")
+}
+
+/// The module path of `module A.B`: `A.B` (ADR 0052).
+fn named_module_path(nm: &CstNode) -> ModulePath {
+    nm.child_rule("LongIdent").map_or_else(
+        || ModulePath(vec!["Main".to_owned()]),
+        |li| ModulePath::from_dotted(&li.collect_text().replace(char::is_whitespace, "")),
+    )
+}
+
+/// The declarations of a `module A.B` file.
+fn module_decls(nm: &CstNode) -> Vec<&CstNode> {
+    nm.child_rule("ModuleDeclsAt")
+        .map(|d| d.child_rules("ModuleDecl"))
+        .unwrap_or_default()
+}
+
+/// `private` among the `Access` children of `node`.
+fn is_private(node: &CstNode) -> bool {
+    node.child_rules("Access")
+        .iter()
+        .any(|a| a.collect_text().trim() == "private")
+}
+
+/// `<line>:<column>: unresolved name `<name>``, at `node` (ADR 0052). Like
+/// `peghs::unresolved_name`, but with the name given, for references whose node holds more
+/// than the name (a call head followed by its parenthesized argument).
+fn unresolved_at(node: &CstNode, name: &str) -> String {
+    format!(
+        "{}:{}: unresolved name `{name}`",
+        node.span.start.line, node.span.start.column
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -111,11 +264,28 @@ struct RecordDef {
     fields: Vec<String>,
 }
 
+/// What a name outside the local scope resolves to (ADR 0052).
+#[derive(Debug, Clone)]
+enum Resolved {
+    Ctor {
+        sym: String,
+        tag: u32,
+        arity: usize,
+    },
+    Func {
+        sym: String,
+        arity: usize,
+        ret_float: bool,
+    },
+}
+
+#[derive(Clone)]
 struct LowerCtx {
-    ctors: CtorRegistry,
-    funcs: std::rc::Rc<std::cell::RefCell<Vec<FrontendFunc>>>,
+    /// Shared with match-arm sub-contexts so that the constructors they register are kept.
+    ctors: Rc<RefCell<CtorRegistry>>,
+    funcs: Rc<RefCell<Vec<FrontendFunc>>>,
     fresh: Fresh,
-    /// Union & record constructors: short name -> `(ctor_name, tag, arity)`
+    /// Constructors of this module: source name (`C` and `Type.C`) -> `(symbol, tag, arity)`
     known_ctors: BTreeMap<String, (String, u32, usize)>,
     /// Record definitions indexed by record name + field accessors
     records: Vec<RecordDef>,
@@ -124,13 +294,25 @@ struct LowerCtx {
     fn_ret_float: BTreeMap<String, bool>,
     /// Parameter count for known functions (excluding lifted closure captures)
     fn_arities: BTreeMap<String, usize>,
-    current_module: Option<String>,
+    module_path: ModulePath,
+    input_index: usize,
+    /// Top-level functions and values of this module.
     module_fns: BTreeSet<String>,
+    /// Names of this module that are not visible from other modules (`private`).
+    private_names: BTreeSet<String>,
     entry_target: Option<String>,
+    /// Names of all inputs (ADR 0052).
+    env: Rc<NameEnv>,
+    /// Modules and namespaces brought in by `open`, in order; a later one shadows an earlier
+    /// one.
+    opens: Vec<ModulePath>,
+    /// The first error raised while lowering a match arm or guard, whose callbacks cannot
+    /// return one.
+    error: Rc<RefCell<Option<String>>>,
 }
 
 impl LowerCtx {
-    fn new() -> Self {
+    fn new(module_path: ModulePath, input_index: usize, env: Rc<NameEnv>) -> Self {
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("_Cons", TAG_CONS, 2);
@@ -140,22 +322,48 @@ impl LowerCtx {
         ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
         ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
 
-        let mut known_ctors = BTreeMap::new();
-        known_ctors.insert("None".to_owned(), ("None".to_owned(), TAG_NONE, 0));
-        known_ctors.insert("Some".to_owned(), ("Some".to_owned(), TAG_SOME, 1));
-
         Self {
-            ctors,
-            funcs: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
-            fresh: Fresh::default(),
-            known_ctors,
+            ctors: Rc::new(RefCell::new(ctors)),
+            funcs: Rc::new(RefCell::new(Vec::new())),
+            fresh: Fresh::with_prefix(generated_symbol(&module_path, input_index, "")),
+            known_ctors: BTreeMap::new(),
             records: Vec::new(),
             field_accessors: BTreeMap::new(),
             fn_ret_float: BTreeMap::new(),
             fn_arities: BTreeMap::new(),
-            current_module: None,
+            module_path,
+            input_index,
             module_fns: BTreeSet::new(),
+            private_names: BTreeSet::new(),
             entry_target: None,
+            env,
+            opens: Vec::new(),
+            error: Rc::new(RefCell::new(None)),
+        }
+    }
+
+    /// The symbol of a top-level definition of this module (ADR 0052).
+    fn top_sym(&self, name: &str) -> String {
+        qualified_symbol(&self.module_path, name)
+    }
+
+    /// The symbol of a name the lowering generates (ADR 0052).
+    fn gen_sym(&self, name: &str) -> String {
+        generated_symbol(&self.module_path, self.input_index, name)
+    }
+
+    /// Keep the first error raised inside a match-arm callback.
+    fn record_error(&self, err: String) {
+        let mut slot = self.error.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(err);
+        }
+    }
+
+    fn take_error(&self) -> Result<(), String> {
+        match self.error.borrow_mut().take() {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 
@@ -173,68 +381,38 @@ impl LowerCtx {
             return Err(unsupported_declaration(other));
         }
         for nm in fb.child_rules("NamedModule") {
-            let mod_name = nm
-                .child_rule("LongIdent")
-                .map(|li| clean_sym(&li.collect_text().trim().replace('.', "__")))
-                .unwrap_or_else(|| "Main".to_owned());
-            let prev_mod = self.current_module.replace(mod_name.clone());
-            let prev_fns = std::mem::take(&mut self.module_fns);
-
-            if let Some(decls_at) = nm.child_rule("ModuleDeclsAt") {
-                let decls = decls_at.child_rules("ModuleDecl");
-                // Pass 1: register types & function symbols so forward/mutual references resolve cleanly.
-                for d in &decls {
-                    if let Some(core) = d.child_rule("ModuleDeclCore") {
-                        if let Some(tds) = core.child_rule("TypeDefns") {
-                            for td in tds.find_all("TypeDefn") {
-                                self.register_type_defn(td);
-                            }
-                        } else if let Some(ld) = core.child_rule("LetDecl")
-                            && let Some(la) = ld.child_rule("LetAt")
-                        {
-                            for b in la.child_rules("Binding") {
-                                if let Some((fname, params, ret_f, _)) = parse_binding_head(b) {
-                                    self.module_fns.insert(fname.clone());
-                                    let sym = clean_sym(&format!("{mod_name}__{fname}"));
-                                    self.fn_ret_float.insert(sym.clone(), ret_f);
-                                    self.fn_arities.insert(sym, params.len());
-                                }
-                            }
+            let decls = module_decls(nm);
+            // Pass 1: register types & function symbols so forward/mutual references resolve cleanly.
+            self.register_decls(&decls);
+            // Pass 2: lower bindings (ADR 0051).
+            // Lowered: `let`. No-code: `open` (resolved, ADR 0052), `#` directives, `val`
+            // signatures, attributes alone, and `type` without member bodies (registered in
+            // pass 1). Everything else is an unsupported declaration.
+            for d in &decls {
+                let Some(item) = d
+                    .child_rule("ModuleDeclCore")
+                    .and_then(|core| core.children.iter().find(|c| !c.is_token))
+                else {
+                    continue;
+                };
+                match item.kind.as_str() {
+                    "OpenDecl" => self.open_module(item)?,
+                    "HashDirective" | "ValSig" => {}
+                    "TypeDefns" => ensure_no_member_bodies(item)?,
+                    "LetDecl" => {
+                        let la = item
+                            .child_rule("LetAt")
+                            .ok_or_else(|| unsupported_declaration(item))?;
+                        let has_entry_attr = d
+                            .child_rule("Attributes")
+                            .is_some_and(|a| a.collect_text().contains("EntryPoint"));
+                        for b in la.child_rules("Binding") {
+                            self.lower_top_binding(b, is_entry, has_entry_attr)?;
                         }
                     }
-                }
-                // Pass 2: lower bindings (ADR 0051).
-                // Lowered: `let`. No-code: `open`, `#` directives, `val` signatures,
-                // attributes alone, and `type` without member bodies (registered in pass 1).
-                // Everything else is an unsupported declaration.
-                for d in &decls {
-                    let Some(item) = d
-                        .child_rule("ModuleDeclCore")
-                        .and_then(|core| core.children.iter().find(|c| !c.is_token))
-                    else {
-                        continue;
-                    };
-                    match item.kind.as_str() {
-                        "OpenDecl" | "HashDirective" | "ValSig" => {}
-                        "TypeDefns" => ensure_no_member_bodies(item)?,
-                        "LetDecl" => {
-                            let la = item
-                                .child_rule("LetAt")
-                                .ok_or_else(|| unsupported_declaration(item))?;
-                            let has_entry_attr = d
-                                .child_rule("Attributes")
-                                .is_some_and(|a| a.collect_text().contains("EntryPoint"));
-                            for b in la.child_rules("Binding") {
-                                self.lower_top_binding(b, &mod_name, is_entry, has_entry_attr)?;
-                            }
-                        }
-                        _ => return Err(unsupported_declaration(item)),
-                    }
+                    _ => return Err(unsupported_declaration(item)),
                 }
             }
-
-            self.current_module = prev_mod;
-            self.module_fns = prev_fns;
         }
         if is_entry
             && let Some(ref target) = self.entry_target
@@ -245,6 +423,34 @@ impl LowerCtx {
         Ok(())
     }
 
+    /// Pass 1: register the types, union cases, records and top-level `let` names of a
+    /// module's declarations.
+    fn register_decls(&mut self, decls: &[&CstNode]) {
+        for d in decls {
+            if let Some(core) = d.child_rule("ModuleDeclCore") {
+                if let Some(tds) = core.child_rule("TypeDefns") {
+                    for td in tds.find_all("TypeDefn") {
+                        self.register_type_defn(td);
+                    }
+                } else if let Some(ld) = core.child_rule("LetDecl")
+                    && let Some(la) = ld.child_rule("LetAt")
+                {
+                    for b in la.child_rules("Binding") {
+                        if let Some((fname, params, ret_f, _)) = parse_binding_head(b) {
+                            if is_private(b) {
+                                self.private_names.insert(fname.clone());
+                            }
+                            self.module_fns.insert(fname.clone());
+                            let sym = self.top_sym(&fname);
+                            self.fn_ret_float.insert(sym.clone(), ret_f);
+                            self.fn_arities.insert(sym, params.len());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn register_type_defn(&mut self, td: &CstNode) {
         let Some(tname_n) = td.child_rule("TypeName") else {
             return;
@@ -253,11 +459,17 @@ impl LowerCtx {
             .child_rule("LongIdentNoSp")
             .map(|n| n.collect_text().trim().to_owned())
             .unwrap_or_default();
+        let type_private = is_private(td);
         if let Some(rhs) = td.child_rule("TypeDefnRhs")
             && let Some(tba) = rhs.child_rule("TypeBodyAt")
             && let Some(tr) = tba.child_rule("TypeRepr")
         {
-            let ucs = tr.find_all("UnionCase");
+            let repr_private = type_private || is_private(tba);
+            let mut ucs = tr.find_all("UnionCase");
+            // A single case without a bar, `type t = T of int`, is the `TypeRepr` itself.
+            if ucs.is_empty() && tr.has_token("of") && tr.child_rule("UnionFields").is_some() {
+                ucs.push(tr);
+            }
             if !ucs.is_empty() {
                 for uc in ucs {
                     let Some(cname_tok) = find_first_token_kind(uc, "IdentText") else {
@@ -268,12 +480,20 @@ impl LowerCtx {
                         .child_rule("UnionFields")
                         .map(|uf| uf.child_rules("UnionField").len())
                         .unwrap_or(0);
-                    let tag = self.ctors.get_or_register(&cname, arity);
-                    self.known_ctors
-                        .insert(cname.clone(), (cname.clone(), tag, arity));
+                    // ADR 0052: a union case is qualified by the module path, and its tag is
+                    // the hash of the qualified symbol.
+                    let sym = self.top_sym(&cname);
+                    let tag = self.ctors.borrow_mut().get_or_register(&sym, arity);
+                    let entry = (sym, tag, arity);
+                    let mut names = vec![cname.clone()];
                     if !tname.is_empty() {
-                        self.known_ctors
-                            .insert(format!("{tname}__{cname}"), (cname, tag, arity));
+                        names.push(format!("{tname}.{cname}"));
+                    }
+                    for name in names {
+                        if repr_private || is_private(uc) {
+                            self.private_names.insert(name.clone());
+                        }
+                        self.known_ctors.insert(name, entry.clone());
                     }
                 }
             } else if let Some(rr) = tr.child_rule("RecordRepr")
@@ -286,17 +506,18 @@ impl LowerCtx {
                     }
                 }
                 let arity = fnames.len();
-                let tag = self.ctors.get_or_register(&tname, arity);
+                let ctor = self.top_sym(&tname);
+                let tag = self.ctors.borrow_mut().get_or_register(&ctor, arity);
                 for (idx, fnm) in fnames.iter().enumerate() {
                     self.field_accessors.entry(fnm.clone()).or_default().push((
-                        tname.clone(),
+                        ctor.clone(),
                         tag,
                         arity,
                         idx,
                     ));
                 }
                 self.records.push(RecordDef {
-                    ctor: tname,
+                    ctor,
                     tag,
                     fields: fnames,
                 });
@@ -304,10 +525,173 @@ impl LowerCtx {
         }
     }
 
+    /// `open A.B`: push the module or namespace, skip a standard-library one, or report an
+    /// unknown module (ADR 0052). `open type T` brings static members only and is skipped.
+    fn open_module(&mut self, decl: &CstNode) -> Result<(), String> {
+        let Some(li) = decl.child_rule("LongIdent") else {
+            return Ok(());
+        };
+        let path = ModulePath::from_dotted(&li.collect_text().replace(char::is_whitespace, ""));
+        match self.resolve_module_ref(&path.0, true) {
+            Some(p) => self.opens.push(p),
+            None if is_stdlib_module(&path.0) => {}
+            None => return Err(unknown_module(decl, &path.dotted())),
+        }
+        Ok(())
+    }
+
+    /// The namespace of this module: its path without the last component.
+    fn namespace(&self) -> ModulePath {
+        let n = self.module_path.0.len().saturating_sub(1);
+        ModulePath(self.module_path.0[..n].to_vec())
+    }
+
+    /// Resolve a module qualifier `M` (of `M.x`, or of `open M` when `namespaces` is set, which
+    /// also accepts a namespace that holds modules among the inputs): the full path, then a path
+    /// relative to an opened module or namespace, latest `open` first, then a path relative to
+    /// the namespace of this module (ADR 0052).
+    fn resolve_module_ref(&self, qual: &[String], namespaces: bool) -> Option<ModulePath> {
+        if qual.is_empty() {
+            return None;
+        }
+        let known = |p: &ModulePath| {
+            self.env.has_module(p)
+                || *p == self.module_path
+                || (namespaces
+                    && self
+                        .env
+                        .modules
+                        .keys()
+                        .any(|k| k.0.len() > p.0.len() && k.0.starts_with(&p.0)))
+        };
+        let relative = |base: &ModulePath| {
+            let mut p = base.clone();
+            p.0.extend(qual.iter().cloned());
+            p
+        };
+        std::iter::once(ModulePath(qual.to_vec()))
+            .chain(self.opens.iter().rev().map(relative))
+            .chain(std::iter::once(relative(&self.namespace())))
+            .find(known)
+    }
+
+    /// Look `name` up in `module`: every name of this module, the public names of another.
+    fn lookup_in(&self, module: &ModulePath, name: &str) -> Option<Resolved> {
+        if *module == self.module_path {
+            return self.lookup_own(name);
+        }
+        let n = self.env.lookup_public(module, name)?;
+        Some(match n.kind {
+            NameKind::Constructor { tag, arity } => Resolved::Ctor {
+                sym: n.symbol.clone(),
+                tag,
+                arity,
+            },
+            NameKind::Function { arity } => Resolved::Func {
+                sym: n.symbol.clone(),
+                arity,
+                ret_float: false,
+            },
+            NameKind::Value => Resolved::Func {
+                sym: n.symbol.clone(),
+                arity: 0,
+                ret_float: false,
+            },
+            NameKind::Module => return None,
+        })
+    }
+
+    /// A union case, function or value of this module, private ones included.
+    fn lookup_own(&self, name: &str) -> Option<Resolved> {
+        if let Some((sym, tag, arity)) = self.known_ctors.get(name) {
+            return Some(Resolved::Ctor {
+                sym: sym.clone(),
+                tag: *tag,
+                arity: *arity,
+            });
+        }
+        if self.module_fns.contains(name) {
+            let sym = self.top_sym(name);
+            return Some(Resolved::Func {
+                arity: self.fn_arities.get(&sym).copied().unwrap_or(0),
+                ret_float: self.fn_ret_float.get(&sym).copied().unwrap_or(false),
+                sym,
+            });
+        }
+        None
+    }
+
+    /// Resolve a reference that is not a local variable (ADR 0052). An unqualified name is
+    /// looked up in this module, then in the opened modules, latest first. A qualified name
+    /// `M.x` (or `M.Type.Case`) goes through the module `M`; the longest module qualifier is
+    /// tried first, and `Type.Case` without a module is looked up like an unqualified name.
+    /// Builtins are not resolved here. Foreign constructors are registered in this module.
+    fn resolve_name(&self, path: &[String]) -> Option<Resolved> {
+        let found = (0..path.len()).rev().find_map(|k| {
+            let (qual, rest) = path.split_at(k);
+            let name = rest.join(".");
+            if qual.is_empty() {
+                self.lookup_own(&name).or_else(|| {
+                    self.opens
+                        .iter()
+                        .rev()
+                        .find_map(|m| self.lookup_in(m, &name))
+                })
+            } else {
+                self.lookup_in(&self.resolve_module_ref(qual, false)?, &name)
+            }
+        })?;
+        if let Resolved::Ctor { sym, tag, arity } = &found {
+            self.ctors
+                .borrow_mut()
+                .register_fixed(sym.clone(), *tag, *arity);
+        }
+        Some(found)
+    }
+
+    /// Resolve a constructor in a pattern or expression, then the builtin `None` and `Some`.
+    fn resolve_ctor(&self, path: &[String]) -> Option<(String, u32, usize)> {
+        match self.resolve_name(path) {
+            Some(Resolved::Ctor { sym, tag, arity }) => Some((sym, tag, arity)),
+            Some(Resolved::Func { .. }) => None,
+            None => match path {
+                [n] if n == "None" => Some(("None".to_owned(), TAG_NONE, 0)),
+                [n] if n == "Some" => Some(("Some".to_owned(), TAG_SOME, 1)),
+                _ => None,
+            },
+        }
+    }
+
+    /// The value of a resolved name used without arguments: a constructor without fields, a
+    /// closure over a function or constructor with parameters, or a call of a value.
+    fn resolved_value(&mut self, r: Resolved) -> TypedExpr {
+        match r {
+            Resolved::Ctor { sym, tag, arity: 0 } => {
+                TypedExpr::scalar(make_con(tag, sym, Vec::new()))
+            }
+            Resolved::Ctor { sym, tag, arity } => {
+                let params: Vec<String> = (0..arity).map(|_| self.fresh.fresh("_cf")).collect();
+                let body = make_con(tag, sym, params.iter().map(var).collect());
+                TypedExpr::scalar(self.lift_closure(params, body, &BTreeSet::new()))
+            }
+            Resolved::Func {
+                sym,
+                arity: 0,
+                ret_float,
+            } => TypedExpr {
+                expr: app(sym, Vec::new()),
+                is_float: ret_float,
+                is_array: false,
+            },
+            Resolved::Func { sym, .. } => {
+                TypedExpr::scalar(mimoid_lang_common::ir::closure(sym, Vec::new()))
+            }
+        }
+    }
+
     fn lower_top_binding(
         &mut self,
         b: &CstNode,
-        mod_name: &str,
         is_entry: bool,
         has_entry_attr: bool,
     ) -> Result<(), String> {
@@ -315,7 +699,7 @@ impl LowerCtx {
             return Err(unsupported_declaration(b));
         };
         let is_entry_pt = is_entry && (has_entry_attr || is_attr_entry || fname == "main");
-        let sym = clean_sym(&format!("{mod_name}__{fname}"));
+        let sym = self.top_sym(&fname);
         self.fn_ret_float.insert(sym.clone(), ret_f);
         self.fn_arities.insert(sym.clone(), params.len());
 
@@ -344,7 +728,7 @@ impl LowerCtx {
             if pvars.is_empty() {
                 self.entry_target = Some(sym.clone());
             } else {
-                let wrap = format!("{sym}_entry0");
+                let wrap = self.gen_sym(&format!("{}_entry0", clean_sym(&fname)));
                 self.entry_target = Some(wrap.clone());
                 self.funcs.borrow_mut().push(simple_fn(
                     wrap,
@@ -417,8 +801,7 @@ impl LowerCtx {
                 // Pre-register local function names so mutual recursion works.
                 let mut placeholders = Vec::new();
                 for (b, fname, params, ret_f) in &fn_entries {
-                    let prefix = self.current_module.as_deref().unwrap_or("top");
-                    let sym = self.fresh.fresh(&format!("{prefix}__{}", clean_sym(fname)));
+                    let sym = self.fresh.fresh(&clean_sym(fname));
                     env_after.insert(
                         fname.clone(),
                         Binding::LocalFn {
@@ -675,7 +1058,7 @@ impl LowerCtx {
             4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
             k => {
                 let nm = format!("_Tuple{k}");
-                let t = self.ctors.get_or_register(&nm, k);
+                let t = self.ctors.borrow_mut().get_or_register(&nm, k);
                 (t, nm)
             }
         };
@@ -1154,7 +1537,7 @@ impl LowerCtx {
         if let Some(at) = ah.child_rule("Atomic") {
             let head_path = atomic_simple_path(at);
             if let Some(path) = head_path {
-                return Ok(self.lower_fsharp_call(&path, args, env));
+                return self.lower_fsharp_call(at, &path, args, env);
             }
         }
 
@@ -1165,12 +1548,94 @@ impl LowerCtx {
         )))
     }
 
+    /// A call `path args`: a local function or closure, then a name resolved against the
+    /// modules (ADR 0052), then a builtin; anything else is an `unresolved name` error at
+    /// `node`.
     fn lower_fsharp_call(
         &mut self,
+        node: &CstNode,
         path: &[String],
         args: Vec<TypedExpr>,
         env: &BTreeMap<String, Binding>,
-    ) -> TypedExpr {
+    ) -> Result<TypedExpr, String> {
+        if let [raw] = path {
+            if let Some(Binding::LocalFn {
+                sym,
+                caps,
+                ret_float,
+                arity,
+            }) = env.get(raw)
+            {
+                let sym = sym.clone();
+                let caps = caps.clone();
+                let ret_float = *ret_float;
+                let arity = *arity;
+                if args.len() < arity {
+                    let rem = arity - args.len();
+                    return Ok(self.partial_apply(&sym, &caps, args, rem));
+                }
+                let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                call_args.extend(args.into_iter().map(|a| a.expr));
+                return Ok(TypedExpr {
+                    expr: app(sym, call_args),
+                    is_float: ret_float,
+                    is_array: false,
+                });
+            }
+            if let Some(b @ (Binding::Val { .. } | Binding::MutCell { .. })) = env.get(raw) {
+                let callee = self.eval_binding(b);
+                return Ok(TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
+                    callee.expr,
+                    args.into_iter().map(|a| a.expr).collect(),
+                )));
+            }
+        }
+        if let Some(r) = self.resolve_name(path) {
+            return Ok(self.apply_resolved(r, args));
+        }
+        if is_builtin_call(path, args.len()) {
+            return Ok(self.lower_builtin_call(path, args));
+        }
+        Err(unresolved_at(node, &path.join(".")))
+    }
+
+    /// Apply a resolved constructor or function to `args`.
+    fn apply_resolved(&mut self, r: Resolved, args: Vec<TypedExpr>) -> TypedExpr {
+        match r {
+            Resolved::Ctor { sym, tag, arity } => {
+                let mut fields: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+                if fields.len() == 1
+                    && arity > 1
+                    && let FrontendExpr::MakeCon {
+                        fields: tuple_fields,
+                        ..
+                    } = &fields[0]
+                    && tuple_fields.len() == arity
+                {
+                    fields = tuple_fields.clone();
+                }
+                TypedExpr::scalar(make_con(tag, sym, fields))
+            }
+            Resolved::Func {
+                sym,
+                arity,
+                ret_float,
+            } => {
+                if args.len() < arity {
+                    let rem = arity - args.len();
+                    return self.partial_apply(&sym, &[], args, rem);
+                }
+                TypedExpr {
+                    expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
+                    is_float: ret_float,
+                    is_array: false,
+                }
+            }
+        }
+    }
+
+    /// The builtin functions and constructors that `is_builtin_call` accepts.
+    fn lower_builtin_call(&mut self, path: &[String], args: Vec<TypedExpr>) -> TypedExpr {
         let joined = path.join(".");
         if joined == "printfn" {
             // printfn "%d" val / printfn "%s" val / printfn "text"
@@ -1268,90 +1733,14 @@ impl LowerCtx {
                 .unwrap_or_else(|| int(1));
             return TypedExpr::scalar(throw_expr(a));
         }
-        if path.len() == 1 {
-            let raw = &path[0];
-            if raw == "Some" && args.len() == 1 {
-                return TypedExpr::scalar(make_con(
-                    TAG_SOME,
-                    "Some",
-                    args.into_iter().map(|a| a.expr).collect(),
-                ));
-            }
-            if let Some(Binding::LocalFn {
-                sym,
-                caps,
-                ret_float,
-                arity,
-            }) = env.get(raw)
-            {
-                let sym = sym.clone();
-                let caps = caps.clone();
-                let ret_float = *ret_float;
-                let arity = *arity;
-                if args.len() < arity {
-                    let rem = arity - args.len();
-                    return self.partial_apply(&sym, &caps, args, rem);
-                }
-                let mut call_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
-                call_args.extend(args.into_iter().map(|a| a.expr));
-                return TypedExpr {
-                    expr: app(sym, call_args),
-                    is_float: ret_float,
-                    is_array: false,
-                };
-            }
-            if let Some(Binding::Val { var: v, .. }) = env.get(raw) {
-                return TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
-                    var(v),
-                    args.into_iter().map(|a| a.expr).collect(),
-                ));
-            }
-            if let Some((cname, tag, arity)) = self.known_ctors.get(raw).cloned() {
-                let mut fields: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
-                if fields.len() == 1
-                    && arity > 1
-                    && let FrontendExpr::MakeCon {
-                        fields: tuple_fields,
-                        ..
-                    } = &fields[0]
-                    && tuple_fields.len() == arity
-                {
-                    fields = tuple_fields.clone();
-                }
-                return TypedExpr::scalar(make_con(tag, cname, fields));
-            }
-            if self.module_fns.contains(raw)
-                && let Some(ref m) = self.current_module
-            {
-                let sym = clean_sym(&format!("{m}__{raw}"));
-                let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
-                if let Some(&arity) = self.fn_arities.get(&sym)
-                    && args.len() < arity
-                {
-                    let rem = arity - args.len();
-                    return self.partial_apply(&sym, &[], args, rem);
-                }
-                return TypedExpr {
-                    expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
-                    is_float: ret_f,
-                    is_array: false,
-                };
-            }
+        if joined == "Some" && args.len() == 1 {
+            return TypedExpr::scalar(make_con(
+                TAG_SOME,
+                "Some",
+                args.into_iter().map(|a| a.expr).collect(),
+            ));
         }
-        let full = path.join("__");
-        let sym = clean_sym(&full);
-        let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
-        if let Some(&arity) = self.fn_arities.get(&sym)
-            && args.len() < arity
-        {
-            let rem = arity - args.len();
-            return self.partial_apply(&sym, &[], args, rem);
-        }
-        TypedExpr {
-            expr: app(sym, args.into_iter().map(|a| a.expr).collect()),
-            is_float: ret_f,
-            is_array: false,
-        }
+        TypedExpr::scalar(unit())
     }
 
     fn extract_tuple_elem(&mut self, tup: FrontendExpr, idx: usize) -> TypedExpr {
@@ -1418,55 +1807,50 @@ impl LowerCtx {
             return self.lower_atom_core(ac, None, env, scope);
         }
 
-        // Check static qualified path like `FsLib.runContainersState` or `RBTree.Node(...)`
+        // A static qualified path like `FsLib.runContainersState`, `Util.Color.R` or
+        // `RBTree.Node(...)`: the base identifier is not a local and the leading postfixes are
+        // `.Name` (or type arguments). Resolved against the modules (ADR 0052).
         if let Some(base_tok) = atomic_base_ident(ac)
             && env.get(&base_tok).is_none()
-            && pfs
+        {
+            let n_static = pfs
                 .iter()
-                .all(|pf| pf.has_token(".") || pf.child_rule("TypeArgsAdj").is_some())
-        {
+                .take_while(|pf| pf.has_token(".") || pf.child_rule("TypeArgsAdj").is_some())
+                .count();
             let mut parts = vec![base_tok];
-            for pf in &pfs {
-                if let Some(dt) = pf.child_rule("DotTarget") {
-                    parts.push(dot_target_name(dt));
-                }
-            }
-            if parts.len() >= 2 {
-                let full = parts.join("__");
-                if let Some((cname, tag, 0)) = self.known_ctors.get(&full).cloned() {
-                    return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
-                }
-                let sym = clean_sym(&full);
-                if let Some(&arity) = self.fn_arities.get(&sym)
-                    && arity > 0
-                {
-                    return Ok(TypedExpr::scalar(mimoid_lang_common::ir::closure(
-                        sym,
-                        Vec::new(),
-                    )));
-                }
-                return Ok(TypedExpr::scalar(var(sym)));
-            }
-        }
-
-        // Check `Node(B, l, k, v, r)` where AtomCore is Ident and PostFix[0] is `(ParenBody)`
-        if let Some(base_tok) = atomic_base_ident(ac)
-            && env.get(&base_tok).is_none()
-            && !pfs.is_empty()
-            && pfs[0].has_token("(")
-        {
-            let arg_t = if let Some(pb) = pfs[0].child_rule("ParenBody")
-                && let Some(ba) = pb.child_rule("BlockAt")
+            parts.extend(
+                pfs[..n_static]
+                    .iter()
+                    .filter_map(|pf| pf.child_rule("DotTarget"))
+                    .map(dot_target_name),
+            );
+            let rest = &pfs[n_static..];
+            // `Node(B, l, k, v, r)` / `Util.T(1, 2)`: a call whose argument is parenthesized.
+            if let Some(paren) = rest.first()
+                && paren.has_token("(")
             {
-                vec![self.lower_block_at(ba, env, scope)?]
-            } else {
-                Vec::new()
-            };
-            let mut res = self.lower_fsharp_call(&[base_tok], arg_t, env);
-            for pf in &pfs[1..] {
-                res = self.apply_postfix(res, pf, env, scope)?;
+                let arg_t = if let Some(pb) = paren.child_rule("ParenBody")
+                    && let Some(ba) = pb.child_rule("BlockAt")
+                {
+                    vec![self.lower_block_at(ba, env, scope)?]
+                } else {
+                    Vec::new()
+                };
+                let mut res = self.lower_fsharp_call(ac, &parts, arg_t, env)?;
+                for pf in &rest[1..] {
+                    res = self.apply_postfix(res, pf, env, scope)?;
+                }
+                return Ok(res);
             }
-            return Ok(res);
+            if rest.is_empty() && parts.len() >= 2 {
+                if let Some(r) = self.resolve_name(&parts) {
+                    return Ok(self.resolved_value(r));
+                }
+                // `xs.Length` on a module-level value: lowered as a postfix below.
+                if self.resolve_name(&parts[..1]).is_none() {
+                    return Err(unresolved_at(ac, &parts.join(".")));
+                }
+            }
         }
 
         let mut cur = self.lower_atom_core(ac, None, env, scope)?;
@@ -1600,34 +1984,17 @@ impl LowerCtx {
         }
         if let Some(tok) = find_first_token_kind(ac, "IdentText") {
             let id = &tok.text;
-            if id == "None" {
-                return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())));
-            }
             if let Some(b) = env.get(id) {
                 return Ok(self.eval_binding(b));
             }
-            if let Some((cname, tag, 0)) = self.known_ctors.get(id).cloned() {
-                return Ok(TypedExpr::scalar(make_con(tag, cname, Vec::new())));
+            // ADR 0052: this module, opened modules, then the builtin `None`.
+            if let Some(r) = self.resolve_name(std::slice::from_ref(id)) {
+                return Ok(self.resolved_value(r));
             }
-            if self.module_fns.contains(id)
-                && let Some(ref m) = self.current_module
-            {
-                let sym = clean_sym(&format!("{m}__{id}"));
-                let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
-                let arity = self.fn_arities.get(&sym).copied().unwrap_or(0);
-                if arity > 0 {
-                    return Ok(TypedExpr::scalar(mimoid_lang_common::ir::closure(
-                        sym,
-                        Vec::new(),
-                    )));
-                }
-                return Ok(TypedExpr {
-                    expr: app(sym, Vec::new()),
-                    is_float: ret_f,
-                    is_array: false,
-                });
+            if id == "None" {
+                return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())));
             }
-            return Ok(TypedExpr::scalar(var(clean_sym(id))));
+            return Err(unresolved_at(ac, id));
         }
         Ok(TypedExpr::scalar(unit()))
     }
@@ -1738,58 +2105,46 @@ impl LowerCtx {
             let ba_cloned = cl.child_rule("BlockAt").cloned();
             let guard_te = cl.child_rule("TypedExpr").cloned();
             let oe = env.clone();
-            let ctors_s = self.ctors.clone();
-            let known_s = self.known_ctors.clone();
-            let recs_s = self.records.clone();
-            let fields_s = self.field_accessors.clone();
-            let funcs_s = self.funcs.clone();
-            let rf_s = self.fn_ret_float.clone();
-            let fa_s = self.fn_arities.clone();
-            let mod_s = self.current_module.clone();
-            let mfns_s = self.module_fns.clone();
+            // Arm and guard bodies are lowered in callbacks that cannot return an error; an
+            // error is kept in the shared slot and returned after the match (ADR 0052 `I3`).
+            let base = LowerCtx {
+                entry_target: None,
+                ..self.clone()
+            };
+            let with_pattern_vars =
+                |oe: BTreeMap<String, Binding>, p_env: &BTreeMap<String, String>| {
+                    let mut env2 = oe;
+                    for (k, v) in p_env {
+                        env2.insert(
+                            k.clone(),
+                            Binding::Val {
+                                var: v.clone(),
+                                is_float: false,
+                                is_array: false,
+                            },
+                        );
+                    }
+                    env2
+                };
 
             let guard_cb = guard_te.map(|gte| {
-                let funcs2 = funcs_s.clone();
+                let base2 = base.clone();
                 let oe2 = oe.clone();
-                let cs2 = ctors_s.clone();
-                let ks2 = known_s.clone();
-                let rs2 = recs_s.clone();
-                let fs2 = fields_s.clone();
-                let rf2 = rf_s.clone();
-                let fa2 = fa_s.clone();
-                let md2 = mod_s.clone();
-                let mf2 = mfns_s.clone();
                 Box::new(
                     move |p_env: &BTreeMap<String, String>,
                           p_scope: &BTreeSet<String>,
                           fr: &mut Fresh| {
                         let mut sub = LowerCtx {
-                            ctors: cs2,
-                            funcs: funcs2,
                             fresh: fr.clone(),
-                            known_ctors: ks2,
-                            records: rs2,
-                            field_accessors: fs2,
-                            fn_ret_float: rf2,
-                            fn_arities: fa2,
-                            current_module: md2,
-                            module_fns: mf2,
-                            entry_target: None,
+                            ..base2
                         };
-                        let mut env2 = oe2;
-                        for (k, v) in p_env {
-                            env2.insert(
-                                k.clone(),
-                                Binding::Val {
-                                    var: v.clone(),
-                                    is_float: false,
-                                    is_array: false,
-                                },
-                            );
-                        }
+                        let env2 = with_pattern_vars(oe2, p_env);
                         let r = sub.lower_typed_expr(&gte, &env2, p_scope);
-                        *fr = sub.fresh;
-                        r.map(|t| t.expr).unwrap_or_else(|_| bool_lit(false))
+                        *fr = sub.fresh.clone();
+                        r.map(|t| t.expr).unwrap_or_else(|e| {
+                            sub.record_error(e);
+                            bool_lit(false)
+                        })
                     },
                 )
                     as Box<
@@ -1806,44 +2161,30 @@ impl LowerCtx {
                 guard_cb,
                 Box::new(move |p_env, p_scope, fr| {
                     let mut sub = LowerCtx {
-                        ctors: ctors_s,
-                        funcs: funcs_s,
                         fresh: fr.clone(),
-                        known_ctors: known_s,
-                        records: recs_s,
-                        field_accessors: fields_s,
-                        fn_ret_float: rf_s,
-                        fn_arities: fa_s,
-                        current_module: mod_s,
-                        module_fns: mfns_s,
-                        entry_target: None,
+                        ..base
                     };
-                    let mut env2 = oe;
-                    for (k, v) in p_env {
-                        env2.insert(
-                            k.clone(),
-                            Binding::Val {
-                                var: v.clone(),
-                                is_float: false,
-                                is_array: false,
-                            },
-                        );
-                    }
+                    let env2 = with_pattern_vars(oe, p_env);
                     let e = ba_cloned
                         .as_ref()
                         .map(|ba| {
                             sub.lower_block_at(ba, &env2, p_scope)
                                 .map(|t| t.expr)
-                                .unwrap_or_else(|_| unit())
+                                .unwrap_or_else(|e| {
+                                    sub.record_error(e);
+                                    unit()
+                                })
                         })
                         .unwrap_or_else(unit);
-                    *fr = sub.fresh;
+                    *fr = sub.fresh.clone();
                     e
                 }),
             ));
         }
         let empty = BTreeMap::new();
-        Ok(compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh))
+        let out = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        self.take_error()?;
+        Ok(out)
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
@@ -1885,7 +2226,7 @@ impl LowerCtx {
             4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
             k => {
                 let nm = format!("_Tuple{k}");
-                let t = self.ctors.get_or_register(&nm, k);
+                let t = self.ctors.borrow_mut().get_or_register(&nm, k);
                 (t, nm)
             }
         };
@@ -1921,19 +2262,12 @@ impl LowerCtx {
             for a in aps {
                 arg_pats.push(self.lower_atomic_pattern(a)?);
             }
-            if raw == "Some" {
-                return Ok(Pat::Con {
-                    ctor: "Some".to_owned(),
-                    tag: TAG_SOME,
-                    args: arg_pats,
-                });
-            }
-            let (cname, tag, arity) = if let Some(entry) = self.known_ctors.get(&raw) {
-                entry.clone()
-            } else {
-                let t = self.ctors.get_or_register(&raw, arg_pats.len());
-                (raw.clone(), t, arg_pats.len())
-            };
+            // ADR 0052: this module, opened modules, a module qualifier, then the builtin
+            // `Some`; an unknown constructor is an error, not a guessed symbol.
+            let path: Vec<String> = raw.split('.').map(|p| p.trim().to_owned()).collect();
+            let (cname, tag, arity) = self
+                .resolve_ctor(&path)
+                .ok_or_else(|| unresolved_at(ph, &path.join(".")))?;
             if arg_pats.len() == 1
                 && arity > 1
                 && let Pat::Con { args: tup_args, .. } = &arg_pats[0]
@@ -1975,19 +2309,17 @@ impl LowerCtx {
         }
         if let Some(li) = ap.child_rule("LongIdent") {
             let txt = li.collect_text().trim().to_owned();
-            if txt == "None" {
-                return Ok(Pat::Con {
-                    ctor: "None".to_owned(),
-                    tag: TAG_NONE,
-                    args: Vec::new(),
-                });
-            }
-            if let Some((cname, tag, _)) = self.known_ctors.get(&txt).cloned() {
+            let path: Vec<String> = txt.split('.').map(|p| p.trim().to_owned()).collect();
+            if let Some((cname, tag, _)) = self.resolve_ctor(&path) {
                 return Ok(Pat::Con {
                     ctor: cname,
                     tag,
                     args: Vec::new(),
                 });
+            }
+            // A qualified name must be a constructor (ADR 0052); a plain one binds a variable.
+            if path.len() > 1 {
+                return Err(unresolved_at(li, &path.join(".")));
             }
             return Ok(Pat::Var(txt));
         }
@@ -2014,6 +2346,16 @@ impl LowerCtx {
             .borrow_mut()
             .push(simple_fn(&lam_name, false, full_params, body));
         mimoid_lang_common::ir::closure(lam_name, caps.into_iter().map(var).collect())
+    }
+}
+
+/// The builtins that a call `path` with `argc` arguments lowers to (looked up after the
+/// names of the modules, ADR 0052).
+fn is_builtin_call(path: &[String], argc: usize) -> bool {
+    match path.join(".").as_str() {
+        "printfn" | "Array.zeroCreate" | "failwith" | "raise" => true,
+        "Array.length" | "int" | "float" | "abs" | "round" | "fst" | "snd" | "Some" => argc == 1,
+        _ => false,
     }
 }
 
@@ -2217,8 +2559,10 @@ fn is_float_ty(ty: &str) -> bool {
     t == "float" || t == "double" || t == "float32" || t == "single"
 }
 
+/// The identifier of an `AtomCore` that is nothing but an identifier.
 fn atomic_base_ident(ac: &CstNode) -> Option<String> {
-    find_first_token_kind(ac, "IdentText").map(|t| t.text.clone())
+    let tok = find_first_token_kind(ac, "IdentText")?;
+    (ac.collect_text().trim() == tok.text).then(|| tok.text.clone())
 }
 
 fn atomic_simple_path(at: &CstNode) -> Option<Vec<String>> {

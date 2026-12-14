@@ -1,5 +1,7 @@
 //! Shared compiler CLI driver and standalone host executable linker for language frontends.
 
+use crate::names::{ModuleInterface, NameEnv};
+use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
     CompileOptions, EmitKind, HostDispatchMode, TargetTriple, compile_frontend_core,
@@ -176,23 +178,95 @@ pub fn with_source_path(path: &Path, err: &str) -> String {
     }
 }
 
-/// Execute standard compiler CLI for a `languages/<lang>` binary.
-/// `compile_source(path, source, is_entry)` converts one source file into a `FrontendCoreModule`.
+/// Execute the standard compiler CLI for a `languages/<lang>` binary whose frontend lowers
+/// each input on its own: `compile_source(path, source, is_entry)` converts one source file
+/// into a `FrontendCoreModule`. Frontends not yet migrated to ADR 0052 use this.
 pub fn run_compiler_cli<F, D>(lang: &str, compile_source: F, dump_cst_fn: D) -> !
 where
     F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String>,
     D: Fn(&str) -> Result<String, String>,
 {
-    if let Err(msg) = run_inner(lang, compile_source, dump_cst_fn) {
+    let compile_all = |inputs: &[(PathBuf, String)]| {
+        inputs
+            .iter()
+            .enumerate()
+            .map(|(idx, (p, src))| {
+                compile_source(p, src, idx == 0).map_err(|e| with_source_path(p, &e))
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    exit_with(lang, run_inner(lang, compile_all, dump_cst_fn))
+}
+
+/// A frontend that resolves names against all inputs (ADR 0052).
+#[derive(Clone, Copy)]
+pub struct ModuleFrontend {
+    /// Parse one source file into its CST.
+    pub parse: fn(&str) -> Result<CstNode, String>,
+    /// Collect the modules and names one input defines, before any input is lowered.
+    pub collect_interface: fn(&Path, &CstNode, usize) -> Result<ModuleInterface, String>,
+    /// Lower one input: `(path, cst, input_index, is_entry, env)`.
+    pub compile_source:
+        fn(&Path, &CstNode, usize, bool, &NameEnv) -> Result<FrontendCoreModule, String>,
+    /// Render the CST of one source file for `--dump-cst`.
+    pub dump_cst: fn(&str) -> Result<String, String>,
+}
+
+/// Compile a whole program in two phases (ADR 0052): parse every input, collect every
+/// interface, merge them into one `NameEnv`, then lower each input against it. The first
+/// input is the entry. Errors carry the source path (ADR 0051).
+pub fn compile_program<P, S>(
+    frontend: &ModuleFrontend,
+    inputs: &[(P, S)],
+) -> Result<Vec<FrontendCoreModule>, String>
+where
+    P: AsRef<Path>,
+    S: AsRef<str>,
+{
+    let csts = inputs
+        .iter()
+        .map(|(p, src)| {
+            (frontend.parse)(src.as_ref()).map_err(|e| with_source_path(p.as_ref(), &e))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let interfaces = inputs
+        .iter()
+        .zip(&csts)
+        .enumerate()
+        .map(|(idx, ((p, _), cst))| {
+            (frontend.collect_interface)(p.as_ref(), cst, idx)
+                .map_err(|e| with_source_path(p.as_ref(), &e))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let env = NameEnv::from_interfaces(&interfaces);
+    inputs
+        .iter()
+        .zip(&csts)
+        .enumerate()
+        .map(|(idx, ((p, _), cst))| {
+            (frontend.compile_source)(p.as_ref(), cst, idx, idx == 0, &env)
+                .map_err(|e| with_source_path(p.as_ref(), &e))
+        })
+        .collect()
+}
+
+/// Execute the standard compiler CLI with the two-phase driver of [`compile_program`].
+pub fn run_module_compiler_cli(lang: &str, frontend: &ModuleFrontend) -> ! {
+    let compile_all = |inputs: &[(PathBuf, String)]| compile_program(frontend, inputs);
+    exit_with(lang, run_inner(lang, compile_all, frontend.dump_cst))
+}
+
+fn exit_with(lang: &str, res: Result<(), String>) -> ! {
+    if let Err(msg) = res {
         eprintln!("{lang}: {msg}");
         exit(1);
     }
     exit(0);
 }
 
-fn run_inner<F, D>(lang: &str, compile_source: F, dump_cst_fn: D) -> Result<(), String>
+fn run_inner<F, D>(lang: &str, compile_all: F, dump_cst_fn: D) -> Result<(), String>
 where
-    F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String>,
+    F: Fn(&[(PathBuf, String)]) -> Result<Vec<FrontendCoreModule>, String>,
     D: Fn(&str) -> Result<String, String>,
 {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -272,12 +346,15 @@ where
 
     let out_p = out_path.ok_or("missing required -o <output>")?;
 
-    let mut mods = Vec::with_capacity(inputs.len());
-    for (idx, p) in inputs.iter().enumerate() {
-        let src =
-            fs::read_to_string(p).map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        mods.push(compile_source(p, &src, idx == 0).map_err(|e| with_source_path(p, &e))?);
-    }
+    let sources = inputs
+        .iter()
+        .map(|p| {
+            fs::read_to_string(p)
+                .map(|src| (p.clone(), src))
+                .map_err(|e| format!("failed to read '{}': {e}", p.display()))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let mods = compile_all(&sources)?;
 
     let linked = if mods.len() == 1 {
         mods.into_iter().next().unwrap()

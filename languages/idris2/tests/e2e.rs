@@ -1,6 +1,28 @@
-use mimoid_idris2::lower::compile_source;
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_idris2::lower::{FRONTEND, collect_interface, compile_source, parse};
+use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::names::NameEnv;
 use std::path::Path;
+
+/// Compile `(file name, source)` inputs as one program; the first is the entry.
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {
+    let inputs: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &inputs)
+}
+
+fn assert_program_prints(inputs: &[(&str, &str)], expected: &str) {
+    let mods = compile_all(inputs).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+/// Compile one input on its own, as an entry or not.
+fn compile_one(path: &str, src: &str, is_entry: bool) -> Result<FrontendCoreModule, String> {
+    let path = Path::new(path);
+    let cst = parse(src)?;
+    let env = NameEnv::from_interfaces(&[collect_interface(path, &cst, 0)?]);
+    compile_source(path, &cst, 0, is_entry, &env)
+}
 
 const LIB_ALG_IDR: &str = r#"module LibAlg
 import Data.Vect
@@ -161,25 +183,25 @@ main = do
 
 #[test]
 fn idris2_rejects_invalid_syntax() {
-    let err = compile_source(Path::new("Bad.idr"), "module Bad\nfoo = = =", true)
+    let err = compile_all(&[("Bad.idr", "module Bad\nfoo = = =")])
         .expect_err("must reject invalid Idris2 syntax");
     assert!(err.contains("syntax error"), "unexpected err: {err}");
 }
 
 #[test]
 fn idris2_official_multi_e2e() {
-    let main_m = compile_source(Path::new("OfficialMain.idr"), OFFICIAL_MAIN_IDR, true)
-        .expect("compile OfficialMain");
-    let lib_m =
-        compile_source(Path::new("LibAlg.idr"), LIB_ALG_IDR, false).expect("compile LibAlg");
-    assert_e2e_wasm_and_native(&[main_m, lib_m], "140\n164\n4\n61\n20580\n1925\n1414213\n");
+    assert_program_prints(
+        &[
+            ("OfficialMain.idr", OFFICIAL_MAIN_IDR),
+            ("LibAlg.idr", LIB_ALG_IDR),
+        ],
+        "140\n164\n4\n61\n20580\n1925\n1414213\n",
+    );
 }
 
 #[test]
 fn idris2_parser_e2e() {
-    let m =
-        compile_source(Path::new("ParserIdr.idr"), PARSER_IDR, true).expect("compile ParserIdr");
-    assert_e2e_wasm_and_native(&[m], "270\n");
+    assert_program_prints(&[("ParserIdr.idr", PARSER_IDR)], "270\n");
 }
 
 #[test]
@@ -194,21 +216,20 @@ main = do
   putStr (show b ++ " " ++ show s ++ " ")
   printLn l
 "#;
-    let m = compile_source(Path::new("IdrExt.idr"), src, true).expect("compile IdrExt");
-    assert_e2e_wasm_and_native(&[m], "57 8 6\n");
+    assert_program_prints(&[("IdrExt.idr", src)], "57 8 6\n");
 }
 
 // ADR 0051: unsupported declarations are reported, not silently dropped.
 
 fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
-    let err = compile_source(Path::new("Adr0051.idr"), src, true)
-        .expect_err("must report an unsupported declaration");
+    let err =
+        compile_one("Adr0051.idr", src, true).expect_err("must report an unsupported declaration");
     let want = format!("{line}:{col}: unsupported declaration `{kind}`");
     assert!(err.contains(&want), "want `{want}`, got: {err}");
 }
 
 fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
-    let m = compile_source(Path::new("Adr0051.idr"), src, is_entry).expect("compile");
+    let m = compile_one("Adr0051.idr", src, is_entry).expect("compile");
     m.funcs.iter().map(|f| f.name.clone()).collect()
 }
 
@@ -330,80 +351,95 @@ fn adr0051_i2_failing_block_is_ok() {
 
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
-    // Recorded before ADR 0051 was implemented.
-    let cases: [(&str, bool, &[&str]); 3] = [
+    // Recorded before ADR 0051 was implemented. ADR 0052 qualifies every top-level function
+    // with the module path and the names the lowering generates with the module path and the
+    // input index (`LibAlg__f0__`); the functions and their order are unchanged. The entry
+    // sources are compiled with the files they import.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+    let cases: [Case; 3] = [
         (
             LIB_ALG_IDR,
+            &[],
             false,
             &[
-                "vdot",
-                "vmapSum",
-                "tak",
-                "ack",
-                "_lam_43",
-                "_rt_LibAlg__foldl",
-                "_rt_LibAlg__sm_insert",
-                "_lam_46",
-                "LibAlg__go_38",
-                "treeMapSum",
-                "_lam_74",
-                "_lam_97",
-                "LibAlg__loop_51",
-                "mutBench",
-                "LibAlg__go_108",
-                "newtonSqrt",
+                "LibAlg__vdot",
+                "LibAlg__vmapSum",
+                "LibAlg__tak",
+                "LibAlg__ack",
+                "LibAlg__f0___lam_43",
+                "LibAlg__f0___rt_foldl",
+                "LibAlg__f0___rt_sm_insert",
+                "LibAlg__f0___lam_46",
+                "LibAlg__f0__go_38",
+                "LibAlg__treeMapSum",
+                "LibAlg__f0___lam_74",
+                "LibAlg__f0___lam_97",
+                "LibAlg__f0__loop_51",
+                "LibAlg__mutBench",
+                "LibAlg__f0__go_108",
+                "LibAlg__newtonSqrt",
             ],
         ),
         (
             OFFICIAL_MAIN_IDR,
+            &[("LibAlg.idr", LIB_ALG_IDR)],
             true,
-            &["_lam_5", "Main__main", "mimoid_entry"],
+            &["Main__f0___lam_5", "Main__main", "mimoid_entry"],
         ),
         (
             PARSER_IDR,
+            &[],
             true,
             &[
                 "Main__eval",
-                "Main__goNum_25",
+                "Main__f0__goNum_25",
                 "Main__lexAll",
-                "_lam_60",
-                "_rt_Main__term_fn",
-                "_rt_Main__terminal",
+                "Main__f0___lam_60",
+                "Main__f0___rt_term_fn",
+                "Main__f0___rt_terminal",
                 "Main__pNum",
-                "_lam_64",
-                "_lam_75",
-                "_lam_81",
-                "_lam_85",
-                "_rt_Main__alt_fn",
-                "_rt_Main__alt",
+                "Main__f0___lam_64",
+                "Main__f0___lam_75",
+                "Main__f0___lam_81",
+                "Main__f0___lam_85",
+                "Main__f0___rt_alt_fn",
+                "Main__f0___rt_alt",
                 "Main__pAtom",
-                "_lam_94",
-                "_lam_100",
-                "_rt_Main__rev",
-                "_rt_Main__many_go",
-                "_rt_Main__many_fn",
-                "_rt_Main__many",
-                "_lam_107",
-                "_rt_Main__foldl",
-                "_lam_109",
-                "_lam_112",
+                "Main__f0___lam_94",
+                "Main__f0___lam_100",
+                "Main__f0___rt_rev",
+                "Main__f0___rt_many_go",
+                "Main__f0___rt_many_fn",
+                "Main__f0___rt_many",
+                "Main__f0___lam_107",
+                "Main__f0___rt_foldl",
+                "Main__f0___lam_109",
+                "Main__f0___lam_112",
                 "Main__pMul",
-                "_lam_121",
-                "_lam_127",
-                "_lam_134",
-                "_lam_136",
-                "_lam_139",
+                "Main__f0___lam_121",
+                "Main__f0___lam_127",
+                "Main__f0___lam_134",
+                "Main__f0___lam_136",
+                "Main__f0___lam_139",
                 "Main__pAdd",
-                "_rt_Main__unpack",
-                "_lam_142",
-                "_rt_Main__map",
+                "Main__f0___rt_unpack",
+                "Main__f0___lam_142",
+                "Main__f0___rt_map",
                 "Main__main",
                 "mimoid_entry",
             ],
         ),
     ];
-    for (src, is_entry, want) in cases {
-        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    for (src, deps, is_entry, want) in cases {
+        let names = if deps.is_empty() {
+            adr0051_fn_names(src, is_entry)
+        } else {
+            let mut inputs = vec![("Adr0051.idr", src)];
+            inputs.extend_from_slice(deps);
+            let mods = compile_all(&inputs).expect("compile");
+            mods[0].funcs.iter().map(|f| f.name.clone()).collect()
+        };
+        assert_eq!(names, want);
     }
 }
 
@@ -467,4 +503,558 @@ fn adr0051_i5_cli_exits_one_without_output() {
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+// ADR 0052: module-qualified symbols and `import` resolution.
+
+const ADR0052_UTIL: &str = "module Util\n\nexport\nf : Int -> Int\nf x = x + 1\n";
+
+fn adr0052_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0052_idris2_{}_{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn adr0052_assert_error(inputs: &[(&str, &str)], want: &str) {
+    let err = compile_all(inputs).expect_err("must be rejected");
+    assert!(err.contains(want), "want `{want}`, got: {err}");
+}
+
+fn adr0052_main(body: &str) -> String {
+    format!("module Main\n{body}")
+}
+
+#[test]
+fn adr0052_i1_same_named_functions_and_lambdas_in_two_modules_link() {
+    let main = adr0052_main(
+        "import A\nimport B\nmain : IO ()\nmain = do\n  printLn (A.f 1)\n  printLn (B.f 10)\n",
+    );
+    assert_program_prints(
+        &[
+            ("Main.idr", &main),
+            (
+                "A.idr",
+                "module A\nexport\nf : Int -> Int\nf x = (\\y => y + 1) x\n",
+            ),
+            (
+                "B.idr",
+                "module B\nexport\nf : Int -> Int\nf x = (\\y => y * 2) x\n",
+            ),
+        ],
+        "2\n20\n",
+    );
+}
+
+#[test]
+fn adr0052_i1_symbols_are_qualified_by_module_and_input_index() {
+    let main = adr0052_main("import A\nmain : IO ()\nmain = printLn (f 1)\n");
+    let mods = compile_all(&[
+        ("Main.idr", &main),
+        (
+            "A.idr",
+            "module A\nexport\nf : Int -> Int\nf x = (\\y => y + 1) x\n",
+        ),
+    ])
+    .expect("compile");
+    let names: Vec<&str> = mods
+        .iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"A__f"), "{names:?}");
+    assert!(!names.contains(&"f"), "{names:?}");
+    assert!(names.contains(&"Main__main"), "{names:?}");
+    assert!(
+        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        "{names:?}"
+    );
+    assert!(names.iter().all(|n| !n.starts_with("_lam")), "{names:?}");
+}
+
+#[test]
+fn adr0052_i1_module_path_falls_back_to_file_stem() {
+    let mods = compile_all(&[
+        (
+            "Main.idr",
+            "import Helper\nmain : IO ()\nmain = printLn (g 1)\n",
+        ),
+        ("Helper.idr", "export\ng : Int -> Int\ng x = x + 1\n"),
+    ])
+    .expect("compile");
+    let names: Vec<&str> = mods
+        .iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"Helper__g"), "{names:?}");
+    assert!(names.contains(&"Main__main"), "{names:?}");
+}
+
+#[test]
+fn adr0052_i1_runtime_helpers_of_two_files_do_not_clash() {
+    let lib = |m: &str| {
+        format!("module {m}\nexport\nsz : String -> Int\nsz s = foldl (+) 0 (unpack s)\n")
+    };
+    let a = lib("A");
+    let b = lib("B");
+    let main = adr0052_main(
+        "import A\nimport B\nmain : IO ()\nmain = do\n  printLn (A.sz \"a\")\n  printLn (B.sz \"bb\")\n",
+    );
+    let mods = compile_all(&[("Main.idr", &main), ("A.idr", &a), ("B.idr", &b)]).expect("compile");
+    let names: Vec<&str> = mods
+        .iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"A__f1___rt_unpack"), "{names:?}");
+    assert!(names.contains(&"B__f2___rt_unpack"), "{names:?}");
+    assert_program_prints(
+        &[("Main.idr", &main), ("A.idr", &a), ("B.idr", &b)],
+        "97\n196\n",
+    );
+}
+
+const ADR0052_CTOR_A: &str = "module A\npublic export\ndata TA = T Int\nexport\nget : TA -> Int\nget (T x) = x\nexport\nmake : Int -> TA\nmake x = T x\n";
+const ADR0052_CTOR_B: &str = "module B\npublic export\ndata TB = T Int Int\nexport\nget : TB -> Int\nget (T x y) = x + y\nexport\nmake : Int -> Int -> TB\nmake x y = T x y\n";
+
+#[test]
+fn adr0052_i2_same_named_constructors_with_different_arity_are_distinguished() {
+    let main = adr0052_main(
+        "import A\nimport B\nmain : IO ()\nmain = do\n  printLn (A.get (A.make 1) + B.get (B.make 2 3))\n  printLn (case A.T 5 of A.T x => x)\n  printLn (case B.T 1 2 of B.T x y => x * 10 + y)\n",
+    );
+    assert_program_prints(
+        &[
+            ("Main.idr", &main),
+            ("A.idr", ADR0052_CTOR_A),
+            ("B.idr", ADR0052_CTOR_B),
+        ],
+        "6\n5\n12\n",
+    );
+}
+
+#[test]
+fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
+    let main = adr0052_main(
+        "import A\nmain : IO ()\nmain = printLn (case Just (A.get (A.make 1)) of Just v => v; Nothing => 0)\n",
+    );
+    let mods = compile_all(&[
+        ("Main.idr", &main),
+        ("A.idr", ADR0052_CTOR_A),
+        ("B.idr", ADR0052_CTOR_B),
+    ])
+    .expect("compile");
+    let ctor = |m: &FrontendCoreModule, name: &str| {
+        m.ctors
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| (c.tag, c.arity))
+    };
+    let a = ctor(&mods[1], "A__T").expect("A__T");
+    let b = ctor(&mods[2], "B__T").expect("B__T");
+    assert_eq!(a.1, 1);
+    assert_eq!(b.1, 2);
+    assert_ne!(a.0, b.0);
+    for m in &mods {
+        assert!(ctor(m, "T").is_none());
+        assert_eq!(ctor(m, "Nil"), Some((100, 0)));
+        assert_eq!(ctor(m, "Cons"), Some((101, 2)));
+        assert_eq!(ctor(m, "Nothing"), Some((102, 0)));
+        assert_eq!(ctor(m, "Just"), Some((103, 1)));
+        assert_eq!(ctor(m, "Left"), Some((107, 1)));
+        assert_eq!(ctor(m, "Right"), Some((108, 1)));
+    }
+}
+
+#[test]
+fn adr0052_i3_unresolved_function_reports_line_and_column() {
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (g 1)\n",
+        )],
+        "Main.idr:3:17: unresolved name `g`",
+    );
+    adr0052_assert_error(
+        &[("Main.idr", "module Main\nmain : IO ()\nmain = printLn y\n")],
+        "Main.idr:3:16: unresolved name `y`",
+    );
+}
+
+#[test]
+fn adr0052_i3_reference_to_another_file_alone_is_unresolved() {
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nimport Util\nmain : IO ()\nmain = printLn (f 41)\n",
+        )],
+        "Main.idr:2:1: unknown module `Util`",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (Util.f 41)\n",
+        )],
+        "Main.idr:3:17: unresolved name `Util.f`",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (f 41)\n",
+        )],
+        "Main.idr:3:17: unresolved name `f`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_qualified_name_is_reported() {
+    adr0052_assert_error(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nmain : IO ()\nmain = printLn (Util.g 41)\n",
+            ),
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "Main.idr:4:17: unresolved name `Util.g`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_constructor_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (case Foo 1 of _ => 1)\n",
+        )],
+        "Main.idr:3:22: unresolved name `Foo`",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (case 1 of Foo => 1; _ => 0)\n",
+        )],
+        "Main.idr:3:27: unresolved name `Foo`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_name_inside_case_arm_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nmain : IO ()\nmain = printLn (case 1 of _ => g 1)\n",
+        )],
+        "Main.idr:3:32: unresolved name `g`",
+    );
+}
+
+#[test]
+fn adr0052_i3_cli_reports_unresolved_name_with_file() {
+    let dir = adr0052_tmp_dir("i3_cli");
+    let src = dir.join("Main.idr");
+    let exe = dir.join("m");
+    std::fs::write(&src, "module Main\nmain : IO ()\nmain = printLn (g 1)\n")
+        .expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-idris2"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run mimoid-idris2");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!exe.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!("idris2: {}:3:17: unresolved name `g`", src.display());
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+#[test]
+fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nimport Data.List\nimport Nope\nmain : IO ()\nmain = printLn 1\n",
+        )],
+        "Main.idr:3:1: unknown module `Nope`",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nimport public Nope.X\nmain : IO ()\nmain = printLn 1\n",
+        )],
+        "Main.idr:2:1: unknown module `Nope.X`",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.idr",
+            "module Main\nimport Nope as N\nmain : IO ()\nmain = printLn 1\n",
+        )],
+        "Main.idr:2:1: unknown module `Nope`",
+    );
+    assert_program_prints(
+        &[(
+            "Main.idr",
+            "module Main\nimport Prelude\nimport Builtin\nimport PrimIO\nimport Data.List\nimport public Control.Monad.State\nimport System.File as F\nimport Decidable.Equality\nimport Language.Reflection\nimport Text.Parser\nimport Debug.Trace\nimport Deriving.Functor\nimport Syntax.WithProof\nimport Network.Socket\nmain : IO ()\nmain = printLn 1\n",
+        )],
+        "1\n",
+    );
+}
+
+#[test]
+fn adr0052_unknown_module_among_inputs_takes_precedence_over_stdlib() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Data.Mine\nmain : IO ()\nmain = printLn (mine 41)\n",
+            ),
+            (
+                "Mine.idr",
+                "module Data.Mine\nexport\nmine : Int -> Int\nmine x = x + 1\n",
+            ),
+        ],
+        "42\n",
+    );
+}
+
+fn adr0052_permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    (0..items.len())
+        .flat_map(|i| {
+            let mut rest = items.to_vec();
+            let head = rest.remove(i);
+            adr0052_permutations(&rest).into_iter().map(move |mut p| {
+                p.insert(0, head.clone());
+                p
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn adr0052_i4_permuting_non_entry_inputs_keeps_the_output() {
+    let main = adr0052_main("import C\nmain : IO ()\nmain = printLn (h 5)\n");
+    let deps = [
+        (
+            "A.idr",
+            "module A\nexport\nf : Int -> Int\nf x = (\\y => y + 1) x\n",
+        ),
+        (
+            "B.idr",
+            "module B\nimport A\nexport\ng : Int -> Int\ng x = (\\y => A.f y * 2) x\n",
+        ),
+        (
+            "C.idr",
+            "module C\nimport A\nimport B\nexport\nh : Int -> Int\nh x = (\\y => g y + f 0) x\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![("Main.idr", main.as_str())];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
+}
+
+#[test]
+fn adr0052_i5_a2_import_reference_prints_42() {
+    // ADR 0052 A2: `import Util` and then `f 41`.
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nmain : IO ()\nmain = printLn (f 41)\n",
+            ),
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_qualified_and_alias_references_resolve() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nimport Other as O\nmain : IO ()\nmain = do\n  printLn (Util.f 41)\n  printLn (O.g 1)\n  printLn (g 2)\n",
+            ),
+            ("Util.idr", ADR0052_UTIL),
+            (
+                "Other.idr",
+                "module Other\nexport\ng : Int -> Int\ng x = x * 10\n",
+            ),
+        ],
+        "42\n10\n20\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_import_brings_constructors_and_values() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport A\nmain : IO ()\nmain = printLn (get (T 7) + (case make 1 of T x => x))\n",
+            ),
+            ("A.idr", ADR0052_CTOR_A),
+        ],
+        "8\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_local_definition_shadows_import() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nmain : IO ()\nmain = printLn (f 2)\n  where\n    f : Int -> Int\n    f x = x * 100\n",
+            ),
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "200\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_same_module_definition_shadows_import() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nf : Int -> Int\nf x = x * 10\nmain : IO ()\nmain = printLn (f 2)\n",
+            ),
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "20\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_imported_name_shadows_builtin() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Sh\nmain : IO ()\nmain = putStrLn (show 1)\n",
+            ),
+            (
+                "Sh.idr",
+                "module Sh\nexport\nshow : Int -> String\nshow x = \"sh\"\n",
+            ),
+        ],
+        "sh\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_import_public_reexports_one_level() {
+    let mid = ("Mid.idr", "module Mid\nimport public Util\n");
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Mid\nmain : IO ()\nmain = do\n  printLn (f 41)\n  printLn (Util.f 1)\n",
+            ),
+            mid,
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "42\n2\n",
+    );
+    adr0052_assert_error(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Top\nmain : IO ()\nmain = printLn (f 41)\n",
+            ),
+            ("Top.idr", "module Top\nimport public Mid\n"),
+            mid,
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "Main.idr:4:17: unresolved name `f`",
+    );
+}
+
+#[test]
+fn adr0052_i6_two_imports_of_the_same_used_name_are_an_error() {
+    let a = ("A.idr", "module A\nexport\nf : Int -> Int\nf x = x + 1\n");
+    let b = ("B.idr", "module B\nexport\nf : Int -> Int\nf x = x + 2\n");
+    adr0052_assert_error(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport A\nimport B\nmain : IO ()\nmain = printLn (f 40)\n",
+            ),
+            a,
+            b,
+        ],
+        "Main.idr:5:17: ambiguous name `f`",
+    );
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport A\nimport B\nmain : IO ()\nmain = do\n  printLn (A.f 40)\n  printLn (B.f 40)\n",
+            ),
+            a,
+            b,
+        ],
+        "41\n42\n",
+    );
+}
+
+#[test]
+fn adr0052_i6_same_definition_through_two_imports_is_not_ambiguous() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nimport Mid\nmain : IO ()\nmain = printLn (f 41)\n",
+            ),
+            ("Mid.idr", "module Mid\nimport public Util\n"),
+            ("Util.idr", ADR0052_UTIL),
+        ],
+        "42\n",
+    );
+}
+
+const ADR0052_PRIVATE: &str = "module Util\n\ng : Int -> Int\ng x = x\n\nprivate\nh : Int -> Int\nh x = x\n\nexport\nf : Int -> Int\nf x = g x + 1\n\nexport\ndata Hidden = MkHidden Int\n";
+
+#[test]
+fn adr0052_i7_non_exported_names_are_not_visible() {
+    for (call, col) in [
+        ("g 1", 17),
+        ("h 1", 17),
+        ("Util.g 1", 17),
+        ("MkHidden 1", 17),
+    ] {
+        let main = format!("module Main\nimport Util\nmain : IO ()\nmain = printLn ({call})\n");
+        let name = call.split(' ').next().unwrap();
+        adr0052_assert_error(
+            &[("Main.idr", &main), ("Util.idr", ADR0052_PRIVATE)],
+            &format!("Main.idr:4:{col}: unresolved name `{name}`"),
+        );
+    }
+}
+
+#[test]
+fn adr0052_i7_private_names_are_visible_in_their_own_module() {
+    assert_program_prints(
+        &[
+            (
+                "Main.idr",
+                "module Main\nimport Util\nmain : IO ()\nmain = printLn (f 41)\n",
+            ),
+            ("Util.idr", ADR0052_PRIVATE),
+        ],
+        "42\n",
+    );
 }
