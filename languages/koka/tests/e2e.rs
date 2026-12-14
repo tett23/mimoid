@@ -350,3 +350,182 @@ pub fun main()
     let m_lib = compile_source(Path::new("kprobe_lib.kk"), lib, false).expect("compile kprobe_lib");
     assert_e2e_wasm_and_native(&[m_drv, m_lib], "42 5 108 9 1 3 9\n");
 }
+
+// ADR 0051: unsupported declarations are reported, not silently dropped.
+
+fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
+    let err = compile_source(Path::new("adr0051.kk"), src, true)
+        .expect_err("must report an unsupported declaration");
+    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
+    assert!(err.contains(&want), "want `{want}`, got: {err}");
+}
+
+fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
+    let m = compile_source(Path::new("adr0051.kk"), src, is_entry).expect("compile");
+    m.funcs.iter().map(|f| f.name.clone()).collect()
+}
+
+fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("mimoid_adr0051_koka_{}_{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+const ADR0051_A2_SRC: &str = "val answer = 42\n\nfun main()\n  println(1)\n";
+
+#[test]
+fn adr0051_i1_top_val_is_reported() {
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 5, "ValDecl");
+}
+
+#[test]
+fn adr0051_i1_extern_is_reported() {
+    adr0051_assert_unsupported(
+        "extern myputs(s : string) : console ()\n  c \"puts\"\n",
+        1,
+        1,
+        "ExternDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_unsupported_after_lowered_is_reported() {
+    adr0051_assert_unsupported(
+        "fun f(x : int) : int\n  x\n\nval answer = 42\n",
+        4,
+        5,
+        "ValDecl",
+    );
+}
+
+#[test]
+fn adr0051_i2_empty_source_is_unchanged() {
+    assert_eq!(adr0051_fn_names("", true), Vec::<String>::new());
+    assert_eq!(adr0051_fn_names("", false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_no_code_only_source_is_unchanged() {
+    let src = "import std/num/float64\n\nalias num = int\n\ntype color\n  Red\n  Blue\n\neffect ask\n  ctl ask() : int\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_existing_e2e_sources_are_unchanged() {
+    // Recorded before ADR 0051 was implemented.
+    let cases: [(&str, bool, &[&str]); 4] = [
+        (
+            KOKA_OFFICIAL,
+            true,
+            &[
+                "tak",
+                "kokaofficial__is_safe",
+                "kokaofficial__search_queens",
+                "queens_count",
+                "sieve_sum",
+                "newton_sqrt",
+                "try_test",
+                "kokaofficial__eff_program",
+                "test_effects",
+                "kokaofficial__main",
+                "mimoid_entry",
+            ],
+        ),
+        (
+            KOKA_LIB,
+            false,
+            &[
+                "balance",
+                "kokalib__ins",
+                "rb_insert",
+                "rb_lookup",
+                "rb_fold_sum",
+                "kokalib__loop_152",
+                "run_containers_state",
+            ],
+        ),
+        (
+            KOKA_PARSER,
+            false,
+            &[
+                "kokaparser__parse_ws",
+                "kokaparser__is_digit",
+                "kokaparser__parse_digits",
+                "parse_factor",
+                "kokaparser__parse_term_tail",
+                "kokaparser__parse_term",
+                "kokaparser__parse_expr_tail",
+                "kokaparser__parse_expr_go",
+                "eval_expr",
+            ],
+        ),
+        (KOKA_MAIN, true, &["kokamain__main", "mimoid_entry"]),
+    ];
+    for (src, is_entry, want) in cases {
+        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    }
+}
+
+#[test]
+fn adr0051_i3_first_of_two_unsupported_is_reported() {
+    adr0051_assert_unsupported(
+        "val a = 1\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n",
+        1,
+        5,
+        "ValDecl",
+    );
+    adr0051_assert_unsupported(
+        "extern myputs(s : string) : console ()\n  c \"puts\"\n\nval a = 1\n",
+        1,
+        1,
+        "ExternDecl",
+    );
+}
+
+#[test]
+fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
+    let dir = adr0051_tmp_dir("i4");
+    let src = dir.join("answer.kk");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-koka"))
+        .arg(&src)
+        .arg("--dump-cst")
+        .output()
+        .expect("run mimoid-koka");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("=== CST") && stdout.contains("ValDecl"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn adr0051_i5_cli_exits_one_without_output() {
+    let dir = adr0051_tmp_dir("i5");
+    let src = dir.join("answer.kk");
+    let obj = dir.join("answer.o");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-koka"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .args(["--emit", "obj"])
+        .output()
+        .expect("run mimoid-koka");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!obj.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!(
+        "koka: {}:1:5: unsupported declaration `ValDecl`",
+        src.display()
+    );
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}

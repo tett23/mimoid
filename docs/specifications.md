@@ -182,6 +182,11 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしで解決でき�
 
 `prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
 
+Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、下ろし方を持たない宣言を捨てずに、コンパイルのエラーにする（[ADR 0051](adr/0051-report-unsupported-declarations-in-language-frontends.md)）。
+宣言の並びを走査する箇所は、届いた宣言を、下ろす宣言、コードを出さない宣言（型の別名、型の宣言、`import`、`open`、結合の宣言、処理系への指示、`data` のように構築子を登録するだけの宣言、本体の定義を持たない `class` など、Idris 2 の `failing` の塊）、下ろせない宣言に分け、ソースで最初の下ろせない宣言を `` <ファイル>:<行>:<列>: unsupported declaration `<規則の名前>` `` の形で報告する。
+このとき CLI は 1 で終わり、出力ファイルを作らない。
+CLI は、構文エラーなど `compile_source` が返す他のエラーにも `<ファイル>: ` を頭に付ける。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

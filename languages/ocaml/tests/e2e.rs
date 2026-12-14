@@ -318,3 +318,300 @@ let () =
     let m_hlp = compile_source(Path::new("helper_ml.ml"), helper, false).expect("compile helper");
     assert_e2e_wasm_and_native(&[m_drv, m_hlp], "42 55 1\n99\n");
 }
+
+// ADR 0051: unsupported declarations are reported, not silently dropped.
+
+fn adr0051_compile(
+    src: &str,
+    is_entry: bool,
+) -> Result<mimoid::frontend_ir::FrontendCoreModule, String> {
+    compile_source(Path::new("adr0051.ml"), src, is_entry)
+}
+
+fn adr0051_assert_unsupported_in(src: &str, is_entry: bool, line: usize, col: usize, kind: &str) {
+    let err = adr0051_compile(src, is_entry).expect_err("must report an unsupported declaration");
+    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
+    assert!(err.contains(&want), "want `{want}`, got: {err}");
+}
+
+fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
+    adr0051_assert_unsupported_in(src, true, line, col, kind);
+}
+
+fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
+    let m = adr0051_compile(src, is_entry).expect("compile");
+    m.funcs.iter().map(|f| f.name.clone()).collect()
+}
+
+fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("mimoid_adr0051_ocaml_{}_{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+const ADR0051_A2_SRC: &str = "module M = struct let f x = x + 1 end\n\nlet () = print_int 1\n";
+
+#[test]
+fn adr0051_i1_module_binding_is_reported() {
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "ModuleBinding");
+}
+
+#[test]
+fn adr0051_i1_module_rec_is_reported() {
+    adr0051_assert_unsupported(
+        "module rec M : sig val f : int -> int end = struct let f x = x end\n",
+        1,
+        1,
+        "RecModuleBindings",
+    );
+}
+
+#[test]
+fn adr0051_i1_class_is_reported() {
+    adr0051_assert_unsupported(
+        "class point = object method x = 1 end\n",
+        1,
+        1,
+        "ClassDecls",
+    );
+}
+
+#[test]
+fn adr0051_i1_include_is_reported() {
+    adr0051_assert_unsupported("include List\n", 1, 1, "IncludeStmt");
+}
+
+#[test]
+fn adr0051_i1_let_ext_is_reported() {
+    adr0051_assert_unsupported("let%ext f x = x\n", 1, 1, "LetBindings");
+}
+
+#[test]
+fn adr0051_i1_item_extension_is_reported() {
+    adr0051_assert_unsupported("[%%ext let x = 1]\n", 1, 1, "ItemExtension");
+}
+
+#[test]
+fn adr0051_i1_external_is_reported() {
+    adr0051_assert_unsupported(
+        "external foo : int -> int = \"foo\"\n",
+        1,
+        1,
+        "PrimitiveDecl",
+    );
+}
+
+#[test]
+fn adr0051_i1_structure_head_expr_is_reported() {
+    adr0051_assert_unsupported("print_int 1;;\nlet f x = x\n", 1, 1, "StrExp");
+}
+
+#[test]
+fn adr0051_i1_expr_after_semisemi_is_reported() {
+    adr0051_assert_unsupported("let f x = x\n;; print_int 1\n", 2, 4, "StrExp");
+}
+
+#[test]
+fn adr0051_i1_unit_let_outside_entry_is_reported() {
+    adr0051_assert_unsupported_in("let () = print_int 1\n", false, 1, 5, "LetBindingBody");
+}
+
+#[test]
+fn adr0051_i1_pattern_let_is_reported() {
+    adr0051_assert_unsupported("let (a, b) = (1, 2)\n", 1, 5, "LetBindingBody");
+}
+
+#[test]
+fn adr0051_i1_unsupported_after_lowered_is_reported() {
+    adr0051_assert_unsupported("let f x = x\n\ninclude List\n", 3, 1, "IncludeStmt");
+}
+
+#[test]
+fn adr0051_i2_empty_source_is_unchanged() {
+    assert_eq!(adr0051_fn_names("", true), Vec::<String>::new());
+    assert_eq!(adr0051_fn_names("", false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_no_code_only_source_is_unchanged() {
+    let src = "open List\n\ntype t = int\n\ntype shape = Circle of int | Square of int\n\nexception Boom of int\n\nmodule type S = sig val f : int -> int end\n\n[@@@warning \"-32\"]\n\nval f : int -> int\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_existing_e2e_sources_are_unchanged() {
+    // Recorded before ADR 0051 was implemented.
+    let cases: [(&str, bool, &[&str]); 5] = [
+        (
+            LIB_ML,
+            false,
+            &[
+                "Adr0051__sum_tree",
+                "_lam_13",
+                "Adr0051__make_counter",
+                "Adr0051__mut_loop",
+            ],
+        ),
+        (
+            MAIN_ML,
+            true,
+            &[
+                "_lam_6",
+                "_lam_11",
+                "_lam_12",
+                "Adr0051__eff_test",
+                "Adr0051__main_entry",
+                "mimoid_entry",
+            ],
+        ),
+        (
+            RBSET_ML,
+            false,
+            &[
+                "Adr0051__balance",
+                "Adr0051__ins_143",
+                "Adr0051__insert",
+                "Adr0051__find_opt",
+                "Adr0051__fold_sum",
+            ],
+        ),
+        (
+            PARSER_ML,
+            false,
+            &[
+                "Adr0051__make_state",
+                "Adr0051__peek",
+                "Adr0051__bind",
+                "Adr0051__map",
+                "Adr0051__or_else",
+                "Adr0051__satisfy",
+                "Adr0051__skip_spaces",
+                "_eta_Adr0051__skip_spaces_75",
+                "_lam_80",
+                "_lam_81",
+                "Adr0051__token_char",
+                "Adr0051__digits_85",
+                "_lam_102",
+                "Adr0051__parse_nat",
+                "_eta_Adr0051__parse_term_118",
+                "_lam_122",
+                "_eta_Adr0051__parse_term_126",
+                "_lam_130",
+                "Adr0051__tail_104",
+                "_eta_Adr0051__parse_term_131",
+                "_eta_Adr0051__tail_104_133",
+                "Adr0051__parse_expr",
+                "_eta_Adr0051__parse_factor_147",
+                "_lam_151",
+                "Adr0051__tail_137",
+                "_eta_Adr0051__parse_factor_152",
+                "_eta_Adr0051__tail_137_154",
+                "Adr0051__parse_term",
+                "_eta_Adr0051__parse_nat_158",
+                "_pap_Adr0051__token_char_161",
+                "_eta_Adr0051__parse_expr_166",
+                "_pap_Adr0051__token_char_170",
+                "_lam_174",
+                "_lam_175",
+                "_lam_176",
+                "_lam_177",
+                "Adr0051__parse_factor",
+            ],
+        ),
+        (
+            SUITE_ML,
+            true,
+            &[
+                "Adr0051__check_queen",
+                "Adr0051__place_12",
+                "Adr0051__nqueens",
+                "Adr0051__iter_20",
+                "Adr0051__sqrt_newton",
+                "Adr0051__comp_25",
+                "_eta_Adr0051__comp_25_31",
+                "_lam_34",
+                "_lam_36",
+                "_lam_45",
+                "_lam_48",
+                "_lam_49",
+                "Adr0051__state_effect_prog",
+                "Adr0051__work_56",
+                "_eta_Adr0051__work_56_62",
+                "_lam_70",
+                "_lam_71",
+                "Adr0051__eff_acc",
+                "Adr0051__build_expr_bytes",
+                "_lam_104",
+                "Adr0051__main_entry",
+                "mimoid_entry",
+            ],
+        ),
+    ];
+    for (src, is_entry, want) in cases {
+        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    }
+}
+
+#[test]
+fn adr0051_i3_first_of_two_unsupported_is_reported() {
+    adr0051_assert_unsupported(
+        "include List\n\nclass point = object method x = 1 end\n",
+        1,
+        1,
+        "IncludeStmt",
+    );
+    adr0051_assert_unsupported(
+        "class point = object method x = 1 end\n\ninclude List\n",
+        1,
+        1,
+        "ClassDecls",
+    );
+}
+
+#[test]
+fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
+    let dir = adr0051_tmp_dir("i4");
+    let src = dir.join("a.ml");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-ocaml"))
+        .arg(&src)
+        .arg("--dump-cst")
+        .output()
+        .expect("run mimoid-ocaml");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("=== CST") && stdout.contains("ModuleBinding"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn adr0051_i5_cli_exits_one_without_output() {
+    let dir = adr0051_tmp_dir("i5");
+    let src = dir.join("a.ml");
+    let obj = dir.join("a.o");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-ocaml"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .args(["--emit", "obj"])
+        .output()
+        .expect("run mimoid-ocaml");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!obj.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!(
+        "ocaml: {}:1:1: unsupported declaration `ModuleBinding`",
+        src.display()
+    );
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}

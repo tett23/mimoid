@@ -252,3 +252,257 @@ fn adr0024_i3_scala3_higher_order_strings_binary_e2e() {
     let m = compile_source(Path::new("ScExt.scala"), src, true).expect("compile ScExt");
     assert_e2e_wasm_and_native(&[m], "14 15 26\n");
 }
+
+// ADR 0051: unsupported declarations are reported, not silently dropped.
+
+fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
+    let err = compile_source(Path::new("Adr0051.scala"), src, true)
+        .expect_err("must report an unsupported declaration");
+    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
+    assert!(err.contains(&want), "want `{want}`, got: {err}");
+}
+
+fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
+    let m = compile_source(Path::new("Adr0051.scala"), src, is_entry).expect("compile");
+    m.funcs.iter().map(|f| f.name.clone()).collect()
+}
+
+fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0051_scala3_{}_{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+const ADR0051_A2_SRC: &str = "class C:\n  def f(x: Int): Int = x + 1\n\nobject Main:\n  def main(args: Array[String]): Unit = println(1)\n";
+
+#[test]
+fn adr0051_i1_class_body_def_is_reported() {
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 7, "ClassDef");
+}
+
+#[test]
+fn adr0051_i1_trait_body_def_is_reported() {
+    adr0051_assert_unsupported("trait T:\n  def f(x: Int): Int = x + 1\n", 1, 7, "ClassDef");
+}
+
+#[test]
+fn adr0051_i1_top_val_is_reported() {
+    adr0051_assert_unsupported("val x = 1\n", 1, 5, "PatDef");
+}
+
+#[test]
+fn adr0051_i1_top_var_is_reported() {
+    adr0051_assert_unsupported("var x = 1\n", 1, 5, "PatDef");
+}
+
+#[test]
+fn adr0051_i1_given_is_reported() {
+    adr0051_assert_unsupported(
+        "given intOrd: Ord[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n",
+        1,
+        6,
+        "GivenDef",
+    );
+}
+
+#[test]
+fn adr0051_i1_extension_is_reported() {
+    adr0051_assert_unsupported(
+        "extension (x: Int)\n  def twice: Int = x * 2\n",
+        1,
+        1,
+        "Extension",
+    );
+}
+
+#[test]
+fn adr0051_i1_package_body_is_reported() {
+    adr0051_assert_unsupported("package p:\n  def f(x: Int): Int = x\n", 1, 1, "Packaging");
+}
+
+#[test]
+fn adr0051_i1_object_in_object_is_reported() {
+    adr0051_assert_unsupported(
+        "object O:\n  object I:\n    def f(x: Int): Int = x\n",
+        2,
+        10,
+        "ObjectDef",
+    );
+}
+
+#[test]
+fn adr0051_i1_object_body_expr_is_reported() {
+    adr0051_assert_unsupported("object O:\n  println(1)\n", 2, 3, "Expr");
+}
+
+#[test]
+fn adr0051_i1_object_body_val_is_reported() {
+    adr0051_assert_unsupported(
+        "object O:\n  val y = 1\n  def f(x: Int): Int = x\n",
+        2,
+        7,
+        "PatDef",
+    );
+}
+
+#[test]
+fn adr0051_i1_enum_body_def_is_reported() {
+    adr0051_assert_unsupported(
+        "enum E:\n  case A, B\n  def f(x: Int): Int = x\n",
+        1,
+        6,
+        "EnumDef",
+    );
+}
+
+#[test]
+fn adr0051_i1_unsupported_after_lowered_is_reported() {
+    adr0051_assert_unsupported(
+        "object O:\n  def f(x: Int): Int = x\n\nclass C:\n  def g(x: Int): Int = x\n",
+        4,
+        7,
+        "ClassDef",
+    );
+}
+
+#[test]
+fn adr0051_i2_empty_source_is_unchanged() {
+    assert_eq!(adr0051_fn_names("", true), Vec::<String>::new());
+    assert_eq!(adr0051_fn_names("", false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_no_code_only_source_is_unchanged() {
+    let src = "package p\n\nimport scala.annotation.tailrec\n\ntype Num = Int\n\ncase class P(x: Int, y: Int)\n\nenum Color:\n  case R, G\n\ntrait Marker\n";
+    assert_eq!(adr0051_fn_names(src, false), Vec::<String>::new());
+}
+
+#[test]
+fn adr0051_i2_bodiless_case_class_is_ok() {
+    assert_eq!(
+        adr0051_fn_names("case class P(x: Int, y: Int)\n", false),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn adr0051_i2_existing_e2e_sources_are_unchanged() {
+    // Recorded before ADR 0051 was implemented.
+    let cases: [(&str, bool, &[&str]); 4] = [
+        (
+            SCALA_OFFICIAL,
+            true,
+            &[
+                "ScalaOfficial__tak",
+                "ScalaOfficial__isSafe_4",
+                "ScalaOfficial__search_16",
+                "ScalaOfficial__queensCount",
+                "ScalaOfficial__sieveSum",
+                "ScalaOfficial__newtonSqrt",
+                "ScalaOfficial__tryTest",
+                "ScalaOfficial__main",
+                "ScalaOfficial__main_entry0",
+                "mimoid_entry",
+            ],
+        ),
+        (
+            SCALA_LIB,
+            false,
+            &[
+                "ScalaLib__makeBlack",
+                "ScalaLib__balance",
+                "ScalaLib__ins",
+                "ScalaLib__insert",
+                "ScalaLib__lookup",
+                "ScalaLib__stepState",
+                "ScalaLib__runContainersState",
+            ],
+        ),
+        (
+            SCALA_PARSER,
+            false,
+            &[
+                "ScalaParser__skipWs",
+                "ScalaParser__parseNat",
+                "ScalaParser__parseFactor",
+                "ScalaParser__parseTerm",
+                "ScalaParser__parseExpr",
+                "ScalaParser__evalExprStr",
+            ],
+        ),
+        (
+            SCALA_MAIN,
+            true,
+            &["ScalaMain__main", "ScalaMain__main_entry0", "mimoid_entry"],
+        ),
+    ];
+    for (src, is_entry, want) in cases {
+        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    }
+}
+
+#[test]
+fn adr0051_i3_first_of_two_unsupported_is_reported() {
+    adr0051_assert_unsupported(
+        "val a = 1\n\nclass C:\n  def f(x: Int): Int = x\n",
+        1,
+        5,
+        "PatDef",
+    );
+    adr0051_assert_unsupported(
+        "class C:\n  def f(x: Int): Int = x\n\nval a = 1\n",
+        1,
+        7,
+        "ClassDef",
+    );
+}
+
+#[test]
+fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
+    let dir = adr0051_tmp_dir("i4");
+    let src = dir.join("C.scala");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-scala3"))
+        .arg(&src)
+        .arg("--dump-cst")
+        .output()
+        .expect("run mimoid-scala3");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("=== CST") && stdout.contains("ClassDef"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn adr0051_i5_cli_exits_one_without_output() {
+    let dir = adr0051_tmp_dir("i5");
+    let src = dir.join("C.scala");
+    let obj = dir.join("c.o");
+    std::fs::write(&src, ADR0051_A2_SRC).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-scala3"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&obj)
+        .args(["--emit", "obj"])
+        .output()
+        .expect("run mimoid-scala3");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!obj.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!(
+        "scala3: {}:1:7: unsupported declaration `ClassDef`",
+        src.display()
+    );
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
