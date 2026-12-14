@@ -887,7 +887,7 @@ const ADR0052_LIB_UTIL: &str = "package lib\n\nobject Util:\n  def f(x: Int): In
 fn adr0052_i5_import_forms_resolve() {
     let cases: [(&str, &str); 9] = [
         ("import lib.Util.f\n", "println(f(41))"),
-        ("import lib.Util.*\n", "println(f(40) + g(0) - three())"),
+        ("import lib.Util.*\n", "println(f(41) + g(1) - three())"),
         ("import lib.Util.{f, g as h}\n", "println(f(1) + h(38))"),
         ("import lib.Util.{f => k}\n", "println(k(41))"),
         ("import lib.Util\n", "println(Util.f(41))"),
