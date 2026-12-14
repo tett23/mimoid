@@ -2,11 +2,13 @@
 
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
+use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, float_lit, if_else, int, let_in,
     make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
     try_catch, unescape_string, unit, var, while_loop,
 };
+use mimoid_lang_common::names::{ModuleInterface, NameEnv};
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -40,14 +42,38 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
     Ok(out.cst.debug_tree(8))
 }
 
+/// The F# frontend for the two-phase CLI driver (ADR 0052).
+pub const FRONTEND: ModuleFrontend = ModuleFrontend {
+    parse,
+    collect_interface,
+    compile_source,
+    dump_cst,
+};
+
+pub fn parse(source: &str) -> Result<CstNode, String> {
+    Ok(grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst)
+}
+
+pub fn collect_interface(
+    _path: &Path,
+    _cst: &CstNode,
+    input_index: usize,
+) -> Result<ModuleInterface, String> {
+    Ok(ModuleInterface {
+        input_index,
+        modules: Vec::new(),
+    })
+}
+
 pub fn compile_source(
     _path: &Path,
-    source: &str,
+    cst: &CstNode,
+    _input_index: usize,
     is_entry: bool,
+    _env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
-    let cst = grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst;
     let mut ctx = LowerCtx::new();
-    ctx.lower_file(&cst, is_entry)?;
+    ctx.lower_file(cst, is_entry)?;
     Ok(make_module("fsharp", ctx.ctors, ctx.funcs.take()))
 }
 

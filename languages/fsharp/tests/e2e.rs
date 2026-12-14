@@ -1,6 +1,28 @@
-use mimoid_fsharp::lower::compile_source;
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_fsharp::lower::{FRONTEND, collect_interface, compile_source, parse};
+use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_lang_common::names::NameEnv;
 use std::path::Path;
+
+/// Compile `(file name, source)` inputs as one program; the first is the entry.
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {
+    let inputs: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &inputs)
+}
+
+fn assert_program_prints(inputs: &[(&str, &str)], expected: &str) {
+    let mods = compile_all(inputs).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+/// Compile one input on its own, as an entry or not.
+fn compile_one(path: &str, src: &str, is_entry: bool) -> Result<FrontendCoreModule, String> {
+    let path = Path::new(path);
+    let cst = parse(src)?;
+    let env = NameEnv::from_interfaces(&[collect_interface(path, &cst, 0)?]);
+    compile_source(path, &cst, 0, is_entry, &env)
+}
 
 const FS_OFFICIAL: &str = r#"module FsOfficial
 
@@ -209,25 +231,26 @@ let main _ =
 
 #[test]
 fn fsharp_rejects_invalid_syntax() {
-    let err = compile_source(Path::new("Bad.fs"), "module Bad\nlet x =", true)
+    let err = compile_all(&[("Bad.fs", "module Bad\nlet x =")])
         .expect_err("must reject invalid F# syntax");
     assert!(err.contains("syntax error"), "unexpected err: {err}");
 }
 
 #[test]
 fn fsharp_official_e2e() {
-    let m =
-        compile_source(Path::new("FsOfficial.fs"), FS_OFFICIAL, true).expect("compile FsOfficial");
-    assert_e2e_wasm_and_native(&[m], "1415983\n");
+    assert_program_prints(&[("FsOfficial.fs", FS_OFFICIAL)], "1415983\n");
 }
 
 #[test]
 fn fsharp_multi_module_e2e() {
-    let main_m = compile_source(Path::new("FsMain.fs"), FS_MAIN, true).expect("compile FsMain");
-    let lib_m = compile_source(Path::new("FsLib.fs"), FS_LIB, false).expect("compile FsLib");
-    let prs_m =
-        compile_source(Path::new("FsParser.fs"), FS_PARSER, false).expect("compile FsParser");
-    assert_e2e_wasm_and_native(&[main_m, lib_m, prs_m], "800099\n");
+    assert_program_prints(
+        &[
+            ("FsMain.fs", FS_MAIN),
+            ("FsLib.fs", FS_LIB),
+            ("FsParser.fs", FS_PARSER),
+        ],
+        "800099\n",
+    );
 }
 
 #[test]
@@ -244,21 +267,20 @@ let main _ =
     printfn "%s" "ok"
     0
 "#;
-    let m = compile_source(Path::new("FsPipe.fs"), src, true).expect("compile FsPipe");
-    assert_e2e_wasm_and_native(&[m], "22\nok\n");
+    assert_program_prints(&[("FsPipe.fs", src)], "22\nok\n");
 }
 
 // ADR 0051: unsupported declarations are reported, not silently dropped.
 
 fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
-    let err = compile_source(Path::new("Adr0051.fs"), src, true)
-        .expect_err("must report an unsupported declaration");
+    let err =
+        compile_one("Adr0051.fs", src, true).expect_err("must report an unsupported declaration");
     let want = format!("{line}:{col}: unsupported declaration `{kind}`");
     assert!(err.contains(&want), "want `{want}`, got: {err}");
 }
 
 fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
-    let m = compile_source(Path::new("Adr0051.fs"), src, is_entry).expect("compile");
+    let m = compile_one("Adr0051.fs", src, is_entry).expect("compile");
     m.funcs.iter().map(|f| f.name.clone()).collect()
 }
 
@@ -358,10 +380,13 @@ fn adr0051_i2_no_code_only_source_is_unchanged() {
 
 #[test]
 fn adr0051_i2_existing_e2e_sources_are_unchanged() {
-    // Recorded before ADR 0051 was implemented.
-    let cases: [(&str, bool, &[&str]); 4] = [
+    // Recorded before ADR 0051 was implemented. The entry source FS_MAIN is compiled with
+    // the files it uses (ADR 0052).
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], bool, &'a [&'a str]);
+    let cases: [Case; 4] = [
         (
             FS_OFFICIAL,
+            &[],
             true,
             &[
                 "FsOfficial__tak",
@@ -378,6 +403,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
         ),
         (
             FS_LIB,
+            &[],
             false,
             &[
                 "FsLib__makeBlack",
@@ -391,6 +417,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
         ),
         (
             FS_PARSER,
+            &[],
             false,
             &[
                 "FsParser__skipWs",
@@ -403,12 +430,21 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
         ),
         (
             FS_MAIN,
+            &[("FsLib.fs", FS_LIB), ("FsParser.fs", FS_PARSER)],
             true,
             &["FsMain__main_entry0", "FsMain__main", "mimoid_entry"],
         ),
     ];
-    for (src, is_entry, want) in cases {
-        assert_eq!(adr0051_fn_names(src, is_entry), want);
+    for (src, deps, is_entry, want) in cases {
+        let names = if deps.is_empty() {
+            adr0051_fn_names(src, is_entry)
+        } else {
+            let mut inputs = vec![("Adr0051.fs", src)];
+            inputs.extend_from_slice(deps);
+            let mods = compile_all(&inputs).expect("compile");
+            mods[0].funcs.iter().map(|f| f.name.clone()).collect()
+        };
+        assert_eq!(names, want);
     }
 }
 
@@ -472,4 +508,318 @@ fn adr0051_i5_cli_exits_one_without_output() {
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+// ADR 0052: module-qualified symbols and `open` resolution.
+
+const ADR0052_UTIL: &str = "module Util\n\nlet f x = x + 1\n";
+
+/// A `Main` module whose entry point runs `body` (lines indented by four spaces).
+fn adr0052_main(header: &str, body: &str) -> String {
+    format!("module Main\n{header}\n[<EntryPoint>]\nlet main _ =\n{body}    0\n")
+}
+
+fn adr0052_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0052_fsharp_{}_{tag}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn adr0052_assert_error(inputs: &[(&str, &str)], want: &str) {
+    let err = compile_all(inputs).expect_err("must be rejected");
+    assert!(err.contains(want), "want `{want}`, got: {err}");
+}
+
+const ADR0052_LAMBDA_A: &str = "module A\n\nlet f x =\n    let g = fun y -> y + 1\n    g x\n";
+const ADR0052_LAMBDA_B: &str = "module B\n\nlet f x =\n    let g = fun y -> y * 2\n    g x\n";
+
+#[test]
+fn adr0052_i1_same_named_functions_and_lambdas_in_two_modules_link() {
+    let main = adr0052_main(
+        "",
+        "    printfn \"%d\" (A.f 1)\n    printfn \"%d\" (B.f 10)\n",
+    );
+    assert_program_prints(
+        &[
+            ("Main.fs", &main),
+            ("A.fs", ADR0052_LAMBDA_A),
+            ("B.fs", ADR0052_LAMBDA_B),
+        ],
+        "2\n20\n",
+    );
+}
+
+#[test]
+fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
+    let main = adr0052_main("", "    printfn \"%d\" (A.f 1)\n");
+    let mods = compile_all(&[("Main.fs", &main), ("A.fs", ADR0052_LAMBDA_A)]).expect("compile");
+    let names: Vec<&str> = mods
+        .iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"A__f"), "{names:?}");
+    assert!(names.contains(&"Main__main"), "{names:?}");
+    assert!(names.contains(&"Main__f0__main_entry0"), "{names:?}");
+    assert!(
+        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        "{names:?}"
+    );
+}
+
+const ADR0052_CTOR_A: &str = "module A\n\ntype t = T of int\n\nlet get v =\n    match v with\n    | T x -> x\n\nlet make x = T x\n";
+const ADR0052_CTOR_B: &str = "module B\n\ntype u = T of int * int\n\nlet get v =\n    match v with\n    | T (x, y) -> x + y\n\nlet make x y = T (x, y)\n";
+
+#[test]
+fn adr0052_i2_same_named_constructors_with_different_arity_are_distinguished() {
+    let main = adr0052_main(
+        "",
+        "    printfn \"%d\" (A.get (A.make 1) + B.get (B.make 2 3))\n    let a = A.T 5\n    let ra =\n        match a with\n        | A.T x -> x\n    printfn \"%d\" ra\n    let b = B.T (1, 2)\n    let rb =\n        match b with\n        | B.T (x, y) -> x * 10 + y\n    printfn \"%d\" rb\n",
+    );
+    assert_program_prints(
+        &[
+            ("Main.fs", &main),
+            ("A.fs", ADR0052_CTOR_A),
+            ("B.fs", ADR0052_CTOR_B),
+        ],
+        "6\n5\n12\n",
+    );
+}
+
+#[test]
+fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
+    let main = adr0052_main("", "    printfn \"%d\" (A.get (A.make 1))\n");
+    let mods = compile_all(&[
+        ("Main.fs", &main),
+        ("A.fs", ADR0052_CTOR_A),
+        ("B.fs", ADR0052_CTOR_B),
+    ])
+    .expect("compile");
+    let ctor = |m: &FrontendCoreModule, name: &str| {
+        m.ctors
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| (c.tag, c.arity))
+    };
+    let a = ctor(&mods[1], "A__T").expect("A__T");
+    let b = ctor(&mods[2], "B__T").expect("B__T");
+    assert_eq!(a.1, 1);
+    assert_eq!(b.1, 2);
+    assert_ne!(a.0, b.0);
+    for m in &mods {
+        assert!(ctor(m, "T").is_none());
+        assert_eq!(ctor(m, "None"), Some((102, 0)));
+        assert_eq!(ctor(m, "Some"), Some((103, 1)));
+        assert_eq!(ctor(m, "_Cons"), Some((101, 2)));
+    }
+}
+
+#[test]
+fn adr0052_i3_unresolved_function_reports_line_and_column() {
+    let main = adr0052_main("", "    printfn \"%d\" (g 1)\n");
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:5:19: unresolved name `g`");
+}
+
+#[test]
+fn adr0052_i3_reference_to_another_file_alone_is_unresolved() {
+    let main = adr0052_main("open Util\n", "    printfn \"%d\" (f 41)\n");
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:2:1: unknown module `Util`");
+    let main = adr0052_main("", "    printfn \"%d\" (Util.f 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main)],
+        "Main.fs:5:19: unresolved name `Util.f`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_qualified_name_and_value_are_reported() {
+    let main = adr0052_main("", "    printfn \"%d\" (Util.g 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("Util.fs", ADR0052_UTIL)],
+        "Main.fs:5:19: unresolved name `Util.g`",
+    );
+    let main = adr0052_main("", "    printfn \"%d\" y\n");
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:5:18: unresolved name `y`");
+}
+
+#[test]
+fn adr0052_i3_unresolved_name_inside_match_arm_is_reported() {
+    let main = adr0052_main(
+        "",
+        "    let r =\n        match 1 with\n        | _ -> g 1\n    printfn \"%d\" r\n",
+    );
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:7:16: unresolved name `g`");
+}
+
+#[test]
+fn adr0052_i3_unresolved_constructor_pattern_is_reported() {
+    let main = adr0052_main(
+        "",
+        "    let r =\n        match Some 1 with\n        | Foo x -> x\n        | _ -> 0\n    printfn \"%d\" r\n",
+    );
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:7:11: unresolved name `Foo`");
+}
+
+#[test]
+fn adr0052_i3_cli_reports_unresolved_name_with_file() {
+    let dir = adr0052_tmp_dir("i3_cli");
+    let src = dir.join("Main.fs");
+    let exe = dir.join("m");
+    std::fs::write(&src, adr0052_main("", "    printfn \"%d\" (f 41)\n")).expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-fsharp"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run mimoid-fsharp");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!exe.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!("fsharp: {}:5:19: unresolved name `f`", src.display());
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+#[test]
+fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
+    let main = adr0052_main("open Nope\n", "    printfn \"%d\" 1\n");
+    adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:2:1: unknown module `Nope`");
+    let main = adr0052_main(
+        "open System\nopen System.Collections.Generic\nopen Microsoft.FSharp.Core\nopen FSharp.Core\nopen List\nopen Printf\n",
+        "    printfn \"%d\" 1\n",
+    );
+    assert_program_prints(&[("Main.fs", &main)], "1\n");
+}
+
+fn adr0052_permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    (0..items.len())
+        .flat_map(|i| {
+            let mut rest = items.to_vec();
+            let head = rest.remove(i);
+            adr0052_permutations(&rest).into_iter().map(move |mut p| {
+                p.insert(0, head.clone());
+                p
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn adr0052_i4_permuting_non_entry_inputs_keeps_the_output() {
+    let main = adr0052_main("open C\n", "    printfn \"%d\" (h 5)\n");
+    let deps = [
+        ("A.fs", ADR0052_LAMBDA_A),
+        (
+            "B.fs",
+            "module B\n\nlet g x =\n    let k = fun y -> A.f y * 2\n    k x\n",
+        ),
+        (
+            "C.fs",
+            "module C\n\nopen B\n\nlet h x =\n    let k = fun y -> g y + A.f 0\n    k x\n",
+        ),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![("Main.fs", main.as_str())];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
+}
+
+#[test]
+fn adr0052_i5_a2_qualified_reference_prints_42() {
+    let main = adr0052_main("", "    printfn \"%d\" (Util.f 41)\n");
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", ADR0052_UTIL)], "42\n");
+}
+
+#[test]
+fn adr0052_i5_a2_open_reference_prints_42() {
+    let main = adr0052_main("open Util\n", "    printfn \"%d\" (f 41)\n");
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", ADR0052_UTIL)], "42\n");
+}
+
+#[test]
+fn adr0052_i5_open_brings_constructors_and_values() {
+    let main = adr0052_main(
+        "open A\n",
+        "    let k = f\n    let r =\n        match make 1 with\n        | T x -> x\n    printfn \"%d\" (get (T 7) + r + k 1)\n",
+    );
+    let a = "module A\n\ntype t = T of int\n\nlet get v =\n    match v with\n    | T x -> x\n\nlet make x = T x\n\nlet f x = x + 100\n";
+    assert_program_prints(&[("Main.fs", &main), ("A.fs", a)], "109\n");
+}
+
+#[test]
+fn adr0052_i5_namespace_of_module_header_resolves_sibling_modules() {
+    let util = "module Lib.Util\n\nlet f x = x + 1\n";
+    let main =
+        "module Lib.Main\n\n[<EntryPoint>]\nlet main _ =\n    printfn \"%d\" (Util.f 41)\n    0\n";
+    assert_program_prints(&[("Main.fs", main), ("Util.fs", util)], "42\n");
+    let main = adr0052_main("open Lib\n", "    printfn \"%d\" (Util.f 41)\n");
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", util)], "42\n");
+    let main = adr0052_main("open Lib.Util\n", "    printfn \"%d\" (f 41)\n");
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", util)], "42\n");
+}
+
+#[test]
+fn adr0052_i5_local_definition_shadows_open() {
+    let main = adr0052_main(
+        "open Util\n",
+        "    let f x = x * 100\n    printfn \"%d\" (f 2)\n",
+    );
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", ADR0052_UTIL)], "200\n");
+}
+
+#[test]
+fn adr0052_i5_same_module_definition_shadows_open() {
+    let main = adr0052_main(
+        "open Util\n\nlet f x = x * 10\n",
+        "    printfn \"%d\" (f 2)\n",
+    );
+    assert_program_prints(&[("Main.fs", &main), ("Util.fs", ADR0052_UTIL)], "20\n");
+}
+
+#[test]
+fn adr0052_i6_later_open_shadows_earlier_open() {
+    let a = ("A.fs", "module A\n\nlet f x = x + 1\n");
+    let b = ("B.fs", "module B\n\nlet f x = x + 2\n");
+    let main = adr0052_main("open A\nopen B\n", "    printfn \"%d\" (f 40)\n");
+    assert_program_prints(&[("Main.fs", &main), a, b], "42\n");
+    let main = adr0052_main("open B\nopen A\n", "    printfn \"%d\" (f 40)\n");
+    assert_program_prints(&[("Main.fs", &main), a, b], "41\n");
+}
+
+const ADR0052_PRIVATE_UTIL: &str =
+    "module Util\n\nlet private g x = x + 1\n\nlet internal h x = x + 2\n\nlet f x = g x\n";
+
+#[test]
+fn adr0052_i7_private_name_is_not_visible_from_another_module() {
+    let main = adr0052_main("", "    printfn \"%d\" (Util.g 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("Util.fs", ADR0052_PRIVATE_UTIL)],
+        "Main.fs:5:19: unresolved name `Util.g`",
+    );
+    let main = adr0052_main("open Util\n", "    printfn \"%d\" (g 41)\n");
+    adr0052_assert_error(
+        &[("Main.fs", &main), ("Util.fs", ADR0052_PRIVATE_UTIL)],
+        "Main.fs:6:19: unresolved name `g`",
+    );
+}
+
+#[test]
+fn adr0052_i7_private_name_is_used_within_its_module_and_internal_is_visible() {
+    let main = adr0052_main(
+        "",
+        "    printfn \"%d\" (Util.f 41)\n    printfn \"%d\" (Util.h 40)\n",
+    );
+    assert_program_prints(
+        &[("Main.fs", &main), ("Util.fs", ADR0052_PRIVATE_UTIL)],
+        "42\n42\n",
+    );
 }
