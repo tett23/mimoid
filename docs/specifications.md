@@ -229,6 +229,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
+同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 
 ## リリース用コンパイラの配布
 
