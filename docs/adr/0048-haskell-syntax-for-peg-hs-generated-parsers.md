@@ -1,6 +1,6 @@
 # ADR 0048: Haskell のフロントエンドで、peg-hs が生成するパーサーと peg-runtime の構文を読む
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

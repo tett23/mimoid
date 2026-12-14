@@ -1,6 +1,6 @@
 # ADR 0049: Haskell のフロントエンドに、peg-runtime が使う標準のライブラリと型クラスの意味を足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
