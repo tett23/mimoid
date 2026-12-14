@@ -134,6 +134,15 @@ struct FnSig {
     ret_is_parser: bool,
 }
 
+/// The value of a `do` binding `p <- e` (see `LowerCtx::do_pat_binding`).
+struct DoPatBinding {
+    bv: String,
+    env: BTreeMap<String, Binding>,
+    scope: BTreeSet<String>,
+    /// The pattern still to match and its variables with their fresh names.
+    matcher: Option<(Pat, Vec<(String, String)>)>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MonadMode {
     Io,
@@ -1679,9 +1688,9 @@ impl LowerCtx {
             Some(c) => (self.lower_record_con(&c, recs[0], env, scope)?, &recs[1..]),
             None => (self.lower_simple_atom(se, env, scope)?, &recs[..]),
         };
-        updates
-            .iter()
-            .try_fold(base, |acc, rb| self.lower_record_update(acc, rb, env, scope))
+        updates.iter().try_fold(base, |acc, rb| {
+            self.lower_record_update(acc, rb, env, scope)
+        })
     }
 
     fn field_binds<'n>(&self, rb: &'n CstNode) -> Vec<(String, &'n CstNode)> {
@@ -1790,10 +1799,11 @@ impl LowerCtx {
                 Some(hs_error("no matching field in record update")),
             ),
         );
-        Ok(TypedExpr::scalar(vals.into_iter().rev().fold(
-            rebuilt,
-            |acc, (_, v, e)| let_in(v, e, acc),
-        )))
+        Ok(TypedExpr::scalar(
+            vals.into_iter()
+                .rev()
+                .fold(rebuilt, |acc, (_, v, e)| let_in(v, e, acc)),
+        ))
     }
 
     fn lower_simple_atom(
@@ -2727,22 +2737,10 @@ impl LowerCtx {
             let pat = self.lower_pat_node(es[0])?;
             let act_e = self.lower_expr(es[1], env, scope)?.expr;
             let pv = self.fresh_name("_sr");
-            let val_v = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_sval"),
-            };
+            let b = self.do_pat_binding(&pat, env, scope, false, false);
+            let val_v = b.bv.clone();
             let st2 = self.fresh_name("_st2");
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: val_v.clone(),
-                        is_float: false,
-                        is_str: false,
-                    },
-                );
-            }
+            let mut env2 = b.env;
             env2.insert(
                 "__state_var".to_owned(),
                 Binding::Val {
@@ -2751,10 +2749,10 @@ impl LowerCtx {
                     is_str: false,
                 },
             );
-            let mut s2 = scope.clone();
-            s2.insert(val_v.clone());
+            let mut s2 = b.scope;
             s2.insert(st2.clone());
             let tail = self.lower_state_do(rest, &st2, &env2, &s2)?;
+            let tail = self.wrap_do_match(&val_v, b.matcher, tail, &s2);
             return Ok(let_in(
                 &pv,
                 call_closure(act_e, vec![var(cur_st)]),
@@ -2827,25 +2825,10 @@ impl LowerCtx {
             let es = pbs.child_rules("Expr");
             let pat = self.lower_pat_node(es[0])?;
             let act_e = self.lower_expr(es[1], env, scope)?;
-            let bv = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_mb"),
-            };
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: bv.clone(),
-                        is_float: false,
-                        is_str: false,
-                    },
-                );
-            }
-            let mut s2 = scope.clone();
-            s2.insert(bv.clone());
-            let tail = self.lower_monad_do(rest, &env2, &s2)?;
-            let k_clos = self.lift_closure(vec![bv], tail.expr, scope);
+            let b = self.do_pat_binding(&pat, env, scope, false, false);
+            let tail = self.lower_monad_do(rest, &b.env, &b.scope)?;
+            let body = self.wrap_do_match(&b.bv, b.matcher, tail.expr, &b.scope);
+            let k_clos = self.lift_closure(vec![b.bv], body, scope);
             return Ok(self.combine_hs_op(act_e, ">>=", TypedExpr::scalar(k_clos), env));
         }
         if let Some(e) = st.child_rule("Expr") {
@@ -2993,26 +2976,11 @@ impl LowerCtx {
             let es = pbs.child_rules("Expr");
             let pat = self.lower_pat_node(es[0])?;
             let rhs = self.lower_expr(es[1], env, scope)?;
-            let bv = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_iob"),
-            };
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: bv.clone(),
-                        is_float: rhs.is_float,
-                        is_str: rhs.is_str,
-                    },
-                );
-            }
-            let mut s2 = scope.clone();
-            s2.insert(bv.clone());
-            let tail = self.lower_io_do(rest, &env2, &s2)?;
+            let b = self.do_pat_binding(&pat, env, scope, rhs.is_float, rhs.is_str);
+            let tail = self.lower_io_do(rest, &b.env, &b.scope)?;
+            let body = self.wrap_do_match(&b.bv, b.matcher, tail.expr, &b.scope);
             return Ok(TypedExpr {
-                expr: let_in(bv, rhs.expr, tail.expr),
+                expr: let_in(b.bv, rhs.expr, body),
                 is_float: tail.is_float,
                 is_str: tail.is_str,
                 is_state: tail.is_state,
@@ -3033,6 +3001,96 @@ impl LowerCtx {
             });
         }
         self.lower_io_do(rest, env, scope)
+    }
+
+    /// Names the value of a `do` binding `p <- e`. A variable is bound directly; the
+    /// variables of any other pattern get fresh names that `wrap_do_match` binds after
+    /// matching (ADR 0048).
+    fn do_pat_binding(
+        &mut self,
+        pat: &Pat,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        is_float: bool,
+        is_str: bool,
+    ) -> DoPatBinding {
+        let bv = match pat {
+            Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
+            _ => self.fresh_name("_dpb"),
+        };
+        let renames: Vec<(String, String)> = match pat {
+            Pat::Var(raw) => vec![(raw.clone(), bv.clone())],
+            _ => pat_vars(pat)
+                .into_iter()
+                .map(|raw| {
+                    let v = self.fresh_name(&format!("_{}", clean_hs_sym(&raw)));
+                    (raw, v)
+                })
+                .collect(),
+        };
+        let mut env2 = env.clone();
+        env2.extend(renames.iter().map(|(raw, v)| {
+            (
+                raw.clone(),
+                Binding::Val {
+                    var: v.clone(),
+                    is_float,
+                    is_str,
+                },
+            )
+        }));
+        let mut scope2 = scope.clone();
+        scope2.insert(bv.clone());
+        scope2.extend(renames.iter().map(|(_, v)| v.clone()));
+        let matcher = match pat {
+            Pat::Var(_) | Pat::Wild => None,
+            _ => Some((pat.clone(), renames)),
+        };
+        DoPatBinding {
+            bv,
+            env: env2,
+            scope: scope2,
+            matcher,
+        }
+    }
+
+    /// Matches the value `bv` of a `do` binding against its pattern before `tail`, and
+    /// stops with a runtime error when it does not match (ADR 0048).
+    fn wrap_do_match(
+        &mut self,
+        bv: &str,
+        matcher: Option<(Pat, Vec<(String, String)>)>,
+        tail: FrontendExpr,
+        scope: &BTreeSet<String>,
+    ) -> FrontendExpr {
+        let Some((pat, renames)) = matcher else {
+            return tail;
+        };
+        let on_match: PatArm<'_> = (
+            pat,
+            None,
+            Box::new(move |p_env, _, _| {
+                renames.iter().rev().fold(tail, |acc, (raw, v)| {
+                    let src = p_env.get(raw).cloned().unwrap_or_else(|| raw.clone());
+                    let_in(v, var(src), acc)
+                })
+            }),
+        );
+        let on_fail: PatArm<'_> = (
+            Pat::Wild,
+            None,
+            Box::new(|_, _, _| hs_error("pattern match failure in do expression")),
+        );
+        let mut fr = self.shared.borrow().fresh.clone();
+        let matched = compile_pat_arms(
+            bv,
+            vec![on_match, on_fail],
+            &BTreeMap::new(),
+            scope,
+            &mut fr,
+        );
+        self.shared.borrow_mut().fresh = fr;
+        matched
     }
 
     fn lower_io_let(
@@ -4801,6 +4859,17 @@ fn split_qual(raw: &str) -> Option<(&str, &str)> {
     match qual_end(raw, 0) {
         0 => None,
         end => Some((&raw[..end - 1], &raw[end..])),
+    }
+}
+
+/// The variables a pattern binds, left to right.
+fn pat_vars(p: &Pat) -> Vec<String> {
+    match p {
+        Pat::Var(v) => vec![v.clone()],
+        Pat::As(v, inner) => std::iter::once(v.clone()).chain(pat_vars(inner)).collect(),
+        Pat::Con { args, .. } => args.iter().flat_map(pat_vars).collect(),
+        Pat::Or(l, _) => pat_vars(l),
+        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => Vec::new(),
     }
 }
 
