@@ -1,6 +1,6 @@
 # ADR 0051: 言語のフロントエンドで、下ろせない宣言を黙って捨てずにエラーにする
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
