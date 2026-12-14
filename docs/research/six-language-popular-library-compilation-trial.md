@@ -394,7 +394,7 @@ Haskell の構文エラーの 582 ファイルを、失敗した塊の構文で�
 
 CPP は Haskell の構文エラーの 31% を占める最大の原因で、`lens`、`brick`、`yesod`、`Haxl` で最も多い失敗だった。
 CPP は言語の構文ではなく前処理なので、文法を広げるのではなく、フロントエンドの前に前処理の段を置くかを決める必要がある。
-`module` の再輸出、レコード構文の `{..}`、型演算子、パターンシノニムは、ADR 0048 の範囲の外で件数が多い。
+`module` の再輸出、レコード構文の `{..}`、型演算子、パターンシノニムは、[ADR 0048](../adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md) の範囲の外で件数が多い。
 
 試験プログラムでは、次の構文も構文エラーになったが、塊の分類では件数が出なかった。
 view パターン（`f (g -> y) = y`）、`default` シグネチャ、暗黙の引数（`?x`）、`deriving` 節の複数行である。
@@ -488,5 +488,5 @@ mimoid-hs <ファイル> -o out.o --emit obj --no-opt --dump-mcore
 
 - [P1] GitHub、REST API の `search/repositories`、言語ごとのスター順の上位 100 件、取得 2026-12-14。https://docs.github.com/en/rest/search/search#search-repositories
 - [P2] tett23/mimoid、`b620a21008682af91256ec03840c0c4cfae5c5f0`、`languages/scala3/src/lower.rs`（`lower_compilation_unit`）、`languages/fsharp/src/lower.rs` の 1018〜1030 行、`languages/koka/grammar/Koka.hpeg`、`languages/common/src/cli.rs`。
-- [P3] tett23/mimoid、ADR 0048、ADR 0049（`docs/propose-adr-0048-0050-haskell-peg` ブランチ、Status: accepted-pending）。
+- [P3] tett23/mimoid、[ADR 0048](../adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md)、[ADR 0049](../adr/0049-haskell-base-library-for-peg-runtime.md)（`docs/propose-adr-0048-0050-haskell-peg` ブランチ、Status: accepted-pending）。
 - [P4] 各ライブラリのリポジトリの、表に示したコミットのソース。Scala 3 の対応は各リポジトリの `build.sbt`、`build.mill`、`project/Build.scala` の `scalaVersion` と `crossScalaVersions` で確かめた。
