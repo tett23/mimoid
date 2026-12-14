@@ -1,6 +1,28 @@
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
-use mimoid_ocaml::lower::compile_source;
+use mimoid_lang_common::names::NameEnv;
+use mimoid_ocaml::lower::{FRONTEND, collect_interface, compile_source, parse};
 use std::path::Path;
+
+/// Compile `(file name, source)` inputs as one program; the first is the entry.
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {
+    let inputs: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &inputs)
+}
+
+fn assert_program_prints(inputs: &[(&str, &str)], expected: &str) {
+    let mods = compile_all(inputs).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+/// Compile one input on its own, as an entry or not.
+fn compile_one(path: &str, src: &str, is_entry: bool) -> Result<FrontendCoreModule, String> {
+    let path = Path::new(path);
+    let cst = parse(src)?;
+    let env = NameEnv::from_interfaces(&[collect_interface(path, &cst, 0)?]);
+    compile_source(path, &cst, 0, is_entry, &env)
+}
 
 const LIB_ML: &str = r#"type tree = Leaf of int | Node of tree * tree
 let rec sum_tree = function
@@ -281,26 +303,29 @@ let () =
 
 #[test]
 fn ocaml_rejects_invalid_syntax() {
-    let err = compile_source(Path::new("bad.ml"), "let x = + +", true)
-        .expect_err("must reject invalid OCaml syntax");
+    let err =
+        compile_all(&[("bad.ml", "let x = + +")]).expect_err("must reject invalid OCaml syntax");
     assert!(err.contains("syntax error"), "unexpected err: {err}");
 }
 
 #[test]
 fn ocaml_multi1_e2e() {
-    let main_m = compile_source(Path::new("main_ml.ml"), MAIN_ML, true).expect("compile main_ml");
-    let lib_m = compile_source(Path::new("lib_ml.ml"), LIB_ML, false).expect("compile lib_ml");
-    assert_e2e_wasm_and_native(&[main_m, lib_m], "15 22 83 57 199\n");
+    assert_program_prints(
+        &[("main_ml.ml", MAIN_ML), ("lib_ml.ml", LIB_ML)],
+        "15 22 83 57 199\n",
+    );
 }
 
 #[test]
 fn ocaml_suite_e2e() {
-    let main_m =
-        compile_source(Path::new("suite_ml.ml"), SUITE_ML, true).expect("compile suite_ml");
-    let rb_m = compile_source(Path::new("rbset_ml.ml"), RBSET_ML, false).expect("compile rbset_ml");
-    let pr_m =
-        compile_source(Path::new("parser_ml.ml"), PARSER_ML, false).expect("compile parser_ml");
-    assert_e2e_wasm_and_native(&[main_m, rb_m, pr_m], "1830 6 -1 55 92 1414213 385 94\n");
+    assert_program_prints(
+        &[
+            ("suite_ml.ml", SUITE_ML),
+            ("rbset_ml.ml", RBSET_ML),
+            ("parser_ml.ml", PARSER_ML),
+        ],
+        "1830 6 -1 55 92 1414213 385 94\n",
+    );
 }
 
 #[test]
@@ -314,9 +339,10 @@ let () =
   Printf.printf "%d %d %d\n" (Helper_ml.add1 41) (Helper_ml.sum_to 10) (if even 10 then 1 else 0);
   print_endline (string_of_int 99)
 "#;
-    let m_drv = compile_source(Path::new("drv_ml.ml"), driver, true).expect("compile driver");
-    let m_hlp = compile_source(Path::new("helper_ml.ml"), helper, false).expect("compile helper");
-    assert_e2e_wasm_and_native(&[m_drv, m_hlp], "42 55 1\n99\n");
+    assert_program_prints(
+        &[("drv_ml.ml", driver), ("helper_ml.ml", helper)],
+        "42 55 1\n99\n",
+    );
 }
 
 // ADR 0051: unsupported declarations are reported, not silently dropped.
@@ -325,7 +351,7 @@ fn adr0051_compile(
     src: &str,
     is_entry: bool,
 ) -> Result<mimoid::frontend_ir::FrontendCoreModule, String> {
-    compile_source(Path::new("adr0051.ml"), src, is_entry)
+    compile_one("adr0051.ml", src, is_entry)
 }
 
 fn adr0051_assert_unsupported_in(src: &str, is_entry: bool, line: usize, col: usize, kind: &str) {
@@ -614,4 +640,346 @@ fn adr0051_i5_cli_exits_one_without_output() {
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+// ADR 0052: module-qualified symbols and `open` resolution.
+
+const ADR0052_UTIL: &str = "let f x = x + 1\n";
+
+fn adr0052_tmp_dir(tag: &str) -> std::path::PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("mimoid_adr0052_ocaml_{}_{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    dir
+}
+
+fn adr0052_assert_error(inputs: &[(&str, &str)], want: &str) {
+    let err = compile_all(inputs).expect_err("must be rejected");
+    assert!(err.contains(want), "want `{want}`, got: {err}");
+}
+
+#[test]
+fn adr0052_i1_same_named_functions_and_lambdas_in_two_modules_link() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "let () = print_int (A.f 1); print_string \" \"; print_int (B.f 10); print_newline ()\n",
+            ),
+            ("a.ml", "let f x = (fun y -> y + 1) x\n"),
+            ("b.ml", "let f x = (fun y -> y * 2) x\n"),
+        ],
+        "2 20\n",
+    );
+}
+
+#[test]
+fn adr0052_i1_generated_names_are_qualified_by_module_and_input_index() {
+    let mods = compile_all(&[
+        ("main.ml", "let () = print_int (A.f 1)\n"),
+        ("a.ml", "let f x = (fun y -> y + 1) x\n"),
+    ])
+    .expect("compile");
+    let names: Vec<&str> = mods
+        .iter()
+        .flat_map(|m| m.funcs.iter())
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"A__f"), "{names:?}");
+    assert!(names.contains(&"Main__f0__main_entry"), "{names:?}");
+    assert!(
+        names.iter().any(|n| n.starts_with("A__f1___lam_")),
+        "{names:?}"
+    );
+}
+
+const ADR0052_CTOR_A: &str =
+    "type t = T of int\nlet get v = match v with T x -> x\nlet make x = T x\n";
+const ADR0052_CTOR_B: &str = "type u = T of int * int\nlet get v = match v with T (x, y) -> x + y\nlet make x y = T (x, y)\n";
+
+#[test]
+fn adr0052_i2_same_named_constructors_with_different_arity_are_distinguished() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "let () =\n  print_int (A.get (A.make 1) + B.get (B.make 2 3));\n  print_string \" \";\n  print_int (match A.T 5 with A.T x -> x);\n  print_string \" \";\n  print_int (match B.T (1, 2) with B.T (x, y) -> x * 10 + y);\n  print_newline ()\n",
+            ),
+            ("a.ml", ADR0052_CTOR_A),
+            ("b.ml", ADR0052_CTOR_B),
+        ],
+        "6 5 12\n",
+    );
+}
+
+#[test]
+fn adr0052_i2_constructor_tags_are_qualified_and_builtins_fixed() {
+    let mods = compile_all(&[
+        ("main.ml", "let () = print_int (A.get (A.make 1))\n"),
+        ("a.ml", ADR0052_CTOR_A),
+        ("b.ml", ADR0052_CTOR_B),
+    ])
+    .expect("compile");
+    let ctor = |m: &FrontendCoreModule, name: &str| {
+        m.ctors
+            .iter()
+            .find(|c| c.name == name)
+            .map(|c| (c.tag, c.arity))
+    };
+    let a = ctor(&mods[1], "A__T").expect("A__T");
+    let b = ctor(&mods[2], "B__T").expect("B__T");
+    assert_eq!(a.1, 1);
+    assert_eq!(b.1, 2);
+    assert_ne!(a.0, b.0);
+    for m in &mods {
+        assert!(ctor(m, "T").is_none());
+        assert_eq!(ctor(m, "None"), Some((102, 0)));
+        assert_eq!(ctor(m, "Some"), Some((103, 1)));
+        assert_eq!(ctor(m, "_Cons"), Some((101, 2)));
+    }
+}
+
+#[test]
+fn adr0052_i3_unresolved_function_reports_line_and_column() {
+    adr0052_assert_error(
+        &[("main.ml", "let () =\n  print_int (g 1)\n")],
+        "main.ml:2:14: unresolved name `g`",
+    );
+}
+
+#[test]
+fn adr0052_i3_reference_to_another_file_alone_is_unresolved() {
+    adr0052_assert_error(
+        &[("main.ml", "open Util\nlet () = print_int (f 41)\n")],
+        "main.ml:1:1: unknown module `Util`",
+    );
+    adr0052_assert_error(
+        &[("main.ml", "let () = print_int (Util.f 41)\n")],
+        "main.ml:1:21: unresolved name `Util.f`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_qualified_name_and_value_are_reported() {
+    adr0052_assert_error(
+        &[
+            ("main.ml", "let () = print_int (Util.g 41)\n"),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "main.ml:1:21: unresolved name `Util.g`",
+    );
+    adr0052_assert_error(
+        &[("main.ml", "let () = print_int y\n")],
+        "main.ml:1:20: unresolved name `y`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_constructor_is_reported() {
+    adr0052_assert_error(
+        &[("main.ml", "let () = match Foo 1 with _ -> print_int 1\n")],
+        "main.ml:1:16: unresolved name `Foo`",
+    );
+}
+
+#[test]
+fn adr0052_i3_unresolved_name_inside_match_arm_is_reported() {
+    adr0052_assert_error(
+        &[("main.ml", "let () = match 1 with _ -> print_int (g 1)\n")],
+        "main.ml:1:39: unresolved name `g`",
+    );
+}
+
+#[test]
+fn adr0052_i3_cli_reports_unresolved_name_with_file() {
+    let dir = adr0052_tmp_dir("i3_cli");
+    let src = dir.join("main.ml");
+    let exe = dir.join("m");
+    std::fs::write(&src, "let () =\n  print_int (f 41)\n").expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-ocaml"))
+        .arg(&src)
+        .arg("-o")
+        .arg(&exe)
+        .output()
+        .expect("run mimoid-ocaml");
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!exe.exists(), "output file must not be created");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let want = format!("ocaml: {}:2:14: unresolved name `f`", src.display());
+    assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
+}
+
+#[test]
+fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
+    adr0052_assert_error(
+        &[("main.ml", "let () = print_int 1\nopen Nope\n")],
+        "main.ml:2:1: unknown module `Nope`",
+    );
+    adr0052_assert_error(
+        &[("main.ml", "let () = let open Nope in print_int 1\n")],
+        "main.ml:1:14: unknown module `Nope`",
+    );
+    adr0052_assert_error(
+        &[("main.ml", "module U = Nope\nlet () = print_int 1\n")],
+        "main.ml:1:1: unknown module `Nope`",
+    );
+    assert_program_prints(
+        &[(
+            "main.ml",
+            "open Stdlib\nopen List\nopen Printf\nlet () = let open Fun in print_int 1; print_newline ()\n",
+        )],
+        "1\n",
+    );
+}
+
+fn adr0052_permutations<T: Clone>(items: &[T]) -> Vec<Vec<T>> {
+    if items.len() <= 1 {
+        return vec![items.to_vec()];
+    }
+    (0..items.len())
+        .flat_map(|i| {
+            let mut rest = items.to_vec();
+            let head = rest.remove(i);
+            adr0052_permutations(&rest).into_iter().map(move |mut p| {
+                p.insert(0, head.clone());
+                p
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn adr0052_i4_permuting_non_entry_inputs_keeps_the_output() {
+    let main = (
+        "main.ml",
+        "open C\nlet () = print_int (h 5); print_newline ()\n",
+    );
+    let deps = [
+        ("a.ml", "let f x = (fun y -> y + 1) x\n"),
+        ("b.ml", "let g x = (fun y -> A.f y * 2) x\n"),
+        ("c.ml", "open B\nlet h x = (fun y -> g y + A.f 0) x\n"),
+    ];
+    let perms = adr0052_permutations(&deps);
+    assert_eq!(perms.len(), 6);
+    for perm in perms {
+        let mut inputs = vec![main];
+        inputs.extend(perm);
+        assert_program_prints(&inputs, "13\n");
+    }
+}
+
+#[test]
+fn adr0052_i5_a2_qualified_reference_prints_42() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "let () = print_int (Util.f 41); print_newline ()\n",
+            ),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_a2_open_reference_prints_42() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open Util\nlet () = print_int (f 41); print_newline ()\n",
+            ),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_module_alias_and_local_open_resolve() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "module U = Util\nlet () = print_int (U.f 41); print_string \" \"; print_int (let open Util in f 1); print_newline ()\n",
+            ),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "42 2\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_open_brings_constructors_and_values() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open A\nlet k = f\nlet () = print_int (get (T 7) + (match make 1 with T x -> x) + k 1); print_newline ()\n",
+            ),
+            (
+                "a.ml",
+                "type t = T of int\nlet get v = match v with T x -> x\nlet make x = T x\nlet f x = x + 100\n",
+            ),
+        ],
+        "109\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_local_definition_shadows_open() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open Util\nlet () = let f x = x * 100 in print_int (f 2); print_newline ()\n",
+            ),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "200\n",
+    );
+}
+
+#[test]
+fn adr0052_i5_same_module_definition_shadows_open() {
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open Util\nlet f x = x * 10\nlet () = print_int (f 2); print_newline ()\n",
+            ),
+            ("util.ml", ADR0052_UTIL),
+        ],
+        "20\n",
+    );
+}
+
+#[test]
+fn adr0052_i6_later_open_shadows_earlier_open() {
+    let a = ("a.ml", "let f x = x + 1\n");
+    let b = ("b.ml", "let f x = x + 2\n");
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open A\nopen B\nlet () = print_int (f 40); print_newline ()\n",
+            ),
+            a,
+            b,
+        ],
+        "42\n",
+    );
+    assert_program_prints(
+        &[
+            (
+                "main.ml",
+                "open B\nopen A\nlet () = print_int (f 40); print_newline ()\n",
+            ),
+            a,
+            b,
+        ],
+        "41\n",
+    );
 }
