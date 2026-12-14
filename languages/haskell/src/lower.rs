@@ -137,6 +137,15 @@ struct FnSig {
     ret_is_parser: bool,
 }
 
+/// The value of a `do` binding `p <- e` (see `LowerCtx::do_pat_binding`).
+struct DoPatBinding {
+    bv: String,
+    env: BTreeMap<String, Binding>,
+    scope: BTreeSet<String>,
+    /// The pattern still to match and its variables with their fresh names.
+    matcher: Option<(Pat, Vec<(String, String)>)>,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MonadMode {
     Io,
@@ -154,6 +163,8 @@ struct SharedState {
     /// Name-resolution and unsupported-builtin errors (ADR 0049 I2), reported after lowering.
     errors: Vec<String>,
     imports: UserImports,
+    /// Record field names of each constructor, in declaration order (ADR 0048).
+    ctor_fields: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -166,6 +177,11 @@ struct LowerCtx {
     monad_mode: MonadMode,
     exports: Option<BTreeSet<String>>,
     entry_target: Option<String>,
+    /// Import qualifiers (`as` names and module names) whose qualified names resolve to
+    /// the unqualified name (ADR 0048).
+    qual_aliases: BTreeSet<String>,
+    /// The qualifiers of those imports that name library modules (ADR 0049).
+    lib_quals: BTreeSet<String>,
 }
 
 impl LowerCtx {
@@ -204,6 +220,7 @@ impl LowerCtx {
                 rt_emitted: BTreeSet::new(),
                 errors: Vec::new(),
                 imports: UserImports::default(),
+                ctor_fields: BTreeMap::new(),
             })),
             fn_sigs: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
@@ -211,6 +228,8 @@ impl LowerCtx {
             monad_mode: MonadMode::Io,
             exports: None,
             entry_target: None,
+            qual_aliases: BTreeSet::new(),
+            lib_quals: BTreeSet::new(),
         }
     }
 
@@ -236,6 +255,48 @@ impl LowerCtx {
         } else {
             clean_hs_sym(raw)
         }
+    }
+
+    /// Resolves a qualified name (`P.negate`, `P..`) to the name in the module it is
+    /// qualified with. Every module is linked by unqualified names, so this drops the
+    /// qualifier of an imported module (ADR 0048).
+    ///
+    /// Constructors and record fields lose the qualifier of any import. A qualified
+    /// variable or operator keeps it here: one qualified with a user module resolves in
+    /// `UserImports::resolve`, and one qualified with a library module matches builtins by
+    /// its base name (`builtin_name`). Either way an unknown qualified name stays an
+    /// `unknown function` error (ADR 0049 I2).
+    fn resolve_qual(&self, raw: &str) -> String {
+        match split_qual(raw) {
+            Some((q, name)) if self.qual_aliases.contains(q) && is_ctor_name(name) => {
+                name.to_owned()
+            }
+            _ => raw.to_owned(),
+        }
+    }
+
+    /// The name a builtin is matched by: a variable or operator qualified with a library
+    /// module (other than the literally matched `Data.Map`, `Data.Map.Strict`, `Data.Set`)
+    /// without its qualifier.
+    fn builtin_name(&self, raw: &str) -> String {
+        match split_qual(raw) {
+            Some((q, name)) if self.lib_quals.contains(q) => {
+                name.to_owned()
+            }
+            _ => raw.to_owned(),
+        }
+    }
+
+    /// A record field name, which loses the qualifier of any import.
+    fn field_name(&self, raw: &str) -> String {
+        match split_qual(raw) {
+            Some((q, name)) if self.qual_aliases.contains(q) => name.to_owned(),
+            _ => raw.to_owned(),
+        }
+    }
+
+    fn qname(&self, qn: &CstNode) -> String {
+        self.resolve_qual(&clean_hs_name(qn))
     }
 
     fn is_exported(&self, raw: &str) -> bool {
@@ -268,6 +329,20 @@ impl LowerCtx {
         let top_decls = blk.child_rules("TopDecl");
         check_reserved_names(blk)?;
         self.shared.borrow_mut().imports = UserImports::collect(&top_decls);
+        self.qual_aliases = top_decls
+            .iter()
+            .filter_map(|td| td.child_rule("ImportDecl"))
+            .flat_map(import_qualifiers)
+            .collect();
+        self.lib_quals = top_decls
+            .iter()
+            .filter_map(|td| td.child_rule("ImportDecl"))
+            .filter(|imp| {
+                imp.child_rule("ModId")
+                    .is_some_and(|m| is_library_module(m.collect_text().trim()))
+            })
+            .flat_map(import_qualifiers)
+            .collect();
 
         // Flatten top-level decls + instance method decls.
         let mut all_decls: Vec<&CstNode> = Vec::new();
@@ -360,6 +435,17 @@ impl LowerCtx {
                 cd.child_rules("ArgType").len()
             };
             let tag = self.register_ctor(&cname, arity);
+            if !fds.is_empty() {
+                let names = fds
+                    .iter()
+                    .flat_map(|fd| fd.child_rules("VarId"))
+                    .map(|v| v.collect_text().trim().to_owned())
+                    .collect();
+                self.shared
+                    .borrow_mut()
+                    .ctor_fields
+                    .insert(cname.clone(), names);
+            }
             // Generate record field selector functions if record syntax is used.
             let mut field_idx = 0usize;
             for fd in fds {
@@ -833,7 +919,7 @@ impl LowerCtx {
                 if let Some(inner) = txt.strip_prefix('`').and_then(|s| s.strip_suffix('`')) {
                     txt = inner.to_owned();
                 }
-                ops.push(txt);
+                ops.push(self.resolve_qual(&txt));
             }
         }
         if ops.is_empty() {
@@ -879,6 +965,9 @@ impl LowerCtx {
             let ret_st = sig.is_some_and(|s| s.ret_is_state);
             return self.call_mod_fn(&sym, arity, ret_f, ret_st, vec![l, r]);
         }
+        let orig = op.to_owned();
+        let base = self.builtin_name(op);
+        let op = base.as_str();
         match op {
             "$" => TypedExpr::scalar(call_closure(l.expr, vec![r.expr])),
             "." => {
@@ -1031,9 +1120,9 @@ impl LowerCtx {
                 };
                 TypedExpr::scalar(prim(pop, vec![le, re]))
             }
-            _ => match self.imported_sym(op) {
+            _ => match self.imported_sym(&orig) {
                 Some(sym) => TypedExpr::scalar(app(sym, vec![l.expr, r.expr])),
-                None => self.unresolved(op),
+                None => self.unresolved(&orig),
             },
         }
     }
@@ -1086,7 +1175,7 @@ impl LowerCtx {
         if ses.len() == 1 {
             return self.lower_simple_expr(ses[0], env, scope);
         }
-        let head_name = ses[0].child_rule("QName").map(clean_hs_name);
+        let head_name = ses[0].child_rule("QName").map(|q| self.qname(q));
         let mut args = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
             args.push(self.lower_simple_expr(s, env, scope)?);
@@ -1124,6 +1213,9 @@ impl LowerCtx {
                 args.into_iter().map(|a| a.expr).collect(),
             ));
         }
+        let orig = raw.to_owned();
+        let base = self.builtin_name(raw);
+        let raw = base.as_str();
         if let Some(msg) = unsupported_builtin_arg(raw, &args) {
             return self.compile_error(msg);
         }
@@ -1571,9 +1663,9 @@ impl LowerCtx {
             ));
         }
 
-        match self.imported_sym(raw) {
+        match self.imported_sym(&orig) {
             Some(sym) => TypedExpr::scalar(app(sym, args.into_iter().map(|a| a.expr).collect())),
-            None => self.unresolved(raw),
+            None => self.unresolved(&orig),
         }
     }
 
@@ -1660,7 +1752,148 @@ impl LowerCtx {
         }
     }
 
+    /// A simple expression with its record braces: `C {f = e}` builds `C` with the fields
+    /// in declaration order, and `e {f = e'}` rebuilds the value of `e` with `f` replaced
+    /// (ADR 0048).
     fn lower_simple_expr(
+        &mut self,
+        se: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let recs = se.child_rules("RecordBraces");
+        if recs.is_empty() {
+            return self.lower_simple_atom(se, env, scope);
+        }
+        let con = se
+            .child_rule("QName")
+            .map(|q| self.qname(q))
+            .filter(|n| n.starts_with(|c: char| c.is_ascii_uppercase()));
+        let (base, updates) = match con {
+            Some(c) => (self.lower_record_con(&c, recs[0], env, scope)?, &recs[1..]),
+            None => (self.lower_simple_atom(se, env, scope)?, &recs[..]),
+        };
+        updates.iter().try_fold(base, |acc, rb| {
+            self.lower_record_update(acc, rb, env, scope)
+        })
+    }
+
+    fn field_binds<'n>(&self, rb: &'n CstNode) -> Vec<(String, &'n CstNode)> {
+        rb.child_rules("FieldBind")
+            .into_iter()
+            .filter_map(|fb| {
+                let name = self.field_name(fb.child_rule("QVarId")?.collect_text().trim());
+                Some((name, fb.child_rule("Expr")?))
+            })
+            .collect()
+    }
+
+    /// The constructor `c` and its field names. A constructor declared without record
+    /// syntax has unnamed fields, so only `C {}` can use it.
+    fn record_ctor(&self, c: &str) -> Result<(String, u32, Vec<String>), String> {
+        let (cname, tag, arity) = self
+            .lookup_ctor(c)
+            .ok_or_else(|| format!("unknown record constructor '{c}'"))?;
+        let fields = self.shared.borrow().ctor_fields.get(c).cloned();
+        Ok((
+            cname,
+            tag,
+            fields.unwrap_or_else(|| vec![String::new(); arity]),
+        ))
+    }
+
+    fn lower_record_con(
+        &mut self,
+        c: &str,
+        rb: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let (cname, tag, fields) = self.record_ctor(c)?;
+        let binds = self.field_binds(rb);
+        if let Some((n, _)) = binds.iter().find(|(n, _)| !fields.contains(n)) {
+            return Err(format!("constructor '{c}' has no field '{n}'"));
+        }
+        let args = fields
+            .iter()
+            .map(|f| match binds.iter().find(|(n, _)| n == f) {
+                Some((_, e)) => self.lower_expr(e, env, scope).map(|t| t.expr),
+                None => Ok(hs_error(&format!(
+                    "missing field '{f}' in record construction '{c}'"
+                ))),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(TypedExpr::scalar(make_con(tag, cname, args)))
+    }
+
+    fn lower_record_update(
+        &mut self,
+        base: TypedExpr,
+        rb: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let binds = self.field_binds(rb);
+        let vals = binds
+            .iter()
+            .map(|(n, e)| {
+                let v = self.fresh_name("_ru");
+                self.lower_expr(e, env, scope)
+                    .map(|t| (n.clone(), v, t.expr))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let candidates: Vec<(String, Vec<String>)> = self
+            .shared
+            .borrow()
+            .ctor_fields
+            .iter()
+            .filter(|(_, fs)| vals.iter().all(|(n, _, _)| fs.contains(n)))
+            .map(|(c, fs)| (c.clone(), fs.clone()))
+            .collect();
+        if candidates.is_empty() {
+            let names: Vec<&str> = vals.iter().map(|(n, _, _)| n.as_str()).collect();
+            return Err(format!("no constructor has the fields {names:?}"));
+        }
+        let alts = candidates
+            .iter()
+            .map(|(c, fs)| {
+                let (cname, tag, _) = self.record_ctor(c)?;
+                let binders: Vec<String> = fs.iter().map(|_| self.fresh_name("_rf")).collect();
+                let fields = fs
+                    .iter()
+                    .zip(&binders)
+                    .map(|(f, b)| {
+                        vals.iter()
+                            .find(|(n, _, _)| n == f)
+                            .map_or_else(|| var(b), |(_, v, _)| var(v))
+                    })
+                    .collect();
+                Ok(FrontendAlt {
+                    tag,
+                    ctor_name: cname.clone(),
+                    bindings: binders,
+                    body: make_con(tag, cname, fields),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let sv = self.fresh_name("_rub");
+        let rebuilt = let_in(
+            &sv,
+            base.expr,
+            case_expr(
+                var(&sv),
+                alts,
+                Some(hs_error("no matching field in record update")),
+            ),
+        );
+        Ok(TypedExpr::scalar(
+            vals.into_iter()
+                .rev()
+                .fold(rebuilt, |acc, (_, v, e)| let_in(v, e, acc)),
+        ))
+    }
+
+    fn lower_simple_atom(
         &mut self,
         se: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -1676,11 +1909,11 @@ impl LowerCtx {
             return self.lower_list_expr(le, env, scope);
         }
         if let Some(qn) = se.child_rule("QName") {
-            let raw = clean_hs_name(qn);
-            match raw.as_str() {
-                "True" => return Ok(TypedExpr::scalar(bool_lit(true))),
-                "False" | "otherwise" => {
-                    return Ok(TypedExpr::scalar(bool_lit(raw == "otherwise")));
+            let raw = self.qname(qn);
+            match self.builtin_name(&raw).as_str() {
+                "True" | "otherwise" => return Ok(TypedExpr::scalar(bool_lit(true))),
+                "False" => {
+                    return Ok(TypedExpr::scalar(bool_lit(false)));
                 }
                 "Nothing" | "M.empty" | "empty" => {
                     return Ok(TypedExpr::scalar(make_con(
@@ -1786,9 +2019,11 @@ impl LowerCtx {
             })
             .map(|c| {
                 let t = c.collect_text().trim().to_owned();
-                t.strip_prefix('`')
+                let t = t
+                    .strip_prefix('`')
                     .and_then(|s| s.strip_suffix('`'))
-                    .map_or(t.clone(), str::to_owned)
+                    .map_or(t.clone(), str::to_owned);
+                self.resolve_qual(&t)
             });
         if let Some(op) = op_opt {
             let arg = self.lower_expr(es[0], env, scope)?;
@@ -2592,22 +2827,10 @@ impl LowerCtx {
             let pat = self.lower_pat_node(es[0])?;
             let act_e = self.lower_expr(es[1], env, scope)?.expr;
             let pv = self.fresh_name("_sr");
-            let val_v = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_sval"),
-            };
+            let b = self.do_pat_binding(&pat, env, scope, false, false);
+            let val_v = b.bv.clone();
             let st2 = self.fresh_name("_st2");
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: val_v.clone(),
-                        is_float: false,
-                        is_str: false,
-                    },
-                );
-            }
+            let mut env2 = b.env;
             env2.insert(
                 "__state_var".to_owned(),
                 Binding::Val {
@@ -2616,10 +2839,10 @@ impl LowerCtx {
                     is_str: false,
                 },
             );
-            let mut s2 = scope.clone();
-            s2.insert(val_v.clone());
+            let mut s2 = b.scope;
             s2.insert(st2.clone());
             let tail = self.lower_state_do(rest, &st2, &env2, &s2)?;
+            let tail = self.wrap_do_match(&val_v, b.matcher, tail, &s2);
             return Ok(let_in(
                 &pv,
                 call_closure(act_e, vec![var(cur_st)]),
@@ -2692,25 +2915,10 @@ impl LowerCtx {
             let es = pbs.child_rules("Expr");
             let pat = self.lower_pat_node(es[0])?;
             let act_e = self.lower_expr(es[1], env, scope)?;
-            let bv = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_mb"),
-            };
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: bv.clone(),
-                        is_float: false,
-                        is_str: false,
-                    },
-                );
-            }
-            let mut s2 = scope.clone();
-            s2.insert(bv.clone());
-            let tail = self.lower_monad_do(rest, &env2, &s2)?;
-            let k_clos = self.lift_closure(vec![bv], tail.expr, scope);
+            let b = self.do_pat_binding(&pat, env, scope, false, false);
+            let tail = self.lower_monad_do(rest, &b.env, &b.scope)?;
+            let body = self.wrap_do_match(&b.bv, b.matcher, tail.expr, &b.scope);
+            let k_clos = self.lift_closure(vec![b.bv], body, scope);
             return Ok(self.combine_hs_op(act_e, ">>=", TypedExpr::scalar(k_clos), env));
         }
         if let Some(e) = st.child_rule("Expr") {
@@ -2858,26 +3066,11 @@ impl LowerCtx {
             let es = pbs.child_rules("Expr");
             let pat = self.lower_pat_node(es[0])?;
             let rhs = self.lower_expr(es[1], env, scope)?;
-            let bv = match &pat {
-                Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
-                _ => self.fresh_name("_iob"),
-            };
-            let mut env2 = env.clone();
-            if let Pat::Var(raw) = &pat {
-                env2.insert(
-                    raw.clone(),
-                    Binding::Val {
-                        var: bv.clone(),
-                        is_float: rhs.is_float,
-                        is_str: rhs.is_str,
-                    },
-                );
-            }
-            let mut s2 = scope.clone();
-            s2.insert(bv.clone());
-            let tail = self.lower_io_do(rest, &env2, &s2)?;
+            let b = self.do_pat_binding(&pat, env, scope, rhs.is_float, rhs.is_str);
+            let tail = self.lower_io_do(rest, &b.env, &b.scope)?;
+            let body = self.wrap_do_match(&b.bv, b.matcher, tail.expr, &b.scope);
             return Ok(TypedExpr {
-                expr: let_in(bv, rhs.expr, tail.expr),
+                expr: let_in(b.bv, rhs.expr, body),
                 is_float: tail.is_float,
                 is_str: tail.is_str,
                 is_state: tail.is_state,
@@ -2898,6 +3091,96 @@ impl LowerCtx {
             });
         }
         self.lower_io_do(rest, env, scope)
+    }
+
+    /// Names the value of a `do` binding `p <- e`. A variable is bound directly; the
+    /// variables of any other pattern get fresh names that `wrap_do_match` binds after
+    /// matching (ADR 0048).
+    fn do_pat_binding(
+        &mut self,
+        pat: &Pat,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        is_float: bool,
+        is_str: bool,
+    ) -> DoPatBinding {
+        let bv = match pat {
+            Pat::Var(raw) => self.fresh_name(&format!("_{}", clean_hs_sym(raw))),
+            _ => self.fresh_name("_dpb"),
+        };
+        let renames: Vec<(String, String)> = match pat {
+            Pat::Var(raw) => vec![(raw.clone(), bv.clone())],
+            _ => pat_vars(pat)
+                .into_iter()
+                .map(|raw| {
+                    let v = self.fresh_name(&format!("_{}", clean_hs_sym(&raw)));
+                    (raw, v)
+                })
+                .collect(),
+        };
+        let mut env2 = env.clone();
+        env2.extend(renames.iter().map(|(raw, v)| {
+            (
+                raw.clone(),
+                Binding::Val {
+                    var: v.clone(),
+                    is_float,
+                    is_str,
+                },
+            )
+        }));
+        let mut scope2 = scope.clone();
+        scope2.insert(bv.clone());
+        scope2.extend(renames.iter().map(|(_, v)| v.clone()));
+        let matcher = match pat {
+            Pat::Var(_) | Pat::Wild => None,
+            _ => Some((pat.clone(), renames)),
+        };
+        DoPatBinding {
+            bv,
+            env: env2,
+            scope: scope2,
+            matcher,
+        }
+    }
+
+    /// Matches the value `bv` of a `do` binding against its pattern before `tail`, and
+    /// stops with a runtime error when it does not match (ADR 0048).
+    fn wrap_do_match(
+        &mut self,
+        bv: &str,
+        matcher: Option<(Pat, Vec<(String, String)>)>,
+        tail: FrontendExpr,
+        scope: &BTreeSet<String>,
+    ) -> FrontendExpr {
+        let Some((pat, renames)) = matcher else {
+            return tail;
+        };
+        let on_match: PatArm<'_> = (
+            pat,
+            None,
+            Box::new(move |p_env, _, _| {
+                renames.iter().rev().fold(tail, |acc, (raw, v)| {
+                    let src = p_env.get(raw).cloned().unwrap_or_else(|| raw.clone());
+                    let_in(v, var(src), acc)
+                })
+            }),
+        );
+        let on_fail: PatArm<'_> = (
+            Pat::Wild,
+            None,
+            Box::new(|_, _, _| hs_error("pattern match failure in do expression")),
+        );
+        let mut fr = self.shared.borrow().fresh.clone();
+        let matched = compile_pat_arms(
+            bv,
+            vec![on_match, on_fail],
+            &BTreeMap::new(),
+            scope,
+            &mut fr,
+        );
+        self.shared.borrow_mut().fresh = fr;
+        matched
     }
 
     fn lower_io_let(
@@ -2933,7 +3216,7 @@ impl LowerCtx {
         }
         let head = ses[0]
             .child_rule("QName")
-            .map(clean_hs_name)
+            .map(|q| self.qname(q))
             .unwrap_or_default();
         let mut pats = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
@@ -3002,7 +3285,7 @@ impl LowerCtx {
         }
         let cname = ses[0]
             .child_rule("QName")
-            .map(clean_hs_name)
+            .map(|q| self.qname(q))
             .unwrap_or_default();
         let mut args = Vec::with_capacity(ses.len() - 1);
         for s in &ses[1..] {
@@ -3012,6 +3295,9 @@ impl LowerCtx {
     }
 
     fn lower_lam_pat(&mut self, lp: &CstNode) -> Result<Pat, String> {
+        if let Some(ap) = lp.child_rule("AsPat") {
+            return self.lower_as_pat(ap);
+        }
         if lp.child_rule("Underscore").is_some() {
             return Ok(Pat::Wild);
         }
@@ -3025,12 +3311,57 @@ impl LowerCtx {
             return self.lower_list_pat(le);
         }
         if let Some(qn) = lp.child_rule("QName") {
-            return Ok(self.name_to_pat(&clean_hs_name(qn)));
+            return Ok(self.name_to_pat(&self.qname(qn)));
         }
         Ok(Pat::Wild)
     }
 
+    /// `v@p`: binds the matched value to `v` and matches `p` (ADR 0048).
+    fn lower_as_pat(&mut self, ap: &CstNode) -> Result<Pat, String> {
+        let v = ap
+            .child_rule("VarId")
+            .map(|n| n.collect_text().trim().to_owned())
+            .unwrap_or_default();
+        let inner = match ap.child_rule("SimpleExpr") {
+            Some(se) => self.lower_simple_pat(se)?,
+            None => Pat::Wild,
+        };
+        Ok(Pat::As(v, Box::new(inner)))
+    }
+
+    /// `C {f = p}`: the pattern of `C` with `p` at the position of `f` and `_` elsewhere
+    /// (ADR 0048).
+    fn lower_record_pat(&mut self, se: &CstNode, rb: &CstNode) -> Result<Pat, String> {
+        let c = se
+            .child_rule("QName")
+            .map(|q| self.qname(q))
+            .unwrap_or_default();
+        let (cname, tag, fields) = self.record_ctor(&c)?;
+        let binds = self.field_binds(rb);
+        if let Some((n, _)) = binds.iter().find(|(n, _)| !fields.contains(n)) {
+            return Err(format!("constructor '{c}' has no field '{n}'"));
+        }
+        let args = fields
+            .iter()
+            .map(|f| match binds.iter().find(|(n, _)| n == f) {
+                Some((_, e)) => self.lower_pat_node(e),
+                None => Ok(Pat::Wild),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Pat::Con {
+            ctor: cname,
+            tag,
+            args,
+        })
+    }
+
     fn lower_simple_pat(&mut self, se: &CstNode) -> Result<Pat, String> {
+        if let Some(ap) = se.child_rule("AsPat") {
+            return self.lower_as_pat(ap);
+        }
+        if let Some(rb) = se.child_rule("RecordBraces") {
+            return self.lower_record_pat(se, rb);
+        }
         if se.child_rule("Underscore").is_some() {
             return Ok(Pat::Wild);
         }
@@ -3044,7 +3375,7 @@ impl LowerCtx {
             return self.lower_list_pat(le);
         }
         if let Some(qn) = se.child_rule("QName") {
-            return Ok(self.name_to_pat(&clean_hs_name(qn)));
+            return Ok(self.name_to_pat(&self.qname(qn)));
         }
         Ok(Pat::Wild)
     }
@@ -3965,6 +4296,8 @@ impl LowerCtx {
         raw: &str,
         env: &BTreeMap<String, Binding>,
     ) -> Option<TypedExpr> {
+        let base = self.builtin_name(raw);
+        let raw = base.as_str();
         match raw {
             "+" | "-" | "*" | "/" | "==" | "/=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | ":"
             | "++" | "!!" | "." | "$" | "mod" | "div" | "quot" | "rem" | ".&." | ".|." | "xor"
@@ -4742,6 +5075,62 @@ fn clean_hs_name(qn: &CstNode) -> String {
         return inner.trim().to_owned();
     }
     raw
+}
+
+/// A runtime error, raised as an `ErrorCall` exception.
+fn hs_error(msg: &str) -> FrontendExpr {
+    throw_expr(make_con(TAG_ERROR_CALL, "ErrorCall", vec![str_lit(msg)]))
+}
+
+/// Modules whose qualified names the lowering matches literally (`S.foldl'`), so their
+/// qualifiers are kept.
+const LITERAL_QUALIFIED_MODULES: &[&str] = &["Data.Map", "Data.Map.Strict", "Data.Set"];
+
+/// The qualifiers an import brings into scope: the module name and its `as` name.
+fn import_qualifiers(imp: &CstNode) -> Vec<String> {
+    let ids: Vec<String> = imp
+        .child_rules("ModId")
+        .iter()
+        .map(|m| m.collect_text().trim().to_owned())
+        .collect();
+    match ids.first() {
+        Some(module) if !LITERAL_QUALIFIED_MODULES.contains(&module.as_str()) => ids,
+        _ => Vec::new(),
+    }
+}
+
+/// Splits `M.N.name` (or `M.N.op`) into `("M.N", "name")`; `None` for an unqualified name.
+fn split_qual(raw: &str) -> Option<(&str, &str)> {
+    fn qual_end(raw: &str, start: usize) -> usize {
+        let rest = &raw[start..];
+        let seg = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '\''))
+            .unwrap_or(rest.len());
+        let is_qual_seg = seg > 0
+            && rest.starts_with(|c: char| c.is_ascii_uppercase())
+            && rest[seg..].starts_with('.')
+            && seg + 1 < rest.len();
+        if is_qual_seg {
+            qual_end(raw, start + seg + 1)
+        } else {
+            start
+        }
+    }
+    match qual_end(raw, 0) {
+        0 => None,
+        end => Some((&raw[..end - 1], &raw[end..])),
+    }
+}
+
+/// The variables a pattern binds, left to right.
+fn pat_vars(p: &Pat) -> Vec<String> {
+    match p {
+        Pat::Var(v) => vec![v.clone()],
+        Pat::As(v, inner) => std::iter::once(v.clone()).chain(pat_vars(inner)).collect(),
+        Pat::Con { args, .. } => args.iter().flat_map(pat_vars).collect(),
+        Pat::Or(l, _) => pat_vars(l),
+        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => Vec::new(),
+    }
 }
 
 fn pat_list_depth(p: &Pat) -> usize {

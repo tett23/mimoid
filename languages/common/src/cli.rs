@@ -8,6 +8,10 @@ use mimoid::{
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, exit};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Numbers the link directories of one process, so that parallel links never share one.
+static LINK_SEQ: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OutputEmit {
@@ -86,7 +90,7 @@ pub fn compile_to_host_native_exe(
     let tmp = std::env::temp_dir().join(format!(
         "mimoid_lang_link_{}_{}",
         std::process::id(),
-        out.artifact.len()
+        LINK_SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&tmp).map_err(|e| format!("mkdir failed: {e}"))?;
     let lib_a = tmp.join("libmod.a");

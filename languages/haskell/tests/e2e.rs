@@ -249,6 +249,20 @@ main = print (M.noSuchFn 1)
     assert_unknown("QualUnknown.hs", src, "M.noSuchFn");
 }
 
+/// ADR 0048 drops import qualifiers; a library qualifier must not fall back to an open
+/// user-module import, so an unknown library-qualified name stays an error.
+#[test]
+fn adr0049_i2_library_qualified_unknown_beside_open_user_import_is_error() {
+    let src = r#"module Main where
+import qualified Prelude as P
+import Helper
+
+main :: P.IO ()
+main = P.print (P.noSuchFn 1)
+"#;
+    assert_unknown("QualLibUnknown.hs", src, "P.noSuchFn");
+}
+
 #[test]
 fn adr0049_i2_unqualified_unknown_function_is_error() {
     let src = r#"module Main where
@@ -411,4 +425,247 @@ main = print (f 1)
         err.contains("reserved name 'prim'x'"),
         "unexpected error: {err}"
     );
+}
+
+// ADR 0048: syntax used by peg-hs generated parsers and peg-runtime.
+
+fn assert_hs_runs(name: &str, src: &str, expected: &str) {
+    let m = compile_source(Path::new(name), src, true)
+        .unwrap_or_else(|e| panic!("compile {name}: {e}"));
+    assert_e2e_wasm_and_native(&[m], expected);
+}
+
+#[test]
+fn adr0048_i1_i2_data_without_deriving_then_decl() {
+    let src = "module Main where\ndata S = S Int\nmain = print 1\n";
+    assert_hs_runs("Adr0048DataNext.hs", src, "1\n");
+}
+
+#[test]
+fn adr0048_i2_indented_line_is_constructor_argument() {
+    let src = r#"module Main where
+data S = S Int
+  Int
+
+second :: S -> Int
+second (S _ b) = b
+
+main :: IO ()
+main = print (second (S 1 2))
+"#;
+    assert_hs_runs("Adr0048DataCont.hs", src, "2\n");
+}
+
+#[test]
+fn adr0048_i1_deriving_qualified_class() {
+    let src = r#"module Main where
+import qualified Prelude as P
+newtype T = T Int deriving (P.Eq)
+main = print 1
+"#;
+    assert_hs_runs("Adr0048Deriving.hs", src, "1\n");
+}
+
+#[test]
+fn adr0048_i1_qualified_operator_section() {
+    let src = r#"module Main where
+import qualified Prelude as P
+f = (P.negate P.. P.negate)
+main = print (f 1)
+"#;
+    assert_hs_runs("Adr0048QualOp.hs", src, "1\n");
+}
+
+#[test]
+fn adr0048_i1_qualified_operator_infix_and_section() {
+    let src = r#"module Main where
+import qualified Prelude as P
+g = (P.+ 2)
+main = do
+  print (1 P.+ 2)
+  print (g 5)
+  print (if 3 P.== 3 then 1 else 0)
+"#;
+    assert_hs_runs("Adr0048QualOpInfix.hs", src, "3\n7\n1\n");
+}
+
+#[test]
+fn adr0048_i1_strict_fields() {
+    let src = r#"module Main where
+data P = P !Int deriving Eq
+data Q = Q { qa :: !Int, qb :: !(Int) }
+
+unP :: P -> Int
+unP (P n) = n
+
+main :: IO ()
+main = do
+  print (unP (P 7))
+  print (qb (Q 1 2))
+"#;
+    assert_hs_runs("Adr0048Strict.hs", src, "7\n2\n");
+}
+
+#[test]
+fn adr0048_i1_rank_n_type() {
+    let src = r#"module Main where
+f :: (forall s. s -> s) -> Int
+f g = g 3
+
+main :: IO ()
+main = print (f (\x -> x))
+"#;
+    assert_hs_runs("Adr0048RankN.hs", src, "3\n");
+}
+
+#[test]
+fn adr0048_i1_i3_record_construction_matches_positional() {
+    let src = r#"module Main where
+data C = C { x :: Int, y :: Int }
+
+sumC :: C -> Int
+sumC (C p q) = p * 10 + q
+
+main :: IO ()
+main = do
+  print (sumC (C {x = 1, y = 2}))
+  print (sumC (C 1 2))
+  print (sumC (C {y = 2, x = 1}))
+"#;
+    assert_hs_runs("Adr0048RecCon.hs", src, "12\n12\n12\n");
+}
+
+#[test]
+fn adr0048_i3_record_update_matches_positional() {
+    let src = r#"module Main where
+data C = C { x :: Int, y :: Int }
+
+sumC :: C -> Int
+sumC (C p q) = p * 10 + q
+
+main :: IO ()
+main = do
+  print (sumC ((C 1 2) { y = 5 }))
+  print (sumC (C 1 5))
+"#;
+    assert_hs_runs("Adr0048RecUpd.hs", src, "15\n15\n");
+}
+
+#[test]
+fn adr0048_i1_i3_record_pattern_matches_positional() {
+    let src = r#"module Main where
+data C = C { x :: Int, y :: Int }
+
+getX :: C -> Int
+getX C {x = n} = n
+
+getY :: C -> Int
+getY (C _ n) = n
+
+main :: IO ()
+main = do
+  print (getX (C 1 2))
+  print (getY (C 1 2))
+"#;
+    assert_hs_runs("Adr0048RecPat.hs", src, "1\n2\n");
+}
+
+#[test]
+fn adr0048_i1_as_pattern_returns_matched_value() {
+    let src = r#"module Main where
+f :: Maybe Int -> Maybe Int
+f a@(Just x) = a
+f Nothing = Nothing
+
+g :: Maybe Int -> Int
+g a@(Just x) = case a of
+  Just y -> x + y
+  Nothing -> 0
+g Nothing = 0
+
+main :: IO ()
+main = do
+  case f (Just 4) of
+    Just n -> print n
+    Nothing -> print 0
+  print (g (Just 5))
+"#;
+    assert_hs_runs("Adr0048AsPat.hs", src, "4\n10\n");
+}
+
+#[test]
+fn adr0048_i4_do_tuple_pattern_bind() {
+    let src = "module Main where\nmain = do { (a, b) <- return (1, 2); print a }\n";
+    assert_hs_runs("Adr0048DoTuple.hs", src, "1\n");
+}
+
+#[test]
+fn adr0048_i4_do_wildcard_in_tuple_pattern_bind() {
+    let src = "module Main where\nmain = do { (_, b) <- return (1, 2); print b }\n";
+    assert_hs_runs("Adr0048DoWild.hs", src, "2\n");
+}
+
+#[test]
+fn adr0048_i4_do_constructor_pattern_bind() {
+    let src = "module Main where\nmain = do { Just n <- return (Just 3); print n }\n";
+    assert_hs_runs("Adr0048DoCon.hs", src, "3\n");
+}
+
+#[test]
+fn adr0048_i4_do_pattern_bind_failure_is_runtime_error() {
+    let src = r#"module Main where
+import Control.Exception (catch, SomeException)
+
+main :: IO ()
+main = do
+  r <- catch (do { Just n <- return Nothing; print n; return 0 }) (\(_ :: SomeException) -> return 77)
+  print r
+"#;
+    assert_hs_runs("Adr0048DoFail.hs", src, "77\n");
+}
+
+#[test]
+fn adr0048_i5_existing_haskell_e2e_unchanged() {
+    haskell_rejects_invalid_syntax();
+    haskell_official_e2e();
+    haskell_multi_module_e2e();
+    adr0024_i2_haskell_lazy_fibs_ioref_e2e();
+    adr0024_i2_haskell_extensions_state_bits_e2e();
+}
+
+// A2: peg-runtime's Internal.hs puts the `where` of a function below a `case` whose
+// alternatives are indented deeper.
+#[test]
+fn adr0048_a2_where_below_case_belongs_to_function() {
+    let src = r#"module Main where
+f :: Maybe Int -> Int
+f m = case m of
+    Just n -> n + k
+    Nothing -> k
+  where
+    k = 10
+
+main :: IO ()
+main = do
+  print (f (Just 1))
+  print (f Nothing)
+"#;
+    assert_hs_runs("Adr0048CaseWhere.hs", src, "11\n10\n");
+}
+
+#[test]
+fn adr0048_i3_empty_record_pattern_matches_positional_constructor() {
+    let src = r#"module Main where
+data R = A Int Int | B
+
+isA :: R -> Int
+isA A {} = 1
+isA B {} = 0
+
+main :: IO ()
+main = do
+  print (isA (A 1 2))
+  print (isA B)
+"#;
+    assert_hs_runs("Adr0048RecEmpty.hs", src, "1\n0\n");
 }

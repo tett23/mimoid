@@ -7,6 +7,7 @@
 %token IdentTok
 %token QIdentTok
 %token OperatorTok
+%token QOperatorTok
 %token IntTok
 %token FloatTok
 %token CharTok
@@ -110,14 +111,15 @@ ImportItem <- Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*) RParen)?
 ImportSub <- VarId / ConId / LParen Operator RParen
 
 DataDecl(i :: Int) :: ()
-DataDecl <- Kw<'data'> ConId TyParam* (Sym<'='> ConDef (Sym<'|'> ConDef)*)? Deriving? AtEnd(i)
+DataDecl <- Kw<'data'> ConId TyParam* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving? AtEnd(i)
 
 NewtypeDecl(i :: Int) :: ()
-NewtypeDecl <- Kw<'newtype'> ConId TyParam* Sym<'='> ConDef Deriving? AtEnd(i)
+NewtypeDecl <- Kw<'newtype'> ConId TyParam* Sym<'='> ConDef(i) Deriving? AtEnd(i)
 
-ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / ArgType*)
+ConDef(i :: Int) :: ()
+ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
 
-FieldDecl <- VarId (Comma VarId)* Sym<'::'> TypeExpr(0)
+FieldDecl <- VarId (Comma VarId)* Sym<'::'> StrictMark? TypeExpr(0)
 
 TypeDecl(i :: Int) :: ()
 TypeDecl <- Kw<'type'> ConId TyParam* Sym<'='> TypeExpr(i) AtEnd(i)
@@ -134,7 +136,7 @@ InstanceDecl <- InstBody(_col, i)
 InstBody(col :: Int, i :: Int) :: ()
 InstBody <- Kw<'instance'> (Context Sym<'=>'>)? ConId TypeAtom* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
-Deriving <- Kw<'deriving'> (LParen ConId (Comma ConId)* RParen / ConId)
+Deriving <- Kw<'deriving'> (LParen QConId (Comma QConId)* RParen / QConId)
 
 FixDecl(i :: Int) :: ()
 FixDecl <- (Kw<'infixl'> / Kw<'infixr'> / Kw<'infix'>) IntLit (Operator / Backtick VarId Backtick) (Comma (Operator / Backtick VarId Backtick))* AtEnd(i)
@@ -170,14 +172,18 @@ Context <- LParen TypeExpr(0) (Comma TypeExpr(0))* RParen
          / TypeApp(0)
 
 TypeExpr(i :: Int) :: ()
-TypeExpr <- TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(i))*
+TypeExpr <- Forall? TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(i))*
 
 TypeApp(i :: Int) :: ()
 TypeApp <- TypeAtom (Cont(i) TypeAtom)*
 
 TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0) RParen
 
-ArgType <- TypeAtom
+ArgType <- StrictMark? TypeAtom
+
+StrictMark <- Sym<'!'>
+
+Forall <- Kw<'forall'> TyParam+ Sym<'.'>
 
 TypeAtom <- QConId
           / VarId
@@ -209,7 +215,7 @@ CaseAlt(i :: Int) :: ()
 CaseAlt <- CaseAltAt(_col, i)
 
 CaseAltAt(col :: Int, i :: Int) :: ()
-CaseAltAt <- OpExpr(i) CaseRhs(i) WhereClause(col)? AtEnd(i)
+CaseAltAt <- OpExpr(i) CaseRhs(i) (&{ _col > col } WhereClause(col))? AtEnd(i)
 
 CaseRhs(i :: Int) :: ()
 CaseRhs <- Sym<'->'> Cont(i) Expr(i)
@@ -239,17 +245,25 @@ LamExpr(i :: Int) :: ()
 LamExpr <- Sym<'\\'> Kw<'case'> Block(2)
          / Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i)
 
-LamPat <- Underscore
+LamPat <- AsPat
+        / Underscore
         / QName
         / Literal
         / LParen BracketedExpr
         / LBrack ListExpr
 
-SimpleExpr <- Literal
-            / QName
-            / Underscore
-            / LParen BracketedExpr
-            / LBrack ListExpr
+SimpleExpr <- ( AsPat
+              / Literal
+              / QName
+              / Underscore
+              / LParen BracketedExpr
+              / LBrack ListExpr ) RecordBraces*
+
+AsPat <- VarId Sym<'@'> SimpleExpr
+
+RecordBraces <- LBrace (FieldBind (Comma FieldBind)*)? RBrace
+
+FieldBind <- QVarId Sym<'='> Expr(0)
 
 BracketedExpr <- RParen
                / (Sym<'$'> / !Sym<'-'> InfixOp) Expr(0) RParen
@@ -319,9 +333,11 @@ CapRaw <- [A-Z] IdChar*
 
 ConRaw <- [A-Z] IdChar*
 
-IdentTok <- !ReservedWord [a-zA-Z_] IdChar*
+IdentTok <- !ReservedWord !QualOpAhead [a-zA-Z_] IdChar*
 
 QIdentTok <- (ConRaw '.')+ !ReservedWord [a-zA-Z_] IdChar*
+
+QualOpAhead <- ConRaw ('.' ConRaw)* '.' OpChar
 
 ReservedWord <- ( 'case' / 'class' / 'data' / 'default' / 'deriving' / 'do'
                 / 'else' / 'if' / 'import' / 'in' / 'infix' / 'infixl'
@@ -339,7 +355,9 @@ ReservedOp <- ( '..' / '::' / '=>' / '<-' / '->' / '\\' / '=' / '|' / '~' / '@' 
 
 OperatorTok <- !ReservedOp SymTok
 
-Operator <- OperatorTok Sp
+QOperatorTok <- (ConRaw '.')+ SymTok
+
+Operator <- (QOperatorTok / OperatorTok) Sp
 
 Sym<s> :: ()
 Sym<s> <- &SymTok s !OpChar Sp
