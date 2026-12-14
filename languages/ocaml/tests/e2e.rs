@@ -377,7 +377,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "module M = struct let f x = x + 1 end\n\nlet () = print_int 1\n";
+const ADR0051_A2_SRC: &str = "module M = F(X)\n\nlet () = print_int 1\n";
 
 #[test]
 fn adr0051_i1_module_binding_is_reported() {
@@ -406,7 +406,7 @@ fn adr0051_i1_class_is_reported() {
 
 #[test]
 fn adr0051_i1_include_is_reported() {
-    adr0051_assert_unsupported("include List\n", 1, 1, "IncludeStmt");
+    adr0051_assert_unsupported("include F(X)\n", 1, 1, "IncludeStmt");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn adr0051_i1_pattern_let_is_reported() {
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
-    adr0051_assert_unsupported("let f x = x\n\ninclude List\n", 3, 1, "IncludeStmt");
+    adr0051_assert_unsupported("let f x = x\n\ninclude F(X)\n", 3, 1, "IncludeStmt");
 }
 
 #[test]
@@ -599,13 +599,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "include List\n\nclass point = object method x = 1 end\n",
+        "include F(X)\n\nclass point = object method x = 1 end\n",
         1,
         1,
         "IncludeStmt",
     );
     adr0051_assert_unsupported(
-        "class point = object method x = 1 end\n\ninclude List\n",
+        "class point = object method x = 1 end\n\ninclude F(X)\n",
         1,
         1,
         "ClassDecls",
