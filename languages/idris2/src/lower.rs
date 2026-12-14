@@ -100,7 +100,8 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
 /// The module and names one file defines (ADR 0052). Functions are public when their type
 /// claim says `export` or `public export`; constructors when their `data` says
 /// `public export`. Each `import public M` is listed as a `NameKind::Module` name whose name
-/// and symbol are the dotted path of `M`.
+/// and symbol are the dotted path of `M`. Each `namespace` is a module of its own, with
+/// the namespace path appended to the module path (ADR 0056).
 pub fn collect_interface(
     path: &Path,
     cst: &CstNode,
@@ -109,48 +110,71 @@ pub fn collect_interface(
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
     let top_decls = match cst.child_rule("Block") {
-        Some(blk) => collect_top_decls_flattened(blk)?,
+        Some(blk) => collect_top_decls_flattened(blk, &module)?,
         None => Vec::new(),
     };
     ctx.register_top_decls(&top_decls);
     let functions = ctx
         .mod_fns
         .iter()
-        .map(|(name, (symbol, arity, public))| ExportedName {
-            name: name.clone(),
-            symbol: symbol.clone(),
-            kind: if *arity == 0 {
+        .map(|((m, name), (symbol, arity, public))| {
+            let kind = if *arity == 0 {
                 NameKind::Value
             } else {
                 NameKind::Function { arity: *arity }
-            },
-            public: *public,
+            };
+            (
+                m,
+                ExportedName {
+                    name: name.clone(),
+                    symbol: symbol.clone(),
+                    kind,
+                    public: *public,
+                },
+            )
         });
-    let ctors = ctx
-        .known_ctors
-        .iter()
-        .map(|(name, (symbol, tag, arity))| ExportedName {
-            name: name.clone(),
-            symbol: symbol.clone(),
-            kind: NameKind::Constructor {
-                tag: *tag,
-                arity: *arity,
+    let ctors = ctx.known_ctors.iter().map(|(key, (symbol, tag, arity))| {
+        (
+            &key.0,
+            ExportedName {
+                name: key.1.clone(),
+                symbol: symbol.clone(),
+                kind: NameKind::Constructor {
+                    tag: *tag,
+                    arity: *arity,
+                },
+                public: ctx.public_ctors.contains(key),
             },
-            public: ctx.public_ctors.contains(name),
-        });
+        )
+    });
     let reexports = imports_of(cst)
         .into_iter()
         .filter(|imp| imp.public)
-        .map(|imp| ExportedName {
-            name: imp.path.dotted(),
-            symbol: imp.path.dotted(),
-            kind: NameKind::Module,
-            public: true,
+        .map(|imp| {
+            (
+                &module,
+                ExportedName {
+                    name: imp.path.dotted(),
+                    symbol: imp.path.dotted(),
+                    kind: NameKind::Module,
+                    public: true,
+                },
+            )
         });
-    let names = functions.chain(ctors).chain(reexports).collect();
+    let mut by_module: BTreeMap<ModulePath, Vec<ExportedName>> = ctx
+        .file_modules
+        .iter()
+        .map(|m| (m.clone(), Vec::new()))
+        .collect();
+    for (m, n) in functions.chain(ctors).chain(reexports) {
+        by_module.entry(m.clone()).or_default().push(n);
+    }
     Ok(ModuleInterface {
         input_index,
-        modules: vec![ModuleEntry::new(module, names)],
+        modules: by_module
+            .into_iter()
+            .map(|(path, names)| ModuleEntry::new(path, names))
+            .collect(),
     })
 }
 
@@ -303,16 +327,20 @@ struct LowerCtx {
     ctors: CtorRegistry,
     funcs: Vec<FrontendFunc>,
     fresh: Fresh,
-    /// Constructors of this module: source name -> (symbol, tag, arity).
-    known_ctors: BTreeMap<String, (String, u32, usize)>,
-    /// Constructors of this module declared by a `public export` data type.
-    public_ctors: BTreeSet<String>,
-    fn_sigs: BTreeMap<String, FnSig>,
-    /// Top-level fns: `raw -> (sym, arity, is_pub)`
-    mod_fns: BTreeMap<String, (String, usize, bool)>,
+    /// Constructors of this file: (module or namespace, source name) -> (symbol, tag, arity).
+    known_ctors: BTreeMap<(ModulePath, String), (String, u32, usize)>,
+    /// Constructors of this file declared by a `public export` data type.
+    public_ctors: BTreeSet<(ModulePath, String)>,
+    fn_sigs: BTreeMap<(ModulePath, String), FnSig>,
+    /// Top-level fns: `(module or namespace, raw) -> (sym, arity, is_pub)`
+    mod_fns: BTreeMap<(ModulePath, String), (String, usize, bool)>,
     eta_cache: BTreeMap<String, String>,
     rt_emitted: BTreeSet<String>,
     module_path: ModulePath,
+    /// The module and its `namespace`s, by full path (ADR 0056).
+    file_modules: BTreeSet<ModulePath>,
+    /// The module or `namespace` being lowered (ADR 0056).
+    cur_ns: ModulePath,
     input_index: usize,
     /// Names of all inputs (ADR 0052).
     names: Rc<NameEnv>,
@@ -345,6 +373,8 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             eta_cache: BTreeMap::new(),
             rt_emitted: BTreeSet::new(),
+            file_modules: BTreeSet::from([module_path.clone()]),
+            cur_ns: module_path.clone(),
             module_path,
             input_index,
             names,
@@ -367,6 +397,8 @@ impl LowerCtx {
             eta_cache: BTreeMap::new(),
             rt_emitted: BTreeSet::new(),
             module_path: self.module_path.clone(),
+            file_modules: self.file_modules.clone(),
+            cur_ns: self.cur_ns.clone(),
             input_index: self.input_index,
             names: self.names.clone(),
             imports: self.imports.clone(),
@@ -390,10 +422,15 @@ impl LowerCtx {
     }
 
     /// Pass 1: register ADTs and function type signatures + arities.
-    fn register_top_decls(&mut self, top_decls: &[&CstNode]) {
-        for td in top_decls {
+    fn register_top_decls(&mut self, top_decls: &[(ModulePath, &CstNode)]) {
+        for (ns, td) in top_decls {
+            self.file_modules.extend(
+                ns.ancestors()
+                    .take_while(|m| m.0.starts_with(&self.module_path.0))
+                    .collect::<Vec<_>>(),
+            );
             if let Some(dd) = td.child_rule("DataDecl") {
-                self.register_data_decl(dd);
+                self.register_data_decl(ns, dd);
             } else if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
@@ -404,16 +441,19 @@ impl LowerCtx {
                     .any(|v| v.has_token("export"));
                 for nm in tyd.child_rules("Name") {
                     let raw = clean_idr_name(nm);
-                    let sym = self.fn_sym(&raw);
-                    self.fn_sigs.insert(raw.clone(), sig.clone());
+                    let sym = qualified_symbol(ns, &raw);
+                    let key = (ns.clone(), raw);
+                    self.fn_sigs.insert(key.clone(), sig.clone());
                     self.mod_fns
-                        .insert(raw, (sym, sig.param_is_float.len(), is_pub));
+                        .insert(key, (sym, sig.param_is_float.len(), is_pub));
                 }
             } else if let Some(def) = td.child_rule("Definition")
                 && let Some((raw, arity)) = clause_head_and_arity(def)
             {
-                let sym = self.fn_sym(&raw);
-                self.mod_fns.entry(raw).or_insert((sym, arity, false));
+                let sym = qualified_symbol(ns, &raw);
+                self.mod_fns
+                    .entry((ns.clone(), raw))
+                    .or_insert((sym, arity, false));
             }
         }
     }
@@ -460,8 +500,11 @@ impl LowerCtx {
     /// The constructor `name` of `module` as seen from this module: every constructor of
     /// this module, only public ones of another module.
     fn module_ctor(&self, module: &ModulePath, name: &str) -> Option<(String, u32, usize)> {
-        if *module == self.module_path {
-            return self.known_ctors.get(name).cloned();
+        if self.file_modules.contains(module) {
+            return self
+                .known_ctors
+                .get(&(module.clone(), name.to_owned()))
+                .cloned();
         }
         let n = self
             .names
@@ -474,11 +517,12 @@ impl LowerCtx {
 
     /// The function or value `name` of `module` as seen from this module.
     fn module_fn(&self, module: &ModulePath, name: &str) -> Option<Resolved> {
-        if *module == self.module_path {
-            return self.mod_fns.get(name).map(|(sym, arity, _)| Resolved::Fn {
+        if self.file_modules.contains(module) {
+            let key = (module.clone(), name.to_owned());
+            return self.mod_fns.get(&key).map(|(sym, arity, _)| Resolved::Fn {
                 sym: sym.clone(),
                 arity: *arity,
-                ret_float: self.fn_sigs.get(name).is_some_and(|s| s.ret_is_float),
+                ret_float: self.fn_sigs.get(&key).is_some_and(|s| s.ret_is_float),
             });
         }
         let n = self.names.lookup_public_kind(module, name, |k| {
@@ -550,9 +594,74 @@ impl LowerCtx {
         Ok(found.pop().map(|(_, _, v)| v))
     }
 
-    /// Resolve a reference (ADR 0052): a qualified `Q.f` through this module, an imported
-    /// module or alias, or a skipped standard-library module (builtins); an unqualified name
-    /// through locals, this module, the imports, then the builtins.
+    /// The module that the qualifier `q` of `q.f` names (ADR 0052, ADR 0056 `I3`): a
+    /// `namespace` of this file found from the current namespace outward, a module or
+    /// `namespace` of this file by its full path, an imported module or alias, or a
+    /// `namespace` inside an imported module or alias (`Lib.N` after `import Lib`).
+    fn qualifier_module(&self, q: &str) -> Option<ModulePath> {
+        let qual = ModulePath::from_dotted(q);
+        let nested = self.cur_ns.ancestors().find_map(|a| {
+            let p = ModulePath(a.0.iter().chain(&qual.0).cloned().collect());
+            self.file_modules.contains(&p).then_some(p)
+        });
+        if nested.is_some() {
+            return nested;
+        }
+        if self.file_modules.contains(&qual) {
+            return Some(qual);
+        }
+        if let Some(m) = self.imports.qualifiers.get(q) {
+            return Some(m.clone());
+        }
+        (1..qual.0.len()).rev().find_map(|k| {
+            let base = self.imports.qualifiers.get(&qual.0[..k].join("."))?;
+            let p = ModulePath(base.0.iter().chain(&qual.0[k..]).cloned().collect());
+            self.names.has_module(&p).then_some(p)
+        })
+    }
+
+    /// An unqualified name of this file, chosen by `pick` (ADR 0056 `I2`): the current
+    /// namespace, then each enclosing one out to the module; else the single definition
+    /// among the other `namespace`s of this file. Two different definitions there are an
+    /// `ambiguous name` error when the name is used.
+    fn own_name<T>(
+        &self,
+        node: &CstNode,
+        name: &str,
+        pick: impl Fn(&Self, &ModulePath) -> Option<(String, T)>,
+    ) -> Result<Option<T>, String> {
+        let chain: Vec<ModulePath> = self
+            .cur_ns
+            .ancestors()
+            .take_while(|m| self.file_modules.contains(m))
+            .collect();
+        if let Some(v) = chain.iter().find_map(|m| pick(self, m).map(|(_, v)| v)) {
+            return Ok(Some(v));
+        }
+        let mut found: Vec<(ModulePath, String, T)> = Vec::new();
+        for m in self.file_modules.iter().filter(|m| !chain.contains(m)) {
+            if let Some((sym, v)) = pick(self, m)
+                && !found.iter().any(|(_, s, _)| *s == sym)
+            {
+                found.push((m.clone(), sym, v));
+            }
+        }
+        if found.len() > 1 {
+            return Err(format!(
+                "{}:{}: ambiguous name `{name}` (defined in `{}` and `{}`)",
+                node.span.start.line,
+                node.span.start.column,
+                found[0].0.dotted(),
+                found[1].0.dotted(),
+            ));
+        }
+        Ok(found.pop().map(|(_, _, v)| v))
+    }
+
+    /// Resolve a reference (ADR 0052, ADR 0056): a qualified `Q.f` through a `namespace` or
+    /// module of this file, an imported module or alias (or a `namespace` in one), or a
+    /// skipped standard-library module (builtins); an unqualified name through locals, the
+    /// namespaces of this file (`own_name`), the imports, then the builtins.
     fn resolve(
         &mut self,
         node: &CstNode,
@@ -560,12 +669,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<Resolved, String> {
         if let Some((q, name)) = split_qualified(raw) {
-            let module = if q == self.module_path.dotted() {
-                Some(self.module_path.clone())
-            } else {
-                self.imports.qualifiers.get(q).cloned()
-            };
-            if let Some(m) = module {
+            if let Some(m) = self.qualifier_module(q) {
                 return self
                     .module_name(&m, name)
                     .ok_or_else(|| unresolved_name(node));
@@ -583,8 +687,15 @@ impl LowerCtx {
         if let Some(b) = env.get(raw) {
             return Ok(Resolved::Local(b.clone()));
         }
-        let own = self.module_path.clone();
-        if let Some(r) = self.module_name(&own, raw) {
+        let own = self.own_name(node, raw, |ctx, m| {
+            let r = ctx.module_name(m, raw)?;
+            let sym = match &r {
+                Resolved::Fn { sym, .. } | Resolved::Ctor { sym, .. } => sym.clone(),
+                _ => return None,
+            };
+            Some((sym, r))
+        })?;
+        if let Some(r) = own {
             return Ok(r);
         }
         let imported = self.imported(node, raw, |ctx, m| {
@@ -618,9 +729,12 @@ impl LowerCtx {
                 _ => None,
             }
         } else {
-            let own = self.module_path.clone();
-            match self.module_ctor(&own, raw) {
-                Some((sym, tag, _)) => Some((sym, tag)),
+            let own = self.own_name(node, raw, |ctx, m| {
+                let (sym, tag, _) = ctx.module_ctor(m, raw)?;
+                Some((sym.clone(), (sym, tag)))
+            })?;
+            match own {
+                Some(c) => Some(c),
                 None => match self.imported(node, raw, |ctx, m| {
                     let (sym, tag, _) = ctx.module_ctor(m, raw)?;
                     Some((sym.clone(), (sym, tag)))
@@ -644,19 +758,23 @@ impl LowerCtx {
         let Some(blk) = root.child_rule("Block") else {
             return Ok(());
         };
-        let top_decls = collect_top_decls_flattened(blk)?;
+        let module = self.module_path.clone();
+        let top_decls = collect_top_decls_flattened(blk, &module)?;
         self.register_top_decls(&top_decls);
 
-        // Group consecutive Definition clauses sharing head name.
+        // Group consecutive Definition clauses sharing head name and namespace.
         let mut idx = 0;
         while idx < top_decls.len() {
-            if let Some(def) = top_decls[idx].child_rule("Definition")
+            let (ns, td) = &top_decls[idx];
+            if let Some(def) = td.child_rule("Definition")
                 && let Some((head, _)) = clause_head_and_arity(def)
             {
                 let mut group = vec![def];
                 idx += 1;
                 while idx < top_decls.len() {
-                    if let Some(def2) = top_decls[idx].child_rule("Definition")
+                    let (ns2, td2) = &top_decls[idx];
+                    if ns2 == ns
+                        && let Some(def2) = td2.child_rule("Definition")
                         && clause_head_and_arity(def2).is_some_and(|(h2, _)| h2 == head)
                     {
                         group.push(def2);
@@ -665,7 +783,9 @@ impl LowerCtx {
                         break;
                     }
                 }
+                self.cur_ns = ns.clone();
                 self.lower_top_fn_group(&head, &group, is_entry)?;
+                self.cur_ns = module.clone();
                 continue;
             }
             idx += 1;
@@ -680,23 +800,19 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// The symbol of a top-level function of this module (ADR 0052).
-    fn fn_sym(&self, raw: &str) -> String {
-        qualified_symbol(&self.module_path, raw)
-    }
-
     /// Register a constructor of this module under its qualified symbol; the tag is the
     /// `ctor_hash` of the symbol (ADR 0052).
-    fn register_ctor(&mut self, cname: String, arity: usize, public: bool) {
-        let sym = qualified_symbol(&self.module_path, &cname);
+    fn register_ctor(&mut self, ns: &ModulePath, cname: String, arity: usize, public: bool) {
+        let sym = qualified_symbol(ns, &cname);
         let tag = self.ctors.get_or_register(&sym, arity);
+        let key = (ns.clone(), cname);
         if public {
-            self.public_ctors.insert(cname.clone());
+            self.public_ctors.insert(key.clone());
         }
-        self.known_ctors.insert(cname, (sym, tag, arity));
+        self.known_ctors.insert(key, (sym, tag, arity));
     }
 
-    fn register_data_decl(&mut self, dd: &CstNode) {
+    fn register_data_decl(&mut self, ns: &ModulePath, dd: &CstNode) {
         let public = dd
             .child_rule("DataVisOpt")
             .and_then(|v| v.child_rule("VisOption"))
@@ -707,7 +823,7 @@ impl LowerCtx {
                     if let Some(dcn) = sc.child_rule("DataConstructorName") {
                         let cname = dcn.collect_text().trim().to_owned();
                         let arity = sc.child_rules("ArgExpr").len();
-                        self.register_ctor(cname, arity, public);
+                        self.register_ctor(ns, cname, arity, public);
                     }
                 }
             }
@@ -716,7 +832,7 @@ impl LowerCtx {
                     let arity = count_pi_args(cd.child_rule("TypeExpr"));
                     for dcn in cd.child_rules("DataConstructorName") {
                         let cname = dcn.collect_text().trim().to_owned();
-                        self.register_ctor(cname, arity, public);
+                        self.register_ctor(ns, cname, arity, public);
                     }
                 }
             }
@@ -729,12 +845,13 @@ impl LowerCtx {
         clauses: &[&CstNode],
         is_entry: bool,
     ) -> Result<(), String> {
-        let sig = self.fn_sigs.get(head).cloned().unwrap_or_default();
+        let key = (self.cur_ns.clone(), head.to_owned());
+        let sig = self.fn_sigs.get(&key).cloned().unwrap_or_default();
         let (sym, _, _) = self
             .mod_fns
-            .get(head)
+            .get(&key)
             .cloned()
-            .unwrap_or_else(|| (self.fn_sym(head), 0, false));
+            .unwrap_or_else(|| (qualified_symbol(&self.cur_ns, head), 0, false));
 
         let arity = clauses
             .first()
@@ -761,7 +878,7 @@ impl LowerCtx {
         )?;
         self.in_grammar = prev_grammar;
 
-        if is_entry && head == "main" && pvars.is_empty() {
+        if is_entry && head == "main" && pvars.is_empty() && self.cur_ns == self.module_path {
             self.entry_target = Some(sym.clone());
         }
         self.funcs.push(simple_fn(sym, true, pvars, body));
@@ -919,7 +1036,11 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, Binding>, String> {
         let mut env_after = outer_env.clone();
-        let items = collect_top_decls_flattened(blk)?;
+        let ns = self.cur_ns.clone();
+        let items: Vec<&CstNode> = collect_top_decls_flattened(blk, &ns)?
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
         let mut local_sigs: BTreeMap<String, FnSig> = BTreeMap::new();
         for it in &items {
             if let Some(lc) = it.child_rule("LocalClaim")
@@ -3015,31 +3136,56 @@ fn idr_promote_lit(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExp
     }
 }
 
-/// Collect the declarations of a block in source order, flattening `mutual`.
-/// Fails on the first declaration that is neither lowered nor no-code (ADR 0051).
-fn collect_top_decls_flattened(node: &CstNode) -> Result<Vec<&CstNode>, String> {
+/// Collect the declarations of a block in source order with the module or `namespace` each
+/// belongs to, flattening `mutual` and descending into `namespace N` with `N` appended to
+/// the path (ADR 0056). Fails on the first declaration that is neither lowered nor no-code
+/// (ADR 0051).
+fn collect_top_decls_flattened<'a>(
+    node: &'a CstNode,
+    module: &ModulePath,
+) -> Result<Vec<(ModulePath, &'a CstNode)>, String> {
     let mut out = Vec::new();
-    collect_td_rec(node, &mut out)?;
+    collect_td_rec(node, module, &mut out)?;
     Ok(out)
 }
 
-fn collect_td_rec<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) -> Result<(), String> {
+fn collect_td_rec<'a>(
+    node: &'a CstNode,
+    ns: &ModulePath,
+    out: &mut Vec<(ModulePath, &'a CstNode)>,
+) -> Result<(), String> {
     if node.kind == "TopDecl" {
         if let Some(md) = node.child_rule("MutualDecls")
             && let Some(mb) = md.child_rule("MutualBody")
         {
             for ch in &mb.children {
-                collect_td_rec(ch, out)?;
+                collect_td_rec(ch, ns, out)?;
+            }
+            return Ok(());
+        }
+        if let Some(body) = node
+            .child_rule("NamespaceDecl")
+            .and_then(|nd| nd.child_rule("NamespaceBody"))
+            && let Some(nid) = body.child_rule("NamespaceId")
+        {
+            let inner = ModulePath(
+                ns.0.iter()
+                    .cloned()
+                    .chain(ModulePath::from_dotted(nid.collect_text().trim()).0)
+                    .collect(),
+            );
+            for ch in body.children.iter().filter(|c| c.kind != "NamespaceId") {
+                collect_td_rec(ch, &inner, out)?;
             }
             return Ok(());
         }
         check_top_decl(node)?;
-        out.push(node);
+        out.push((ns.clone(), node));
         return Ok(());
     }
     for ch in &node.children {
         if !matches!(ch.kind.as_str(), "WhereBlock" | "Let" | "DoBlock") {
-            collect_td_rec(ch, out)?;
+            collect_td_rec(ch, ns, out)?;
         }
     }
     Ok(())
