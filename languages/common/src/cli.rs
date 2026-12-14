@@ -164,6 +164,18 @@ fn write_exe_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Prefix a `compile_source` error with its file (ADR 0051): `<file>:<line>:<col>: ...`
+/// when the error starts with a position, `<file>: ...` otherwise.
+#[must_use]
+pub fn with_source_path(path: &Path, err: &str) -> String {
+    let digits = err.bytes().take_while(u8::is_ascii_digit).count();
+    if digits > 0 && err.as_bytes().get(digits) == Some(&b':') {
+        format!("{}:{err}", path.display())
+    } else {
+        format!("{}: {err}", path.display())
+    }
+}
+
 /// Execute standard compiler CLI for a `languages/<lang>` binary.
 /// `compile_source(path, source, is_entry)` converts one source file into a `FrontendCoreModule`.
 pub fn run_compiler_cli<F, D>(lang: &str, compile_source: F, dump_cst_fn: D) -> !
@@ -264,7 +276,7 @@ where
     for (idx, p) in inputs.iter().enumerate() {
         let src =
             fs::read_to_string(p).map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-        mods.push(compile_source(p, &src, idx == 0)?);
+        mods.push(compile_source(p, &src, idx == 0).map_err(|e| with_source_path(p, &e))?);
     }
 
     let linked = if mods.len() == 1 {

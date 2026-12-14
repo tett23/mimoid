@@ -9,7 +9,7 @@ use mimoid_lang_common::ir::{
     make_con, make_mimoid_entry, make_module, perform, prim, resume_expr, rt_println, simple_fn,
     str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -232,13 +232,24 @@ impl LowerCtx {
             }
         }
 
-        // Pass 2: lower functions.
+        // Pass 2: lower functions (ADR 0051).
+        // Lowered: `fun`. No-code: `alias`, `type`/`struct` and `effect` (registered in pass 1).
+        // Everything else (`val`, `extern`, ...) is an unsupported declaration.
         for td in &top_decls {
-            if let Some(pd) = td.child_rule("PureDecl")
-                && let Some(fd) = pd.child_rule("FunDecl")
-            {
-                let is_pub = pd.child_rule("Visibility").is_some();
-                self.lower_top_fun(fd, is_pub, is_entry)?;
+            let Some(decl) = td.children.iter().find(|c| !c.is_token) else {
+                continue;
+            };
+            match decl.kind.as_str() {
+                "PureDecl" => {
+                    let Some(fd) = decl.child_rule("FunDecl") else {
+                        let inner = decl.child_rule("ValDecl").unwrap_or(decl);
+                        return Err(unsupported_declaration(inner));
+                    };
+                    let is_pub = decl.child_rule("Visibility").is_some();
+                    self.lower_top_fun(fd, is_pub, is_entry)?;
+                }
+                "AliasDecl" | "TypeDecl" | "EffectDecl" => {}
+                _ => return Err(unsupported_declaration(decl)),
             }
         }
 

@@ -7,7 +7,7 @@ use mimoid_lang_common::ir::{
     make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit, throw_expr,
     try_catch, unescape_string, unit, var, while_loop,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -163,6 +163,15 @@ impl LowerCtx {
         let Some(fb) = root.child_rule("FileBody") else {
             return Ok(());
         };
+        // ADR 0051: only `module X` files are lowered (`#` directives are no-code);
+        // a `namespace` or a file without a module header is unsupported.
+        if let Some(other) = fb
+            .children
+            .iter()
+            .find(|c| !c.is_token && !matches!(c.kind.as_str(), "NamedModule" | "HashDirective"))
+        {
+            return Err(unsupported_declaration(other));
+        }
         for nm in fb.child_rules("NamedModule") {
             let mod_name = nm
                 .child_rule("LongIdent")
@@ -194,18 +203,32 @@ impl LowerCtx {
                         }
                     }
                 }
-                // Pass 2: lower bindings.
+                // Pass 2: lower bindings (ADR 0051).
+                // Lowered: `let`. No-code: `open`, `#` directives, `val` signatures,
+                // attributes alone, and `type` without member bodies (registered in pass 1).
+                // Everything else is an unsupported declaration.
                 for d in &decls {
-                    if let Some(core) = d.child_rule("ModuleDeclCore")
-                        && let Some(ld) = core.child_rule("LetDecl")
-                        && let Some(la) = ld.child_rule("LetAt")
-                    {
-                        let has_entry_attr = d
-                            .child_rule("Attributes")
-                            .is_some_and(|a| a.collect_text().contains("EntryPoint"));
-                        for b in la.child_rules("Binding") {
-                            self.lower_top_binding(b, &mod_name, is_entry, has_entry_attr)?;
+                    let Some(item) = d
+                        .child_rule("ModuleDeclCore")
+                        .and_then(|core| core.children.iter().find(|c| !c.is_token))
+                    else {
+                        continue;
+                    };
+                    match item.kind.as_str() {
+                        "OpenDecl" | "HashDirective" | "ValSig" => {}
+                        "TypeDefns" => ensure_no_member_bodies(item)?,
+                        "LetDecl" => {
+                            let la = item
+                                .child_rule("LetAt")
+                                .ok_or_else(|| unsupported_declaration(item))?;
+                            let has_entry_attr = d
+                                .child_rule("Attributes")
+                                .is_some_and(|a| a.collect_text().contains("EntryPoint"));
+                            for b in la.child_rules("Binding") {
+                                self.lower_top_binding(b, &mod_name, is_entry, has_entry_attr)?;
+                            }
                         }
+                        _ => return Err(unsupported_declaration(item)),
                     }
                 }
             }
@@ -289,7 +312,7 @@ impl LowerCtx {
         has_entry_attr: bool,
     ) -> Result<(), String> {
         let Some((fname, params, ret_f, is_attr_entry)) = parse_binding_head(b) else {
-            return Ok(());
+            return Err(unsupported_declaration(b));
         };
         let is_entry_pt = is_entry && (has_entry_attr || is_attr_entry || fname == "main");
         let sym = clean_sym(&format!("{mod_name}__{fname}"));
@@ -2119,6 +2142,24 @@ fn is_fn_binding(b: &CstNode) -> bool {
         .and_then(|hp| hp.find_first("PatternApp"))
         .and_then(|pa| pa.child_rule("PatternHead"))
         .is_some()
+}
+
+/// A type whose members have bodies (methods, properties, constructors, `let`/`do`)
+/// is unsupported; abstract members and `val` fields are signatures (ADR 0051).
+fn ensure_no_member_bodies(tds: &CstNode) -> Result<(), String> {
+    let has_body = |md: &&CstNode| {
+        ["Block", "BlockAt", "TypedExpr", "LetAt"]
+            .iter()
+            .any(|k| md.find_first(k).is_some())
+    };
+    match tds
+        .find_all("TypeDefn")
+        .into_iter()
+        .find(|td| td.find_all("MemberDefn").iter().any(has_body))
+    {
+        Some(td) => Err(unsupported_declaration(td)),
+        None => Ok(()),
+    }
 }
 
 #[allow(clippy::type_complexity)]

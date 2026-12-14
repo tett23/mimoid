@@ -7,7 +7,7 @@ use mimoid_lang_common::ir::{
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
     unescape_string, unit, var,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -168,7 +168,7 @@ impl LowerCtx {
         let Some(blk) = root.child_rule("Block") else {
             return Ok(());
         };
-        let top_decls = collect_top_decls_flattened(blk);
+        let top_decls = collect_top_decls_flattened(blk)?;
 
         // Pass 1: register ADTs and function type signatures + arities.
         for td in &top_decls {
@@ -465,7 +465,7 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, Binding>, String> {
         let mut env_after = outer_env.clone();
-        let items = collect_top_decls_flattened(blk);
+        let items = collect_top_decls_flattened(blk)?;
         let mut local_sigs: BTreeMap<String, FnSig> = BTreeMap::new();
         for it in &items {
             if let Some(lc) = it.child_rule("LocalClaim")
@@ -2583,29 +2583,51 @@ fn idr_promote_lit(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExp
     }
 }
 
-fn collect_top_decls_flattened(node: &CstNode) -> Vec<&CstNode> {
+/// Collect the declarations of a block in source order, flattening `mutual`.
+/// Fails on the first declaration that is neither lowered nor no-code (ADR 0051).
+fn collect_top_decls_flattened(node: &CstNode) -> Result<Vec<&CstNode>, String> {
     let mut out = Vec::new();
-    collect_td_rec(node, &mut out);
-    out
+    collect_td_rec(node, &mut out)?;
+    Ok(out)
 }
 
-fn collect_td_rec<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) {
+fn collect_td_rec<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) -> Result<(), String> {
     if node.kind == "TopDecl" {
         if let Some(md) = node.child_rule("MutualDecls")
             && let Some(mb) = md.child_rule("MutualBody")
         {
             for ch in &mb.children {
-                collect_td_rec(ch, out);
+                collect_td_rec(ch, out)?;
             }
-            return;
+            return Ok(());
         }
+        check_top_decl(node)?;
         out.push(node);
-        return;
+        return Ok(());
     }
     for ch in &node.children {
         if !matches!(ch.kind.as_str(), "WhereBlock" | "Let" | "DoBlock") {
-            collect_td_rec(ch, out);
+            collect_td_rec(ch, out)?;
         }
+    }
+    Ok(())
+}
+
+/// Classify one `TopDecl` (ADR 0051).
+/// Lowered: definitions whose head can be read. No-code: `data` (registered), type
+/// declarations, directives (`%default`, `%builtin`, `%cg`, ...), fixity declarations,
+/// `failing` blocks, and interfaces without default implementations.
+/// Everything else is an unsupported declaration.
+fn check_top_decl(td: &CstNode) -> Result<(), String> {
+    let Some(decl) = td.children.iter().find(|c| !c.is_token) else {
+        return Ok(());
+    };
+    match decl.kind.as_str() {
+        "Definition" if clause_head_and_arity(decl).is_some() => Ok(()),
+        "DataDecl" | "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
+        | "CgDirectiveDecl" => Ok(()),
+        "IfaceDecl" if decl.find_first("Definition").is_none() => Ok(()),
+        _ => Err(unsupported_declaration(decl)),
     }
 }
 

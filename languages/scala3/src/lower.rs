@@ -7,7 +7,7 @@ use mimoid_lang_common::ir::{
     int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn, str_lit,
     throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -180,22 +180,10 @@ impl LowerCtx {
                 }
             }
         }
-        // Pass 2: lower objects and top-level definitions.
+        // Pass 2: lower objects and top-level definitions (ADR 0051: every other
+        // declaration is either no-code or reported as unsupported, in source order).
         for stat in &stats {
-            if let Some(def) = stat.child_rule("Def") {
-                if let Some(tmpl) = def.child_rule("TmplDef") {
-                    if let Some(obj) = tmpl.child_rule("ObjectDef") {
-                        self.lower_object(obj, is_entry)?;
-                    }
-                } else if let Some(dd) = def.child_rule("DefDef") {
-                    let f = self.lower_top_def(dd, None, &BTreeMap::new(), &BTreeSet::new())?;
-                    self.funcs.push(f);
-                }
-            } else if let Some(pkg) = stat.child_rule("Packaging")
-                && let Some(obj) = pkg.child_rule("ObjectDef")
-            {
-                self.lower_object(obj, is_entry)?;
-            }
+            self.lower_top_stat(stat, is_entry)?;
         }
         if is_entry
             && let Some(ref target) = self.entry_target
@@ -204,6 +192,50 @@ impl LowerCtx {
             self.funcs.push(make_mimoid_entry(target));
         }
         Ok(())
+    }
+
+    /// Classify one `TopStat` (ADR 0051).
+    /// Lowered: `def`, `object` (also `package object`).
+    /// No-code: `import`/`export`, `end` markers, `type`, a `package` clause without a body,
+    /// `enum`/`class`/`trait` without body definitions (registered in pass 1).
+    /// Everything else is an unsupported declaration.
+    fn lower_top_stat(&mut self, stat: &CstNode, is_entry: bool) -> Result<(), String> {
+        if stat.child_rule("Import").is_some() || stat.child_rule("EndMarker").is_some() {
+            return Ok(());
+        }
+        if let Some(pkg) = stat.child_rule("Packaging") {
+            if let Some(obj) = pkg.child_rule("ObjectDef") {
+                return self.lower_object(obj, is_entry);
+            }
+            if pkg.child_rule("PackageBody").is_none() {
+                return Ok(());
+            }
+            return Err(unsupported_declaration(pkg));
+        }
+        let Some(def) = stat.child_rule("Def") else {
+            return Err(unsupported_declaration(decl_node(stat)));
+        };
+        if let Some(dd) = def.child_rule("DefDef") {
+            let f = self.lower_top_def(dd, None, &BTreeMap::new(), &BTreeSet::new())?;
+            self.funcs.push(f);
+            return Ok(());
+        }
+        if def.child_rule("TypeDef").is_some() {
+            return Ok(());
+        }
+        if let Some(tmpl) = def.child_rule("TmplDef") {
+            if let Some(obj) = tmpl.child_rule("ObjectDef") {
+                return self.lower_object(obj, is_entry);
+            }
+            if let Some(cd) = tmpl
+                .child_rule("ClassDef")
+                .or_else(|| tmpl.child_rule("EnumDef"))
+            {
+                return ensure_registration_only(cd);
+            }
+            return Err(unsupported_declaration(decl_node(tmpl)));
+        }
+        Err(unsupported_declaration(decl_node(def)))
     }
 
     fn register_enum(&mut self, ed: &CstNode) {
@@ -317,35 +349,54 @@ impl LowerCtx {
             }
         }
 
+        // ADR 0051: lowered `def`; no-code `import`, `end`, `type`, and `enum`/`class`/`trait`
+        // without body definitions; everything else is unsupported.
         for ts in &tstats {
-            if let Some(def) = ts.child_rule("Def")
-                && let Some(dd) = def.child_rule("DefDef")
-            {
-                let f =
-                    self.lower_top_def(dd, Some(&obj_name), &BTreeMap::new(), &BTreeSet::new())?;
-                let is_main = dd
-                    .child_rule("Id")
-                    .is_some_and(|n| node_id_text(n) == "main");
-                if is_main && is_entry {
-                    if f.params.is_empty() {
-                        self.entry_target = Some(f.name.clone());
-                    } else {
-                        // main(args: Array[String]): generate 0-arg wrapper for mimoid_entry.
-                        let wrap = format!("{}_entry0", f.name);
-                        let target_call = f.name.clone();
-                        self.entry_target = Some(wrap.clone());
-                        self.funcs.push(f);
-                        self.funcs.push(simple_fn(
-                            wrap,
-                            true,
-                            Vec::new(),
-                            app(target_call, vec![int(0)]),
-                        ));
-                        continue;
-                    }
-                }
-                self.funcs.push(f);
+            if ts.child_rule("Import").is_some() || ts.child_rule("EndMarker").is_some() {
+                continue;
             }
+            let Some(def) = ts.child_rule("Def") else {
+                return Err(unsupported_declaration(decl_node(ts)));
+            };
+            if def.child_rule("TypeDef").is_some() {
+                continue;
+            }
+            if let Some(tmpl) = def.child_rule("TmplDef") {
+                if let Some(cd) = tmpl
+                    .child_rule("ClassDef")
+                    .or_else(|| tmpl.child_rule("EnumDef"))
+                {
+                    ensure_registration_only(cd)?;
+                    continue;
+                }
+                return Err(unsupported_declaration(decl_node(tmpl)));
+            }
+            let Some(dd) = def.child_rule("DefDef") else {
+                return Err(unsupported_declaration(decl_node(def)));
+            };
+            let f = self.lower_top_def(dd, Some(&obj_name), &BTreeMap::new(), &BTreeSet::new())?;
+            let is_main = dd
+                .child_rule("Id")
+                .is_some_and(|n| node_id_text(n) == "main");
+            if is_main && is_entry {
+                if f.params.is_empty() {
+                    self.entry_target = Some(f.name.clone());
+                } else {
+                    // main(args: Array[String]): generate 0-arg wrapper for mimoid_entry.
+                    let wrap = format!("{}_entry0", f.name);
+                    let target_call = f.name.clone();
+                    self.entry_target = Some(wrap.clone());
+                    self.funcs.push(f);
+                    self.funcs.push(simple_fn(
+                        wrap,
+                        true,
+                        Vec::new(),
+                        app(target_call, vec![int(0)]),
+                    ));
+                    continue;
+                }
+            }
+            self.funcs.push(f);
         }
 
         self.current_object = prev_obj;
@@ -2268,6 +2319,43 @@ fn stat_has_keyword(n: &CstNode, kw: &str) -> bool {
 }
 
 /// Collect `Item` nodes from recursive PEG list rules like `TopStats <- TopStat TopMore*` / `Block <- BlockStat BlockMore*`.
+/// The declaration node to report: the first rule child that is not an annotation or modifier.
+fn decl_node(node: &CstNode) -> &CstNode {
+    node.children
+        .iter()
+        .find(|ch| !ch.is_token && !matches!(ch.kind.as_str(), "Annotations" | "Modifiers"))
+        .unwrap_or(node)
+}
+
+/// `class`, `trait` and `enum` only register constructors; one with body definitions
+/// (anything but `case`, `import` or `end` in its template) is unsupported (ADR 0051).
+fn ensure_registration_only(cd: &CstNode) -> Result<(), String> {
+    let mut tstats = Vec::new();
+    if let Some(tmpl) = cd.child_rule("Template")
+        && let Some(tb) = tmpl.child_rule("TemplateBody")
+    {
+        for ts in tb.child_rules("TemplateStats") {
+            collect_list_nodes(
+                ts,
+                "TemplateStat",
+                "TemplateMore",
+                "TemplateStats",
+                &mut tstats,
+            );
+        }
+    }
+    let has_defs = tstats.iter().any(|ts| {
+        ts.child_rule("EnumCase").is_none()
+            && ts.child_rule("Import").is_none()
+            && ts.child_rule("EndMarker").is_none()
+    });
+    if has_defs {
+        Err(unsupported_declaration(cd))
+    } else {
+        Ok(())
+    }
+}
+
 fn collect_list_nodes<'a>(
     node: &'a CstNode,
     item_kind: &str,

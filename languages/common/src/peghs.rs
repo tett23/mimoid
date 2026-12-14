@@ -300,6 +300,17 @@ fn format_json_compact(v: &JsonValue) -> String {
     }
 }
 
+/// Error message for a declaration that a frontend cannot lower (ADR 0051):
+/// `<line>:<column>: unsupported declaration `<kind>``, from `node.span.start` (1-based).
+/// The CLI prefixes it with `<file>: `.
+#[must_use]
+pub fn unsupported_declaration(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported declaration `{}`",
+        node.span.start.line, node.span.start.column, node.kind
+    )
+}
+
 impl CstNode {
     /// Collect concatenated non-trivia token text inside this subtree.
     #[must_use]

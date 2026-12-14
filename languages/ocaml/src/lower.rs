@@ -10,7 +10,7 @@ use mimoid_lang_common::ir::{
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
     rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::{CstNode, PeghsGrammar, unsupported_declaration};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -173,12 +173,19 @@ impl LowerCtx {
                 }
             }
         }
-        // Pass 2: lower top-level let bindings.
-        for si in &items {
-            if let Some(lb) = si.child_rule("LetBindings")
-                && let Some(lbn) = lb.child_rule("LetBindingsNoExt")
-            {
-                self.lower_top_let_bindings(lbn, is_entry)?;
+        // Pass 2: lower top-level let bindings; report any other declaration that
+        // produces code as unsupported, in source order (ADR 0051).
+        for ch in st.children.iter().filter(|c| !c.is_token) {
+            match ch.kind.as_str() {
+                "StructureElement" => {
+                    if let Some(e) = ch.child_rule("StrExp") {
+                        return Err(unsupported_declaration(e));
+                    }
+                    if let Some(si) = ch.child_rule("StructureItem") {
+                        self.lower_structure_item(si, is_entry)?;
+                    }
+                }
+                _ => return Err(unsupported_declaration(ch)),
             }
         }
         if is_entry
@@ -188,6 +195,34 @@ impl LowerCtx {
             self.funcs.push(make_mimoid_entry(target));
         }
         Ok(())
+    }
+
+    /// Classify one `StructureItem` (ADR 0051).
+    /// Lowered: `let` without an extension. No-code: `open`, `type` (also `+=`), `exception`,
+    /// `val`, `module type`, `class type`, floating attributes.
+    /// Everything else is an unsupported declaration.
+    fn lower_structure_item(&mut self, si: &CstNode, is_entry: bool) -> Result<(), String> {
+        let Some(item) = si.children.iter().find(|c| !c.is_token) else {
+            return Ok(());
+        };
+        match item.kind.as_str() {
+            "LetBindings" => match item.child_rule("LetBindingsNoExt") {
+                Some(lbn) => self.lower_top_let_bindings(lbn, is_entry),
+                None => Err(unsupported_declaration(item)),
+            },
+            "LocalStructureItem" => {
+                let Some(decl) = item.children.iter().find(|c| !c.is_token) else {
+                    return Ok(());
+                };
+                match decl.kind.as_str() {
+                    "OpenDecl" | "TypeDecls" | "StrTypeExtension" | "StrExceptionDecl"
+                    | "SigExceptionDecl" | "ValueDescription" | "ModuleTypeDecl"
+                    | "ClassTypeDecls" | "FloatingAttribute" => Ok(()),
+                    _ => Err(unsupported_declaration(decl)),
+                }
+            }
+            _ => Err(unsupported_declaration(item)),
+        }
     }
 
     fn register_local_structure_item(&mut self, lsi: &CstNode) {
@@ -350,17 +385,21 @@ impl LowerCtx {
                         self.funcs.push(simple_fn(sym, true, pnames, res.expr));
                         continue;
                     }
-                    if let Some(se) = sb.child_rule("SeqExpr") {
-                        let res = self.lower_seq_expr(se, &env, &scope)?;
-                        self.fn_ret_float.insert(sym.clone(), res.is_float);
-                        self.funcs.push(simple_fn(sym, true, pnames, res.expr));
-                    }
+                    let Some(se) = sb.child_rule("SeqExpr") else {
+                        return Err(unsupported_declaration(b));
+                    };
+                    let res = self.lower_seq_expr(se, &env, &scope)?;
+                    self.fn_ret_float.insert(sym.clone(), res.is_float);
+                    self.funcs.push(simple_fn(sym, true, pnames, res.expr));
                 } else if let Some(se) = b.child_rule("SeqExpr") {
                     let res = self.lower_seq_expr(se, &BTreeMap::new(), &BTreeSet::new())?;
                     self.funcs.push(simple_fn(sym, true, Vec::new(), res.expr));
+                } else {
+                    return Err(unsupported_declaration(b));
                 }
             } else if let Some(pat) = b.child_rule("Pattern") {
-                // `let () = ...` entry expression
+                // `let () = ...` / `let _ = ...` entry expression; any other pattern, or one
+                // outside the entry file, is unsupported (ADR 0051).
                 let pat_txt = pat.collect_text();
                 if is_entry
                     && (pat_txt.trim() == "()" || pat_txt.trim() == "_")
@@ -370,6 +409,8 @@ impl LowerCtx {
                     let res = self.lower_seq_expr(se, &BTreeMap::new(), &BTreeSet::new())?;
                     self.entry_target = Some(sym.clone());
                     self.funcs.push(simple_fn(sym, true, Vec::new(), res.expr));
+                } else {
+                    return Err(unsupported_declaration(b));
                 }
             } else if (b.has_token("()") || b.child_rule("SimplePattern").is_some())
                 && is_entry
@@ -379,6 +420,8 @@ impl LowerCtx {
                 let res = self.lower_seq_expr(se, &BTreeMap::new(), &BTreeSet::new())?;
                 self.entry_target = Some(sym.clone());
                 self.funcs.push(simple_fn(sym, true, Vec::new(), res.expr));
+            } else {
+                return Err(unsupported_declaration(b));
             }
         }
         Ok(())
