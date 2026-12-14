@@ -311,6 +311,29 @@ pub fn unsupported_declaration(node: &CstNode) -> String {
     )
 }
 
+/// Error message for a reference that resolves nowhere (ADR 0052):
+/// `<line>:<column>: unresolved name `<name>``, where `<name>` is the node's token text.
+/// The CLI prefixes it with `<file>:`.
+#[must_use]
+pub fn unresolved_name(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unresolved name `{}`",
+        node.span.start.line,
+        node.span.start.column,
+        node.collect_text().trim()
+    )
+}
+
+/// Error message for an `import` or `open` of a module that is not among the inputs
+/// (ADR 0052): `<line>:<column>: unknown module `<name>``, at the declaration `node`.
+#[must_use]
+pub fn unknown_module(node: &CstNode, name: &str) -> String {
+    format!(
+        "{}:{}: unknown module `{name}`",
+        node.span.start.line, node.span.start.column
+    )
+}
+
 impl CstNode {
     /// Collect concatenated non-trivia token text inside this subtree.
     #[must_use]

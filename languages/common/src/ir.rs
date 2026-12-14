@@ -114,17 +114,28 @@ pub fn rt_putstr_host_effect() -> FrontendHostEffect {
 }
 
 /// Fresh temporary name generator.
+/// `Fresh::with_prefix` qualifies every name it makes (ADR 0052): pass
+/// `names::generated_symbol(module, input_index, "")`.
 #[derive(Debug, Default, Clone)]
 pub struct Fresh {
     next: usize,
+    qualifier: String,
 }
 
 impl Fresh {
     #[must_use]
+    pub fn with_prefix(qualifier: impl Into<String>) -> Self {
+        Self {
+            next: 0,
+            qualifier: qualifier.into(),
+        }
+    }
+
+    #[must_use]
     pub fn fresh(&mut self, prefix: &str) -> String {
         let id = self.next;
         self.next += 1;
-        format!("{prefix}_{id}")
+        format!("{}{prefix}_{id}", self.qualifier)
     }
 }
 
