@@ -99,25 +99,43 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, FSHARP_TRIVIA)?.cst)
 }
 
-/// The module and names one file defines (ADR 0052). Only a file headed by `module A.B`
-/// defines a module (ADR 0051 reports the others when the file is lowered). `private`
-/// functions and the union cases of a `private` type are not public; `internal` ones are.
-/// A union case is listed under its own name and under `Type.Case`.
+/// The modules and names one file defines (ADR 0052): each `namespace` and the `module A.B`
+/// header or, without either, the module of the capitalized file stem; then each nested
+/// `module M =` as its own entry with its full path (ADR 0056). `private` functions and the
+/// union cases of a `private` type are not public; `internal` ones are. A union case is
+/// listed under its own name and under `Type.Case`. `[<AutoOpen>]` sets the entry's
+/// `auto_open`.
 pub fn collect_interface(
-    _path: &Path,
+    path: &Path,
     cst: &CstNode,
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
-    let Some(nm) = named_module(cst) else {
-        return Ok(ModuleInterface {
+    let mut modules = Vec::new();
+    for scope in file_scopes(path, cst) {
+        collect_module(
+            &scope.path,
+            &scope.decls,
+            scope.auto_open,
             input_index,
-            modules: Vec::new(),
-        });
-    };
-    let module = named_module_path(nm);
+            &mut modules,
+        );
+    }
+    Ok(ModuleInterface {
+        input_index,
+        modules,
+    })
+}
+
+/// Push the entry of the module `module` with `decls`, then those of its nested modules.
+fn collect_module(
+    module: &ModulePath,
+    decls: &[&CstNode],
+    auto_open: bool,
+    input_index: usize,
+    out: &mut Vec<ModuleEntry>,
+) {
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
-    let decls = module_decls(nm);
-    ctx.register_decls(&decls);
+    ctx.register_decls(decls);
     let functions = ctx.module_fns.iter().map(|name| {
         let symbol = ctx.top_sym(name);
         let arity = ctx.fn_arities.get(&symbol).copied().unwrap_or(0);
@@ -145,46 +163,146 @@ pub fn collect_interface(
             public: !ctx.private_names.contains(name),
         });
     let names = functions.chain(ctors).collect();
-    Ok(ModuleInterface {
-        input_index,
-        modules: vec![ModuleEntry::new(module, names)],
-    })
+    out.push(ModuleEntry {
+        auto_open,
+        ..ModuleEntry::new(module.clone(), names)
+    });
+    for (name, inner, inner_auto_open) in decls.iter().filter_map(|d| nested_module(d)) {
+        collect_module(
+            &module.child(&name),
+            &inner,
+            inner_auto_open,
+            input_index,
+            out,
+        );
+    }
 }
 
 pub fn compile_source(
-    _path: &Path,
+    path: &Path,
     cst: &CstNode,
     input_index: usize,
     is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
-    let module =
-        named_module(cst).map_or_else(|| ModulePath(vec!["Main".to_owned()]), named_module_path);
+    let scopes = file_scopes(path, cst);
+    let module = scopes
+        .first()
+        .map_or_else(|| module_path_from_path(path), |s| s.path.clone());
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
-    ctx.lower_file(cst, is_entry)?;
+    ctx.lower_file(cst, &scopes, is_entry)?;
     let ctors = ctx.ctors.borrow().clone();
     let funcs = ctx.funcs.take();
     Ok(make_module("fsharp", ctors, funcs))
 }
 
-/// The `module A.B` header of a file, if the file has one.
-fn named_module(root: &CstNode) -> Option<&CstNode> {
-    root.child_rule("FileBody")?.child_rule("NamedModule")
+/// A top-level namespace or module of a file and its declarations (ADR 0056).
+struct FileScope<'a> {
+    path: ModulePath,
+    decls: Vec<&'a CstNode>,
+    auto_open: bool,
 }
 
-/// The module path of `module A.B`: `A.B` (ADR 0052).
-fn named_module_path(nm: &CstNode) -> ModulePath {
-    nm.child_rule("LongIdent").map_or_else(
-        || ModulePath(vec!["Main".to_owned()]),
-        |li| ModulePath::from_dotted(&li.collect_text().replace(char::is_whitespace, "")),
-    )
+/// The namespaces of a file (`namespace global` is the root path), its `module A.B` header,
+/// or, for a file with neither, the implicit module of the capitalized file stem (ADR 0056).
+fn file_scopes<'a>(path: &Path, root: &'a CstNode) -> Vec<FileScope<'a>> {
+    let Some(fb) = root.child_rule("FileBody") else {
+        return Vec::new();
+    };
+    fb.children
+        .iter()
+        .filter(|c| !c.is_token)
+        .filter_map(|c| match c.kind.as_str() {
+            "Namespace" => Some(FileScope {
+                path: c
+                    .child_rule("LongIdent")
+                    .map(long_ident_path)
+                    .unwrap_or_default(),
+                decls: decls_of(c),
+                auto_open: false,
+            }),
+            "NamedModule" => Some(FileScope {
+                path: c
+                    .child_rule("LongIdent")
+                    .map_or_else(|| module_path_from_path(path), long_ident_path),
+                decls: decls_of(c),
+                auto_open: has_attribute(c, "AutoOpen"),
+            }),
+            "ModuleDeclsAt" => Some(FileScope {
+                path: module_path_from_path(path),
+                decls: c.child_rules("ModuleDecl"),
+                auto_open: false,
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
-/// The declarations of a `module A.B` file.
-fn module_decls(nm: &CstNode) -> Vec<&CstNode> {
-    nm.child_rule("ModuleDeclsAt")
+/// The implicit module of a file without a header: its stem with the first letter
+/// capitalized (ADR 0056).
+fn module_path_from_path(path: &Path) -> ModulePath {
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Main");
+    let mut chars = stem.chars();
+    let name = match chars.next() {
+        Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+        None => "Main".to_owned(),
+    };
+    ModulePath(vec![name])
+}
+
+/// `A.B` as a module path (ADR 0052).
+fn long_ident_path(li: &CstNode) -> ModulePath {
+    ModulePath::from_dotted(&li.collect_text().replace(char::is_whitespace, ""))
+}
+
+/// The declarations of a `namespace` or `module A.B` (its `ModuleDeclsAt` child).
+fn decls_of(node: &CstNode) -> Vec<&CstNode> {
+    node.child_rule("ModuleDeclsAt")
         .map(|d| d.child_rules("ModuleDecl"))
         .unwrap_or_default()
+}
+
+/// Whether the `Attributes` child of `node` has `[<name>]` (or `[<...name>]`,
+/// `[<nameAttribute>]`).
+fn has_attribute(node: &CstNode, name: &str) -> bool {
+    node.child_rule("Attributes").is_some_and(|attrs| {
+        attrs.find_all("Attribute").iter().any(|a| {
+            a.child_rule("LongIdentNoSp").is_some_and(|li| {
+                let text = li.collect_text();
+                let last = text.trim().rsplit('.').next().unwrap_or_default();
+                last == name || last.strip_suffix("Attribute") == Some(name)
+            })
+        })
+    })
+}
+
+/// A nested `module M = <declarations>` (ADR 0056): its name, its declarations and whether it
+/// is `[<AutoOpen>]`. A module abbreviation `module M = A.B` is not one; the grammar reads
+/// its right-hand side as a `LongIdent` or as a body of one dotted-name expression.
+fn nested_module(d: &CstNode) -> Option<(String, Vec<&CstNode>, bool)> {
+    let mda = d
+        .child_rule("ModuleDeclCore")?
+        .child_rule("ModuleDefn")?
+        .child_rule("ModuleDefnAt")?;
+    let name = mda.child_rule("IdentTok")?.collect_text().trim().to_owned();
+    let body = mda.child_rule("ModuleBody")?;
+    let decls = decls_of(body);
+    let abbreviation = body.child_rule("LongIdent").is_some()
+        || matches!(decls.as_slice(), [only] if only
+            .child_rule("ModuleDeclCore")
+            .and_then(|c| c.child_rule("SeqItem"))
+            .is_some_and(|si| is_dotted_name(si.collect_text().trim())));
+    (!abbreviation).then(|| (name, decls, has_attribute(d, "AutoOpen")))
+}
+
+/// `A.B.C`: identifiers joined by dots.
+fn is_dotted_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+                && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '\'')
+        })
 }
 
 /// `private` among the `Access` children of `node`.
@@ -367,58 +485,100 @@ impl LowerCtx {
         }
     }
 
-    fn lower_file(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
+    fn lower_file(
+        &mut self,
+        root: &CstNode,
+        scopes: &[FileScope],
+        is_entry: bool,
+    ) -> Result<(), String> {
         let Some(fb) = root.child_rule("FileBody") else {
             return Ok(());
         };
-        // ADR 0051: only `module X` files are lowered (`#` directives are no-code);
-        // a `namespace` or a file without a module header is unsupported.
-        if let Some(other) = fb
-            .children
-            .iter()
-            .find(|c| !c.is_token && !matches!(c.kind.as_str(), "NamedModule" | "HashDirective"))
-        {
+        // ADR 0051, ADR 0056: a file is namespaces, a `module X` header or the declarations of
+        // its implicit module; `#` directives are no-code.
+        if let Some(other) = fb.children.iter().find(|c| {
+            !c.is_token
+                && !matches!(
+                    c.kind.as_str(),
+                    "Namespace" | "NamedModule" | "ModuleDeclsAt" | "HashDirective"
+                )
+        }) {
             return Err(unsupported_declaration(other));
         }
-        for nm in fb.child_rules("NamedModule") {
-            let decls = module_decls(nm);
-            // Pass 1: register types & function symbols so forward/mutual references resolve cleanly.
-            self.register_decls(&decls);
-            // Pass 2: lower bindings (ADR 0051).
-            // Lowered: `let`. No-code: `open` (resolved, ADR 0052), `#` directives, `val`
-            // signatures, attributes alone, and `type` without member bodies (registered in
-            // pass 1). Everything else is an unsupported declaration.
-            for d in &decls {
-                let Some(item) = d
-                    .child_rule("ModuleDeclCore")
-                    .and_then(|core| core.children.iter().find(|c| !c.is_token))
-                else {
-                    continue;
-                };
-                match item.kind.as_str() {
-                    "OpenDecl" => self.open_module(item)?,
-                    "HashDirective" | "ValSig" => {}
-                    "TypeDefns" => ensure_no_member_bodies(item)?,
-                    "LetDecl" => {
-                        let la = item
-                            .child_rule("LetAt")
-                            .ok_or_else(|| unsupported_declaration(item))?;
-                        let has_entry_attr = d
-                            .child_rule("Attributes")
-                            .is_some_and(|a| a.collect_text().contains("EntryPoint"));
-                        for b in la.child_rules("Binding") {
-                            self.lower_top_binding(b, is_entry, has_entry_attr)?;
-                        }
-                    }
-                    _ => return Err(unsupported_declaration(item)),
-                }
-            }
+        for scope in scopes {
+            self.lower_module(scope.path.clone(), &scope.decls, is_entry)?;
         }
         if is_entry
             && let Some(ref target) = self.entry_target
             && !self.funcs.borrow().iter().any(|f| f.name == "mimoid_entry")
         {
             self.funcs.borrow_mut().push(make_mimoid_entry(target));
+        }
+        Ok(())
+    }
+
+    /// Lower the namespace or module `path` with `decls` (ADR 0056). Its names, union cases
+    /// and `open`s end with it; those of the enclosing modules stay visible through the name
+    /// environment.
+    fn lower_module(
+        &mut self,
+        path: ModulePath,
+        decls: &[&CstNode],
+        is_entry: bool,
+    ) -> Result<(), String> {
+        let saved_path = std::mem::replace(&mut self.module_path, path);
+        let saved_fns = std::mem::take(&mut self.module_fns);
+        let saved_ctors = std::mem::take(&mut self.known_ctors);
+        let saved_private = std::mem::take(&mut self.private_names);
+        let saved_opens = self.opens.len();
+        // Pass 1: register types & function symbols so forward/mutual references resolve cleanly.
+        self.register_decls(decls);
+        let res = self.lower_decls(decls, is_entry);
+        self.module_path = saved_path;
+        self.module_fns = saved_fns;
+        self.known_ctors = saved_ctors;
+        self.private_names = saved_private;
+        self.opens.truncate(saved_opens);
+        res
+    }
+
+    /// Pass 2: lower bindings (ADR 0051).
+    /// Lowered: `let`, nested `module M =` (ADR 0056). No-code: `open` (resolved, ADR 0052),
+    /// `#` directives, `val` signatures, attributes alone, and `type` without member bodies
+    /// (registered in pass 1). Everything else, a module abbreviation included, is an
+    /// unsupported declaration.
+    fn lower_decls(&mut self, decls: &[&CstNode], is_entry: bool) -> Result<(), String> {
+        for d in decls {
+            let Some(item) = d
+                .child_rule("ModuleDeclCore")
+                .and_then(|core| core.children.iter().find(|c| !c.is_token))
+            else {
+                continue;
+            };
+            match item.kind.as_str() {
+                "OpenDecl" => self.open_module(item)?,
+                "HashDirective" | "ValSig" => {}
+                "TypeDefns" => ensure_no_member_bodies(item)?,
+                "ModuleDefn" => match nested_module(d) {
+                    Some((name, inner, _)) => {
+                        let path = self.module_path.child(&name);
+                        self.lower_module(path, &inner, is_entry)?;
+                    }
+                    None => return Err(unsupported_declaration(item)),
+                },
+                "LetDecl" => {
+                    let la = item
+                        .child_rule("LetAt")
+                        .ok_or_else(|| unsupported_declaration(item))?;
+                    let has_entry_attr = d
+                        .child_rule("Attributes")
+                        .is_some_and(|a| a.collect_text().contains("EntryPoint"));
+                    for b in la.child_rules("Binding") {
+                        self.lower_top_binding(b, is_entry, has_entry_attr)?;
+                    }
+                }
+                _ => return Err(unsupported_declaration(item)),
+            }
         }
         Ok(())
     }
@@ -525,15 +685,20 @@ impl LowerCtx {
         }
     }
 
-    /// `open A.B`: push the module or namespace, skip a standard-library one, or report an
-    /// unknown module (ADR 0052). `open type T` brings static members only and is skipped.
+    /// `open A.B`: push the module or namespace and then its `[<AutoOpen>]` modules (ADR
+    /// 0056), skip a standard-library one, or report an unknown module (ADR 0052). `open type
+    /// T` brings static members only and is skipped.
     fn open_module(&mut self, decl: &CstNode) -> Result<(), String> {
         let Some(li) = decl.child_rule("LongIdent") else {
             return Ok(());
         };
-        let path = ModulePath::from_dotted(&li.collect_text().replace(char::is_whitespace, ""));
+        let path = long_ident_path(li);
         match self.resolve_module_ref(&path.0, true) {
-            Some(p) => self.opens.push(p),
+            Some(p) => {
+                let auto = self.auto_opened(&p);
+                self.opens.push(p);
+                self.opens.extend(auto);
+            }
             None if is_stdlib_module(&path.0) => {}
             None => return Err(unknown_module(decl, &path.dotted())),
         }
@@ -546,13 +711,27 @@ impl LowerCtx {
         ModulePath(self.module_path.0[..n].to_vec())
     }
 
+    /// The `[<AutoOpen>]` modules inside `path`, each followed by its own, in path order (ADR
+    /// 0056 `I6`).
+    fn auto_opened(&self, path: &ModulePath) -> Vec<ModulePath> {
+        self.env
+            .auto_open_children(path)
+            .into_iter()
+            .flat_map(|c| std::iter::once(c.clone()).chain(self.auto_opened(c)))
+            .collect()
+    }
+
     /// Resolve a module qualifier `M` (of `M.x`, or of `open M` when `namespaces` is set, which
-    /// also accepts a namespace that holds modules among the inputs): the full path, then a path
-    /// relative to an opened module or namespace, latest `open` first, then a path relative to
-    /// the namespace of this module (ADR 0052).
+    /// also accepts a namespace that holds modules among the inputs): a nested module searched
+    /// from this module outward (ADR 0056), the full path, then a path relative to an opened
+    /// module or namespace, latest `open` first, then a path relative to the namespace of this
+    /// module (ADR 0052).
     fn resolve_module_ref(&self, qual: &[String], namespaces: bool) -> Option<ModulePath> {
         if qual.is_empty() {
             return None;
+        }
+        if let Some(p) = self.env.find_nested_module(&self.module_path, qual) {
+            return Some(p);
         }
         let known = |p: &ModulePath| {
             self.env.has_module(p)
@@ -580,7 +759,13 @@ impl LowerCtx {
         if *module == self.module_path {
             return self.lookup_own(name);
         }
-        let n = self.env.lookup_public(module, name)?;
+        self.resolved_of(self.env.lookup_public(module, name)?)
+    }
+
+    /// The resolution of a name from the environment. A function of this file keeps the
+    /// float return recorded when it was registered.
+    fn resolved_of(&self, n: &ExportedName) -> Option<Resolved> {
+        let ret_float = self.fn_ret_float.get(&n.symbol).copied().unwrap_or(false);
         Some(match n.kind {
             NameKind::Constructor { tag, arity } => Resolved::Ctor {
                 sym: n.symbol.clone(),
@@ -590,12 +775,12 @@ impl LowerCtx {
             NameKind::Function { arity } => Resolved::Func {
                 sym: n.symbol.clone(),
                 arity,
-                ret_float: false,
+                ret_float,
             },
             NameKind::Value => Resolved::Func {
                 sym: n.symbol.clone(),
                 arity: 0,
-                ret_float: false,
+                ret_float,
             },
             NameKind::Module => return None,
         })
@@ -621,8 +806,28 @@ impl LowerCtx {
         None
     }
 
+    /// An unqualified name from the enclosing modules (ADR 0056 `I2`, `I6`): each module from
+    /// this one outward to the root, private names included, then the `[<AutoOpen>]` modules
+    /// inside it.
+    fn lookup_enclosing(&self, name: &str) -> Option<Resolved> {
+        self.module_path
+            .ancestors()
+            .chain(std::iter::once(ModulePath::default()))
+            .find_map(|m| {
+                self.env
+                    .lookup(&m, name)
+                    .and_then(|n| self.resolved_of(n))
+                    .or_else(|| {
+                        self.auto_opened(&m)
+                            .iter()
+                            .find_map(|a| self.lookup_in(a, name))
+                    })
+            })
+    }
+
     /// Resolve a reference that is not a local variable (ADR 0052). An unqualified name is
-    /// looked up in this module, then in the opened modules, latest first. A qualified name
+    /// looked up in this module, then in the enclosing modules outward (ADR 0056), then in
+    /// the opened modules, latest first. A qualified name
     /// `M.x` (or `M.Type.Case`) goes through the module `M`; the longest module qualifier is
     /// tried first, and `Type.Case` without a module is looked up like an unqualified name.
     /// Builtins are not resolved here. Foreign constructors are registered in this module.
@@ -631,12 +836,14 @@ impl LowerCtx {
             let (qual, rest) = path.split_at(k);
             let name = rest.join(".");
             if qual.is_empty() {
-                self.lookup_own(&name).or_else(|| {
-                    self.opens
-                        .iter()
-                        .rev()
-                        .find_map(|m| self.lookup_in(m, &name))
-                })
+                self.lookup_own(&name)
+                    .or_else(|| self.lookup_enclosing(&name))
+                    .or_else(|| {
+                        self.opens
+                            .iter()
+                            .rev()
+                            .find_map(|m| self.lookup_in(m, &name))
+                    })
             } else {
                 self.lookup_in(&self.resolve_module_ref(qual, false)?, &name)
             }
