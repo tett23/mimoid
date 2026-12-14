@@ -467,3 +467,191 @@ main = do
 "#;
     assert_hs_runs("Adr0048RecEmpty.hs", src, "1\n0\n");
 }
+
+fn compile_err(name: &str, src: &str) -> String {
+    match compile_source(Path::new(name), src, true) {
+        Ok(_) => panic!("{name}: expected a compile error, but it compiled"),
+        Err(e) => e,
+    }
+}
+
+fn assert_unknown(name: &str, src: &str, ident: &str) {
+    let err = compile_err(name, src);
+    let want = format!("unknown function '{ident}'");
+    assert!(err.contains(&want), "{name}: want `{want}`, got: {err}");
+}
+
+#[test]
+fn adr0049_i2_qualified_unknown_function_is_error() {
+    let src = r#"module Main where
+import qualified Data.Map.Strict as M
+
+main :: IO ()
+main = print (M.noSuchFn 1)
+"#;
+    assert_unknown("QualUnknown.hs", src, "M.noSuchFn");
+}
+
+#[test]
+fn adr0049_i2_unqualified_unknown_function_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (noSuchFn 1 2)
+"#;
+    assert_unknown("Unknown.hs", src, "noSuchFn");
+}
+
+#[test]
+fn adr0049_i2_unknown_bare_name_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print noSuchValue
+"#;
+    assert_unknown("UnknownVal.hs", src, "noSuchValue");
+}
+
+#[test]
+fn adr0049_i2_unknown_operator_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (1 <+> 2)
+"#;
+    assert_unknown("UnknownOp.hs", src, "<+>");
+}
+
+#[test]
+fn adr0049_i2_unknown_backtick_function_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (1 `noSuchOp` 2)
+"#;
+    assert_unknown("UnknownTick.hs", src, "noSuchOp");
+}
+
+#[test]
+fn adr0049_i2_map_size_from_list_is_error() {
+    // ADR 0049 A1: `size` and `fromList` of Data.Map are not in the name table.
+    let src = r#"module Main where
+import qualified Data.Map.Strict as M
+
+main :: IO ()
+main = print (M.size (M.fromList [(1, 2)]))
+"#;
+    let err = compile_err("MapSize.hs", src);
+    assert!(
+        err.contains("unknown function 'M."),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn adr0049_i2_fmap_on_maybe_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (fmap (\r -> r + 1) (Just 3))
+"#;
+    assert_unknown("FmapMaybe.hs", src, "fmap");
+}
+
+#[test]
+fn adr0049_i2_length_of_string_is_not_silently_zero() {
+    // `length "abc"` gave 0. Until the source base library lands, the lowering rejects it.
+    let src = r#"module Main where
+
+main :: IO ()
+main = putStrLn (show (length "abc"))
+"#;
+    let err = compile_err("LenStr.hs", src);
+    assert!(err.contains("'length'"), "unexpected error: {err}");
+}
+
+#[test]
+fn adr0049_i2_user_module_imports_resolve() {
+    // One test, run in sequence: the harness keys its native link directory by
+    // process id and artifact size, so parallel tests with equal artifacts collide.
+    let qualified = r#"module Main where
+import qualified HsLib as L
+
+main :: IO ()
+main = print (L.runContainersMtl 15)
+"#;
+    let open = r#"module Main where
+import HsLib
+
+main :: IO ()
+main = print (runContainersMtl 15)
+"#;
+    for (name, main) in [("QMain.hs", qualified), ("OMain.hs", open)] {
+        let m_main = compile_source(Path::new(name), main, true).expect("compile main");
+        let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
+        assert_e2e_wasm_and_native(&[m_main, m_lib], "575\n");
+    }
+}
+
+#[test]
+fn adr0049_i2_unknown_name_writes_no_output() {
+    let dir = std::env::temp_dir().join(format!("mimoid-hs-adr0049-i2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("Main.hs");
+    std::fs::write(
+        &src_path,
+        "module Main where\nimport qualified Data.Map.Strict as M\n\nmain :: IO ()\nmain = print (M.noSuchFn 1)\n",
+    )
+    .expect("write source");
+    for (out_name, emit) in [("out.mcor", "mcor"), ("out.exe", "exe")] {
+        let out = dir.join(out_name);
+        let res = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&out)
+            .args(["--emit", emit])
+            .output()
+            .expect("run mimoid-hs");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(!res.status.success(), "--emit {emit}: expected failure");
+        assert!(
+            stderr.contains("unknown function 'M.noSuchFn'"),
+            "--emit {emit}: unexpected stderr: {stderr}"
+        );
+        assert!(!out.exists(), "--emit {emit}: output was written");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0049_i4_reserved_prim_prefix_is_error() {
+    let src = r#"module Main where
+
+prim'refNew :: Int
+prim'refNew = 1
+
+main :: IO ()
+main = print prim'refNew
+"#;
+    let err = compile_err("Reserved.hs", src);
+    assert!(
+        err.contains("reserved name 'prim'refNew'"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn adr0049_i4_reserved_prim_prefix_in_local_binding_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (f 1)
+  where
+    f prim'x = prim'x + 1
+"#;
+    let err = compile_err("ReservedLocal.hs", src);
+    assert!(
+        err.contains("reserved name 'prim'x'"),
+        "unexpected error: {err}"
+    );
+}

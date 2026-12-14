@@ -57,6 +57,9 @@ pub fn compile_source(
     let mut ctx = LowerCtx::new(clean_hs_sym(mod_stem));
     ctx.lower_module(&cst, is_entry)?;
     let shared = ctx.shared.borrow();
+    if !shared.errors.is_empty() {
+        return Err(shared.errors.join("\n"));
+    }
     Ok(make_module(
         "haskell",
         shared.ctors.clone(),
@@ -159,6 +162,9 @@ struct SharedState {
     rt_emitted: BTreeSet<String>,
     /// Record field names of each constructor, in declaration order (ADR 0048).
     ctor_fields: BTreeMap<String, Vec<String>>,
+    /// Name-resolution and unsupported-builtin errors (ADR 0049 I2), reported after lowering.
+    errors: Vec<String>,
+    imports: UserImports,
 }
 
 #[derive(Clone)]
@@ -211,6 +217,8 @@ impl LowerCtx {
                 eta_cache: BTreeMap::new(),
                 rt_emitted: BTreeSet::new(),
                 ctor_fields: BTreeMap::new(),
+                errors: Vec::new(),
+                imports: UserImports::default(),
             })),
             fn_sigs: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
@@ -251,7 +259,15 @@ impl LowerCtx {
     /// qualifier of an imported module (ADR 0048).
     fn resolve_qual(&self, raw: &str) -> String {
         match split_qual(raw) {
-            Some((q, name)) if self.qual_aliases.contains(q) => name.to_owned(),
+            Some((q, name)) if self.qual_aliases.contains(q) => {
+                // A name qualified with a user module stays resolvable after the
+                // qualifier is dropped (ADR 0049 I2 resolves `L.f` to `f`).
+                let mut st = self.shared.borrow_mut();
+                if st.imports.qualifiers.contains(q) {
+                    st.imports.via_qualifier.insert(name.to_owned());
+                }
+                name.to_owned()
+            }
             _ => raw.to_owned(),
         }
     }
@@ -293,6 +309,8 @@ impl LowerCtx {
             .filter_map(|td| td.child_rule("ImportDecl"))
             .flat_map(import_qualifiers)
             .collect();
+        check_reserved_names(blk)?;
+        self.shared.borrow_mut().imports = UserImports::collect(&top_decls);
 
         // Flatten top-level decls + instance method decls.
         let mut all_decls: Vec<&CstNode> = Vec::new();
@@ -1067,7 +1085,10 @@ impl LowerCtx {
                 };
                 TypedExpr::scalar(prim(pop, vec![le, re]))
             }
-            _ => l,
+            _ => match self.imported_sym(op) {
+                Some(sym) => TypedExpr::scalar(app(sym, vec![l.expr, r.expr])),
+                None => self.unresolved(op),
+            },
         }
     }
 
@@ -1156,6 +1177,9 @@ impl LowerCtx {
                 cname,
                 args.into_iter().map(|a| a.expr).collect(),
             ));
+        }
+        if let Some(msg) = unsupported_builtin_arg(raw, &args) {
+            return self.compile_error(msg);
         }
         match raw {
             "print" if !args.is_empty() => {
@@ -1592,7 +1616,7 @@ impl LowerCtx {
             _ => {}
         }
 
-        if raw.starts_with(|c: char| c.is_ascii_uppercase()) {
+        if is_ctor_name(raw) {
             let tag = self.register_ctor(raw, args.len());
             return TypedExpr::scalar(make_con(
                 tag,
@@ -1601,10 +1625,33 @@ impl LowerCtx {
             ));
         }
 
-        TypedExpr::scalar(app(
-            clean_hs_sym(raw),
-            args.into_iter().map(|a| a.expr).collect(),
-        ))
+        match self.imported_sym(raw) {
+            Some(sym) => TypedExpr::scalar(app(sym, args.into_iter().map(|a| a.expr).collect())),
+            None => self.unresolved(raw),
+        }
+    }
+
+    /// The symbol of a name that an `import` of a user module brings into scope.
+    fn imported_sym(&self, raw: &str) -> Option<String> {
+        self.shared
+            .borrow()
+            .imports
+            .resolve(raw)
+            .as_deref()
+            .map(clean_hs_sym)
+    }
+
+    /// Record `unknown function` (ADR 0049 I2) and return a placeholder; `compile_source` fails.
+    fn unresolved(&self, raw: &str) -> TypedExpr {
+        self.compile_error(format!("unknown function '{raw}'"))
+    }
+
+    fn compile_error(&self, msg: String) -> TypedExpr {
+        let mut st = self.shared.borrow_mut();
+        if !st.errors.contains(&msg) {
+            st.errors.push(msg);
+        }
+        TypedExpr::scalar(unit())
     }
 
     fn call_binding(&mut self, b: Binding, args: Vec<TypedExpr>) -> TypedExpr {
@@ -1902,11 +1949,14 @@ impl LowerCtx {
             if let Some(builtin_val) = self.lower_hs_builtin_value(&raw, env) {
                 return Ok(builtin_val);
             }
-            if raw.starts_with(|c: char| c.is_ascii_uppercase()) {
+            if is_ctor_name(&raw) {
                 let tag = self.register_ctor(&raw, 0);
                 return Ok(TypedExpr::scalar(make_con(tag, raw, Vec::new())));
             }
-            return Ok(TypedExpr::scalar(var(clean_hs_sym(&raw))));
+            return Ok(match self.imported_sym(&raw) {
+                Some(sym) => TypedExpr::scalar(var(sym)),
+                None => self.unresolved(&raw),
+            });
         }
         Ok(TypedExpr::scalar(unit()))
     }
@@ -4809,6 +4859,178 @@ fn clean_hs_sym(s: &str) -> String {
     } else {
         out
     }
+}
+
+/// Names that `import`s of user modules (not the standard library) bring into scope.
+#[derive(Debug, Clone, Default)]
+struct UserImports {
+    /// Some user module is imported unqualified without an import list (or with `hiding`).
+    open: bool,
+    /// Names listed in unqualified import lists of user modules.
+    names: BTreeSet<String>,
+    /// Module names and `as` aliases of user modules, for qualified names.
+    qualifiers: BTreeSet<String>,
+    /// Base names of user-module qualified names whose qualifier `resolve_qual` dropped
+    /// (ADR 0048), so that `L.f` still resolves once it reaches `resolve` as `f`.
+    via_qualifier: BTreeSet<String>,
+}
+
+impl UserImports {
+    fn collect(top_decls: &[&CstNode]) -> Self {
+        top_decls
+            .iter()
+            .filter_map(|td| td.child_rule("ImportDecl"))
+            .fold(Self::default(), |acc, imp| acc.with_import(imp))
+    }
+
+    fn with_import(mut self, imp: &CstNode) -> Self {
+        let mods: Vec<String> = imp
+            .child_rules("ModId")
+            .iter()
+            .map(|m| m.collect_text().trim().to_owned())
+            .collect();
+        let Some(module) = mods.first().filter(|m| !is_library_module(m)) else {
+            return self;
+        };
+        self.qualifiers
+            .insert(mods.get(1).unwrap_or(module).clone());
+        if imp.has_token("qualified") {
+            return self;
+        }
+        match imp.child_rule("ImportSpec") {
+            Some(spec) if !spec.has_token("hiding") => {
+                self.names
+                    .extend(spec.child_rules("ImportItem").iter().filter_map(|it| {
+                        it.child_rule("Name")
+                            .map(|n| strip_parens(&n.collect_text()))
+                    }));
+            }
+            _ => self.open = true,
+        }
+        self
+    }
+
+    /// The unqualified name to call if `raw` comes from a user module import.
+    fn resolve(&self, raw: &str) -> Option<String> {
+        match split_qualified(raw) {
+            Some((q, base)) => self.qualifiers.contains(q).then(|| base.to_owned()),
+            None => (self.open || self.names.contains(raw) || self.via_qualifier.contains(raw))
+                .then(|| raw.to_owned()),
+        }
+    }
+}
+
+/// A builtin applied to an argument shape that its lowering would turn into a wrong value.
+/// Only shapes the untyped lowering can see (string and floating-point values) are caught.
+fn unsupported_builtin_arg(raw: &str, args: &[TypedExpr]) -> Option<String> {
+    let list_positions: &[usize] = match raw {
+        "length" | "sum" | "head" | "tail" | "null" | "reverse" => &[0],
+        "take" | "drop" | "map" | "filter" => &[1],
+        "foldr" | "foldl" | "foldl'" => &[2],
+        "zip" => &[0, 1],
+        "zipWith" => &[1, 2],
+        _ => &[],
+    };
+    let shown: &[usize] = match raw {
+        "show" | "print" => &[0],
+        _ => &[],
+    };
+    let shape = |a: &TypedExpr| {
+        if a.is_str {
+            Some("String")
+        } else if a.is_float {
+            Some("Double")
+        } else {
+            None
+        }
+    };
+    list_positions
+        .iter()
+        .chain(shown)
+        .filter_map(|&i| args.get(i).and_then(shape))
+        .next()
+        .map(|what| format!("unsupported argument for '{raw}': {what} (ADR 0049)"))
+}
+
+/// Modules that `mimoid-hs` provides through builtin name matching, not through user sources.
+fn is_library_module(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "Data.", "Control.", "System.", "GHC.", "Text.", "Unsafe.", "Debug.", "Foreign.",
+    ];
+    name == "Prelude" || name == "Numeric" || PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
+/// Split `M.f` or `Data.Map.lookup` into the qualifier and the base name.
+/// Operators such as `.` and `.&.` are not qualified names.
+fn split_qualified(raw: &str) -> Option<(&str, &str)> {
+    let is_conid = |seg: &str| {
+        seg.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+            && seg
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+    };
+    raw.char_indices()
+        .filter(|&(_, c)| c == '.')
+        .map(|(i, _)| (&raw[..i], &raw[i + 1..]))
+        .rfind(|(q, base)| !base.is_empty() && q.split('.').all(is_conid))
+}
+
+/// The unqualified part of a possibly qualified name.
+fn base_name(raw: &str) -> &str {
+    split_qualified(raw).map_or(raw, |(_, b)| b)
+}
+
+fn is_ctor_name(raw: &str) -> bool {
+    base_name(raw).starts_with(|c: char| c.is_ascii_uppercase())
+}
+
+fn strip_parens(text: &str) -> String {
+    let t = text.trim();
+    t.strip_prefix('(')
+        .and_then(|s| s.strip_suffix(')'))
+        .map_or(t, str::trim)
+        .to_owned()
+}
+
+/// ADR 0049 I4: names starting with `prim'` are reserved for the base library.
+fn check_reserved_names(blk: &CstNode) -> Result<(), String> {
+    let names_in = |nodes: Vec<&CstNode>| -> Vec<String> {
+        nodes
+            .into_iter()
+            .flat_map(|n| n.find_all("QName"))
+            .map(clean_hs_name)
+            .collect()
+    };
+    let sig_names = nested_rules(blk, "TypeSig")
+        .into_iter()
+        .flat_map(|ts| ts.child_rules("VarName"))
+        .map(clean_hs_name);
+    let lhs = nested_rules(blk, "FunBind")
+        .into_iter()
+        .filter_map(|fb| fb.child_rule("FunBindAt")?.child_rule("LhsExpr"))
+        .collect();
+    let binds = nested_rules(blk, "PatBindStmt")
+        .into_iter()
+        .filter_map(|pb| pb.child_rule("Expr"))
+        .collect();
+    sig_names
+        .chain(names_in(lhs))
+        .chain(names_in(nested_rules(blk, "LamPat")))
+        .chain(names_in(binds))
+        .find(|n| base_name(n).starts_with("prim'"))
+        .map_or(Ok(()), |n| {
+            Err(format!(
+                "reserved name '{n}': names starting with prim' are reserved for the base library"
+            ))
+        })
+}
+
+/// All descendant rules of `kind`, including ones nested inside a match.
+fn nested_rules<'a>(node: &'a CstNode, kind: &str) -> Vec<&'a CstNode> {
+    let own = (!node.is_token && node.kind == kind).then_some(node);
+    own.into_iter()
+        .chain(node.children.iter().flat_map(|c| nested_rules(c, kind)))
+        .collect()
 }
 
 fn clean_hs_name(qn: &CstNode) -> String {
