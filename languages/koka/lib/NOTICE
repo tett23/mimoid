@@ -1,0 +1,14 @@
+The Koka sources under std/ in this directory are copied, unmodified, from the
+Koka repository (https://github.com/koka-lang/koka), directory lib/std, at
+commit 6ae33558b7e2d92d7f2799b02a5c0f6daa84f616.
+
+Copyright 2012-2024, Microsoft Research, Daan Leijen.
+
+They are distributed under the Apache License, Version 2.0, whose text is in
+the LICENSE file of this directory (copied from the same commit). mimoid-koka
+embeds these sources in its executable and compiles them as the Koka standard
+library (docs/adr/0058-koka-standard-library-from-source-and-top-level-values.md).
+
+Not copied: std/time/timezone.kk and std/time/ut1.kk (the Koka frontend of
+mimoid does not parse them), and the modules outside std/core, std/num,
+std/os, std/data, std/time and std/text/parse.

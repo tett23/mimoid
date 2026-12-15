@@ -7,3 +7,4 @@ pub mod harness;
 pub mod ir;
 pub mod names;
 pub mod peghs;
+pub mod types;

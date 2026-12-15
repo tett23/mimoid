@@ -85,10 +85,13 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 
 /// The Scala 3 frontend for the two-phase CLI driver (ADR 0052).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
-    parse,
-    collect_interface,
-    compile_source,
+    parse: |src| parse(&src.text),
+    collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
+    compile_source: |src, cst, idx, is_entry, env| {
+        compile_source(&src.path, cst, idx, is_entry, env)
+    },
     dump_cst,
+    compile_library: None,
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
@@ -215,7 +218,7 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
         };
         let public = !is_private(stat);
         if let Some(dd) = def.child_rule("DefDef") {
-            names.extend(def_export(module, dd, public));
+            names.extend(def_export(module, dd, public).into_iter().flatten());
         } else if let Some(tmpl) = def.child_rule("TmplDef") {
             collect_tmpl(module, tmpl, public, &mut names, out);
         }
@@ -296,7 +299,7 @@ fn collect_object(
         };
         let public = !is_private(ts);
         if let Some(dd) = def.child_rule("DefDef") {
-            names.extend(def_export(&path, dd, public));
+            names.extend(def_export(&path, dd, public).into_iter().flatten());
         } else if let Some(tmpl) = def.child_rule("TmplDef") {
             collect_tmpl(&path, tmpl, public, &mut names, out);
         }
@@ -304,20 +307,128 @@ fn collect_object(
     out.push((path, names));
 }
 
-fn def_export(module: &ModulePath, dd: &CstNode, public: bool) -> Option<ExportedName> {
+/// The name of a `def`, and for a `def` with parameters a hidden name that carries the
+/// sizes of its parameter lists to the other files (ADR 0063).
+fn def_export(module: &ModulePath, dd: &CstNode, public: bool) -> Option<Vec<ExportedName>> {
     let name = dd.child_rule("Id").map(node_id_text)?;
-    let kind = match dd.child_rule("DefParamClauses") {
+    let symbol = qualified_symbol(module, &name);
+    let params = dd.child_rule("DefParamClauses");
+    let lists = params.map(|p| ExportedName {
+        name: format!(
+            "{LISTS_PREFIX}{}:{name}",
+            clause_sizes(p)
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        symbol: symbol.clone(),
+        kind: NameKind::Value,
+        public: false,
+    });
+    let kind = match params {
         Some(p) => NameKind::Function {
             arity: extract_def_params(p).len(),
         },
         None => NameKind::Value,
     };
-    Some(ExportedName {
-        symbol: qualified_symbol(module, &name),
-        name,
-        kind,
-        public,
-    })
+    Some(
+        std::iter::once(ExportedName {
+            symbol,
+            name,
+            kind,
+            public,
+        })
+        .chain(lists)
+        .collect(),
+    )
+}
+
+/// The prefix of the hidden names that carry the parameter lists of a `def` (ADR 0063):
+/// `%lists:<size>,<size>,...:<name>`.
+const LISTS_PREFIX: &str = "%lists:";
+
+/// The parameter lists of the `def`s of all inputs, by symbol (ADR 0063).
+fn env_param_lists(env: &NameEnv) -> BTreeMap<String, Vec<usize>> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| {
+            let (sizes, _) = n.name.strip_prefix(LISTS_PREFIX)?.split_once(':')?;
+            let sizes = sizes
+                .split(',')
+                .filter(|t| !t.is_empty())
+                .map(str::parse)
+                .collect::<Result<Vec<usize>, _>>()
+                .ok()?;
+            Some((n.symbol.clone(), sizes))
+        })
+        .collect()
+}
+
+/// The number of parameters in each parameter list of `DefParamClauses`.
+fn clause_sizes(p: &CstNode) -> Vec<usize> {
+    p.child_rules("DefTermClause")
+        .into_iter()
+        .map(|c| c.find_all("DefTermParam").len())
+        .collect()
+}
+
+/// The parameter lists of the `def`s among the top statements `stats` of `module`, and of
+/// the modules nested in them, by symbol (ADR 0063). It walks the statements as
+/// [`collect_stats`] does.
+fn collect_param_lists(
+    module: &ModulePath,
+    stats: &[&CstNode],
+    out: &mut BTreeMap<String, Vec<usize>>,
+) {
+    for stat in stats {
+        if let Some(pkg) = stat.child_rule("Packaging") {
+            if let Some(obj) = pkg.child_rule("ObjectDef") {
+                object_param_lists(module, obj, out);
+            } else if let Some((path, body)) = packaging_block(module, pkg) {
+                collect_param_lists(&path, &body, out);
+            }
+        } else if let Some(def) = stat.child_rule("Def") {
+            def_param_lists(module, def, out);
+        }
+    }
+}
+
+fn object_param_lists(module: &ModulePath, obj: &CstNode, out: &mut BTreeMap<String, Vec<usize>>) {
+    let Some(name) = obj.child_rule("Id").map(node_id_text) else {
+        return;
+    };
+    let path = module.child(&name);
+    for ts in template_stats(obj) {
+        if let Some(def) = ts.child_rule("Def") {
+            def_param_lists(&path, def, out);
+        }
+    }
+}
+
+fn def_param_lists(module: &ModulePath, def: &CstNode, out: &mut BTreeMap<String, Vec<usize>>) {
+    if let Some(dd) = def.child_rule("DefDef") {
+        if let Some(name) = dd.child_rule("Id").map(node_id_text)
+            && let Some(p) = dd.child_rule("DefParamClauses")
+        {
+            out.insert(qualified_symbol(module, &name), clause_sizes(p));
+        }
+    } else if let Some(obj) = def
+        .child_rule("TmplDef")
+        .and_then(|t| t.child_rule("ObjectDef"))
+    {
+        object_param_lists(module, obj, out);
+    }
+}
+
+/// Error message for a CST node that the lowering of an expression does not know (ADR 0063):
+/// `<line>:<column>: unsupported expression `<rule>``. The CLI prefixes it with `<file>:`.
+fn unsupported_expression(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported expression `{}`",
+        node.span.start.line, node.span.start.column, node.kind
+    )
 }
 
 fn ctor_export(name: String, symbol: String, arity: usize, public: bool) -> ExportedName {
@@ -535,6 +646,11 @@ struct LowerCtx {
     /// The name generators of the modules lowered so far, by module path.
     fresh_by_module: BTreeMap<ModulePath, Fresh>,
     arm: Rc<ArmState>,
+    /// The number of parameters in each parameter list of the `def`s of this file, by
+    /// symbol (ADR 0063).
+    param_lists: Rc<BTreeMap<String, Vec<usize>>>,
+    /// The parameter lists of the local `def`s, by lifted symbol (ADR 0063).
+    local_param_lists: BTreeMap<String, Vec<usize>>,
 }
 
 impl LowerCtx {
@@ -563,6 +679,8 @@ impl LowerCtx {
             imports: Vec::new(),
             fresh_by_module: BTreeMap::new(),
             arm: Rc::new(ArmState::default()),
+            param_lists: Rc::new(BTreeMap::new()),
+            local_param_lists: BTreeMap::new(),
         }
     }
 
@@ -583,6 +701,8 @@ impl LowerCtx {
             imports: self.imports.clone(),
             fresh_by_module: BTreeMap::new(),
             arm: self.arm.clone(),
+            param_lists: self.param_lists.clone(),
+            local_param_lists: self.local_param_lists.clone(),
         }
     }
 
@@ -643,6 +763,9 @@ impl LowerCtx {
     fn lower_compilation_unit(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
         let stats = top_stats(root);
         let package = package_path(&stats);
+        let mut lists = env_param_lists(&self.env);
+        collect_param_lists(&package, &stats, &mut lists);
+        self.param_lists = Rc::new(lists);
         for (path, names) in interface_modules(root) {
             self.file_names
                 .entry(path)
@@ -1390,6 +1513,10 @@ impl LowerCtx {
                     .map(node_id_text)
                     .ok_or("local def missing Id")?;
                 let lifted_sym = self.fresh.fresh(&clean_sym(&raw_name));
+                if let Some(p) = dd.child_rule("DefParamClauses") {
+                    self.local_param_lists
+                        .insert(lifted_sym.clone(), clause_sizes(p));
+                }
                 let params_info = dd
                     .child_rule("DefParamClauses")
                     .map(extract_def_params)
@@ -1919,7 +2046,15 @@ impl LowerCtx {
             && let Some(id) = sr.child_rule("Id").map(node_id_text)
         {
             if let Some(b) = env.get(&id) {
-                cur = Some(self.eval_binding(b));
+                // A local `def` called with its parameter lists is a call of the lifted
+                // function, not of a closure (ADR 0063).
+                if matches!(b, Binding::LocalFn { .. })
+                    && tails[0].child_rule("ArgumentExprs").is_some()
+                {
+                    base_name_parts = Some(vec![id]);
+                } else {
+                    cur = Some(self.eval_binding(b));
+                }
             } else if id != "Nil"
                 && id != "None"
                 && (tails[0].child_rule("ArgumentExprs").is_some()
@@ -1984,9 +2119,30 @@ impl LowerCtx {
             }
 
             if let Some(args_n) = t.child_rule("ArgumentExprs") {
-                let args = self.extract_arg_exprs(args_n, env, scope)?;
+                let mut args = self.extract_arg_exprs(args_n, env, scope)?;
                 if let Some(parts) = base_name_parts.take() {
-                    cur = Some(self.lower_path_call(&parts, args, env, se0)?);
+                    // A `def` with several parameter lists takes the lists that follow as
+                    // one call; with fewer lists, it is a function of the others (ADR 0063).
+                    let shape = self.callee_shape(&parts, env, se0)?;
+                    if let Some((arity, _)) = shape {
+                        while args.len() < arity
+                            && let Some(next) =
+                                tails.get(i + 1).and_then(|n| n.child_rule("ArgumentExprs"))
+                        {
+                            args.extend(self.extract_arg_exprs(next, env, scope)?);
+                            i += 1;
+                        }
+                    }
+                    cur = Some(match shape {
+                        Some((arity, lists)) if args.len() < arity => {
+                            // Without the sizes of the lists, the closure could take the
+                            // wrong arguments: an error, not a guess.
+                            let rest = remaining_lists(lists.as_deref(), args.len(), arity)
+                                .ok_or_else(|| unsupported_expression(t))?;
+                            self.lower_partial_call(&parts, args, &rest, env, scope, se0)?
+                        }
+                        _ => self.lower_path_call(&parts, args, env, se0)?,
+                    });
                 } else if let Some(se0_sr) = se0.child_rule("SimpleRef")
                     && tails.len() == 1
                     && let Some(id_n) = se0_sr.child_rule("Id")
@@ -2077,17 +2233,7 @@ impl LowerCtx {
         }
 
         if let Some(be) = se0.child_rule("BlockExpr") {
-            if let Some(cc) = be.child_rule("CaseClauses") {
-                return self.lower_case_clauses_fn(cc, env, scope);
-            }
-            if let Some(bb) = be.child_rule("BraceBlock") {
-                if let Some(bs) = bb.child_rule("BraceStats")
-                    && let Some(blk) = bs.child_rule("Block")
-                {
-                    return self.lower_block(blk, env, scope);
-                }
-                return Ok(TypedExpr::scalar(unit()));
-            }
+            return self.lower_block_expr(be, env, scope);
         }
 
         if let Some(lit) = se0.child_rule("Literal") {
@@ -2165,6 +2311,82 @@ impl LowerCtx {
 
     /// A call of a (possibly qualified) name (ADR 0052): locals, then the resolved
     /// definition, then the builtins. A name found nowhere is an error.
+    /// The number of parameters of the `def` that `parts` names, with its parameter lists
+    /// when this file defines it (ADR 0063). `None` for a local name and for anything but a
+    /// `def` with parameters.
+    fn callee_shape(
+        &self,
+        parts: &[String],
+        env: &BTreeMap<String, Binding>,
+        node: &CstNode,
+    ) -> Result<Option<CalleeShape>, String> {
+        if let [raw] = parts
+            && let Some(b) = env.get(raw)
+        {
+            return Ok(match b {
+                Binding::LocalFn { sym, .. } => self.local_param_lists.get(sym).and_then(|lists| {
+                    let arity: usize = lists.iter().sum();
+                    (arity > 0).then(|| (arity, Some(lists.clone())))
+                }),
+                _ => None,
+            });
+        }
+        let found = match parts {
+            [raw] => self.resolve_name(raw, any_kind, node)?,
+            _ => self
+                .resolve_qualified(parts, any_kind)
+                .filter(|(_, used)| *used == parts.len())
+                .map(|(n, _)| n),
+        };
+        Ok(found.and_then(|n| match n.kind {
+            NameKind::Function { arity } if arity > 0 => {
+                Some((arity, self.param_lists.get(&n.symbol).cloned()))
+            }
+            _ => None,
+        }))
+    }
+
+    /// A call of `parts` with the first parameter lists only (ADR 0063): a closure that
+    /// takes the next list and returns the closure of the list after it, and so on. The
+    /// given arguments are evaluated once, before the closure is made.
+    fn lower_partial_call(
+        &mut self,
+        parts: &[String],
+        args: Vec<TypedExpr>,
+        rest: &[usize],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        node: &CstNode,
+    ) -> Result<TypedExpr, String> {
+        let mut inner_scope = scope.clone();
+        let mut lets = Vec::with_capacity(args.len());
+        let mut call_args = Vec::new();
+        for a in args {
+            let v = self.fresh.fresh("_pa");
+            inner_scope.insert(v.clone());
+            call_args.push(TypedExpr { expr: var(&v), ..a });
+            lets.push((v, a.expr));
+        }
+        let mut list_params = Vec::with_capacity(rest.len());
+        let mut scopes = Vec::with_capacity(rest.len());
+        for &size in rest {
+            scopes.push(inner_scope.clone());
+            let ps: Vec<String> = (0..size).map(|_| self.fresh.fresh("_pp")).collect();
+            inner_scope.extend(ps.iter().cloned());
+            call_args.extend(ps.iter().map(|p| TypedExpr::scalar(var(p))));
+            list_params.push(ps);
+        }
+        let mut body = self.lower_path_call(parts, call_args, env, node)?.expr;
+        for (ps, sc) in list_params.into_iter().zip(scopes).rev() {
+            body = self.lift_closure(ps, body, &sc);
+        }
+        Ok(TypedExpr::scalar(
+            lets.into_iter()
+                .rev()
+                .fold(body, |acc, (v, e)| let_in(v, e, acc)),
+        ))
+    }
+
     fn lower_path_call(
         &mut self,
         parts: &[String],
@@ -2440,10 +2662,62 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<Vec<TypedExpr>, String> {
-        if let Some(pa) = args_node.child_rule("ParArgumentExprs") {
-            return self.extract_parens_exprs(pa, env, scope);
+        // Every kind of argument list is lowered: an unknown node is an error (ADR 0063).
+        match args_node.children.iter().find(|c| !c.is_token) {
+            Some(pa) if pa.kind == "ParArgumentExprs" => self.extract_parens_exprs(pa, env, scope),
+            Some(be) if be.kind == "BlockExpr" => Ok(vec![self.lower_block_expr(be, env, scope)?]),
+            Some(other) => Err(unsupported_expression(other)),
+            None => Ok(Vec::new()),
         }
-        Ok(Vec::new())
+    }
+
+    /// `{ case ... }`, `{ x => ... }` or `{ stats }` (ADR 0063: the lambda of a block
+    /// argument takes its parameters).
+    fn lower_block_expr(
+        &mut self,
+        be: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        if let Some(cc) = be.child_rule("CaseClauses") {
+            return self.lower_case_clauses_fn(cc, env, scope);
+        }
+        let Some(bb) = be.child_rule("BraceBlock") else {
+            return Ok(TypedExpr::scalar(unit()));
+        };
+        let blk = bb
+            .child_rule("BraceStats")
+            .and_then(|bs| bs.child_rule("Block"));
+        let Some(ls) = bb.child_rule("LambdaStart") else {
+            return match blk {
+                Some(blk) => self.lower_block(blk, env, scope),
+                None => Ok(TypedExpr::scalar(unit())),
+            };
+        };
+        let Some(fp) = ls.child_rule("FunParams") else {
+            return Err(unsupported_expression(ls));
+        };
+        let mut env2 = env.clone();
+        let mut scope2 = scope.clone();
+        let mut pvars = Vec::new();
+        for p in extract_fun_param_names(fp) {
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&p)));
+            env2.insert(
+                p,
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float: false,
+                    is_array: false,
+                },
+            );
+            scope2.insert(pv.clone());
+            pvars.push(pv);
+        }
+        let body = match blk {
+            Some(blk) => self.lower_block(blk, &env2, &scope2)?.expr,
+            None => unit(),
+        };
+        Ok(TypedExpr::scalar(self.lift_closure(pvars, body, scope)))
     }
 
     fn extract_parens_exprs(
@@ -3117,6 +3391,26 @@ fn extract_cls_param_names(cc: &CstNode) -> Vec<String> {
         }
     }
     names
+}
+
+/// The number of parameters of a `def`, and the size of each of its parameter lists when
+/// they are known (ADR 0063).
+type CalleeShape = (usize, Option<Vec<usize>>);
+
+/// The sizes of the parameter lists that a call with `given` arguments leaves (ADR 0063):
+/// the lists after those the arguments fill. `None` when the lists are not known, or the
+/// arguments end inside a list.
+fn remaining_lists(lists: Option<&[usize]>, given: usize, arity: usize) -> Option<Vec<usize>> {
+    let mut filled = 0;
+    let rest: Vec<usize> = lists?
+        .iter()
+        .copied()
+        .filter(|&n| {
+            filled += n;
+            filled > given
+        })
+        .collect();
+    (rest.iter().sum::<usize>() + given == arity).then_some(rest)
 }
 
 fn extract_def_params(dpc: &CstNode) -> Vec<(String, bool, bool)> {

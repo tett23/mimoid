@@ -396,11 +396,13 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "val answer = 42\n\nfun main()\n  println(1)\n";
+// ADR 0058 lowers a top-level `val`; the tests that reported one now report an `extern
+// import`, which stays an unsupported declaration (ADR 0058 `A2`).
+const ADR0051_A2_SRC: &str = "extern import\n  c file \"answer.h\"\n\nfun main()\n  println(1)\n";
 
 #[test]
 fn adr0051_i1_top_val_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 5, "ValDecl");
+    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "ExternDecl");
 }
 
 #[test]
@@ -416,10 +418,10 @@ fn adr0051_i1_extern_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "fun f(x : int) : int\n  x\n\nval answer = 42\n",
+        "fun f(x : int) : int\n  x\n\nextern import\n  c file \"answer.h\"\n",
         4,
-        5,
-        "ValDecl",
+        1,
+        "ExternDecl",
     );
 }
 
@@ -514,14 +516,14 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "val a = 1\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n",
+        "extern import\n  c file \"a.h\"\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n",
         1,
-        5,
-        "ValDecl",
+        1,
+        "ExternDecl",
     );
     adr0051_assert_unsupported(
-        "extern myputs(s : string) : console ()\n  c \"puts\"\n\nval a = 1\n",
-        1,
+        "fun g(x : int) : int\n  x\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n\nextern import\n  c file \"a.h\"\n",
+        4,
         1,
         "ExternDecl",
     );
@@ -545,7 +547,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("ValDecl"),
+        stdout.contains("=== CST") && stdout.contains("ExternDecl"),
         "stdout: {stdout}"
     );
 }
@@ -567,7 +569,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "koka: {}:1:5: unsupported declaration `ValDecl`",
+        "koka: {}:1:1: unsupported declaration `ExternDecl`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -794,10 +796,11 @@ fn adr0052_i3_standard_library_imports_are_skipped_but_not_guessed() {
         )],
         "2\n",
     );
+    // ADR 0058 embeds `std/num/float64`; `std/text/regex` stays a skipped import.
     adr0052_assert_error(
         &[(
             "main.kk",
-            "import std/num/float64\n\nfun main()\n  println(cos(0.0).int)\n",
+            "import std/text/regex\n\nfun main()\n  println(cos(0.0).int)\n",
         )],
         "main.kk:4:11: unresolved name `cos`",
     );
@@ -969,5 +972,287 @@ fn adr0052_i7_non_pub_names_are_not_visible_to_other_modules() {
             ("util.kk", util),
         ],
         "main.kk:4:9: unresolved name `T`",
+    );
+}
+
+// ADR 0061: overloads and implicit parameters are selected by type.
+
+const ADR0061_TAGS: &str =
+    "fun int/tag(x : int) : string { \"i\" }\nfun bool/tag(b : bool) : string { \"b\" }\n";
+
+#[test]
+fn adr0061_i1_locally_qualified_overload_is_selected_by_argument_type() {
+    let main = format!("{ADR0061_TAGS}\nfun main()\n  println(tag(1) ++ tag(True))\n");
+    assert_program_prints(&[("main.kk", &main)], "ib\n");
+}
+
+#[test]
+fn adr0061_i2_two_fitting_overloads_are_ambiguous() {
+    adr0052_assert_error(
+        &[
+            (
+                "main.kk",
+                "import a\nimport b\n\nfun main()\n  println(f(1))\n",
+            ),
+            ("a.kk", "pub fun f(x : int) : int\n  x + 1\n"),
+            ("b.kk", "pub fun f(y : int) : int\n  y * 2\n"),
+        ],
+        "main.kk:5:11: ambiguous name `f`",
+    );
+}
+
+#[test]
+fn adr0061_i2_no_fitting_overload_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "fun f(x : int) : int\n  x + 1\n\nfun main()\n  println(f(\"a\"))\n",
+        )],
+        "main.kk:5:11: no overload of `f` for `(string) -> _`",
+    );
+}
+
+#[test]
+fn adr0061_i3_implicit_tag_is_selected_by_element_type() {
+    let main = format!(
+        "{ADR0061_TAGS}fun first-tag(xs : list<a>, ?tag : a -> string) : string {{ match xs {{ Cons(x, _) -> tag(x); Nil -> \"\" }} }}\n\nfun main()\n  println([1,2].first-tag ++ [True].first-tag)\n"
+    );
+    assert_program_prints(&[("main.kk", &main)], "ib\n");
+}
+
+#[test]
+fn adr0061_i4_dot_selection_selects_like_a_call() {
+    let main = format!(
+        "{ADR0061_TAGS}\nfun main()\n  println(1.tag ++ tag(1) ++ True.tag ++ tag(True))\n"
+    );
+    assert_program_prints(&[("main.kk", &main)], "iibb\n");
+}
+
+#[test]
+fn adr0061_i5_qualified_name_selects_only_its_qualifier() {
+    adr0052_assert_error(
+        &[
+            (
+                "main.kk",
+                "import a\nimport b\n\nfun main()\n  println(b/f(1))\n",
+            ),
+            ("a.kk", "pub fun f(x : int) : int { x + 1 }\n"),
+            ("b.kk", "pub fun f(x : string) : int { 0 }\n"),
+        ],
+        "main.kk:5:11: no overload of `b/f` for `(int) -> _`",
+    );
+}
+
+#[test]
+fn adr0061_i3_implicit_arguments_are_selected_recursively() {
+    let main = "fun int/sh(x : int) : string { \"i\" }\nfun list/sh(xs : list<a>, ?sh : a -> string) : string { match xs { Cons(x, _) -> \"[\" ++ sh(x) ++ \"]\"; Nil -> \"[]\" } }\n\nfun main()\n  println(sh([[1]]) ++ sh(2) ++ [3].sh(?sh = int/sh))\n";
+    assert_program_prints(&[("main.kk", main)], "[[i]]i[i]\n");
+}
+
+#[test]
+fn adr0061_i3_implicit_selection_stops_at_the_depth_limit() {
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "fun loop/f(x : int, ?f : int -> string) : string { f(x) }\n\nfun main()\n  println(f(1))\n",
+        )],
+        "main.kk:4:11: implicit parameter `?f` is nested deeper than 8",
+    );
+}
+
+// ADR 0058: the standard library is compiled from the embedded Koka sources, `extern`s are
+// replaced by mimoid operations, and top-level `val`s are evaluated once at the start.
+
+/// Compile and run `main` natively; return the exit status and the standard output.
+fn adr0058_run_native(inputs: &[(&str, &str)]) -> (bool, String) {
+    let mods = compile_all(inputs).expect("compile program");
+    let linked = mimoid::link_frontend_modules(&mods).expect("link");
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_adr0058_{}_{}",
+        std::process::id(),
+        ADR0058_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let exe = dir.join("main");
+    let target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        mimoid::TargetTriple::Aarch64AppleDarwin
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        mimoid::TargetTriple::Aarch64UnknownLinuxGnu
+    } else {
+        mimoid::TargetTriple::X86_64UnknownLinuxGnu
+    };
+    mimoid_lang_common::cli::compile_to_host_native_exe(&linked, target, true, &exe)
+        .expect("compile native exe");
+    let out = std::process::Command::new(&exe).output().expect("run exe");
+    let _ = std::fs::remove_dir_all(&dir);
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+    )
+}
+
+static ADR0058_SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn adr0058_i1_take_and_show_come_from_std_core() {
+    assert_program_prints(
+        &[("main.kk", "fun main()\n  [1,2,3].take(2).show.println\n")],
+        "[1,2]\n",
+    );
+}
+
+#[test]
+fn adr0058_i1_finally_runs_after_the_action() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "fun main()\n  finally({ println(\"b\") }) { println(\"a\") }\n",
+        )],
+        "a\nb\n",
+    );
+}
+
+#[test]
+fn adr0058_i2_int64_addition_overflow_wraps_like_koka_c() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "import std/num/int64\n\nfun main()\n  println((9223372036854775807.int64 + 1.int64).show)\n",
+        )],
+        "-9223372036854775808\n",
+    );
+}
+
+#[test]
+fn adr0058_i2_int_beyond_2_pow_4096_stops_with_numeric_overflow() {
+    let (ok, out) = adr0058_run_native(&[(
+        "main.kk",
+        // A literal beyond 64 bits makes the integer exact (`docs/specifications.md`).
+        "fun dbl(x : int, i : int) : int\n  if i == 0 then x else dbl(x * 2, i - 1)\n\nfun main()\n  println(\"a\")\n  if dbl(18446744073709551616, 4097) > 0 then println(\"b\")\n",
+    )]);
+    assert!(
+        !out.contains('b'),
+        "must stop before `b`: ok={ok} out={out:?}"
+    );
+}
+
+#[test]
+fn adr0058_i2_tabled_operations_match_koka_c_at_the_boundaries() {
+    // Each line is the result of the Koka C implementation (`kk_*` of koka-lang/koka 6ae3355).
+    let main = r#"import std/num/int64
+import std/num/int32
+import std/num/float64
+
+fun main()
+  println(abs(0).show ++ " " ++ abs(-5).show ++ " " ++ pow(2, 10).show ++ " " ++ pow(-3, 3).show)
+  println(divmod(-7, 2).fst.show ++ " " ++ divmod(-7, 2).snd.show ++ " " ++ divmod(7, -2).fst.show)
+  println(is-odd(-3).show ++ " " ++ is-zero(0).show ++ " " ++ (-12).count-digits.show)
+  println((0.int64 - 1.int64).show ++ " " ++ (9223372036854775807.int64 * 2.int64).show)
+  println((2147483647.int32 + 1.int32).show ++ " " ++ 10000000000.int32.show)
+  println(sqrt(81.0).int.show ++ " " ++ floor(-1.5).int.show ++ " " ++ ceiling(-1.5).int.show ++ " " ++ round(2.5).int.show ++ " " ++ abs(-2.0).int.show)
+  println("abc".count.show ++ " " ++ "".count.show ++ " " ++ "ab".vector.length.show)
+"#;
+    assert_program_prints(
+        &[("main.kk", main)],
+        "0 5 1024 -27\n-4 1 -3\nTrue True 2\n-1 -2\n-2147483648 2147483647\n9 -2 -1 2 2\n3 0 2\n",
+    );
+}
+
+#[test]
+fn adr0058_i3_module_with_an_untabled_extern_loads_when_it_is_not_called() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "import std/num/float64\n\nfun main()\n  println(1)\n",
+        )],
+        "1\n",
+    );
+}
+
+#[test]
+fn adr0058_i3_call_of_an_untabled_extern_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "import std/num/float64\n\nfun main()\n  println(cos(0.0).int)\n",
+        )],
+        "main.kk:4:11: unsupported extern `cos`",
+    );
+}
+
+#[test]
+fn adr0058_i4_input_module_shadows_the_embedded_one() {
+    let list = "module std/core/list\n\npub fun take(xs : list<int>, n : int) : int\n  42\n";
+    assert_program_prints(
+        &[
+            ("main.kk", "fun main()\n  println(take([1,2,3], 2))\n"),
+            ("list.kk", list),
+        ],
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0058_i5_top_level_val_is_evaluated_once_before_main() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "import std/core/unsafe\n\nval c = unsafe-total { println(\"x\"); 1 }\n\nfun main()\n  println(\"m\")\n  println(c + c)\n",
+        )],
+        "x\nm\n2\n",
+    );
+}
+
+#[test]
+fn adr0058_i5_unused_top_level_val_is_evaluated() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "import std/core/unsafe\n\nval d = unsafe-total { println(\"y\"); 2 }\n\nfun main()\n  println(\"m\")\n",
+        )],
+        "y\nm\n",
+    );
+}
+
+#[test]
+fn adr0058_i6_extern_of_an_input_file_is_unsupported() {
+    adr0051_assert_unsupported(
+        "extern f() : int\n  c \"f\"\n\nfun main()\n  println(1)\n",
+        1,
+        1,
+        "ExternDecl",
+    );
+}
+
+#[test]
+fn adr0058_i5_pure_val_without_main_is_computed_where_read() {
+    // No `main`: no start to evaluate `j` at, but its right-hand side is pure.
+    compile_all(&[(
+        "lib.kk",
+        "val k = 41\nval j = k + 1\n\npub fun get() : int\n  j\n",
+    )])
+    .expect("a pure val is computed where it is read");
+}
+
+#[test]
+fn adr0058_i5_val_with_effects_read_without_main_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "lib.kk",
+            "import std/core/unsafe\n\nval c = unsafe-total { 1 }\n\npub fun get() : int\n  c\n",
+        )],
+        "lib.kk:6:3: unsupported expression `c`",
+    );
+}
+
+#[test]
+fn adr0058_i2_int_division_is_euclidean_like_koka() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "fun main()\n  println((-7) / 2)\n  println((-7) % 2)\n  println(7 / -2)\n  println(7 % -2)\n  println(7 / 0)\n",
+        )],
+        "-4\n1\n-3\n1\n0\n",
     );
 }

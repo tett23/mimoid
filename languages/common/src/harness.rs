@@ -1,6 +1,7 @@
 //! Shared E2E execution helper verifying both Wasm32 (`node`) and native host executables.
 
 use crate::cli::compile_to_host_native_exe;
+use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
     CompileOptions, EmitKind, TargetTriple, compile_frontend_core, link_frontend_modules,
@@ -15,6 +16,36 @@ static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both produce `expected_stdout`.
 pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, false);
+    let wasm_stdout = String::from_utf8(wasm_stdout).expect("utf8 wasm stdout");
+    let native_stdout = String::from_utf8(native_stdout).expect("utf8 native stdout");
+    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
+    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+}
+
+/// Like [`assert_e2e_wasm_and_native`], comparing the raw stdout bytes, which need not be
+/// UTF-8 (ADR 0059).
+pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_stdout: &[u8]) {
+    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, true);
+    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
+    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+}
+
+/// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
+/// writes string bytes as they are instead of decoding them as UTF-8.
+fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
+    // The compiler recurses on deep expressions; give it the stack the CLI gives it.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes))
+            .expect("spawn e2e thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+fn compile_and_run(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
     let linked = if mods.len() == 1 {
         mods[0].clone()
     } else {
@@ -41,6 +72,11 @@ pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: 
     let js_path = tmp.join("run.mjs");
     fs::write(&wasm_path, &wasm_out.artifact).expect("write wasm");
     let wasm_lit = format!("{:?}", wasm_path.to_string_lossy());
+    let decode = if raw_bytes {
+        "new Uint8Array(mem.buffer, p + 16, len).slice()"
+    } else {
+        "dec.decode(new Uint8Array(mem.buffer, p + 16, len))"
+    };
     let js_src = format!(
         r#"import fs from 'node:fs';
 const bytes = fs.readFileSync({wasm_lit});
@@ -51,7 +87,7 @@ function readStr(ptrBig) {{
   if (!p) return "";
   const dv = new DataView(mem.buffer);
   const len = dv.getUint32(p + 8, true);
-  return dec.decode(new Uint8Array(mem.buffer, p + 16, len));
+  return {decode};
 }}
 const imports = {{
   golem_host: {{
@@ -76,7 +112,7 @@ instance.exports['mimoid_entry']();
         "node wasm execution failed: stderr={}",
         String::from_utf8_lossy(&wasm_res.stderr)
     );
-    let wasm_stdout = String::from_utf8(wasm_res.stdout).expect("utf8 wasm stdout");
+    let wasm_stdout = wasm_res.stdout;
 
     let native_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         TargetTriple::Aarch64AppleDarwin
@@ -94,9 +130,85 @@ instance.exports['mimoid_entry']();
         "native execution failed: stderr={}",
         String::from_utf8_lossy(&native_res.stderr)
     );
-    let native_stdout = String::from_utf8(native_res.stdout).expect("utf8 native stdout");
     let _ = fs::remove_dir_all(&tmp);
+    (wasm_stdout, native_res.stdout)
+}
 
-    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
-    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+/// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.
+pub fn raw_string_literals(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("r#") {
+        let after = &rest[at + 1..];
+        let hashes = after.len() - after.trim_start_matches('#').len();
+        let body = &after[hashes..];
+        let Some(body) = body.strip_prefix('"') else {
+            rest = &rest[at + 2..];
+            continue;
+        };
+        let close = format!("\"{}", "#".repeat(hashes));
+        let Some(end) = body.find(&close) else { break };
+        out.push(&body[..end]);
+        rest = &body[end + close.len()..];
+    }
+    out
+}
+
+/// FNV-1a, 64 bits: a stable fingerprint of a source or a CST dump.
+pub fn fnv1a64(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `<source hash> <CST hash>` lines for the raw string literals of `test_file` that parse.
+/// The CST hash covers the whole tree, every rule and token, at any depth.
+pub fn cst_snapshot(parse: fn(&str) -> Result<CstNode, String>, test_file: &str) -> String {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                raw_string_literals(test_file)
+                    .into_iter()
+                    .filter_map(|src| {
+                        parse(src).ok().map(|cst| {
+                            let tree = cst.debug_tree(usize::MAX);
+                            format!("{:016x} {:016x}\n", fnv1a64(src), fnv1a64(&tree))
+                        })
+                    })
+                    .collect()
+            })
+            .expect("spawn cst snapshot thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// ADR 0060 I3: every source recorded in `snapshot` (before a grammar change) is still a raw
+/// string literal of `test_file` and keeps its CST. A source added to `test_file` after the
+/// recording is not in `snapshot` and is not checked; a recorded source that is gone (removed,
+/// or changed, which changes its hash) fails. On a mismatch, the message carries the current
+/// snapshot.
+pub fn assert_cst_snapshot(
+    parse: fn(&str) -> Result<CstNode, String>,
+    test_file: &str,
+    snapshot: &str,
+) {
+    let now = cst_snapshot(parse, test_file);
+    assert!(
+        !snapshot.trim().is_empty(),
+        "empty snapshot; current:\n{now}"
+    );
+    let current: std::collections::BTreeMap<&str, &str> =
+        now.lines().filter_map(|l| l.split_once(' ')).collect();
+    for line in snapshot.lines().filter(|l| !l.trim().is_empty()) {
+        let (src, cst) = line.split_once(' ').unwrap_or((line, ""));
+        match current.get(src) {
+            Some(c) => assert_eq!(
+                *c, cst,
+                "CST snapshot changed for source {src}; current:\n{now}"
+            ),
+            None => panic!("recorded source {src} is no longer in the test file; current:\n{now}"),
+        }
+    }
 }

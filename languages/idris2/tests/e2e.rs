@@ -243,7 +243,9 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "parameters (n : Int)\n  f : Int -> Int\n  f x = x + n\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
+// ADR 0062 lowers `parameters` blocks; a `data` declaration inside one stays unsupported.
+const ADR0051_A2_SRC: &str =
+    "parameters (n : Int)\n  data D = A | B\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
 
 #[test]
 fn adr0051_i1_unsupported_inside_namespace_is_reported() {
@@ -252,22 +254,12 @@ fn adr0051_i1_unsupported_inside_namespace_is_reported() {
 
 #[test]
 fn adr0051_i1_parameters_is_reported() {
-    adr0051_assert_unsupported(
-        "parameters (n : Int)\n  f : Int -> Int\n  f x = x + n\n",
-        1,
-        1,
-        "ParamDecls",
-    );
+    adr0051_assert_unsupported("parameters (n : Int)\n  data D = A | B\n", 2, 3, "DataDecl");
 }
 
 #[test]
 fn adr0051_i1_using_is_reported() {
-    adr0051_assert_unsupported(
-        "using (a : Type)\n  f : a -> a\n  f x = x\n",
-        1,
-        1,
-        "UsingDecls",
-    );
+    adr0051_assert_unsupported("using (a : Type)\n  data D = A | B\n", 2, 3, "DataDecl");
 }
 
 #[test]
@@ -283,9 +275,9 @@ fn adr0051_i1_implementation_is_reported() {
 #[test]
 fn adr0051_i1_interface_default_is_reported() {
     adr0051_assert_unsupported(
-        "interface Sz a where\n  sz : a -> Int\n  sz _ = 0\n",
-        1,
-        1,
+        "parameters (n : Int)\n  interface Sz a b | a where\n    sz : a -> b -> Int\n    sz _ _ = n\n",
+        2,
+        3,
         "IfaceDecl",
     );
 }
@@ -293,7 +285,7 @@ fn adr0051_i1_interface_default_is_reported() {
 #[test]
 fn adr0051_i1_record_is_reported() {
     adr0051_assert_unsupported(
-        "record P where\n  constructor MkP\n  x : Int\n",
+        "record P where\n  constructor MkP\n  {x : Int}\n",
         1,
         1,
         "RecordDecl",
@@ -313,17 +305,17 @@ fn adr0051_i1_transform_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_inside_mutual_is_reported() {
     adr0051_assert_unsupported(
-        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    g : Int\n    g = n\n",
-        4,
-        3,
-        "ParamDecls",
+        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    data D = A\n",
+        5,
+        5,
+        "DataDecl",
     );
 }
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  x : Int\n",
+        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  {x : Int}\n",
         4,
         1,
         "RecordDecl",
@@ -451,10 +443,10 @@ fn adr0051_i3_first_of_two_unsupported_is_reported() {
         "RunElabDecl",
     );
     adr0051_assert_unsupported(
-        "parameters (n : Int)\n  g : Int\n  g = n\n\n%runElab foo\n",
-        1,
-        1,
-        "ParamDecls",
+        "parameters (n : Int)\n  data D = A\n\n%runElab foo\n",
+        2,
+        3,
+        "DataDecl",
     );
 }
 
@@ -498,7 +490,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "idris2: {}:1:1: unsupported declaration `ParamDecls`",
+        "idris2: {}:2:3: unsupported declaration `DataDecl`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -1144,7 +1136,7 @@ fn adr0056_i3_qualified_reference_finds_the_innermost_namespace() {
 #[test]
 fn adr0056_i1_unsupported_declaration_inside_namespace_is_reported() {
     adr0051_assert_unsupported(
-        "namespace N\n  record P where\n    constructor MkP\n    x : Int\n",
+        "namespace N\n  record P where\n    constructor MkP\n    {x : Int}\n",
         2,
         3,
         "RecordDecl",

@@ -5,7 +5,7 @@ use mimoid::frontend_ir::{
     PrimOp,
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
-use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
@@ -103,6 +103,9 @@ pub const STDLIB_MODULES: &[&str] = &[
     "Weak",
 ];
 
+/// The longest `;` sequence that is lowered as one chain of `let`s (ADR 0059).
+const SEQ_CHAIN_MAX: usize = 256;
+
 fn is_stdlib_module(path: &[String]) -> bool {
     path.first()
         .is_some_and(|m| STDLIB_MODULES.contains(&m.as_str()))
@@ -127,10 +130,11 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 
 /// The OCaml frontend for the two-phase CLI driver (ADR 0052).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
-    parse,
-    collect_interface,
-    compile_source,
+    parse: |src| parse(&src.text),
+    collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
+    compile_source: compile_source_text,
     dump_cst,
+    compile_library: None,
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
@@ -242,8 +246,21 @@ pub fn compile_source(
     is_entry: bool,
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
-    let module = module_path_from_path(path);
+    compile_source_text(&SourceText::utf8(path, ""), cst, input_index, is_entry, env)
+}
+
+/// [`compile_source`] for a [`SourceText`]: in a file read as Latin-1, character and string
+/// literals are the original bytes (ADR 0059).
+pub fn compile_source_text(
+    src: &SourceText,
+    cst: &CstNode,
+    input_index: usize,
+    is_entry: bool,
+    env: &NameEnv,
+) -> Result<FrontendCoreModule, String> {
+    let module = module_path_from_path(&src.path);
     let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
+    ctx.latin1 = src.encoding == SourceEncoding::Latin1;
     ctx.lower_implementation(cst, is_entry)?;
     Ok(make_module("ocaml", ctx.ctors, ctx.funcs))
 }
@@ -435,6 +452,8 @@ struct LowerCtx {
     opens: Vec<ModulePath>,
     /// `module U = M` aliases and `let module M = struct .. end` names (-> this module).
     aliases: BTreeMap<String, ModulePath>,
+    /// The file was read as Latin-1: literals are its original bytes (ADR 0059).
+    latin1: bool,
 }
 
 impl LowerCtx {
@@ -464,6 +483,7 @@ impl LowerCtx {
             env,
             opens: Vec::new(),
             aliases: BTreeMap::new(),
+            latin1: false,
         }
     }
 
@@ -484,6 +504,42 @@ impl LowerCtx {
                 self.ctors.register_fixed(name, tag, arity);
             }
         }
+    }
+
+    /// In a file read as Latin-1, a string literal with characters from U+0080 to U+00FF
+    /// is the original bytes (ADR 0059): it is built as a byte string, since a `StrLit`
+    /// holds UTF-8. Character literals already have the code of their byte.
+    fn latin1_literal_bytes(&mut self, te: TypedExpr) -> TypedExpr {
+        let FrontendExpr::StrLit(ref s) = te.expr else {
+            return te;
+        };
+        if !self.latin1 || s.is_ascii() {
+            return te;
+        }
+        let bytes: Vec<u8> = s
+            .chars()
+            .flat_map(|ch| match u8::try_from(u32::from(ch)) {
+                Ok(b) => vec![b],
+                Err(_) => ch.to_string().into_bytes(),
+            })
+            .collect();
+        let buf = self.fresh.fresh("_lb");
+        let body = bytes
+            .iter()
+            .enumerate()
+            .rev()
+            .fold(var(&buf), |body, (i, b)| {
+                let set = prim(
+                    PrimOp::BytesSet,
+                    vec![var(&buf), int(i as i64), int(i64::from(*b))],
+                );
+                let_in(self.fresh.fresh("_lbs"), set, body)
+            });
+        TypedExpr::scalar(let_in(
+            buf,
+            prim(PrimOp::BytesNew, vec![int(bytes.len() as i64)]),
+            body,
+        ))
     }
 
     /// The symbol of a top-level definition of this module (ADR 0052).
@@ -1048,19 +1104,48 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let Some(expr_n) = node.child_rule("Expr") else {
+        let Some(first) = node.child_rule("Expr") else {
             return Ok(TypedExpr::scalar(unit()));
         };
-        let head = self.lower_expr(expr_n, env, scope)?;
-        if let Some(tail_n) = node.child_rule("SeqExpr") {
-            let tmp = self.fresh.fresh("_seq");
-            let tail = self.lower_seq_expr(tail_n, env, scope)?;
-            return Ok(TypedExpr {
-                expr: let_in(tmp, head.expr, tail.expr),
-                is_float: tail.is_float,
-            });
+        // `e1; e2; ..` nests to the right in the CST; walk it without recursion.
+        // Each item's temporary is named right after the item is lowered, as before.
+        let mut heads: Vec<(String, FrontendExpr)> = Vec::new();
+        let mut last = self.lower_expr(first, env, scope)?;
+        let mut cur = node;
+        while let Some(tail) = cur.child_rule("SeqExpr") {
+            heads.push((self.fresh.fresh("_seq"), last.expr));
+            let Some(expr_n) = tail.child_rule("Expr") else {
+                last = TypedExpr::scalar(unit());
+                break;
+            };
+            last = self.lower_expr(expr_n, env, scope)?;
+            cur = tail;
         }
-        Ok(head)
+        Ok(TypedExpr {
+            expr: self.sequence(heads, last.expr),
+            is_float: last.is_float,
+        })
+    }
+
+    /// `let _ = e1 in let _ = e2 in .. last`. More than [`SEQ_CHAIN_MAX`] heads are split in
+    /// halves, `let _ = <first half> in <second half>`, so that the expression depth stays
+    /// within the mcore limit for long sequences (ADR 0059).
+    fn sequence(
+        &mut self,
+        mut heads: Vec<(String, FrontendExpr)>,
+        last: FrontendExpr,
+    ) -> FrontendExpr {
+        if heads.len() > SEQ_CHAIN_MAX {
+            let mut second = heads.split_off(heads.len() / 2);
+            let (mid_name, mid) = second.remove(0);
+            let first_half = self.sequence(heads, mid);
+            let second_half = self.sequence(second, last);
+            return let_in(mid_name, first_half, second_half);
+        }
+        heads
+            .into_iter()
+            .rev()
+            .fold(last, |body, (tmp, head)| let_in(tmp, head, body))
     }
 
     fn lower_expr(
@@ -1603,6 +1688,24 @@ impl LowerCtx {
                 return Ok(Some(TypedExpr::scalar(prim(
                     PrimOp::IntToStr,
                     vec![args[0].expr.clone()],
+                ))));
+            }
+            "print_char" if args.len() == 1 => {
+                // A char is one byte: write it as a one-byte string (ADR 0059).
+                let buf = self.fresh.fresh("_pcb");
+                let set = prim(
+                    PrimOp::BytesSet,
+                    vec![var(&buf), int(0), args[0].expr.clone()],
+                );
+                let body = let_in(
+                    self.fresh.fresh("_pcs"),
+                    set,
+                    let_in(self.fresh.fresh("_pc"), rt_putstr(var(&buf)), unit()),
+                );
+                return Ok(Some(TypedExpr::scalar(let_in(
+                    buf,
+                    prim(PrimOp::BytesNew, vec![int(1)]),
+                    body,
                 ))));
             }
             "print_newline" => {
@@ -2301,7 +2404,8 @@ impl LowerCtx {
         }
         // Constant
         if let Some(c) = sa.child_rule("Constant") {
-            return lower_constant(c);
+            let te = lower_constant(c)?;
+            return Ok(self.latin1_literal_bytes(te));
         }
         // ConstrLongident (0-arg ctor like [], (), Empty, None, Rbset_ml.Empty, true, false)
         if let Some(cl) = sa.child_rule("ConstrLongident") {
