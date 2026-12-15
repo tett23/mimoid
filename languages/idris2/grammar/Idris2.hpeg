@@ -527,7 +527,8 @@ Let(i :: Int) :: ()
 Let <- Kw<'let'> NonEmptyBlock(4) ContKw<'in'>(i) TypeExpr(0, i)
 
 LetBlock(i :: Int) :: ()
-LetBlock <- LetBinder(i)
+# 局所の関数の節の後に、i より右の where が続くときは、節として読む (ADR 0060)。
+LetBlock <- LetBinder(i) !(&{ _col > i } Kw<'where'>)
           / TopDecl(i)
 
 LetBinder(i :: Int) :: ()
