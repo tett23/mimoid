@@ -195,7 +195,7 @@ CLI は、全ての入力を構文解析し、各ファイルの公開の名前�
 修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
 同じ強さで二つのモジュールから持ち込んだ名前を使うと `ambiguous name` のエラーに、どこにも見つからない名前は `` <行>:<列>: unresolved name `<名前>` `` のエラーになり、推測した記号は出さない。
 入力に無いモジュールを `import` や `open` で名指すと `` unknown module `<名前>` `` のエラーになる。
-ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`List`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす。
+ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`List`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka は埋め込んだソースにも無いときだけ）。
 非公開の名前（Scala 3 と F# の `private`、Idris 2 の `export` の無い定義、Koka の `pub` の無い定義）は、ほかのモジュールから見えない。
 
 Koka のフロントエンドは、下ろしの前に式の型を検査し、多重定義と暗黙の引数を型で選ぶ（[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md)）。
@@ -206,7 +206,35 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 修飾した名前は、その修飾子に合うモジュールか修飾子の定義だけから選び、`x.f(...)` と `x.f` は、`f(x, ...)` と `f(x)` と同じに選ぶ。
 呼び出しが `?name : T` の形の引数を与えなければ、呼び出しの位置で見える `name` のうち `T` に合う定義を同じ選び方で選んで渡し、選んだ定義の暗黙の引数も再帰的に選ぶ。
 この再帰は 8 段までで、超えると `` implicit parameter `?<名前>` is nested deeper than 8 `` のエラーになる。
-名前で照合する組み込みの関数（`println`、`show`、`sqrt` など）は、同じ名前の定義が上の順のどこにも見つからないときだけ使う。
+名前で照合する組み込みの関数は、ハンドラーの節の `resume` と `resume-shallow` だけである。
+上の順で同じモジュールに候補があっても、どれも合わなければ、`import` したモジュールの候補からも選ぶ。
+`default/` の修飾子を持つ定義（`default/show/println`）は、ほかに合う候補が無いときだけ選ぶ。
+既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
+関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
+`int`、`float64`、`bool`、`char` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+
+Koka のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ koka-lang/koka `6ae3355` の `lib/std` のソース（`languages/koka/lib/`、Apache License 2.0、`NOTICE`）から下ろす（[ADR 0058](adr/0058-koka-standard-library-from-source-and-top-level-values.md)）。
+埋め込むのは `std/core`、`std/num`、`std/os`、`std/data`、`std/time`（構文解析できない `timezone` と `ut1` を除く）と `std/text/parse` である。
+プログラムは、`std/core` を除く全てのモジュールが暗黙に `import` する `std/core` と、入力が `import` したモジュールを、推移的に得る。
+入力に同じ名前のモジュールがあれば入力を使い、埋め込んだソースにも入力にも無い `std` のモジュールだけを上の決まりで読み飛ばす。
+`pub import` は持ち込んだモジュールの公開の名前を再び公開し、その名前は [ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の多重定義の候補になる。
+ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
+`struct` は頭を大文字にした名前の構築子（`yield-context` は `YieldContext`）を定義し、構築子が一つの型の名前の付いたフィールドは `<型>/<フィールド>` の取り出しの関数になる。
+`std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
+
+埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
+表に無い `extern` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported extern `<名前>` `` のエラーになり、使わなければ下ろせる。
+入力のファイルの `extern` は、下ろせない宣言である。
+`std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろすので、`finally` の `fin` は例外で抜けるときには走らない。
+`std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
+`int` は mimoid の 64 ビットの整数であり、64 ビットを超える整数のリテラルがあるときだけ正確な整数になる。
+`int64` の演算は 64 ビットで、`int32` の演算は 32 ビットで折り返す。
+`float64` の `show` は、整数の値を整数として、ほかの値を有効数字 15 桁までの固定小数点で示す。
+
+最上位の `val x = e` は、引数を持たない関数 `x` として名前を持つ。
+入口（`main`）を持つプログラムでは、入口が `main` の前に、入力の全ての `val` の右辺を、モジュールの依存の順と宣言の順に、ちょうど一度だけ評価する。
+`val` は、入口が置く末尾で再開するハンドラーの操作で読み、入力の関数は外へ公開しない。
+ライブラリの `val` と、入口を持たないプログラムの入力の `val` は、読むたびに右辺を評価する。
 
 OCaml のフロントエンドは、修飾も `open` も無い構築子が上の順で見つからないとき、全ての入力のモジュールに同じ名前の公開の構築子が一つだけあれば、その構築子に解決する（[ADR 0054](adr/0054-ocaml-constructors-from-other-modules-without-qualification.md)）。
 二つ以上あれば `` ambiguous constructor `<名前>` `` のエラーにし、候補のモジュールを名前の順に添える。
