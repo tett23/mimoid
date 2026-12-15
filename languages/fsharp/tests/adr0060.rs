@@ -54,8 +54,11 @@ let main _ =
 fn adr0060_i1_fsharp_active_pattern_name_with_spaces() {
     let spaced = ACTIVE_PATTERN.replace("(|Even|Odd|)", "( |Even|Odd| )");
     parse(&spaced).expect("parse");
-    // The lowering reads both names the same way, so both compile to the same result.
-    assert_eq!(compile(&spaced), compile(ACTIVE_PATTERN));
+    // ADR 0063 (A3): both names print the case that the definition returns.
+    for src in [ACTIVE_PATTERN, spaced.as_str()] {
+        let mods = compile(src).expect("compile");
+        assert_e2e_wasm_and_native(&mods, "odd\n");
+    }
 }
 
 #[test]

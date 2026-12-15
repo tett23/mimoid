@@ -400,6 +400,26 @@ enum Resolved {
     },
 }
 
+/// A case of an active pattern of this module (ADR 0063).
+#[derive(Debug, Clone)]
+struct ActiveCase {
+    /// The symbol of the function that the `let (|A|B|) x = ...` defines.
+    fn_sym: String,
+    /// The parameters of the function; the last is the value that is matched.
+    params: usize,
+    /// The constructor of the case, or `None` for a partial pattern `(|A|_|)`, whose
+    /// function returns `Some` or `None`.
+    ctor: Option<(String, u32, usize)>,
+}
+
+/// The clauses of a match that are compiled together (ADR 0063): ordinary patterns over the
+/// matched value, or the cases of one active pattern over the value its function returns.
+struct ClauseGroup<'a> {
+    /// The function and its arguments before the matched value.
+    active: Option<(String, Vec<FrontendExpr>)>,
+    clauses: Vec<(Pat, &'a CstNode)>,
+}
+
 #[derive(Clone)]
 struct LowerCtx {
     /// Shared with match-arm sub-contexts so that the constructors they register are kept.
@@ -415,6 +435,8 @@ struct LowerCtx {
     fn_ret_float: BTreeMap<String, bool>,
     /// Parameter count for known functions (excluding lifted closure captures)
     fn_arities: BTreeMap<String, usize>,
+    /// The cases of the active patterns of this module, by case name (ADR 0063).
+    active_cases: BTreeMap<String, ActiveCase>,
     module_path: ModulePath,
     input_index: usize,
     /// Top-level functions and values of this module.
@@ -452,6 +474,7 @@ impl LowerCtx {
             field_accessors: BTreeMap::new(),
             fn_ret_float: BTreeMap::new(),
             fn_arities: BTreeMap::new(),
+            active_cases: BTreeMap::new(),
             module_path,
             input_index,
             module_fns: BTreeSet::new(),
@@ -606,11 +629,43 @@ impl LowerCtx {
                             self.module_fns.insert(fname.clone());
                             let sym = self.top_sym(&fname);
                             self.fn_ret_float.insert(sym.clone(), ret_f);
-                            self.fn_arities.insert(sym, params.len());
+                            self.fn_arities.insert(sym.clone(), params.len());
+                            self.register_active_pattern(b, sym, params.len());
                         }
                     }
                 }
             }
+        }
+    }
+
+    /// `let (|A|B|) x = ...` (ADR 0063): `A` and `B` are the constructors of a type of this
+    /// definition, private to the module. A case takes one field when the body applies it
+    /// to an argument. The cases of `let (|A|_|) x = ...` stand for `Some`.
+    fn register_active_pattern(&mut self, b: &CstNode, fn_sym: String, params: usize) {
+        let Some((cases, partial)) = binding_active_pattern(b) else {
+            return;
+        };
+        for case in cases {
+            let ctor = (!partial).then(|| {
+                let sym = self.top_sym(&case);
+                let arity = usize::from(
+                    b.child_rule("Block")
+                        .is_some_and(|blk| applies_name(blk, &case)),
+                );
+                let tag = self.ctors.borrow_mut().get_or_register(&sym, arity);
+                self.known_ctors
+                    .insert(case.clone(), (sym.clone(), tag, arity));
+                self.private_names.insert(case.clone());
+                (sym, tag, arity)
+            });
+            self.active_cases.insert(
+                case,
+                ActiveCase {
+                    fn_sym: fn_sym.clone(),
+                    params,
+                    ctor,
+                },
+            );
         }
     }
 
@@ -2300,6 +2355,9 @@ impl LowerCtx {
         }
     }
 
+    /// The clauses of a `match` or `try ... with` over the value in `sv`. The clauses of an
+    /// active pattern match the value that its function returns for `sv`; a clause that
+    /// fails falls to the clauses after it (ADR 0063).
     fn lower_clauses(
         &mut self,
         sv: &str,
@@ -2308,93 +2366,258 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let ca = cs.child_rule("ClausesAt").unwrap();
-        let clauses = ca.child_rules("Clause");
-        let mut arms: Vec<PatArm<'static>> = Vec::with_capacity(clauses.len());
-        for cl in clauses {
-            let pat = self.lower_pattern(cl.child_rule("Pattern").unwrap())?;
-            let ba_cloned = cl.child_rule("BlockAt").cloned();
-            let guard_te = cl.child_rule("TypedExpr").cloned();
-            let oe = env.clone();
-            // Arm and guard bodies are lowered in callbacks that cannot return an error; an
-            // error is kept in the shared slot and returned after the match (ADR 0052 `I3`).
-            let base = LowerCtx {
-                entry_target: None,
-                ..self.clone()
+        let mut groups: Vec<ClauseGroup> = Vec::new();
+        for cl in ca.child_rules("Clause") {
+            let (active, pat) = match self.clause_active_case(cl) {
+                Some((case, aps)) => {
+                    let (fn_sym, args, pat) = self.lower_active_clause(&case, &aps, cl, env)?;
+                    (Some((fn_sym, args)), pat)
+                }
+                None => (None, self.lower_pattern(cl.child_rule("Pattern").unwrap())?),
             };
-            let with_pattern_vars =
-                |oe: BTreeMap<String, Binding>, p_env: &BTreeMap<String, String>| {
-                    let mut env2 = oe;
-                    for (k, v) in p_env {
-                        env2.insert(
-                            k.clone(),
-                            Binding::Val {
-                                var: v.clone(),
-                                is_float: false,
-                                is_array: false,
-                            },
-                        );
-                    }
-                    env2
-                };
-
-            let guard_cb = guard_te.map(|gte| {
-                let base2 = base.clone();
-                let oe2 = oe.clone();
-                Box::new(
-                    move |p_env: &BTreeMap<String, String>,
-                          p_scope: &BTreeSet<String>,
-                          fr: &mut Fresh| {
-                        let mut sub = LowerCtx {
-                            fresh: fr.clone(),
-                            ..base2
-                        };
-                        let env2 = with_pattern_vars(oe2, p_env);
-                        let r = sub.lower_typed_expr(&gte, &env2, p_scope);
-                        *fr = sub.fresh.clone();
-                        r.map(|t| t.expr).unwrap_or_else(|e| {
-                            sub.record_error(e);
-                            bool_lit(false)
-                        })
-                    },
-                )
-                    as Box<
-                        dyn FnOnce(
-                            &BTreeMap<String, String>,
-                            &BTreeSet<String>,
-                            &mut Fresh,
-                        ) -> FrontendExpr,
-                    >
-            });
-
-            arms.push((
-                pat,
-                guard_cb,
-                Box::new(move |p_env, p_scope, fr| {
-                    let mut sub = LowerCtx {
-                        fresh: fr.clone(),
-                        ..base
-                    };
-                    let env2 = with_pattern_vars(oe, p_env);
-                    let e = ba_cloned
-                        .as_ref()
-                        .map(|ba| {
-                            sub.lower_block_at(ba, &env2, p_scope)
-                                .map(|t| t.expr)
-                                .unwrap_or_else(|e| {
-                                    sub.record_error(e);
-                                    unit()
-                                })
-                        })
-                        .unwrap_or_else(unit);
-                    *fr = sub.fresh.clone();
-                    e
+            // The clauses of one active pattern without arguments share one call.
+            match groups.last_mut() {
+                Some(g)
+                    if match (&g.active, &active) {
+                        (None, None) => true,
+                        (Some((f, a)), Some((h, b))) => f == h && a.is_empty() && b.is_empty(),
+                        _ => false,
+                    } =>
+                {
+                    g.clauses.push((pat, cl));
+                }
+                _ => groups.push(ClauseGroup {
+                    active,
+                    clauses: vec![(pat, cl)],
                 }),
-            ));
+            }
         }
         let empty = BTreeMap::new();
-        let out = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
+        let mut rest: Option<FrontendExpr> = None;
+        for g in groups.into_iter().rev() {
+            let target = match g.active {
+                Some(_) => self.fresh.fresh("_ap"),
+                None => sv.to_owned(),
+            };
+            let mut s2 = scope.clone();
+            s2.insert(target.clone());
+            let mut arms: Vec<PatArm<'static>> = g
+                .clauses
+                .into_iter()
+                .map(|(pat, cl)| self.clause_arm(pat, cl, env))
+                .collect();
+            if let Some(r) = rest.take() {
+                arms.push((Pat::Wild, None, Box::new(move |_, _, _| r)));
+            }
+            let out = compile_pat_arms(&target, arms, &empty, &s2, &mut self.fresh);
+            rest = Some(match g.active {
+                Some((fn_sym, mut args)) => {
+                    args.push(var(sv));
+                    let_in(target, app(fn_sym, args), out)
+                }
+                None => out,
+            });
+        }
         self.take_error()?;
-        Ok(out)
+        Ok(rest.unwrap_or_else(|| int(0)))
+    }
+
+    /// The arm of one clause with the pattern `pat`.
+    fn clause_arm(
+        &self,
+        pat: Pat,
+        cl: &CstNode,
+        env: &BTreeMap<String, Binding>,
+    ) -> PatArm<'static> {
+        let ba_cloned = cl.child_rule("BlockAt").cloned();
+        let guard_te = cl.child_rule("TypedExpr").cloned();
+        let oe = env.clone();
+        // Arm and guard bodies are lowered in callbacks that cannot return an error; an
+        // error is kept in the shared slot and returned after the match (ADR 0052 `I3`).
+        let base = LowerCtx {
+            entry_target: None,
+            ..self.clone()
+        };
+        let with_pattern_vars = |oe: BTreeMap<String, Binding>,
+                                 p_env: &BTreeMap<String, String>| {
+            let mut env2 = oe;
+            for (k, v) in p_env {
+                env2.insert(
+                    k.clone(),
+                    Binding::Val {
+                        var: v.clone(),
+                        is_float: false,
+                        is_array: false,
+                    },
+                );
+            }
+            env2
+        };
+
+        let guard_cb = guard_te.map(|gte| {
+            let base2 = base.clone();
+            let oe2 = oe.clone();
+            Box::new(
+                move |p_env: &BTreeMap<String, String>,
+                      p_scope: &BTreeSet<String>,
+                      fr: &mut Fresh| {
+                    let mut sub = LowerCtx {
+                        fresh: fr.clone(),
+                        ..base2
+                    };
+                    let env2 = with_pattern_vars(oe2, p_env);
+                    let r = sub.lower_typed_expr(&gte, &env2, p_scope);
+                    *fr = sub.fresh.clone();
+                    r.map(|t| t.expr).unwrap_or_else(|e| {
+                        sub.record_error(e);
+                        bool_lit(false)
+                    })
+                },
+            )
+                as Box<
+                    dyn FnOnce(
+                        &BTreeMap<String, String>,
+                        &BTreeSet<String>,
+                        &mut Fresh,
+                    ) -> FrontendExpr,
+                >
+        });
+
+        (
+            pat,
+            guard_cb,
+            Box::new(move |p_env, p_scope, fr| {
+                let mut sub = LowerCtx {
+                    fresh: fr.clone(),
+                    ..base
+                };
+                let env2 = with_pattern_vars(oe, p_env);
+                let e = ba_cloned
+                    .as_ref()
+                    .map(|ba| {
+                        sub.lower_block_at(ba, &env2, p_scope)
+                            .map(|t| t.expr)
+                            .unwrap_or_else(|e| {
+                                sub.record_error(e);
+                                unit()
+                            })
+                    })
+                    .unwrap_or_else(unit);
+                *fr = sub.fresh.clone();
+                e
+            }),
+        )
+    }
+
+    /// The case and the argument patterns of a clause whose whole pattern is a case of an
+    /// active pattern of this module, such as `A`, `A x` or `Div 3 x` (ADR 0063).
+    fn clause_active_case<'a>(&self, cl: &'a CstNode) -> Option<(String, Vec<&'a CstNode>)> {
+        let pn = cl.child_rule("Pattern")?;
+        if pn.child_rule("Pattern").is_some() {
+            return None;
+        }
+        let pc = [
+            "PatternOr",
+            "PatternAnd",
+            "PatternTuple",
+            "PatternTyped",
+            "PatternCons",
+        ]
+        .iter()
+        .try_fold(pn, |n, k| only_child_rule(n, k))?;
+        if pc.child_rule("PatternCons").is_some() {
+            return None;
+        }
+        let pa = pc.child_rule("PatternApp")?;
+        let (name, aps) = match pa.child_rule("PatternHead") {
+            Some(ph) => (
+                ph.collect_text().trim().to_owned(),
+                pa.child_rules("AtomicPattern"),
+            ),
+            None => (
+                pa.child_rule("AtomicPattern")?
+                    .child_rule("LongIdent")?
+                    .collect_text()
+                    .trim()
+                    .to_owned(),
+                Vec::new(),
+            ),
+        };
+        self.active_cases.contains_key(&name).then_some((name, aps))
+    }
+
+    /// The function, the arguments before the matched value, and the pattern of a clause
+    /// of the active pattern case `case` with the argument patterns `aps` (ADR 0063).
+    fn lower_active_clause(
+        &mut self,
+        case: &str,
+        aps: &[&CstNode],
+        cl: &CstNode,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<(String, Vec<FrontendExpr>, Pat), String> {
+        let ac = self.active_cases[case].clone();
+        let n_args = ac.params.saturating_sub(1);
+        if aps.len() < n_args {
+            return Err(unsupported_active_pattern(cl, case));
+        }
+        let (arg_pats, result_pats) = aps.split_at(n_args);
+        let args = arg_pats
+            .iter()
+            .map(|ap| self.active_pattern_argument(ap, env))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut pats = result_pats
+            .iter()
+            .map(|ap| self.lower_atomic_pattern(ap))
+            .collect::<Result<Vec<_>, _>>()?;
+        let pat = match ac.ctor {
+            Some((ctor, tag, arity)) => {
+                if pats.len() == 1
+                    && arity > 1
+                    && let Pat::Con { args: tup, .. } = &pats[0]
+                    && tup.len() == arity
+                {
+                    pats = tup.clone();
+                }
+                Pat::Con {
+                    ctor,
+                    tag,
+                    args: pats,
+                }
+            }
+            None if pats.len() <= 1 => Pat::Con {
+                ctor: "Some".to_owned(),
+                tag: TAG_SOME,
+                args: vec![pats.pop().unwrap_or(Pat::Wild)],
+            },
+            None => return Err(unsupported_active_pattern(cl, case)),
+        };
+        Ok((ac.fn_sym, args, pat))
+    }
+
+    /// An argument of an active pattern given in a clause, such as the `3` of `Div 3 x`:
+    /// a constant or a name, passed as a value (ADR 0063).
+    fn active_pattern_argument(
+        &mut self,
+        ap: &CstNode,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<FrontendExpr, String> {
+        if let Some(sc) = ap.child_rule("SConst") {
+            return Ok(lower_const_text(&sc.collect_text())?.expr);
+        }
+        let Some(li) = ap.child_rule("LongIdent") else {
+            return Err(unsupported_active_pattern(ap, ap.collect_text().trim()));
+        };
+        let txt = li.collect_text().trim().to_owned();
+        let path: Vec<String> = txt.split('.').map(|p| p.trim().to_owned()).collect();
+        if let [raw] = path.as_slice()
+            && let Some(b) = env.get(raw)
+        {
+            return Ok(self.eval_binding(b).expr);
+        }
+        let r = self
+            .resolve_name(&path)
+            .ok_or_else(|| unresolved_at(li, &txt))?;
+        Ok(self.resolved_value(r).expr)
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
@@ -2475,6 +2698,9 @@ impl LowerCtx {
             // ADR 0052: this module, opened modules, a module qualifier, then the builtin
             // `Some`; an unknown constructor is an error, not a guessed symbol.
             let path: Vec<String> = raw.split('.').map(|p| p.trim().to_owned()).collect();
+            if self.active_cases.contains_key(&raw) {
+                return Err(unsupported_active_pattern(ph, &raw));
+            }
             let (cname, tag, arity) = self
                 .resolve_ctor(&path)
                 .ok_or_else(|| unresolved_at(ph, &path.join(".")))?;
@@ -2520,6 +2746,9 @@ impl LowerCtx {
         if let Some(li) = ap.child_rule("LongIdent") {
             let txt = li.collect_text().trim().to_owned();
             let path: Vec<String> = txt.split('.').map(|p| p.trim().to_owned()).collect();
+            if self.active_cases.contains_key(&txt) {
+                return Err(unsupported_active_pattern(li, &txt));
+            }
             if let Some((cname, tag, _)) = self.resolve_ctor(&path) {
                 return Ok(Pat::Con {
                     ctor: cname,
@@ -2727,7 +2956,10 @@ fn parse_binding_head(b: &CstNode) -> Option<(String, Vec<(String, bool, bool)>,
 
     let p_app = hp.find_first("PatternApp")?;
     if let Some(ph) = p_app.child_rule("PatternHead") {
-        let name = ph.collect_text().trim().to_owned();
+        let name = match active_pattern_cases(ph) {
+            Some((cases, partial)) => active_pattern_fn_name(&cases, partial),
+            None => ph.collect_text().trim().to_owned(),
+        };
         let mut params = Vec::new();
         for ap in p_app.child_rules("AtomicPattern") {
             let txt = ap.collect_text();
@@ -2762,6 +2994,68 @@ fn parse_binding_head(b: &CstNode) -> Option<(String, Vec<(String, bool, bool)>,
         return Some((tok.text.clone(), Vec::new(), ret_f, has_entry));
     }
     None
+}
+
+/// The case names of an active pattern name `(|A|B|)` or `( |A|_| )` at the head of a
+/// pattern, and whether it is partial (ADR 0063).
+fn active_pattern_cases(ph: &CstNode) -> Option<(Vec<String>, bool)> {
+    let apn = ph.child_rule("ActivePatternName")?;
+    let text: String = apn
+        .collect_text()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let inner = text.strip_prefix("(|")?.strip_suffix("|)")?;
+    let mut cases: Vec<String> = inner.split('|').map(str::to_owned).collect();
+    let partial = cases.last().is_some_and(|c| c == "_");
+    if partial {
+        cases.pop();
+    }
+    Some((cases, partial))
+}
+
+/// The name of the function of an active pattern, the same however the source spaces it.
+fn active_pattern_fn_name(cases: &[String], partial: bool) -> String {
+    let wild = if partial { "|_" } else { "" };
+    format!("(|{}{wild}|)", cases.join("|"))
+}
+
+/// The active pattern that a `let` binding defines, if it defines one.
+fn binding_active_pattern(b: &CstNode) -> Option<(Vec<String>, bool)> {
+    let ph = b
+        .child_rule("HeadPattern")?
+        .find_first("PatternApp")?
+        .child_rule("PatternHead")?;
+    active_pattern_cases(ph)
+}
+
+/// Whether `node` applies the name `name` to an argument somewhere, as in `A x`.
+fn applies_name(node: &CstNode, name: &str) -> bool {
+    let applied = node.kind == "AppExpr"
+        && !node.child_rules("ArgExpr").is_empty()
+        && node
+            .child_rule("AppHead")
+            .and_then(|ah| ah.child_rule("Atomic"))
+            .and_then(atomic_simple_path)
+            .is_some_and(|p| p.len() == 1 && p[0] == name);
+    applied || node.children.iter().any(|c| applies_name(c, name))
+}
+
+/// The only child rule of `n` named `kind`, or `None` when there are none or several.
+fn only_child_rule<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+    match n.child_rules(kind).as_slice() {
+        [one] => Some(one),
+        _ => None,
+    }
+}
+
+/// Error message for an active pattern case that the lowering does not match (ADR 0063):
+/// a case inside another pattern, or with arguments it does not take.
+fn unsupported_active_pattern(node: &CstNode, case: &str) -> String {
+    format!(
+        "{}:{}: unsupported pattern `{case}`: an active pattern is matched only as the whole pattern of a clause",
+        node.span.start.line, node.span.start.column
+    )
 }
 
 fn is_float_ty(ty: &str) -> bool {
