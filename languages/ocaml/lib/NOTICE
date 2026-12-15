@@ -1,0 +1,26 @@
+The OCaml sources under stdlib/ in this directory are copied, unmodified, from
+the OCaml repository (https://github.com/ocaml/ocaml), directory stdlib, at the
+release tag 5.5.2 (commit c7b6787eb4c2b4a89e2c190e7ffdfa25082d1a6d), the latest
+release when they were copied.
+
+Copyright Institut National de Recherche en Informatique et en Automatique
+(INRIA) and the other authors named in each file.
+
+They are distributed under the GNU Lesser General Public License version 2.1
+with the special exception on linking described at the top of the LICENSE file
+of this directory (copied from the same commit). mimoid-ocaml embeds these
+sources in its executable and compiles them as the OCaml standard library
+(docs/adr/0064-ocaml-standard-library-from-source-and-local-opens.md). The
+source of each file is the file itself, in this directory and in the OCaml
+repository at the tag above.
+
+Copied: the modules of stdlib/ that the selected OCaml libraries name, and the
+modules those modules need (CamlinternalLazy, CamlinternalFormatBasics,
+BytesLabels, StringLabels).
+
+Not copied: printf.ml, format.ml, scanf.ml and camlinternalFormat.ml (the
+lowering keeps its name-matched Printf and Format functions, ADR 0064, and the
+grammar of mimoid does not parse camlinternalFormat.ml); effect.ml (the
+lowering keeps its own lowering of effects); sys.ml (the release has only the
+template sys.ml.in, which the build of OCaml fills in); and the modules the
+selected libraries do not name.
