@@ -325,7 +325,8 @@ impl LowerCtx {
                 .map(|i| self.fresh.fresh(&format!("_me{i}")))
                 .collect();
             scope.extend(extra.iter().cloned());
-            let body = self.lower_clause_applied(clauses[0], &pvars, &extra, &scope)?;
+            let body =
+                self.lower_clause_applied(clauses[0], &pvars, &extra, &BTreeMap::new(), &scope)?;
             let mut ps = pvars;
             ps.extend(extra);
             (ps, body)
@@ -341,18 +342,19 @@ impl LowerCtx {
     }
 
     /// One clause whose right-hand side is applied to `extra` more arguments (`sh = show`
-    /// for `sh : a -> String`).
-    fn lower_clause_applied(
+    /// for `sh : a -> String`), in the environment `outer_env`.
+    pub(super) fn lower_clause_applied(
         &mut self,
         clause: &CstNode,
         pvars: &[String],
         extra: &[String],
+        outer_env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let ca = clause.child_rule("ClauseAt").ok_or("clause")?;
         let rhs = ca.child_rule("ParseRHS").ok_or("clause")?;
         let pats = self.extract_clause_arg_pats(ca)?;
-        let mut env = BTreeMap::new();
+        let mut env = outer_env.clone();
         for (p, v) in pats.iter().zip(pvars) {
             if let mimoid_lang_common::ast_kit::Pat::Var(raw) = p {
                 env.insert(

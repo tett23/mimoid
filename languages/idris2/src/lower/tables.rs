@@ -51,12 +51,15 @@ impl RecordInfo {
 
 /// An `interface` and the constructor of its dictionaries. `defaults[i]` is the symbol of
 /// the default implementation of method `i`, which takes the dictionary first.
+/// `determining` lists the positions of the determining parameters (`| a`, ADR 0062);
+/// empty when the interface has none.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct IfaceInfo {
     pub iface: Interface,
     pub ctor_sym: String,
     pub tag: u32,
     pub defaults: Vec<Option<String>>,
+    pub determining: Vec<usize>,
 }
 
 impl IfaceInfo {
@@ -219,13 +222,14 @@ fn enc_iface(i: &IfaceInfo) -> String {
         })),
         i.ctor_sym.clone(),
         i.tag.to_string(),
+        enc_list(i.determining.iter().map(ToString::to_string)),
     ]
     .join(&US.to_string())
 }
 
 fn dec_iface(s: &str) -> Option<IfaceInfo> {
     let p: Vec<&str> = s.split(US).collect();
-    let [name, params, supers, methods, ctor_sym, tag] = p.as_slice() else {
+    let [name, params, supers, methods, ctor_sym, tag, determining] = p.as_slice() else {
         return None;
     };
     let mut ms = Vec::new();
@@ -254,6 +258,10 @@ fn dec_iface(s: &str) -> Option<IfaceInfo> {
         ctor_sym: (*ctor_sym).to_owned(),
         tag: tag.parse().ok()?,
         defaults: ds,
+        determining: dec_list(determining)
+            .into_iter()
+            .map(|d| d.parse().ok())
+            .collect::<Option<Vec<_>>>()?,
     })
 }
 
@@ -372,9 +380,25 @@ pub(super) fn unsupported_record(rd: &CstNode) -> bool {
             .any(|fd| fd.child_rule("LBrace").is_some())
 }
 
-/// An interface that the lowering does not support: determining parameters (`| a`).
+/// An interface that the lowering does not support: one it cannot read. Determining
+/// parameters (`| a`) are supported (ADR 0062).
 pub(super) fn unsupported_iface(id: &CstNode) -> bool {
-    iface_body(id).is_none_or(|b| b.has_token("|"))
+    iface_body(id).is_none()
+}
+
+/// The positions of the determining parameters (`| a, b`) among the parameters.
+fn iface_determining(id: &CstNode, params: &[String]) -> Vec<usize> {
+    let Some(body) = iface_body(id).filter(|b| b.has_token("|")) else {
+        return Vec::new();
+    };
+    body.child_rules("Name")
+        .into_iter()
+        .skip(1)
+        .filter_map(|n| {
+            let n = clean_idr_name(n);
+            params.iter().position(|p| *p == n)
+        })
+        .collect()
 }
 
 /// The method claims and default definitions of an interface body.
@@ -536,6 +560,7 @@ impl LowerCtx {
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
                 let fty = self.read_fn_type(tyd.child_rule("TypeExpr"), &t);
+                let fty = self.block_fn_type(td, fty, &t);
                 for nm in tyd.child_rules("Name") {
                     let sym = qualified_symbol(ns, &clean_idr_name(nm));
                     t.fn_types.insert(sym, fty.clone());
@@ -870,6 +895,7 @@ impl LowerCtx {
         };
         let qname = qualified_name(ns, &name);
         let params = iface_params(id);
+        let determining = iface_determining(id, &params);
         let mut supers = Vec::new();
         let mut cur = iface_body(id).and_then(|b| b.child_rule("Constraints"));
         while let Some(c) = cur {
@@ -916,6 +942,7 @@ impl LowerCtx {
                 ctor_sym,
                 tag,
                 defaults,
+                determining,
             },
         );
     }
@@ -1058,7 +1085,7 @@ impl LowerCtx {
     }
 
     /// `C a` or `(C a, D b)` before `=>`.
-    fn read_constraints_expr(&mut self, e: &CstNode, t: &Tables) -> Vec<Constraint> {
+    pub(super) fn read_constraints_expr(&mut self, e: &CstNode, t: &Tables) -> Vec<Constraint> {
         let Some(ae) = single_app_expr(e) else {
             return Vec::new();
         };

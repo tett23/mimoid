@@ -1,6 +1,6 @@
 # ADR 0062: Idris 2 の `parameters` と `using` の塊と、決定の引数を持つ `interface` を下ろす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
