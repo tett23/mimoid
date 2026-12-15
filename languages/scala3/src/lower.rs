@@ -61,6 +61,10 @@ pub const STDLIB_ROOTS: &[&str] = &[
 ];
 
 fn is_stdlib_path(parts: &[String]) -> bool {
+    let parts = match parts.first().map(String::as_str) {
+        Some("_root_") => &parts[1..],
+        _ => parts,
+    };
     parts
         .first()
         .is_some_and(|p| STDLIB_ROOTS.contains(&p.as_str()))
@@ -2038,6 +2042,10 @@ impl LowerCtx {
             return self.lower_simple_expr0(se0, env, scope);
         }
 
+        let starts_with_call = tails
+            .iter()
+            .find(|t| t.child_rule("ExprTypeArgs").is_none())
+            .is_some_and(|t| t.child_rule("ArgumentExprs").is_some());
         let mut cur: Option<TypedExpr> = None;
         if let Some(sr) = se0.child_rule("SimpleRef")
             && sr.child_rule("ClassQualifier").is_none()
@@ -2048,16 +2056,14 @@ impl LowerCtx {
             if let Some(b) = env.get(&id) {
                 // A local `def` called with its parameter lists is a call of the lifted
                 // function, not of a closure (ADR 0063).
-                if matches!(b, Binding::LocalFn { .. })
-                    && tails[0].child_rule("ArgumentExprs").is_some()
-                {
+                if matches!(b, Binding::LocalFn { .. }) && starts_with_call {
                     base_name_parts = Some(vec![id]);
                 } else {
                     cur = Some(self.eval_binding(b));
                 }
             } else if id != "Nil"
                 && id != "None"
-                && (tails[0].child_rule("ArgumentExprs").is_some()
+                && (starts_with_call
                     || !matches!(self.resolve_name(&id, is_value_kind, se0), Ok(Some(_))))
             {
                 base_name_parts = Some(vec![id]);

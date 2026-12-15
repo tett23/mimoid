@@ -105,3 +105,18 @@ fn adr0063_i2_scala3_parameter_lists_of_a_local_def() {
     let mods = compile(src).expect("compile");
     assert_e2e_wasm_and_native(&mods, "123\n456\n");
 }
+
+#[test]
+fn adr0063_i2_scala3_parameter_lists_with_explicit_type_args() {
+    let src = "object Main:
+  def f[A](x: Int)(g: Int => Int): Int = g(x)
+  def main(args: Array[String]): Unit =
+    def l[A](x: Int)(g: Int => Int): Int = g(x)
+    val h = f[Int](41)
+    println(f[Int](41)(y => y + 1))
+    println(h(y => y + 1))
+    println(l[Int](41)(y => y + 1))
+";
+    let mods = compile(src).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "42\n42\n42\n");
+}

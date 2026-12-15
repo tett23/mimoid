@@ -802,11 +802,18 @@ fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
         &[(
             "Main.scala",
             &adr0052_main_with(
-                "import scala.annotation.tailrec\nimport scala.collection.mutable\nimport java.util.*\nimport javax.swing.JFrame\nimport math.Pi\n",
+                "import scala.annotation.tailrec\nimport scala.collection.mutable\nimport java.util.*\nimport javax.swing.JFrame\nimport math.Pi\nimport _root_.scala.StringContext\nimport _root_.java.util.concurrent._\nimport _root_.java.math.{BigDecimal, BigInteger}\n",
                 "println(1)",
             ),
         )],
         "1\n",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.scala",
+            &adr0052_main_with("import _root_.nope.Thing\n", "println(1)"),
+        )],
+        "Main.scala:1:1: unknown module `_root_.nope`",
     );
     adr0052_assert_error(
         &[(
