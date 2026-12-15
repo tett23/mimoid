@@ -21,6 +21,10 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod check;
+mod classes;
+mod tables;
+
 const IDRIS2_GRAMMAR: &str = include_str!("../grammar/Idris2.hpeg");
 const IDRIS2_TRIVIA: &[&str] = &["Ws", "Comment", "DocCommentTok"];
 
@@ -116,6 +120,8 @@ pub fn collect_interface(
         None => Vec::new(),
     };
     ctx.register_top_decls(&top_decls);
+    ctx.build_tables(&top_decls, false)?;
+    let hidden = ctx.export_tables(&top_decls);
     let functions = ctx
         .mod_fns
         .iter()
@@ -168,7 +174,11 @@ pub fn collect_interface(
         .iter()
         .map(|m| (m.clone(), Vec::new()))
         .collect();
-    for (m, n) in functions.chain(ctors).chain(reexports) {
+    for (m, n) in functions
+        .chain(ctors)
+        .chain(reexports)
+        .chain(hidden.iter().map(|(m, n)| (m, n.clone())))
+    {
         by_module.entry(m.clone()).or_default().push(n);
     }
     Ok(ModuleInterface {
@@ -349,6 +359,12 @@ struct LowerCtx {
     imports: Rc<ImportScope>,
     in_grammar: bool,
     entry_target: Option<String>,
+    /// The type tables of the program (ADR 0057).
+    tables: Rc<tables::Tables>,
+    /// What the type checker decided at nodes, by start offset (ADR 0057).
+    decisions: Rc<check::Decisions>,
+    /// The dictionary arguments of the function being lowered (ADR 0057).
+    dict_params: Vec<String>,
 }
 
 impl LowerCtx {
@@ -383,6 +399,9 @@ impl LowerCtx {
             imports: Rc::new(ImportScope::default()),
             in_grammar: false,
             entry_target: None,
+            tables: Rc::new(tables::Tables::default()),
+            decisions: Rc::new(check::Decisions::new()),
+            dict_params: Vec::new(),
         }
     }
 
@@ -406,6 +425,9 @@ impl LowerCtx {
             imports: self.imports.clone(),
             in_grammar: self.in_grammar,
             entry_target: None,
+            tables: self.tables.clone(),
+            decisions: self.decisions.clone(),
+            dict_params: self.dict_params.clone(),
         }
     }
 
@@ -433,6 +455,9 @@ impl LowerCtx {
             );
             if let Some(dd) = td.child_rule("DataDecl") {
                 self.register_data_decl(ns, dd);
+            } else if td.child_rule("RecordDecl").is_some() || td.child_rule("IfaceDecl").is_some()
+            {
+                self.register_record_and_iface(ns, td);
             } else if let Some(lc) = td.child_rule("LocalClaim")
                 && let Some(tyd) = lc.child_rule("TyDecls")
             {
@@ -763,9 +788,13 @@ impl LowerCtx {
         let module = self.module_path.clone();
         let top_decls = collect_top_decls_flattened(blk, &module)?;
         self.register_top_decls(&top_decls);
+        self.build_tables(&top_decls, true)?;
+        let decisions = self.check_program(&top_decls)?;
+        self.decisions = Rc::new(decisions);
 
         // Group consecutive Definition clauses sharing head name and namespace.
         let mut idx = 0;
+        let mut impl_index = 0;
         while idx < top_decls.len() {
             let (ns, td) = &top_decls[idx];
             if let Some(def) = td.child_rule("Definition")
@@ -790,6 +819,16 @@ impl LowerCtx {
                 self.cur_ns = module.clone();
                 continue;
             }
+            self.cur_ns = ns.clone();
+            if let Some(rd) = td.child_rule("RecordDecl") {
+                self.lower_record_decl(ns, rd);
+            } else if let Some(id) = td.child_rule("IfaceDecl") {
+                self.lower_iface_defaults(ns, id)?;
+            } else if let Some(idecl) = td.child_rule("ImplDecl") {
+                self.lower_impl_decl(ns, idecl, impl_index)?;
+                impl_index += 1;
+            }
+            self.cur_ns = module.clone();
             idx += 1;
         }
 
@@ -861,8 +900,10 @@ impl LowerCtx {
             .map(|(_, a)| a)
             .unwrap_or(0);
 
+        let dicts = self.dict_params_of(&sym);
+        self.dict_params = dicts.clone();
         let mut pvars = Vec::with_capacity(arity);
-        let mut scope = BTreeSet::new();
+        let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
         for i in 0..arity {
             let pv = self.fresh.fresh(&format!("_{}_p{i}", clean_sym(head)));
             scope.insert(pv.clone());
@@ -883,7 +924,19 @@ impl LowerCtx {
         if is_entry && head == "main" && pvars.is_empty() && self.cur_ns == self.module_path {
             self.entry_target = Some(sym.clone());
         }
-        self.funcs.push(simple_fn(sym, true, pvars, body));
+        self.dict_params = Vec::new();
+        // Type arguments and `0` arguments are not passed (ADR 0057).
+        let mask = self.erasure_mask(&sym).unwrap_or_default();
+        let mut body = body;
+        let mut params = dicts;
+        for (i, pv) in pvars.into_iter().enumerate() {
+            if mask.get(i).copied().unwrap_or(false) {
+                body = let_in(pv, unit(), body);
+            } else {
+                params.push(pv);
+            }
+        }
+        self.funcs.push(simple_fn(sym, true, params, body));
         Ok(())
     }
 
@@ -1502,6 +1555,25 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
+        self.lower_app_expr_extra(ae, env, scope, Vec::new())
+    }
+
+    /// An application with `extra` arguments appended (ADR 0057: a method defined with
+    /// fewer arguments than its type).
+    fn lower_app_expr_extra(
+        &mut self,
+        ae: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+        extra: Vec<TypedExpr>,
+    ) -> Result<TypedExpr, String> {
+        if !extra.is_empty() && ae.child_rule("SimpleExpr").is_none() {
+            let f = self.lower_app_expr(ae, env, scope)?;
+            return Ok(TypedExpr::scalar(call_closure(
+                f.expr,
+                extra.into_iter().map(|a| a.expr).collect(),
+            )));
+        }
         if let Some(c) = ae.child_rule("Case") {
             return self.lower_case(c, env, scope);
         }
@@ -1530,8 +1602,57 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(unit()));
         };
         let arg_nodes = ae.child_rules("ArgExpr");
-        if arg_nodes.is_empty() {
+        if arg_nodes.is_empty() && extra.is_empty() {
             return self.lower_simple_expr(se, env, scope);
+        }
+        // `{ f := v } r` (ADR 0057).
+        if se.child_rule("PostfixProj").is_none()
+            && let Some(rec) = se
+                .child_rule("SimplerExpr")
+                .and_then(|s| s.child_rule("Record"))
+        {
+            let mut vals = Vec::new();
+            for an in &arg_nodes {
+                if let Some(ase) = an.child_rule("SimpleExpr") {
+                    vals.push(self.lower_simple_expr(ase, env, scope)?);
+                }
+            }
+            vals.extend(extra);
+            let mut it = vals.into_iter();
+            let Some(target) = it.next() else {
+                return Ok(TypedExpr::scalar(unit()));
+            };
+            let updated = self.lower_update(rec, target.expr, env, scope)?;
+            let rest: Vec<FrontendExpr> = it.map(|a| a.expr).collect();
+            return Ok(TypedExpr::scalar(if rest.is_empty() {
+                updated
+            } else {
+                call_closure(updated, rest)
+            }));
+        }
+        // A projection or method that the type checker decided (ADR 0057).
+        if let Some(nm) = se
+            .child_rule("SimplerExpr")
+            .and_then(|sre| sre.child_rule("Atom"))
+            .and_then(|a| a.child_rule("Name"))
+            .filter(|_| se.child_rule("PostfixProj").is_none())
+            && self.decision(nm).is_some_and(|d| {
+                matches!(
+                    d,
+                    check::Decision::Field { .. } | check::Decision::Method { .. }
+                )
+            })
+        {
+            let mut args = Vec::new();
+            for an in &arg_nodes {
+                if let Some(ase) = an.child_rule("SimpleExpr") {
+                    args.push(self.lower_simple_expr(ase, env, scope)?);
+                }
+            }
+            args.extend(extra.iter().cloned());
+            if let Some(r) = self.lower_decided_name(nm, args) {
+                return r;
+            }
         }
 
         let head = match se
@@ -1539,16 +1660,23 @@ impl LowerCtx {
             .and_then(|sre| sre.child_rule("Atom"))
             .and_then(|a| a.child_rule("Name"))
         {
-            Some(nm) => Some((nm, self.resolve(nm, &clean_idr_name(nm), env)?)),
-            None => None,
+            Some(nm) if se.child_rule("PostfixProj").is_none() => {
+                Some((nm, self.resolve(nm, &clean_idr_name(nm), env)?))
+            }
+            _ => None,
         };
         // The first argument of the builtin `the` is a type: it is not lowered.
         let type_arg = matches!(&head, Some((_, Resolved::Builtin(b))) if b == "the");
+        // Erased arguments of a function are not lowered (ADR 0057).
+        let mask = match &head {
+            Some((_, Resolved::Fn { sym, .. })) => self.erasure_mask(sym).unwrap_or_default(),
+            _ => Vec::new(),
+        };
 
         let mut args = Vec::new();
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
-                if type_arg && args.is_empty() {
+                if (type_arg && args.is_empty()) || mask.get(args.len()).copied().unwrap_or(false) {
                     args.push(TypedExpr::scalar(unit()));
                 } else {
                     args.push(self.lower_simple_expr(ase, env, scope)?);
@@ -1558,6 +1686,7 @@ impl LowerCtx {
                 continue;
             }
         }
+        args.extend(extra);
 
         if let Some((nm, resolved)) = head {
             return self.lower_idr_call(nm, resolved, args);
@@ -1887,7 +2016,20 @@ impl LowerCtx {
                 arity,
                 ret_float,
             } => {
-                let a_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+                let mut a_exprs: Vec<FrontendExpr> = self.decided_dicts(nm);
+                let ndicts = a_exprs.len();
+                let arity = arity + ndicts;
+                a_exprs.extend(args.into_iter().map(|a| a.expr));
+                if let Some(mask) = self.erasure_mask(&sym)
+                    && mask.contains(&true)
+                {
+                    let full: Vec<bool> = std::iter::repeat_n(false, ndicts).chain(mask).collect();
+                    return Ok(TypedExpr {
+                        expr: self.masked_call(&sym, a_exprs, arity, &full),
+                        is_float: ret_float,
+                        is_str: false,
+                    });
+                }
                 if a_exprs.len() < arity {
                     let rem = arity - a_exprs.len();
                     return Ok(TypedExpr::scalar(self.partial_app(
@@ -2311,6 +2453,30 @@ impl LowerCtx {
         let Some(sre) = se.child_rule("SimplerExpr") else {
             return Ok(TypedExpr::scalar(unit()));
         };
+        let projs = se.child_rules("PostfixProj");
+        if projs.is_empty() {
+            return self.lower_simpler_expr(sre, env, scope);
+        }
+        let mut cur = self.lower_simpler_expr(sre, env, scope)?;
+        for pp in projs {
+            cur = self.lower_postfix_proj(pp, cur)?;
+        }
+        Ok(cur)
+    }
+
+    fn lower_simpler_expr(
+        &mut self,
+        sre: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        if let Some(rec) = sre.child_rule("Record") {
+            let p = self.fresh.fresh("_updarg");
+            let mut s2 = scope.clone();
+            s2.insert(p.clone());
+            let body = self.lower_update(rec, var(&p), env, &s2)?;
+            return Ok(TypedExpr::scalar(self.lift_closure(vec![p], body, scope)));
+        }
         if let Some(sl) = sre.child_rule("StrLit") {
             let txt = sl.collect_text();
             let inner = txt
@@ -2339,6 +2505,9 @@ impl LowerCtx {
                 return lower_idr_constant(c);
             }
             if let Some(nm) = a.child_rule("Name") {
+                if let Some(r) = self.lower_decided_name(nm, Vec::new()) {
+                    return r;
+                }
                 let raw = clean_idr_name(nm);
                 let resolved = self.resolve(nm, &raw, env)?;
                 if let Resolved::Local(b) = resolved {
@@ -2369,12 +2538,32 @@ impl LowerCtx {
                     ret_float,
                 } = resolved
                 {
+                    let dicts = self.decided_dicts(nm);
+                    if let Some(mask) = self.erasure_mask(&sym)
+                        && mask.contains(&true)
+                    {
+                        let full: Vec<bool> = std::iter::repeat_n(false, dicts.len())
+                            .chain(mask)
+                            .collect();
+                        let total = full.len();
+                        return Ok(TypedExpr::scalar(
+                            self.masked_call(&sym, dicts, total, &full),
+                        ));
+                    }
                     if arity == 0 {
                         return Ok(TypedExpr {
-                            expr: app(sym, Vec::new()),
+                            expr: app(sym, dicts),
                             is_float: ret_float,
                             is_str: false,
                         });
+                    }
+                    if !dicts.is_empty() {
+                        return Ok(TypedExpr::scalar(self.partial_app(
+                            &sym,
+                            dicts,
+                            Vec::new(),
+                            arity,
+                        )));
                     }
                     return Ok(TypedExpr::scalar(self.eta_closure(&sym, Vec::new(), arity)));
                 }
@@ -3206,7 +3395,9 @@ fn check_top_decl(td: &CstNode) -> Result<(), String> {
         "Definition" if clause_head_and_arity(decl).is_some() => Ok(()),
         "DataDecl" | "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
         | "CgDirectiveDecl" => Ok(()),
-        "IfaceDecl" if decl.find_first("Definition").is_none() => Ok(()),
+        "IfaceDecl" if !tables::unsupported_iface(decl) => Ok(()),
+        "RecordDecl" if !tables::unsupported_record(decl) => Ok(()),
+        "ImplDecl" => Ok(()),
         _ => Err(unsupported_declaration(decl)),
     }
 }

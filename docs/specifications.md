@@ -215,6 +215,27 @@ OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
 OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
 
+Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
+型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。
+暗黙の引数は単一化で決めるメタ変数にし、決まらない整数のリテラルは `Int` に、決まらないリストの構文は `List` にする。
+型の中の関数の呼び出しは、一つの節の `Type` を返す定義を一段だけ展開し、ほかは型の検査を諦めて「決まらない」型にする。
+決まらない型の式は今までどおり下ろす。
+型の引数（`(a : Type)`、`{a : Type}`）と多重度 `0` の引数（`(0 n : Nat)`）は、下ろした関数の引数に含めず、呼び出しでも渡さない。
+宣言と食い違う型が分かった式は `<行>:<列>: type mismatch` のエラーに、レコードのフィールドかメソッドの選択に要る型が決まらない式は `` <行>:<列>: cannot determine the type for `<名前>` `` のエラーに、当てはまる実装の無い制約は `` <行>:<列>: no implementation of `<interface>` for `<型>` `` のエラーになる。
+
+Idris 2 の `record` は、構築子が一つの `data` と、フィールドごとの射影の関数に下ろす。
+`constructor` の節が無い `record` の構築子は、ソースから名指せない `__mk<R>` である。
+`f r`、`r.f`、`(.f)`、`R.f` と更新 `{ f := v, g $= h } r` は、`r` の型の `record` を選ぶ。
+暗黙のフィールド（`{x : T}`）を持つ `record` と、入れ子の更新（`{ a.b := v }`）は下ろさない。
+
+Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞書の構築子に下ろす。
+実装は、制約の辞書を受け取って辞書を返す関数に、制約を持つ関数は辞書を先頭の引数で受け取る関数に下ろす。
+メソッドの呼び出しと制約を持つ関数の呼び出しは、検査した型から解決した辞書を使う。
+名前を付けた実装（`[name]`）は `@{name}` で明示したときだけ使い、実装が定義しないメソッドには既定の実装を入れる。
+宣言した `interface` のメソッドは、同じ名前の組み込みの関数（`show`、`pure` など）より先に見つかる。
+ほかのモジュールの公開の `interface`、実装、`record`、関数の型も、名前の表で渡して解決に使う。
+プログラムが宣言していない `interface`（`Show` など）の実装と、決定の引数（`| a`）を持つ `interface` は、下ろせない宣言のまま残る。
+
 6 言語のフロントエンドは、入れ子の深い構文木と、UTF-8 でないソースを受け付ける（[ADR 0059](adr/0059-deep-syntax-trees-and-non-utf8-sources-in-language-frontends.md)）。
 `libpeghs` が返す構文木の JSON は、入れ子の段数に上限を持たない専用の読み手（`languages/common/src/peghs.rs` の `read_cst_json`）で読み、構文木の形でない JSON はエラーにする。
 外から来る JSON の 512 段の上限（[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)）は変えない。
