@@ -1,6 +1,6 @@
 # ADR 0065: Koka の `int`、`finally`、浮動小数点数の `show` を Koka の意味に合わせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
