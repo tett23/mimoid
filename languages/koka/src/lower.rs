@@ -23,6 +23,9 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::typeck::{self, Arg, ImplicitVal, Plan};
+use mimoid_lang_common::types::Ty;
+
 const KOKA_GRAMMAR: &str = include_str!("../grammar/Koka.hpeg");
 const KOKA_TRIVIA: &[&str] = &[
     "Spaces",
@@ -72,7 +75,7 @@ fn builtin_ctor(name: &str) -> Option<(u32, usize)> {
 
 /// Koka's standard library is every module under `std/`. An `import` of such a module that no
 /// input defines is skipped until a later ADR adds the standard library (ADR 0052).
-fn is_stdlib_module(path: &ModulePath) -> bool {
+pub(crate) fn is_stdlib_module(path: &ModulePath) -> bool {
     path.0.first().is_some_and(|c| c == "std")
 }
 
@@ -129,7 +132,7 @@ fn is_pub(decl: &CstNode) -> bool {
         .is_some_and(|v| v.collect_text().trim() != "private")
 }
 
-fn top_decls(root: &CstNode) -> Vec<&CstNode> {
+pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
     root.child_rule("ProgramBody")
         .map(|pb| pb.find_all("TopDecl"))
         .unwrap_or_default()
@@ -206,7 +209,8 @@ pub fn collect_interface(
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
     let module = module_path(path, cst);
-    let names = declared_names(cst, &module);
+    let mut names = declared_names(cst, &module);
+    names.extend(typeck::type_names(cst, &module));
     Ok(ModuleInterface {
         input_index,
         modules: vec![ModuleEntry::new(module, names)],
@@ -215,18 +219,18 @@ pub fn collect_interface(
 
 /// One `import`: `import a/b` (alias `a/b`) or `import c = a/b` (alias `c`).
 #[derive(Debug, Clone)]
-struct Import {
-    alias: ModulePath,
-    module: ModulePath,
+pub(crate) struct Import {
+    pub(crate) alias: ModulePath,
+    pub(crate) module: ModulePath,
     /// A standard library module that no input defines (skipped, ADR 0052).
-    skipped: bool,
+    pub(crate) skipped: bool,
 }
 
 /// What the lowering of one file resolves names against (ADR 0052).
-struct Scope {
-    module: ModulePath,
-    env: NameEnv,
-    imports: Vec<Import>,
+pub(crate) struct Scope {
+    pub(crate) module: ModulePath,
+    pub(crate) env: NameEnv,
+    pub(crate) imports: Vec<Import>,
 }
 
 fn read_imports(root: &CstNode, env: &NameEnv) -> Result<Vec<Import>, String> {
@@ -277,7 +281,8 @@ pub fn compile_source(
         env: env.clone(),
         imports,
     });
-    let mut ctx = LowerCtx::new(scope, fresh);
+    let checked = typeck::check(cst, &scope, false)?;
+    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
     ctx.lower_program(cst, is_entry)?;
     Ok(make_module("koka", ctx.ctors, ctx.funcs))
 }
@@ -382,7 +387,7 @@ enum Resolved {
 }
 
 /// Split `a/b/f` into `("a/b", "f")` and `a/(+)` into `("a", "(+)")`.
-fn split_qualified(raw: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_qualified(raw: &str) -> Option<(&str, &str)> {
     if raw.starts_with('(') {
         return None;
     }
@@ -390,7 +395,7 @@ fn split_qualified(raw: &str) -> Option<(&str, &str)> {
     Some((&raw[..i], &raw[i + 1..]))
 }
 
-fn ambiguous_name(node: &CstNode, modules: &[String]) -> String {
+pub(crate) fn ambiguous_name(node: &CstNode, modules: &[String]) -> String {
     format!(
         "{}:{}: ambiguous name `{}` (imported from {})",
         node.span.start.line,
@@ -444,6 +449,7 @@ struct SubCtx {
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
     scope: Rc<Scope>,
+    plans: Rc<BTreeMap<typeck::Key, Plan>>,
 }
 
 impl SubCtx {
@@ -457,6 +463,7 @@ impl SubCtx {
             mod_fns: self.mod_fns,
             float_elem_vars: self.float_elem_vars,
             scope: self.scope,
+            plans: self.plans,
             entry_target: None,
         }
     }
@@ -488,11 +495,13 @@ struct LowerCtx {
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
     scope: Rc<Scope>,
+    /// The overloads and implicit arguments the type checker selected (ADR 0061).
+    plans: Rc<BTreeMap<typeck::Key, Plan>>,
     entry_target: Option<String>,
 }
 
 impl LowerCtx {
-    fn new(scope: Rc<Scope>, fresh: Fresh) -> Self {
+    fn new(scope: Rc<Scope>, fresh: Fresh, plans: Rc<BTreeMap<typeck::Key, Plan>>) -> Self {
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -511,6 +520,7 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             float_elem_vars: BTreeSet::new(),
             scope,
+            plans,
             entry_target: None,
         }
     }
@@ -524,6 +534,7 @@ impl LowerCtx {
             mod_fns: self.mod_fns.clone(),
             float_elem_vars: self.float_elem_vars.clone(),
             scope: self.scope.clone(),
+            plans: self.plans.clone(),
         }
     }
 
@@ -741,10 +752,12 @@ impl LowerCtx {
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let mut pvars = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr) in params_info {
+        for (pname, is_flt, is_arr, implicit) in params_info {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-            env.insert(
+            bind_param(
+                &mut env,
                 pname,
+                implicit,
                 Binding::Val {
                     var: pv.clone(),
                     is_float: is_flt,
@@ -841,10 +854,12 @@ impl LowerCtx {
                     let mut inner_env = env_after.clone();
                     let mut inner_scope = scope.clone();
                     let mut raw_pvars = Vec::with_capacity(params_info.len());
-                    for (pname, is_flt, is_arr) in params_info {
+                    for (pname, is_flt, is_arr, implicit) in params_info {
                         let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                        inner_env.insert(
+                        bind_param(
+                            &mut inner_env,
                             pname,
+                            implicit,
                             Binding::Val {
                                 var: pv.clone(),
                                 is_float: is_flt,
@@ -1271,10 +1286,12 @@ impl LowerCtx {
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
         let mut pvars = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr) in params_info {
+        for (pname, is_flt, is_arr, implicit) in params_info {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-            env2.insert(
+            bind_param(
+                &mut env2,
                 pname,
+                implicit,
                 Binding::Val {
                     var: pv.clone(),
                     is_float: is_flt,
@@ -1611,6 +1628,11 @@ impl LowerCtx {
         } else {
             Vec::new()
         };
+        if self.plans.contains_key(&typeck::key(method_node)) {
+            let mut all_args = vec![recv];
+            all_args.extend(extra);
+            return self.lower_koka_call(method_node, &method, all_args, env);
+        }
         match method.as_str() {
             "show" => Ok(TypedExpr::text(prim(PrimOp::IntToStr, vec![recv.expr]))),
             "vector" => Ok(TypedExpr::scalar(recv.expr)),
@@ -1645,6 +1667,27 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<TypedExpr, String> {
         let arg_exprs = |args: Vec<TypedExpr>| args.into_iter().map(|a| a.expr).collect();
+        if let Some(Plan::Call {
+            sym,
+            args: plan_args,
+            ret,
+        }) = self.plans.get(&typeck::key(node)).cloned()
+        {
+            let mut given: Vec<Option<FrontendExpr>> =
+                args.into_iter().map(|a| Some(a.expr)).collect();
+            let mut out = Vec::with_capacity(plan_args.len());
+            for a in &plan_args {
+                out.push(match a {
+                    Arg::Given(i) => given
+                        .get_mut(*i)
+                        .and_then(Option::take)
+                        .unwrap_or_else(unit),
+                    Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
+                });
+            }
+            let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
+            return Ok(typed_by(app(sym, out), &ret, fallback_float));
+        }
         Ok(match self.resolve(node, raw, env)? {
             Resolved::Local(Binding::LocalFn {
                 sym,
@@ -1680,6 +1723,58 @@ impl LowerCtx {
                 .lower_builtin_call(&name, args)
                 .ok_or_else(|| unresolved_name(node))?,
         })
+    }
+
+    /// The value the type checker selected for an implicit parameter or a function name used
+    /// as a value (ADR 0061): a local binding, or a closure of a top-level function whose own
+    /// implicit arguments are captured by a generated wrapper.
+    fn lower_implicit(
+        &mut self,
+        node: &CstNode,
+        v: &ImplicitVal,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<FrontendExpr, String> {
+        match v {
+            ImplicitVal::Local(name) => match env.get(name) {
+                Some(Binding::Val { var: v, .. }) => Ok(var(v)),
+                Some(Binding::MutCell { cell, .. }) => Ok(prim(PrimOp::RefGet, vec![var(cell)])),
+                Some(Binding::LocalFn { sym, caps, .. }) => Ok(mimoid_lang_common::ir::closure(
+                    sym,
+                    caps.iter().map(var).collect(),
+                )),
+                None => Err(unresolved_name(node)),
+            },
+            ImplicitVal::Global { sym, arity, args } => {
+                let direct = args.len() == *arity
+                    && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
+                if direct {
+                    return Ok(mimoid_lang_common::ir::closure(sym, Vec::new()));
+                }
+                let params: Vec<String> = (0..*arity)
+                    .map(|i| self.fresh.fresh(&format!("_ip{i}")))
+                    .collect();
+                let mut caps = Vec::new();
+                let mut cap_vals = Vec::new();
+                let mut call_args = Vec::with_capacity(args.len());
+                for a in args {
+                    match a {
+                        Arg::Given(i) => call_args.push(var(&params[*i])),
+                        Arg::Implicit(iv) => {
+                            let c = self.fresh.fresh("_ic");
+                            cap_vals.push(self.lower_implicit(node, iv, env)?);
+                            call_args.push(var(&c));
+                            caps.push(c);
+                        }
+                    }
+                }
+                let wrapper = self.fresh.fresh("_imp");
+                let mut full = caps;
+                full.extend(params);
+                self.funcs
+                    .push(simple_fn(&wrapper, false, full, app(sym, call_args)));
+                Ok(mimoid_lang_common::ir::closure(wrapper, cap_vals))
+            }
+        }
     }
 
     /// The functions the lowering matches by name; `None` when the arity does not match.
@@ -1915,6 +2010,14 @@ impl LowerCtx {
             }
             if raw == "False" || raw == "false" {
                 return Ok(TypedExpr::scalar(bool_lit(false)));
+            }
+            match self.plans.get(&typeck::key(ic)) {
+                Some(Plan::Value(v)) => {
+                    let v = v.clone();
+                    return Ok(TypedExpr::scalar(self.lower_implicit(ic, &v, env)?));
+                }
+                Some(Plan::Call { .. }) => return self.lower_koka_call(ic, &raw, Vec::new(), env),
+                None => {}
             }
             return match self.resolve(ic, &raw, env)? {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
@@ -2163,6 +2266,20 @@ impl LowerCtx {
     }
 }
 
+/// The result of a call whose type the checker inferred (ADR 0061).
+fn typed_by(expr: FrontendExpr, ret: &Ty, fallback_float: bool) -> TypedExpr {
+    let (head, args) = ret.spine();
+    let con = |t: &Ty, c: &str| matches!(t, Ty::Con(x) if x == c);
+    let is_vector = con(head, "vector") && args.len() == 1;
+    TypedExpr {
+        expr,
+        is_float: fallback_float || con(ret, "float64"),
+        is_array: is_vector,
+        is_str: con(ret, "string"),
+        elem_float: is_vector && con(args[0], "float64"),
+    }
+}
+
 fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExpr {
     if want_flt && !is_flt {
         prim(PrimOp::IntToFloat, vec![e])
@@ -2270,7 +2387,7 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     Ok(TypedExpr::scalar(int(0)))
 }
 
-fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) {
+pub(crate) fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) {
     for ch in &node.children {
         if ch.kind == "StatementSeq" {
             out.push(ch);
@@ -2279,25 +2396,41 @@ fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode>) {
     }
 }
 
-fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool)> {
+/// The parameters of a definition: name, whether declared `float64`, whether declared a
+/// `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
+fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool, bool)> {
     let mut out = Vec::new();
     for p in params.child_rules("Parameter") {
-        if let Some(pn) = p.child_rule("ParNormal") {
+        let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
             let name = pn
                 .child_rule("PatAtom")
                 .map(|pa| pa.collect_text().trim().to_owned())
                 .unwrap_or_else(|| "_".to_owned());
-            let ty = pn
-                .child_rule("TypeAnnotPar")
-                .map(|t| t.collect_text())
-                .unwrap_or_default();
-            out.push((name, ty.contains("float"), ty.contains("vector")));
-        }
+            (name, false, pn.child_rule("TypeAnnotPar"))
+        } else if let Some(pi) = p.child_rule("ParImplicit") {
+            let name = pi
+                .child_rule("ImplicitName")
+                .map(|n| n.collect_text().trim().trim_start_matches('?').to_owned())
+                .unwrap_or_else(|| "_".to_owned());
+            (name, true, pi.child_rule("TypeAnnotPar"))
+        } else {
+            continue;
+        };
+        let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
+        out.push((name, ty.contains("float"), ty.contains("vector"), implicit));
     }
     out
 }
 
-fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
+/// Bind a parameter by its name, and an implicit one also as `?name`.
+fn bind_param(env: &mut BTreeMap<String, Binding>, name: String, implicit: bool, b: Binding) {
+    if implicit {
+        env.insert(format!("?{name}"), b.clone());
+    }
+    env.insert(name, b);
+}
+
+pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
     if n.is_token && n.kind == kind {
         return Some(n);
     }
