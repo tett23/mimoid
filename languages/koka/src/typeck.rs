@@ -15,11 +15,12 @@
 //! which unifies with every type, so only the selection of a function reports errors.
 
 use crate::lower::{
-    Scope, ambiguous_name, collect_stmt_seqs, find_token_kind, is_stdlib_module, split_qualified,
-    top_decls,
+    CtorDecl, DefKind, Scope, ambiguous_name, collect_stmt_seqs, ctor_decls, ctor_symbol,
+    field_name, find_token_kind, group_suffixes, is_stdlib_module, op_key, op_of_key, op_prec,
+    split_qualified, top_decls, top_defs,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
-use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind, qualified_symbol};
+use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
 use mimoid_lang_common::peghs::CstNode;
 use mimoid_lang_common::types::{Subst, Ty, unify};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,11 +46,15 @@ pub(crate) enum Arg {
     Given(usize),
     /// An implicit argument the call leaves out.
     Implicit(ImplicitVal),
+    /// The default value of the `i`-th parameter, which the call leaves out (ADR 0058).
+    Default(usize),
 }
 
 /// A value the checker selected for an implicit parameter or a function name used as a value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImplicitVal {
+    /// No value (the `?hdiv` witness, ADR 0058).
+    Unit,
     /// A local binding of that name.
     Local(String),
     /// A top-level function; `args` are its parameters, where `Given(i)` is the `i`-th of the
@@ -72,6 +77,8 @@ pub(crate) enum Plan {
     },
     /// A function name used as a value.
     Value(ImplicitVal),
+    /// `!r` of a reference or a local variable: read it (ADR 0058).
+    Deref,
 }
 
 /// One definition a name may refer to.
@@ -82,6 +89,8 @@ struct Cand {
     /// The display name, such as `int/tag`.
     name: String,
     ty: Option<Ty>,
+    /// A definition of the same module (`true`) shadows the imported ones that also fit.
+    local: bool,
 }
 
 enum Found {
@@ -92,12 +101,178 @@ enum Found {
 }
 
 /// A top-level function of the file being checked.
+/// A top-level function, `val` (a function of no parameters), `extern` or field accessor.
 struct TopFn<'a> {
     raw: String,
     sym: String,
-    fd: &'a CstNode,
+    params: Vec<ParamInfo>,
+    result: Option<Ty>,
+    /// The `BlockExpr` of the body; `None` for an `extern` and an accessor.
+    body: Option<&'a CstNode>,
     declared: Option<Ty>,
     public: bool,
+}
+
+/// The top-level definitions of a file that the checker types (ADR 0058, ADR 0061).
+fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
+    let mut accs = accessors(root).into_iter();
+    let public_of = |n: &CstNode| is_pub_decl(n);
+    let mut fns = Vec::new();
+    // The `PureDecl` of each function and `val`, for its visibility.
+    let mut pure: BTreeMap<(usize, usize), bool> = BTreeMap::new();
+    for td in top_decls(root) {
+        if let Some(pd) = td.child_rule("PureDecl")
+            && let Some(inner) = pd
+                .child_rule("FunDecl")
+                .or_else(|| pd.child_rule("ValDecl"))
+        {
+            pure.insert(key(inner), public_of(pd));
+        }
+    }
+    for d in top_defs(root, module) {
+        let f = match d.kind {
+            DefKind::Fun(fd) => TopFn {
+                raw: d.raw,
+                sym: d.sym,
+                params: fun_params(fd),
+                result: fun_result(fd),
+                body: fd
+                    .child_rule("BodyExpr")
+                    .and_then(|be| be.child_rule("BlockExpr")),
+                declared: declared_type(fd),
+                public: pure.get(&key(fd)).copied().unwrap_or(false),
+            },
+            DefKind::Val(vd) => {
+                let result = vd
+                    .child_rule("Binder")
+                    .and_then(|b| b.child_rule("TypeAnnot"))
+                    .and_then(|ta| ta.child_rule("PType"))
+                    .map(read_type);
+                TopFn {
+                    raw: d.raw,
+                    sym: d.sym,
+                    params: Vec::new(),
+                    declared: result.clone().map(|t| fun_ty(Vec::new(), t)),
+                    result,
+                    body: vd.child_rule("BlockExpr"),
+                    public: pure.get(&key(vd)).copied().unwrap_or(false),
+                }
+            }
+            DefKind::Extern(ed) => TopFn {
+                raw: d.raw,
+                sym: d.sym,
+                params: Vec::new(),
+                result: None,
+                body: None,
+                declared: Some(extern_type(ed)),
+                public: is_pub_decl(ed),
+            },
+            DefKind::Accessor { .. } => {
+                let Some(acc) = accs.next() else { continue };
+                TopFn {
+                    raw: d.raw,
+                    sym: d.sym,
+                    params: Vec::new(),
+                    result: None,
+                    body: None,
+                    declared: Some(fun_ty(vec![acc.owner], acc.field)),
+                    public: acc.public,
+                }
+            }
+        };
+        fns.push(f);
+    }
+    fns
+}
+
+fn is_pub_decl(decl: &CstNode) -> bool {
+    decl.child_rule("Visibility")
+        .is_some_and(|v| v.collect_text().trim() != "private")
+}
+
+/// The type of an `extern`: `name : type` or `name(params) : result`.
+fn extern_type(ed: &CstNode) -> Ty {
+    let Some(et) = ed.child_rule("ExternType") else {
+        return Ty::Undetermined;
+    };
+    if let Some(pt) = et.child_rule("PType") {
+        return read_type(pt);
+    }
+    let params = et
+        .child_rule("DeclParams")
+        .map(|dp| {
+            dp.child_rules("DeclParam")
+                .into_iter()
+                .map(|p| {
+                    let pt = p.child_rule("ParamType");
+                    let name = pt
+                        .and_then(|pt| pt.child_rule("ParamId"))
+                        .map(|n| n.collect_text().trim().to_owned())
+                        .unwrap_or_default();
+                    let t = pt
+                        .and_then(|pt| pt.child_rule("ParameterType"))
+                        .map_or(Ty::Undetermined, read_type);
+                    match name.strip_prefix('?') {
+                        Some(n) => implicit_param(n, t),
+                        None if p.child_rule("DefaultExpr").is_some() => optional_param(&name, t),
+                        None => t,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let ret = et.child_rule("TResult").map_or(Ty::Undetermined, read_type);
+    fun_ty(params, ret)
+}
+
+/// The type of a field accessor `type/field` of a type with one constructor (ADR 0058).
+struct Accessor {
+    owner: Ty,
+    field: Ty,
+    public: bool,
+}
+
+fn accessors(root: &CstNode) -> Vec<Accessor> {
+    let mut out = Vec::new();
+    for c in ctor_decls(root).into_iter().filter(|c| c.single) {
+        let owner = ctor_result(&c);
+        for f in &c.fields {
+            if field_name(f).is_none() {
+                continue;
+            }
+            out.push(Accessor {
+                owner: owner.clone(),
+                field: field_type(f),
+                public: c.type_pub,
+            });
+        }
+    }
+    out
+}
+
+fn field_type(cb: &CstNode) -> Ty {
+    cb.child_rule("ParamType")
+        .and_then(|p| p.child_rule("ParameterType"))
+        .map_or(Ty::Undetermined, read_type)
+}
+
+fn ctor_result(c: &CtorDecl<'_>) -> Ty {
+    Ty::apps(
+        Ty::Con(norm_type_con(&c.type_name).to_owned()),
+        c.type_params.iter().map(|p| Ty::Var(p.clone())).collect(),
+    )
+}
+
+/// The name the checker gives a type constructor: the tuples and `unit` of `std/core/types`
+/// are the types of the tuple and unit expressions.
+fn norm_type_con(name: &str) -> &str {
+    match name {
+        "tuple2" => "(,)",
+        "tuple3" => "(,,)",
+        "tuple4" => "(,,,)",
+        "unit" => "()",
+        other => other,
+    }
 }
 
 type Env = BTreeMap<String, Ty>;
@@ -114,6 +289,32 @@ fn fun_ty(params: Vec<Ty>, ret: Ty) -> Ty {
 
 fn implicit_param(name: &str, t: Ty) -> Ty {
     Ty::app(Ty::Con(format!("?{name}")), t)
+}
+
+/// A parameter with a default value: `=name` applied to its type (ADR 0058).
+fn optional_param(name: &str, t: Ty) -> Ty {
+    Ty::app(Ty::Con(format!("?={name}")), t)
+}
+
+/// The type of parameter `p` in a function type.
+fn param_ty(p: &ParamInfo, t: Ty) -> Ty {
+    if p.implicit {
+        implicit_param(&p.name, t)
+    } else if p.optional {
+        optional_param(&p.name, t)
+    } else {
+        t
+    }
+}
+
+/// Whether a parameter of a function type is implicit (named, but not optional).
+pub(crate) fn is_implicit(name: &Option<String>) -> bool {
+    name.as_deref().is_some_and(|n| !n.starts_with('='))
+}
+
+/// Whether a parameter of a function type has a default value.
+pub(crate) fn is_optional(name: &Option<String>) -> bool {
+    name.as_deref().is_some_and(|n| n.starts_with('='))
 }
 
 /// The parameters (with the name of each implicit one) and the result of a function type.
@@ -177,6 +378,9 @@ pub(crate) fn show_ty(t: &Ty) -> String {
         let ps: Vec<String> = params
             .iter()
             .map(|(n, p)| match n {
+                Some(n) if is_optional(&Some(n.clone())) => {
+                    format!("{} : {}", &n[1..], show_ty(p))
+                }
                 Some(n) => format!("?{n} : {}", show_ty(p)),
                 None => show_ty(p),
             })
@@ -288,7 +492,7 @@ fn read_type(n: &CstNode) -> Ty {
                 let head = if is_type_var(&name) {
                     Ty::Var(name)
                 } else {
-                    Ty::Con(name.rsplit('/').next().unwrap_or(&name).to_owned())
+                    Ty::Con(norm_type_con(name.rsplit('/').next().unwrap_or(&name)).to_owned())
                 };
                 return Ty::apps(head, args);
             }
@@ -338,6 +542,8 @@ pub(crate) struct ParamInfo {
     pub name: String,
     pub implicit: bool,
     pub annot: Option<Ty>,
+    /// The parameter has a default value (`precision : int = -21`, ADR 0058).
+    pub optional: bool,
 }
 
 pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
@@ -352,6 +558,7 @@ pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
                 name,
                 implicit: false,
                 annot: pn.child_rule("TypeAnnotPar").map(read_type),
+                optional: pn.child_rule("DefaultExpr").is_some(),
             });
         } else if let Some(pi) = p.child_rule("ParImplicit") {
             let text = pi
@@ -362,6 +569,7 @@ pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
                 name: text.trim_start_matches('?').to_owned(),
                 implicit: true,
                 annot: pi.child_rule("TypeAnnotPar").map(read_type),
+                optional: false,
             });
         }
     }
@@ -389,65 +597,28 @@ fn declared_type(fd: &CstNode) -> Option<Ty> {
     let ps = params
         .into_iter()
         .map(|p| {
-            let t = p.annot?;
-            Some(if p.implicit {
-                implicit_param(&p.name, t)
-            } else {
-                t
-            })
+            let t = p.annot.clone()?;
+            Some(param_ty(&p, t))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(fun_ty(ps, ret))
 }
 
-/// The types of the constructors of the `type` declarations of a file, by name.
+/// The types of the constructors of the `type` and `struct` declarations of a file, by name.
 fn ctor_types(root: &CstNode) -> BTreeMap<String, Ty> {
     let mut out = BTreeMap::new();
-    for td in top_decls(root) {
-        let Some(dt) = td
-            .child_rule("TypeDecl")
-            .and_then(|t| t.child_rule("DataTypeDecl"))
-        else {
-            continue;
+    for c in ctor_decls(root) {
+        let result = ctor_result(&c);
+        let fields: Vec<Ty> = c.fields.iter().map(|f| field_type(f)).collect();
+        let t = if fields.is_empty() {
+            result
+        } else {
+            fun_ty(fields, result)
         };
-        let Some(tname) = dt.child_rule("TypeName").map(|n| n.collect_text()) else {
-            continue;
-        };
-        let params: Vec<Ty> = dt
-            .child_rule("TypeKindParams")
-            .map(|p| {
-                p.find_all("TBinder")
-                    .into_iter()
-                    .filter_map(|b| b.child_rule("Identifier"))
-                    .map(|i| Ty::Var(i.collect_text().trim().to_owned()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let result = Ty::apps(Ty::Con(tname.trim().to_owned()), params);
-        for con in dt.find_all("Constructor") {
-            let Some(tok) = find_token_kind(con, "ConTok") else {
-                continue;
-            };
-            let fields: Vec<Ty> = con
-                .child_rule("ConPars")
-                .map(|cp| {
-                    cp.find_all("ConBinder")
-                        .into_iter()
-                        .map(|b| {
-                            b.child_rule("ParamType")
-                                .and_then(|p| p.child_rule("ParameterType"))
-                                .map_or(Ty::Undetermined, read_type)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            let t = if fields.is_empty() {
-                result.clone()
-            } else {
-                fun_ty(fields, result.clone())
-            };
-            out.insert(tok.text.clone(), t);
+        if let Some(a) = &c.alias {
+            out.insert(a.clone(), t.clone());
         }
+        out.insert(c.name.clone(), t);
     }
     out
 }
@@ -569,29 +740,29 @@ struct Checker<'a> {
     s: Subst,
     plans: BTreeMap<Key, Plan>,
     error: Option<String>,
+    /// Check the bodies of the declared functions too (only the types are wanted otherwise).
+    bodies: bool,
+    /// Record no error (an operator that selects no overload is a builtin operation).
+    quiet: bool,
 }
 
 /// Check a file. `lenient` ignores the errors (when only the types of the file are wanted).
 pub(crate) fn check(root: &CstNode, scope: &Scope, lenient: bool) -> Result<Checked, String> {
+    check_with(root, scope, lenient, true)
+}
+
+/// Check a file; without `bodies`, only the types of its definitions are inferred.
+pub(crate) fn check_with(
+    root: &CstNode,
+    scope: &Scope,
+    lenient: bool,
+    bodies: bool,
+) -> Result<Checked, String> {
     let module = scope.module.clone();
-    let mut fns = Vec::new();
+    let fns = top_fns(root, &module);
     let mut effect_ops = BTreeSet::new();
     for td in top_decls(root) {
-        if let Some(pd) = td.child_rule("PureDecl")
-            && let Some(fd) = pd.child_rule("FunDecl")
-            && let Some(qi) = fd.child_rule("QIdentifier")
-        {
-            let raw = qi.collect_text().trim().to_owned();
-            fns.push(TopFn {
-                sym: qualified_symbol(&module, &raw),
-                raw,
-                fd,
-                declared: declared_type(fd),
-                public: pd
-                    .child_rule("Visibility")
-                    .is_some_and(|v| v.collect_text().trim() != "private"),
-            });
-        } else if let Some(ed) = td.child_rule("EffectDecl") {
+        if let Some(ed) = td.child_rule("EffectDecl") {
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
                     effect_ops.insert(id.collect_text().trim().to_owned());
@@ -611,6 +782,8 @@ pub(crate) fn check(root: &CstNode, scope: &Scope, lenient: bool) -> Result<Chec
         s: Subst::new(),
         plans: BTreeMap::new(),
         error: None,
+        bodies,
+        quiet: false,
     };
     ck.check_all();
     if !lenient && let Some(e) = ck.error.take() {
@@ -639,13 +812,21 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         module: module.clone(),
         env: Default::default(),
         imports: Vec::new(),
+        externs: Default::default(),
+        impure: Default::default(),
     };
-    let Ok(checked) = check(root, &scope, true) else {
+    let Ok(checked) = check_with(root, &scope, true, false) else {
         return Vec::new();
     };
+    let ctors = ctor_types(root);
+    let ctor_schemes = ctor_decls(root).into_iter().filter_map(|c| {
+        let t = ctors.get(&c.name)?.clone();
+        Some((ctor_symbol(module, &c.name).0, t, c.public))
+    });
     checked
         .schemes
         .into_iter()
+        .chain(ctor_schemes)
         .map(|(sym, t, public)| ExportedName {
             name: format!("{TYPE_PREFIX}{sym}"),
             symbol: t.encode(),
@@ -657,6 +838,9 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
 
 impl<'a> Checker<'a> {
     fn fail(&mut self, msg: String) {
+        if self.quiet {
+            return;
+        }
         self.error.get_or_insert(msg);
     }
 
@@ -680,7 +864,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|&i| {
                 let mut out = BTreeSet::new();
-                if let Some(be) = self.fns[i].fd.child_rule("BodyExpr") {
+                if let Some(be) = self.fns[i].body {
                     mentioned_names(be, &mut out);
                 }
                 out
@@ -698,42 +882,44 @@ impl<'a> Checker<'a> {
             let members: Vec<usize> = comp.into_iter().map(|j| undeclared[j]).collect();
             let mut monos = Vec::new();
             for &i in &members {
-                let params = fun_params(self.fns[i].fd);
-                let ps: Vec<Ty> = params
+                let ps: Vec<Ty> = self.fns[i]
+                    .params
                     .iter()
                     .map(|p| {
                         let t = p.annot.clone().unwrap_or_else(|| self.s.fresh());
-                        if p.implicit {
-                            implicit_param(&p.name, t)
-                        } else {
-                            t
-                        }
+                        param_ty(p, t)
                     })
                     .collect();
-                let ret = fun_result(self.fns[i].fd).unwrap_or_else(|| self.s.fresh());
+                let ret = self.fns[i].result.clone().unwrap_or_else(|| self.s.fresh());
                 let t = fun_ty(ps, ret);
                 self.schemes.insert(self.fns[i].sym.clone(), t.clone());
                 monos.push((i, t));
             }
             for (i, t) in &monos {
-                self.check_fun_body(self.fns[*i].fd, t);
+                self.check_fun_body(*i, t);
             }
             for (i, t) in monos {
                 let g = generalize(&self.s.apply(&t));
                 self.schemes.insert(self.fns[i].sym.clone(), g);
             }
         }
+        if !self.bodies {
+            return;
+        }
         for i in 0..self.fns.len() {
             if let Some(t) = self.fns[i].declared.clone() {
-                self.check_fun_body(self.fns[i].fd, &t);
+                self.check_fun_body(i, &t);
             }
         }
     }
 
     /// Check the body of a function against its type, the parameters bound by name.
-    fn check_fun_body(&mut self, fd: &CstNode, t: &Ty) {
-        let params = fun_params(fd);
+    fn check_fun_body(&mut self, i: usize, t: &Ty) {
+        let Some(ble) = self.fns[i].body else {
+            return;
+        };
         let mut env = Env::new();
+        let params = &self.fns[i].params;
         let ret = match split_fun(t) {
             Some((ps, ret)) if ps.len() == params.len() => {
                 for (p, (_, pt)) in params.iter().zip(ps) {
@@ -742,18 +928,14 @@ impl<'a> Checker<'a> {
                 ret
             }
             _ => {
-                for p in &params {
+                for p in params {
                     bind_param(&mut env, p, Ty::Undetermined);
                 }
                 Ty::Undetermined
             }
         };
-        if let Some(be) = fd.child_rule("BodyExpr")
-            && let Some(ble) = be.child_rule("BlockExpr")
-        {
-            let bt = self.block_expr(ble, &env, Some(&ret));
-            let _ = unify(&mut self.s, &bt, &ret);
-        }
+        let bt = self.block_expr(ble, &env, Some(&ret));
+        let _ = unify(&mut self.s, &bt, &ret);
     }
 
     // ---- name resolution (ADR 0052 order, with overloads) ----------------------------
@@ -778,6 +960,28 @@ impl<'a> Checker<'a> {
         public_only: bool,
         out: &mut Vec<Cand>,
     ) {
+        self.module_funcs_in(module, name, public_only, out, &mut BTreeSet::new());
+    }
+
+    /// The functions of `module` and, for `pub import`, of the modules it re-exports: the
+    /// names of a re-exported module that the merged names of `module` shadow are overloads
+    /// too (ADR 0058).
+    fn module_funcs_in(
+        &self,
+        module: &ModulePath,
+        name: &str,
+        public_only: bool,
+        out: &mut Vec<Cand>,
+        seen: &mut BTreeSet<ModulePath>,
+    ) {
+        if !seen.insert(module.clone()) {
+            return;
+        }
+        if let Some(entry) = self.scope.env.modules.get(module) {
+            for inc in entry.includes.clone() {
+                self.module_funcs_in(&inc, name, true, out, seen);
+            }
+        }
         let suffix = format!("/{name}");
         let matches = |raw: &str| raw == name || raw.ends_with(&suffix);
         if *module == self.scope.module {
@@ -789,6 +993,7 @@ impl<'a> Checker<'a> {
                         module: module.dotted(),
                         name: f.raw.clone(),
                         ty: self.schemes.get(&f.sym).cloned(),
+                        local: *module == self.scope.module,
                     },
                 );
             }
@@ -808,10 +1013,44 @@ impl<'a> Checker<'a> {
                         module: module.dotted(),
                         name: n.name.clone(),
                         ty: self.cand_type(module, &n.symbol),
+                        local: *module == self.scope.module,
                     },
                 );
             }
         }
+    }
+
+    /// The type of a constructor of an imported module, or of a builtin constructor.
+    fn imported_ctor_type(&self, raw: &str) -> Option<Ty> {
+        // `a/T`: the constructor `T` of the imports whose path ends with `a`.
+        let (qual, base) = match split_qualified(raw) {
+            Some((q, b)) => (Some(ModulePath::from_dotted(q)), b),
+            None => (None, raw),
+        };
+        if qual.is_some()
+            && let Some(t) = self.ctors.get(base)
+        {
+            return Some(t.clone());
+        }
+        let raw = base;
+        for imp in self.scope.imports.iter().filter(|i| !i.skipped) {
+            if let Some(q) = &qual
+                && !(imp.module.0.ends_with(&q.0) || imp.alias == *q)
+            {
+                continue;
+            }
+            if let Some(n) = self.scope.env.lookup_public(&imp.module, raw)
+                && matches!(n.kind, NameKind::Constructor { .. })
+                && let Some(t) = self
+                    .scope
+                    .env
+                    .lookup(&imp.module, &format!("{TYPE_PREFIX}{}", n.symbol))
+                    .and_then(|t| Ty::decode(&t.symbol))
+            {
+                return Some(t);
+            }
+        }
+        builtin_ctor_type(raw)
     }
 
     fn resolve(&self, raw: &str, env: &Env) -> Found {
@@ -829,6 +1068,11 @@ impl<'a> Checker<'a> {
         let mut funcs = Vec::new();
         self.module_funcs(&scope.module, raw, false, &mut funcs);
         if !funcs.is_empty() {
+            // The imported definitions are overloads too, when no definition of the module
+            // fits (`join` of `std/core/string` in `std/core/list`, ADR 0058).
+            for imp in scope.imports.iter().filter(|i| !i.skipped) {
+                self.module_funcs(&imp.module, raw, true, &mut funcs);
+            }
             return Found::Funcs(funcs);
         }
         if let Some(t) = self.ctors.get(raw) {
@@ -843,7 +1087,7 @@ impl<'a> Checker<'a> {
         if !funcs.is_empty() {
             return Found::Funcs(funcs);
         }
-        if let Some(t) = builtin_ctor_type(raw) {
+        if let Some(t) = self.imported_ctor_type(raw) {
             return Found::Ctor(t);
         }
         Found::Other
@@ -997,11 +1241,20 @@ impl<'a> Checker<'a> {
             };
             let ok = slots.iter().zip(&params).all(|(slot, (_, pt))| match slot {
                 Slot::Given(i) => unify(&mut s, pt, &args[*i].1).is_ok(),
-                Slot::Implicit(..) => true,
+                Slot::Implicit(..) | Slot::Default(_) => true,
             }) && expected.is_none_or(|e| unify(&mut s, &ret, e).is_ok());
             if ok {
                 fits.push((c, s, slots, ret));
             }
+        }
+        // A definition of the module shadows the imported ones; a `default/` definition
+        // (`default/show/println`) is chosen only when no other definition fits (Koka's
+        // locally qualified `default` names, ADR 0058).
+        if fits.iter().any(|f| f.0.local) {
+            fits.retain(|f| f.0.local);
+        }
+        if fits.iter().any(|f| !is_default(&f.0.name)) {
+            fits.retain(|f| !is_default(&f.0.name));
         }
         match fits.len() {
             0 => {
@@ -1023,6 +1276,7 @@ impl<'a> Checker<'a> {
                             Some(v) => Arg::Implicit(v),
                             None => return Ty::Undetermined,
                         },
+                        Slot::Default(p) => Arg::Default(p),
                     });
                 }
                 self.plans.insert(
@@ -1036,6 +1290,14 @@ impl<'a> Checker<'a> {
                 ret
             }
             _ => {
+                // An argument of an unknown type (an unresolved name, which the lowering
+                // reports) selects nothing.
+                if args
+                    .iter()
+                    .any(|(_, t)| matches!(self.s.apply(t), Ty::Undetermined))
+                {
+                    return Ty::Undetermined;
+                }
                 let fit_cands: Vec<&Cand> = fits.iter().map(|f| f.0).collect();
                 self.ambiguous(node, &fit_cands);
                 Ty::Undetermined
@@ -1058,6 +1320,11 @@ impl<'a> Checker<'a> {
                 node.span.start.line, node.span.start.column
             ));
             return None;
+        }
+        // `?hdiv : hdiv<h,a,e>` of the references of `std/core/types` is a type-level witness
+        // that Koka ignores ("ignore ?hdiv"); no definition is passed.
+        if name == "hdiv" && matches!(self.s.apply(want).spine().0, Ty::Con(c) if c == "hdiv") {
+            return Some(ImplicitVal::Unit);
         }
         self.function_value(node, name, want, env, depth)
     }
@@ -1095,6 +1362,12 @@ impl<'a> Checker<'a> {
                         fits.push((c, s, params));
                     }
                 }
+                if fits.iter().any(|f| f.0.local) {
+                    fits.retain(|f| f.0.local);
+                }
+                if fits.iter().any(|f| !is_default(&f.0.name)) {
+                    fits.retain(|f| !is_default(&f.0.name));
+                }
                 match fits.len() {
                     0 => {
                         self.no_overload(node, name, want);
@@ -1105,12 +1378,13 @@ impl<'a> Checker<'a> {
                         self.s = s;
                         let mut args = Vec::with_capacity(params.len());
                         let mut i = 0;
-                        for (pn, pt) in params {
+                        for (p, (pn, pt)) in params.into_iter().enumerate() {
                             match pn {
                                 None => {
                                     args.push(Arg::Given(i));
                                     i += 1;
                                 }
+                                Some(n) if n.starts_with('=') => args.push(Arg::Default(p)),
                                 Some(n) => {
                                     let v = self.implicit(node, &n, &pt, env, depth + 1)?;
                                     args.push(Arg::Implicit(v));
@@ -1269,6 +1543,9 @@ impl<'a> Checker<'a> {
     fn with_stat(&mut self, ws: &CstNode, env: &Env) {
         for hop in ws.find_all("HandlerOp") {
             let mut env2 = env.clone();
+            // The resumption of a clause, which the lowering matches by name.
+            env2.insert("resume".to_owned(), Ty::Undetermined);
+            env2.insert("resume-shallow".to_owned(), Ty::Undetermined);
             if hop.has_token("return") {
                 if let Some(p) = hop.child_rule("ParamId") {
                     env2.insert(p.collect_text().trim().to_owned(), Ty::Undetermined);
@@ -1295,11 +1572,7 @@ impl<'a> Checker<'a> {
         for p in &params {
             let t = p.annot.clone().unwrap_or_else(|| self.s.fresh());
             bind_param(&mut env2, p, t.clone());
-            ps.push(if p.implicit {
-                implicit_param(&p.name, t)
-            } else {
-                t
-            });
+            ps.push(param_ty(p, t));
         }
         let ret = fun_result(fd).unwrap_or_else(|| self.s.fresh());
         if let Some(be) = fd.child_rule("BodyExpr")
@@ -1336,6 +1609,9 @@ impl<'a> Checker<'a> {
 
     /// The type of two branches: their unified type, or undetermined when they differ.
     fn join(&mut self, a: Ty, b: Ty) -> Ty {
+        if matches!(self.s.apply(&a), Ty::Undetermined) {
+            return b;
+        }
         if self.try_unify(&a, &b) {
             a
         } else {
@@ -1461,26 +1737,56 @@ impl<'a> Checker<'a> {
         };
         let pairs: Vec<(String, Ty)> = ops
             .iter()
-            .map(|o| o.collect_text().trim().to_owned())
+            .enumerate()
+            .map(|(i, o)| op_key(o.collect_text().trim(), i))
             .zip(it)
             .collect();
         let mut pos = 0;
-        let s = &mut self.s;
         fold_infix(
             first,
             &pairs,
             1,
             &mut pos,
-            &|op| match op {
-                "||" => (1, false),
-                "&&" => (2, false),
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => (4, false),
-                "+" | "-" | "++" => (6, false),
-                "*" | "/" | "%" => (7, false),
-                _ => (5, false),
+            &|op| op_prec(op_of_key(op).0),
+            &mut |l, op, r| {
+                let (o, i) = op_of_key(op);
+                self.binary(ops[i], o, l, r, env)
             },
-            &mut |l, op, r| combine_types(s, l, op, r),
         )
+    }
+
+    /// A binary operator: the builtin operation on `int`, `float64`, `bool` and `char` (and
+    /// `++` on strings), and otherwise the overload of `(op)` that the operand types select
+    /// (`int64`, ADR 0058).
+    fn binary(&mut self, node: &CstNode, op: &str, l: Ty, r: Ty, env: &Env) -> Ty {
+        let builtin = |t: &Ty| match t {
+            Ty::Con(c) => {
+                matches!(c.as_str(), "int" | "float64" | "bool" | "char")
+                    || (c == "string" && op == "++")
+            }
+            _ => true,
+        };
+        let (la, ra) = (self.s.apply(&l), self.s.apply(&r));
+        let overloadable = !matches!(op, "&&" | "||" | ":=");
+        if overloadable && !(builtin(la.spine().0) && builtin(ra.spine().0)) {
+            let name = format!("({op})");
+            if let Found::Funcs(cands) = self.resolve(&name, env) {
+                let quiet = std::mem::replace(&mut self.quiet, true);
+                let t = self.select_call(
+                    node,
+                    &name,
+                    &cands,
+                    &[(None, l.clone()), (None, r.clone())],
+                    None,
+                    env,
+                );
+                self.quiet = quiet;
+                if self.plans.contains_key(&key(node)) {
+                    return t;
+                }
+            }
+        }
+        combine_types(&mut self.s, l, op, r)
     }
 
     fn prefix(&mut self, pre: &CstNode, is_ntl: bool, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -1492,13 +1798,26 @@ impl<'a> Checker<'a> {
         let t = self.app(ae, env, if ops.is_empty() { exp } else { None });
         match ops.first().map(|o| o.collect_text().trim().to_owned()) {
             None => t,
-            Some(o) if o == "!" => Ty::con("bool"),
+            Some(o) if o == "!" => {
+                let ta = self.s.apply(&t);
+                let (head, args) = ta.spine();
+                if matches!(head, Ty::Con(c) if c == "ref" || c == "local-var") && args.len() == 2 {
+                    self.plans.insert(key(ops[0]), Plan::Deref);
+                    return args[1].clone();
+                }
+                Ty::con("bool")
+            }
             Some(o) if o == "-" || o == "+" => t,
             Some(_) => Ty::Undetermined,
         }
     }
 
-    fn args(&mut self, ap: &CstNode, env: &Env) -> Vec<Param> {
+    fn args<'n>(
+        &mut self,
+        ap: &'n CstNode,
+        env: &Env,
+        pending: &mut Vec<Pending<'n>>,
+    ) -> Vec<Param> {
         let mut out = Vec::new();
         for arg in ap.child_rules("Argument") {
             if let Some(e) = arg.child_rule("Expr") {
@@ -1506,14 +1825,76 @@ impl<'a> Checker<'a> {
                     .child_rule("IdCon")
                     .map(|n| n.collect_text().trim().to_owned())
                     .and_then(|n| n.strip_prefix('?').map(str::to_owned));
-                let t = self.expr(e, env, None);
+                let t = self.arg_expr(e, env, pending);
                 out.push((name, t));
             } else if let Some(e) = arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr")) {
-                let t = self.expr(e, env, None);
+                let t = self.arg_expr(e, env, pending);
                 out.push((None, t));
             }
         }
         out
+    }
+
+    /// An argument. A function argument (`fn(x) ...`, or a block `{ ... }`, which is a
+    /// function of no parameters) gets a function type of fresh variables, and its body is
+    /// checked after the call selected its callee, with the parameter types the callee gives
+    /// (ADR 0058).
+    fn arg_expr<'n>(&mut self, e: &'n CstNode, env: &Env, pending: &mut Vec<Pending<'n>>) -> Ty {
+        let lam = e.child_rule("Lambda").or_else(|| {
+            e.child_rule("BasicExpr")
+                .and_then(|b| b.child_rule("Lambda"))
+        });
+        if let Some(n) = e.child_rule("Block").or(lam) {
+            return self.defer(n, env, pending);
+        }
+        self.expr(e, env, None)
+    }
+
+    fn defer<'n>(&mut self, n: &'n CstNode, env: &Env, pending: &mut Vec<Pending<'n>>) -> Ty {
+        let params = if n.kind == "Lambda" {
+            n.child_rule("FunDef")
+                .and_then(|d| d.child_rule("Parameters"))
+                .map(read_params)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let ps: Vec<Ty> = params
+            .iter()
+            .map(|p| p.annot.clone().unwrap_or_else(|| self.s.fresh()))
+            .collect();
+        let ret = self.s.fresh();
+        let t = fun_ty(ps.clone(), ret.clone());
+        pending.push(Pending {
+            node: n,
+            params: params.into_iter().zip(ps).collect(),
+            ret,
+            env: env.clone(),
+        });
+        t
+    }
+
+    /// Check the bodies of the deferred function arguments.
+    fn finish(&mut self, pending: Vec<Pending<'_>>) {
+        for p in pending {
+            let mut env2 = p.env;
+            for (pi, t) in &p.params {
+                bind_param(&mut env2, pi, t.clone());
+            }
+            let bt = if p.node.kind == "Lambda" {
+                match p
+                    .node
+                    .child_rule("BodyExpr")
+                    .and_then(|be| be.child_rule("BlockExpr"))
+                {
+                    Some(ble) => self.block_expr(ble, &env2, Some(&p.ret)),
+                    None => unit_ty(),
+                }
+            } else {
+                self.block(p.node, &env2, Some(&p.ret))
+            };
+            self.try_unify(&bt, &p.ret);
+        }
     }
 
     fn app(&mut self, ae: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -1541,31 +1922,51 @@ impl<'a> Checker<'a> {
             self.block(suffixes[1], env, None);
             return unit_ty();
         }
-        let direct_call = suffixes.first().is_some_and(|s| s.kind == "Applier")
-            && atom.child_rule("IdCon").is_some();
-        let n_rest = suffixes.len() - usize::from(direct_call);
-        let mut cur = if direct_call && let Some(ic) = atom.child_rule("IdCon") {
+        let (lead, steps) = group_suffixes(&suffixes);
+        let ic = atom.child_rule("IdCon");
+        let first_applier = steps.first().is_some_and(|s| s.node.kind == "Applier");
+        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier);
+        let skip = usize::from(direct_call && lead.is_empty());
+        let n_rest = steps.len() - skip;
+        let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
-            let args = self.args(suffixes[0], env);
-            self.call(ic, &raw, args, if n_rest == 0 { exp } else { None }, env)
+            let mut pending = Vec::new();
+            let mut args = Vec::new();
+            if lead.is_empty() {
+                args = self.args(steps[0].node, env, &mut pending);
+                args.extend(self.trailing(&steps[0].trailing, env, &mut pending));
+            } else {
+                args.extend(self.trailing(&lead, env, &mut pending));
+            }
+            let t = self.call(ic, &raw, args, if n_rest == 0 { exp } else { None }, env);
+            self.finish(pending);
+            t
         } else {
             self.atom(atom, env, if suffixes.is_empty() { exp } else { None })
         };
-        let rest = &suffixes[usize::from(direct_call)..];
-        for (i, s) in rest.iter().enumerate() {
+        let rest = &steps[skip..];
+        for (i, st) in rest.iter().enumerate() {
             let last = i + 1 == rest.len();
-            match s.kind.as_str() {
+            match st.node.kind.as_str() {
                 "DotSuffix" => {
-                    cur = self.dot(cur, s, env, if last { exp } else { None });
+                    cur = self.dot(
+                        cur,
+                        st.node,
+                        &st.trailing,
+                        env,
+                        if last { exp } else { None },
+                    );
                 }
                 "Indexer" => {
-                    if let Some(e) = s.child_rule("Expr") {
+                    if let Some(e) = st.node.child_rule("Expr") {
                         self.expr(e, env, None);
                     }
                     cur = Ty::Undetermined;
                 }
                 "Applier" => {
-                    let args = self.args(s, env);
+                    let mut pending = Vec::new();
+                    let mut args = self.args(st.node, env, &mut pending);
+                    args.extend(self.trailing(&st.trailing, env, &mut pending));
                     let r = self.s.fresh();
                     let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
                     cur = if self.try_unify(&cur, &ft) {
@@ -1573,6 +1974,7 @@ impl<'a> Checker<'a> {
                     } else {
                         Ty::Undetermined
                     };
+                    self.finish(pending);
                 }
                 _ => {}
             }
@@ -1580,17 +1982,39 @@ impl<'a> Checker<'a> {
         cur
     }
 
+    /// The types of trailing lambdas (`{ ... }` and `fn(x) ...` after a call), deferred.
+    fn trailing<'n>(
+        &mut self,
+        lams: &[&'n CstNode],
+        env: &Env,
+        pending: &mut Vec<Pending<'n>>,
+    ) -> Vec<Param> {
+        lams.iter()
+            .map(|l| (None, self.defer(l, env, pending)))
+            .collect()
+    }
+
     /// `x.f(...)` as `f(x, ...)`, and the methods the lowering matches by name.
-    fn dot(&mut self, recv: Ty, ds: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+    fn dot<'n>(
+        &mut self,
+        recv: Ty,
+        ds: &'n CstNode,
+        trailing: &[&'n CstNode],
+        env: &Env,
+        exp: Option<&Ty>,
+    ) -> Ty {
         let Some(method_node) = ds.child_rule("IdCon") else {
             return Ty::Undetermined;
         };
         let method = method_node.collect_text().trim().to_owned();
         let mut args = vec![(None, recv)];
+        let mut pending = Vec::new();
         if let Some(ap) = ds.child_rule("Applier") {
-            args.extend(self.args(ap, env));
+            args.extend(self.args(ap, env, &mut pending));
         }
+        args.extend(self.trailing(trailing, env, &mut pending));
         if !matches!(self.resolve(&method, env), Found::Funcs(_)) {
+            self.finish(std::mem::take(&mut pending));
             match method.as_str() {
                 "show" => return Ty::con("string"),
                 "length" | "int" => return Ty::con("int"),
@@ -1599,7 +2023,9 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        self.call(method_node, &method, args, exp, env)
+        let t = self.call(method_node, &method, args, exp, env);
+        self.finish(pending);
+        t
     }
 
     fn atom(&mut self, atom: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
@@ -1685,7 +2111,7 @@ impl<'a> Checker<'a> {
                 .ctors
                 .get(&tok.text)
                 .cloned()
-                .or_else(|| builtin_ctor_type(&tok.text));
+                .or_else(|| self.imported_ctor_type(&tok.text));
             let fields = match ct.map(|ct| instantiate(&ct, &mut self.s)) {
                 Some(ct) => match split_fun(&ct) {
                     Some((ps, ret)) if ps.len() == nps.len() => {
@@ -1743,10 +2169,19 @@ impl<'a> Checker<'a> {
     }
 }
 
+/// A function argument whose body is checked after the call selected its callee.
+struct Pending<'n> {
+    node: &'n CstNode,
+    params: Vec<(ParamInfo, Ty)>,
+    ret: Ty,
+    env: Env,
+}
+
 /// How a call fills one parameter.
 enum Slot {
     Given(usize),
     Implicit(String, Ty),
+    Default(usize),
 }
 
 /// Fill the parameters with the arguments: named implicit arguments by name, then the
@@ -1767,13 +2202,18 @@ fn assign_args(params: &[Param], args: &[Param]) -> Option<Vec<Slot>> {
             None => positional.push(i),
         }
     }
+    // The explicit parameters, and those with a default value, in their order.
     let explicit: Vec<usize> = (0..params.len())
-        .filter(|&p| params[p].0.is_none())
+        .filter(|&p| !is_implicit(&params[p].0) && slots[p].is_none())
         .collect();
+    let required = explicit
+        .iter()
+        .filter(|&&p| !is_optional(&params[p].0))
+        .count();
     let implicit: Vec<usize> = (0..params.len())
-        .filter(|&p| params[p].0.is_some() && slots[p].is_none())
+        .filter(|&p| is_implicit(&params[p].0) && slots[p].is_none())
         .collect();
-    if positional.len() < explicit.len() || positional.len() > explicit.len() + implicit.len() {
+    if positional.len() < required || positional.len() > explicit.len() + implicit.len() {
         return None;
     }
     for (p, a) in explicit.iter().chain(&implicit).zip(&positional) {
@@ -1783,11 +2223,23 @@ fn assign_args(params: &[Param], args: &[Param]) -> Option<Vec<Slot>> {
         slots
             .into_iter()
             .zip(params)
-            .map(|(s, (n, t))| {
-                s.unwrap_or_else(|| Slot::Implicit(n.clone().unwrap_or_default(), t.clone()))
+            .enumerate()
+            .map(|(p, (s, (n, t)))| {
+                s.unwrap_or_else(|| {
+                    if is_optional(n) {
+                        Slot::Default(p)
+                    } else {
+                        Slot::Implicit(n.clone().unwrap_or_default(), t.clone())
+                    }
+                })
             })
             .collect(),
     )
+}
+
+/// Whether a locally qualified name has the `default` qualifier.
+fn is_default(name: &str) -> bool {
+    name.split('/').rev().skip(1).any(|q| q == "default")
 }
 
 fn push_cand(out: &mut Vec<Cand>, c: Cand) {
@@ -1827,6 +2279,8 @@ fn combine_types(s: &mut Subst, l: Ty, op: &str, r: Ty) -> Ty {
             let is = |t: &Ty, c: &str| con_name(&s.apply(t)) == Some(c);
             if is(&l, "float64") || is(&r, "float64") {
                 Ty::con("float64")
+            } else if matches!(s.apply(&l), Ty::Undetermined) {
+                r
             } else if trial(s, &l, &r) {
                 l
             } else {

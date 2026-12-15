@@ -134,6 +134,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
     compile_source: compile_source_text,
     dump_cst,
+    compile_library: None,
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {

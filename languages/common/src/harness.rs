@@ -184,8 +184,11 @@ pub fn cst_snapshot(parse: fn(&str) -> Result<CstNode, String>, test_file: &str)
     })
 }
 
-/// ADR 0060 I3: the CSTs of the raw string literals of `test_file` match `snapshot`, which
-/// was recorded before a grammar change. On a mismatch, the message carries the new snapshot.
+/// ADR 0060 I3: every source recorded in `snapshot` (before a grammar change) is still a raw
+/// string literal of `test_file` and keeps its CST. A source added to `test_file` after the
+/// recording is not in `snapshot` and is not checked; a recorded source that is gone (removed,
+/// or changed, which changes its hash) fails. On a mismatch, the message carries the current
+/// snapshot.
 pub fn assert_cst_snapshot(
     parse: fn(&str) -> Result<CstNode, String>,
     test_file: &str,
@@ -196,9 +199,16 @@ pub fn assert_cst_snapshot(
         !snapshot.trim().is_empty(),
         "empty snapshot; current:\n{now}"
     );
-    assert_eq!(
-        now.trim(),
-        snapshot.trim(),
-        "CST snapshot changed; current:\n{now}"
-    );
+    let current: std::collections::BTreeMap<&str, &str> =
+        now.lines().filter_map(|l| l.split_once(' ')).collect();
+    for line in snapshot.lines().filter(|l| !l.trim().is_empty()) {
+        let (src, cst) = line.split_once(' ').unwrap_or((line, ""));
+        match current.get(src) {
+            Some(c) => assert_eq!(
+                *c, cst,
+                "CST snapshot changed for source {src}; current:\n{now}"
+            ),
+            None => panic!("recorded source {src} is no longer in the test file; current:\n{now}"),
+        }
+    }
 }
