@@ -1,6 +1,6 @@
 # ADR 0060: ライブラリの検査で見つかった構文の不足を、5 言語の文法に足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
