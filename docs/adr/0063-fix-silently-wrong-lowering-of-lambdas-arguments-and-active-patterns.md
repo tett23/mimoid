@@ -1,6 +1,6 @@
 # ADR 0063: Koka の後置の引数、Scala 3 の複数の引数の並び、F# の能動パターンの下ろしの不具合を直す
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
