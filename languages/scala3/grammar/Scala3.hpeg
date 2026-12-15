@@ -264,7 +264,9 @@ InfixType(n :: Int) :: ()
 InfixType <- RefinedType(n) InfixTypeTail(n)* (Sp '^' !OpChar CaptureSet?)?
 
 InfixTypeTail(n :: Int) :: ()
+# 型の位置の `A with B` は、`&` と同じ段の複合型として読む (ADR 0060)
 InfixTypeTail <- S(n) !TypeStop TypeOp W1(n) RefinedType(n)
+              / S(n) K<'with'> W1(n) RefinedType(n)
 
 TypeOp <- !('*' !OpChar W0 [),]) !('^' !OpChar !(Sp !('{' / Newline / [)\],=;] / !.))) Id
 
@@ -535,10 +537,12 @@ NewBody(n :: Int) :: ()
 NewBody <- TemplateBody(n)
         / ConstrApp(n) (W(n) K<'with'> W(n) ConstrApp(n))* (TemplateBody(n))?
 
+# 括弧の中 (n == 0) では、改行の後の引数の並びも直前の式に続く (ADR 0060)
 SimpleExprTail(n :: Int) :: ()
 SimpleExprTail <- W(n) '.' W(n) (K<'match'> S(n) MatchCases(n) / Id)
                / Sp ExprTypeArgs
                / Sp ArgumentExprs(n)
+               / &{ n == 0 } Nl &('(' / '{') ArgumentExprs(n)
                / Nl1 &{ _col >= n } ('(' / '[' / '{') ArgumentExprsOrTypes(n)
                / Sp ColonArgument(n)
                / Sp '_' !IdChar !OpChar

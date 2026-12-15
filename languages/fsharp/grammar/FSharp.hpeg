@@ -377,7 +377,12 @@ IfExpr <- K<'if'> BlockAt(_col) K<'then'> BlockAt(_col) ElifBranch(m, k)* ElseBr
 
 ElifBranch(m :: Int, k :: Int) :: ()
 ElifBranch <- Ctx(k, m) K<'elif'> BlockAt(_col) K<'then'> BlockAt(_col)
-            / Ctx(k, m) K<'else'> K<'if'> BlockAt(_col) K<'then'> BlockAt(_col)
+            / Ctx(k, m) K<'else'> !ElseBodyBlock(_col) K<'if'> BlockAt(_col) K<'then'> BlockAt(_col)
+
+# An 'if' after 'else' followed by an item at its own column is the first item of the
+# body of 'else', not an 'elif' branch (ADR 0060)
+ElseBodyBlock(c :: Int) :: ()
+ElseBodyBlock <- SeqItem(c + 1) ItemSep(c)
 
 ElseBranch(m :: Int, k :: Int) :: ()
 ElseBranch <- Ctx(k, m) K<'else'> BlockAt(_col)
@@ -506,7 +511,9 @@ OpName <- K<'mod'> / K<'land'> / K<'lor'> / K<'lxor'> / K<'lsl'> / K<'lsr'> / K<
         / '.' '[' ','* ']' ('<-')? / '.()' ('<-')?
         / OpChar+
 
+# A space may separate the parentheses from the bars: ( |A|B| ) (ADR 0060)
 ActivePatternName <- '(|' IdentText ('|' IdentText)* ('|' '_')? '|)'
+                   / '(' Sp '|' IdentText ('|' IdentText)* ('|' '_')? '|' Sp ')'
 
 IdentOrOp <- '(' Sp OpName Sp ')' Sp
            / ActivePatternName Sp
