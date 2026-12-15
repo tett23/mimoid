@@ -309,7 +309,20 @@ pub struct ModuleFrontend {
         fn(&SourceText, &CstNode, usize, bool, &NameEnv) -> Result<FrontendCoreModule, String>,
     /// Render the CST of one source file for `--dump-cst`.
     pub dump_cst: fn(&str) -> Result<String, String>,
+    /// Add the code no input defines but the lowered inputs use, such as a standard library
+    /// compiled from embedded source (Koka, ADR 0058): `(sources, csts, env, lowered inputs)`
+    /// to the modules of the whole program, the inputs first and in their order. `None` for
+    /// a frontend whose program is its inputs.
+    pub compile_library: Option<LibraryHook>,
 }
+
+/// See [`ModuleFrontend::compile_library`].
+pub type LibraryHook = fn(
+    &[SourceText],
+    &[CstNode],
+    &NameEnv,
+    Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String>;
 
 /// Compile a whole program in two phases (ADR 0052): parse every input, collect every
 /// interface, merge them into one `NameEnv`, then lower each input against it. The first
@@ -340,7 +353,7 @@ fn compile_sources(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let env = NameEnv::from_interfaces(&interfaces);
-    inputs
+    let mods = inputs
         .iter()
         .zip(&csts)
         .enumerate()
@@ -348,7 +361,11 @@ fn compile_sources(
             (frontend.compile_source)(src, cst, idx, idx == 0, &env)
                 .map_err(|e| with_source_path(&src.path, &e))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    match frontend.compile_library {
+        Some(hook) => hook(inputs, &csts, &env, mods),
+        None => Ok(mods),
+    }
 }
 
 /// Execute the standard compiler CLI with the two-phase driver of [`compile_program`].

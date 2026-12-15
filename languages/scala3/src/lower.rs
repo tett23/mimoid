@@ -91,6 +91,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
         compile_source(&src.path, cst, idx, is_entry, env)
     },
     dump_cst,
+    compile_library: None,
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
