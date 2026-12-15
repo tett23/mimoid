@@ -260,6 +260,31 @@ OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
 OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
 
+OCaml のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ ocaml/ocaml のリリース `5.5.2`（`c7b6787`）の `stdlib/` のソース（`languages/ocaml/lib/`、リンクの特例を付けた GNU LGPL 2.1、`NOTICE`）から下ろす（[ADR 0064](adr/0064-ocaml-standard-library-from-source-and-local-opens.md)）。
+埋め込むのは、選んだライブラリが名指すモジュールと、それらが使う `CamlinternalLazy` などであり、`Printf`、`Format`、`Scanf`、`Effect`、`Sys` は埋め込まない。
+プログラムは、全てのモジュールが暗黙に `open` する `Stdlib` と、入力が名指すモジュールを、推移的に得る。
+入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
+ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
+`Printf.printf` と `Printf.sprintf` などの書式の関数は、今までどおり名前で照合して下ろす。
+同じモジュールで同じ名前を二度以上定義する最上位の `let` は、定義ごとに別の記号を持ち、後の定義の本体の中の名前は前の定義を指す。
+
+埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
+表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
+表に無い `external` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported external `<文字列>` `` のエラーになり、使わなければ下ろせる。
+入力のファイルの `external` は、`%` で始まるものだけを同じ表で下ろし、ほかは下ろせない宣言である。
+`int`、`int64`、`nativeint` は mimoid の 64 ビットの整数であり、`int32` の演算は 32 ビットで折り返す。
+文字列とバイト列は同じ表現であり、チャンネルはファイル記述子の番号である。
+標準の出力と標準のエラーへの書き込みは、どちらも [ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) のホストの効果 `rt_putstr` を通す。
+
+OCaml のコンパイラが定義する例外（`Not_found`、`Failure`、`Invalid_argument` など）は、組み込みの構築子である。
+`stdlib.ml` の `exception Not_found = Not_found` のような `exception X = Y` は、`Y` の構築子の別名であり、`Exit` は `Stdlib` の構築子である。
+`type t = M.t = A | B` のように型を出し直す宣言の構築子は、`M` の構築子の別名である。
+
+OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.[| e |]`、`M.{ e }` を、`let open M in` の同じ式として下ろす。
+局所の `open` で開いたモジュールの名前は、今のモジュールの名前と、外で束縛した局所の名前を隠す。
+文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
+下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、ラベル付きの引数を位置の引数として受ける関数、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
+
 Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
 型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。
 暗黙の引数は単一化で決めるメタ変数にし、決まらない整数のリテラルは `Int` に、決まらないリストの構文は `List` にする。
@@ -299,7 +324,7 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 `libpeghs` が返す構文木の JSON は、入れ子の段数に上限を持たない専用の読み手（`languages/common/src/peghs.rs` の `read_cst_json`）で読み、構文木の形でない JSON はエラーにする。
 外から来る JSON の 512 段の上限（[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)）は変えない。
 CLI と `compile_program` は、構文解析から下ろしまでを 512 MiB のスタックを持つスレッドで動かし、構文木の節は再帰せずに捨てる。
-OCaml のフロントエンドは、256 個を超える式を並べた `;` の並びを半分ずつに分けて下ろし、式の入れ子を mimoid の中間表現の上限（4096 段）の内に収める。
+OCaml のフロントエンドは、256 個を超える式を並べた `;` の並びを 256 個ずつの別の関数に分けて下ろし、式の入れ子を mimoid の中間表現の上限（4096 段）の内に、一つの関数の局所変数の数を Wasm の上限の内に収める。
 CLI は、UTF-8 として正しくないソースを Latin-1 として読み、各バイトを同じ番号の文字にした文字列を構文解析に渡す。
 このとき、`<ファイル>: warning: decoded as Latin-1` を、ファイルごとに一回の実行で一度だけ標準エラーに出す。
 OCaml のフロントエンドは、Latin-1 として読んだファイルの文字と文字列のリテラルを元のバイトに戻し、`print_char` は 1 バイトを書く。

@@ -1,0 +1,182 @@
+//! ADR 0064: the OCaml standard library from the ocaml/ocaml sources, the `external` table,
+//! the exceptions of `Stdlib`, local opens, `p as x :: z` and `~_:` / `?_:` labels.
+
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_lang_common::cli::compile_program;
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use mimoid_ocaml::lower::{FRONTEND, dump_cst};
+use std::path::Path;
+
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<FrontendCoreModule>, String> {
+    let inputs: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &inputs)
+}
+
+/// Compile `inputs` and run the program natively and on Wasm.
+fn assert_prints(inputs: &[(&str, &str)], expected: &str) {
+    let mods = compile_all(inputs).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, expected);
+}
+
+fn assert_main_prints(main: &str, expected: &str) {
+    assert_prints(&[("main.ml", main)], expected);
+}
+
+fn assert_error(inputs: &[(&str, &str)], want: &str) {
+    let err = compile_all(inputs).expect_err("must be rejected");
+    assert!(err.contains(want), "want `{want}`, got: {err}");
+}
+
+#[test]
+fn adr0064_i1_list_map_and_string_concat_resolve_in_the_library() {
+    assert_main_prints(
+        "let () = print_string (String.concat \",\" (List.map string_of_int [1; 2; 3]))\n",
+        "1,2,3",
+    );
+}
+
+#[test]
+fn adr0064_i1_printf_keeps_the_name_matched_lowering() {
+    assert_main_prints("let () = Printf.printf \"%d-%s\\n\" 42 \"x\"\n", "42-x\n");
+}
+
+#[test]
+fn adr0064_i2_string_length_external_gives_the_ocaml_result() {
+    assert_main_prints("let () = print_int (String.length \"abc\")\n", "3");
+}
+
+/// Boundary values of the tabled operations against what OCaml prints for them.
+#[test]
+fn adr0064_i2_tabled_externals_match_ocaml_at_boundary_values() {
+    let main = "let p i = print_string (string_of_int i); print_char ' '\n\
+let () =\n\
+  p (String.length \"\");\n\
+  p (string_of_int (-12) |> String.length);\n\
+  p (abs (-5));\n\
+  p (succ 0); p (pred 0);\n\
+  p (compare 1 2); p (compare 2 2); p (compare 3 2);\n\
+  p (Char.code 'A'); p (Char.code (Char.chr 255));\n\
+  p (List.length []); p (List.length [1; 2; 3]);\n\
+  p (Bytes.length (Bytes.make 3 'z'));\n\
+  p (Char.code (Bytes.get (Bytes.make 2 'q') 1));\n\
+  p (Array.length (Array.make 0 1)); p ((Array.make 4 7).(3));\n\
+  p (min 3 (-3)); p (max 3 (-3));\n\
+  p (Option.value (Some 4) ~default:0); p (Option.value None ~default:9);\n\
+  p (max_int + 1 - min_int);\n\
+  print_string (String.concat \"\" []); print_string (String.concat \"-\" [\"a\"]);\n\
+  print_newline ()\n";
+    assert_main_prints(
+        main,
+        "0 3 5 1 -1 -1 0 1 65 255 0 3 3 113 0 7 -3 3 4 9 0 a\n",
+    );
+}
+
+#[test]
+fn adr0064_i3_untabled_external_in_an_unused_definition_does_not_stop_lowering() {
+    assert_main_prints("let () = print_int (Obj.magic 42)\n", "42");
+}
+
+#[test]
+fn adr0064_i3_call_of_an_untabled_external_is_reported() {
+    assert_error(
+        &[(
+            "main.ml",
+            "let () = print_int (Obj.reachable_words (Obj.repr 1))\n",
+        )],
+        "main.ml:1:21: unsupported external `caml_obj_reachable_words`",
+    );
+}
+
+#[test]
+fn adr0064_i4_input_module_takes_precedence_over_the_library() {
+    assert_prints(
+        &[
+            ("main.ml", "let () = print_int (List.length [1; 2])\n"),
+            ("list.ml", "let length _ = 99\n"),
+        ],
+        "99",
+    );
+}
+
+#[test]
+fn adr0064_i5_percent_external_in_an_input_is_lowered_by_the_table() {
+    assert_main_prints(
+        "external id : 'a -> 'a = \"%identity\"\nlet () = print_int (id 42)\n",
+        "42",
+    );
+}
+
+#[test]
+fn adr0064_i5_c_external_in_an_input_is_an_unsupported_declaration() {
+    assert_error(
+        &[(
+            "main.ml",
+            "external f : int -> int = \"my_c_stub\"\nlet () = print_int (f 1)\n",
+        )],
+        "main.ml:1:1: unsupported declaration `PrimitiveDecl`",
+    );
+}
+
+#[test]
+fn adr0064_i6_stdlib_exceptions_are_raised_and_caught() {
+    assert_main_prints(
+        "let () = try raise Not_found with Not_found -> print_string \"nf\"\n",
+        "nf",
+    );
+    assert_main_prints(
+        "let () =\n  (try failwith \"boom\" with Failure m -> print_string m);\n  (try invalid_arg \"ia\" with Invalid_argument m -> print_string m);\n  (try raise Exit with Exit -> print_string \"exit\");\n  (try ignore (List.hd []) with Failure m -> print_string m);\n  (try raise Stdlib.Not_found with Not_found -> print_string \"!\")\n",
+        "boomiaexithd!",
+    );
+}
+
+#[test]
+fn adr0064_i7_local_open_resolves_names_in_the_opened_module() {
+    assert_main_prints("let () = print_int List.(length [1; 2])\n", "2");
+    assert_main_prints(
+        "let () = print_int (List.length List.[1; 2; 3]); print_int (Array.length Array.[| 1 |])\n",
+        "31",
+    );
+    // The opened names hold only inside the parentheses.
+    assert_prints(
+        &[
+            (
+                "main.ml",
+                "let length _ = 7\nlet () = print_int M.(length 1); print_int (length 1)\n",
+            ),
+            ("m.ml", "let length x = x + 40\n"),
+        ],
+        "417",
+    );
+}
+
+#[test]
+fn adr0064_i8_as_pattern_before_cons_binds_the_head() {
+    assert_main_prints(
+        "let () = match [1; 2] with x as y :: _ -> print_int (x + y) | [] -> ()\n",
+        "2",
+    );
+}
+
+#[test]
+fn adr0064_i8_unnamed_label_arguments_parse() {
+    let src = "let v = [%message \"x\" ~_:(1)]\nlet w = f ?_:(Some 2) ~_:x\n";
+    dump_cst(src).expect("--dump-cst parses `~_:` and `?_:`");
+}
+
+#[test]
+fn adr0064_i8_dump_cst_cli_exits_zero_on_unnamed_labels() {
+    let dir = std::env::temp_dir().join(format!("mimoid_adr0064_ocaml_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let file = dir.join("int_repr.ml");
+    std::fs::write(&file, "let v = [%message \"x\" ~_:(1)]\n").expect("write source");
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-ocaml"))
+        .arg("--dump-cst")
+        .arg(&file)
+        .output()
+        .expect("run mimoid-ocaml");
+    assert!(
+        out.status.success(),
+        "--dump-cst must exit 0: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
