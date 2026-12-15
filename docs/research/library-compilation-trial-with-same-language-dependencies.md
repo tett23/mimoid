@@ -321,33 +321,33 @@ Haskell の 10 個は、どれも本体に届く前に、依存の二つのフ�
 ## 原因の分析
 
 最初のエラーの原因は、四つの群に分かれる。
-それぞれの群に、提案中の ADR を一つずつ対応させた。
-これらの ADR はまだ採択されておらず、main には無い。
+それぞれの群に、調査時点で提案中だった ADR を一つずつ対応させた。
+これらの ADR はこの調査の時点では未採択で `3bd3627` の main には無かったが、その後すべて採択され main に取り込まれた。
 
 第一の群は、Idris 2 の `record` と `interface` である。
 Idris 2 の 10 個のうち 8 個は、`RecordDecl` か `ParamDecls` の下ろせない宣言で止まった。
 `record` の射影と `interface` のメソッドは、型を見ないと実装を選べないものがある。
-提案中の ADR（番号 0057）は、型の検査を共通の部品にし、Idris 2 の `record` と `interface` を型で下ろす。
+[ADR 0057](../adr/0057-type-checking-for-idris2-records-and-interfaces.md) は、型の検査を共通の部品にし、Idris 2 の `record` と `interface` を型で下ろす。
 
 第二の群は、Koka の標準のライブラリである。
 Koka の名前の解決のエラー 7 個は、どれも標準のライブラリかライブラリの中の関数（`foreach`、`is-empty` など）を解決できずに止まった。
 Koka のフロントエンドは、`std/` で始まるモジュールを読み飛ばし、組み込みの関数を少ししか持たない。
 最上位の `val`（`ValDecl`）も下ろせない宣言である。
-提案中の ADR（番号 0058）は、Koka の標準のライブラリを Koka のソースから下ろし、`extern` を `mimoid` の組み込みの演算に置き換え、最上位の `val` を下ろす。
+[ADR 0058](../adr/0058-koka-standard-library-from-source-and-top-level-values.md) は、Koka の標準のライブラリを Koka のソースから下ろし、`extern` を `mimoid` の組み込みの演算に置き換え、最上位の `val` を下ろす。
 
 第三の群は、入力を読めない 11 個である。
 `mimoid` は、構文木の JSON を読むときに、入れ子を 512 段までに制限している。
 長い式の並びは右に入れ子になるので、OCaml の実際のファイルではこの制限を超えると考えられる（推測）。
 また、CLI はソースを UTF-8 として読むので、Latin-1 などで書かれたファイルを読めない。
-提案中の ADR（番号 0059）は、構文木の JSON を入れ子の段数に依らずに読み、UTF-8 でないソースを Latin-1 として読み替える。
+[ADR 0059](../adr/0059-deep-syntax-trees-and-non-utf8-sources-in-language-frontends.md) は、構文木の JSON を入れ子の段数に依らずに読み、UTF-8 でないソースを Latin-1 として読み替える。
 
 第四の群は、構文解析のエラー 16 個である。
-提案中の ADR（番号 0060）は、止まったファイルを短くして通らない最小の構文を特定し、それを 5 言語の文法に足す。
+[ADR 0060](../adr/0060-grammar-gaps-found-by-the-library-trial.md) は、止まったファイルを短くして通らない最小の構文を特定し、それを 5 言語の文法に足す。
 
 残りの止まり方は、この四つの ADR の外にある。
 Scala 3 の `ClassDef` と `PatDef`、F# の `size`、Haskell の `fromEnum` がそれである。
 Haskell の `fromEnum` は、`ghc-boot-th` の依存が `base` の型クラスのメソッドを使うことによる（推測）。
-四つの ADR を実装した後に、次の最初のエラーがどこに出るかは未確認である。
+四つの ADR を実装した後に、次の最初のエラーがどこに出るかは、この調査の時点では未確認である。
 
 ## 性能の観察
 
@@ -535,7 +535,7 @@ env MIMOID_PARSE_THREADS=<n> GHCRTS='<rts>' /usr/bin/time -l mimoid-scala3 $(cat
 ```
 
 残る問いは三つある。
-一つ目は、提案中の四つの ADR を実装した後に、次にどこで止まるかである。
+一つ目は、四つの ADR を実装した後に、次にどこで止まるかである（[ADR 0059](../adr/0059-deep-syntax-trees-and-non-utf8-sources-in-language-frontends.md) の再検査は[深い構文木と UTF-8 でないソースを受け付けた後のライブラリの検査](deep-cst-and-non-utf8-library-recheck.md)にある）。
 二つ目は、peg-hs の構文解析器の記憶が、入力の長さに対してどう増えるかである。
 三つ目は、[未決事項](#未決事項)の二つの決定である。
 
