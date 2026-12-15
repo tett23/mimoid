@@ -1,5 +1,7 @@
 //! CST -> `FrontendCoreModule` lowering for OCaml 5 via `libpeghs` (`OCaml.hpeg`).
 
+use crate::externs;
+use crate::stdlib::{self, LibModule};
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
     PrimOp,
@@ -36,8 +38,10 @@ const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
 
 /// Standard-library modules whose `open`, `let open` and `module U = M` are skipped instead
-/// of reported as an unknown module until a later ADR adds the standard library (ADR 0052).
-/// A module among the inputs with the same name takes precedence.
+/// of reported as an unknown module (ADR 0052). Since ADR 0064 this holds only for the modules
+/// the embedded standard library does not have (`Printf`, `Format`, `Sys`, ..); an embedded
+/// module is resolved like an input. A module among the inputs with the same name takes
+/// precedence.
 pub const STDLIB_MODULES: &[&str] = &[
     "Stdlib",
     "Arg",
@@ -108,7 +112,7 @@ const SEQ_CHAIN_MAX: usize = 256;
 
 fn is_stdlib_module(path: &[String]) -> bool {
     path.first()
-        .is_some_and(|m| STDLIB_MODULES.contains(&m.as_str()))
+        .is_some_and(|m| STDLIB_MODULES.contains(&m.as_str()) && stdlib::find_name(m).is_none())
 }
 
 fn grammar() -> Result<&'static PeghsGrammar, String> {
@@ -134,11 +138,375 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
     compile_source: compile_source_text,
     dump_cst,
-    compile_library: None,
+    compile_library: Some(compile_library),
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, OCAML_TRIVIA)?.cst)
+}
+
+/// An `external` (ADR 0064): its primitive (the first string of the declaration), its arity
+/// (the arrows of its type) and whether it returns a `float`.
+#[derive(Debug, Clone)]
+pub(crate) struct ExternInfo {
+    pub(crate) prim: String,
+    pub(crate) arity: usize,
+    pub(crate) ret_float: bool,
+}
+
+/// The number of arrows of a type at the top level and the type after the last one.
+fn arrow_arity(ty: &str) -> (usize, String) {
+    let bytes = ty.as_bytes();
+    let mut depth = 0i32;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth -= 1,
+            b'-' if depth == 0 && bytes.get(i + 1) == Some(&b'>') => {
+                parts.push(&ty[start..i]);
+                start = i + 2;
+                i += 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    parts.push(&ty[start..]);
+    let last = parts.last().map_or("", |p| p.trim()).to_owned();
+    (parts.len() - 1, last)
+}
+
+/// The name and the `ExternInfo` of `external name : ty = "prim" ..`.
+fn primitive_decl(pd: &CstNode) -> Option<(String, ExternInfo)> {
+    let name = clean_val_ident(pd.child_rule("ValIdent")?);
+    let ty = pd.child_rule("PossiblyPolyType")?.collect_text();
+    let sc = pd.child_rule("StringConst")?;
+    let lit = find_first_token_kind(sc, "StringLit")?;
+    let prim = lit.text.trim().trim_matches('"').to_owned();
+    let (arity, ret) = arrow_arity(&ty);
+    let ret_float = ret == "float";
+    Some((
+        name,
+        ExternInfo {
+            prim,
+            arity,
+            ret_float,
+        },
+    ))
+}
+
+/// The `external`s of the module `path` whose body is `st` and of its nested modules, by
+/// symbol (ADR 0064).
+fn structure_externs(path: &ModulePath, st: Option<&CstNode>, out: &mut Vec<(String, ExternInfo)>) {
+    let items = flat_items(st);
+    for si in &items {
+        if let Some(pd) = si
+            .child_rule("LocalStructureItem")
+            .and_then(|l| l.child_rule("PrimitiveDecl"))
+            && let Some((name, info)) = primitive_decl(pd)
+        {
+            out.push((qualified_symbol(path, &name), info));
+        }
+    }
+    for (name, body) in nested_structs(&items) {
+        structure_externs(&path.child(&name), body, out);
+    }
+}
+
+/// The `external`s of a module file and its nested modules, by symbol.
+pub(crate) fn module_externs(path: &ModulePath, cst: &CstNode) -> Vec<(String, ExternInfo)> {
+    let mut out = Vec::new();
+    structure_externs(path, cst.child_rule("Structure"), &mut out);
+    out
+}
+
+/// The `external`s of the library modules `lib`, by symbol.
+fn lib_extern_map(lib: &[&'static LibModule]) -> BTreeMap<String, ExternInfo> {
+    lib.iter().flat_map(|m| m.externs.iter().cloned()).collect()
+}
+
+/// The modules a file names: every component of every module path in it (ADR 0064). They are
+/// the roots of the embedded standard library the file needs.
+fn module_roots(cst: &CstNode) -> Vec<ModulePath> {
+    let mut names = BTreeSet::new();
+    for kind in ["ModLongident", "ModExtLongident"] {
+        for ml in cst.find_all(kind) {
+            for part in ml.collect_text().split('.') {
+                let part = part.trim();
+                if part.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    names.insert(part.to_owned());
+                }
+            }
+        }
+    }
+    names.into_iter().map(|n| ModulePath(vec![n])).collect()
+}
+
+/// Error message for a call of an `external` that the table does not have (ADR 0064 `I3`).
+fn unsupported_external(node: &CstNode, prim: &str) -> String {
+    format!(
+        "{}:{}: unsupported external `{prim}`",
+        node.span.start.line, node.span.start.column
+    )
+}
+
+/// The body of the function an `external` lowers to, from the table (ADR 0064).
+fn extern_fn(
+    fresh: &mut Fresh,
+    sym: &str,
+    info: &ExternInfo,
+    build: externs::Builder,
+) -> FrontendFunc {
+    let params: Vec<String> = (0..info.arity).map(|_| fresh.fresh("_xa")).collect();
+    let args: Vec<FrontendExpr> = params.iter().map(var).collect();
+    let body = build(fresh, &args);
+    simple_fn(sym, true, params, body)
+}
+
+/// The functions and values each `App` and `Closure` of `e` names.
+fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
+    use FrontendExpr as E;
+    match e {
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => {}
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
+            collect_refs(value, out);
+            collect_refs(body, out);
+        }
+        E::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_refs(&b.value, out);
+            }
+            collect_refs(body, out);
+        }
+        E::Force(x) | E::Resume(x) | E::Throw(x) | E::Assume { body: x, .. } => {
+            collect_refs(x, out);
+        }
+        E::Join { body, cont, .. } => {
+            collect_refs(body, out);
+            collect_refs(cont, out);
+        }
+        E::Jump { args, .. }
+        | E::Prim { args, .. }
+        | E::MakeCon { fields: args, .. }
+        | E::BuiltinCall { args, .. }
+        | E::Perform { args, .. } => args.iter().for_each(|a| collect_refs(a, out)),
+        E::App { func, args, .. } => {
+            out.push(func.clone());
+            args.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::Closure { func, captures } => {
+            out.push(func.clone());
+            captures.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::CallClosure { closure, args, .. } => {
+            collect_refs(closure, out);
+            args.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_refs(scrutinee, out);
+            alts.iter().for_each(|a| collect_refs(&a.body, out));
+            if let Some(d) = default {
+                collect_refs(d, out);
+            }
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_refs(cond, out);
+            collect_refs(then_br, out);
+            collect_refs(else_br, out);
+        }
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_refs(body, out);
+            handlers.iter().for_each(|h| collect_refs(&h.body, out));
+            if let Some((_, r)) = ret {
+                collect_refs(r, out);
+            }
+        }
+        E::While { cond, body } => {
+            collect_refs(cond, out);
+            collect_refs(body, out);
+        }
+        E::TryCatch { body, handler, .. } => {
+            collect_refs(body, out);
+            collect_refs(handler, out);
+        }
+    }
+}
+
+/// A definition of a library module that the lowering can be asked for.
+enum LibDef {
+    /// A `let` item (all of its `and` bindings).
+    Let(&'static CstNode),
+    /// An `external`.
+    Extern(&'static CstNode),
+}
+
+/// The lowering context of one module (or nested module) of the library.
+struct LibCtx {
+    file: String,
+    ctx: LowerCtx,
+}
+
+/// Build the lowering contexts of the module `path` whose body is `st` and of its nested
+/// modules, and index their definitions by symbol.
+fn lib_contexts(
+    file: &str,
+    path: &ModulePath,
+    st: Option<&'static CstNode>,
+    mut ctx: LowerCtx,
+    ctxs: &mut Vec<LibCtx>,
+    index: &mut BTreeMap<String, (usize, LibDef)>,
+) {
+    let items = flat_items(st);
+    ctx.register_items(&items);
+    for si in &items {
+        let Some(lsi) = si.child_rule("LocalStructureItem") else {
+            continue;
+        };
+        if let Some(decl) = lsi.child_rule("OpenDecl") {
+            let _ = ctx.open_module(decl);
+        } else if let Some(mb) = lsi.child_rule("ModuleBinding")
+            && let Some((name, target)) = module_alias(lsi)
+        {
+            let _ = ctx.bind_module_alias(mb, name, &target);
+        }
+    }
+    let me = ctxs.len();
+    for si in &items {
+        if let Some(lbn) = si
+            .child_rule("LetBindings")
+            .and_then(|lb| lb.child_rule("LetBindingsNoExt"))
+        {
+            for b in let_binding_bodies(lbn) {
+                if let Some(vi) = b.child_rule("ValIdent") {
+                    let sym = ctx.def_sym(&clean_val_ident(vi), vi.span.start.offset);
+                    index.insert(sym, (me, LibDef::Let(lbn)));
+                }
+            }
+        } else if let Some(pd) = si
+            .child_rule("LocalStructureItem")
+            .and_then(|l| l.child_rule("PrimitiveDecl"))
+            && let Some((name, _)) = primitive_decl(pd)
+        {
+            index.insert(ctx.top_sym(&name), (me, LibDef::Extern(pd)));
+        }
+    }
+    let nested = nested_structs(&items);
+    let template = ctx.clone();
+    ctxs.push(LibCtx {
+        file: file.to_owned(),
+        ctx,
+    });
+    for (name, body) in nested {
+        let inner = path.child(&name);
+        let mut child = LowerCtx {
+            module_path: inner.clone(),
+            module_fns: BTreeMap::new(),
+            shadow: BTreeMap::new(),
+            funcs: Vec::new(),
+            eta_cache: BTreeMap::new(),
+            fresh: Fresh::with_prefix(generated_symbol(&inner, template.input_index, "")),
+            ..template.clone()
+        };
+        child.own_externs = BTreeMap::new();
+        lib_contexts(file, &inner, body, child, ctxs, index);
+    }
+}
+
+/// Add the library code the lowered inputs reach (ADR 0064): each definition of an embedded
+/// module that a lowered function names, transitively, is lowered in the context of its
+/// module. An `external` lowers to a function built from the table.
+pub fn compile_library(
+    _sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+    mut mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let roots: Vec<ModulePath> = csts.iter().flat_map(module_roots).collect();
+    let (full_env, lib) = stdlib::with_library(env, &roots)?;
+    if lib.is_empty() {
+        return Ok(mods);
+    }
+    let full_env = Rc::new(full_env);
+    let lib_externs = Rc::new(lib_extern_map(&lib));
+    let mut ctxs: Vec<LibCtx> = Vec::new();
+    let mut index: BTreeMap<String, (usize, LibDef)> = BTreeMap::new();
+    for m in &lib {
+        let mut ctx = LowerCtx::new(
+            m.path.clone(),
+            stdlib::input_index(m.index),
+            full_env.clone(),
+        );
+        ctx.lib_externs = lib_externs.clone();
+        lib_contexts(
+            &m.file,
+            &m.path,
+            m.cst.child_rule("Structure"),
+            ctx,
+            &mut ctxs,
+            &mut index,
+        );
+    }
+    let mut queue: Vec<String> = Vec::new();
+    for m in &mods {
+        for f in &m.funcs {
+            collect_refs(&f.body, &mut queue);
+        }
+    }
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    let mut lowered: BTreeSet<usize> = BTreeSet::new();
+    while let Some(sym) = queue.pop() {
+        if !done.insert(sym.clone()) {
+            continue;
+        }
+        let Some((ci, def)) = index.get(&sym) else {
+            continue;
+        };
+        let item = match def {
+            LibDef::Let(n) | LibDef::Extern(n) => *n as *const CstNode as usize,
+        };
+        if !lowered.insert(item) {
+            continue;
+        }
+        let lc = &mut ctxs[*ci];
+        let before = lc.ctx.funcs.len();
+        match def {
+            LibDef::Let(lbn) => lc.ctx.lower_top_let_bindings(lbn, false),
+            LibDef::Extern(pd) => lc.ctx.lower_library_extern(pd),
+        }
+        .map_err(|e| format!("{}: {e}", lc.file))?;
+        for f in &lc.ctx.funcs[before..] {
+            collect_refs(&f.body, &mut queue);
+        }
+    }
+    for lc in ctxs {
+        if !lc.ctx.funcs.is_empty() {
+            mods.push(make_module("ocaml", lc.ctx.ctors, lc.ctx.funcs));
+        }
+    }
+    Ok(mods)
 }
 
 /// The modules and names one file defines (ADR 0052): the file module, then each nested
@@ -259,7 +627,9 @@ pub fn compile_source_text(
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
     let module = module_path_from_path(&src.path);
-    let mut ctx = LowerCtx::new(module, input_index, Rc::new(env.clone()));
+    let (env, lib) = stdlib::with_library(env, &module_roots(cst))?;
+    let mut ctx = LowerCtx::new(module, input_index, Rc::new(env));
+    ctx.lib_externs = Rc::new(lib_extern_map(&lib));
     ctx.latin1 = src.encoding == SourceEncoding::Latin1;
     ctx.lower_implementation(cst, is_entry)?;
     Ok(make_module("ocaml", ctx.ctors, ctx.funcs))
@@ -430,6 +800,16 @@ struct RecordDef {
     fields: Vec<String>,
 }
 
+/// The modules every module opens: `Stdlib` (ADR 0064), unless the module is `Stdlib`.
+fn implicit_opens(module: &ModulePath, env: &NameEnv) -> Vec<ModulePath> {
+    let std = ModulePath(vec![stdlib::STDLIB.to_owned()]);
+    if module.0.first() != Some(&std.0[0]) && env.has_module(&std) {
+        vec![std]
+    } else {
+        Vec::new()
+    }
+}
+
 #[derive(Clone)]
 struct LowerCtx {
     ctors: CtorRegistry,
@@ -454,11 +834,38 @@ struct LowerCtx {
     aliases: BTreeMap<String, ModulePath>,
     /// The file was read as Latin-1: literals are its original bytes (ADR 0059).
     latin1: bool,
+    /// The `external`s of the embedded standard library, by symbol (ADR 0064).
+    lib_externs: Rc<BTreeMap<String, ExternInfo>>,
+    /// The `external`s of this module, by symbol.
+    own_externs: BTreeMap<String, ExternInfo>,
+    /// Top-level names this module defines more than once: name -> the definitions in source
+    /// order (ADR 0064).
+    shadow: BTreeMap<String, Vec<ShadowDef>>,
+    /// The start of the top-level `let` being lowered and whether it is `let rec`.
+    cur_item: Option<(usize, bool)>,
+    /// Where the `open`s of local opens (`let open M in`, `M.( e )`) start in `opens`: their
+    /// names hide the names of this module (ADR 0064 `I7`).
+    local_open_base: Option<usize>,
+}
+
+/// One of several top-level definitions of the same name: the start of its `let` item, the
+/// start of its name, its symbol and its arity.
+#[derive(Debug, Clone)]
+struct ShadowDef {
+    item: usize,
+    at: usize,
+    sym: String,
+    arity: usize,
 }
 
 impl LowerCtx {
     fn new(module_path: ModulePath, input_index: usize, env: Rc<NameEnv>) -> Self {
         let mut ctors = CtorRegistry::new();
+        for (name, _) in externs::PREDEF_EXCEPTIONS {
+            if let Some((sym, tag, arity)) = externs::predef_exception(name) {
+                ctors.register_fixed(sym, tag, arity);
+            }
+        }
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("_Cons", TAG_CONS, 2);
         ctors.register_fixed("None", TAG_NONE, 0);
@@ -466,7 +873,7 @@ impl LowerCtx {
         ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
         ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
         ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
-
+        let opens = implicit_opens(&module_path, &env);
         Self {
             ctors,
             funcs: Vec::new(),
@@ -480,10 +887,15 @@ impl LowerCtx {
             module_fns: BTreeMap::new(),
             eta_cache: BTreeMap::new(),
             entry_target: None,
+            opens,
             env,
-            opens: Vec::new(),
             aliases: BTreeMap::new(),
             latin1: false,
+            lib_externs: Rc::new(BTreeMap::new()),
+            own_externs: BTreeMap::new(),
+            shadow: BTreeMap::new(),
+            cur_item: None,
+            local_open_base: None,
         }
     }
 
@@ -553,18 +965,68 @@ impl LowerCtx {
     }
 
     /// Pass 1: register types, exceptions, extensions, and top-level let names.
+    /// A name defined by several top-level `let`s gets one symbol per definition: the last
+    /// one the symbol of the name, the others a symbol of their own (ADR 0064).
     fn register_items(&mut self, items: &[&CstNode]) {
+        let mut defs: BTreeMap<String, Vec<(usize, usize, usize)>> = BTreeMap::new();
         for si in items {
             if let Some(lsi) = si.child_rule("LocalStructureItem") {
                 self.register_local_structure_item(lsi, false);
+                if let Some(pd) = lsi.child_rule("PrimitiveDecl")
+                    && let Some((name, info)) = primitive_decl(pd)
+                {
+                    self.module_fns.insert(name.clone(), info.arity);
+                    self.own_externs.insert(self.top_sym(&name), info);
+                }
             } else if let Some(lb) = si.child_rule("LetBindings")
                 && let Some(lbn) = lb.child_rule("LetBindingsNoExt")
             {
-                for (name, arity) in collect_let_binding_arities(lbn) {
-                    self.module_fns.insert(name, arity);
+                for b in let_binding_bodies(lbn) {
+                    if let Some(vi) = b.child_rule("ValIdent") {
+                        let name = clean_val_ident(vi);
+                        let arity = b
+                            .child_rule("StrictBinding")
+                            .map(count_strict_arity)
+                            .unwrap_or(0);
+                        self.module_fns.insert(name.clone(), arity);
+                        defs.entry(name).or_default().push((
+                            lbn.span.start.offset,
+                            vi.span.start.offset,
+                            arity,
+                        ));
+                    }
                 }
             }
         }
+        for (name, ds) in defs {
+            if ds.len() < 2 {
+                continue;
+            }
+            let last = ds.len() - 1;
+            let v = ds
+                .iter()
+                .enumerate()
+                .map(|(k, &(item, at, arity))| ShadowDef {
+                    item,
+                    at,
+                    arity,
+                    sym: if k == last {
+                        self.top_sym(&name)
+                    } else {
+                        self.top_sym(&format!("{name}__shadowed{k}"))
+                    },
+                })
+                .collect();
+            self.shadow.insert(name, v);
+        }
+    }
+
+    /// The symbol of the definition of `name` whose name starts at `at`.
+    fn def_sym(&self, name: &str, at: usize) -> String {
+        self.shadow
+            .get(name)
+            .and_then(|ds| ds.iter().find(|d| d.at == at))
+            .map_or_else(|| self.top_sym(name), |d| d.sym.clone())
     }
 
     fn lower_implementation(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
@@ -612,6 +1074,7 @@ impl LowerCtx {
         let inner = self.module_path.child(name);
         let saved_path = std::mem::replace(&mut self.module_path, inner);
         let saved_fns = std::mem::take(&mut self.module_fns);
+        let saved_shadow = std::mem::take(&mut self.shadow);
         let saved_ctors = self.known_ctors.clone();
         let saved_opens = self.opens.len();
         let saved_aliases = self.aliases.clone();
@@ -619,6 +1082,7 @@ impl LowerCtx {
         let res = self.lower_structure(body, false);
         self.module_path = saved_path;
         self.module_fns = saved_fns;
+        self.shadow = saved_shadow;
         self.known_ctors = saved_ctors;
         self.opens.truncate(saved_opens);
         self.aliases = saved_aliases;
@@ -672,11 +1136,66 @@ impl LowerCtx {
                     "TypeDecls" | "StrTypeExtension" | "StrExceptionDecl" | "SigExceptionDecl"
                     | "ValueDescription" | "ModuleTypeDecl" | "ClassTypeDecls"
                     | "FloatingAttribute" => Ok(()),
+                    "PrimitiveDecl" => self.lower_input_extern(decl),
                     _ => Err(unsupported_declaration(decl)),
                 }
             }
             "IncludeStmt" => self.lower_include(item, is_entry),
             _ => Err(unsupported_declaration(item)),
+        }
+    }
+
+    /// `external` in an input (ADR 0064 `I5`): a `%` primitive of the OCaml compiler lowers
+    /// through the table (one the table does not have is an `unsupported external` where it
+    /// is called); any other primitive names C code and is an unsupported declaration
+    /// (ADR 0051).
+    fn lower_input_extern(&mut self, pd: &CstNode) -> Result<(), String> {
+        let Some((name, info)) = primitive_decl(pd) else {
+            return Err(unsupported_declaration(pd));
+        };
+        if !info.prim.starts_with('%') {
+            return Err(unsupported_declaration(pd));
+        }
+        if let Some(build) = externs::lookup(&info.prim) {
+            let sym = self.top_sym(&name);
+            self.fn_ret_float.insert(sym.clone(), info.ret_float);
+            let f = extern_fn(&mut self.fresh, &sym, &info, build);
+            self.funcs.push(f);
+        }
+        Ok(())
+    }
+
+    /// `external` in the embedded standard library (ADR 0064): the function the table
+    /// builds. A call of one the table does not have is reported where it is lowered.
+    fn lower_library_extern(&mut self, pd: &CstNode) -> Result<(), String> {
+        let Some((name, info)) = primitive_decl(pd) else {
+            return Err(unsupported_declaration(pd));
+        };
+        let Some(build) = externs::lookup(&info.prim) else {
+            return Err(unsupported_external(pd, &info.prim));
+        };
+        let sym = self.top_sym(&name);
+        let f = extern_fn(&mut self.fresh, &sym, &info, build);
+        self.funcs.push(f);
+        Ok(())
+    }
+
+    /// The `external` the symbol `sym` names, if it is one.
+    fn extern_info(&self, sym: &str) -> Option<&ExternInfo> {
+        self.own_externs
+            .get(sym)
+            .or_else(|| self.lib_externs.get(sym))
+    }
+
+    /// Check a reference to `sym` at `node`: an `external` the table does not have is an
+    /// `unsupported external` (ADR 0064 `I3`). Returns whether the result is a `float`.
+    fn check_extern(&self, sym: &str, node: &CstNode) -> Result<bool, String> {
+        match self.extern_info(sym) {
+            Some(info) if !externs::is_tabled(&info.prim) => {
+                Err(unsupported_external(node, &info.prim))
+            }
+            Some(info) => Ok(info.ret_float),
+            None => Ok(self.fn_ret_float.get(sym).copied().unwrap_or(false)),
         }
     }
 
@@ -707,8 +1226,22 @@ impl LowerCtx {
         if let Some(sed) = lsi.child_rule("StrExceptionDecl")
             && let Some(ci) = sed.child_rule("ConstrIdent")
         {
+            // `exception X = Y`: `X` names the constructor `Y` (ADR 0064), such as the
+            // exceptions of the compiler that `stdlib.ml` exports again.
             let cname = ci.collect_text().trim().to_owned();
-            self.register_ctor(cname, 1);
+            let target = sed
+                .child_rule("ConstrLongident")
+                .map(|c| c.collect_text().trim().to_owned())
+                .unwrap_or_default();
+            let found = externs::predef_exception(&target)
+                .or_else(|| self.known_ctors.get(&target).cloned());
+            match found {
+                Some((sym, tag, arity)) => {
+                    self.ctors.register_fixed(sym.clone(), tag, arity);
+                    self.known_ctors.insert(cname, (sym, tag, arity));
+                }
+                None => self.register_ctor(cname, 1),
+            }
         }
         if flatten_modules && let Some(mb) = lsi.child_rule("ModuleBinding") {
             for inner_lsi in mb.find_all("LocalStructureItem") {
@@ -743,8 +1276,14 @@ impl LowerCtx {
 
     fn register_non_empty_type_kind(&mut self, tname: &str, netk: &CstNode) {
         if let Some(cds) = netk.child_rule("ConstructorDecls") {
+            let manifest = netk
+                .child_rule("CoreType")
+                .and_then(|ct| self.manifest_module(&ct.collect_text()));
             for cd in cds.child_rules("ConstructorDecl") {
-                self.register_constructor_decl(cd);
+                match &manifest {
+                    Some(m) => self.register_manifest_ctor(m, cd),
+                    None => self.register_constructor_decl(cd),
+                }
             }
         } else if let Some(lds) = netk.child_rule("LabelDecls") {
             let mut fields = Vec::new();
@@ -772,11 +1311,49 @@ impl LowerCtx {
         }
     }
 
+    /// The module whose constructors `type t = <manifest> = A | B` exports again (ADR 0064):
+    /// the module of a qualified type path; for an unqualified one in the standard library
+    /// (`result`), `Stdlib`. `None` for a type of this module.
+    fn manifest_module(&self, manifest: &str) -> Option<ModulePath> {
+        let last = manifest
+            .split_whitespace()
+            .last()?
+            .trim_matches(|c| c == '(' || c == ')');
+        match last.rsplit_once('.') {
+            Some((m, _)) => Some(ModulePath::from_dotted(m)),
+            None if stdlib::is_library_index(self.input_index)
+                && self.module_path.0.first().map(String::as_str) != Some(stdlib::STDLIB) =>
+            {
+                Some(ModulePath(vec![stdlib::STDLIB.to_owned()]))
+            }
+            None => None,
+        }
+    }
+
+    /// A constructor that a manifest type exports again: the constructor of `module`.
+    fn register_manifest_ctor(&mut self, module: &ModulePath, cd: &CstNode) {
+        let Some(ci) = cd.child_rule("ConstrIdent") else {
+            return;
+        };
+        let cname = ci.collect_text().trim().to_owned();
+        if is_predefined_ctor(&cname) {
+            return;
+        }
+        let sym = qualified_symbol(module, &cname);
+        let arity = constructor_decl_arity(cd);
+        let tag = mimoid_lang_common::ir::ctor_hash(&sym);
+        self.ctors.register_fixed(sym.clone(), tag, arity);
+        self.known_ctors.insert(cname, (sym, tag, arity));
+    }
+
     fn register_constructor_decl(&mut self, cd: &CstNode) {
         let Some(ci) = cd.child_rule("ConstrIdent") else {
             return;
         };
         let cname = ci.collect_text().trim().to_owned();
+        if is_predefined_ctor(&cname) {
+            return;
+        }
         let arity = if let Some(ga) = cd.child_rule("GeneralizedArgs") {
             if let Some(ca) = ga.child_rule("ConstructorArguments") {
                 ca.child_rules("AtomicType").len().max(1)
@@ -850,6 +1427,20 @@ impl LowerCtx {
         if let Some(r) = classify(ModulePath(qual.to_vec())) {
             return Some(r);
         }
+        // `Stdlib.List`: a module alias that a module exports (`module List = List`).
+        if let [m, n, more @ ..] = qual
+            && let Some(alias) = self
+                .env
+                .lookup_public_kind(&ModulePath(vec![m.clone()]), n, |k| {
+                    matches!(k, NameKind::Module)
+                })
+        {
+            let mut p = ModulePath::from_dotted(&alias.symbol);
+            p.0.extend(more.iter().cloned());
+            if let Some(r) = classify(p) {
+                return Some(r);
+            }
+        }
         if let Some(target) = self.aliases.get(first) {
             let mut p = target.clone();
             p.0.extend(rest.iter().cloned());
@@ -901,12 +1492,29 @@ impl LowerCtx {
         };
         let foreign = |m: &ModulePath| self.env.lookup_public_kind(m, name, is_value).map(pair);
         let current = || {
+            if let Some(ds) = self.shadow.get(name)
+                && let Some((item, is_rec)) = self.cur_item
+            {
+                return ds
+                    .iter()
+                    .rev()
+                    .find(|d| d.item < item || (d.item == item && is_rec))
+                    .map(|d| (d.sym.clone(), d.arity));
+            }
             self.module_fns
                 .get(name)
                 .map(|&arity| (self.top_sym(name), arity))
         };
+        let local_opens = || {
+            let base = self.local_open_base?;
+            self.opens[base.min(self.opens.len())..]
+                .iter()
+                .rev()
+                .find_map(foreign)
+        };
         if qual.is_empty() {
-            return current()
+            return local_opens()
+                .or_else(current)
                 .or_else(|| {
                     self.env
                         .lookup_in_chain(&self.module_path, name, is_value)
@@ -940,9 +1548,14 @@ impl LowerCtx {
         };
         let is_ctor = |k: &NameKind| matches!(k, NameKind::Constructor { .. });
         let found = if qual.is_empty() {
-            self.known_ctors
-                .get(name)
-                .cloned()
+            let local_opens = self.local_open_base.and_then(|base| {
+                self.opens[base.min(self.opens.len())..]
+                    .iter()
+                    .rev()
+                    .find_map(foreign)
+            });
+            local_opens
+                .or_else(|| self.known_ctors.get(name).cloned())
                 .or_else(|| {
                     let (m, _) = self.env.lookup_in_chain(&self.module_path, name, is_ctor)?;
                     foreign(&m)
@@ -963,7 +1576,8 @@ impl LowerCtx {
         let builtin = || match name.as_str() {
             "None" => Some(("None".to_owned(), TAG_NONE, 0)),
             "Some" => Some(("Some".to_owned(), TAG_SOME, 1)),
-            _ => None,
+            // The exceptions of the compiler (ADR 0064 `I6`).
+            _ => externs::predef_exception(name),
         };
         let (sym, tag, arity) = match found.or_else(builtin) {
             Some(r) => r,
@@ -1007,20 +1621,19 @@ impl LowerCtx {
     }
 
     fn lower_top_let_bindings(&mut self, lbn: &CstNode, is_entry: bool) -> Result<(), String> {
-        let mut bodies = Vec::new();
-        if let Some(b) = lbn.child_rule("LetBindingBody") {
-            bodies.push(b);
-        }
-        for and_b in lbn.child_rules("AndLetBinding") {
-            if let Some(b) = and_b.child_rule("LetBindingBody") {
-                bodies.push(b);
-            }
-        }
+        let saved = self
+            .cur_item
+            .replace((lbn.span.start.offset, lbn.has_token("rec")));
+        let res = self.lower_top_let_bodies(lbn, is_entry);
+        self.cur_item = saved;
+        res
+    }
 
-        for b in bodies {
+    fn lower_top_let_bodies(&mut self, lbn: &CstNode, is_entry: bool) -> Result<(), String> {
+        for b in let_binding_bodies(lbn) {
             if let Some(vi) = b.child_rule("ValIdent") {
                 let raw_name = clean_val_ident(vi);
-                let sym = self.top_sym(&raw_name);
+                let sym = self.def_sym(&raw_name, vi.span.start.offset);
                 if let Some(sb) = b.child_rule("StrictBinding") {
                     let mut env = BTreeMap::new();
                     let mut scope = BTreeSet::new();
@@ -1122,30 +1735,45 @@ impl LowerCtx {
             cur = tail;
         }
         Ok(TypedExpr {
-            expr: self.sequence(heads, last.expr),
+            expr: self.sequence(heads, last.expr, scope),
             is_float: last.is_float,
         })
     }
 
-    /// `let _ = e1 in let _ = e2 in .. last`. More than [`SEQ_CHAIN_MAX`] heads are split in
-    /// halves, `let _ = <first half> in <second half>`, so that the expression depth stays
-    /// within the mcore limit for long sequences (ADR 0059).
+    /// `let _ = e1 in let _ = e2 in .. last`. More than [`SEQ_CHAIN_MAX`] heads are cut into
+    /// runs of at most that many, each lowered as a function of its own that the sequence
+    /// calls, so that the expression depth stays within the mcore limit (ADR 0059) and the
+    /// locals of one function within the Wasm limit, now that a call such as `print_int 1`
+    /// is a call of the standard library (ADR 0064).
     fn sequence(
         &mut self,
-        mut heads: Vec<(String, FrontendExpr)>,
+        heads: Vec<(String, FrontendExpr)>,
         last: FrontendExpr,
+        scope: &BTreeSet<String>,
     ) -> FrontendExpr {
-        if heads.len() > SEQ_CHAIN_MAX {
-            let mut second = heads.split_off(heads.len() / 2);
-            let (mid_name, mid) = second.remove(0);
-            let first_half = self.sequence(heads, mid);
-            let second_half = self.sequence(second, last);
-            return let_in(mid_name, first_half, second_half);
+        let chain = |heads: Vec<(String, FrontendExpr)>, last: FrontendExpr| {
+            heads
+                .into_iter()
+                .rev()
+                .fold(last, |body, (tmp, head)| let_in(tmp, head, body))
+        };
+        if heads.len() <= SEQ_CHAIN_MAX {
+            return chain(heads, last);
         }
-        heads
-            .into_iter()
-            .rev()
-            .fold(last, |body, (tmp, head)| let_in(tmp, head, body))
+        let mut runs: Vec<(String, FrontendExpr)> = Vec::new();
+        let mut rest = heads;
+        while !rest.is_empty() {
+            let tail = rest.split_off(rest.len().min(SEQ_CHAIN_MAX));
+            let mut run = std::mem::replace(&mut rest, tail);
+            let Some((name, run_last)) = run.pop() else {
+                break;
+            };
+            let body = chain(run, run_last);
+            let arg = self.fresh.fresh("_run");
+            let clo = self.lift_closure(vec![arg], body, scope);
+            runs.push((name, call_closure(clo, vec![unit()])));
+        }
+        self.sequence(runs, last, scope)
     }
 
     fn lower_expr(
@@ -1265,6 +1893,11 @@ impl LowerCtx {
                 .map(|t| t.collect_text())
                 .unwrap_or_else(|| "=".to_owned());
             let op_txt = op_txt.trim();
+            if !matches!(op_txt, "=" | "==" | "<>" | "!=" | "<" | "<=" | ">" | ">=")
+                && let Some(op) = node.child_rule("Op0")
+            {
+                return self.lower_operator_call(op, lhs, rhs, env, scope);
+            }
             let is_f = lhs.is_float || rhs.is_float;
             let prim_op = match (op_txt, is_f) {
                 ("=", true) | ("==", true) => PrimOp::FEq,
@@ -1304,6 +1937,9 @@ impl LowerCtx {
                     PrimOp::Append,
                     vec![lhs.expr, r.expr],
                 )));
+            }
+            if let Some(op) = node.child_rule("Op1") {
+                return self.lower_operator_call(op, lhs, r, env, scope);
             }
             return Ok(TypedExpr::scalar(lhs.expr));
         }
@@ -1346,7 +1982,10 @@ impl LowerCtx {
                 "-." => TypedExpr::float(prim(PrimOp::FSub, vec![lhs.expr, rhs.expr])),
                 "+" => TypedExpr::scalar(prim(PrimOp::Add, vec![lhs.expr, rhs.expr])),
                 "-" => TypedExpr::scalar(prim(PrimOp::Sub, vec![lhs.expr, rhs.expr])),
-                _ => lhs,
+                _ => match node.child_rule("Op2") {
+                    Some(op) => self.lower_operator_call(op, lhs, rhs, env, scope)?,
+                    None => lhs,
+                },
             });
         }
         Ok(rhs)
@@ -1374,7 +2013,10 @@ impl LowerCtx {
                 "land" => TypedExpr::scalar(prim(PrimOp::BitAnd, vec![lhs.expr, rhs.expr])),
                 "lor" => TypedExpr::scalar(prim(PrimOp::BitOr, vec![lhs.expr, rhs.expr])),
                 "lxor" => TypedExpr::scalar(prim(PrimOp::BitXor, vec![lhs.expr, rhs.expr])),
-                _ => lhs,
+                _ => match node.child_rule("Op3") {
+                    Some(op) => self.lower_operator_call(op, lhs, rhs, env, scope)?,
+                    None => lhs,
+                },
             });
         }
         Ok(rhs)
@@ -1412,8 +2054,25 @@ impl LowerCtx {
                     vec![lhs.expr, rhs.expr],
                 )));
             }
+            if let Some(op) = node.child_rule("Op4") {
+                return self.lower_operator_call(op, lhs, rhs, env, scope);
+            }
         }
         Ok(lhs)
+    }
+
+    /// `a op b` for an operator without a primitive of its own (`|>`, `@@`, `@`, `**`, a
+    /// user-defined operator): a call of the function `( op )` (ADR 0064).
+    fn lower_operator_call(
+        &mut self,
+        op: &CstNode,
+        lhs: TypedExpr,
+        rhs: TypedExpr,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let name = format!("({})", op.collect_text().trim());
+        self.lower_ocaml_call(op, &[name], &[], vec![lhs, rhs], env, scope)
     }
 
     fn lower_unary_expr(
@@ -1566,7 +2225,7 @@ impl LowerCtx {
         }
 
         if let Some((sym, arity)) = self.resolve_value(path) {
-            let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
+            let ret_f = self.check_extern(&sym, fn_node)?;
             let mut arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
             if arg_exprs.len() < arity {
                 let rem = arity - arg_exprs.len();
@@ -1999,6 +2658,9 @@ impl LowerCtx {
                 is_float: then_t.is_float || else_t.is_float,
             });
         }
+        if oe.has_token("for") {
+            return self.lower_for(oe, env, scope);
+        }
         if oe.has_token("while") {
             let seqs = oe.child_rules("SeqExpr");
             let cond = self.lower_seq_expr(seqs[0], env, scope)?.expr;
@@ -2006,6 +2668,67 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(while_loop(cond, body)));
         }
         Ok(TypedExpr::scalar(unit()))
+    }
+
+    /// `for i = lo to hi do body done` (and `downto`): `lo` and `hi` are evaluated once,
+    /// then the body runs for each `i` (ADR 0064, for the loops of the standard library).
+    fn lower_for(
+        &mut self,
+        oe: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let seqs = oe.child_rules("SeqExpr");
+        let [lo_s, hi_s, body_s] = seqs.as_slice() else {
+            return Err(unsupported_declaration(oe));
+        };
+        let name = oe
+            .child_rule("Pattern")
+            .and_then(|p| p.find_first("ValIdent"))
+            .map_or_else(|| "_".to_owned(), clean_val_ident);
+        let lo = self.lower_seq_expr(lo_s, env, scope)?.expr;
+        let hi = self.lower_seq_expr(hi_s, env, scope)?.expr;
+        let lo_v = self.fresh.fresh("_flo");
+        let hi_v = self.fresh.fresh("_fhi");
+        let cell = self.fresh.fresh("_fi");
+        let iv = self.fresh.fresh(&format!("_{}", clean_sym(&name)));
+        let mut env2 = env.clone();
+        env2.insert(
+            name,
+            Binding::Val {
+                var: iv.clone(),
+                is_float: false,
+            },
+        );
+        let mut scope2 = scope.clone();
+        scope2.insert(iv.clone());
+        let body = self.lower_seq_expr(body_s, &env2, &scope2)?.expr;
+        let down = oe.has_token("downto");
+        let (cmp, step) = if down {
+            (PrimOp::Ge, PrimOp::Sub)
+        } else {
+            (PrimOp::Le, PrimOp::Add)
+        };
+        let get = || prim(PrimOp::RefGet, vec![var(&cell)]);
+        let next = prim(
+            PrimOp::RefSet,
+            vec![var(&cell), prim(step, vec![get(), int(1)])],
+        );
+        let loop_body = let_in(iv, get(), let_in(self.fresh.fresh("_fb"), body, next));
+        let l = while_loop(prim(cmp, vec![get(), var(&hi_v)]), loop_body);
+        Ok(TypedExpr::scalar(let_in(
+            lo_v.clone(),
+            lo,
+            let_in(
+                hi_v,
+                hi,
+                let_in(
+                    cell.clone(),
+                    prim(PrimOp::RefNew, vec![var(&lo_v)]),
+                    let_in(self.fresh.fresh("_fl"), l, unit()),
+                ),
+            ),
+        )))
     }
 
     /// `let open M in e`, `let module U = M in e` and `let module M = struct .. end in e`:
@@ -2019,9 +2742,13 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let saved_opens = self.opens.len();
+        let saved_base = self.local_open_base;
         let saved_aliases = self.aliases.clone();
+        let mut env_in = None;
         if let Some(decl) = lsi.child_rule("OpenDecl") {
-            self.open_module(decl)?;
+            if let Some(path) = plain_module_path(decl) {
+                env_in = Some(self.enter_local_open(decl, &path, env)?);
+            }
         } else if let Some(mb) = lsi.child_rule("ModuleBinding") {
             match module_alias(lsi) {
                 Some((name, target)) => self.bind_module_alias(mb, name, &target)?,
@@ -2038,10 +2765,49 @@ impl LowerCtx {
         } else {
             self.register_local_structure_item(lsi, true);
         }
-        let res = self.lower_seq_expr(body_seq, env, scope);
+        let res = self.lower_seq_expr(body_seq, env_in.as_ref().unwrap_or(env), scope);
         self.opens.truncate(saved_opens);
+        self.local_open_base = saved_base;
         self.aliases = saved_aliases;
         res
+    }
+
+    /// Open `path` for an expression (`let open M in e`, `M.( e )`; ADR 0064 `I7`): the
+    /// names of `M` hide the names of this module and the local names bound outside `e`,
+    /// which the returned environment leaves out. A standard-library module the library
+    /// does not have is skipped; any other unknown module is reported (ADR 0052).
+    fn enter_local_open(
+        &mut self,
+        node: &CstNode,
+        path: &[String],
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<BTreeMap<String, Binding>, String> {
+        let before = self.opens.len();
+        match self.resolve_module_ref(path) {
+            Some(ModRef::Own) => self.opens.push(self.module_path.clone()),
+            Some(ModRef::Input(p)) => self.opens.push(p),
+            None if is_stdlib_module(path) => {}
+            None => return Err(unknown_module(node, &path.join("."))),
+        }
+        let Some(opened) = self.opens.get(before).cloned() else {
+            return Ok(env.clone());
+        };
+        if self.local_open_base.is_none() {
+            self.local_open_base = Some(before);
+        }
+        let hidden: BTreeSet<&str> = self
+            .env
+            .names(&opened)
+            .unwrap_or_default()
+            .iter()
+            .filter(|n| matches!(n.kind, NameKind::Function { .. } | NameKind::Value))
+            .map(|n| n.name.as_str())
+            .collect();
+        Ok(env
+            .iter()
+            .filter(|(k, _)| !hidden.contains(k.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect())
     }
 
     fn lower_local_let_in(
@@ -2315,7 +3081,36 @@ impl LowerCtx {
         Ok(TypedExpr::scalar(unit()))
     }
 
+    /// A simple expression, with `M.( e )`, `M.[ e ]`, `M.[| e |]` and `M.{ e }` lowered
+    /// as `let open M in` the same expression (ADR 0064 `I7`).
     fn lower_simple_atom(
+        &mut self,
+        sa: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let Some(ml) = sa
+            .child_rule("ModLongident")
+            .filter(|_| sa.child_rule("ModuleExpr").is_none())
+        else {
+            return self.lower_simple_atom_body(sa, env, scope);
+        };
+        let path: Vec<String> = ml
+            .collect_text()
+            .trim()
+            .split('.')
+            .map(|p| p.trim().to_owned())
+            .collect();
+        let saved = (self.opens.len(), self.local_open_base);
+        let res = self
+            .enter_local_open(ml, &path, env)
+            .and_then(|env_in| self.lower_simple_atom_body(sa, &env_in, scope));
+        self.opens.truncate(saved.0);
+        self.local_open_base = saved.1;
+        res
+    }
+
+    fn lower_simple_atom_body(
         &mut self,
         sa: &CstNode,
         env: &BTreeMap<String, Binding>,
@@ -2431,15 +3226,15 @@ impl LowerCtx {
         }
         // ValLongident
         if let Some(vl) = sa.child_rule("ValLongident") {
-            let txt = vl.collect_text();
-            let tr = txt.trim();
-            if let Some(b) = env.get(tr).cloned() {
+            let path = val_longident_path(vl);
+            if path.len() == 1
+                && let Some(b) = env.get(&path[0]).cloned()
+            {
                 return Ok(self.eval_binding(&b));
             }
-            let path: Vec<String> = tr.split('.').map(ToOwned::to_owned).collect();
             if let Some((sym, arity)) = self.resolve_value(&path) {
+                let ret_f = self.check_extern(&sym, vl)?;
                 if arity == 0 {
-                    let ret_f = self.fn_ret_float.get(&sym).copied().unwrap_or(false);
                     return Ok(TypedExpr {
                         expr: app(sym, Vec::new()),
                         is_float: ret_f,
@@ -2650,7 +3445,17 @@ impl LowerCtx {
             if node.has_token("as")
                 && let Some(vi) = node.child_rule("ValIdent")
             {
-                return Ok(Pat::As(clean_val_ident(vi), Box::new(p)));
+                let bound = Pat::As(clean_val_ident(vi), Box::new(p));
+                // `p as x :: z` is `(p as x) :: z` (ADR 0064 `I8`).
+                if let Some(tail) = node.child_rule("PatCons") {
+                    let t = self.lower_pat_cons(tail)?;
+                    return Ok(Pat::Con {
+                        ctor: "_Cons".to_owned(),
+                        tag: TAG_CONS,
+                        args: vec![bound, t],
+                    });
+                }
+                return Ok(bound);
             }
             if let Some(pt) = node.child_rule("PatTuple") {
                 let p2 = self.lower_pat_tuple(pt)?;
@@ -2762,6 +3567,25 @@ impl LowerCtx {
         if let Some(p) = sp.child_rule("Pattern") {
             return self.lower_pattern(p);
         }
+        // `[p1; p2]` is `p1 :: p2 :: []` (ADR 0064, for the patterns of the standard library).
+        if let Some(sdp) = sp.child_rule("SimpleDelimitedPattern")
+            && sdp.child_rule("LB").is_some()
+        {
+            let mut tail = Pat::Con {
+                ctor: "Nil".to_owned(),
+                tag: TAG_NIL,
+                args: Vec::new(),
+            };
+            for p in sdp.child_rules("Pattern").into_iter().rev() {
+                let head = self.lower_pattern(p)?;
+                tail = Pat::Con {
+                    ctor: "_Cons".to_owned(),
+                    tag: TAG_CONS,
+                    args: vec![head, tail],
+                };
+            }
+            return Ok(tail);
+        }
         if let Some(sc) = sp.child_rule("SignedConstant")
             && let Some(c) = sc.child_rule("Constant")
         {
@@ -2817,29 +3641,16 @@ impl LowerCtx {
     }
 }
 
-fn collect_let_binding_arities(lbn: &CstNode) -> Vec<(String, usize)> {
-    let mut out = Vec::new();
-    if let Some(b) = lbn.child_rule("LetBindingBody")
-        && let Some(vi) = b.child_rule("ValIdent")
-    {
-        let arity = b
-            .child_rule("StrictBinding")
-            .map(count_strict_arity)
-            .unwrap_or(0);
-        out.push((clean_val_ident(vi), arity));
-    }
-    for ab in lbn.child_rules("AndLetBinding") {
-        if let Some(b) = ab.child_rule("LetBindingBody")
-            && let Some(vi) = b.child_rule("ValIdent")
-        {
-            let arity = b
-                .child_rule("StrictBinding")
-                .map(count_strict_arity)
-                .unwrap_or(0);
-            out.push((clean_val_ident(vi), arity));
-        }
-    }
-    out
+/// The `LetBindingBody`s of `let .. and ..`, in source order.
+fn let_binding_bodies(lbn: &CstNode) -> Vec<&CstNode> {
+    lbn.child_rule("LetBindingBody")
+        .into_iter()
+        .chain(
+            lbn.child_rules("AndLetBinding")
+                .into_iter()
+                .filter_map(|ab| ab.child_rule("LetBindingBody")),
+        )
+        .collect()
 }
 
 fn extract_function_match_cases(sb: &CstNode) -> Option<&CstNode> {
@@ -2874,40 +3685,106 @@ fn extract_function_match_cases(sb: &CstNode) -> Option<&CstNode> {
 fn count_strict_arity(sb: &CstNode) -> usize {
     let fp_cnt = sb
         .child_rule("FunParams")
-        .map(|fp| fp.child_rules("FunParam").len())
+        .map(|fp| extract_fun_params(fp).len())
         .unwrap_or(0);
     let extra = usize::from(extract_function_match_cases(sb).is_some());
     fp_cnt + extra
 }
 
+/// The name of a value: the text of the identifier, an operator in parentheses without its
+/// spaces (`( + )` and `(+)` are the same name).
 fn clean_val_ident(vi: &CstNode) -> String {
-    vi.collect_text().trim().to_owned()
+    canonical_val_name(&vi.collect_text())
+}
+
+fn canonical_val_name(text: &str) -> String {
+    let t = text.trim();
+    if t.starts_with('(') {
+        t.chars().filter(|c| !c.is_whitespace()).collect()
+    } else {
+        t.to_owned()
+    }
+}
+
+/// The path of a `ValLongident`: the module path, then the value name.
+fn val_longident_path(vl: &CstNode) -> Vec<String> {
+    let mut path: Vec<String> = vl
+        .child_rule("ModLongident")
+        .map(|ml| {
+            ml.collect_text()
+                .trim()
+                .split('.')
+                .map(|p| p.trim().to_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    match vl.child_rule("ValIdent") {
+        Some(vi) => path.push(clean_val_ident(vi)),
+        None => path.push(vl.collect_text().trim().to_owned()),
+    }
+    path
+}
+
+/// The constructors of the types the compiler predefines (`list`, `option`, `bool`, `unit`),
+/// which the lowering builds with fixed tags: a type that exports them again does not
+/// define them (ADR 0064).
+fn is_predefined_ctor(name: &str) -> bool {
+    matches!(
+        name.trim(),
+        "[]" | "(::)" | "::" | "None" | "Some" | "true" | "false" | "()"
+    )
+}
+
+/// The arity of a `ConstructorDecl`.
+fn constructor_decl_arity(cd: &CstNode) -> usize {
+    match cd.child_rule("GeneralizedArgs") {
+        Some(ga) => match ga.child_rule("ConstructorArguments") {
+            Some(ca) => ca.child_rules("AtomicType").len().max(1),
+            None => ga.child_rules("AtomicType").len(),
+        },
+        None => 0,
+    }
 }
 
 fn short_ctor_name(s: &str) -> String {
     s.trim().rsplit('.').next().unwrap_or(s.trim()).to_owned()
 }
 
+/// The names of the parameters of a function, one for each parameter other than `(type a)`.
+/// A labeled parameter (`~x`, `~x:p`, `?x`, `?(x = d)`) is a positional one (ADR 0064).
 fn extract_fun_params(fp: &CstNode) -> Vec<String> {
-    let mut out = Vec::new();
-    for p in fp.child_rules("FunParam") {
-        if let Some(spp) = p.child_rule("SimpleParamPattern")
-            && let Some(sp) = spp.child_rule("SimplePattern")
-        {
-            let txt = sp.collect_text();
-            let tr = txt.trim();
-            if tr == "()" || tr == "_" {
-                out.push("_".to_owned());
-            } else if let Some(vi) = sp.child_rule("ValIdent") {
-                out.push(clean_val_ident(vi));
-            } else if let Some(tok) = find_first_token_kind(sp, "LidTok") {
-                out.push(tok.text.clone());
-            } else {
-                out.push("_".to_owned());
-            }
+    fp.child_rules("FunParam")
+        .into_iter()
+        .filter_map(|p| p.child_rule("SimpleParamPattern"))
+        .map(param_name)
+        .collect()
+}
+
+fn param_name(spp: &CstNode) -> String {
+    let wild = || "_".to_owned();
+    if let Some(sp) = spp.child_rule("SimplePattern") {
+        let txt = sp.collect_text();
+        let tr = txt.trim();
+        if tr == "()" || tr == "_" {
+            wild()
+        } else if let Some(vi) = sp.child_rule("ValIdent") {
+            clean_val_ident(vi)
+        } else if let Some(tok) = find_first_token_kind(sp, "LidTok") {
+            tok.text.clone()
+        } else {
+            wild()
         }
+    } else if let Some(l) = spp.child_rule("Lid") {
+        l.collect_text().trim().to_owned()
+    } else if let Some(pv) = spp.child_rule("PatternVar") {
+        pv.child_rule("Lid")
+            .map_or_else(wild, |l| l.collect_text().trim().to_owned())
+    } else if let Some(pat) = spp.child_rule("Pattern") {
+        pat.find_first("ValIdent")
+            .map_or_else(wild, clean_val_ident)
+    } else {
+        wild()
     }
-    out
 }
 
 fn unwrap_simple_parens_seq(se: &CstNode) -> &CstNode {
@@ -2925,13 +3802,7 @@ fn simple_expr_path(se: &CstNode) -> Option<Vec<String>> {
     let sd = se.child_rule("SimpleDot")?;
     let sa = sd.child_rule("SimpleAtom")?;
     let vl = sa.child_rule("ValLongident")?;
-    Some(
-        vl.collect_text()
-            .trim()
-            .split('.')
-            .map(ToOwned::to_owned)
-            .collect(),
-    )
+    Some(val_longident_path(vl))
 }
 
 fn lower_constant(c: &CstNode) -> Result<TypedExpr, String> {
