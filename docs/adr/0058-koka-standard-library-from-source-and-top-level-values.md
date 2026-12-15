@@ -1,6 +1,6 @@
 # ADR 0058: Koka の標準のライブラリを Koka のソースから下ろし、`extern` を mimoid の組み込みの演算に置き換え、最上位の `val` を下ろす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
