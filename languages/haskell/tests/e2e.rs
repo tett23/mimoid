@@ -542,7 +542,6 @@ main = print (f 1)
         "unexpected error: {err}"
     );
 }
-
 // ADR 0048: syntax used by peg-hs generated parsers and peg-runtime.
 
 fn assert_hs_runs(name: &str, src: &str, expected: &str) {
@@ -812,8 +811,7 @@ main = do
 }
 
 // ---------------------------------------------------------------------------
-// ADR 0049 I1: type inference over user modules and the base library. The pass is not
-// yet wired into compilation; these tests run it on its own.
+// ADR 0049 I1: type inference over user modules and the base library.
 // ---------------------------------------------------------------------------
 
 fn check(files: &[(&str, &str)]) -> Result<(), String> {
@@ -1180,5 +1178,49 @@ main = do
         "Adr0049I3Overloaded.hs",
         src,
         "\"hello, world\"\n(12,True,LT)\n\"[hello, world]\"\nJust 7\nplain\n",
+    );
+}
+
+#[test]
+fn adr0049_a1_remaining_survey_programs() {
+    let src = r#"module Main where
+import Data.IORef (newIORef, readIORef)
+
+newtype St a = St (Int -> (a, Int))
+
+runSt :: St a -> Int -> (a, Int)
+runSt (St f) s = f s
+
+instance Functor St where
+  fmap f (St g) = St (\s -> let (a, s') = g s in (f a, s'))
+
+main :: IO ()
+main = do
+  print (fst (runSt (fmap (+ 1) (St (\s -> (s, s)))) 4))
+  print (length [1, 2, 3 :: Int])
+  r <- newIORef (1 :: Int)
+  v <- readIORef r
+  print v
+"#;
+    assert_hs_runs("Adr0049A1Survey.hs", src, "5\n3\n1\n");
+}
+
+#[test]
+fn adr0049_a2_emet_parser_helpers_and_post_qualified() {
+    let src = r#"module Main where
+import Data.Char (isHexDigit)
+import Data.Text qualified as T
+import Numeric (readHex)
+
+main :: IO ()
+main = do
+  print (T.singleton 'あ', T.concatMap (\c -> if c == 'a' then T.pack "AA" else T.singleton c) (T.pack "ab"))
+  print (isHexDigit 'a', isHexDigit 'F', isHexDigit 'g')
+  print (readHex "1f" :: [(Int, String)], readHex "7Z" :: [(Int, String)], readHex "xyz" :: [(Int, String)])
+"#;
+    assert_hs_runs(
+        "Adr0049A2EmetHelpers.hs",
+        src,
+        "(\"\\12354\",\"AAb\")\n(True,True,False)\n([(31,\"\")],[(7,\"Z\")],[])\n",
     );
 }

@@ -1,6 +1,6 @@
 # ADR 0019: 一般相互再帰（LetRec）と更新可能遅延サンク（Blackhole / TAG_THUNK）
 
-Status: accepted
+Status: superseded [{"part":"ネイティブおよび Wasm でのポインタ範囲安全とブラックホール停止のうち、範囲の検査で整数の誤読みを防ぐ決定","by":["docs/adr/0053-uniform-representation-for-values-in-untyped-positions.md"],"kind":"replace"},{"part":"TAG_THUNK レイアウトのうち、評価後の ptr_mask を結果の型で決める決定","by":["docs/adr/0053-uniform-representation-for-values-in-untyped-positions.md"],"kind":"replace"},{"part":"不変条件 I6 のうち、整数を Unknown 経由で Force してもクラッシュしないという部分と、境界の表の即値整数の場合","by":["docs/adr/0053-uniform-representation-for-values-in-untyped-positions.md"],"kind":"replace"}]
 
 ## 文脈
 

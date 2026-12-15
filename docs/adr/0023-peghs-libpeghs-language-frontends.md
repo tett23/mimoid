@@ -1,6 +1,6 @@
 # ADR 0023: peg-hs v0.1.0-rc10（libpeghs）組み込みによる Emet 外 6 言語フロントエンドの再現可能 Rust ビルド基盤
 
-Status: accepted
+Status: superseded [{"part":"3. `mimoid-lang-common` の共通 CST・IR 補助・CLI 契約のうち、複数入力ファイルを順に独立して低下する部分と、境界条件の複数ソースファイルの行","by":["docs/adr/0052-module-qualified-symbols-and-import-resolution.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
-use mimoid_koka::lower::{compile_source, dump_cst};
-use mimoid_lang_common::cli::run_compiler_cli;
+use mimoid_koka::lower::FRONTEND;
+use mimoid_lang_common::cli::run_module_compiler_cli;
 
 fn main() {
-    run_compiler_cli("koka", compile_source, dump_cst);
+    run_module_compiler_cli("koka", &FRONTEND);
 }

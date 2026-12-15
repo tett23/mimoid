@@ -41,6 +41,8 @@
 %inline NLWs
 %inline NLEnd
 %inline Cont
+%inline LambdaLine
+%inline LambdaLineAt
 
 # プログラム -----------------------------------------------------------------------
 Program <- Ws0 Semis(0)? (ModuleHead Semis(0)?)? ProgramBody(0) EndWs !.
@@ -335,7 +337,9 @@ VarDecl(n :: Int) :: ()
 VarDecl <- Kw<'var'> Binder(n) SC<Assign>(n) BlockExpr(n)
 
 WithStat(n :: Int) :: ()
+# override の後に効果の注釈 <...> が続くときは、一般の式より先にハンドラーとして読む (ADR 0060)
 WithStat <- Kw<'with'> (WithBinder(n) (SC<Eq>(n) / T<LArrow>) (BasicExpr(n) / NamedHandler(n))
+                       / &(Kw<'override'> EC<Lt>(n)) WithHandler(n)
                        / BasicExpr(n)
                        / WithHandler(n))
 
@@ -473,7 +477,15 @@ NtlPrefixExpr(n :: Int) :: ()
 NtlPrefixExpr <- T<PrefixOp>* NtlAppExpr(n)
 
 AppExpr(n :: Int) :: ()
-AppExpr <- Atom(n) (DotSuffix(n) / Applier(n) / Indexer(n) / Block(n) / Lambda(n))*
+AppExpr <- Atom(n) (DotSuffix(n) / Applier(n) / Indexer(n) / Block(n) / Lambda(n) / LambdaLine(n))*
+
+# 字下げを戻した行から始まる後置のラムダ。その行の列 m の '}' か、m より浅い行で閉じる。
+# 括弧の中の `(try` の字下げのブロックの後の `fn(exn)` を、同じ呼び出しの引数として読む (ADR 0060)
+LambdaLine(n :: Int) :: ()
+LambdaLine <- NLWs &{ _col > n } LambdaLineAt(_col)
+
+LambdaLineAt(m :: Int) :: ()
+LambdaLineAt <- Lambda(m) (NLWs &{ _col == m } '}' H / ImplEnd(m))
 
 NtlAppExpr(n :: Int) :: ()
 NtlAppExpr <- Atom(n) (DotSuffix(n) / Applier(n) / Indexer(n) / Lambda(n))*

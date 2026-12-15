@@ -9,9 +9,9 @@ use crate::infer::TypeInfo;
 use crate::infer::{ModSrc, Program, imports_of, infer_module};
 use crate::lower::{clean_hs_sym, parse_module};
 use crate::types::{Assoc, standard_fixities};
+use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
 
 /// The base library: module name and source.
 pub const BASE_LIBRARY: &[(&str, &str)] = &[
@@ -135,20 +135,27 @@ pub struct Analyzed {
 
 /// Type-checks the user sources with the base library modules they import, in import
 /// order, and returns the inference results of each module.
-pub fn check_program(files: &[(PathBuf, String)]) -> Result<Vec<(String, TypeInfo)>, String> {
+pub fn check_program<I: ToSourceText>(files: &[I]) -> Result<Vec<(String, TypeInfo)>, String> {
     let (_, mods) = analyze_program(files)?;
     Ok(mods.into_iter().map(|m| (m.name, m.info)).collect())
 }
 
 /// Type-checks the program and keeps what the lowering needs: the program-wide
 /// declarations and the modules in import order.
-pub fn analyze_program(files: &[(PathBuf, String)]) -> Result<(Program, Vec<Analyzed>), String> {
+pub fn analyze_program<I: ToSourceText>(files: &[I]) -> Result<(Program, Vec<Analyzed>), String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    analyze_sources(&sources)
+}
+
+fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
-    for (path, src) in files {
-        let root = parse_module(src)?;
-        crate::lower::check_reserved_names(&root)?;
-        let stem = path
+    for src in files {
+        let root = parse_module(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
+        crate::lower::check_reserved_names(&root)
+            .map_err(|e| with_source_path(&src.path, &e))?;
+        let stem = src
+            .path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("Main")
@@ -157,7 +164,7 @@ pub fn analyze_program(files: &[(PathBuf, String)]) -> Result<(Program, Vec<Anal
         if loaded.iter().any(|l| l.name == name) {
             return Err(format!("module '{name}' is given twice"));
         }
-        ext.insert(name.clone(), has_pragma(src, "OverloadedStrings"));
+        ext.insert(name.clone(), has_pragma(&src.text, "OverloadedStrings"));
         loaded.push(Loaded {
             name,
             stem,
@@ -300,11 +307,19 @@ fn collect_fixities(root: &CstNode, fix: &mut crate::types::Fixities) {
 
 /// Type-checks the user sources together with the base library modules they import,
 /// then lowers the whole program, directed by the inferred types, into one module whose
-/// entry is the first source's `main`.
-pub fn compile_program(
-    files: &[(PathBuf, String)],
+/// entry is the first source's `main`. Parsing and lowering run on a thread with a large
+/// stack (ADR 0059).
+pub fn compile_program<I: ToSourceText>(
+    files: &[I],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    let (prog, mods) = analyze_program(files)?;
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| compile_sources(&sources))
+}
+
+fn compile_sources(
+    files: &[SourceText],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let (prog, mods) = analyze_sources(files)?;
     let lms: Vec<crate::lower::LowerModule> = mods
         .iter()
         .map(|m| crate::lower::LowerModule {

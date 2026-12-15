@@ -5,4 +5,6 @@ pub mod ast_kit;
 pub mod cli;
 pub mod harness;
 pub mod ir;
+pub mod names;
 pub mod peghs;
+pub mod types;

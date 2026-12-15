@@ -102,7 +102,7 @@ TopDecl <- ImportDecl(i)
          / FunBind(i)
 
 ImportDecl(i :: Int) :: ()
-ImportDecl <- Kw<'import'> Kw<'qualified'>? ModId (Kw<'as'> ModId)? ImportSpec? AtEnd(i)
+ImportDecl <- Kw<'import'> Kw<'qualified'>? ModId Kw<'qualified'>? (Kw<'as'> ModId)? ImportSpec? AtEnd(i)
 
 ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
 

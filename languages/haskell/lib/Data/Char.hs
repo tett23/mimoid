@@ -1,5 +1,5 @@
 -- Characters (ADR 0049).
-module Data.Char (ord, chr, isDigit, isSpace, isUpper, isLower, isAlpha, isAlphaNum, toUpper, toLower, digitToInt) where
+module Data.Char (ord, chr, isDigit, isHexDigit, isSpace, isUpper, isLower, isAlpha, isAlphaNum, toUpper, toLower, digitToInt) where
 
 ord :: Char -> Int
 ord c = prim'ord c
@@ -9,6 +9,9 @@ chr n = prim'chr n
 
 isDigit :: Char -> Bool
 isDigit c = c >= '0' && c <= '9'
+
+isHexDigit :: Char -> Bool
+isHexDigit c = isDigit c || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 
 isSpace :: Char -> Bool
 isSpace c = c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v'

@@ -3,17 +3,19 @@ module Data.Text
   ( Text
   , pack
   , unpack
+  , singleton
   , length
   , uncons
   , break
   , concat
+  , concatMap
   , intercalate
   , replicate
   , unlines
   , foldl'
   ) where
 
-import Prelude hiding (length, break, concat, replicate, unlines, foldl')
+import Prelude hiding (length, break, concat, concatMap, replicate, unlines, foldl')
 import qualified Prelude as P
 import Data.Bits ((.&.))
 import Data.String (IsString (..))
@@ -28,6 +30,12 @@ unpack (Text a off len) = go off
   where
     end = off + len
     go i = if i >= end then [] else case decodeAt a i of (c, d) -> c : go (i + d)
+
+singleton :: Char -> Text
+singleton c = pack [c]
+
+concatMap :: (Char -> Text) -> Text -> Text
+concatMap f t = concatTexts (P.map f (unpack t))
 
 -- The number of characters: the bytes that do not continue a character.
 length :: Text -> Int

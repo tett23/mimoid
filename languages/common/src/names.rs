@@ -1,0 +1,318 @@
+//! Module-qualified names and the name environment shared by all inputs (ADR 0052).
+//!
+//! Each frontend collects a [`ModuleInterface`] from every input file before lowering any of
+//! them; the CLI merges the interfaces into one [`NameEnv`] and passes it to every
+//! `compile_source` call, so that a reference resolves against the definitions of all inputs.
+
+use crate::ir::clean_sym;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The full name of a module: dot-separated components. Empty is the root.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ModulePath(pub Vec<String>);
+
+impl ModulePath {
+    /// Split `a.b.C` (or `a/b/c`) into components. The empty string is the root.
+    #[must_use]
+    pub fn from_dotted(s: &str) -> Self {
+        Self(
+            s.split(['.', '/'])
+                .filter(|c| !c.is_empty())
+                .map(ToOwned::to_owned)
+                .collect(),
+        )
+    }
+
+    /// The dot-separated form, `a.b.C`.
+    #[must_use]
+    pub fn dotted(&self) -> String {
+        self.0.join(".")
+    }
+
+    /// This path, then each enclosing path outward, down to the first component; the root
+    /// (empty) path is not included (ADR 0056).
+    pub fn ancestors(&self) -> impl Iterator<Item = ModulePath> + '_ {
+        (1..=self.0.len()).rev().map(|k| Self(self.0[..k].to_vec()))
+    }
+
+    /// A new path with `name` appended.
+    #[must_use]
+    pub fn child(&self, name: &str) -> Self {
+        let mut out = self.0.clone();
+        out.push(name.to_owned());
+        Self(out)
+    }
+}
+
+/// What a name in a module stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NameKind {
+    Function { arity: usize },
+    Value,
+    Constructor { tag: u32, arity: usize },
+    Module,
+}
+
+/// One name a module defines: the source name, its symbol, its kind and its visibility.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportedName {
+    pub name: String,
+    pub symbol: String,
+    pub kind: NameKind,
+    pub public: bool,
+}
+
+/// One module of an input file: its full path, the names it defines, the modules whose
+/// public names it re-exports (OCaml `include`) and whether it is opened together with its
+/// enclosing module (F# `[<AutoOpen>]`) (ADR 0056).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleEntry {
+    pub path: ModulePath,
+    pub names: Vec<ExportedName>,
+    /// OCaml `include`: modules whose public names this module re-exports with their symbols.
+    pub includes: Vec<ModulePath>,
+    /// F# `[<AutoOpen>]`: opened together with the enclosing module.
+    pub auto_open: bool,
+}
+
+impl ModuleEntry {
+    /// A module with `names`, no includes, not auto-opened.
+    #[must_use]
+    pub fn new(path: ModulePath, names: Vec<ExportedName>) -> Self {
+        Self {
+            path,
+            names,
+            includes: Vec::new(),
+            auto_open: false,
+        }
+    }
+}
+
+/// The modules and names that one input file defines. Nested modules are separate entries
+/// with their full paths (ADR 0056).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleInterface {
+    pub input_index: usize,
+    pub modules: Vec<ModuleEntry>,
+}
+
+/// The interfaces of all inputs, merged by module path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NameEnv {
+    pub modules: BTreeMap<ModulePath, ModuleEntry>,
+}
+
+impl NameEnv {
+    /// Merge interfaces. The result does not depend on the order of `interfaces` (ADR 0052
+    /// `I4`, ADR 0056 `I7`): within one interface the last definition of a name wins, the
+    /// names of a module that several inputs share are sorted by name and symbol, and the
+    /// includes of such a module are sorted. Then each module gets the public names of the
+    /// modules it includes, transitively and with their own symbols; a name the module
+    /// defines itself, or one from a later include, wins. Include cycles stop at the module
+    /// already being expanded.
+    #[must_use]
+    pub fn from_interfaces(interfaces: &[ModuleInterface]) -> Self {
+        let mut raw: BTreeMap<ModulePath, (ModuleEntry, usize)> = BTreeMap::new();
+        for iface in interfaces {
+            for m in &iface.modules {
+                let (entry, sources) = raw
+                    .entry(m.path.clone())
+                    .or_insert_with(|| (ModuleEntry::new(m.path.clone(), Vec::new()), 0));
+                let mut last: BTreeMap<(&str, bool), &ExportedName> = BTreeMap::new();
+                for n in &m.names {
+                    last.insert((n.name.as_str(), is_constructor(n)), n);
+                }
+                entry.names.extend(last.into_values().cloned());
+                entry.includes.extend(m.includes.iter().cloned());
+                entry.auto_open |= m.auto_open;
+                *sources += 1;
+            }
+        }
+        let raw: BTreeMap<ModulePath, ModuleEntry> = raw
+            .into_iter()
+            .map(|(path, (mut entry, sources))| {
+                entry
+                    .names
+                    .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
+                entry.names.dedup();
+                if sources > 1 {
+                    entry.includes.sort();
+                    entry.includes.dedup();
+                }
+                (path, entry)
+            })
+            .collect();
+        let modules = raw
+            .keys()
+            .map(|path| {
+                let mut entry = raw[path].clone();
+                entry.names = expand_includes(&raw, path, &mut BTreeSet::new());
+                entry
+                    .names
+                    .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
+                (path.clone(), entry)
+            })
+            .collect();
+        Self { modules }
+    }
+
+    #[must_use]
+    pub fn has_module(&self, path: &ModulePath) -> bool {
+        self.modules.contains_key(path)
+    }
+
+    /// The names of `path`, with the names its includes bring in (ADR 0056).
+    #[must_use]
+    pub fn names(&self, path: &ModulePath) -> Option<&[ExportedName]> {
+        self.modules.get(path).map(|e| e.names.as_slice())
+    }
+
+    /// Every name of `path`, public or not (for references from the same module).
+    #[must_use]
+    pub fn lookup(&self, path: &ModulePath, name: &str) -> Option<&ExportedName> {
+        self.find(path, name, |_| true)
+    }
+
+    /// A public name of `path` (for references from other modules, ADR 0052 `I7`).
+    #[must_use]
+    pub fn lookup_public(&self, path: &ModulePath, name: &str) -> Option<&ExportedName> {
+        self.find(path, name, |n| n.public)
+    }
+
+    /// Like [`NameEnv::lookup_public`], restricted to names whose kind satisfies `pred`.
+    #[must_use]
+    pub fn lookup_public_kind(
+        &self,
+        path: &ModulePath,
+        name: &str,
+        pred: impl Fn(&NameKind) -> bool,
+    ) -> Option<&ExportedName> {
+        self.find(path, name, |n| n.public && pred(&n.kind))
+    }
+
+    /// An unqualified name seen from inside `from`: every name (public or not) of `from`,
+    /// then of each enclosing module outward, the first whose kind satisfies `pred` (ADR
+    /// 0056 `I2`). The root path is not searched. Returns the module it was found in.
+    #[must_use]
+    pub fn lookup_in_chain(
+        &self,
+        from: &ModulePath,
+        name: &str,
+        pred: impl Fn(&NameKind) -> bool,
+    ) -> Option<(ModulePath, &ExportedName)> {
+        from.ancestors()
+            .find_map(|m| self.find(&m, name, |n| pred(&n.kind)).map(|n| (m, n)))
+    }
+
+    /// The nested module that the qualifier `qual` names from inside `from`: `qual` appended
+    /// to `from`, then to each enclosing module outward (ADR 0056 `I3`). The root path is not
+    /// tried, so a qualifier that names no nested module falls back to the ADR 0052 order.
+    #[must_use]
+    pub fn find_nested_module(&self, from: &ModulePath, qual: &[String]) -> Option<ModulePath> {
+        if qual.is_empty() {
+            return None;
+        }
+        from.ancestors()
+            .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
+            .find(|p| self.has_module(p))
+    }
+
+    /// The `[<AutoOpen>]` modules directly inside `path`, in path order (ADR 0056 `I6`).
+    #[must_use]
+    pub fn auto_open_children(&self, path: &ModulePath) -> Vec<&ModulePath> {
+        self.modules
+            .iter()
+            .filter(|(p, e)| {
+                e.auto_open && p.0.len() == path.0.len() + 1 && p.0.starts_with(&path.0)
+            })
+            .map(|(p, _)| p)
+            .collect()
+    }
+
+    /// Every constructor named `name`, from all modules, in module-name order (ADR 0054).
+    #[must_use]
+    pub fn constructors_named(&self, name: &str) -> Vec<(&ModulePath, &ExportedName)> {
+        self.modules
+            .iter()
+            .flat_map(|(path, entry)| {
+                entry
+                    .names
+                    .iter()
+                    .filter(move |n| n.name == name && is_constructor(n))
+                    .map(move |n| (path, n))
+            })
+            .collect()
+    }
+
+    fn find(
+        &self,
+        path: &ModulePath,
+        name: &str,
+        pred: impl Fn(&ExportedName) -> bool,
+    ) -> Option<&ExportedName> {
+        self.modules
+            .get(path)?
+            .names
+            .iter()
+            .find(|n| n.name == name && pred(n))
+    }
+}
+
+/// The names of `path` with the public names of its includes added (ADR 0056 `I5`). A name
+/// already present (by name and constructor-ness) is not added again, so the module's own
+/// names win, and later includes win over earlier ones. `visiting` breaks include cycles.
+fn expand_includes(
+    raw: &BTreeMap<ModulePath, ModuleEntry>,
+    path: &ModulePath,
+    visiting: &mut BTreeSet<ModulePath>,
+) -> Vec<ExportedName> {
+    let Some(entry) = raw.get(path) else {
+        return Vec::new();
+    };
+    if !visiting.insert(path.clone()) {
+        return entry.names.clone();
+    }
+    let mut names = entry.names.clone();
+    for inc in entry.includes.iter().rev() {
+        for n in expand_includes(raw, inc, visiting) {
+            let key = (n.name.as_str(), is_constructor(&n));
+            if n.public
+                && !names
+                    .iter()
+                    .any(|m| (m.name.as_str(), is_constructor(m)) == key)
+            {
+                names.push(n);
+            }
+        }
+    }
+    visiting.remove(path);
+    names
+}
+
+fn is_constructor(n: &ExportedName) -> bool {
+    matches!(n.kind, NameKind::Constructor { .. })
+}
+
+/// The symbol of a top-level function or constructor: the module path and the name joined
+/// with dots and passed through `clean_sym` (`a.b.C` + `f` -> `a__b__C__f`).
+#[must_use]
+pub fn qualified_symbol(module: &ModulePath, name: &str) -> String {
+    if module.0.is_empty() {
+        clean_sym(name)
+    } else {
+        clean_sym(&format!("{}.{name}", module.dotted()))
+    }
+}
+
+/// The symbol of a name the lowering generates (lambdas, lifted local functions, entry
+/// wrappers): `<module path>__f<input index>__<name>`. With an empty `name` this is the
+/// prefix to give [`crate::ir::Fresh::with_prefix`].
+#[must_use]
+pub fn generated_symbol(module: &ModulePath, input_index: usize, name: &str) -> String {
+    let base = if module.0.is_empty() {
+        String::new()
+    } else {
+        format!("{}__", clean_sym(&module.dotted()))
+    };
+    format!("{base}f{input_index}__{name}")
+}
