@@ -1,13 +1,14 @@
 //! CST -> `FrontendCoreModule` lowering for Koka 3 via `libpeghs` (`Koka.hpeg`).
 
 use mimoid::frontend_ir::{
-    FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind, PrimOp,
+    FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHandler, HandlerKind,
+    PrimOp,
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
-use mimoid_lang_common::cli::ModuleFrontend;
+use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
 use mimoid_lang_common::ir::{
-    CtorRegistry, Fresh, app, bool_lit, clean_sym, ctor_hash, float_lit, handle_expr, if_else, int,
-    let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr, rt_println,
+    CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
+    if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
     simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
@@ -23,6 +24,8 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::externs;
+use crate::stdlib::{self, LibModule};
 use crate::typeck::{self, Arg, ImplicitVal, Plan};
 use mimoid_lang_common::types::Ty;
 
@@ -43,24 +46,9 @@ const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
 
-/// The functions the lowering matches by name (ADR 0052 resolution step 5).
-const BUILTIN_FNS: &[&str] = &[
-    "println",
-    "print",
-    "show",
-    "sqrt",
-    "abs",
-    "floor",
-    "ceiling",
-    "ceil",
-    "float64",
-    "vector",
-    "int",
-    "round",
-    "throw",
-    "throw-exn",
-    "resume",
-];
+/// The functions the lowering matches by name (ADR 0052 resolution step 5): the resumptions
+/// of a handler clause. Every other function comes from the standard library (ADR 0058).
+const BUILTIN_FNS: &[&str] = &["resume", "resume-shallow"];
 
 /// The builtin constructors: unqualified names with fixed tags (ADR 0052 `I2`).
 fn builtin_ctor(name: &str) -> Option<(u32, usize)> {
@@ -73,8 +61,8 @@ fn builtin_ctor(name: &str) -> Option<(u32, usize)> {
     }
 }
 
-/// Koka's standard library is every module under `std/`. An `import` of such a module that no
-/// input defines is skipped until a later ADR adds the standard library (ADR 0052).
+/// Koka's standard library is every module under `std/`. An `import` of such a module that
+/// neither an input nor the embedded library defines is skipped (ADR 0052, ADR 0058).
 pub(crate) fn is_stdlib_module(path: &ModulePath) -> bool {
     path.0.first().is_some_and(|c| c == "std")
 }
@@ -104,6 +92,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
         compile_source(&src.path, cst, idx, is_entry, env)
     },
     dump_cst,
+    compile_library: Some(compile_library),
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
@@ -138,32 +127,70 @@ pub(crate) fn top_decls(root: &CstNode) -> Vec<&CstNode> {
         .unwrap_or_default()
 }
 
-/// The names one file defines in `module`. Functions and constructors are qualified by the
-/// module path; effect operations are recorded as `NameKind::Value` whose symbol is the
-/// qualified operation label used by `perform` and the handlers.
+/// The names one file defines in `module`. Functions, `val`s, `extern`s, field accessors and
+/// constructors are qualified by the module path; effect operations are recorded as
+/// `NameKind::Value` whose symbol is the qualified operation label used by `perform` and the
+/// handlers. A `val` is a function of no parameters (ADR 0058).
 fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     let mut out = Vec::new();
+    let mut syms = SymGen::default();
+    let mut func = |name: String, arity: usize, public: bool| {
+        out.push(ExportedName {
+            symbol: syms.sym(module, &name).1,
+            name,
+            kind: NameKind::Function { arity },
+            public,
+        });
+    };
     for td in top_decls(root) {
-        if let Some(tyd) = td.child_rule("TypeDecl") {
-            let type_pub = tyd.child_rule("DataTypeDecl").is_some_and(is_pub);
-            for con in tyd.find_all("Constructor") {
-                if let Some(tok) = find_token_kind(con, "ConTok") {
-                    let symbol = qualified_symbol(module, &tok.text);
-                    out.push(ExportedName {
-                        name: tok.text.clone(),
-                        kind: NameKind::Constructor {
-                            tag: ctor_hash(&symbol),
-                            arity: ctor_arity(con),
-                        },
-                        symbol,
-                        public: type_pub
-                            && con
-                                .child_rule("Visibility")
-                                .is_none_or(|v| v.collect_text().trim() != "private"),
-                    });
-                }
+        if let Some(pd) = td.child_rule("PureDecl") {
+            if let Some(fd) = pd.child_rule("FunDecl")
+                && let Some(qi) = fd.child_rule("QIdentifier")
+            {
+                let arity = fd
+                    .child_rule("FunDef")
+                    .and_then(|d| d.child_rule("Parameters"))
+                    .map(|p| extract_koka_params(p).len())
+                    .unwrap_or(0);
+                func(qi.collect_text().trim().to_owned(), arity, is_pub(pd));
+            } else if let Some(qi) = pd
+                .child_rule("ValDecl")
+                .and_then(|vd| vd.child_rule("Binder"))
+                .and_then(|b| b.child_rule("QIdentifier"))
+            {
+                func(qi.collect_text().trim().to_owned(), 0, is_pub(pd));
             }
-        } else if let Some(ed) = td.child_rule("EffectDecl") {
+        } else if let Some(ed) = td.child_rule("ExternDecl")
+            && let Some(qi) = ed.child_rule("QIdentifier")
+        {
+            func(
+                qi.collect_text().trim().to_owned(),
+                extern_arity(ed),
+                is_pub(ed),
+            );
+        }
+    }
+    for c in ctor_decls(root).iter().filter(|c| c.single) {
+        for f in &c.fields {
+            if let Some(name) = field_name(f) {
+                func(accessor_name(&c.type_name, &name), 1, c.type_pub);
+            }
+        }
+    }
+    for c in ctor_decls(root) {
+        let (symbol, tag) = ctor_symbol(module, &c.name);
+        out.push(ExportedName {
+            name: c.name.clone(),
+            kind: NameKind::Constructor {
+                tag,
+                arity: c.fields.len(),
+            },
+            symbol,
+            public: c.public,
+        });
+    }
+    for td in top_decls(root) {
+        if let Some(ed) = td.child_rule("EffectDecl") {
             let public = is_pub(ed);
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
@@ -176,31 +203,9 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
                     });
                 }
             }
-        } else if let Some(pd) = td.child_rule("PureDecl")
-            && let Some(fd) = pd.child_rule("FunDecl")
-            && let Some(qi) = fd.child_rule("QIdentifier")
-        {
-            let name = qi.collect_text().trim().to_owned();
-            let arity = fd
-                .child_rule("FunDef")
-                .and_then(|d| d.child_rule("Parameters"))
-                .map(|p| extract_koka_params(p).len())
-                .unwrap_or(0);
-            out.push(ExportedName {
-                symbol: qualified_symbol(module, &name),
-                name,
-                kind: NameKind::Function { arity },
-                public: is_pub(pd),
-            });
         }
     }
     out
-}
-
-fn ctor_arity(con: &CstNode) -> usize {
-    con.child_rule("ConPars")
-        .map(|cp| cp.find_all("ConBinder").len())
-        .unwrap_or(0)
 }
 
 pub fn collect_interface(
@@ -211,9 +216,18 @@ pub fn collect_interface(
     let module = module_path(path, cst);
     let mut names = declared_names(cst, &module);
     names.extend(typeck::type_names(cst, &module));
+    let mut entry = ModuleEntry::new(module, names);
+    // `pub import m` re-exports the public names of `m` (`std/core`, ADR 0058).
+    entry.includes = cst
+        .find_all("ImportDecl")
+        .into_iter()
+        .filter(|d| is_pub(d))
+        .filter_map(|d| d.child_rules("ModulePathTok").last().copied())
+        .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
+        .collect();
     Ok(ModuleInterface {
         input_index,
-        modules: vec![ModuleEntry::new(module, names)],
+        modules: vec![entry],
     })
 }
 
@@ -229,12 +243,70 @@ pub(crate) struct Import {
 /// What the lowering of one file resolves names against (ADR 0052).
 pub(crate) struct Scope {
     pub(crate) module: ModulePath,
-    pub(crate) env: NameEnv,
+    pub(crate) env: Rc<NameEnv>,
     pub(crate) imports: Vec<Import>,
+    /// The `extern`s of the library modules of the program: symbol to the qualified Koka name
+    /// and the name (ADR 0058).
+    pub(crate) externs: Rc<BTreeMap<String, (String, String)>>,
 }
 
-fn read_imports(root: &CstNode, env: &NameEnv) -> Result<Vec<Import>, String> {
+/// The modules a file imports, by their paths in the source.
+fn import_paths(root: &CstNode) -> Vec<ModulePath> {
+    root.find_all("ImportDecl")
+        .into_iter()
+        .filter_map(|d| d.child_rules("ModulePathTok").last().copied())
+        .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
+        .collect()
+}
+
+/// The roots of the library one file needs: `std/core` and its imports.
+fn library_roots(root: &CstNode) -> Vec<ModulePath> {
+    let mut out = vec![ModulePath::from_dotted(stdlib::CORE)];
+    out.extend(import_paths(root));
+    out
+}
+
+/// The `extern`s of library modules, by symbol.
+fn extern_map(mods: &[&'static LibModule]) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    for m in mods {
+        let mut syms = SymGen::default();
+        for td in top_decls(&m.cst) {
+            if let Some(pd) = td.child_rule("PureDecl") {
+                if let Some(qi) = pd
+                    .child_rule("FunDecl")
+                    .and_then(|fd| fd.child_rule("QIdentifier"))
+                    .or_else(|| {
+                        pd.child_rule("ValDecl")
+                            .and_then(|vd| vd.child_rule("Binder"))
+                            .and_then(|b| b.child_rule("QIdentifier"))
+                    })
+                {
+                    syms.sym(&m.path, qi.collect_text().trim());
+                }
+            } else if let Some(ed) = td.child_rule("ExternDecl")
+                && let Some(qi) = ed.child_rule("QIdentifier")
+            {
+                let raw = qi.collect_text().trim().to_owned();
+                let (key, sym) = syms.sym(&m.path, &raw);
+                out.insert(sym, (format!("{}/{key}", m.path.0.join("/")), raw));
+            }
+        }
+    }
+    out
+}
+
+fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Vec<Import>, String> {
     let mut out = Vec::new();
+    // Every module outside `std/core` imports `std/core` (ADR 0058).
+    let core = ModulePath::from_dotted(stdlib::CORE);
+    if stdlib::imports_core_implicitly(module) && env.has_module(&core) && *module != core {
+        out.push(Import {
+            alias: core.clone(),
+            module: core,
+            skipped: false,
+        });
+    }
     for idecl in root.find_all("ImportDecl") {
         let toks = idecl.child_rules("ModulePathTok");
         let Some(first) = toks.first() else {
@@ -274,12 +346,14 @@ pub fn compile_source(
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
     let module = module_path(path, cst);
-    let imports = read_imports(cst, env)?;
+    let (env, lib) = stdlib::with_library(env, &library_roots(cst))?;
+    let imports = read_imports(cst, &env, &module)?;
     let fresh = Fresh::with_prefix(generated_symbol(&module, input_index, ""));
     let scope = Rc::new(Scope {
         module,
-        env: env.clone(),
+        env: Rc::new(env),
         imports,
+        externs: Rc::new(extern_map(&lib)),
     });
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
@@ -333,26 +407,6 @@ impl TypedExpr {
             is_array: false,
             is_str: false,
             elem_float: false,
-        }
-    }
-
-    fn array(expr: FrontendExpr) -> Self {
-        Self {
-            expr,
-            is_float: false,
-            is_array: true,
-            is_str: false,
-            elem_float: false,
-        }
-    }
-
-    fn float_array(expr: FrontendExpr) -> Self {
-        Self {
-            expr,
-            is_float: false,
-            is_array: true,
-            is_str: false,
-            elem_float: true,
         }
     }
 
@@ -468,6 +522,10 @@ impl SubCtx {
         }
     }
 }
+
+/// A match arm body or guard, lowered with the pattern variables bound.
+type ArmFn =
+    Box<dyn FnOnce(&BTreeMap<String, String>, &BTreeSet<String>, &mut Fresh) -> FrontendExpr>;
 
 /// The first error raised inside a match arm closure, which must return an expression.
 type ErrSlot = Rc<RefCell<Option<String>>>;
@@ -670,23 +728,23 @@ impl LowerCtx {
         Ok(found.into_values().next().map(|(r, _)| r))
     }
 
-    fn lower_program(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
-        let top_decls = top_decls(root);
+    /// Register the constructors, effect operations and top-level definitions of a file.
+    fn register_program(&mut self, root: &CstNode) {
         let module = self.scope.module.clone();
-
-        // Pass 1: register ADTs, effects, and top-level function symbols.
-        for td in &top_decls {
-            if let Some(tyd) = td.child_rule("TypeDecl") {
-                for con in tyd.find_all("Constructor") {
-                    if let Some(tok) = find_token_kind(con, "ConTok") {
-                        let cname = tok.text.clone();
-                        let arity = ctor_arity(con);
-                        let sym = qualified_symbol(&module, &cname);
-                        let tag = self.ctors.get_or_register(&sym, arity);
-                        self.known_ctors.insert(cname, (sym, tag, arity));
-                    }
+        for c in ctor_decls(root) {
+            let arity = c.fields.len();
+            let (sym, tag) = match core_fixed_ctor(&module, &c.name) {
+                Some((sym, tag)) => (sym.to_owned(), tag),
+                None => {
+                    let sym = qualified_symbol(&module, &c.name);
+                    let tag = self.ctors.get_or_register(&sym, arity);
+                    (sym, tag)
                 }
-            } else if let Some(ed) = td.child_rule("EffectDecl") {
+            };
+            self.known_ctors.insert(c.name.clone(), (sym, tag, arity));
+        }
+        for td in top_decls(root) {
+            if let Some(ed) = td.child_rule("EffectDecl") {
                 for od in ed.find_all("OpDecl") {
                     if let Some(id) = od.child_rule("Identifier") {
                         let name = id.collect_text().trim().to_owned();
@@ -694,37 +752,45 @@ impl LowerCtx {
                         self.effect_ops.insert(name, label);
                     }
                 }
-            } else if let Some(pd) = td.child_rule("PureDecl")
-                && let Some(fd) = pd.child_rule("FunDecl")
-                && let Some(qi) = fd.child_rule("QIdentifier")
-            {
-                let raw = qi.collect_text().trim().to_owned();
-                let sym = qualified_symbol(&module, &raw);
-                let ret_f = fd
-                    .child_rule("FunDef")
-                    .and_then(|d| d.child_rule("AnnotRes"))
-                    .is_some_and(|ar| ar.collect_text().contains("float"));
-                self.mod_fns.insert(raw, (sym, ret_f));
             }
         }
+        for d in top_defs(root, &module) {
+            let ret_f = d.ret_float();
+            self.mod_fns
+                .entry(d.raw.clone())
+                .or_insert((d.sym.clone(), ret_f));
+        }
+    }
 
-        // Pass 2: lower functions (ADR 0051).
-        // Lowered: `fun`. No-code: `alias`, `type`/`struct` and `effect` (registered in pass 1).
-        // Everything else (`val`, `extern`, ...) is an unsupported declaration.
-        for td in &top_decls {
+    fn lower_program(&mut self, root: &CstNode, is_entry: bool) -> Result<(), String> {
+        let module = self.scope.module.clone();
+        self.register_program(root);
+
+        // Lowered: `fun`, `val` (ADR 0058). No-code: `alias`, `type`/`struct` and `effect`
+        // (registered above). Everything else (`extern`, ...) is an unsupported declaration
+        // (ADR 0051); the `extern`s of an input are other languages' code (ADR 0058 `I6`).
+        for td in top_decls(root) {
             let Some(decl) = td.children.iter().find(|c| !c.is_token) else {
                 continue;
             };
             match decl.kind.as_str() {
-                "PureDecl" => {
-                    let Some(fd) = decl.child_rule("FunDecl") else {
-                        let inner = decl.child_rule("ValDecl").unwrap_or(decl);
-                        return Err(unsupported_declaration(inner));
-                    };
-                    self.lower_top_fun(fd, is_entry)?;
-                }
-                "AliasDecl" | "TypeDecl" | "EffectDecl" => {}
+                "PureDecl" | "AliasDecl" | "TypeDecl" | "EffectDecl" => {}
                 _ => return Err(unsupported_declaration(decl)),
+            }
+        }
+        for d in top_defs(root, &module) {
+            match d.kind {
+                DefKind::Fun(fd) => {
+                    self.lower_top_fun(fd, &d.sym, is_entry)?;
+                    self.lower_defaults(fd, &d.sym)?;
+                }
+                DefKind::Val(vd) => self.lower_top_val(vd, &d.sym)?,
+                DefKind::Accessor { .. } | DefKind::Extern(_) => {}
+            }
+        }
+        for d in top_defs(root, &module) {
+            if let DefKind::Accessor { .. } = d.kind {
+                self.lower_def(&d, &d.sym)?;
             }
         }
 
@@ -737,40 +803,204 @@ impl LowerCtx {
         Ok(())
     }
 
-    fn lower_top_fun(&mut self, fd: &CstNode, is_entry: bool) -> Result<(), String> {
+    /// Lower the definition `d` of a library module as the function `sym`: the definition, a
+    /// default value of one of its parameters, or the initializer of a `val` (ADR 0058).
+    fn lower_def(&mut self, d: &TopDef<'_>, sym: &str) -> Result<(), String> {
+        match &d.kind {
+            DefKind::Fun(fd) => {
+                if sym == d.sym {
+                    return self.lower_top_fun(fd, sym, false);
+                }
+                let params = fd
+                    .child_rule("FunDef")
+                    .and_then(|f| f.child_rule("Parameters"))
+                    .map(|p| p.child_rules("Parameter"))
+                    .unwrap_or_default();
+                for (p, par) in params.iter().enumerate() {
+                    if default_symbol(&d.sym, p) == sym
+                        && let Some(de) = par.find_first("DefaultExpr")
+                        && let Some(e) = de.child_rule("Expr")
+                    {
+                        let body = self.lower_expr(e, &BTreeMap::new(), &BTreeSet::new())?;
+                        self.funcs.push(simple_fn(sym, true, Vec::new(), body.expr));
+                    }
+                }
+                Ok(())
+            }
+            DefKind::Val(vd) => {
+                // A `val` of the library is computed where it is read (see `compile_library`).
+                if sym == d.sym {
+                    self.funcs.push(simple_fn(
+                        sym,
+                        true,
+                        Vec::new(),
+                        app(format!("{sym}{VAL_INIT}"), Vec::new()),
+                    ));
+                } else {
+                    let rhs = match vd.child_rule("BlockExpr") {
+                        Some(ble) => {
+                            self.lower_block_expr(ble, &BTreeMap::new(), &BTreeSet::new())?
+                                .expr
+                        }
+                        None => unit(),
+                    };
+                    self.funcs.push(simple_fn(sym, true, Vec::new(), rhs));
+                }
+                Ok(())
+            }
+            DefKind::Extern(ed) => {
+                let full = format!("{}/{}", self.scope.module.0.join("/"), d.key);
+                let Some(build) = externs::lookup(&full) else {
+                    return Err(unsupported_extern(ed, &d.raw));
+                };
+                let params: Vec<String> = (0..extern_arity(ed))
+                    .map(|i| self.fresh.fresh(&format!("_e{i}")))
+                    .collect();
+                let args: Vec<FrontendExpr> = params.iter().map(var).collect();
+                let body = build(&mut self.fresh, &args);
+                self.funcs.push(simple_fn(sym, true, params, body));
+                Ok(())
+            }
+            DefKind::Accessor { ctor, field } => {
+                let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
+                    return Ok(());
+                };
+                let x = self.fresh.fresh("_rec");
+                let binds: Vec<String> = (0..arity)
+                    .map(|i| self.fresh.fresh(&format!("_f{i}")))
+                    .collect();
+                let body = case_expr(
+                    var(&x),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: csym,
+                        bindings: binds.clone(),
+                        body: var(&binds[*field]),
+                    }],
+                    None,
+                );
+                self.funcs.push(simple_fn(sym, true, vec![x], body));
+                Ok(())
+            }
+        }
+    }
+
+    /// The functions that compute the default values of the parameters of `fd` (ADR 0058).
+    fn lower_defaults(&mut self, fd: &CstNode, sym: &str) -> Result<(), String> {
+        let params = fd
+            .child_rule("FunDef")
+            .and_then(|f| f.child_rule("Parameters"))
+            .map(|p| p.child_rules("Parameter"))
+            .unwrap_or_default();
+        for (p, par) in params.iter().enumerate() {
+            if let Some(de) = par.find_first("DefaultExpr")
+                && let Some(e) = de.child_rule("Expr")
+            {
+                let body = self.lower_expr(e, &BTreeMap::new(), &BTreeSet::new())?;
+                self.funcs.push(simple_fn(
+                    default_symbol(sym, p),
+                    true,
+                    Vec::new(),
+                    body.expr,
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// A top-level `val` of an input: the getter, which reads the value the program computed
+    /// at its start, and the initializer (ADR 0058 `I5`).
+    fn lower_top_val(&mut self, vd: &CstNode, sym: &str) -> Result<(), String> {
+        let rhs = match vd.child_rule("BlockExpr") {
+            Some(ble) => {
+                self.lower_block_expr(ble, &BTreeMap::new(), &BTreeSet::new())?
+                    .expr
+            }
+            None => unit(),
+        };
+        self.funcs.push(simple_fn(
+            sym,
+            true,
+            Vec::new(),
+            perform(None, format!("{sym}{VAL_LABEL}"), Vec::new()),
+        ));
+        self.funcs
+            .push(simple_fn(format!("{sym}{VAL_INIT}"), true, Vec::new(), rhs));
+        Ok(())
+    }
+
+    /// An `unsupported extern` error when `sym` is an `extern` without an entry (`I3`).
+    fn check_extern(&self, node: &CstNode, sym: &str) -> Result<(), String> {
+        match self.scope.externs.get(sym) {
+            Some((full, raw)) if !externs::is_tabled(full) => Err(unsupported_extern(node, raw)),
+            _ => Ok(()),
+        }
+    }
+
+    fn lower_top_fun(&mut self, fd: &CstNode, sym: &str, is_entry: bool) -> Result<(), String> {
         let raw = fd
             .child_rule("QIdentifier")
             .map(|q| q.collect_text().trim().to_owned())
             .ok_or("FunDecl missing QIdentifier")?;
-        let sym = qualified_symbol(&self.scope.module, &raw);
+        let sym = sym.to_owned();
         let params_info = fd
             .child_rule("FunDef")
             .and_then(|d| d.child_rule("Parameters"))
             .map(extract_koka_params)
             .unwrap_or_default();
 
+        // A parameter that is a pattern (`YieldContext(yld) : yield-context`) is matched
+        // before the body (ADR 0058).
+        let param_pats: Vec<Option<&CstNode>> = fd
+            .child_rule("FunDef")
+            .and_then(|d| d.child_rule("Parameters"))
+            .map(|ps| {
+                ps.child_rules("Parameter")
+                    .into_iter()
+                    .filter_map(|p| {
+                        if let Some(pn) = p.child_rule("ParNormal") {
+                            Some(pn.child_rule("PatAtom").filter(|pa| {
+                                pa.child_rule("QIdentifier").is_none()
+                                    && pa.collect_text().trim() != "_"
+                            }))
+                        } else {
+                            p.child_rule("ParImplicit").map(|_| None)
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let mut env = BTreeMap::new();
         let mut scope = BTreeSet::new();
         let mut pvars = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr, implicit) in params_info {
+        let mut matches = Vec::new();
+        for (k, (pname, is_flt, is_arr, implicit)) in params_info.into_iter().enumerate() {
             let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-            bind_param(
-                &mut env,
-                pname,
-                implicit,
-                Binding::Val {
-                    var: pv.clone(),
-                    is_float: is_flt,
-                    is_array: is_arr,
-                },
-            );
+            if let Some(Some(pa)) = param_pats.get(k) {
+                matches.push((pv.clone(), self.lower_pat_atom(pa)?));
+            } else {
+                bind_param(
+                    &mut env,
+                    pname,
+                    implicit,
+                    Binding::Val {
+                        var: pv.clone(),
+                        is_float: is_flt,
+                        is_array: is_arr,
+                    },
+                );
+            }
             scope.insert(pv.clone());
             pvars.push(pv);
         }
         let body = if let Some(be) = fd.child_rule("BodyExpr")
             && let Some(ble) = be.child_rule("BlockExpr")
         {
-            self.lower_block_expr(ble, &env, &scope)?.expr
+            if matches.is_empty() {
+                self.lower_block_expr(ble, &env, &scope)?.expr
+            } else {
+                self.lower_matched_params(&matches, ble, &env, &scope)?
+            }
         } else {
             unit()
         };
@@ -779,6 +1009,60 @@ impl LowerCtx {
         }
         self.funcs.push(simple_fn(sym, true, pvars, body));
         Ok(())
+    }
+
+    /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
+    fn lower_matched_params(
+        &mut self,
+        matches: &[(String, Pat)],
+        ble: &CstNode,
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        let Some(((pv, pat), rest)) = matches.split_first() else {
+            return Ok(self.lower_block_expr(ble, env, scope)?.expr);
+        };
+        let arm_funcs = Rc::new(RefCell::new(Vec::new()));
+        let err_slot: ErrSlot = Rc::new(RefCell::new(None));
+        let (af, err_c, oe, sub_state) = (
+            arm_funcs.clone(),
+            err_slot.clone(),
+            env.clone(),
+            self.sub_ctx(),
+        );
+        let rest: Vec<(String, Pat)> = rest.to_vec();
+        let ble = ble.clone();
+        let body =
+            move |p_env: &BTreeMap<String, String>, p_scope: &BTreeSet<String>, fr: &mut Fresh| {
+                let mut sub = sub_state.into_ctx(fr.clone());
+                let mut env2 = oe;
+                for (k, v) in p_env {
+                    env2.insert(
+                        k.clone(),
+                        Binding::Val {
+                            var: v.clone(),
+                            is_float: false,
+                            is_array: false,
+                        },
+                    );
+                }
+                let res = sub.lower_matched_params(&rest, &ble, &env2, p_scope);
+                let e = keep_first_error(&err_c, res);
+                *fr = sub.fresh;
+                af.borrow_mut().extend(sub.funcs);
+                e
+            };
+        let empty = BTreeMap::new();
+        let out = compile_pat_arms(
+            pv,
+            vec![(pat.clone(), None, Box::new(body))],
+            &empty,
+            scope,
+            &mut self.fresh,
+        );
+        self.funcs.extend(arm_funcs.borrow_mut().drain(..));
+        take_error(&err_slot)?;
+        Ok(out)
     }
 
     fn lower_block_expr(
@@ -1454,26 +1738,33 @@ impl LowerCtx {
             return Ok(first);
         }
         let mut pairs = Vec::with_capacity(ops.len());
-        for (op_n, rhs_n) in ops.into_iter().zip(pres.into_iter().skip(1)) {
+        for (i, (op_n, rhs_n)) in ops.iter().zip(pres.into_iter().skip(1)).enumerate() {
             let r = self.lower_prefix_expr(rhs_n, is_ntl, env, scope)?;
-            pairs.push((op_n.collect_text().trim().to_owned(), r));
+            pairs.push((op_key(op_n.collect_text().trim(), i), r));
         }
+        // An operator the type checker selected an overload for calls it (`int64`, ADR 0058).
+        let mut err = None;
         let mut pos = 0;
-        Ok(fold_infix(
+        let out = fold_infix(
             first,
             &pairs,
             1,
             &mut pos,
-            &|op| match op {
-                "||" => (1, false),
-                "&&" => (2, false),
-                "==" | "!=" | "<" | "<=" | ">" | ">=" => (4, false),
-                "+" | "-" | "++" => (6, false),
-                "*" | "/" | "%" => (7, false),
-                _ => (5, false),
+            &|op| op_prec(op_of_key(op).0),
+            &mut |l, op, r| {
+                let (o, i) = op_of_key(op);
+                match self.plans.get(&typeck::key(ops[i])) {
+                    Some(Plan::Call { sym, ret, .. }) => {
+                        if let Err(e) = self.check_extern(ops[i], sym) {
+                            err.get_or_insert(e);
+                        }
+                        typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
+                    }
+                    _ => combine_koka_op(l, o, r),
+                }
             },
-            &mut |l, op, r| combine_koka_op(l, op, r),
-        ))
+        );
+        err.map_or(Ok(out), Err)
     }
 
     fn lower_assign(
@@ -1497,6 +1788,14 @@ impl LowerCtx {
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::RefSet,
                     vec![var(cell), rhs.expr],
+                )));
+            }
+            if indexers.is_empty() && ae.child_rules("DotSuffix").is_empty() {
+                // `r := v` of a reference value (`set`, ADR 0058).
+                let r = self.lower_atom(atom, env, scope)?;
+                return Ok(TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![r.expr, rhs.expr],
                 )));
             }
             if indexers.len() == 1
@@ -1523,8 +1822,13 @@ impl LowerCtx {
         let a_kind = if is_ntl { "NtlAppExpr" } else { "AppExpr" };
         let mut cur = self.lower_app_expr(pre.child_rule(a_kind).unwrap(), env, scope)?;
         for po in pre.child_rules("PrefixOp").into_iter().rev() {
-            if po.text.trim() == "!" {
-                cur = TypedExpr::scalar(if_else(cur.expr, bool_lit(false), bool_lit(true)));
+            if po.collect_text().trim() == "!" {
+                cur = if matches!(self.plans.get(&typeck::key(po)), Some(Plan::Deref)) {
+                    // `!r` reads a reference (ADR 0058).
+                    TypedExpr::scalar(prim(PrimOp::RefGet, vec![cur.expr]))
+                } else {
+                    TypedExpr::scalar(if_else(cur.expr, bool_lit(false), bool_lit(true)))
+                };
             }
         }
         Ok(cur)
@@ -1561,24 +1865,30 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(while_loop(cond, body)));
         }
 
-        let mut cur = if suffixes.first().is_some_and(|s| s.kind == "Applier")
-            && let Some(ic) = atom.child_rule("IdCon")
-        {
+        let (lead, steps) = group_suffixes(&suffixes);
+        let ic = atom.child_rule("IdCon");
+        let first_applier = steps.first().is_some_and(|s| s.node.kind == "Applier");
+        let direct_call = ic.is_some() && (!lead.is_empty() || first_applier);
+        let skip = usize::from(direct_call && lead.is_empty());
+        let mut cur = if direct_call && let Some(ic) = ic {
             let raw = ic.collect_text().trim().to_owned();
-            let args = self.extract_applier_args(suffixes[0], env, scope)?;
+            let args = if lead.is_empty() {
+                let mut args = self.extract_applier_args(steps[0].node, env, scope)?;
+                args.extend(self.lower_trailing(&steps[0].trailing, env, scope)?);
+                args
+            } else {
+                self.lower_trailing(&lead, env, scope)?
+            };
             self.lower_koka_call(ic, &raw, args, env)?
         } else {
             self.lower_atom(atom, env, scope)?
         };
 
-        let start = usize::from(
-            suffixes.first().is_some_and(|s| s.kind == "Applier")
-                && atom.child_rule("IdCon").is_some(),
-        );
-        for s in &suffixes[start..] {
+        for st in &steps[skip..] {
+            let s = st.node;
             match s.kind.as_str() {
                 "DotSuffix" => {
-                    cur = self.apply_dot_suffix(cur, s, env, scope)?;
+                    cur = self.apply_dot_suffix(cur, s, &st.trailing, env, scope)?;
                 }
                 "Indexer" => {
                     if let Some(e) = s.child_rule("Expr") {
@@ -1602,8 +1912,9 @@ impl LowerCtx {
                     }
                 }
                 "Applier" => {
-                    let args = self.extract_applier_args(s, env, scope)?;
-                    cur = TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
+                    let mut args = self.extract_applier_args(s, env, scope)?;
+                    args.extend(self.lower_trailing(&st.trailing, env, scope)?);
+                    cur = TypedExpr::scalar(call_clo(
                         cur.expr,
                         args.into_iter().map(|a| a.expr).collect(),
                     ));
@@ -1618,45 +1929,37 @@ impl LowerCtx {
         &mut self,
         recv: TypedExpr,
         ds: &CstNode,
+        trailing: &[&CstNode],
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let method_node = ds.child_rule("IdCon").unwrap_or(ds);
         let method = method_node.collect_text().trim().to_owned();
-        let extra = if let Some(ap) = ds.child_rule("Applier") {
-            self.extract_applier_args(ap, env, scope)?
-        } else {
-            Vec::new()
-        };
-        if self.plans.contains_key(&typeck::key(method_node)) {
-            let mut all_args = vec![recv];
-            all_args.extend(extra);
-            return self.lower_koka_call(method_node, &method, all_args, env);
+        let mut all_args = vec![recv];
+        if let Some(ap) = ds.child_rule("Applier") {
+            all_args.extend(self.extract_applier_args(ap, env, scope)?);
         }
-        match method.as_str() {
-            "show" => Ok(TypedExpr::text(prim(PrimOp::IntToStr, vec![recv.expr]))),
-            "vector" => Ok(TypedExpr::scalar(recv.expr)),
-            "length" => Ok(TypedExpr::scalar(if recv.is_array {
-                prim(PrimOp::ArrayLen, vec![recv.expr])
+        all_args.extend(self.lower_trailing(trailing, env, scope)?);
+        self.lower_koka_call(method_node, &method, all_args, env)
+    }
+
+    /// Trailing lambdas as closures: `{ ... }` takes no parameter (ADR 0058).
+    fn lower_trailing(
+        &mut self,
+        lams: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<Vec<TypedExpr>, String> {
+        let mut out = Vec::with_capacity(lams.len());
+        for l in lams {
+            out.push(if l.kind == "Lambda" {
+                self.lower_lambda(l, env, scope)?
             } else {
-                prim(PrimOp::StrLen, vec![recv.expr])
-            })),
-            "int" => Ok(TypedExpr::scalar(if recv.is_float {
-                prim(PrimOp::FloatToInt, vec![recv.expr])
-            } else {
-                recv.expr
-            })),
-            "float64" => Ok(TypedExpr::float(if recv.is_float {
-                recv.expr
-            } else {
-                prim(PrimOp::IntToFloat, vec![recv.expr])
-            })),
-            _ => {
-                let mut all_args = vec![recv];
-                all_args.extend(extra);
-                self.lower_koka_call(method_node, &method, all_args, env)
-            }
+                let body = self.lower_block(l, env, scope)?.expr;
+                TypedExpr::scalar(self.lift_closure(Vec::new(), body, scope))
+            });
         }
+        Ok(out)
     }
 
     fn lower_koka_call(
@@ -1673,6 +1976,7 @@ impl LowerCtx {
             ret,
         }) = self.plans.get(&typeck::key(node)).cloned()
         {
+            self.check_extern(node, &sym)?;
             let mut given: Vec<Option<FrontendExpr>> =
                 args.into_iter().map(|a| Some(a.expr)).collect();
             let mut out = Vec::with_capacity(plan_args.len());
@@ -1683,10 +1987,16 @@ impl LowerCtx {
                         .and_then(Option::take)
                         .unwrap_or_else(unit),
                     Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
+                    Arg::Default(p) => app(default_symbol(&sym, *p), Vec::new()),
                 });
             }
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
             return Ok(typed_by(app(sym, out), &ret, fallback_float));
+        }
+        if BUILTIN_FNS.contains(&raw) && !env.contains_key(raw) {
+            return self
+                .lower_builtin_call(raw, args)
+                .ok_or_else(|| unresolved_name(node));
         }
         Ok(match self.resolve(node, raw, env)? {
             Resolved::Local(Binding::LocalFn {
@@ -1704,20 +2014,27 @@ impl LowerCtx {
                     elem_float: false,
                 }
             }
-            Resolved::Local(b) => TypedExpr::scalar(mimoid_lang_common::ir::call_closure(
-                self.eval_binding(&b).expr,
-                arg_exprs(args),
-            )),
-            Resolved::Func { sym, ret_float } => TypedExpr {
-                expr: app(sym, arg_exprs(args)),
-                is_float: ret_float,
-                is_array: false,
-                is_str: false,
-                elem_float: false,
-            },
+            Resolved::Local(b) => {
+                TypedExpr::scalar(call_clo(self.eval_binding(&b).expr, arg_exprs(args)))
+            }
+            Resolved::Func { sym, ret_float } => {
+                self.check_extern(node, &sym)?;
+                TypedExpr {
+                    expr: app(sym, arg_exprs(args)),
+                    is_float: ret_float,
+                    is_array: false,
+                    is_str: false,
+                    elem_float: false,
+                }
+            }
             Resolved::Ctor { sym, tag, .. } => {
                 TypedExpr::scalar(make_con(tag, sym, arg_exprs(args)))
             }
+            // `throw-exn` of `std/core/exn` raises a mimoid exception, which the `final ctl
+            // throw-exn` handlers catch (ADR 0058).
+            Resolved::EffectOp(label) if label == exn_label() => TypedExpr::scalar(throw_expr(
+                arg_exprs(args).into_iter().next().unwrap_or_else(unit),
+            )),
             Resolved::EffectOp(label) => TypedExpr::scalar(perform(None, label, arg_exprs(args))),
             Resolved::Builtin(name) => self
                 .lower_builtin_call(&name, args)
@@ -1745,9 +2062,10 @@ impl LowerCtx {
                 None => Err(unresolved_name(node)),
             },
             ImplicitVal::Global { sym, arity, args } => {
+                self.check_extern(node, sym)?;
                 let direct = args.len() == *arity
                     && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
-                if direct {
+                if direct && *arity > 0 {
                     return Ok(mimoid_lang_common::ir::closure(sym, Vec::new()));
                 }
                 let params: Vec<String> = (0..*arity)
@@ -1765,10 +2083,14 @@ impl LowerCtx {
                             call_args.push(var(&c));
                             caps.push(c);
                         }
+                        Arg::Default(p) => call_args.push(app(default_symbol(sym, *p), Vec::new())),
                     }
                 }
                 let wrapper = self.fresh.fresh("_imp");
                 let mut full = caps;
+                if params.is_empty() {
+                    full.push(self.fresh.fresh("_unit"));
+                }
                 full.extend(params);
                 self.funcs
                     .push(simple_fn(&wrapper, false, full, app(sym, call_args)));
@@ -1780,160 +2102,9 @@ impl LowerCtx {
     /// The functions the lowering matches by name; `None` when the arity does not match.
     fn lower_builtin_call(&mut self, raw: &str, args: Vec<TypedExpr>) -> Option<TypedExpr> {
         match raw {
-            "println" | "print" => {
-                let s = match args.into_iter().next() {
-                    Some(a) if a.is_str => a.expr,
-                    Some(a) if a.is_float => prim(
-                        PrimOp::IntToStr,
-                        vec![prim(PrimOp::FloatToInt, vec![a.expr])],
-                    ),
-                    Some(a) => prim(PrimOp::IntToStr, vec![a.expr]),
-                    None => str_lit(""),
-                };
-                if raw == "print" {
-                    return Some(TypedExpr::scalar(mimoid_lang_common::ir::rt_putstr(s)));
-                }
-                Some(TypedExpr::scalar(rt_println(s, &mut self.fresh)))
-            }
-            "show" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                Some(TypedExpr::text(if a.is_str {
-                    a.expr
-                } else {
-                    prim(PrimOp::IntToStr, vec![a.expr])
-                }))
-            }
-            "sqrt" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                let fe = promote_if_needed(a.expr, a.is_float, true);
-                Some(TypedExpr::float(prim(PrimOp::FSqrt, vec![fe])))
-            }
-            "abs" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                if a.is_float {
-                    return Some(TypedExpr::float(prim(PrimOp::FAbs, vec![a.expr])));
-                }
-                let av = self.fresh.fresh("_abs");
-                Some(TypedExpr::scalar(let_in(
-                    &av,
-                    a.expr,
-                    if_else(
-                        prim(PrimOp::Lt, vec![var(&av), int(0)]),
-                        prim(PrimOp::Neg, vec![var(&av)]),
-                        var(&av),
-                    ),
-                )))
-            }
-            "floor" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                let xv = self.fresh.fresh("_fx");
-                let tv = self.fresh.fresh("_ft");
-                let fe = promote_if_needed(a.expr, a.is_float, true);
-                let trunc = prim(
-                    PrimOp::IntToFloat,
-                    vec![prim(PrimOp::FloatToInt, vec![var(&xv)])],
-                );
-                Some(TypedExpr::float(let_in(
-                    &xv,
-                    fe,
-                    let_in(
-                        &tv,
-                        trunc,
-                        if_else(
-                            if_else(
-                                prim(PrimOp::FEq, vec![var(&tv), var(&xv)]),
-                                bool_lit(true),
-                                prim(PrimOp::FGe, vec![var(&xv), float_lit(0.0)]),
-                            ),
-                            var(&tv),
-                            prim(PrimOp::FSub, vec![var(&tv), float_lit(1.0)]),
-                        ),
-                    ),
-                )))
-            }
-            "ceiling" | "ceil" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                let xv = self.fresh.fresh("_cx");
-                let tv = self.fresh.fresh("_ct");
-                let fe = promote_if_needed(a.expr, a.is_float, true);
-                let trunc = prim(
-                    PrimOp::IntToFloat,
-                    vec![prim(PrimOp::FloatToInt, vec![var(&xv)])],
-                );
-                Some(TypedExpr::float(let_in(
-                    &xv,
-                    fe,
-                    let_in(
-                        &tv,
-                        trunc,
-                        if_else(
-                            if_else(
-                                prim(PrimOp::FEq, vec![var(&tv), var(&xv)]),
-                                bool_lit(true),
-                                prim(PrimOp::FLt, vec![var(&xv), float_lit(0.0)]),
-                            ),
-                            var(&tv),
-                            prim(PrimOp::FAdd, vec![var(&tv), float_lit(1.0)]),
-                        ),
-                    ),
-                )))
-            }
-            "float64" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                Some(TypedExpr::float(promote_if_needed(
-                    a.expr, a.is_float, true,
-                )))
-            }
-            "vector" if args.len() == 2 => {
-                let elem_flt = args[1].is_float;
-                let expr = prim(
-                    PrimOp::ArrayNew,
-                    vec![args[0].expr.clone(), args[1].expr.clone()],
-                );
-                Some(if elem_flt {
-                    TypedExpr::float_array(expr)
-                } else {
-                    TypedExpr::array(expr)
-                })
-            }
-            "int" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                Some(TypedExpr::scalar(if a.is_float {
-                    prim(PrimOp::FloatToInt, vec![a.expr])
-                } else {
-                    a.expr
-                }))
-            }
-            "round" if args.len() == 1 => {
-                let a = args.into_iter().next().unwrap();
-                let rv = self.fresh.fresh("_rnd");
-                Some(TypedExpr::scalar(let_in(
-                    &rv,
-                    a.expr,
-                    if_else(
-                        prim(PrimOp::FGe, vec![var(&rv), float_lit(0.0)]),
-                        prim(
-                            PrimOp::FloatToInt,
-                            vec![prim(PrimOp::FAdd, vec![var(&rv), float_lit(0.5)])],
-                        ),
-                        prim(
-                            PrimOp::FloatToInt,
-                            vec![prim(PrimOp::FSub, vec![var(&rv), float_lit(0.5)])],
-                        ),
-                    ),
-                )))
-            }
-            "throw" | "throw-exn" => {
-                let a = args
-                    .into_iter()
-                    .next()
-                    .map(|x| x.expr)
-                    .unwrap_or_else(|| int(1));
-                Some(TypedExpr::scalar(throw_expr(a)))
-            }
-            "resume" if !args.is_empty() => Some(TypedExpr::scalar(resume_expr(
-                args.into_iter().next().unwrap().expr,
-            ))),
+            "resume" | "resume-shallow" if !args.is_empty() => Some(TypedExpr::scalar(
+                resume_expr(args.into_iter().next().unwrap().expr),
+            )),
             _ => None,
         }
     }
@@ -1946,13 +2117,15 @@ impl LowerCtx {
     ) -> Result<Vec<TypedExpr>, String> {
         let mut out = Vec::new();
         for arg in ap.child_rules("Argument") {
-            if let Some(e) = arg.child_rule("Expr") {
-                out.push(self.lower_expr(e, env, scope)?);
-            } else if let Some(ae) = arg.child_rule("AExpr")
-                && let Some(e) = ae.child_rule("Expr")
-            {
-                out.push(self.lower_expr(e, env, scope)?);
-            }
+            let e = arg
+                .child_rule("Expr")
+                .or_else(|| arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr")));
+            let Some(e) = e else { continue };
+            // A block argument `{ ... }` is a function of no parameters (ADR 0058).
+            out.push(match e.child_rule("Block") {
+                Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0),
+                None => self.lower_expr(e, env, scope)?,
+            });
         }
         Ok(out)
     }
@@ -2017,7 +2190,7 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(self.lower_implicit(ic, &v, env)?));
                 }
                 Some(Plan::Call { .. }) => return self.lower_koka_call(ic, &raw, Vec::new(), env),
-                None => {}
+                Some(Plan::Deref) | None => {}
             }
             return match self.resolve(ic, &raw, env)? {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
@@ -2027,13 +2200,16 @@ impl LowerCtx {
                 Resolved::EffectOp(label) => {
                     Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
                 }
-                Resolved::Func { sym, ret_float } => Ok(TypedExpr {
-                    expr: app(sym, Vec::new()),
-                    is_float: ret_float,
-                    is_array: false,
-                    is_str: false,
-                    elem_float: false,
-                }),
+                Resolved::Func { sym, ret_float } => {
+                    self.check_extern(ic, &sym)?;
+                    Ok(TypedExpr {
+                        expr: app(sym, Vec::new()),
+                        is_float: ret_float,
+                        is_array: false,
+                        is_str: false,
+                        elem_float: false,
+                    })
+                }
                 // A builtin function is matched only where it is called.
                 Resolved::Builtin(_) => Err(unresolved_name(ic)),
             };
@@ -2088,6 +2264,44 @@ impl LowerCtx {
         }
     }
 
+    /// A closure that lowers `node` (an `Expr`, `BlockExpr` or `Block`) in a match arm, with
+    /// the pattern variables bound.
+    fn arm_fn(
+        &self,
+        node: CstNode,
+        env: &BTreeMap<String, Binding>,
+        arm_funcs: &Rc<RefCell<Vec<FrontendFunc>>>,
+        err_slot: &ErrSlot,
+    ) -> ArmFn {
+        let af = arm_funcs.clone();
+        let err_c = err_slot.clone();
+        let oe = env.clone();
+        let sub_state = self.sub_ctx();
+        Box::new(move |p_env, p_scope, fr| {
+            let mut sub = sub_state.into_ctx(fr.clone());
+            let mut env2 = oe;
+            for (k, v) in p_env {
+                env2.insert(
+                    k.clone(),
+                    Binding::Val {
+                        var: v.clone(),
+                        is_float: false,
+                        is_array: false,
+                    },
+                );
+            }
+            let res = match node.kind.as_str() {
+                "BlockExpr" => sub.lower_block_expr(&node, &env2, p_scope),
+                "Block" => sub.lower_block(&node, &env2, p_scope),
+                _ => sub.lower_expr(&node, &env2, p_scope),
+            };
+            let e = keep_first_error(&err_c, res.map(|t| t.expr));
+            *fr = sub.fresh;
+            af.borrow_mut().extend(sub.funcs);
+            e
+        })
+    }
+
     fn lower_match_rules(
         &mut self,
         sv: &str,
@@ -2101,54 +2315,29 @@ impl LowerCtx {
         for mr in rules {
             let pat = self.lower_pattern(mr.child_rule("Pattern").unwrap())?;
             let guards = mr.child_rule("Guards").unwrap();
-            let arm_ble = guards
-                .child_rule("BlockExpr")
-                .or_else(|| {
-                    guards
-                        .child_rule("GuardBar")
-                        .and_then(|gb| gb.child_rule("BlockExpr"))
-                })
-                .cloned();
-            let arm_blk = guards.child_rule("Block").cloned();
-            let af = arm_funcs.clone();
-            let err_c = err_slot.clone();
-            let oe = env.clone();
-            let sub_state = self.sub_ctx();
-
-            arms.push((
-                pat,
-                None,
-                Box::new(move |p_env, p_scope, fr| {
-                    let mut sub = sub_state.into_ctx(fr.clone());
-                    let mut env2 = oe;
-                    for (k, v) in p_env {
-                        env2.insert(
-                            k.clone(),
-                            Binding::Val {
-                                var: v.clone(),
-                                is_float: false,
-                                is_array: false,
-                            },
-                        );
-                    }
-                    let e = if let Some(ref ble) = arm_ble {
-                        keep_first_error(
-                            &err_c,
-                            sub.lower_block_expr(ble, &env2, p_scope).map(|t| t.expr),
-                        )
-                    } else if let Some(ref blk) = arm_blk {
-                        keep_first_error(
-                            &err_c,
-                            sub.lower_block(blk, &env2, p_scope).map(|t| t.expr),
-                        )
-                    } else {
-                        unit()
-                    };
-                    *fr = sub.fresh;
-                    af.borrow_mut().extend(sub.funcs);
-                    e
-                }),
-            ));
+            let bars = guards.child_rules("GuardBar");
+            if bars.is_empty() {
+                let body = guards
+                    .child_rule("BlockExpr")
+                    .or_else(|| guards.child_rule("Block"));
+                let f = match body {
+                    Some(b) => self.arm_fn(b.clone(), env, &arm_funcs, &err_slot),
+                    None => Box::new(
+                        |_: &BTreeMap<String, String>, _: &BTreeSet<String>, _: &mut Fresh| unit(),
+                    ),
+                };
+                arms.push((pat, None, f));
+                continue;
+            }
+            // `P | g1 -> e1 | g2 -> e2`: one arm per guard (ADR 0058).
+            for gb in bars {
+                let (Some(g), Some(b)) = (gb.child_rule("Expr"), gb.child_rule("BlockExpr")) else {
+                    continue;
+                };
+                let guard = self.arm_fn(g.clone(), env, &arm_funcs, &err_slot);
+                let body = self.arm_fn(b.clone(), env, &arm_funcs, &err_slot);
+                arms.push((pat.clone(), Some(guard), body));
+            }
         }
         let empty = BTreeMap::new();
         let res = compile_pat_arms(sv, arms, &empty, scope, &mut self.fresh);
@@ -2169,9 +2358,13 @@ impl LowerCtx {
         {
             let cname = tok.text.clone();
             let nps = pa.child_rules("NamedPattern");
+            let no_args = nps.is_empty();
             let mut arg_pats = Vec::with_capacity(nps.len());
             for np in nps {
                 arg_pats.push(self.lower_pattern(np.child_rule("Pattern").unwrap())?);
+            }
+            if (cname == "True" || cname == "False") && no_args {
+                return Ok(Pat::Bool(cname == "True"));
             }
             if cname == "Nil" {
                 return Ok(Pat::Con {
@@ -2259,6 +2452,10 @@ impl LowerCtx {
             .collect();
         let lam_name = self.fresh.fresh("_lam");
         let mut full_params = caps.clone();
+        // A function of no parameters takes a unit argument (see `call_clo`).
+        if params.is_empty() {
+            full_params.push(self.fresh.fresh("_unit"));
+        }
         full_params.extend(params);
         self.funcs
             .push(simple_fn(&lam_name, false, full_params, body));
@@ -2352,17 +2549,22 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     }
     if let Some(tok) = find_token_kind(lit, "IntLit") {
         let clean: String = tok.text.chars().filter(|c| *c != '_').collect();
-        let v = if let Some(h) = clean
+        let (digits, radix) = match clean
             .strip_prefix("0x")
             .or_else(|| clean.strip_prefix("0X"))
         {
-            i64::from_str_radix(h, 16).map_err(|e| format!("bad hex '{clean}': {e}"))?
-        } else {
-            clean
-                .parse::<i64>()
-                .map_err(|e| format!("bad int '{clean}': {e}"))?
+            Some(h) => (h, 16),
+            None => (clean.as_str(), 10),
         };
-        return Ok(TypedExpr::scalar(int(v)));
+        if let Ok(v) = i64::from_str_radix(digits, radix) {
+            return Ok(TypedExpr::scalar(int(v)));
+        }
+        // An integer beyond 64 bits (ADR 0058 `I2`).
+        let words = big_words(digits, radix).ok_or_else(|| format!("bad int '{clean}'"))?;
+        return Ok(TypedExpr::scalar(FrontendExpr::BigIntLit {
+            neg: false,
+            words,
+        }));
     }
     if let Some(tok) = find_token_kind(lit, "CharLit") {
         let inner = tok
@@ -2467,4 +2669,678 @@ fn expr_has_resume(e: &FrontendExpr) -> bool {
         FrontendExpr::While { cond, body } => expr_has_resume(cond) || expr_has_resume(body),
         _ => false,
     }
+}
+
+/// A suffix of an application and the trailing lambdas after it (`f(x) { ... }`).
+pub(crate) struct Step<'a> {
+    pub(crate) node: &'a CstNode,
+    pub(crate) trailing: Vec<&'a CstNode>,
+}
+
+/// Group the suffixes of an application: the trailing lambdas (`Block` and `Lambda`) right
+/// after the atom, and each other suffix with the trailing lambdas after it. A trailing
+/// lambda is one more argument of the call before it (ADR 0058).
+pub(crate) fn group_suffixes<'a>(suffixes: &[&'a CstNode]) -> (Vec<&'a CstNode>, Vec<Step<'a>>) {
+    let mut lead = Vec::new();
+    let mut steps: Vec<Step<'a>> = Vec::new();
+    for s in suffixes {
+        if matches!(s.kind.as_str(), "Block" | "Lambda") {
+            match steps.last_mut() {
+                Some(st) => st.trailing.push(s),
+                None => lead.push(*s),
+            }
+        } else {
+            steps.push(Step {
+                node: s,
+                trailing: Vec::new(),
+            });
+        }
+    }
+    (lead, steps)
+}
+
+/// An operator of an infix chain with its position, for `fold_infix`.
+pub(crate) fn op_key(op: &str, i: usize) -> String {
+    format!("{op}\u{1}{i}")
+}
+
+pub(crate) fn op_of_key(key: &str) -> (&str, usize) {
+    match key.split_once('\u{1}') {
+        Some((op, i)) => (op, i.parse().unwrap_or(0)),
+        None => (key, 0),
+    }
+}
+
+pub(crate) fn op_prec(op: &str) -> (u8, bool) {
+    match op {
+        "||" => (1, false),
+        "&&" => (2, false),
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => (4, false),
+        "+" | "-" | "++" => (6, false),
+        "*" | "/" | "%" => (7, false),
+        _ => (5, false),
+    }
+}
+
+/// A constructor of a `type` or `struct` declaration.
+pub(crate) struct CtorDecl<'a> {
+    pub(crate) name: String,
+    /// The `ConBinder` of each field.
+    pub(crate) fields: Vec<&'a CstNode>,
+    pub(crate) public: bool,
+    pub(crate) type_name: String,
+    pub(crate) type_params: Vec<String>,
+    pub(crate) type_pub: bool,
+    /// The only constructor of its type.
+    pub(crate) single: bool,
+}
+
+/// The constructors of the `type` and `struct` declarations of a file. A `struct t` has one
+/// constructor, `T` (ADR 0058).
+pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
+    let binders = |n: &CstNode| -> Vec<String> {
+        n.find_all("TBinder")
+            .into_iter()
+            .filter_map(|b| b.child_rule("Identifier"))
+            .map(|i| i.collect_text().trim().to_owned())
+            .collect()
+    };
+    fn fields(n: &CstNode) -> Vec<&CstNode> {
+        n.child_rule("ConPars")
+            .map(|cp| cp.find_all("ConBinder"))
+            .unwrap_or_default()
+    }
+    let mut out = Vec::new();
+    for td in top_decls(root) {
+        let Some(tyd) = td.child_rule("TypeDecl") else {
+            continue;
+        };
+        if let Some(dt) = tyd.child_rule("DataTypeDecl") {
+            let type_name = dt
+                .child_rule("TypeName")
+                .map(|n| n.collect_text().trim().to_owned())
+                .unwrap_or_default();
+            let type_params = dt
+                .child_rule("TypeKindParams")
+                .map(binders)
+                .unwrap_or_default();
+            let type_pub = is_pub(dt);
+            let cons = dt.find_all("Constructor");
+            let single = cons.len() == 1;
+            for con in cons {
+                let Some(tok) = find_token_kind(con, "ConTok") else {
+                    continue;
+                };
+                out.push(CtorDecl {
+                    name: tok.text.clone(),
+                    fields: fields(con),
+                    public: type_pub
+                        && con
+                            .child_rule("Visibility")
+                            .is_none_or(|v| v.collect_text().trim() != "private"),
+                    type_name: type_name.clone(),
+                    type_params: type_params.clone(),
+                    type_pub,
+                    single,
+                });
+            }
+        } else if let Some(sd) = tyd.child_rule("StructDecl") {
+            let Some(tid) = sd.child_rule("TypeId") else {
+                continue;
+            };
+            let type_name = tid.collect_text().trim().to_owned();
+            // `yield-context` is constructed by `YieldContext`.
+            let name: String = type_name
+                .split('-')
+                .map(|part| {
+                    let mut cs = part.chars();
+                    cs.next()
+                        .map(|c| c.to_uppercase().chain(cs).collect::<String>())
+                        .unwrap_or_default()
+                })
+                .collect();
+            let type_pub = is_pub(sd);
+            out.push(CtorDecl {
+                name,
+                fields: fields(sd),
+                public: type_pub,
+                type_name,
+                type_params: binders(sd),
+                type_pub,
+                single: true,
+            });
+        }
+    }
+    out
+}
+
+/// The name of a field: the `ParamId` of its `ConBinder`.
+pub(crate) fn field_name(cb: &CstNode) -> Option<String> {
+    cb.child_rule("ParamType")
+        .and_then(|p| p.child_rule("ParamId"))
+        .map(|n| n.collect_text().trim().to_owned())
+        .filter(|n| !n.is_empty())
+}
+
+/// The locally qualified name of the accessor of `field` of type `ty` (`tuple2/fst`).
+pub(crate) fn accessor_name(ty: &str, field: &str) -> String {
+    format!("{ty}/{field}")
+}
+
+/// The fixed symbol and tag of a constructor of `std/core/types` that the lowering builds
+/// itself (lists, `maybe`, tuples), so that the library and the literals agree (ADR 0058).
+fn core_fixed_ctor(module: &ModulePath, name: &str) -> Option<(&'static str, u32)> {
+    if module.0 != ["std", "core", "types"] {
+        return None;
+    }
+    Some(match name {
+        "Nil" => ("Nil", TAG_NIL),
+        "Cons" => ("Cons", TAG_CONS),
+        "Nothing" => ("Nothing", TAG_NONE),
+        "Just" => ("Just", TAG_SOME),
+        "Tuple2" => ("_Tuple2", TAG_TUPLE2),
+        "Tuple3" => ("_Tuple3", TAG_TUPLE3),
+        "Tuple4" => ("_Tuple4", TAG_TUPLE4),
+        _ => return None,
+    })
+}
+
+/// The symbol and tag of constructor `name` of `module`.
+pub(crate) fn ctor_symbol(module: &ModulePath, name: &str) -> (String, u32) {
+    match core_fixed_ctor(module, name) {
+        Some((sym, tag)) => (sym.to_owned(), tag),
+        None => {
+            let sym = qualified_symbol(module, name);
+            let tag = ctor_hash(&sym);
+            (sym, tag)
+        }
+    }
+}
+
+/// The arity of an `extern`: its declared parameters, or the parameters of its function type.
+fn extern_arity(ed: &CstNode) -> usize {
+    let Some(et) = ed.child_rule("ExternType") else {
+        return 0;
+    };
+    if let Some(dp) = et.child_rule("DeclParams") {
+        return dp.child_rules("DeclParam").len();
+    }
+    et.child_rule("PType")
+        .and_then(|p| p.find_first("TArrow"))
+        .and_then(|ta| ta.child_rule("TAtom"))
+        .map_or(0, |atom| atom.child_rules("ParamTypeX").len())
+}
+
+/// The suffix of the symbol of the getter of a top-level `val`'s value (ADR 0058).
+const VAL_INIT: &str = "__init";
+/// The suffix of the operation label a top-level `val` is read with.
+const VAL_LABEL: &str = "__val";
+
+/// The symbol of the function that computes the default value of parameter `p` of `sym`.
+pub(crate) fn default_symbol(sym: &str, p: usize) -> String {
+    format!("{sym}__default{p}")
+}
+
+/// The symbols of the top-level definitions of a module, in declaration order: a name defined
+/// twice (the two `int32` externs of `std/num/int32`) gets `@1`, `@2`, ... (ADR 0058).
+#[derive(Default)]
+pub(crate) struct SymGen(BTreeMap<String, usize>);
+
+impl SymGen {
+    /// The key (`name` or `name@k`) and the symbol of the next definition of `raw`.
+    pub(crate) fn sym(&mut self, module: &ModulePath, raw: &str) -> (String, String) {
+        let n = self.0.entry(raw.to_owned()).or_insert(0);
+        let key = if *n == 0 {
+            raw.to_owned()
+        } else {
+            format!("{raw}@{n}")
+        };
+        *n += 1;
+        let sym = qualified_symbol(module, &key);
+        (key, sym)
+    }
+}
+
+/// What a top-level definition is.
+pub(crate) enum DefKind<'a> {
+    /// A `FunDecl`.
+    Fun(&'a CstNode),
+    /// A `ValDecl`.
+    Val(&'a CstNode),
+    /// An `ExternDecl`.
+    Extern(&'a CstNode),
+    /// The accessor of field `field` of constructor `ctor`.
+    Accessor { ctor: String, field: usize },
+}
+
+/// A top-level function, `val`, `extern` or field accessor of a file.
+pub(crate) struct TopDef<'a> {
+    pub(crate) raw: String,
+    pub(crate) key: String,
+    pub(crate) sym: String,
+    pub(crate) kind: DefKind<'a>,
+    /// The text of the declared result type.
+    annot: String,
+}
+
+impl TopDef<'_> {
+    fn ret_float(&self) -> bool {
+        self.annot.contains("float")
+    }
+}
+
+/// The top-level definitions of a file: functions, `val`s and `extern`s in declaration order,
+/// then the field accessors.
+pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef<'a>> {
+    let mut syms = SymGen::default();
+    let mut out = Vec::new();
+    let mut push = |raw: String, kind: DefKind<'a>, annot: String| {
+        let (key, sym) = syms.sym(module, &raw);
+        out.push(TopDef {
+            raw,
+            key,
+            sym,
+            kind,
+            annot,
+        });
+    };
+    for td in top_decls(root) {
+        if let Some(pd) = td.child_rule("PureDecl") {
+            if let Some(fd) = pd.child_rule("FunDecl")
+                && let Some(qi) = fd.child_rule("QIdentifier")
+            {
+                let annot = fd
+                    .child_rule("FunDef")
+                    .and_then(|d| d.child_rule("AnnotRes"))
+                    .map(|a| a.collect_text())
+                    .unwrap_or_default();
+                push(qi.collect_text().trim().to_owned(), DefKind::Fun(fd), annot);
+            } else if let Some(vd) = pd.child_rule("ValDecl")
+                && let Some(b) = vd.child_rule("Binder")
+                && let Some(qi) = b.child_rule("QIdentifier")
+            {
+                let annot = b
+                    .child_rule("TypeAnnot")
+                    .map(|a| a.collect_text())
+                    .unwrap_or_default();
+                push(qi.collect_text().trim().to_owned(), DefKind::Val(vd), annot);
+            }
+        } else if let Some(ed) = td.child_rule("ExternDecl")
+            && let Some(qi) = ed.child_rule("QIdentifier")
+        {
+            let annot = ed
+                .child_rule("ExternType")
+                .and_then(|et| et.child_rule("TResult"))
+                .map(|r| r.collect_text())
+                .unwrap_or_default();
+            push(
+                qi.collect_text().trim().to_owned(),
+                DefKind::Extern(ed),
+                annot,
+            );
+        }
+    }
+    for c in ctor_decls(root).iter().filter(|c| c.single) {
+        for (i, f) in c.fields.iter().enumerate() {
+            if let Some(name) = field_name(f) {
+                let annot = f.collect_text();
+                let annot = annot.rsplit(':').next().unwrap_or("").to_owned();
+                push(
+                    accessor_name(&c.type_name, &name),
+                    DefKind::Accessor {
+                        ctor: c.name.clone(),
+                        field: i,
+                    },
+                    annot,
+                );
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn unsupported_extern(node: &CstNode, name: &str) -> String {
+    format!(
+        "{}:{}: unsupported extern `{name}`",
+        node.span.start.line, node.span.start.column
+    )
+}
+
+/// The little-endian 64-bit words of a non-negative integer literal.
+fn big_words(digits: &str, radix: u32) -> Option<Vec<u64>> {
+    let mut words: Vec<u64> = vec![0];
+    for c in digits.chars() {
+        let d = u128::from(c.to_digit(radix)?);
+        let mut carry = d;
+        for w in &mut words {
+            let v = u128::from(*w) * u128::from(radix) + carry;
+            *w = v as u64;
+            carry = v >> 64;
+        }
+        if carry > 0 {
+            words.push(carry as u64);
+        }
+    }
+    Some(words)
+}
+
+/// The label of `throw-exn` of `std/core/exn`, which the lowering raises as an exception.
+fn exn_label() -> String {
+    qualified_symbol(&ModulePath::from_dotted("std/core/exn"), "throw-exn")
+}
+
+// ---- the library (ADR 0058) ---------------------------------------------------------
+
+/// The lowering state of one library module: its context and its definitions by symbol.
+struct LibState {
+    module: &'static LibModule,
+    ctx: LowerCtx,
+}
+
+/// Every function name an expression calls or makes a closure of.
+fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
+    use FrontendExpr as E;
+    match e {
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => {}
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
+            collect_refs(value, out);
+            collect_refs(body, out);
+        }
+        E::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_refs(&b.value, out);
+            }
+            collect_refs(body, out);
+        }
+        E::Force(x) | E::Resume(x) | E::Throw(x) | E::Assume { body: x, .. } => {
+            collect_refs(x, out);
+        }
+        E::Join { body, cont, .. } => {
+            collect_refs(body, out);
+            collect_refs(cont, out);
+        }
+        E::Jump { args, .. }
+        | E::Prim { args, .. }
+        | E::MakeCon { fields: args, .. }
+        | E::BuiltinCall { args, .. }
+        | E::Perform { args, .. } => args.iter().for_each(|a| collect_refs(a, out)),
+        E::App { func, args, .. } => {
+            out.push(func.clone());
+            args.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::Closure { func, captures } => {
+            out.push(func.clone());
+            captures.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::CallClosure { closure, args, .. } => {
+            collect_refs(closure, out);
+            args.iter().for_each(|a| collect_refs(a, out));
+        }
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_refs(scrutinee, out);
+            alts.iter().for_each(|a| collect_refs(&a.body, out));
+            if let Some(d) = default {
+                collect_refs(d, out);
+            }
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_refs(cond, out);
+            collect_refs(then_br, out);
+            collect_refs(else_br, out);
+        }
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_refs(body, out);
+            handlers.iter().for_each(|h| collect_refs(&h.body, out));
+            if let Some((_, r)) = ret {
+                collect_refs(r, out);
+            }
+        }
+        E::While { cond, body } => {
+            collect_refs(cond, out);
+            collect_refs(body, out);
+        }
+        E::TryCatch { body, handler, .. } => {
+            collect_refs(body, out);
+            collect_refs(handler, out);
+        }
+    }
+}
+
+/// The top-level `val`s of a file, in declaration order: getter symbol.
+fn val_syms(root: &CstNode, module: &ModulePath) -> Vec<String> {
+    top_defs(root, module)
+        .into_iter()
+        .filter(|d| matches!(d.kind, DefKind::Val(_)))
+        .map(|d| d.sym)
+        .collect()
+}
+
+/// The inputs in dependency order: a module after the input modules it imports, otherwise in
+/// input order.
+fn input_order(csts: &[CstNode], paths: &[ModulePath]) -> Vec<usize> {
+    fn visit(
+        i: usize,
+        csts: &[CstNode],
+        paths: &[ModulePath],
+        seen: &mut BTreeSet<usize>,
+        out: &mut Vec<usize>,
+    ) {
+        if !seen.insert(i) {
+            return;
+        }
+        for imp in import_paths(&csts[i]) {
+            if let Some(j) = paths.iter().position(|p| *p == imp) {
+                visit(j, csts, paths, seen, out);
+            }
+        }
+        out.push(i);
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for i in 0..csts.len() {
+        visit(i, csts, paths, &mut seen, &mut out);
+    }
+    out
+}
+
+/// Add the library code the lowered inputs reach (ADR 0058): each definition of a library
+/// module that a lowered function calls, transitively, is lowered in the context of its
+/// module. Then `mimoid_entry` evaluates every top-level `val` of the inputs before `main`,
+/// in module dependency order and declaration order (`I5`); a `val` is read through a
+/// tail-resumptive handler of its own operation, installed around the initializers and
+/// `main`. mimoid resolves an operation only under a handler of the entry, so a `val` of the
+/// library, which a library without an entry reads too (`println` reads `redirect`), is
+/// computed where it is read, and so is a `val` of the inputs of a program without an entry.
+pub fn compile_library(
+    sources: &[SourceText],
+    csts: &[CstNode],
+    env: &NameEnv,
+    mut mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let mut roots = vec![ModulePath::from_dotted(stdlib::CORE)];
+    for c in csts {
+        roots.extend(import_paths(c));
+    }
+    let (full_env, lib) = stdlib::with_library(env, &roots)?;
+    let full_env = Rc::new(full_env);
+    let externs = Rc::new(extern_map(&lib));
+
+    // Every library definition by symbol: (module, index in `top_defs`).
+    let defs: Vec<Vec<TopDef<'static>>> = lib.iter().map(|m| top_defs(&m.cst, &m.path)).collect();
+    let mut index: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    for (mi, ds) in defs.iter().enumerate() {
+        for (di, d) in ds.iter().enumerate() {
+            index.insert(d.sym.clone(), (mi, di));
+            match d.kind {
+                DefKind::Val(_) => {
+                    index.insert(format!("{}{VAL_INIT}", d.sym), (mi, di));
+                }
+                DefKind::Fun(fd) => {
+                    let n = fd
+                        .child_rule("FunDef")
+                        .and_then(|f| f.child_rule("Parameters"))
+                        .map_or(0, |p| p.child_rules("Parameter").len());
+                    for p in 0..n {
+                        index.insert(default_symbol(&d.sym, p), (mi, di));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut states: BTreeMap<usize, LibState> = BTreeMap::new();
+    let mut queue: Vec<String> = Vec::new();
+    for m in &mods {
+        for f in &m.funcs {
+            collect_refs(&f.body, &mut queue);
+        }
+    }
+    let mut done: BTreeSet<String> = BTreeSet::new();
+    while let Some(sym) = queue.pop() {
+        if !done.insert(sym.clone()) {
+            continue;
+        }
+        let Some(&(mi, di)) = index.get(&sym) else {
+            continue;
+        };
+        let m = lib[mi];
+        let st = match states.entry(mi) {
+            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
+            std::collections::btree_map::Entry::Vacant(v) => {
+                let imports = read_imports(&m.cst, &full_env, &m.path)?;
+                let scope = Rc::new(Scope {
+                    module: m.path.clone(),
+                    env: full_env.clone(),
+                    imports,
+                    externs: externs.clone(),
+                });
+                let checked = typeck::check(&m.cst, &scope, true)?;
+                let fresh =
+                    Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
+                let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+                ctx.register_program(&m.cst);
+                v.insert(LibState { module: m, ctx })
+            }
+        };
+        let d = &defs[mi][di];
+        let before = st.ctx.funcs.len();
+        st.ctx
+            .lower_def(d, &sym)
+            .map_err(|e| format!("{}.kk: {e}", st.module.path.0.join("/")))?;
+        for f in &st.ctx.funcs[before..] {
+            collect_refs(&f.body, &mut queue);
+        }
+    }
+
+    // The `val`s of the inputs in the order they are evaluated.
+    let mut vals: Vec<String> = Vec::new();
+    let paths: Vec<ModulePath> = sources
+        .iter()
+        .zip(csts)
+        .map(|(s, c)| module_path(&s.path, c))
+        .collect();
+    for i in input_order(csts, &paths) {
+        vals.extend(val_syms(&csts[i], &paths[i]));
+    }
+    let has_entry = mods
+        .first()
+        .is_some_and(|m| m.funcs.iter().any(|f| f.name == "mimoid_entry"));
+    if !vals.is_empty() && !has_entry {
+        // A program without an entry (a library) has no start: a `val` is computed where it
+        // is read.
+        let getters: BTreeSet<&String> = vals.iter().collect();
+        for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+            if getters.contains(&f.name) {
+                f.body = app(format!("{}{VAL_INIT}", f.name), Vec::new());
+            }
+        }
+    }
+    if !vals.is_empty()
+        && has_entry
+        && let Some(entry) = mods
+            .first_mut()
+            .and_then(|m| m.funcs.iter_mut().find(|f| f.name == "mimoid_entry"))
+    {
+        // Each value lives in a cell. The handlers that read the cells are installed first, so
+        // that an initializer can read the values before it; then the initializers fill the
+        // cells in order, and `main` runs.
+        let cells: Vec<String> = (0..vals.len()).map(|k| format!("_val{k}")).collect();
+        let main_body = std::mem::replace(&mut entry.body, unit());
+        let mut body = main_body;
+        for (k, v) in vals.iter().enumerate().rev() {
+            body = let_in(
+                format!("_valinit{k}"),
+                prim(
+                    PrimOp::RefSet,
+                    vec![var(&cells[k]), app(format!("{v}{VAL_INIT}"), Vec::new())],
+                ),
+                body,
+            );
+        }
+        for (k, v) in vals.iter().enumerate().rev() {
+            body = handle_expr(
+                body,
+                vec![FrontendHandler {
+                    op: format!("{v}{VAL_LABEL}"),
+                    params: Vec::new(),
+                    kind: HandlerKind::TailResumptive,
+                    body: resume_expr(prim(PrimOp::RefGet, vec![var(&cells[k])])),
+                }],
+                None,
+            );
+        }
+        for c in cells.iter().rev() {
+            body = let_in(c, prim(PrimOp::RefNew, vec![unit()]), body);
+        }
+        entry.body = body;
+        // The values are read under the handlers of the entry only: the functions of the
+        // inputs are not exported, so that none is compiled outside the entry.
+        for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+            if f.name != "mimoid_entry" {
+                f.is_pub = false;
+            }
+        }
+        return finish_library(mods, states);
+    }
+    finish_library(mods, states)
+}
+
+fn finish_library(
+    mut mods: Vec<FrontendCoreModule>,
+    states: BTreeMap<usize, LibState>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    for (_, st) in states {
+        mods.push(make_module("koka", st.ctx.ctors, st.ctx.funcs));
+    }
+    Ok(mods)
+}
+
+/// Call a closure. A closure of no parameters takes one unit argument, because mimoid makes
+/// closures only of functions with parameters (ADR 0058).
+pub(crate) fn call_clo(clo: FrontendExpr, mut args: Vec<FrontendExpr>) -> FrontendExpr {
+    if args.is_empty() {
+        args.push(unit());
+    }
+    mimoid_lang_common::ir::call_closure(clo, args)
 }
