@@ -813,6 +813,7 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
         env: Default::default(),
         imports: Vec::new(),
         externs: Default::default(),
+        impure: Default::default(),
     };
     let Ok(checked) = check_with(root, &scope, true, false) else {
         return Vec::new();

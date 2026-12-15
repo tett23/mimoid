@@ -1224,3 +1224,35 @@ fn adr0058_i6_extern_of_an_input_file_is_unsupported() {
         "ExternDecl",
     );
 }
+
+#[test]
+fn adr0058_i5_pure_val_without_main_is_computed_where_read() {
+    // No `main`: no start to evaluate `j` at, but its right-hand side is pure.
+    compile_all(&[(
+        "lib.kk",
+        "val k = 41\nval j = k + 1\n\npub fun get() : int\n  j\n",
+    )])
+    .expect("a pure val is computed where it is read");
+}
+
+#[test]
+fn adr0058_i5_val_with_effects_read_without_main_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "lib.kk",
+            "import std/core/unsafe\n\nval c = unsafe-total { 1 }\n\npub fun get() : int\n  c\n",
+        )],
+        "lib.kk:6:3: unsupported expression `c`",
+    );
+}
+
+#[test]
+fn adr0058_i2_int_division_is_euclidean_like_koka() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "fun main()\n  println((-7) / 2)\n  println((-7) % 2)\n  println(7 / -2)\n  println(7 % -2)\n  println(7 / 0)\n",
+        )],
+        "-4\n1\n-3\n1\n0\n",
+    );
+}

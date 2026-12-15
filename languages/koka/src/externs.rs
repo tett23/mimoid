@@ -149,11 +149,12 @@ fn euclid(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want_div: bool) -> Fr
     bind(f, x, |f, x| {
         bind(f, y, |f, y| {
             let zero = if want_div { int(0) } else { var(x) };
-            bind(f, p2(PrimOp::Div, var(x), var(y)), |f, q| {
+            // The division is computed only for a non-zero divisor (Wasm traps on zero).
+            let result = bind(f, p2(PrimOp::Div, var(x), var(y)), |f, q| {
                 bind(f, p2(PrimOp::Mod, var(x), var(y)), |_, r| {
                     let neg_r = p2(PrimOp::Lt, var(r), int(0));
                     let pos_y = p2(PrimOp::Gt, var(y), int(0));
-                    let result = if want_div {
+                    if want_div {
                         if_else(
                             neg_r,
                             if_else(
@@ -173,10 +174,10 @@ fn euclid(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want_div: bool) -> Fr
                             ),
                             var(r),
                         )
-                    };
-                    if_else(p2(PrimOp::Eq, var(y), int(0)), zero, result)
+                    }
                 })
-            })
+            });
+            if_else(p2(PrimOp::Eq, var(y), int(0)), zero, result)
         })
     })
 }

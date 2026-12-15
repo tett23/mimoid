@@ -216,8 +216,24 @@ pub fn collect_interface(
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
     let module = module_path(path, cst);
+    if input_index == 0 {
+        ENTRY_MAIN.with(|m| m.set(defines_main(cst)));
+    }
     let mut names = declared_names(cst, &module);
     names.extend(typeck::type_names(cst, &module));
+    let defs = top_defs(cst, &module);
+    for d in &defs {
+        if let DefKind::Val(vd) = d.kind
+            && !val_is_pure(vd, &defs, &mut BTreeSet::new())
+        {
+            names.push(ExportedName {
+                name: format!("{IMPURE_PREFIX}{}", d.raw),
+                symbol: d.sym.clone(),
+                kind: NameKind::Value,
+                public: true,
+            });
+        }
+    }
     let mut entry = ModuleEntry::new(module, names);
     // `pub import m` re-exports the public names of `m` (`std/core`, ADR 0058).
     entry.includes = cst
@@ -250,6 +266,49 @@ pub(crate) struct Scope {
     /// The `extern`s of the library modules of the program: symbol to the qualified Koka name
     /// and the name (ADR 0058).
     pub(crate) externs: Rc<BTreeMap<String, (String, String)>>,
+    /// The `val`s whose right-hand side may have effects: symbol to name (ADR 0058).
+    pub(crate) impure: Rc<BTreeMap<String, String>>,
+}
+
+/// The prefix of the hidden names that mark a `val` with effects.
+const IMPURE_PREFIX: &str = "%impure:";
+
+/// The `val`s with effects of all modules of `env`.
+fn impure_vals(env: &NameEnv) -> BTreeMap<String, String> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| {
+            n.name
+                .strip_prefix(IMPURE_PREFIX)
+                .map(|raw| (n.symbol.clone(), raw.to_owned()))
+        })
+        .collect()
+}
+
+thread_local! {
+    /// Whether the entry input of the program being compiled defines `main`.
+    static ENTRY_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn program_has_main() -> bool {
+    ENTRY_MAIN.with(std::cell::Cell::get)
+}
+
+/// Whether a file defines `main` without parameters.
+fn defines_main(root: &CstNode) -> bool {
+    top_decls(root).into_iter().any(|td| {
+        td.child_rule("PureDecl")
+            .and_then(|pd| pd.child_rule("FunDecl"))
+            .is_some_and(|fd| {
+                fd.child_rule("QIdentifier")
+                    .is_some_and(|q| q.collect_text().trim() == "main")
+                    && fd
+                        .child_rule("FunDef")
+                        .and_then(|d| d.child_rule("Parameters"))
+                        .is_none_or(|p| p.child_rules("Parameter").is_empty())
+            })
+    })
 }
 
 /// The modules a file imports, by their paths in the source.
@@ -351,11 +410,13 @@ pub fn compile_source(
     let (env, lib) = stdlib::with_library(env, &library_roots(cst))?;
     let imports = read_imports(cst, &env, &module)?;
     let fresh = Fresh::with_prefix(generated_symbol(&module, input_index, ""));
+    let impure = Rc::new(impure_vals(&env));
     let scope = Rc::new(Scope {
         module,
         env: Rc::new(env),
         imports,
         externs: Rc::new(extern_map(&lib)),
+        impure,
     });
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
@@ -834,14 +895,15 @@ impl LowerCtx {
                 Ok(())
             }
             DefKind::Val(vd) => {
-                // A `val` of the library is computed where it is read (see `compile_library`).
+                // A `val` of the library is read from the entry's handler in a program with
+                // `main`, and otherwise computed where it is read (see `compile_library`).
                 if sym == d.sym {
-                    self.funcs.push(simple_fn(
-                        sym,
-                        true,
-                        Vec::new(),
-                        app(format!("{sym}{VAL_INIT}"), Vec::new()),
-                    ));
+                    let body = if program_has_main() {
+                        perform(None, format!("{sym}{VAL_LABEL}"), Vec::new())
+                    } else {
+                        app(format!("{sym}{VAL_INIT}"), Vec::new())
+                    };
+                    self.funcs.push(simple_fn(sym, true, Vec::new(), body));
                 } else {
                     let rhs = match vd.child_rule("BlockExpr") {
                         Some(ble) => {
@@ -936,7 +998,17 @@ impl LowerCtx {
     }
 
     /// An `unsupported extern` error when `sym` is an `extern` without an entry (`I3`).
+    /// Also an `unsupported expression` error when `sym` reads a `val` with effects that the
+    /// program cannot evaluate once at its start, because it has no `main` (ADR 0058 `I5`).
     fn check_extern(&self, node: &CstNode, sym: &str) -> Result<(), String> {
+        if !program_has_main()
+            && let Some(name) = self.scope.impure.get(sym)
+        {
+            return Err(format!(
+                "{}:{}: unsupported expression `{name}`: a top-level `val` with effects, read in a program without `main`",
+                node.span.start.line, node.span.start.column
+            ));
+        }
         match self.scope.externs.get(sym) {
             Some((full, raw)) if !externs::is_tabled(full) => Err(unsupported_extern(node, raw)),
             _ => Ok(()),
@@ -2509,7 +2581,7 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 ("+", false) => PrimOp::Add,
                 ("-", false) => PrimOp::Sub,
                 ("*", false) => PrimOp::Mul,
-                ("/", false) => PrimOp::Div,
+                ("/", false) => return int_op("(/)", le, re),
                 _ => unreachable!(),
             };
             TypedExpr {
@@ -2520,6 +2592,7 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 elem_float: false,
             }
         }
+        "%" if !(l.is_float || r.is_float) => int_op("(%)", l.expr, r.expr),
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
         "==" | "!=" | "<" | "<=" | ">" | ">=" => {
             let is_f = l.is_float || r.is_float;
@@ -3183,12 +3256,12 @@ fn input_order(csts: &[CstNode], paths: &[ModulePath]) -> Vec<usize> {
 
 /// Add the library code the lowered inputs reach (ADR 0058): each definition of a library
 /// module that a lowered function calls, transitively, is lowered in the context of its
-/// module. Then `mimoid_entry` evaluates every top-level `val` of the inputs before `main`,
-/// in module dependency order and declaration order (`I5`); a `val` is read through a
-/// tail-resumptive handler of its own operation, installed around the initializers and
-/// `main`. mimoid resolves an operation only under a handler of the entry, so a `val` of the
-/// library, which a library without an entry reads too (`println` reads `redirect`), is
-/// computed where it is read, and so is a `val` of the inputs of a program without an entry.
+/// module. Then `mimoid_entry` evaluates, before `main`, every top-level `val` of the inputs
+/// and each `val` of the library the program reads, in module dependency order and
+/// declaration order (`I5`); a `val` is read through a tail-resumptive handler of its own
+/// operation, installed around the initializers and `main`. A program without `main` has no
+/// start: a `val` is computed where it is read, which the lowering allows only for a pure
+/// right-hand side (`val_is_pure`).
 pub fn compile_library(
     sources: &[SourceText],
     csts: &[CstNode],
@@ -3202,6 +3275,7 @@ pub fn compile_library(
     let (full_env, lib) = stdlib::with_library(env, &roots)?;
     let full_env = Rc::new(full_env);
     let externs = Rc::new(extern_map(&lib));
+    let impure = Rc::new(impure_vals(&full_env));
 
     // Every library definition by symbol: (module, index in `top_defs`).
     let defs: Vec<Vec<TopDef<'static>>> = lib.iter().map(|m| top_defs(&m.cst, &m.path)).collect();
@@ -3228,6 +3302,7 @@ pub fn compile_library(
     }
 
     let mut states: BTreeMap<usize, LibState> = BTreeMap::new();
+    let mut read_vals: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = Vec::new();
     for m in &mods {
         for f in &m.funcs {
@@ -3252,6 +3327,7 @@ pub fn compile_library(
                     env: full_env.clone(),
                     imports,
                     externs: externs.clone(),
+                    impure: impure.clone(),
                 });
                 let checked = typeck::check(&m.cst, &scope, true)?;
                 let fresh =
@@ -3262,6 +3338,10 @@ pub fn compile_library(
             }
         };
         let d = &defs[mi][di];
+        if program_has_main() && matches!(d.kind, DefKind::Val(_)) && sym == d.sym {
+            read_vals.insert(sym.clone());
+            queue.push(format!("{sym}{VAL_INIT}"));
+        }
         let before = st.ctx.funcs.len();
         st.ctx
             .lower_def(d, &sym)
@@ -3273,6 +3353,15 @@ pub fn compile_library(
 
     // The `val`s of the inputs in the order they are evaluated.
     let mut vals: Vec<String> = Vec::new();
+    for (mi, m) in lib.iter().enumerate() {
+        if states.contains_key(&mi) {
+            vals.extend(
+                val_syms(&m.cst, &m.path)
+                    .into_iter()
+                    .filter(|v| read_vals.contains(v)),
+            );
+        }
+    }
     let paths: Vec<ModulePath> = sources
         .iter()
         .zip(csts)
@@ -3332,14 +3421,15 @@ pub fn compile_library(
             body = let_in(c, prim(PrimOp::RefNew, vec![unit()]), body);
         }
         entry.body = body;
-        // The values are read under the handlers of the entry only: the functions of the
-        // inputs are not exported, so that none is compiled outside the entry.
-        for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+        // The values are read under the handlers of the entry only: no function but the
+        // entry is exported, so that none is compiled outside the entry.
+        let mut out = finish_library(mods, states)?;
+        for f in out.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
             if f.name != "mimoid_entry" {
                 f.is_pub = false;
             }
         }
-        return finish_library(mods, states);
+        return Ok(out);
     }
     finish_library(mods, states)
 }
@@ -3361,4 +3451,74 @@ pub(crate) fn call_clo(clo: FrontendExpr, mut args: Vec<FrontendExpr>) -> Fronte
         args.push(unit());
     }
     mimoid_lang_common::ir::call_closure(clo, args)
+}
+
+/// `/` and `%` of `int` are the Euclidean `(/)` and `(%)` of `std/core/int`
+/// (`kk_integer_div`, `kk_integer_mod`), which the extern table lowers (ADR 0058).
+fn int_op(op: &str, l: FrontendExpr, r: FrontendExpr) -> TypedExpr {
+    let sym = qualified_symbol(&ModulePath::from_dotted("std/core/int"), op);
+    TypedExpr::scalar(app(sym, vec![l, r]))
+}
+
+/// Whether the right-hand side of a top-level `val` is pure, conservatively: it has no
+/// function (`fn`), handler, `with` or `var`, and each name in it is a constructor, `True`,
+/// `False`, or a definition of the same module that is a function or `extern` whose declared
+/// result has no effect (or `total`), or a `val` that is pure by this rule. Any other name
+/// (a local, an import, an unannotated function: `unsafe-total`, `ref`, `delay`) counts as an
+/// effect (ADR 0058 `I5`).
+pub(crate) fn val_is_pure(vd: &CstNode, defs: &[TopDef<'_>], seen: &mut BTreeSet<String>) -> bool {
+    let Some(ble) = vd.child_rule("BlockExpr") else {
+        return true;
+    };
+    if [
+        "Lambda",
+        "WithStat",
+        "HandlerExpr",
+        "VarDecl",
+        "LocalFunDecl",
+    ]
+    .iter()
+    .any(|k| ble.find_first(k).is_some())
+    {
+        return false;
+    }
+    ble.find_all("IdCon").into_iter().all(|ic| {
+        let name = ic.collect_text().trim().to_owned();
+        let base = name.rsplit('/').next().unwrap_or(&name).to_owned();
+        if base.chars().next().is_some_and(char::is_uppercase) {
+            return true;
+        }
+        let matching: Vec<&TopDef<'_>> = defs
+            .iter()
+            .filter(|d| d.raw == name || d.raw.rsplit('/').next() == Some(base.as_str()))
+            .collect();
+        !matching.is_empty()
+            && matching.iter().all(|d| match d.kind {
+                DefKind::Fun(fd) => total_result(
+                    fd.child_rule("FunDef")
+                        .and_then(|f| f.child_rule("AnnotRes"))
+                        .and_then(|a| a.child_rule("TResult")),
+                ),
+                DefKind::Extern(ed) => total_result(ed.child_rule("ExternType").and_then(|et| {
+                    et.child_rule("TResult").or_else(|| {
+                        et.child_rule("PType")
+                            .and_then(|p| p.find_first("TArrow"))
+                            .and_then(|ta| ta.child_rule("TResult"))
+                    })
+                })),
+                DefKind::Val(v) => !seen.insert(d.sym.clone()) || val_is_pure(v, defs, seen),
+                DefKind::Accessor { .. } => true,
+            })
+    })
+}
+
+/// A declared result type without an effect, or with the effect `total`.
+fn total_result(tr: Option<&CstNode>) -> bool {
+    let Some(tr) = tr else { return false };
+    let atoms = tr.child_rules("TAtom");
+    match atoms.as_slice() {
+        [_] => true,
+        [eff, _] => eff.collect_text().trim() == "total",
+        _ => false,
+    }
 }
