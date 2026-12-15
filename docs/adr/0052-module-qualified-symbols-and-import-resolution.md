@@ -1,6 +1,6 @@
 # ADR 0052: 言語のフロントエンドで、記号をモジュールで修飾し、`import` と `open` を解決する
 
-Status: superseded [{"part":"`std` で始まるモジュールの `import` を、入力に定義が無ければ読み飛ばす決まりのうち、Koka について","by":["docs/adr/0058-koka-standard-library-from-source-and-top-level-values.md"],"kind":"replace"}]
+Status: superseded [{"part":"`std` で始まるモジュールの `import` を、入力に定義が無ければ読み飛ばす決まりのうち、Koka について","by":["docs/adr/0058-koka-standard-library-from-source-and-top-level-values.md"],"kind":"replace"},{"part":"同じ解決の段で複数のモジュールに見つかった修飾しない名前を `ambiguous name` にする決まりのうち、Koka の関数について","by":["docs/adr/0061-koka-type-directed-overloads-and-implicit-parameters.md"],"kind":"replace"}]
 
 ## 文脈
 
