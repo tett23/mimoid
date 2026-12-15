@@ -555,6 +555,29 @@ impl LowerCtx {
             }
         }
         self.cur_ns = self.module_path.clone();
+        // A declared type with binders gives the arity: its explicit arguments, not
+        // its implicit ones (ADR 0057).
+        for (key, (sym, arity, _)) in self.mod_fns.iter_mut() {
+            if let Some(f) = t.fn_types.get(sym.as_str())
+                && let Some(mask) = super::classes::erasure_mask_of(&f.ty)
+            {
+                *arity = mask.len();
+                let mut floats = Vec::new();
+                let mut cur = &f.ty;
+                while let Ty::Pi {
+                    implicit, dom, cod, ..
+                } = cur
+                {
+                    if !implicit {
+                        floats.push(matches!(&**dom, Ty::Con(c) if c == "Double"));
+                    }
+                    cur = cod;
+                }
+                if let Some(sig) = self.fn_sigs.get_mut(key) {
+                    sig.param_is_float = floats;
+                }
+            }
+        }
         self.tables = std::rc::Rc::new(t);
         Ok(())
     }

@@ -521,4 +521,98 @@ impl LowerCtx {
             _ => Vec::new(),
         }
     }
+
+    /// Which explicit arguments of the top-level function `sym` are erased (type
+    /// arguments and `0` arguments), for a declared type with binders (ADR 0057).
+    pub(super) fn erasure_mask(&self, sym: &str) -> Option<Vec<bool>> {
+        erasure_mask_of(&self.tables.fn_types.get(sym)?.ty)
+    }
+
+    /// A call of `sym` with the arguments `args` (`total` in all, `mask` marking the
+    /// erased ones): the erased arguments are dropped; with fewer arguments, a closure
+    /// takes the rest.
+    pub(super) fn masked_call(
+        &mut self,
+        sym: &str,
+        args: Vec<FrontendExpr>,
+        total: usize,
+        mask: &[bool],
+    ) -> FrontendExpr {
+        let erased = |i: usize| mask.get(i).copied().unwrap_or(false);
+        if args.len() >= total {
+            let mut kept = Vec::new();
+            let mut rest = Vec::new();
+            for (i, a) in args.into_iter().enumerate() {
+                if i >= total {
+                    rest.push(a);
+                } else if !erased(i) {
+                    kept.push(a);
+                }
+            }
+            let call = app(sym.to_owned(), kept);
+            return if rest.is_empty() {
+                call
+            } else {
+                call_closure(call, rest)
+            };
+        }
+        let pap = self.fresh.fresh(&format!("_pap_{sym}"));
+        let sup: Vec<String> = args.iter().map(|_| self.fresh.fresh("_ps")).collect();
+        let rem: Vec<String> = (args.len()..total)
+            .map(|_| self.fresh.fresh("_pa"))
+            .collect();
+        let all: Vec<&String> = sup.iter().chain(rem.iter()).collect();
+        let call_args = all
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !erased(*i))
+            .map(|(_, v)| var(*v))
+            .collect();
+        let mut params = sup.clone();
+        params.extend(rem);
+        self.funcs.push(simple_fn(
+            pap.clone(),
+            false,
+            params,
+            app(sym.to_owned(), call_args),
+        ));
+        let mut res = closure(pap, sup.iter().map(var).collect());
+        for (v, e) in sup.into_iter().zip(args).rev() {
+            res = let_in(v, e, res);
+        }
+        res
+    }
+}
+
+/// The erased explicit arguments of a declared type: `(a : Type)`, `(f : Type -> Type)`
+/// and `(0 n : T)`. `None` for a type without binders, which keeps the arity of its
+/// arrows.
+pub(super) fn erasure_mask_of(t: &Ty) -> Option<Vec<bool>> {
+    fn is_type(t: &Ty) -> bool {
+        match t {
+            Ty::Con(c) => c == "Type",
+            Ty::Pi { cod, .. } => is_type(cod),
+            _ => false,
+        }
+    }
+    let mut mask = Vec::new();
+    let mut binders = false;
+    let mut cur = t;
+    while let Ty::Pi {
+        name,
+        implicit,
+        quantity,
+        dom,
+        cod,
+    } = cur
+    {
+        if *implicit {
+            binders = true;
+        } else {
+            binders |= name.is_some();
+            mask.push(*quantity == mimoid_lang_common::types::Quantity::Zero || is_type(dom));
+        }
+        cur = cod;
+    }
+    binders.then_some(mask)
 }

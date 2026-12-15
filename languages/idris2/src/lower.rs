@@ -923,8 +923,17 @@ impl LowerCtx {
             self.entry_target = Some(sym.clone());
         }
         self.dict_params = Vec::new();
+        // Type arguments and `0` arguments are not passed (ADR 0057).
+        let mask = self.erasure_mask(&sym).unwrap_or_default();
+        let mut body = body;
         let mut params = dicts;
-        params.extend(pvars);
+        for (i, pv) in pvars.into_iter().enumerate() {
+            if mask.get(i).copied().unwrap_or(false) {
+                body = let_in(pv, unit(), body);
+            } else {
+                params.push(pv);
+            }
+        }
         self.funcs.push(simple_fn(sym, true, params, body));
         Ok(())
     }
@@ -1656,11 +1665,16 @@ impl LowerCtx {
         };
         // The first argument of the builtin `the` is a type: it is not lowered.
         let type_arg = matches!(&head, Some((_, Resolved::Builtin(b))) if b == "the");
+        // Erased arguments of a function are not lowered (ADR 0057).
+        let mask = match &head {
+            Some((_, Resolved::Fn { sym, .. })) => self.erasure_mask(sym).unwrap_or_default(),
+            _ => Vec::new(),
+        };
 
         let mut args = Vec::new();
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
-                if type_arg && args.is_empty() {
+                if (type_arg && args.is_empty()) || mask.get(args.len()).copied().unwrap_or(false) {
                     args.push(TypedExpr::scalar(unit()));
                 } else {
                     args.push(self.lower_simple_expr(ase, env, scope)?);
@@ -2001,8 +2015,19 @@ impl LowerCtx {
                 ret_float,
             } => {
                 let mut a_exprs: Vec<FrontendExpr> = self.decided_dicts(nm);
-                let arity = arity + a_exprs.len();
+                let ndicts = a_exprs.len();
+                let arity = arity + ndicts;
                 a_exprs.extend(args.into_iter().map(|a| a.expr));
+                if let Some(mask) = self.erasure_mask(&sym)
+                    && mask.contains(&true)
+                {
+                    let full: Vec<bool> = std::iter::repeat_n(false, ndicts).chain(mask).collect();
+                    return Ok(TypedExpr {
+                        expr: self.masked_call(&sym, a_exprs, arity, &full),
+                        is_float: ret_float,
+                        is_str: false,
+                    });
+                }
                 if a_exprs.len() < arity {
                     let rem = arity - a_exprs.len();
                     return Ok(TypedExpr::scalar(self.partial_app(
@@ -2512,6 +2537,17 @@ impl LowerCtx {
                 } = resolved
                 {
                     let dicts = self.decided_dicts(nm);
+                    if let Some(mask) = self.erasure_mask(&sym)
+                        && mask.contains(&true)
+                    {
+                        let full: Vec<bool> = std::iter::repeat_n(false, dicts.len())
+                            .chain(mask)
+                            .collect();
+                        let total = full.len();
+                        return Ok(TypedExpr::scalar(
+                            self.masked_call(&sym, dicts, total, &full),
+                        ));
+                    }
                     if arity == 0 {
                         return Ok(TypedExpr {
                             expr: app(sym, dicts),
