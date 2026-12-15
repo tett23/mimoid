@@ -1,0 +1,1838 @@
+//! Type checking of a Koka file before the lowering (ADR 0061).
+//!
+//! The checker infers the types of expressions with the shared type core of ADR 0057
+//! ([`Ty`], [`Subst`], [`unify`]): Hindley-Milner with the declared types of top-level
+//! functions where they are given, and generalization of the undeclared ones, checked in
+//! dependency order. Effect rows are skipped. A function type is the constructor
+//! `->N` applied to its `N` parameter types and its result; an implicit parameter `?name : T`
+//! appears among the parameters as `?name` applied to `T`.
+//!
+//! A name found in several definitions of one resolution step (ADR 0052) is an overload. The
+//! checker selects the one candidate whose type unifies with the argument types and the
+//! expected result type, fills the implicit parameters the call leaves out by the same
+//! selection, and records the choice as a [`Plan`] for the lowering, keyed by the position of
+//! the name in the source. Anything the checker does not model has the undetermined type,
+//! which unifies with every type, so only the selection of a function reports errors.
+
+use crate::lower::{
+    Scope, ambiguous_name, collect_stmt_seqs, find_token_kind, is_stdlib_module, split_qualified,
+    top_decls,
+};
+use mimoid_lang_common::ast_kit::fold_infix;
+use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
+use mimoid_lang_common::types::{Subst, Ty, unify};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The deepest chain of implicit arguments the checker fills: an implicit argument whose own
+/// implicit parameters need another level counts one more.
+pub(crate) const MAX_IMPLICIT_DEPTH: usize = 8;
+
+/// The prefix of the hidden names that carry the type of a function between inputs.
+pub(crate) const TYPE_PREFIX: &str = "%ty:";
+
+/// The source position of a name, which the lowering looks plans up by.
+pub(crate) type Key = (usize, usize);
+
+pub(crate) fn key(node: &CstNode) -> Key {
+    (node.span.start.offset, node.span.end.offset)
+}
+
+/// One argument of a call in the parameter order of the selected function.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Arg {
+    /// The `i`-th argument the source gives (the receiver of `x.f` is the first).
+    Given(usize),
+    /// An implicit argument the call leaves out.
+    Implicit(ImplicitVal),
+}
+
+/// A value the checker selected for an implicit parameter or a function name used as a value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ImplicitVal {
+    /// A local binding of that name.
+    Local(String),
+    /// A top-level function; `args` are its parameters, where `Given(i)` is the `i`-th of the
+    /// `arity` explicit parameters of the function value.
+    Global {
+        sym: String,
+        arity: usize,
+        args: Vec<Arg>,
+    },
+}
+
+/// What the lowering does at a name the checker selected.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Plan {
+    /// Call `sym` with `args`; `ret` is the type of the result.
+    Call {
+        sym: String,
+        args: Vec<Arg>,
+        ret: Ty,
+    },
+    /// A function name used as a value.
+    Value(ImplicitVal),
+}
+
+/// One definition a name may refer to.
+#[derive(Debug, Clone)]
+struct Cand {
+    sym: String,
+    module: String,
+    /// The display name, such as `int/tag`.
+    name: String,
+    ty: Option<Ty>,
+}
+
+enum Found {
+    Local(Ty),
+    Funcs(Vec<Cand>),
+    Ctor(Ty),
+    Other,
+}
+
+/// A top-level function of the file being checked.
+struct TopFn<'a> {
+    raw: String,
+    sym: String,
+    fd: &'a CstNode,
+    declared: Option<Ty>,
+    public: bool,
+}
+
+type Env = BTreeMap<String, Ty>;
+
+/// A parameter of a function type: the name of an implicit one, and its type.
+type Param = (Option<String>, Ty);
+
+// ---- types ---------------------------------------------------------------------------
+
+fn fun_ty(params: Vec<Ty>, ret: Ty) -> Ty {
+    let head = Ty::Con(format!("->{}", params.len()));
+    Ty::apps(head, params.into_iter().chain([ret]).collect())
+}
+
+fn implicit_param(name: &str, t: Ty) -> Ty {
+    Ty::app(Ty::Con(format!("?{name}")), t)
+}
+
+/// The parameters (with the name of each implicit one) and the result of a function type.
+fn split_fun(t: &Ty) -> Option<(Vec<Param>, Ty)> {
+    let (head, args) = t.spine();
+    let Ty::Con(c) = head else { return None };
+    let n: usize = c.strip_prefix("->")?.parse().ok()?;
+    if args.len() != n + 1 {
+        return None;
+    }
+    let params = args[..n]
+        .iter()
+        .map(|p| match p.spine() {
+            (Ty::Con(h), a) if h.starts_with('?') && a.len() == 1 => {
+                (Some(h[1..].to_owned()), a[0].clone())
+            }
+            _ => (None, (*p).clone()),
+        })
+        .collect();
+    Some((params, args[n].clone()))
+}
+
+/// The function type of the explicit parameters only.
+fn explicit_fun(params: &[Param], ret: &Ty) -> Ty {
+    fun_ty(
+        params
+            .iter()
+            .filter(|(n, _)| n.is_none())
+            .map(|(_, t)| t.clone())
+            .collect(),
+        ret.clone(),
+    )
+}
+
+fn instantiate(t: &Ty, s: &mut Subst) -> Ty {
+    let mut vars = Vec::new();
+    t.free_vars(&mut vars);
+    let map: BTreeMap<String, Ty> = vars.into_iter().map(|v| (v, s.fresh())).collect();
+    t.subst_vars(&map)
+}
+
+/// Replace the unsolved metavariables of `t` by quantified type variables.
+fn generalize(t: &Ty) -> Ty {
+    match t {
+        Ty::Meta(m) => Ty::Var(format!("%{m}")),
+        Ty::App(f, a) => Ty::app(generalize(f), generalize(a)),
+        other => other.clone(),
+    }
+}
+
+fn con_name(t: &Ty) -> Option<&str> {
+    match t {
+        Ty::Con(c) => Some(c),
+        _ => None,
+    }
+}
+
+/// A Koka rendering of a type for error messages.
+pub(crate) fn show_ty(t: &Ty) -> String {
+    if let Some((params, ret)) = split_fun(t) {
+        let ps: Vec<String> = params
+            .iter()
+            .map(|(n, p)| match n {
+                Some(n) => format!("?{n} : {}", show_ty(p)),
+                None => show_ty(p),
+            })
+            .collect();
+        return format!("({}) -> {}", ps.join(", "), show_ty(&ret));
+    }
+    let (head, args) = t.spine();
+    match head {
+        Ty::Con(c) if c.starts_with("(,") => format!(
+            "({})",
+            args.iter()
+                .map(|a| show_ty(a))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Ty::Con(c) if args.is_empty() => c.clone(),
+        Ty::Con(c) => format!(
+            "{c}<{}>",
+            args.iter()
+                .map(|a| show_ty(a))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        Ty::Var(v) if v.starts_with('%') => "_".to_owned(),
+        Ty::Var(v) => v.clone(),
+        _ => "_".to_owned(),
+    }
+}
+
+fn tuple_ty(items: Vec<Ty>) -> Ty {
+    let head = Ty::Con(format!("({})", ",".repeat(items.len() - 1)));
+    Ty::apps(head, items)
+}
+
+fn unit_ty() -> Ty {
+    Ty::con("()")
+}
+
+fn list_ty(elem: Ty) -> Ty {
+    Ty::app(Ty::con("list"), elem)
+}
+
+/// A Koka type variable: one lowercase letter and digits, possibly module-qualified.
+fn is_type_var(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name);
+    let mut cs = base.chars();
+    cs.next().is_some_and(|c| c.is_ascii_lowercase()) && cs.all(|c| c.is_ascii_digit())
+}
+
+/// Read a type: `PType`, `TArrow`, `TResult`, `TAtom` or `ParameterType`.
+fn read_type(n: &CstNode) -> Ty {
+    match n.kind.as_str() {
+        "PType" | "ParameterType" | "AnnTypeK" | "TypeAnnotPar" => {
+            if n.has_token("?") && n.kind != "AnnTypeK" {
+                return Ty::Undetermined;
+            }
+            if let Some(ta) = n.child_rule("TArrow") {
+                return read_type(ta);
+            }
+            if let Some(p) = n.child_rule("PType") {
+                return read_type(p);
+            }
+            if let Some(r) = n.child_rule("TResult") {
+                return read_type(r);
+            }
+            Ty::Undetermined
+        }
+        "TArrow" => {
+            let Some(atom) = n.child_rule("TAtom") else {
+                return Ty::Undetermined;
+            };
+            match n.child_rule("TResult") {
+                None => read_type(atom),
+                Some(res) => {
+                    let params = if atom.child_rule("TId").is_none()
+                        && atom.child_rule("TEffect").is_none()
+                        && atom.child_rule("TypeApp").is_none()
+                    {
+                        atom.child_rules("ParamTypeX")
+                            .into_iter()
+                            .map(read_param_type_x)
+                            .collect()
+                    } else {
+                        vec![read_type(atom)]
+                    };
+                    fun_ty(params, read_type(res))
+                }
+            }
+        }
+        "TResult" => {
+            let atoms = n.child_rules("TAtom");
+            atoms.last().map_or(Ty::Undetermined, |a| read_type(a))
+        }
+        "TAtom" => {
+            if let Some(tid) = n.child_rule("TId") {
+                let name = tid.collect_text().trim().to_owned();
+                if name == "_" {
+                    return Ty::Undetermined;
+                }
+                let args: Vec<Ty> = n
+                    .child_rule("TypeApp")
+                    .map(|ta| {
+                        ta.child_rules("AnnTypeK")
+                            .into_iter()
+                            .map(read_type)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let head = if is_type_var(&name) {
+                    Ty::Var(name)
+                } else {
+                    Ty::Con(name.rsplit('/').next().unwrap_or(&name).to_owned())
+                };
+                return Ty::apps(head, args);
+            }
+            if n.child_rule("TEffect").is_some() {
+                return Ty::Undetermined;
+            }
+            let text = n.collect_text();
+            let text = text.trim();
+            if text == "()" {
+                return unit_ty();
+            }
+            if let Some(ta) = n.child_rule("TypeApp") {
+                // `(,)<a, b>`
+                let args: Vec<Ty> = ta
+                    .child_rules("AnnTypeK")
+                    .into_iter()
+                    .map(read_type)
+                    .collect();
+                if args.len() >= 2 {
+                    return tuple_ty(args);
+                }
+                return Ty::Undetermined;
+            }
+            let items: Vec<Ty> = n
+                .child_rules("ParamTypeX")
+                .into_iter()
+                .map(read_param_type_x)
+                .collect();
+            match items.len() {
+                0 => unit_ty(),
+                1 => items.into_iter().next().unwrap_or(Ty::Undetermined),
+                _ => tuple_ty(items),
+            }
+        }
+        _ => Ty::Undetermined,
+    }
+}
+
+fn read_param_type_x(p: &CstNode) -> Ty {
+    p.child_rule("ParameterType")
+        .map_or(Ty::Undetermined, read_type)
+}
+
+/// One parameter of a function definition: its name, whether it is implicit and its
+/// declared type.
+pub(crate) struct ParamInfo {
+    pub name: String,
+    pub implicit: bool,
+    pub annot: Option<Ty>,
+}
+
+pub(crate) fn read_params(params: &CstNode) -> Vec<ParamInfo> {
+    let mut out = Vec::new();
+    for p in params.child_rules("Parameter") {
+        if let Some(pn) = p.child_rule("ParNormal") {
+            let name = pn
+                .child_rule("PatAtom")
+                .map(|pa| pa.collect_text().trim().to_owned())
+                .unwrap_or_else(|| "_".to_owned());
+            out.push(ParamInfo {
+                name,
+                implicit: false,
+                annot: pn.child_rule("TypeAnnotPar").map(read_type),
+            });
+        } else if let Some(pi) = p.child_rule("ParImplicit") {
+            let text = pi
+                .child_rule("ImplicitName")
+                .map(|n| n.collect_text().trim().to_owned())
+                .unwrap_or_default();
+            out.push(ParamInfo {
+                name: text.trim_start_matches('?').to_owned(),
+                implicit: true,
+                annot: pi.child_rule("TypeAnnotPar").map(read_type),
+            });
+        }
+    }
+    out
+}
+
+fn fun_params(fd: &CstNode) -> Vec<ParamInfo> {
+    fd.child_rule("FunDef")
+        .and_then(|d| d.child_rule("Parameters"))
+        .map(read_params)
+        .unwrap_or_default()
+}
+
+fn fun_result(fd: &CstNode) -> Option<Ty> {
+    fd.child_rule("FunDef")
+        .and_then(|d| d.child_rule("AnnotRes"))
+        .and_then(|ar| ar.child_rule("TResult"))
+        .map(read_type)
+}
+
+/// The declared type of a function whose parameters and result are all annotated.
+fn declared_type(fd: &CstNode) -> Option<Ty> {
+    let params = fun_params(fd);
+    let ret = fun_result(fd)?;
+    let ps = params
+        .into_iter()
+        .map(|p| {
+            let t = p.annot?;
+            Some(if p.implicit {
+                implicit_param(&p.name, t)
+            } else {
+                t
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(fun_ty(ps, ret))
+}
+
+/// The types of the constructors of the `type` declarations of a file, by name.
+fn ctor_types(root: &CstNode) -> BTreeMap<String, Ty> {
+    let mut out = BTreeMap::new();
+    for td in top_decls(root) {
+        let Some(dt) = td
+            .child_rule("TypeDecl")
+            .and_then(|t| t.child_rule("DataTypeDecl"))
+        else {
+            continue;
+        };
+        let Some(tname) = dt.child_rule("TypeName").map(|n| n.collect_text()) else {
+            continue;
+        };
+        let params: Vec<Ty> = dt
+            .child_rule("TypeKindParams")
+            .map(|p| {
+                p.find_all("TBinder")
+                    .into_iter()
+                    .filter_map(|b| b.child_rule("Identifier"))
+                    .map(|i| Ty::Var(i.collect_text().trim().to_owned()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let result = Ty::apps(Ty::Con(tname.trim().to_owned()), params);
+        for con in dt.find_all("Constructor") {
+            let Some(tok) = find_token_kind(con, "ConTok") else {
+                continue;
+            };
+            let fields: Vec<Ty> = con
+                .child_rule("ConPars")
+                .map(|cp| {
+                    cp.find_all("ConBinder")
+                        .into_iter()
+                        .map(|b| {
+                            b.child_rule("ParamType")
+                                .and_then(|p| p.child_rule("ParameterType"))
+                                .map_or(Ty::Undetermined, read_type)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let t = if fields.is_empty() {
+                result.clone()
+            } else {
+                fun_ty(fields, result.clone())
+            };
+            out.insert(tok.text.clone(), t);
+        }
+    }
+    out
+}
+
+fn builtin_ctor_type(name: &str) -> Option<Ty> {
+    let a = Ty::var("a");
+    Some(match name {
+        "Nil" => list_ty(a),
+        "Cons" => fun_ty(vec![a.clone(), list_ty(a.clone())], list_ty(a)),
+        "Nothing" => Ty::app(Ty::con("maybe"), a),
+        "Just" => fun_ty(vec![a.clone()], Ty::app(Ty::con("maybe"), a)),
+        _ => return None,
+    })
+}
+
+fn literal_type(lit: &CstNode) -> Ty {
+    if find_token_kind(lit, "FloatLit").is_some() {
+        Ty::con("float64")
+    } else if find_token_kind(lit, "IntLit").is_some() {
+        Ty::con("int")
+    } else if find_token_kind(lit, "CharLit").is_some() {
+        Ty::con("char")
+    } else if find_token_kind(lit, "StringLit").is_some() {
+        Ty::con("string")
+    } else {
+        Ty::Undetermined
+    }
+}
+
+/// Every identifier the body of a function mentions, for the dependency order.
+fn mentioned_names(n: &CstNode, out: &mut BTreeSet<String>) {
+    if !n.is_token && n.kind == "IdCon" {
+        out.insert(n.collect_text().trim().to_owned());
+    }
+    for c in &n.children {
+        mentioned_names(c, out);
+    }
+}
+
+fn mentions(names: &BTreeSet<String>, raw: &str) -> bool {
+    let base = raw.rsplit('/').next().unwrap_or(raw);
+    names.iter().any(|r| {
+        r == raw || r == base || raw.ends_with(&format!("/{r}")) || r.ends_with(&format!("/{raw}"))
+    })
+}
+
+/// Strongly connected components in dependency order (Tarjan).
+fn sccs(n: usize, edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct St<'e> {
+        edges: &'e [Vec<usize>],
+        index: Vec<Option<usize>>,
+        low: Vec<usize>,
+        on: Vec<bool>,
+        stack: Vec<usize>,
+        next: usize,
+        out: Vec<Vec<usize>>,
+    }
+    fn go(st: &mut St<'_>, v: usize) {
+        st.index[v] = Some(st.next);
+        st.low[v] = st.next;
+        st.next += 1;
+        st.stack.push(v);
+        st.on[v] = true;
+        for &w in &st.edges[v] {
+            match st.index[w] {
+                None => {
+                    go(st, w);
+                    st.low[v] = st.low[v].min(st.low[w]);
+                }
+                Some(iw) if st.on[w] => st.low[v] = st.low[v].min(iw),
+                Some(_) => {}
+            }
+        }
+        if Some(st.low[v]) == st.index[v] {
+            let mut comp = Vec::new();
+            while let Some(w) = st.stack.pop() {
+                st.on[w] = false;
+                comp.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            comp.sort_unstable();
+            st.out.push(comp);
+        }
+    }
+    let mut st = St {
+        edges,
+        index: vec![None; n],
+        low: vec![0; n],
+        on: vec![false; n],
+        stack: Vec::new(),
+        next: 0,
+        out: Vec::new(),
+    };
+    for v in 0..n {
+        if st.index[v].is_none() {
+            go(&mut st, v);
+        }
+    }
+    st.out
+}
+
+// ---- the checker ---------------------------------------------------------------------
+
+/// The result of checking a file.
+pub(crate) struct Checked {
+    pub plans: BTreeMap<Key, Plan>,
+    /// The symbol, the type and the visibility of each top-level function.
+    pub schemes: Vec<(String, Ty, bool)>,
+}
+
+struct Checker<'a> {
+    scope: &'a Scope,
+    fns: Vec<TopFn<'a>>,
+    schemes: BTreeMap<String, Ty>,
+    ctors: BTreeMap<String, Ty>,
+    effect_ops: BTreeSet<String>,
+    s: Subst,
+    plans: BTreeMap<Key, Plan>,
+    error: Option<String>,
+}
+
+/// Check a file. `lenient` ignores the errors (when only the types of the file are wanted).
+pub(crate) fn check(root: &CstNode, scope: &Scope, lenient: bool) -> Result<Checked, String> {
+    let module = scope.module.clone();
+    let mut fns = Vec::new();
+    let mut effect_ops = BTreeSet::new();
+    for td in top_decls(root) {
+        if let Some(pd) = td.child_rule("PureDecl")
+            && let Some(fd) = pd.child_rule("FunDecl")
+            && let Some(qi) = fd.child_rule("QIdentifier")
+        {
+            let raw = qi.collect_text().trim().to_owned();
+            fns.push(TopFn {
+                sym: qualified_symbol(&module, &raw),
+                raw,
+                fd,
+                declared: declared_type(fd),
+                public: pd
+                    .child_rule("Visibility")
+                    .is_some_and(|v| v.collect_text().trim() != "private"),
+            });
+        } else if let Some(ed) = td.child_rule("EffectDecl") {
+            for od in ed.find_all("OpDecl") {
+                if let Some(id) = od.child_rule("Identifier") {
+                    effect_ops.insert(id.collect_text().trim().to_owned());
+                }
+            }
+        }
+    }
+    let mut ck = Checker {
+        scope,
+        schemes: fns
+            .iter()
+            .filter_map(|f| f.declared.clone().map(|t| (f.sym.clone(), t)))
+            .collect(),
+        fns,
+        ctors: ctor_types(root),
+        effect_ops,
+        s: Subst::new(),
+        plans: BTreeMap::new(),
+        error: None,
+    };
+    ck.check_all();
+    if !lenient && let Some(e) = ck.error.take() {
+        return Err(e);
+    }
+    let plans = ck
+        .plans
+        .iter()
+        .map(|(k, p)| (*k, ck.apply_plan(p)))
+        .collect();
+    let schemes = ck
+        .fns
+        .iter()
+        .filter_map(|f| {
+            ck.schemes
+                .get(&f.sym)
+                .map(|t| (f.sym.clone(), t.clone(), f.public))
+        })
+        .collect();
+    Ok(Checked { plans, schemes })
+}
+
+/// The hidden names that carry the types of the functions of a file to the other inputs.
+pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
+    let scope = Scope {
+        module: module.clone(),
+        env: Default::default(),
+        imports: Vec::new(),
+    };
+    let Ok(checked) = check(root, &scope, true) else {
+        return Vec::new();
+    };
+    checked
+        .schemes
+        .into_iter()
+        .map(|(sym, t, public)| ExportedName {
+            name: format!("{TYPE_PREFIX}{sym}"),
+            symbol: t.encode(),
+            kind: NameKind::Value,
+            public,
+        })
+        .collect()
+}
+
+impl<'a> Checker<'a> {
+    fn fail(&mut self, msg: String) {
+        self.error.get_or_insert(msg);
+    }
+
+    fn apply_plan(&self, p: &Plan) -> Plan {
+        match p {
+            Plan::Call { sym, args, ret } => Plan::Call {
+                sym: sym.clone(),
+                args: args.clone(),
+                ret: self.s.apply(ret),
+            },
+            v => v.clone(),
+        }
+    }
+
+    fn check_all(&mut self) {
+        // The undeclared functions, by strongly connected components of their references.
+        let undeclared: Vec<usize> = (0..self.fns.len())
+            .filter(|&i| self.fns[i].declared.is_none())
+            .collect();
+        let mentioned: Vec<BTreeSet<String>> = undeclared
+            .iter()
+            .map(|&i| {
+                let mut out = BTreeSet::new();
+                if let Some(be) = self.fns[i].fd.child_rule("BodyExpr") {
+                    mentioned_names(be, &mut out);
+                }
+                out
+            })
+            .collect();
+        let edges: Vec<Vec<usize>> = mentioned
+            .iter()
+            .map(|names| {
+                (0..undeclared.len())
+                    .filter(|&j| mentions(names, &self.fns[undeclared[j]].raw))
+                    .collect()
+            })
+            .collect();
+        for comp in sccs(undeclared.len(), &edges) {
+            let members: Vec<usize> = comp.into_iter().map(|j| undeclared[j]).collect();
+            let mut monos = Vec::new();
+            for &i in &members {
+                let params = fun_params(self.fns[i].fd);
+                let ps: Vec<Ty> = params
+                    .iter()
+                    .map(|p| {
+                        let t = p.annot.clone().unwrap_or_else(|| self.s.fresh());
+                        if p.implicit {
+                            implicit_param(&p.name, t)
+                        } else {
+                            t
+                        }
+                    })
+                    .collect();
+                let ret = fun_result(self.fns[i].fd).unwrap_or_else(|| self.s.fresh());
+                let t = fun_ty(ps, ret);
+                self.schemes.insert(self.fns[i].sym.clone(), t.clone());
+                monos.push((i, t));
+            }
+            for (i, t) in &monos {
+                self.check_fun_body(self.fns[*i].fd, t);
+            }
+            for (i, t) in monos {
+                let g = generalize(&self.s.apply(&t));
+                self.schemes.insert(self.fns[i].sym.clone(), g);
+            }
+        }
+        for i in 0..self.fns.len() {
+            if let Some(t) = self.fns[i].declared.clone() {
+                self.check_fun_body(self.fns[i].fd, &t);
+            }
+        }
+    }
+
+    /// Check the body of a function against its type, the parameters bound by name.
+    fn check_fun_body(&mut self, fd: &CstNode, t: &Ty) {
+        let params = fun_params(fd);
+        let mut env = Env::new();
+        let ret = match split_fun(t) {
+            Some((ps, ret)) if ps.len() == params.len() => {
+                for (p, (_, pt)) in params.iter().zip(ps) {
+                    bind_param(&mut env, p, pt);
+                }
+                ret
+            }
+            _ => {
+                for p in &params {
+                    bind_param(&mut env, p, Ty::Undetermined);
+                }
+                Ty::Undetermined
+            }
+        };
+        if let Some(be) = fd.child_rule("BodyExpr")
+            && let Some(ble) = be.child_rule("BlockExpr")
+        {
+            let bt = self.block_expr(ble, &env, Some(&ret));
+            let _ = unify(&mut self.s, &bt, &ret);
+        }
+    }
+
+    // ---- name resolution (ADR 0052 order, with overloads) ----------------------------
+
+    fn cand_type(&self, module: &ModulePath, sym: &str) -> Option<Ty> {
+        if *module == self.scope.module
+            && let Some(t) = self.schemes.get(sym)
+        {
+            return Some(t.clone());
+        }
+        self.scope
+            .env
+            .lookup(module, &format!("{TYPE_PREFIX}{sym}"))
+            .and_then(|n| Ty::decode(&n.symbol))
+    }
+
+    /// The functions of `module` whose name is `name` or ends with `/name`.
+    fn module_funcs(
+        &self,
+        module: &ModulePath,
+        name: &str,
+        public_only: bool,
+        out: &mut Vec<Cand>,
+    ) {
+        let suffix = format!("/{name}");
+        let matches = |raw: &str| raw == name || raw.ends_with(&suffix);
+        if *module == self.scope.module {
+            for f in self.fns.iter().filter(|f| matches(&f.raw)) {
+                push_cand(
+                    out,
+                    Cand {
+                        sym: f.sym.clone(),
+                        module: module.dotted(),
+                        name: f.raw.clone(),
+                        ty: self.schemes.get(&f.sym).cloned(),
+                    },
+                );
+            }
+        }
+        let Some(names) = self.scope.env.names(module) else {
+            return;
+        };
+        for n in names {
+            if matches!(n.kind, NameKind::Function { .. })
+                && (n.public || !public_only)
+                && matches(&n.name)
+            {
+                push_cand(
+                    out,
+                    Cand {
+                        sym: n.symbol.clone(),
+                        module: module.dotted(),
+                        name: n.name.clone(),
+                        ty: self.cand_type(module, &n.symbol),
+                    },
+                );
+            }
+        }
+    }
+
+    fn resolve(&self, raw: &str, env: &Env) -> Found {
+        match split_qualified(raw) {
+            None => self.resolve_unqualified(raw, env),
+            Some((qual, base)) => self.resolve_qualified(raw, qual, base),
+        }
+    }
+
+    fn resolve_unqualified(&self, raw: &str, env: &Env) -> Found {
+        if let Some(t) = env.get(raw) {
+            return Found::Local(t.clone());
+        }
+        let scope = self.scope;
+        let mut funcs = Vec::new();
+        self.module_funcs(&scope.module, raw, false, &mut funcs);
+        if !funcs.is_empty() {
+            return Found::Funcs(funcs);
+        }
+        if let Some(t) = self.ctors.get(raw) {
+            return Found::Ctor(t.clone());
+        }
+        if self.effect_ops.contains(raw) || scope.env.lookup(&scope.module, raw).is_some() {
+            return Found::Other;
+        }
+        for imp in scope.imports.iter().filter(|i| !i.skipped) {
+            self.module_funcs(&imp.module, raw, true, &mut funcs);
+        }
+        if !funcs.is_empty() {
+            return Found::Funcs(funcs);
+        }
+        if let Some(t) = builtin_ctor_type(raw) {
+            return Found::Ctor(t);
+        }
+        Found::Other
+    }
+
+    fn resolve_qualified(&self, raw: &str, qual: &str, base: &str) -> Found {
+        let scope = self.scope;
+        let qpath = ModulePath::from_dotted(qual);
+        let ends_with = |m: &ModulePath| m.0.ends_with(&qpath.0);
+        let stages: [Vec<(ModulePath, bool)>; 3] = [
+            if scope.env.has_module(&qpath) || qpath == scope.module {
+                vec![(qpath.clone(), false)]
+            } else {
+                Vec::new()
+            },
+            scope
+                .imports
+                .iter()
+                .filter(|i| i.alias == qpath)
+                .map(|i| (i.module.clone(), i.skipped))
+                .collect(),
+            scope
+                .imports
+                .iter()
+                .filter(|i| ends_with(&i.module))
+                .map(|i| (i.module.clone(), i.skipped))
+                .chain(ends_with(&scope.module).then(|| (scope.module.clone(), false)))
+                .collect(),
+        ];
+        let mut funcs = Vec::new();
+        if let Some(cands) = stages.into_iter().find(|c| !c.is_empty()) {
+            if cands.iter().any(|(_, skipped)| *skipped) {
+                return Found::Other;
+            }
+            for (m, _) in cands {
+                let public_only = m != scope.module;
+                self.module_funcs(&m, base, public_only, &mut funcs);
+            }
+        } else if is_stdlib_module(&qpath) {
+            return Found::Other;
+        }
+        // Locally qualified definitions (`fun int/show`) of this module and the imports.
+        self.module_funcs(&scope.module, raw, false, &mut funcs);
+        for imp in scope.imports.iter().filter(|i| !i.skipped) {
+            self.module_funcs(&imp.module, raw, true, &mut funcs);
+        }
+        if funcs.is_empty() {
+            Found::Other
+        } else {
+            Found::Funcs(funcs)
+        }
+    }
+
+    // ---- selection -----------------------------------------------------------------
+
+    fn ambiguous(&mut self, node: &CstNode, fits: &[&Cand]) {
+        let mods: BTreeSet<String> = fits.iter().map(|c| c.module.clone()).collect();
+        let msg = if mods.len() > 1 {
+            ambiguous_name(node, &mods.into_iter().collect::<Vec<_>>())
+        } else {
+            let names: BTreeSet<String> = fits.iter().map(|c| c.name.clone()).collect();
+            format!(
+                "{}:{}: ambiguous name `{}` (defined as {})",
+                node.span.start.line,
+                node.span.start.column,
+                node.collect_text().trim(),
+                names.into_iter().collect::<Vec<_>>().join(" and ")
+            )
+        };
+        self.fail(msg);
+    }
+
+    fn no_overload(&mut self, node: &CstNode, name: &str, t: &Ty) {
+        let t = self.s.apply(t);
+        self.fail(format!(
+            "{}:{}: no overload of `{name}` for `{}`",
+            node.span.start.line,
+            node.span.start.column,
+            show_ty(&t)
+        ));
+    }
+
+    /// A call of `raw` at `node` with the argument types `args` (and the name of each named
+    /// implicit argument `?name = e`).
+    fn call(
+        &mut self,
+        node: &CstNode,
+        raw: &str,
+        args: Vec<Param>,
+        expected: Option<&Ty>,
+        env: &Env,
+    ) -> Ty {
+        match self.resolve(raw, env) {
+            Found::Local(t) => {
+                let r = self.s.fresh();
+                let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
+                self.try_unify(&t, &ft);
+                r
+            }
+            Found::Ctor(t) => {
+                let t = instantiate(&t, &mut self.s);
+                if args.is_empty() {
+                    return t;
+                }
+                let r = self.s.fresh();
+                let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
+                self.try_unify(&t, &ft);
+                r
+            }
+            Found::Other => Ty::Undetermined,
+            Found::Funcs(cands) => self.select_call(node, raw, &cands, &args, expected, env),
+        }
+    }
+
+    /// Unify, keeping the substitution unchanged when the types do not unify.
+    fn try_unify(&mut self, a: &Ty, b: &Ty) -> bool {
+        let mut s = self.s.clone();
+        if unify(&mut s, a, b).is_ok() {
+            self.s = s;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn select_call(
+        &mut self,
+        node: &CstNode,
+        raw: &str,
+        cands: &[Cand],
+        args: &[Param],
+        expected: Option<&Ty>,
+        env: &Env,
+    ) -> Ty {
+        let mut fits: Vec<(&Cand, Subst, Vec<Slot>, Ty)> = Vec::new();
+        for c in cands {
+            let mut s = self.s.clone();
+            let Some(scheme) = &c.ty else {
+                let slots = (0..args.len()).map(Slot::Given).collect();
+                fits.push((c, s, slots, Ty::Undetermined));
+                continue;
+            };
+            let t = instantiate(scheme, &mut s);
+            let Some((params, ret)) = split_fun(&t) else {
+                let slots = (0..args.len()).map(Slot::Given).collect();
+                fits.push((c, s, slots, Ty::Undetermined));
+                continue;
+            };
+            let Some(slots) = assign_args(&params, args) else {
+                continue;
+            };
+            let ok = slots.iter().zip(&params).all(|(slot, (_, pt))| match slot {
+                Slot::Given(i) => unify(&mut s, pt, &args[*i].1).is_ok(),
+                Slot::Implicit(..) => true,
+            }) && expected.is_none_or(|e| unify(&mut s, &ret, e).is_ok());
+            if ok {
+                fits.push((c, s, slots, ret));
+            }
+        }
+        match fits.len() {
+            0 => {
+                let want = fun_ty(
+                    args.iter().map(|(_, t)| t.clone()).collect(),
+                    expected.cloned().unwrap_or(Ty::Undetermined),
+                );
+                self.no_overload(node, raw, &want);
+                Ty::Undetermined
+            }
+            1 => {
+                let (c, s, slots, ret) = fits.pop().expect("one candidate");
+                self.s = s;
+                let mut out = Vec::with_capacity(slots.len());
+                for slot in slots {
+                    out.push(match slot {
+                        Slot::Given(i) => Arg::Given(i),
+                        Slot::Implicit(name, t) => match self.implicit(node, &name, &t, env, 1) {
+                            Some(v) => Arg::Implicit(v),
+                            None => return Ty::Undetermined,
+                        },
+                    });
+                }
+                self.plans.insert(
+                    key(node),
+                    Plan::Call {
+                        sym: c.sym.clone(),
+                        args: out,
+                        ret: ret.clone(),
+                    },
+                );
+                ret
+            }
+            _ => {
+                let fit_cands: Vec<&Cand> = fits.iter().map(|f| f.0).collect();
+                self.ambiguous(node, &fit_cands);
+                Ty::Undetermined
+            }
+        }
+    }
+
+    /// Select the value of the implicit parameter `?name : want` at `node`.
+    fn implicit(
+        &mut self,
+        node: &CstNode,
+        name: &str,
+        want: &Ty,
+        env: &Env,
+        depth: usize,
+    ) -> Option<ImplicitVal> {
+        if depth > MAX_IMPLICIT_DEPTH {
+            self.fail(format!(
+                "{}:{}: implicit parameter `?{name}` is nested deeper than {MAX_IMPLICIT_DEPTH}",
+                node.span.start.line, node.span.start.column
+            ));
+            return None;
+        }
+        self.function_value(node, name, want, env, depth)
+    }
+
+    /// Select the definition of `name` whose (explicit) function type is `want`.
+    fn function_value(
+        &mut self,
+        node: &CstNode,
+        name: &str,
+        want: &Ty,
+        env: &Env,
+        depth: usize,
+    ) -> Option<ImplicitVal> {
+        match self.resolve(name, env) {
+            Found::Local(t) => {
+                if self.try_unify(&t, want) {
+                    Some(ImplicitVal::Local(name.to_owned()))
+                } else {
+                    self.no_overload(node, name, want);
+                    None
+                }
+            }
+            Found::Funcs(cands) => {
+                let mut fits = Vec::new();
+                for c in &cands {
+                    let mut s = self.s.clone();
+                    let Some(scheme) = &c.ty else {
+                        continue;
+                    };
+                    let t = instantiate(scheme, &mut s);
+                    let Some((params, ret)) = split_fun(&t) else {
+                        continue;
+                    };
+                    if unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
+                        fits.push((c, s, params));
+                    }
+                }
+                match fits.len() {
+                    0 => {
+                        self.no_overload(node, name, want);
+                        None
+                    }
+                    1 => {
+                        let (c, s, params) = fits.pop().expect("one candidate");
+                        self.s = s;
+                        let mut args = Vec::with_capacity(params.len());
+                        let mut i = 0;
+                        for (pn, pt) in params {
+                            match pn {
+                                None => {
+                                    args.push(Arg::Given(i));
+                                    i += 1;
+                                }
+                                Some(n) => {
+                                    let v = self.implicit(node, &n, &pt, env, depth + 1)?;
+                                    args.push(Arg::Implicit(v));
+                                }
+                            }
+                        }
+                        Some(ImplicitVal::Global {
+                            sym: c.sym.clone(),
+                            arity: i,
+                            args,
+                        })
+                    }
+                    _ => {
+                        let fit_cands: Vec<&Cand> = fits.iter().map(|f| f.0).collect();
+                        self.ambiguous(node, &fit_cands);
+                        None
+                    }
+                }
+            }
+            Found::Ctor(_) | Found::Other => {
+                self.no_overload(node, name, want);
+                None
+            }
+        }
+    }
+
+    // ---- expressions ---------------------------------------------------------------
+
+    fn block_expr(&mut self, ble: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        match ble.child_rule("Expr") {
+            Some(e) => self.expr(e, env, exp),
+            None => unit_ty(),
+        }
+    }
+
+    fn expr(&mut self, node: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        if let Some(we) = node.child_rule("WithExpr")
+            && let Some(ws) = we.child_rule("WithStat")
+            && let Some(ble) = we.child_rule("BlockExpr")
+        {
+            self.with_stat(ws, env);
+            self.block_expr(ble, env, None);
+            return Ty::Undetermined;
+        }
+        if let Some(blk) = node.child_rule("Block") {
+            return self.block(blk, env, exp);
+        }
+        if let Some(lam) = node.child_rule("Lambda") {
+            return self.lambda(lam, env);
+        }
+        if let Some(re) = node.child_rule("ReturnExpr")
+            && let Some(e) = re.child_rule("Expr")
+        {
+            self.expr(e, env, None);
+            return Ty::Undetermined;
+        }
+        if let Some(be) = node.child_rule("BasicExpr") {
+            return self.basic(be, env, exp);
+        }
+        unit_ty()
+    }
+
+    fn block(&mut self, blk: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        let Some(sts) = blk.find_first("Statements") else {
+            return unit_ty();
+        };
+        let mut seqs = Vec::new();
+        collect_stmt_seqs(sts, &mut seqs);
+        self.stmts(&seqs, env, exp)
+    }
+
+    fn stmts(&mut self, stmts: &[&CstNode], env: &Env, exp: Option<&Ty>) -> Ty {
+        let Some((st, rest)) = stmts.split_first() else {
+            return unit_ty();
+        };
+        if let Some(ds) = st.child_rule("DeclStatement") {
+            let fds = ds.child_rules("LocalFunDecl");
+            if !fds.is_empty() {
+                let mut env2 = env.clone();
+                let mut locals = Vec::new();
+                for lfd in &fds {
+                    if let Some(fd) = lfd.child_rule("FunDecl")
+                        && let Some(qi) = fd.child_rule("QIdentifier")
+                    {
+                        let raw = qi.collect_text().trim().to_owned();
+                        let t = declared_type(fd).unwrap_or_else(|| self.s.fresh());
+                        env2.insert(raw, t.clone());
+                        locals.push((fd, t));
+                    }
+                }
+                for (fd, t) in locals {
+                    let ft = self.local_fun(fd, &env2);
+                    self.try_unify(&t, &ft);
+                }
+                return self.stmts(rest, &env2, exp);
+            }
+            if let Some(lvd) = ds.child_rule("LocalValDecl") {
+                let rhs = match lvd.child_rule("BlockExpr") {
+                    Some(ble) => self.block_expr(ble, env, None),
+                    None => unit_ty(),
+                };
+                let mut env2 = env.clone();
+                if let Some(pn) = lvd.child_rule("Pattern") {
+                    self.bind_pattern(pn, &rhs, &mut env2);
+                }
+                return self.stmts(rest, &env2, exp);
+            }
+            if let Some(vd) = ds.child_rule("VarDecl") {
+                let rhs = match vd.child_rule("BlockExpr") {
+                    Some(ble) => self.block_expr(ble, env, None),
+                    None => unit_ty(),
+                };
+                let mut env2 = env.clone();
+                if let Some(raw) = vd
+                    .child_rule("Binder")
+                    .and_then(|b| b.child_rule("QIdentifier"))
+                    .map(|q| q.collect_text().trim().to_owned())
+                {
+                    env2.insert(raw, rhs);
+                }
+                return self.stmts(rest, &env2, exp);
+            }
+            if let Some(ws) = ds.child_rule("WithStat") {
+                self.with_stat(ws, env);
+                self.stmts(rest, env, None);
+                return Ty::Undetermined;
+            }
+        }
+        if let Some(es) = st.child_rule("ExprStatement") {
+            let last = rest.is_empty();
+            let head = if let Some(ws) = es.child_rule("WithStat")
+                && let Some(ble) = es.child_rule("BlockExpr")
+            {
+                self.with_stat(ws, env);
+                self.block_expr(ble, env, None);
+                Ty::Undetermined
+            } else if let Some(be) = es.child_rule("BasicExpr") {
+                self.basic(be, env, if last { exp } else { None })
+            } else if let Some(re) = es.child_rule("ReturnExpr")
+                && let Some(e) = re.child_rule("Expr")
+            {
+                self.expr(e, env, None);
+                Ty::Undetermined
+            } else {
+                unit_ty()
+            };
+            if last {
+                return head;
+            }
+            return self.stmts(rest, env, exp);
+        }
+        self.stmts(rest, env, exp)
+    }
+
+    /// The handler clauses of a `with`: their parameters have undetermined types.
+    fn with_stat(&mut self, ws: &CstNode, env: &Env) {
+        for hop in ws.find_all("HandlerOp") {
+            let mut env2 = env.clone();
+            if hop.has_token("return") {
+                if let Some(p) = hop.child_rule("ParamId") {
+                    env2.insert(p.collect_text().trim().to_owned(), Ty::Undetermined);
+                }
+            } else if let Some(op_pars) = hop.child_rule("OpParams") {
+                for op in op_pars.child_rules("OpParam") {
+                    if let Some(p) = op.child_rule("ParamId") {
+                        env2.insert(p.collect_text().trim().to_owned(), Ty::Undetermined);
+                    }
+                }
+            }
+            if let Some(be) = hop.child_rule("BodyExpr")
+                && let Some(ble) = be.child_rule("BlockExpr")
+            {
+                self.block_expr(ble, &env2, None);
+            }
+        }
+    }
+
+    fn local_fun(&mut self, fd: &CstNode, env: &Env) -> Ty {
+        let params = fun_params(fd);
+        let mut env2 = env.clone();
+        let mut ps = Vec::with_capacity(params.len());
+        for p in &params {
+            let t = p.annot.clone().unwrap_or_else(|| self.s.fresh());
+            bind_param(&mut env2, p, t.clone());
+            ps.push(if p.implicit {
+                implicit_param(&p.name, t)
+            } else {
+                t
+            });
+        }
+        let ret = fun_result(fd).unwrap_or_else(|| self.s.fresh());
+        if let Some(be) = fd.child_rule("BodyExpr")
+            && let Some(ble) = be.child_rule("BlockExpr")
+        {
+            let bt = self.block_expr(ble, &env2, Some(&ret));
+            self.try_unify(&bt, &ret);
+        }
+        fun_ty(ps, ret)
+    }
+
+    fn lambda(&mut self, lam: &CstNode, env: &Env) -> Ty {
+        let params = lam
+            .child_rule("FunDef")
+            .and_then(|d| d.child_rule("Parameters"))
+            .map(read_params)
+            .unwrap_or_default();
+        let mut env2 = env.clone();
+        let mut ps = Vec::with_capacity(params.len());
+        for p in &params {
+            let t = p.annot.clone().unwrap_or_else(|| self.s.fresh());
+            bind_param(&mut env2, p, t.clone());
+            ps.push(t);
+        }
+        let ret = match lam
+            .child_rule("BodyExpr")
+            .and_then(|be| be.child_rule("BlockExpr"))
+        {
+            Some(ble) => self.block_expr(ble, &env2, None),
+            None => unit_ty(),
+        };
+        fun_ty(ps, ret)
+    }
+
+    /// The type of two branches: their unified type, or undetermined when they differ.
+    fn join(&mut self, a: Ty, b: Ty) -> Ty {
+        if self.try_unify(&a, &b) {
+            a
+        } else {
+            Ty::Undetermined
+        }
+    }
+
+    fn basic(&mut self, be: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        if let Some(ie) = be.child_rule("IfExpr") {
+            if let Some(c) = ie.child_rule("NtlExpr") {
+                self.op_expr(c, true, env, None);
+            }
+            if let Some(re) = ie.child_rule("ReturnExpr")
+                && let Some(e) = re.child_rule("Expr")
+            {
+                self.expr(e, env, None);
+                return Ty::Undetermined;
+            }
+            let then_t = match ie
+                .child_rule("ThenExpr")
+                .and_then(|te| te.child_rule("BlockExpr"))
+            {
+                Some(ble) => self.block_expr(ble, env, exp),
+                None => unit_ty(),
+            };
+            let has_else = ie.child_rule("BlockExpr").is_some();
+            let mut else_t = match ie.child_rule("BlockExpr") {
+                Some(eb) => self.block_expr(eb, env, exp),
+                None => unit_ty(),
+            };
+            for el in ie.child_rules("ElifPart") {
+                if let Some(c) = el.child_rule("NtlExpr") {
+                    self.op_expr(c, true, env, None);
+                }
+                let et = match el
+                    .child_rule("ThenExpr")
+                    .and_then(|te| te.child_rule("BlockExpr"))
+                {
+                    Some(ble) => self.block_expr(ble, env, exp),
+                    None => unit_ty(),
+                };
+                else_t = self.join(et, else_t);
+            }
+            if !has_else && ie.child_rules("ElifPart").is_empty() {
+                return unit_ty();
+            }
+            return self.join(then_t, else_t);
+        }
+        if let Some(lam) = be.child_rule("Lambda") {
+            return self.lambda(lam, env);
+        }
+        if let Some(me) = be.child_rule("MatchExpr") {
+            let scrut = match me.child_rule("NtlExpr") {
+                Some(n) => self.op_expr(n, true, env, None),
+                None => Ty::Undetermined,
+            };
+            let rules = me
+                .child_rule("MatchBraces")
+                .and_then(|mb| mb.child_rule("MatchE").or_else(|| mb.child_rule("MatchI")))
+                .map(|m| m.child_rules("MatchRule"))
+                .unwrap_or_default();
+            let mut result: Option<Ty> = None;
+            for mr in rules {
+                let mut env2 = env.clone();
+                if let Some(pn) = mr.child_rule("Pattern") {
+                    self.bind_pattern(pn, &scrut, &mut env2);
+                }
+                let Some(guards) = mr.child_rule("Guards") else {
+                    continue;
+                };
+                let arm = if let Some(ble) = guards.child_rule("BlockExpr") {
+                    self.block_expr(ble, &env2, exp)
+                } else if let Some(gb) = guards.child_rule("GuardBar") {
+                    for e in gb.child_rules("Expr") {
+                        self.expr(e, &env2, None);
+                    }
+                    match gb.child_rule("BlockExpr") {
+                        Some(ble) => self.block_expr(ble, &env2, exp),
+                        None => Ty::Undetermined,
+                    }
+                } else if let Some(blk) = guards.child_rule("Block") {
+                    self.block(blk, &env2, exp)
+                } else {
+                    Ty::Undetermined
+                };
+                result = Some(match result {
+                    None => arm,
+                    Some(r) => self.join(r, arm),
+                });
+            }
+            return result.unwrap_or(Ty::Undetermined);
+        }
+        if let Some(oe) = be.child_rule("OpExpr") {
+            return self.op_expr(oe, false, env, exp);
+        }
+        unit_ty()
+    }
+
+    fn op_expr(&mut self, node: &CstNode, is_ntl: bool, env: &Env, exp: Option<&Ty>) -> Ty {
+        let p_kind = if is_ntl {
+            "NtlPrefixExpr"
+        } else {
+            "PrefixExpr"
+        };
+        let pres = node.child_rules(p_kind);
+        let ops = node.child_rules("OperatorVar");
+        if ops.is_empty() {
+            return match pres.first() {
+                Some(p) => self.prefix(p, is_ntl, env, exp),
+                None => Ty::Undetermined,
+            };
+        }
+        let tys: Vec<Ty> = pres
+            .iter()
+            .map(|p| self.prefix(p, is_ntl, env, None))
+            .collect();
+        if ops[0].collect_text().trim() == ":=" {
+            return unit_ty();
+        }
+        let mut it = tys.into_iter();
+        let Some(first) = it.next() else {
+            return Ty::Undetermined;
+        };
+        let pairs: Vec<(String, Ty)> = ops
+            .iter()
+            .map(|o| o.collect_text().trim().to_owned())
+            .zip(it)
+            .collect();
+        let mut pos = 0;
+        let s = &mut self.s;
+        fold_infix(
+            first,
+            &pairs,
+            1,
+            &mut pos,
+            &|op| match op {
+                "||" => (1, false),
+                "&&" => (2, false),
+                "==" | "!=" | "<" | "<=" | ">" | ">=" => (4, false),
+                "+" | "-" | "++" => (6, false),
+                "*" | "/" | "%" => (7, false),
+                _ => (5, false),
+            },
+            &mut |l, op, r| combine_types(s, l, op, r),
+        )
+    }
+
+    fn prefix(&mut self, pre: &CstNode, is_ntl: bool, env: &Env, exp: Option<&Ty>) -> Ty {
+        let a_kind = if is_ntl { "NtlAppExpr" } else { "AppExpr" };
+        let ops = pre.child_rules("PrefixOp");
+        let Some(ae) = pre.child_rule(a_kind) else {
+            return Ty::Undetermined;
+        };
+        let t = self.app(ae, env, if ops.is_empty() { exp } else { None });
+        match ops.first().map(|o| o.collect_text().trim().to_owned()) {
+            None => t,
+            Some(o) if o == "!" => Ty::con("bool"),
+            Some(o) if o == "-" || o == "+" => t,
+            Some(_) => Ty::Undetermined,
+        }
+    }
+
+    fn args(&mut self, ap: &CstNode, env: &Env) -> Vec<Param> {
+        let mut out = Vec::new();
+        for arg in ap.child_rules("Argument") {
+            if let Some(e) = arg.child_rule("Expr") {
+                let name = arg
+                    .child_rule("IdCon")
+                    .map(|n| n.collect_text().trim().to_owned())
+                    .and_then(|n| n.strip_prefix('?').map(str::to_owned));
+                let t = self.expr(e, env, None);
+                out.push((name, t));
+            } else if let Some(e) = arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr")) {
+                let t = self.expr(e, env, None);
+                out.push((None, t));
+            }
+        }
+        out
+    }
+
+    fn app(&mut self, ae: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        let Some(atom) = ae.child_rule("Atom") else {
+            return Ty::Undetermined;
+        };
+        let suffixes: Vec<&CstNode> = ae
+            .children
+            .iter()
+            .filter(|c| {
+                !c.is_token
+                    && matches!(
+                        c.kind.as_str(),
+                        "DotSuffix" | "Applier" | "Indexer" | "Block" | "Lambda"
+                    )
+            })
+            .collect();
+        if suffixes.len() >= 2
+            && let Some(ic) = atom.child_rule("IdCon")
+            && ic.collect_text().trim() == "while"
+            && suffixes[0].kind == "Block"
+            && suffixes[1].kind == "Block"
+        {
+            self.block(suffixes[0], env, None);
+            self.block(suffixes[1], env, None);
+            return unit_ty();
+        }
+        let direct_call = suffixes.first().is_some_and(|s| s.kind == "Applier")
+            && atom.child_rule("IdCon").is_some();
+        let n_rest = suffixes.len() - usize::from(direct_call);
+        let mut cur = if direct_call && let Some(ic) = atom.child_rule("IdCon") {
+            let raw = ic.collect_text().trim().to_owned();
+            let args = self.args(suffixes[0], env);
+            self.call(ic, &raw, args, if n_rest == 0 { exp } else { None }, env)
+        } else {
+            self.atom(atom, env, if suffixes.is_empty() { exp } else { None })
+        };
+        let rest = &suffixes[usize::from(direct_call)..];
+        for (i, s) in rest.iter().enumerate() {
+            let last = i + 1 == rest.len();
+            match s.kind.as_str() {
+                "DotSuffix" => {
+                    cur = self.dot(cur, s, env, if last { exp } else { None });
+                }
+                "Indexer" => {
+                    if let Some(e) = s.child_rule("Expr") {
+                        self.expr(e, env, None);
+                    }
+                    cur = Ty::Undetermined;
+                }
+                "Applier" => {
+                    let args = self.args(s, env);
+                    let r = self.s.fresh();
+                    let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
+                    cur = if self.try_unify(&cur, &ft) {
+                        r
+                    } else {
+                        Ty::Undetermined
+                    };
+                }
+                _ => {}
+            }
+        }
+        cur
+    }
+
+    /// `x.f(...)` as `f(x, ...)`, and the methods the lowering matches by name.
+    fn dot(&mut self, recv: Ty, ds: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        let Some(method_node) = ds.child_rule("IdCon") else {
+            return Ty::Undetermined;
+        };
+        let method = method_node.collect_text().trim().to_owned();
+        let mut args = vec![(None, recv)];
+        if let Some(ap) = ds.child_rule("Applier") {
+            args.extend(self.args(ap, env));
+        }
+        if !matches!(self.resolve(&method, env), Found::Funcs(_)) {
+            match method.as_str() {
+                "show" => return Ty::con("string"),
+                "length" | "int" => return Ty::con("int"),
+                "float64" => return Ty::con("float64"),
+                "vector" => return Ty::Undetermined,
+                _ => {}
+            }
+        }
+        self.call(method_node, &method, args, exp, env)
+    }
+
+    fn atom(&mut self, atom: &CstNode, env: &Env, exp: Option<&Ty>) -> Ty {
+        if let Some(lit) = atom.child_rule("Literal") {
+            return literal_type(lit);
+        }
+        if let Some(te) = atom.child_rule("TupleExpr") {
+            let aes = te.child_rules("AExpr");
+            let mut items = Vec::with_capacity(aes.len());
+            for ae in &aes {
+                let t = match ae.child_rule("Expr") {
+                    Some(e) => self.expr(e, env, if aes.len() == 1 { exp } else { None }),
+                    None => Ty::Undetermined,
+                };
+                items.push(t);
+            }
+            return match items.len() {
+                0 => unit_ty(),
+                1 => items.pop().unwrap_or(Ty::Undetermined),
+                _ => tuple_ty(items),
+            };
+        }
+        if let Some(le) = atom.child_rule("ListExpr") {
+            let mut elem = self.s.fresh();
+            for ae in le.child_rules("AExpr") {
+                if let Some(e) = ae.child_rule("Expr") {
+                    let t = self.expr(e, env, None);
+                    if !self.try_unify(&elem, &t) {
+                        elem = Ty::Undetermined;
+                    }
+                }
+            }
+            return list_ty(elem);
+        }
+        if let Some(ic) = atom.child_rule("IdCon") {
+            let raw = ic.collect_text().trim().to_owned();
+            if matches!(raw.as_str(), "True" | "true" | "False" | "false") {
+                return Ty::con("bool");
+            }
+            return match self.resolve(&raw, env) {
+                Found::Local(t) => t,
+                Found::Ctor(t) => instantiate(&t, &mut self.s),
+                Found::Other => Ty::Undetermined,
+                Found::Funcs(cands) => {
+                    // A name whose every definition takes arguments is a function value;
+                    // otherwise the lowering calls it with no arguments.
+                    let takes_args = |c: &Cand| {
+                        c.ty.as_ref()
+                            .and_then(split_fun)
+                            .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| n.is_none()))
+                    };
+                    if !cands.iter().all(takes_args) {
+                        return self.select_call(ic, &raw, &cands, &[], exp, env);
+                    }
+                    let want = exp.cloned().unwrap_or_else(|| self.s.fresh());
+                    match self.function_value(ic, &raw, &want, env, 1) {
+                        Some(v) => {
+                            self.plans.insert(key(ic), Plan::Value(v));
+                            want
+                        }
+                        None => Ty::Undetermined,
+                    }
+                }
+            };
+        }
+        Ty::Undetermined
+    }
+
+    fn bind_pattern(&mut self, pn: &CstNode, t: &Ty, env: &mut Env) {
+        if let Some(pa) = pn.child_rule("PatAtom") {
+            self.bind_pat_atom(pa, t, env);
+        }
+    }
+
+    fn bind_pat_atom(&mut self, pa: &CstNode, t: &Ty, env: &mut Env) {
+        let nps = pa.child_rules("NamedPattern");
+        if let Some(tok) = pa
+            .children
+            .iter()
+            .find(|c| c.is_token && c.kind == "ConTok")
+        {
+            let ct = self
+                .ctors
+                .get(&tok.text)
+                .cloned()
+                .or_else(|| builtin_ctor_type(&tok.text));
+            let fields = match ct.map(|ct| instantiate(&ct, &mut self.s)) {
+                Some(ct) => match split_fun(&ct) {
+                    Some((ps, ret)) if ps.len() == nps.len() => {
+                        self.try_unify(&ret, t);
+                        ps.into_iter().map(|(_, p)| p).collect()
+                    }
+                    None if nps.is_empty() => {
+                        self.try_unify(&ct, t);
+                        Vec::new()
+                    }
+                    _ => vec![Ty::Undetermined; nps.len()],
+                },
+                None => vec![Ty::Undetermined; nps.len()],
+            };
+            for (np, ft) in nps.iter().zip(fields) {
+                if let Some(p) = np.child_rule("Pattern") {
+                    self.bind_pattern(p, &ft, env);
+                }
+            }
+            return;
+        }
+        if pa.child_rule("Literal").is_some() {
+            return;
+        }
+        if let Some(qi) = pa.child_rule("QIdentifier") {
+            env.insert(qi.collect_text().trim().to_owned(), t.clone());
+            if let Some(inner) = pa.child_rule("Pattern") {
+                self.bind_pattern(inner, t, env);
+            }
+            return;
+        }
+        if pa.has_token("(") {
+            match nps.len() {
+                0 => {}
+                1 => {
+                    if let Some(p) = nps[0].child_rule("Pattern") {
+                        self.bind_pattern(p, t, env);
+                    }
+                }
+                n => {
+                    let items: Vec<Ty> = (0..n).map(|_| self.s.fresh()).collect();
+                    let items = if self.try_unify(&tuple_ty(items.clone()), t) {
+                        items
+                    } else {
+                        vec![Ty::Undetermined; n]
+                    };
+                    for (np, it) in nps.iter().zip(items) {
+                        if let Some(p) = np.child_rule("Pattern") {
+                            self.bind_pattern(p, &it, env);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How a call fills one parameter.
+enum Slot {
+    Given(usize),
+    Implicit(String, Ty),
+}
+
+/// Fill the parameters with the arguments: named implicit arguments by name, then the
+/// positional ones in order over the explicit parameters and, when more are given, over
+/// the implicit ones. `None` when the arguments do not fit the parameters.
+fn assign_args(params: &[Param], args: &[Param]) -> Option<Vec<Slot>> {
+    let mut slots: Vec<Option<Slot>> = params.iter().map(|_| None).collect();
+    let mut positional = Vec::new();
+    for (i, (name, _)) in args.iter().enumerate() {
+        match name {
+            Some(n) => {
+                let p = params.iter().position(|(pn, _)| pn.as_deref() == Some(n))?;
+                if slots[p].is_some() {
+                    return None;
+                }
+                slots[p] = Some(Slot::Given(i));
+            }
+            None => positional.push(i),
+        }
+    }
+    let explicit: Vec<usize> = (0..params.len())
+        .filter(|&p| params[p].0.is_none())
+        .collect();
+    let implicit: Vec<usize> = (0..params.len())
+        .filter(|&p| params[p].0.is_some() && slots[p].is_none())
+        .collect();
+    if positional.len() < explicit.len() || positional.len() > explicit.len() + implicit.len() {
+        return None;
+    }
+    for (p, a) in explicit.iter().chain(&implicit).zip(&positional) {
+        slots[*p] = Some(Slot::Given(*a));
+    }
+    Some(
+        slots
+            .into_iter()
+            .zip(params)
+            .map(|(s, (n, t))| {
+                s.unwrap_or_else(|| Slot::Implicit(n.clone().unwrap_or_default(), t.clone()))
+            })
+            .collect(),
+    )
+}
+
+fn push_cand(out: &mut Vec<Cand>, c: Cand) {
+    if !out.iter().any(|o| o.sym == c.sym) {
+        out.push(c);
+    }
+}
+
+fn bind_param(env: &mut Env, p: &ParamInfo, t: Ty) {
+    if p.implicit {
+        env.insert(format!("?{}", p.name), t.clone());
+    }
+    env.insert(p.name.clone(), t);
+}
+
+fn combine_types(s: &mut Subst, l: Ty, op: &str, r: Ty) -> Ty {
+    let trial = |s: &mut Subst, a: &Ty, b: &Ty| {
+        let mut t = s.clone();
+        if unify(&mut t, a, b).is_ok() {
+            *s = t;
+            true
+        } else {
+            false
+        }
+    };
+    match op {
+        "&&" | "||" | "==" | "!=" | "<" | "<=" | ">" | ">=" => Ty::con("bool"),
+        "%" => Ty::con("int"),
+        "++" => {
+            if trial(s, &l, &r) {
+                l
+            } else {
+                Ty::Undetermined
+            }
+        }
+        "+" | "-" | "*" | "/" => {
+            let is = |t: &Ty, c: &str| con_name(&s.apply(t)) == Some(c);
+            if is(&l, "float64") || is(&r, "float64") {
+                Ty::con("float64")
+            } else if trial(s, &l, &r) {
+                l
+            } else {
+                Ty::Undetermined
+            }
+        }
+        _ => Ty::Undetermined,
+    }
+}

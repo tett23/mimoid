@@ -971,3 +971,88 @@ fn adr0052_i7_non_pub_names_are_not_visible_to_other_modules() {
         "main.kk:4:9: unresolved name `T`",
     );
 }
+
+// ADR 0061: overloads and implicit parameters are selected by type.
+
+const ADR0061_TAGS: &str =
+    "fun int/tag(x : int) : string { \"i\" }\nfun bool/tag(b : bool) : string { \"b\" }\n";
+
+#[test]
+fn adr0061_i1_locally_qualified_overload_is_selected_by_argument_type() {
+    let main = format!("{ADR0061_TAGS}\nfun main()\n  println(tag(1) ++ tag(True))\n");
+    assert_program_prints(&[("main.kk", &main)], "ib\n");
+}
+
+#[test]
+fn adr0061_i2_two_fitting_overloads_are_ambiguous() {
+    adr0052_assert_error(
+        &[
+            (
+                "main.kk",
+                "import a\nimport b\n\nfun main()\n  println(f(1))\n",
+            ),
+            ("a.kk", "pub fun f(x : int) : int\n  x + 1\n"),
+            ("b.kk", "pub fun f(y : int) : int\n  y * 2\n"),
+        ],
+        "main.kk:5:11: ambiguous name `f`",
+    );
+}
+
+#[test]
+fn adr0061_i2_no_fitting_overload_is_reported() {
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "fun f(x : int) : int\n  x + 1\n\nfun main()\n  println(f(\"a\"))\n",
+        )],
+        "main.kk:5:11: no overload of `f` for `(string) -> _`",
+    );
+}
+
+#[test]
+fn adr0061_i3_implicit_tag_is_selected_by_element_type() {
+    let main = format!(
+        "{ADR0061_TAGS}fun first-tag(xs : list<a>, ?tag : a -> string) : string {{ match xs {{ Cons(x, _) -> tag(x); Nil -> \"\" }} }}\n\nfun main()\n  println([1,2].first-tag ++ [True].first-tag)\n"
+    );
+    assert_program_prints(&[("main.kk", &main)], "ib\n");
+}
+
+#[test]
+fn adr0061_i4_dot_selection_selects_like_a_call() {
+    let main = format!(
+        "{ADR0061_TAGS}\nfun main()\n  println(1.tag ++ tag(1) ++ True.tag ++ tag(True))\n"
+    );
+    assert_program_prints(&[("main.kk", &main)], "iibb\n");
+}
+
+#[test]
+fn adr0061_i5_qualified_name_selects_only_its_qualifier() {
+    adr0052_assert_error(
+        &[
+            (
+                "main.kk",
+                "import a\nimport b\n\nfun main()\n  println(b/f(1))\n",
+            ),
+            ("a.kk", "pub fun f(x : int) : int { x + 1 }\n"),
+            ("b.kk", "pub fun f(x : string) : int { 0 }\n"),
+        ],
+        "main.kk:5:11: no overload of `b/f` for `(int) -> _`",
+    );
+}
+
+#[test]
+fn adr0061_i3_implicit_arguments_are_selected_recursively() {
+    let main = "fun int/sh(x : int) : string { \"i\" }\nfun list/sh(xs : list<a>, ?sh : a -> string) : string { match xs { Cons(x, _) -> \"[\" ++ sh(x) ++ \"]\"; Nil -> \"[]\" } }\n\nfun main()\n  println(sh([[1]]) ++ sh(2) ++ [3].sh(?sh = int/sh))\n";
+    assert_program_prints(&[("main.kk", main)], "[[i]]i[i]\n");
+}
+
+#[test]
+fn adr0061_i3_implicit_selection_stops_at_the_depth_limit() {
+    adr0052_assert_error(
+        &[(
+            "main.kk",
+            "fun loop/f(x : int, ?f : int -> string) : string { f(x) }\n\nfun main()\n  println(f(1))\n",
+        )],
+        "main.kk:4:11: implicit parameter `?f` is nested deeper than 8",
+    );
+}
