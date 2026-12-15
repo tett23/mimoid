@@ -1,6 +1,6 @@
 # ADR 0061: Koka のフロントエンドで、型の検査により多重定義と暗黙の引数を選ぶ
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
