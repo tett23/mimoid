@@ -1995,17 +1995,16 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         let atom = ae.child_rule("Atom").ok_or("AppExpr missing Atom")?;
+        // Every suffix is lowered: a node of an unknown kind is an error, not skipped (ADR 0063).
         let suffixes: Vec<&CstNode> = ae
             .children
             .iter()
-            .filter(|c| {
-                !c.is_token
-                    && matches!(
-                        c.kind.as_str(),
-                        "DotSuffix" | "Applier" | "Indexer" | "Block" | "Lambda"
-                    )
+            .filter(|c| !c.is_token && c.kind != "Atom")
+            .map(|c| match c.kind.as_str() {
+                "DotSuffix" | "Applier" | "Indexer" | "Block" | "Lambda" => Ok(c),
+                _ => Err(unsupported_expression(c)),
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
 
         // `while { cond } body`
         if suffixes.len() >= 2
@@ -2075,7 +2074,7 @@ impl LowerCtx {
                         args.into_iter().map(|a| a.expr).collect(),
                     ));
                 }
-                _ => {}
+                _ => return Err(unsupported_expression(s)),
             }
         }
         Ok(cur)
@@ -2839,6 +2838,15 @@ pub(crate) struct Step<'a> {
 /// Group the suffixes of an application: the trailing lambdas (`Block` and `Lambda`) right
 /// after the atom, and each other suffix with the trailing lambdas after it. A trailing
 /// lambda is one more argument of the call before it (ADR 0058).
+/// Error message for a CST node that the lowering of an expression does not know (ADR 0063):
+/// `<line>:<column>: unsupported expression `<rule>``. The CLI prefixes it with `<file>:`.
+fn unsupported_expression(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported expression `{}`",
+        node.span.start.line, node.span.start.column, node.kind
+    )
+}
+
 pub(crate) fn group_suffixes<'a>(suffixes: &[&'a CstNode]) -> (Vec<&'a CstNode>, Vec<Step<'a>>) {
     let mut lead = Vec::new();
     let mut steps: Vec<Step<'a>> = Vec::new();

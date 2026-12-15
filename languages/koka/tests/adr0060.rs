@@ -78,7 +78,11 @@ fun main()
   val r = (attempt { 20 } fn(x) { x + 22 })
   println(r)
 ";
-    assert_eq!(compile(TRAILING_LAMBDA), compile(braces));
+    // ADR 0063 (A3): both forms print the value of the call, not only the same IR.
+    let mods = compile(TRAILING_LAMBDA).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+    let braces_mods = compile(braces).expect("compile");
+    assert_e2e_wasm_and_native(&braces_mods, "42\n");
 }
 
 #[test]
