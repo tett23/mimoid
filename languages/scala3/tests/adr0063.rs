@@ -69,3 +69,39 @@ fn adr0063_i4_scala3_unknown_node_in_an_argument_list_is_unsupported_expression(
         .expect_err("an unknown node must not be skipped");
     assert_eq!(err, "M.scala:3:12: unsupported expression `Mystery`");
 }
+
+#[test]
+fn adr0063_i2_scala3_parameter_lists_of_a_def_in_another_file() {
+    let main = "object Main:
+  def main(args: Array[String]): Unit =
+    val g = A.f(1)
+    val h = g(2)
+    println(h(3))
+    val k = A.f(1)(2)
+    println(k(4))
+    println(A.f(4)(5)(6))
+";
+    let lib = "object A:
+  def f(x: Int)(y: Int)(z: Int): Int = x * 100 + y * 10 + z
+";
+    let mods = compile_program(
+        &FRONTEND,
+        &[(Path::new("Main.scala"), main), (Path::new("A.scala"), lib)],
+    )
+    .expect("compile");
+    assert_e2e_wasm_and_native(&mods, "123\n124\n456\n");
+}
+
+#[test]
+fn adr0063_i2_scala3_parameter_lists_of_a_local_def() {
+    let src = "object Main:
+  def main(args: Array[String]): Unit =
+    def l(a: Int)(b: Int)(c: Int): Int = a * 100 + b * 10 + c
+    val p = l(1)
+    val q = p(2)
+    println(q(3))
+    println(l(4)(5)(6))
+";
+    let mods = compile(src).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "123\n456\n");
+}
