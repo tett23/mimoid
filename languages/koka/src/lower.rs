@@ -179,15 +179,17 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     }
     for c in ctor_decls(root) {
         let (symbol, tag) = ctor_symbol(module, &c.name);
-        out.push(ExportedName {
-            name: c.name.clone(),
-            kind: NameKind::Constructor {
-                tag,
-                arity: c.fields.len(),
-            },
-            symbol,
-            public: c.public,
-        });
+        for name in std::iter::once(&c.name).chain(&c.alias) {
+            out.push(ExportedName {
+                name: name.clone(),
+                kind: NameKind::Constructor {
+                    tag,
+                    arity: c.fields.len(),
+                },
+                symbol: symbol.clone(),
+                public: c.public,
+            });
+        }
     }
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
@@ -741,6 +743,10 @@ impl LowerCtx {
                     (sym, tag)
                 }
             };
+            if let Some(alias) = &c.alias {
+                self.known_ctors
+                    .insert(alias.clone(), (sym.clone(), tag, arity));
+            }
             self.known_ctors.insert(c.name.clone(), (sym, tag, arity));
         }
         for td in top_decls(root) {
@@ -2052,6 +2058,7 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
     ) -> Result<FrontendExpr, String> {
         match v {
+            ImplicitVal::Unit => Ok(unit()),
             ImplicitVal::Local(name) => match env.get(name) {
                 Some(Binding::Val { var: v, .. }) => Ok(var(v)),
                 Some(Binding::MutCell { cell, .. }) => Ok(prim(PrimOp::RefGet, vec![var(cell)])),
@@ -2733,6 +2740,8 @@ pub(crate) struct CtorDecl<'a> {
     pub(crate) type_pub: bool,
     /// The only constructor of its type.
     pub(crate) single: bool,
+    /// Another name of the constructor: a `struct a-b` is constructed by `A-b` and `AB`.
+    pub(crate) alias: Option<String>,
 }
 
 /// The constructors of the `type` and `struct` declarations of a file. A `struct t` has one
@@ -2782,6 +2791,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                     type_params: type_params.clone(),
                     type_pub,
                     single,
+                    alias: None,
                 });
             }
         } else if let Some(sd) = tyd.child_rule("StructDecl") {
@@ -2789,7 +2799,13 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 continue;
             };
             let type_name = tid.collect_text().trim().to_owned();
-            // `yield-context` is constructed by `YieldContext`.
+            // `yield-context` is constructed by `YieldContext` (`std/core/hnd`) and by
+            // `Yield-context`.
+            let mut first = type_name.chars();
+            let dashed: String = first
+                .next()
+                .map(|c| c.to_uppercase().chain(first).collect())
+                .unwrap_or_default();
             let name: String = type_name
                 .split('-')
                 .map(|part| {
@@ -2800,6 +2816,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 })
                 .collect();
             let type_pub = is_pub(sd);
+            let alias = (dashed != name).then_some(dashed);
             out.push(CtorDecl {
                 name,
                 fields: fields(sd),
@@ -2808,6 +2825,7 @@ pub(crate) fn ctor_decls(root: &CstNode) -> Vec<CtorDecl<'_>> {
                 type_params: binders(sd),
                 type_pub,
                 single: true,
+                alias,
             });
         }
     }

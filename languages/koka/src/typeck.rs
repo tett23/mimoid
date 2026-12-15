@@ -53,6 +53,8 @@ pub(crate) enum Arg {
 /// A value the checker selected for an implicit parameter or a function name used as a value.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ImplicitVal {
+    /// No value (the `?hdiv` witness, ADR 0058).
+    Unit,
     /// A local binding of that name.
     Local(String),
     /// A top-level function; `args` are its parameters, where `Given(i)` is the `i`-th of the
@@ -613,6 +615,9 @@ fn ctor_types(root: &CstNode) -> BTreeMap<String, Ty> {
         } else {
             fun_ty(fields, result)
         };
+        if let Some(a) = &c.alias {
+            out.insert(a.clone(), t.clone());
+        }
         out.insert(c.name.clone(), t);
     }
     out
@@ -737,6 +742,8 @@ struct Checker<'a> {
     error: Option<String>,
     /// Check the bodies of the declared functions too (only the types are wanted otherwise).
     bodies: bool,
+    /// Record no error (an operator that selects no overload is a builtin operation).
+    quiet: bool,
 }
 
 /// Check a file. `lenient` ignores the errors (when only the types of the file are wanted).
@@ -776,6 +783,7 @@ pub(crate) fn check_with(
         plans: BTreeMap::new(),
         error: None,
         bodies,
+        quiet: false,
     };
     ck.check_all();
     if !lenient && let Some(e) = ck.error.take() {
@@ -829,6 +837,9 @@ pub(crate) fn type_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedNam
 
 impl<'a> Checker<'a> {
     fn fail(&mut self, msg: String) {
+        if self.quiet {
+            return;
+        }
         self.error.get_or_insert(msg);
     }
 
@@ -1309,6 +1320,11 @@ impl<'a> Checker<'a> {
             ));
             return None;
         }
+        // `?hdiv : hdiv<h,a,e>` of the references of `std/core/types` is a type-level witness
+        // that Koka ignores ("ignore ?hdiv"); no definition is passed.
+        if name == "hdiv" && matches!(self.s.apply(want).spine().0, Ty::Con(c) if c == "hdiv") {
+            return Some(ImplicitVal::Unit);
+        }
         self.function_value(node, name, want, env, depth)
     }
 
@@ -1754,7 +1770,19 @@ impl<'a> Checker<'a> {
         if overloadable && !(builtin(la.spine().0) && builtin(ra.spine().0)) {
             let name = format!("({op})");
             if let Found::Funcs(cands) = self.resolve(&name, env) {
-                return self.select_call(node, &name, &cands, &[(None, l), (None, r)], None, env);
+                let quiet = std::mem::replace(&mut self.quiet, true);
+                let t = self.select_call(
+                    node,
+                    &name,
+                    &cands,
+                    &[(None, l.clone()), (None, r.clone())],
+                    None,
+                    env,
+                );
+                self.quiet = quiet;
+                if self.plans.contains_key(&key(node)) {
+                    return t;
+                }
             }
         }
         combine_types(&mut self.s, l, op, r)
