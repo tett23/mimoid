@@ -225,12 +225,17 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表に無い `extern` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported extern `<名前>` `` のエラーになり、使わなければ下ろせる。
 入力のファイルの `extern` は、下ろせない宣言である。
-`std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろすので、`finally` の `fin` は例外で抜けるときには走らない。
+`std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
+`finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
+ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
-`int` は mimoid の 64 ビットの整数であり、64 ビットを超える整数のリテラルがあるときだけ正確な整数になる。
+`int` は常に mimoid の正確な整数（`ExactInt`）であり、上限は `2^4096` である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
+`int` の演算は、二つの値がともに即値なら 64 ビットの演算で、そうでなければ正確な整数の演算で計算する。
+`int` を `int64`、`int32`、`ssize_t`、`char` などに変える `extern` は、値を 64 ビットの範囲に丸めてから渡し、それらから `int` を返す `extern` の結果は正確な整数にする。
 `int` の `/` と `%` は、`std/core/int` の `(/)` と `(%)` と同じユークリッドの除算であり、0 での除算は商が 0、余りが割られる数になる。
 `int64` の演算は 64 ビットで、`int32` の演算は 32 ビットで折り返す。
-`float64` の `show` は、整数の値を整数として、ほかの値を有効数字 15 桁までの固定小数点で示す。
+`float64` の `show-fixedx` と `show-expx` は、koka-lang/koka `6ae3355` の `kk_double_show_fixed` と `kk_double_show_exp` と同じ文字列を返す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
+精度が負のときは、読み戻すと元の値になる最短の指数表記の桁を使い、値の 2 進の正確な値を正確な整数で偶数への丸めをする。
 
 最上位の `val x = e` は、引数を持たない関数 `x` として名前を持つ。
 入口（`main`）を持つプログラムでは、入口が `main` の前に、入力の全ての `val` と、プログラムが読むライブラリの `val` の右辺を、モジュールの依存の順と宣言の順に、ちょうど一度だけ評価する。

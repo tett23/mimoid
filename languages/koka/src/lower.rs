@@ -24,6 +24,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+use crate::exact;
 use crate::externs;
 use crate::stdlib::{self, LibModule};
 use crate::typeck::{self, Arg, ImplicitVal, Plan};
@@ -875,6 +876,23 @@ impl LowerCtx {
     fn lower_def(&mut self, d: &TopDef<'_>, sym: &str) -> Result<(), String> {
         match &d.kind {
             DefKind::Fun(fd) => {
+                let full = format!("{}/{}", self.scope.module.0.join("/"), d.key);
+                if sym == d.sym
+                    && let Some(build) = externs::replaced(&full)
+                {
+                    // A definition replaced by mimoid operations (`finally`, ADR 0065).
+                    let arity = fd
+                        .child_rule("FunDef")
+                        .and_then(|f| f.child_rule("Parameters"))
+                        .map_or(0, |p| p.child_rules("Parameter").len());
+                    let params: Vec<String> = (0..arity)
+                        .map(|i| self.fresh.fresh(&format!("_r{i}")))
+                        .collect();
+                    let args: Vec<FrontendExpr> = params.iter().map(var).collect();
+                    let body = build(&mut self.fresh, &args);
+                    self.funcs.push(simple_fn(sym, true, params, body));
+                    return Ok(());
+                }
                 if sym == d.sym {
                     return self.lower_top_fun(fd, sym, false);
                 }
@@ -924,8 +942,32 @@ impl LowerCtx {
                 let params: Vec<String> = (0..extern_arity(ed))
                     .map(|i| self.fresh.fresh(&format!("_e{i}")))
                     .collect();
-                let args: Vec<FrontendExpr> = params.iter().map(var).collect();
-                let body = build(&mut self.fresh, &args);
+                // An entry on 64-bit integers gets the `int` parameters as 64-bit integers, and
+                // its `int` result is made exact (ADR 0065).
+                let (ptys, rty) = typeck::extern_signature(ed);
+                let exact_ints = externs::takes_exact_ints(&full);
+                let is_int = |t: &Ty| matches!(t, Ty::Con(c) if c == "int");
+                let mut raws = Vec::new();
+                let args: Vec<FrontendExpr> = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        if !exact_ints && ptys.get(i).is_some_and(is_int) {
+                            let u = self.fresh.fresh("_u");
+                            raws.push((u.clone(), exact::untag(&mut self.fresh, var(p))));
+                            var(u)
+                        } else {
+                            var(p)
+                        }
+                    })
+                    .collect();
+                let mut body = build(&mut self.fresh, &args);
+                if !exact_ints && is_int(&rty) {
+                    body = exact::tag(&mut self.fresh, body);
+                }
+                for (u, e) in raws.into_iter().rev() {
+                    body = let_in(u, e, body);
+                }
                 self.funcs.push(simple_fn(sym, true, params, body));
                 Ok(())
             }
@@ -1495,7 +1537,8 @@ impl LowerCtx {
             return Ok(body);
         };
         let ops = handler_n.find_all("HandlerOp");
-        let mut exn_handler: Option<FrontendExpr> = None;
+        // The exception clause and the variable its parameter (`exn`) is bound to (ADR 0065).
+        let mut exn_handler: Option<(Option<String>, FrontendExpr)> = None;
         let mut eff_handlers = Vec::new();
         let mut ret_opt = None;
 
@@ -1564,7 +1607,7 @@ impl LowerCtx {
             };
 
             if op_name == "throw-exn" || sort_txt.contains("final") {
-                exn_handler = Some(raw_body);
+                exn_handler = Some((params.first().cloned(), raw_body));
             } else if sort_txt.trim() == "fun" || sort_txt.trim().is_empty() {
                 eff_handlers.push(FrontendHandler {
                     op: self.op_label(&op_name),
@@ -1596,8 +1639,8 @@ impl LowerCtx {
         if !eff_handlers.is_empty() {
             res = handle_expr(res, eff_handlers, ret_opt);
         }
-        if let Some(eh) = exn_handler {
-            let ex_v = self.fresh.fresh("_ex");
+        if let Some((pv, eh)) = exn_handler {
+            let ex_v = pv.unwrap_or_else(|| self.fresh.fresh("_ex"));
             res = try_catch(res, ex_v, eh);
         }
         Ok(TypedExpr { expr: res, ..body })
@@ -1788,26 +1831,27 @@ impl LowerCtx {
                 rhs_first
             } else {
                 let mut pairs = Vec::with_capacity(ops.len() - 1);
-                for (op_n, rhs_n) in ops[1..].iter().zip(pres[2..].iter()) {
+                for (k, (op_n, rhs_n)) in ops[1..].iter().zip(pres[2..].iter()).enumerate() {
                     let r = self.lower_prefix_expr(rhs_n, is_ntl, env, scope)?;
-                    pairs.push((op_n.collect_text().trim().to_owned(), r));
+                    pairs.push((op_key(op_n.collect_text().trim(), k + 1), r));
                 }
+                let mut err = None;
                 let mut pos = 0;
-                fold_infix(
+                let out = fold_infix(
                     rhs_first,
                     &pairs,
                     1,
                     &mut pos,
-                    &|op| match op {
-                        "||" => (1, false),
-                        "&&" => (2, false),
-                        "==" | "!=" | "<" | "<=" | ">" | ">=" => (4, false),
-                        "+" | "-" | "++" => (6, false),
-                        "*" | "/" | "%" => (7, false),
-                        _ => (5, false),
+                    &|op| op_prec(op_of_key(op).0),
+                    &mut |l, op, r| {
+                        let (o, i) = op_of_key(op);
+                        self.combine_op(ops[i], o, l, r, &mut err)
                     },
-                    &mut combine_koka_op,
-                )
+                );
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                out
             };
             return self.lower_assign(pres[0], is_ntl, rhs, env, scope);
         }
@@ -1831,18 +1875,48 @@ impl LowerCtx {
             &|op| op_prec(op_of_key(op).0),
             &mut |l, op, r| {
                 let (o, i) = op_of_key(op);
-                match self.plans.get(&typeck::key(ops[i])) {
-                    Some(Plan::Call { sym, ret, .. }) => {
-                        if let Err(e) = self.check_extern(ops[i], sym) {
-                            err.get_or_insert(e);
-                        }
-                        typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
-                    }
-                    _ => combine_koka_op(l, o, r),
-                }
+                self.combine_op(ops[i], o, l, r, &mut err)
             },
         );
         err.map_or(Ok(out), Err)
+    }
+
+    /// A binary operator: the overload the type checker selected (`int64`, ADR 0058), the
+    /// operation of mimoid on `float64`, `bool`, `char` and `string`, or otherwise the exact
+    /// operation on `int` of `std/core/int` (ADR 0065).
+    fn combine_op(
+        &self,
+        node: &CstNode,
+        op: &str,
+        l: TypedExpr,
+        r: TypedExpr,
+        err: &mut Option<String>,
+    ) -> TypedExpr {
+        match self.plans.get(&typeck::key(node)) {
+            Some(Plan::Call { sym, ret, .. }) => {
+                if let Err(e) = self.check_extern(node, sym) {
+                    err.get_or_insert(e);
+                }
+                typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
+            }
+            Some(Plan::RawOp) => combine_koka_op(l, op, r),
+            _ if l.is_float || r.is_float => combine_koka_op(l, op, r),
+            _ => {
+                let name = match op {
+                    "+" => "int-add",
+                    "-" => "int-sub",
+                    "*" => "(*)",
+                    "==" => "(==)",
+                    "!=" => "(!=)",
+                    "<" => "(<)",
+                    "<=" => "(<=)",
+                    ">" => "(>)",
+                    ">=" => "(>=)",
+                    _ => return combine_koka_op(l, op, r),
+                };
+                int_op(name, l.expr, r.expr)
+            }
+        }
     }
 
     fn lower_assign(
@@ -1881,6 +1955,8 @@ impl LowerCtx {
             {
                 let arr_t = self.lower_atom(atom, env, scope)?;
                 let idx = self.lower_expr(idx_e, env, scope)?.expr;
+                // The index is an `int`: an exact integer (ADR 0065).
+                let idx = exact::untag(&mut self.fresh, idx);
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArraySet,
                     vec![arr_t.expr, idx, rhs.expr],
@@ -1970,6 +2046,8 @@ impl LowerCtx {
                 "Indexer" => {
                     if let Some(e) = s.child_rule("Expr") {
                         let idx = self.lower_expr(e, env, scope)?.expr;
+                        // The index is an `int`: an exact integer (ADR 0065).
+                        let idx = exact::untag(&mut self.fresh, idx);
                         let is_arr = cur.is_array;
                         let elem_flt = cur.elem_float;
                         cur = TypedExpr {
@@ -2268,7 +2346,7 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(self.lower_implicit(ic, &v, env)?));
                 }
                 Some(Plan::Call { .. }) => return self.lower_koka_call(ic, &raw, Vec::new(), env),
-                Some(Plan::Deref) | None => {}
+                Some(Plan::Deref | Plan::RawOp) | None => {}
             }
             return match self.resolve(ic, &raw, env)? {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
@@ -2635,15 +2713,16 @@ fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
             Some(h) => (h, 16),
             None => (clean.as_str(), 10),
         };
+        // A Koka `int` is an exact integer (ADR 0065).
         if let Ok(v) = i64::from_str_radix(digits, radix) {
-            return Ok(TypedExpr::scalar(int(v)));
+            return Ok(TypedExpr::scalar(exact::lit(i128::from(v))));
         }
-        // An integer beyond 64 bits (ADR 0058 `I2`).
-        let words = big_words(digits, radix).ok_or_else(|| format!("bad int '{clean}'"))?;
-        return Ok(TypedExpr::scalar(FrontendExpr::BigIntLit {
-            neg: false,
-            words,
-        }));
+        let (neg, mag) = match digits.strip_prefix('-') {
+            Some(m) => (true, m),
+            None => (false, digits),
+        };
+        let words = big_words(mag, radix).ok_or_else(|| format!("bad int '{clean}'"))?;
+        return Ok(TypedExpr::scalar(exact::lit_words(neg, words)));
     }
     if let Some(tok) = find_token_kind(lit, "CharLit") {
         let inner = tok
