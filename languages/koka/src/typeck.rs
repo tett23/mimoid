@@ -79,6 +79,9 @@ pub(crate) enum Plan {
     Value(ImplicitVal),
     /// `!r` of a reference or a local variable: read it (ADR 0058).
     Deref,
+    /// A builtin operator on `float64`, `bool`, `char` or `string`: the operation of mimoid
+    /// on the raw values. A builtin operator without a plan is on `int` (ADR 0065).
+    RawOp,
 }
 
 /// One definition a name may refer to.
@@ -223,6 +226,28 @@ fn extern_type(ed: &CstNode) -> Ty {
         .unwrap_or_default();
     let ret = et.child_rule("TResult").map_or(Ty::Undetermined, read_type);
     fun_ty(params, ret)
+}
+
+/// The parameter types and the result type of an `extern` (ADR 0065).
+pub(crate) fn extern_signature(ed: &CstNode) -> (Vec<Ty>, Ty) {
+    let t = extern_type(ed);
+    let (head, args) = t.spine();
+    match head {
+        Ty::Con(c) if c.starts_with("->") && !args.is_empty() => {
+            let mut ts: Vec<Ty> = args.into_iter().cloned().collect();
+            let ret = ts.pop().unwrap_or(Ty::Undetermined);
+            // An implicit or optional parameter is its marker applied to the type.
+            let params = ts
+                .into_iter()
+                .map(|p| match p {
+                    Ty::App(m, inner) if matches!(&*m, Ty::Con(n) if n.starts_with('?')) => *inner,
+                    other => other,
+                })
+                .collect();
+            (params, ret)
+        }
+        _ => (Vec::new(), t.clone()),
+    }
 }
 
 /// The type of a field accessor `type/field` of a type with one constructor (ADR 0058).
@@ -1729,6 +1754,30 @@ impl<'a> Checker<'a> {
             .map(|p| self.prefix(p, is_ntl, env, None))
             .collect();
         if ops[0].collect_text().trim() == ":=" {
+            // The operators of the right-hand side get their plans too (ADR 0065).
+            if ops.len() > 1 {
+                let mut it = tys.into_iter().skip(1);
+                if let Some(first) = it.next() {
+                    let pairs: Vec<(String, Ty)> = ops[1..]
+                        .iter()
+                        .enumerate()
+                        .map(|(i, o)| op_key(o.collect_text().trim(), i + 1))
+                        .zip(it)
+                        .collect();
+                    let mut pos = 0;
+                    fold_infix(
+                        first,
+                        &pairs,
+                        1,
+                        &mut pos,
+                        &|op| op_prec(op_of_key(op).0),
+                        &mut |l, op, r| {
+                            let (o, i) = op_of_key(op);
+                            self.binary(ops[i], o, l, r, env)
+                        },
+                    );
+                }
+            }
             return unit_ty();
         }
         let mut it = tys.into_iter();
@@ -1785,6 +1834,10 @@ impl<'a> Checker<'a> {
                     return t;
                 }
             }
+        }
+        let raw = |t: &Ty| matches!(t.spine().0, Ty::Con(c) if matches!(c.as_str(), "float64" | "bool" | "char" | "string"));
+        if raw(&la) || raw(&ra) {
+            self.plans.insert(key(node), Plan::RawOp);
         }
         combine_types(&mut self.s, l, op, r)
     }

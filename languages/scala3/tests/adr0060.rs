@@ -75,8 +75,8 @@ fn adr0060_i1_scala3_block_argument_on_the_next_line_in_parentheses() {
         "g(1,\n      h (2, 3)\n      { 4 }))",
         "g(1, h (2, 3){ 4 }))",
     );
-    parse(src).expect("parse");
-    assert_eq!(compile(src), compile(&one_line));
+    // ADR 0063 (A3): both forms print the value of the call, not only the same IR.
+    assert_prints_like(src, &one_line, "11\n");
 }
 
 #[test]

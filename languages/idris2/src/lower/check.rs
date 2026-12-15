@@ -15,6 +15,7 @@ use mimoid_lang_common::types::{
     Constraint, Dict, ResolveError, Subst, Ty, resolve_in, resolve_named, unify,
 };
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// What the lowering does at a node, keyed by the node's start offset.
@@ -142,14 +143,36 @@ impl Tc {
     /// Instantiate a declared type: its free variables and leading implicit binders become
     /// fresh metavariables.
     fn instantiate(&mut self, f: &FnType) -> (Ty, Vec<Constraint>) {
-        let mut vars = Vec::new();
-        f.ty.free_vars(&mut vars);
+        self.instantiate_keeping(f, &[])
+    }
+
+    /// `instantiate`, keeping the variables `keep` as they are. A binder whose name a
+    /// constraint mentions (`(0 t : Type)` with `Show t`, ADR 0062) is instantiated like a
+    /// free variable, so that the constraint follows the argument's type.
+    fn instantiate_keeping(&mut self, f: &FnType, keep: &[String]) -> (Ty, Vec<Constraint>) {
+        let mut cvars = Vec::new();
         for c in &f.constraints {
             for a in &c.args {
-                a.free_vars(&mut vars);
+                a.free_vars(&mut cvars);
             }
         }
-        let map: BTreeMap<String, Ty> = vars.into_iter().map(|v| (v, self.s.fresh())).collect();
+        let fty = unbind(&f.ty, &cvars);
+        let mut vars = Vec::new();
+        fty.free_vars(&mut vars);
+        for v in cvars {
+            if !vars.contains(&v) {
+                vars.push(v);
+            }
+        }
+        let f = &FnType {
+            ty: fty,
+            constraints: f.constraints.clone(),
+        };
+        let map: BTreeMap<String, Ty> = vars
+            .into_iter()
+            .filter(|v| !keep.contains(v))
+            .map(|v| (v, self.s.fresh()))
+            .collect();
         let ty = self.skip_implicits(f.ty.subst_vars(&map));
         let cs = f
             .constraints
@@ -206,6 +229,180 @@ impl Tc {
             _ => (Ty::Undetermined, Ty::Undetermined),
         }
     }
+}
+
+/// The head types of an implementation with its variables replaced by fresh
+/// metavariables of `s`.
+fn freshen(s: &mut Subst, head: &[Ty]) -> Vec<Ty> {
+    let mut vars = Vec::new();
+    for h in head {
+        h.free_vars(&mut vars);
+    }
+    let map: BTreeMap<String, Ty> = vars.into_iter().map(|v| (v, s.fresh())).collect();
+    head.iter().map(|h| h.subst_vars(&map)).collect()
+}
+
+/// Determining parameters (ADR 0062 `I5`, `I6`): a pending constraint of an interface with
+/// determining parameters chooses its implementation by the types at those positions only,
+/// and takes the types at the other positions from it. A given constraint with the same
+/// types there is chosen first. Two implementations that fit are ambiguous where the
+/// constraint is used.
+fn improve_determining(tc: &mut Tc) -> Result<(), String> {
+    let t = tc.t.clone();
+    let items: Vec<((usize, usize), Constraint)> = tc
+        .pending
+        .iter()
+        .flat_map(|p| match p {
+            Pending::Method {
+                pos,
+                iface,
+                args,
+                named: None,
+                ..
+            } => vec![(
+                *pos,
+                Constraint {
+                    iface: iface.clone(),
+                    args: args.clone(),
+                },
+            )],
+            Pending::Call {
+                pos,
+                constraints,
+                named,
+                ..
+            } => constraints
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| named.get(*i).cloned().flatten().is_none())
+                .map(|(_, c)| (*pos, c.clone()))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    for (pos, c) in items {
+        let Some(info) = t.ifaces.get(&c.iface) else {
+            continue;
+        };
+        let det: BTreeSet<usize> = info.determining.iter().copied().collect();
+        if det.is_empty() {
+            continue;
+        }
+        let args: Vec<Ty> = c.args.iter().map(|a| tc.s.apply(a)).collect();
+        let det_args: Vec<&Ty> = args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| det.contains(i))
+            .map(|(_, a)| a)
+            .collect();
+        if det_args.len() != det.len()
+            || det_args
+                .iter()
+                .any(|a| a.has_metas() || a.has_undetermined())
+        {
+            continue;
+        }
+        let given = tc
+            .givens
+            .iter()
+            .find(|g| {
+                g.iface == c.iface
+                    && det
+                        .iter()
+                        .all(|&i| g.args.get(i).map(|x| tc.s.apply(x)).as_ref() == args.get(i))
+            })
+            .cloned();
+        if let Some(g) = given {
+            for (a, b) in args.iter().zip(&g.args) {
+                let _ = unify(&mut tc.s, a, b);
+            }
+            continue;
+        }
+        let fits: Vec<_> = t
+            .instances
+            .iter()
+            .filter(|i| i.named.is_none() && i.iface == c.iface)
+            .filter(|i| {
+                let mut s2 = tc.s.clone();
+                let head = freshen(&mut s2, &i.head);
+                head.len() == args.len()
+                    && det
+                        .iter()
+                        .all(|&k| unify(&mut s2, &head[k], &args[k]).is_ok())
+            })
+            .collect();
+        match fits.as_slice() {
+            [] => {}
+            [one] => {
+                let head = freshen(&mut tc.s, &one.head);
+                for (h, a) in head.iter().zip(&args) {
+                    let _ = unify(&mut tc.s, h, a);
+                }
+            }
+            _ => {
+                let short = c.iface.rsplit('.').next().unwrap_or(&c.iface);
+                let tys: Vec<String> = det_args.iter().map(ToString::to_string).collect();
+                return Err(format!(
+                    "{}:{}: ambiguous implementation of `{short}` for `{}`",
+                    pos.0,
+                    pos.1,
+                    tys.join(" ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `ty` with the binders named in `names` made anonymous.
+fn unbind(ty: &Ty, names: &[String]) -> Ty {
+    match ty {
+        Ty::Pi {
+            name,
+            implicit,
+            quantity,
+            dom,
+            cod,
+        } => Ty::Pi {
+            name: name.clone().filter(|n| !names.contains(n)),
+            implicit: *implicit,
+            quantity: *quantity,
+            dom: Box::new(unbind(dom, names)),
+            cod: Box::new(unbind(cod, names)),
+        },
+        other => other.clone(),
+    }
+}
+
+/// `f` without the leading binders that hold the first `k` explicit arguments, and the
+/// names those binders bound.
+fn drop_explicit(f: &FnType, k: usize) -> (FnType, Vec<String>) {
+    let mut ty = f.ty.clone();
+    let mut names = Vec::new();
+    let mut left = k;
+    while left > 0 {
+        let Ty::Pi {
+            name,
+            implicit,
+            cod,
+            ..
+        } = ty
+        else {
+            break;
+        };
+        names.extend(name);
+        if !implicit {
+            left -= 1;
+        }
+        ty = *cod;
+    }
+    (
+        FnType {
+            ty,
+            constraints: f.constraints.clone(),
+        },
+        names,
+    )
 }
 
 fn pos(n: &CstNode) -> (usize, usize) {
@@ -271,7 +468,8 @@ impl LowerCtx {
                         break;
                     }
                 }
-                let fty = t.fn_types.get(&qualified_symbol(ns, &head)).cloned();
+                let sym = qualified_symbol(ns, &head);
+                let fty = t.fn_types.get(&sym).cloned();
                 let is_type_def = t.type_defs.contains_key(&(ns.clone(), head.clone()));
                 if !is_type_def {
                     let givens = fty
@@ -279,11 +477,15 @@ impl LowerCtx {
                         .map(|f| f.constraints.clone())
                         .unwrap_or_default();
                     let mut tc = Tc::new(t.clone(), givens);
-                    let ty = fty.map(|f| f.ty);
-                    for c in &group {
-                        self.tc_clause(&mut tc, c, ty.clone(), &Env::new())?;
-                    }
-                    self.tc_finish(&mut tc, &mut decisions)?;
+                    // The block parameters are in scope in the clauses (ADR 0062).
+                    self.enter_blocks(&sym);
+                    let (ty, env) = block_scope(fty.map(|f| f.ty), &self.cur_params());
+                    let checked: Result<(), String> = group
+                        .iter()
+                        .try_for_each(|c| self.tc_clause(&mut tc, c, ty.clone(), &env))
+                        .and_then(|()| self.tc_finish(&mut tc, &mut decisions));
+                    self.cur_blocks.clear();
+                    checked?;
                 }
                 continue;
             }
@@ -424,6 +626,7 @@ impl LowerCtx {
                 let _ = unify(&mut tc.s, &Ty::Meta(m), &int());
             }
         }
+        improve_determining(tc)?;
         let pending = std::mem::take(&mut tc.pending);
         for p in &pending {
             if matches!(p, Pending::Field { .. } | Pending::Update { .. }) {
@@ -1536,7 +1739,11 @@ impl LowerCtx {
         Ok(match r {
             Resolved::Fn { sym, .. } => match tc.t.fn_types.get(&sym).cloned() {
                 Some(f) => {
-                    let (ty, cs) = tc.instantiate(&f);
+                    // Inside a `parameters` block, the block parameters are already passed
+                    // and stay the caller's (ADR 0062).
+                    let k = self.shared_params(&sym).len();
+                    let (f, keep) = drop_explicit(&f, k);
+                    let (ty, cs) = tc.instantiate_keeping(&f, &keep);
                     if !cs.is_empty() {
                         tc.pending.push(Pending::Call {
                             key: key(nm),
@@ -1566,6 +1773,39 @@ impl LowerCtx {
             Resolved::Local(_) => Ty::Undetermined,
         })
     }
+}
+
+/// The declared type of a definition in `parameters` blocks without the binders of the
+/// block parameters `params`, which are bound in the returned environment instead.
+fn block_scope(ty: Option<Ty>, params: &[String]) -> (Option<Ty>, Env) {
+    let mut env = Env::new();
+    let Some(mut cur) = ty else {
+        for p in params {
+            env.insert(p.clone(), Local::Mono(Ty::Undetermined));
+        }
+        return (None, env);
+    };
+    let mut left = params.len();
+    while left > 0 {
+        let Ty::Pi {
+            name,
+            implicit,
+            dom,
+            cod,
+            ..
+        } = cur
+        else {
+            break;
+        };
+        if !implicit {
+            if let Some(n) = name {
+                env.insert(n, Local::Mono(*dom));
+            }
+            left -= 1;
+        }
+        cur = *cod;
+    }
+    (Some(cur), env)
 }
 
 /// Bind every lowercase name in a pattern that the checker does not model.

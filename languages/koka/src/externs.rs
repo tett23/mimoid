@@ -6,10 +6,12 @@
 //! (`c "kk_integer_add"`). An `extern` without an entry is an `unsupported extern` where it is
 //! called (`I3`). The comment of each group names the C functions it follows.
 
+use crate::exact::{self, Want};
+use crate::fshow;
 use mimoid::frontend_ir::{FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
     Fresh, bool_lit, float_lit, if_else, int, let_in, make_con, prim, rt_println, rt_putstr,
-    str_lit, throw_expr, unit, var, while_loop,
+    str_lit, throw_expr, try_catch, unit, var, while_loop,
 };
 
 /// Builds the body of an `extern` from its parameters.
@@ -26,40 +28,40 @@ pub(crate) fn is_tabled(full: &str) -> bool {
     lookup(full).is_some()
 }
 
-fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
+pub(crate) fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
     args.get(i).cloned().unwrap_or_else(unit)
 }
 
-fn p1(op: PrimOp, x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn p1(op: PrimOp, x: FrontendExpr) -> FrontendExpr {
     prim(op, vec![x])
 }
 
-fn p2(op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+pub(crate) fn p2(op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     prim(op, vec![x, y])
 }
 
-fn not(x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn not(x: FrontendExpr) -> FrontendExpr {
     if_else(x, bool_lit(false), bool_lit(true))
 }
 
-fn and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+pub(crate) fn and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if_else(x, y, bool_lit(false))
 }
 
-fn or(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+pub(crate) fn or(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     if_else(x, bool_lit(true), y)
 }
 
-fn get(cell: &str) -> FrontendExpr {
+pub(crate) fn get(cell: &str) -> FrontendExpr {
     p1(PrimOp::RefGet, var(cell))
 }
 
-fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
+pub(crate) fn set(cell: &str, v: FrontendExpr) -> FrontendExpr {
     p2(PrimOp::RefSet, var(cell), v)
 }
 
 /// `e1; e2; ...; last`.
-fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
+pub(crate) fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr {
     es.into_iter().rev().fold(last, |acc, e| {
         let n = f.fresh("_s");
         let_in(n, e, acc)
@@ -67,7 +69,7 @@ fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> FrontendExpr
 }
 
 /// Bind `e` to a fresh name and build the body from it.
-fn bind(
+pub(crate) fn bind(
     f: &mut Fresh,
     e: FrontendExpr,
     body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
@@ -78,7 +80,7 @@ fn bind(
 }
 
 /// A fresh mutable cell with `init`.
-fn cell(
+pub(crate) fn cell(
     f: &mut Fresh,
     init: FrontendExpr,
     body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
@@ -86,7 +88,7 @@ fn cell(
     bind(f, p1(PrimOp::RefNew, init), body)
 }
 
-fn tuple2(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+pub(crate) fn tuple2(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     make_con(TAG_TUPLE2, "_Tuple2", vec![x, y])
 }
 
@@ -98,11 +100,11 @@ fn nothing() -> FrontendExpr {
     make_con(TAG_NONE, "Nothing", Vec::new())
 }
 
-fn cons(x: FrontendExpr, xs: FrontendExpr) -> FrontendExpr {
+pub(crate) fn cons(x: FrontendExpr, xs: FrontendExpr) -> FrontendExpr {
     make_con(TAG_CONS, "Cons", vec![x, xs])
 }
 
-fn nil() -> FrontendExpr {
+pub(crate) fn nil() -> FrontendExpr {
     make_con(TAG_NIL, "Nil", Vec::new())
 }
 
@@ -145,7 +147,12 @@ fn clamp_bits(f: &mut Fresh, x: FrontendExpr, bits: u32) -> FrontendExpr {
 
 /// Euclidean division and modulus (`kk_integer_div`, `kk_integer_mod`): the remainder is never
 /// negative, and division by zero is zero (with the remainder the dividend).
-fn euclid(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want_div: bool) -> FrontendExpr {
+pub(crate) fn euclid(
+    f: &mut Fresh,
+    x: FrontendExpr,
+    y: FrontendExpr,
+    want_div: bool,
+) -> FrontendExpr {
     bind(f, x, |f, x| {
         bind(f, y, |f, y| {
             let zero = if want_div { int(0) } else { var(x) };
@@ -182,62 +189,8 @@ fn euclid(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want_div: bool) -> Fr
     })
 }
 
-fn abs_int(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    bind(f, x, |_, v| {
-        if_else(
-            p2(PrimOp::Lt, var(v), int(0)),
-            p1(PrimOp::Neg, var(v)),
-            var(v),
-        )
-    })
-}
-
-/// `kk_integer_pow`: `i` to the power `exp`; a negative exponent gives zero (one for `i == 1`).
-fn pow_int(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
-    bind(f, i, |f, b| {
-        bind(f, e, |f, e| {
-            cell(f, int(1), |f, r| {
-                cell(f, var(e), |f, k| {
-                    let lp = while_loop(
-                        p2(PrimOp::Gt, get(k), int(0)),
-                        seq(
-                            f,
-                            vec![set(r, p2(PrimOp::Mul, get(r), var(b)))],
-                            set(k, p2(PrimOp::Sub, get(k), int(1))),
-                        ),
-                    );
-                    let neg = if_else(p2(PrimOp::Eq, var(b), int(1)), int(1), int(0));
-                    if_else(
-                        p2(PrimOp::Lt, var(e), int(0)),
-                        neg,
-                        seq(f, vec![lp], get(r)),
-                    )
-                })
-            })
-        })
-    })
-}
-
-/// `kk_integer_count_digits`: the number of decimal digits of `|i|` (one for zero).
-fn count_digits(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    let ax = abs_int(f, x);
-    cell(f, ax, |f, v| {
-        cell(f, int(1), |f, n| {
-            let lp = while_loop(
-                p2(PrimOp::Ge, get(v), int(10)),
-                seq(
-                    f,
-                    vec![set(v, p2(PrimOp::Div, get(v), int(10)))],
-                    set(n, p2(PrimOp::Add, get(n), int(1))),
-                ),
-            );
-            seq(f, vec![lp], get(n))
-        })
-    })
-}
-
 /// `kk_integer_ctz`: the number of trailing decimal zeros (zero for zero).
-fn trailing_zeros(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn trailing_zeros(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     cell(f, x, |f, v| {
         cell(f, int(0), |f, n| {
             let lp = while_loop(
@@ -292,7 +245,7 @@ fn ceil_f(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
 }
 
 /// `kk_double_round_even`: round to the nearest integer, ties to even.
-fn round_even(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn round_even(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     bind(f, x, |f, x| {
         let fl = floor_f(f, p2(PrimOp::FAdd, var(x), float_lit(0.5)));
         bind(f, fl, |_, r| {
@@ -315,7 +268,7 @@ fn round_even(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
-fn is_nan(x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn is_nan(x: FrontendExpr) -> FrontendExpr {
     p2(PrimOp::FNe, x.clone(), x)
 }
 
@@ -328,7 +281,7 @@ fn is_inf(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
 }
 
 /// Finite: `x - x` is zero (it is `NaN` for the infinities and `NaN`).
-fn is_finite(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+pub(crate) fn is_finite(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     bind(f, x, |_, v| {
         p2(
             PrimOp::FEq,
@@ -338,84 +291,8 @@ fn is_finite(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
-/// `kk_double_show_fixed` with a negative precision for the finite numbers whose shortest
-/// representation has at most 15 significant digits: the integral numbers below `1e15` as
-/// integers, others rounded to 15 significant digits without trailing zeros.
-fn show_fixed(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
-    bind(f, d, |f, d| {
-        let neg = p2(PrimOp::FLt, var(d), float_lit(0.0));
-        let ad = if_else(neg.clone(), p1(PrimOp::FNeg, var(d)), var(d));
-        bind(f, ad, |f, ad| {
-            // The number of fraction digits: 15 minus the integral digits, at least zero.
-            let ip = p1(PrimOp::FloatToInt, var(ad));
-            bind(f, ip, |f, ip| {
-                let digits = count_digits(f, var(ip));
-                bind(f, digits, |f, nd| {
-                    cell(f, p2(PrimOp::Sub, int(15), var(nd)), |f, fd| {
-                        let clamp0 = if_else(p2(PrimOp::Lt, get(fd), int(0)), int(0), get(fd));
-                        bind(f, clamp0, |f, k| {
-                            // scaled = round(ad * 10^k) as an integer
-                            let p10 = pow_int(f, int(10), var(k));
-                            bind(f, p10, |f, p10| {
-                                let scaled =
-                                    p2(PrimOp::FMul, var(ad), p1(PrimOp::IntToFloat, var(p10)));
-                                let r = round_even(f, scaled);
-                                bind(f, p1(PrimOp::FloatToInt, r), |f, n| {
-                                    let int_part = p2(PrimOp::Div, var(n), var(p10));
-                                    let frac = p2(PrimOp::Mod, var(n), var(p10));
-                                    cell(f, frac, |f, fr| {
-                                        cell(f, var(k), |f, kk| {
-                                            // drop trailing zeros of the fraction
-                                            let lp = while_loop(
-                                                and(
-                                                    p2(PrimOp::Gt, get(kk), int(0)),
-                                                    p2(
-                                                        PrimOp::Eq,
-                                                        p2(PrimOp::Mod, get(fr), int(10)),
-                                                        int(0),
-                                                    ),
-                                                ),
-                                                seq(
-                                                    f,
-                                                    vec![set(
-                                                        fr,
-                                                        p2(PrimOp::Div, get(fr), int(10)),
-                                                    )],
-                                                    set(kk, p2(PrimOp::Sub, get(kk), int(1))),
-                                                ),
-                                            );
-                                            let fr_s = p1(PrimOp::IntToStr, get(fr));
-                                            let pad = pad_left_zeros(f, fr_s, get(kk));
-                                            let sign = if_else(neg, str_lit("-"), str_lit(""));
-                                            let whole = p2(
-                                                PrimOp::Append,
-                                                sign,
-                                                p1(PrimOp::IntToStr, int_part),
-                                            );
-                                            let text = if_else(
-                                                p2(PrimOp::Eq, get(kk), int(0)),
-                                                whole.clone(),
-                                                p2(
-                                                    PrimOp::Append,
-                                                    p2(PrimOp::Append, whole, str_lit(".")),
-                                                    pad,
-                                                ),
-                                            );
-                                            seq(f, vec![lp], text)
-                                        })
-                                    })
-                                })
-                            })
-                        })
-                    })
-                })
-            })
-        })
-    })
-}
-
 /// `s` padded on the left with zeros to `width` bytes.
-fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr) -> FrontendExpr {
+pub(crate) fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr) -> FrontendExpr {
     cell(f, s, |f, c| {
         let lp = while_loop(
             p2(PrimOp::Lt, p1(PrimOp::StrLen, get(c)), width),
@@ -427,7 +304,7 @@ fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr) -> Fronte
 
 // ---- strings ------------------------------------------------------------------------
 
-fn byte_at(s: &str, i: FrontendExpr) -> FrontendExpr {
+pub(crate) fn byte_at(s: &str, i: FrontendExpr) -> FrontendExpr {
     p2(PrimOp::StrByteAt, var(s), i)
 }
 
@@ -801,8 +678,11 @@ fn sslice_sym() -> String {
     )
 }
 
-fn sslice(s: FrontendExpr, start: FrontendExpr, len: FrontendExpr) -> FrontendExpr {
+/// `Sslice(s, start, len)` from 64-bit `start` and `len`: the fields are Koka `int`s.
+fn sslice(f: &mut Fresh, s: FrontendExpr, start: FrontendExpr, len: FrontendExpr) -> FrontendExpr {
     let sym = sslice_sym();
+    let start = exact::tag(f, start);
+    let len = exact::tag(f, len);
     make_con(
         mimoid_lang_common::ir::ctor_hash(&sym),
         sym,
@@ -818,13 +698,18 @@ fn with_slice(
 ) -> FrontendExpr {
     let sym = sslice_sym();
     let (s, st, ln) = (f.fresh("_ss"), f.fresh("_st"), f.fresh("_ln"));
+    let (est, eln) = (f.fresh("_est"), f.fresh("_eln"));
     let b = body(f, &s, &st, &ln);
+    // The fields are Koka `int`s: the body gets their 64-bit integers.
+    let ust = exact::untag(f, var(&est));
+    let uln = exact::untag(f, var(&eln));
+    let b = let_in(st, ust, let_in(ln, uln, b));
     mimoid_lang_common::ir::case_expr(
         sl,
         vec![mimoid::frontend_ir::FrontendAlt {
             tag: mimoid_lang_common::ir::ctor_hash(&sym),
             ctor_name: sym,
-            bindings: vec![s, st, ln],
+            bindings: vec![s, est, eln],
             body: b,
         }],
         None,
@@ -905,7 +790,7 @@ fn vector_to_list(f: &mut Fresh, v: FrontendExpr, tail: FrontendExpr) -> Fronten
 }
 
 /// Match a list cell: `Cons(x, xs)` to `cons(f, x, xs)`, `Nil` to `on_nil`.
-fn match_list(
+pub(crate) fn match_list(
     f: &mut Fresh,
     l: FrontendExpr,
     on_nil: FrontendExpr,
@@ -934,7 +819,7 @@ fn match_list(
 }
 
 /// Walk list `l`: `step(f, x)` for each element.
-fn for_list(
+pub(crate) fn for_list(
     f: &mut Fresh,
     l: FrontendExpr,
     step: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
@@ -994,6 +879,67 @@ fn call(args: &[FrontendExpr], i: usize, call_args: Vec<FrontendExpr>) -> Fronte
     crate::lower::call_clo(a(args, i), call_args)
 }
 
+/// The `extern`s whose entries take and return Koka `int`s as exact integers. The entries of
+/// the others compute on 64-bit integers: their `int` parameters are converted with
+/// [`exact::untag`] and their `int` result with [`exact::tag`] (ADR 0065).
+pub(crate) fn takes_exact_ints(full: &str) -> bool {
+    matches!(
+        full,
+        "std/core/int/(==)"
+            | "std/core/int/(!=)"
+            | "std/core/int/(<=)"
+            | "std/core/int/(>=)"
+            | "std/core/int/(<)"
+            | "std/core/int/(>)"
+            | "std/core/int/int-add"
+            | "std/core/int/int-sub"
+            | "std/core/int/(*)"
+            | "std/core/int/(/)"
+            | "std/core/int/(%)"
+            | "std/core/int/divmod"
+            | "std/core/int/(~)"
+            | "std/core/int/is-odd"
+            | "std/core/int/is-zero"
+            | "std/core/int/abs"
+            | "std/core/int/pow"
+            | "std/core/int/is-exp10"
+            | "std/core/int/count-digits"
+            | "std/core/int/mul-exp10"
+            | "std/core/int/show"
+            | "std/core/hnd/add"
+            | "std/core/hnd/eq"
+            | "std/num/float64/int"
+            | "std/num/float64/float64"
+            | "std/num/float64/float32"
+    )
+}
+
+/// `finally(fin, action)` (`std/core/hnd`): `fin` runs once when `action` returns and once
+/// when it raises an exception, which is then raised again (ADR 0065 `I2`, `I3`).
+fn finally(f: &mut Fresh, fin: FrontendExpr, action: FrontendExpr) -> FrontendExpr {
+    bind(f, fin, |f, fin| {
+        let e = f.fresh("_fx");
+        let on_exn = seq(
+            f,
+            vec![call(&[var(fin)], 0, Vec::new())],
+            throw_expr(var(&e)),
+        );
+        let res = try_catch(call(&[action], 0, Vec::new()), e, on_exn);
+        bind(f, res, |f, r| {
+            seq(f, vec![call(&[var(fin)], 0, Vec::new())], var(r))
+        })
+    })
+}
+
+/// The Koka definitions (not `extern`s) of the embedded library that are lowered to a
+/// mimoid body instead of their source, by qualified name (ADR 0065).
+pub(crate) fn replaced(full: &str) -> Option<Builder> {
+    match full {
+        "std/core/hnd/finally" => Some(|f, x| finally(f, a(x, 0), a(x, 1))),
+        _ => None,
+    }
+}
+
 /// The entry of the `extern` named `full` (`<module>/<name>`).
 pub(crate) fn lookup(full: &str) -> Option<Builder> {
     use PrimOp as P;
@@ -1050,42 +996,33 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/types/@make-int32" | "std/core/char/int/char" => {
             |f, x| clamp_bits(f, a(x, 0), 32)
         }
-        "std/core/int/(==)" | "std/core/hnd/eq" | "std/core/hnd/eq-marker" => {
-            |_, x| p2(P::Eq, a(x, 0), a(x, 1))
-        }
-        "std/core/int/(!=)" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
-        "std/core/int/(<=)" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
-        "std/core/int/(>=)" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
-        "std/core/int/(<)" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
-        "std/core/int/(>)" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
-        "std/core/int/int-add" | "std/core/hnd/add" | "std/core/hnd/@evv-index-mask" => {
-            |_, x| p2(P::Add, a(x, 0), a(x, 1))
-        }
-        "std/core/int/int-sub" => |_, x| p2(P::Sub, a(x, 0), a(x, 1)),
-        "std/core/int/(*)" => |_, x| p2(P::Mul, a(x, 0), a(x, 1)),
-        "std/core/int/(/)" => |f, x| euclid(f, a(x, 0), a(x, 1), true),
-        "std/core/int/(%)" => |f, x| euclid(f, a(x, 0), a(x, 1), false),
-        "std/core/int/divmod" => |f, x| {
-            bind(f, a(x, 0), |f, p| {
-                bind(f, a(x, 1), |f, q| {
-                    let d = euclid(f, var(p), var(q), true);
-                    let m = euclid(f, var(p), var(q), false);
-                    tuple2(d, m)
-                })
-            })
-        },
-        "std/core/int/(~)" => |_, x| p1(P::Neg, a(x, 0)),
-        "std/core/int/is-odd" => |_, x| p2(P::Ne, p2(P::Mod, a(x, 0), int(2)), int(0)),
-        "std/core/int/is-zero" => |_, x| p2(P::Eq, a(x, 0), int(0)),
-        "std/core/int/abs" => |f, x| abs_int(f, a(x, 0)),
-        "std/core/int/pow" => |f, x| pow_int(f, a(x, 0), a(x, 1)),
-        "std/core/int/is-exp10" => |f, x| trailing_zeros(f, a(x, 0)),
-        "std/core/int/count-digits" => |f, x| count_digits(f, a(x, 0)),
+        "std/core/hnd/eq-marker" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
+        "std/core/hnd/@evv-index-mask" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
+        // `kk_integer_*` on the exact integers (ADR 0065).
+        "std/core/int/(==)" | "std/core/hnd/eq" => |f, x| exact::cmp(f, P::Eq, a(x, 0), a(x, 1)),
+        "std/core/int/(!=)" => |f, x| exact::cmp(f, P::Ne, a(x, 0), a(x, 1)),
+        "std/core/int/(<=)" => |f, x| exact::cmp(f, P::Le, a(x, 0), a(x, 1)),
+        "std/core/int/(>=)" => |f, x| exact::cmp(f, P::Ge, a(x, 0), a(x, 1)),
+        "std/core/int/(<)" => |f, x| exact::cmp(f, P::Lt, a(x, 0), a(x, 1)),
+        "std/core/int/(>)" => |f, x| exact::cmp(f, P::Gt, a(x, 0), a(x, 1)),
+        "std/core/int/int-add" | "std/core/hnd/add" => |f, x| exact::add(f, a(x, 0), a(x, 1)),
+        "std/core/int/int-sub" => |f, x| exact::sub(f, a(x, 0), a(x, 1)),
+        "std/core/int/(*)" => |f, x| exact::mul(f, a(x, 0), a(x, 1)),
+        "std/core/int/(/)" => |f, x| exact::divmod(f, a(x, 0), a(x, 1), Want::Div),
+        "std/core/int/(%)" => |f, x| exact::divmod(f, a(x, 0), a(x, 1), Want::Mod),
+        "std/core/int/divmod" => |f, x| exact::divmod(f, a(x, 0), a(x, 1), Want::Both),
+        "std/core/int/(~)" => |f, x| exact::neg(f, a(x, 0)),
+        "std/core/int/is-odd" => |f, x| exact::is_odd(f, a(x, 0)),
+        "std/core/int/is-zero" => |_, x| exact::is_zero(a(x, 0)),
+        "std/core/int/abs" => |f, x| exact::abs(f, a(x, 0)),
+        "std/core/int/pow" => |f, x| exact::pow(f, a(x, 0), a(x, 1)),
+        "std/core/int/is-exp10" => |f, x| exact::trailing_decimal_zeros(f, a(x, 0)),
+        "std/core/int/count-digits" => |f, x| exact::count_digits(f, a(x, 0)),
         "std/core/int/mul-exp10" => |f, x| {
-            let p = pow_int(f, int(10), a(x, 1));
-            p2(P::Mul, a(x, 0), p)
+            let p = exact::pow(f, exact::lit(10), a(x, 1));
+            exact::mul(f, a(x, 0), p)
         },
-        "std/core/int/show" => |_, x| p1(P::IntToStr, a(x, 0)),
+        "std/core/int/show" => |f, x| exact::show(f, a(x, 0)),
         "std/core/int/uint8" => |f, x| clamp(f, a(x, 0), int(0), int(255)),
         "std/core/int/int8" => |f, x| clamp_bits(f, a(x, 0), 8),
         "std/core/int/int16" => |f, x| clamp_bits(f, a(x, 0), 16),
@@ -1136,21 +1073,21 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/core/sslice/first1" => |f, x| {
-            bind(f, a(x, 0), |_, s| {
+            bind(f, a(x, 0), |f, s| {
                 let n = if_else(
                     p2(P::Gt, p1(P::StrLen, var(s)), int(0)),
                     utf8_len(byte_at(s, int(0))),
                     int(0),
                 );
-                sslice(var(s), int(0), n)
+                sslice(f, var(s), int(0), n)
             })
         },
         "std/core/sslice/last1" => |f, x| {
             bind(f, a(x, 0), |f, s| {
                 let len = p1(P::StrLen, var(s));
                 let start = advance_bytes(f, s, len.clone(), int(-1), len.clone());
-                bind(f, start, |_, st| {
-                    sslice(var(s), var(st), p2(P::Sub, len, var(st)))
+                bind(f, start, |f, st| {
+                    sslice(f, var(s), var(st), p2(P::Sub, len, var(st)))
                 })
             })
         },
@@ -1166,9 +1103,10 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 let ns = advance_bytes(f, s, var(st), a(x, 1), total.clone());
                 let ne = advance_bytes(f, s, end, a(x, 1), total);
                 bind(f, ns, |f, ns| {
-                    bind(f, ne, |_, ne| {
+                    bind(f, ne, |f, ne| {
                         let len = p2(P::Sub, var(ne), var(ns));
                         sslice(
+                            f,
                             var(s),
                             var(ns),
                             if_else(p2(P::Lt, len.clone(), int(0)), int(0), len),
@@ -1182,9 +1120,10 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 let end = p2(P::Add, var(st), var(ln));
                 let total = p1(P::StrLen, var(s));
                 let ne = advance_bytes(f, s, end, a(x, 1), total);
-                bind(f, ne, |_, ne| {
+                bind(f, ne, |f, ne| {
                     let len = p2(P::Sub, var(ne), var(st));
                     sslice(
+                        f,
                         var(s),
                         var(st),
                         if_else(p2(P::Lt, len.clone(), int(0)), int(0), len),
@@ -1197,6 +1136,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
                 let n = f.fresh("_n");
                 let d = utf8_decode(f, s, st, &n);
                 let rest = sslice(
+                    f,
                     var(s),
                     p2(P::Add, var(st), var(&n)),
                     p2(P::Sub, var(ln), var(&n)),
@@ -1370,18 +1310,13 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
             })
         },
         "std/num/float64/(~)" => |_, x| p1(P::FNeg, a(x, 0)),
-        "std/num/float64/int" => |f, x| {
-            let r = round_even(f, a(x, 0));
-            p1(P::FloatToInt, r)
-        },
+        "std/num/float64/int" => |f, x| exact::from_float(f, a(x, 0)),
         "std/num/float64/abs" => |_, x| p1(P::FAbs, a(x, 0)),
-        "std/num/float64/float64" => |_, x| p1(P::IntToFloat, a(x, 0)),
-        "std/num/float64/float32" => |_, x| p1(P::FRound32, p1(P::IntToFloat, a(x, 0))),
+        "std/num/float64/float64" => |f, x| exact::to_float(f, a(x, 0)),
+        "std/num/float64/float32" => |f, x| p1(P::FRound32, exact::to_float(f, a(x, 0))),
         "std/num/float64/float64/float32" => |_, x| p1(P::FRound32, a(x, 0)),
-        // `show-expx` (exponent notation) is shown in fixed notation too.
-        "std/num/float64/show-fixedx" | "std/num/float64/show-expx" => {
-            |f, x| show_fixed(f, a(x, 0))
-        }
+        "std/num/float64/show-fixedx" => |f, x| fshow::show_fixed(f, a(x, 0), a(x, 1)),
+        "std/num/float64/show-expx" => |f, x| fshow::show_exp(f, a(x, 0), a(x, 1)),
         "std/num/float64/make-nan" => |_, _| p2(P::FDiv, float_lit(0.0), float_lit(0.0)),
         "std/num/float64/make-posinf" => |_, _| p2(P::FDiv, float_lit(1.0), float_lit(0.0)),
         "std/num/float64/make-neginf" => |_, _| p2(P::FDiv, float_lit(-1.0), float_lit(0.0)),

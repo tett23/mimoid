@@ -21,6 +21,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
+mod blocks;
 mod check;
 mod classes;
 mod tables;
@@ -116,10 +117,11 @@ pub fn collect_interface(
 ) -> Result<ModuleInterface, String> {
     let module = module_path_of(path, cst);
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
-    let top_decls = match cst.child_rule("Block") {
-        Some(blk) => collect_top_decls_flattened(blk, &module)?,
-        None => Vec::new(),
+    let (top_decls, decl_blocks) = match cst.child_rule("Block") {
+        Some(blk) => collect_top_decls_with_blocks(blk, &module)?,
+        None => (Vec::new(), blocks::BlockMap::new()),
     };
+    ctx.decl_blocks = Rc::new(decl_blocks);
     ctx.register_top_decls(&top_decls);
     ctx.build_tables(&top_decls, false)?;
     let hidden = ctx.export_tables(&top_decls);
@@ -366,6 +368,14 @@ struct LowerCtx {
     decisions: Rc<check::Decisions>,
     /// The dictionary arguments of the function being lowered (ADR 0057).
     dict_params: Vec<String>,
+    /// The `parameters` and `using` blocks around each declaration in one (ADR 0062).
+    decl_blocks: Rc<blocks::BlockMap>,
+    /// The `parameters` blocks of each function defined in one, outermost first, by symbol.
+    fn_blocks: BTreeMap<String, Vec<usize>>,
+    /// The explicit parameters of each `parameters` block.
+    block_params: BTreeMap<usize, Vec<String>>,
+    /// The `parameters` blocks of the definition being checked or lowered.
+    cur_blocks: Vec<usize>,
 }
 
 impl LowerCtx {
@@ -403,6 +413,10 @@ impl LowerCtx {
             tables: Rc::new(tables::Tables::default()),
             decisions: Rc::new(check::Decisions::new()),
             dict_params: Vec::new(),
+            decl_blocks: Rc::new(blocks::BlockMap::new()),
+            fn_blocks: BTreeMap::new(),
+            block_params: BTreeMap::new(),
+            cur_blocks: Vec::new(),
         }
     }
 
@@ -429,6 +443,10 @@ impl LowerCtx {
             tables: self.tables.clone(),
             decisions: self.decisions.clone(),
             dict_params: self.dict_params.clone(),
+            decl_blocks: self.decl_blocks.clone(),
+            fn_blocks: self.fn_blocks.clone(),
+            block_params: self.block_params.clone(),
+            cur_blocks: self.cur_blocks.clone(),
         }
     }
 
@@ -484,6 +502,7 @@ impl LowerCtx {
                     .or_insert((sym, arity, false));
             }
         }
+        self.register_blocks(top_decls);
     }
 
     /// Resolve the header's imports against the inputs (ADR 0052): a module among the
@@ -787,7 +806,8 @@ impl LowerCtx {
             return Ok(());
         };
         let module = self.module_path.clone();
-        let top_decls = collect_top_decls_flattened(blk, &module)?;
+        let (top_decls, decl_blocks) = collect_top_decls_with_blocks(blk, &module)?;
+        self.decl_blocks = Rc::new(decl_blocks);
         self.register_top_decls(&top_decls);
         self.build_tables(&top_decls, true)?;
         let decisions = self.check_program(&top_decls)?;
@@ -903,23 +923,62 @@ impl LowerCtx {
 
         let dicts = self.dict_params_of(&sym);
         self.dict_params = dicts.clone();
-        let mut pvars = Vec::with_capacity(arity);
         let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
+        // The explicit parameters of the enclosing `parameters` blocks come first (ADR 0062).
+        self.enter_blocks(&sym);
+        let block_names = self.cur_params();
+        let mut outer_env = BTreeMap::new();
+        let mut pvars = Vec::with_capacity(block_names.len() + arity);
+        for (i, n) in block_names.iter().enumerate() {
+            let pv = self.fresh.fresh(&format!("_{}_bp{i}", clean_sym(head)));
+            let b = Binding::Val {
+                var: pv.clone(),
+                is_float: sig.param_is_float.get(i).copied().unwrap_or(false),
+            };
+            outer_env.insert(blocks::param_key(n), b.clone());
+            outer_env.insert(n.clone(), b);
+            scope.insert(pv.clone());
+            pvars.push(pv);
+        }
+        let nblock = pvars.len();
         for i in 0..arity {
             let pv = self.fresh.fresh(&format!("_{}_p{i}", clean_sym(head)));
             scope.insert(pv.clone());
             pvars.push(pv);
         }
 
+        // One clause with fewer arguments than its declared type is applied to the rest
+        // (`sh = show` for `sh : a -> String`, ADR 0062).
+        let declared = self
+            .mod_fns
+            .get(&key)
+            .map_or(0, |e| e.1)
+            .saturating_sub(nblock);
+        let extra: Vec<String> = if clauses.len() == 1 && arity < declared {
+            (arity..declared)
+                .map(|i| self.fresh.fresh(&format!("_{}_e{i}", clean_sym(head))))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        scope.extend(extra.iter().cloned());
+
         let prev_grammar = self.in_grammar;
         self.in_grammar = sig.is_grammar;
-        let body = self.lower_clause_list(
-            clauses,
-            &pvars,
-            &sig.param_is_float,
-            &BTreeMap::new(),
-            &scope,
-        )?;
+        let body = if extra.is_empty() {
+            self.lower_clause_list(
+                clauses,
+                &pvars[nblock..],
+                sig.param_is_float.get(nblock..).unwrap_or(&[]),
+                &outer_env,
+                &scope,
+            )
+        } else {
+            self.lower_clause_applied(clauses[0], &pvars[nblock..], &extra, &outer_env, &scope)
+        };
+        pvars.extend(extra);
+        self.cur_blocks.clear();
+        let body = body?;
         self.in_grammar = prev_grammar;
 
         if is_entry && head == "main" && pvars.is_empty() && self.cur_ns == self.module_path {
@@ -1673,8 +1732,15 @@ impl LowerCtx {
             Some((_, Resolved::Fn { sym, .. })) => self.erasure_mask(sym).unwrap_or_default(),
             _ => Vec::new(),
         };
-
-        let mut args = Vec::new();
+        // A function of the same `parameters` block takes the block parameters first
+        // (ADR 0062).
+        let mut args = match &head {
+            Some((_, Resolved::Fn { sym, .. })) => {
+                let sym = sym.clone();
+                self.block_prefix_args(&sym, env)
+            }
+            _ => Vec::new(),
+        };
         for an in arg_nodes {
             if let Some(ase) = an.child_rule("SimpleExpr") {
                 if (type_arg && args.is_empty()) || mask.get(args.len()).copied().unwrap_or(false) {
@@ -2533,6 +2599,13 @@ impl LowerCtx {
                         &BTreeSet::new(),
                     )));
                 }
+                if let Resolved::Fn { sym, .. } = &resolved {
+                    let sym = sym.clone();
+                    let prefix = self.block_prefix_args(&sym, env);
+                    if !prefix.is_empty() {
+                        return self.lower_idr_call(nm, resolved, prefix);
+                    }
+                }
                 if let Resolved::Fn {
                     sym,
                     arity,
@@ -3328,30 +3401,60 @@ fn idr_promote_lit(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendExp
     }
 }
 
-/// Collect the declarations of a block in source order with the module or `namespace` each
-/// belongs to, flattening `mutual` and descending into `namespace N` with `N` appended to
-/// the path (ADR 0056). Fails on the first declaration that is neither lowered nor no-code
-/// (ADR 0051).
+/// Top-level declarations with the module or `namespace` each belongs to.
+type TopDecls<'a> = Vec<(ModulePath, &'a CstNode)>;
+
+/// The declarations of a block (see `collect_top_decls_with_blocks`), without their blocks.
 fn collect_top_decls_flattened<'a>(
     node: &'a CstNode,
     module: &ModulePath,
 ) -> Result<Vec<(ModulePath, &'a CstNode)>, String> {
+    Ok(collect_top_decls_with_blocks(node, module)?.0)
+}
+
+/// Collect the declarations of a block in source order with the module or `namespace` each
+/// belongs to, flattening `mutual` and descending into `namespace N` with `N` appended to
+/// the path (ADR 0056), and into `parameters` and `using` blocks, with the blocks around
+/// each declaration in one (ADR 0062). Fails on the first declaration that is neither
+/// lowered nor no-code (ADR 0051), or that cannot stand inside a block.
+fn collect_top_decls_with_blocks<'a>(
+    node: &'a CstNode,
+    module: &ModulePath,
+) -> Result<(TopDecls<'a>, blocks::BlockMap), String> {
     let mut out = Vec::new();
-    collect_td_rec(node, module, &mut out)?;
-    Ok(out)
+    let mut chains = blocks::BlockMap::new();
+    collect_td_rec(node, module, &[], &mut out, &mut chains)?;
+    Ok((out, chains))
 }
 
 fn collect_td_rec<'a>(
     node: &'a CstNode,
     ns: &ModulePath,
+    chain: &[&'a CstNode],
     out: &mut Vec<(ModulePath, &'a CstNode)>,
+    chains: &mut blocks::BlockMap,
 ) -> Result<(), String> {
     if node.kind == "TopDecl" {
         if let Some(md) = node.child_rule("MutualDecls")
             && let Some(mb) = md.child_rule("MutualBody")
         {
             for ch in &mb.children {
-                collect_td_rec(ch, ns, out)?;
+                collect_td_rec(ch, ns, chain, out, chains)?;
+            }
+            return Ok(());
+        }
+        if let Some(body) = node
+            .child_rule("ParamDecls")
+            .and_then(|d| d.child_rule("ParamBody"))
+            .or_else(|| {
+                node.child_rule("UsingDecls")
+                    .and_then(|d| d.child_rule("UsingBody"))
+            })
+        {
+            let mut inner = chain.to_vec();
+            inner.push(body);
+            if let Some(blk) = body.child_rule("NonEmptyBlockAfter") {
+                collect_td_rec(blk, ns, &inner, out, chains)?;
             }
             return Ok(());
         }
@@ -3367,17 +3470,29 @@ fn collect_td_rec<'a>(
                     .collect(),
             );
             for ch in body.children.iter().filter(|c| c.kind != "NamespaceId") {
-                collect_td_rec(ch, &inner, out)?;
+                collect_td_rec(ch, &inner, chain, out, chains)?;
             }
             return Ok(());
         }
-        check_top_decl(node)?;
+        if chain.is_empty() {
+            check_top_decl(node)?;
+        } else {
+            if let Some(decl) = node.children.iter().find(|c| !c.is_token)
+                && !blocks::allowed_in_block(decl)
+            {
+                return Err(unsupported_declaration(decl));
+            }
+            chains.insert(
+                node.span.start.offset,
+                chain.iter().map(|b| (*b).clone()).collect(),
+            );
+        }
         out.push((ns.clone(), node));
         return Ok(());
     }
     for ch in &node.children {
         if !matches!(ch.kind.as_str(), "WhereBlock" | "Let" | "DoBlock") {
-            collect_td_rec(ch, ns, out)?;
+            collect_td_rec(ch, ns, chain, out, chains)?;
         }
     }
     Ok(())
