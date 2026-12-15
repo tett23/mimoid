@@ -215,6 +215,16 @@ OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
 OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
 
+6 言語のフロントエンドは、入れ子の深い構文木と、UTF-8 でないソースを受け付ける（[ADR 0059](adr/0059-deep-syntax-trees-and-non-utf8-sources-in-language-frontends.md)）。
+`libpeghs` が返す構文木の JSON は、入れ子の段数に上限を持たない専用の読み手（`languages/common/src/peghs.rs` の `read_cst_json`）で読み、構文木の形でない JSON はエラーにする。
+外から来る JSON の 512 段の上限（[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)）は変えない。
+CLI と `compile_program` は、構文解析から下ろしまでを 512 MiB のスタックを持つスレッドで動かし、構文木の節は再帰せずに捨てる。
+OCaml のフロントエンドは、256 個を超える式を並べた `;` の並びを半分ずつに分けて下ろし、式の入れ子を mimoid の中間表現の上限（4096 段）の内に収める。
+CLI は、UTF-8 として正しくないソースを Latin-1 として読み、各バイトを同じ番号の文字にした文字列を構文解析に渡す。
+このとき、`<ファイル>: warning: decoded as Latin-1` を、ファイルごとに一回の実行で一度だけ標準エラーに出す。
+OCaml のフロントエンドは、Latin-1 として読んだファイルの文字と文字列のリテラルを元のバイトに戻し、`print_char` は 1 バイトを書く。
+ほかの言語は、リテラルを読み替えた後の文字のまま扱う。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

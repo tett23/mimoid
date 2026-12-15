@@ -178,64 +178,165 @@ pub fn with_source_path(path: &Path, err: &str) -> String {
     }
 }
 
+/// How a source file was read (ADR 0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceEncoding {
+    /// The file is valid UTF-8 and was read as it is.
+    Utf8,
+    /// The file is not valid UTF-8; each byte was read as the Unicode character of the
+    /// same number.
+    Latin1,
+}
+
+/// One input of a frontend (ADR 0059): its path, its text in UTF-8, and how the file was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceText {
+    pub path: PathBuf,
+    /// The UTF-8 text handed to the parser.
+    pub text: String,
+    /// How the original file was read.
+    pub encoding: SourceEncoding,
+}
+
+impl SourceText {
+    /// A source that is already UTF-8 text.
+    #[must_use]
+    pub fn utf8(path: impl Into<PathBuf>, text: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            text: text.into(),
+            encoding: SourceEncoding::Utf8,
+        }
+    }
+
+    /// Read file bytes: valid UTF-8 as it is, anything else as Latin-1, so that one byte
+    /// becomes one character and lines and columns match the original bytes.
+    #[must_use]
+    pub fn from_bytes(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Self {
+        match String::from_utf8(bytes) {
+            Ok(text) => Self::utf8(path, text),
+            Err(e) => Self {
+                path: path.into(),
+                text: e.into_bytes().into_iter().map(char::from).collect(),
+                encoding: SourceEncoding::Latin1,
+            },
+        }
+    }
+
+    /// Read a source file with [`SourceText::from_bytes`].
+    pub fn read(path: &Path) -> Result<Self, String> {
+        fs::read(path)
+            .map(|bytes| Self::from_bytes(path, bytes))
+            .map_err(|e| format!("failed to read '{}': {e}", path.display()))
+    }
+}
+
+/// The warning for a source read as Latin-1 (ADR 0059).
+#[must_use]
+pub fn latin1_warning(path: &Path) -> String {
+    format!("{}: warning: decoded as Latin-1", path.display())
+}
+
+/// Inputs that [`compile_program`] accepts: a [`SourceText`], or a `(path, text)` pair of
+/// UTF-8 text.
+pub trait ToSourceText {
+    fn to_source_text(&self) -> SourceText;
+}
+
+impl ToSourceText for SourceText {
+    fn to_source_text(&self) -> SourceText {
+        self.clone()
+    }
+}
+
+impl<P: AsRef<Path>, S: AsRef<str>> ToSourceText for (P, S) {
+    fn to_source_text(&self) -> SourceText {
+        SourceText::utf8(self.0.as_ref(), self.1.as_ref())
+    }
+}
+
+/// The stack of the thread that parses and lowers a program (ADR 0059): lowering recurses
+/// in proportion to the depth of the syntax tree.
+const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
+
+/// Run `f` on a thread with a [`COMPILE_STACK_BYTES`] stack. `libpeghs` parses, and the
+/// compiler lowers, on the stack of the calling thread, so the CLI runs on such a thread too.
+fn with_compile_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("mimoid-frontend".to_owned())
+            .stack_size(COMPILE_STACK_BYTES)
+            .spawn_scoped(scope, f)
+            .map_err(|e| format!("failed to start the compiler thread: {e}"))?
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// Execute the standard compiler CLI for a `languages/<lang>` binary whose frontend lowers
 /// each input on its own: `compile_source(path, source, is_entry)` converts one source file
 /// into a `FrontendCoreModule`. Frontends not yet migrated to ADR 0052 use this.
 pub fn run_compiler_cli<F, D>(lang: &str, compile_source: F, dump_cst_fn: D) -> !
 where
-    F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String>,
-    D: Fn(&str) -> Result<String, String>,
+    F: Fn(&Path, &str, bool) -> Result<FrontendCoreModule, String> + Sync,
+    D: Fn(&str) -> Result<String, String> + Sync,
 {
-    let compile_all = |inputs: &[(PathBuf, String)]| {
+    let compile_all = |inputs: &[SourceText]| {
         inputs
             .iter()
             .enumerate()
-            .map(|(idx, (p, src))| {
-                compile_source(p, src, idx == 0).map_err(|e| with_source_path(p, &e))
+            .map(|(idx, src)| {
+                compile_source(&src.path, &src.text, idx == 0)
+                    .map_err(|e| with_source_path(&src.path, &e))
             })
             .collect::<Result<Vec<_>, String>>()
     };
-    exit_with(lang, run_inner(lang, compile_all, dump_cst_fn))
+    exit_with(
+        lang,
+        with_compile_stack(|| run_inner(lang, compile_all, &dump_cst_fn)),
+    )
 }
 
 /// A frontend that resolves names against all inputs (ADR 0052).
 #[derive(Clone, Copy)]
 pub struct ModuleFrontend {
     /// Parse one source file into its CST.
-    pub parse: fn(&str) -> Result<CstNode, String>,
+    pub parse: fn(&SourceText) -> Result<CstNode, String>,
     /// Collect the modules and names one input defines, before any input is lowered.
-    pub collect_interface: fn(&Path, &CstNode, usize) -> Result<ModuleInterface, String>,
-    /// Lower one input: `(path, cst, input_index, is_entry, env)`.
+    pub collect_interface: fn(&SourceText, &CstNode, usize) -> Result<ModuleInterface, String>,
+    /// Lower one input: `(source, cst, input_index, is_entry, env)`.
     pub compile_source:
-        fn(&Path, &CstNode, usize, bool, &NameEnv) -> Result<FrontendCoreModule, String>,
+        fn(&SourceText, &CstNode, usize, bool, &NameEnv) -> Result<FrontendCoreModule, String>,
     /// Render the CST of one source file for `--dump-cst`.
     pub dump_cst: fn(&str) -> Result<String, String>,
 }
 
 /// Compile a whole program in two phases (ADR 0052): parse every input, collect every
 /// interface, merge them into one `NameEnv`, then lower each input against it. The first
-/// input is the entry. Errors carry the source path (ADR 0051).
-pub fn compile_program<P, S>(
+/// input is the entry. Errors carry the source path (ADR 0051). Parsing and lowering run on
+/// a thread with a large stack, so that deep syntax trees compile (ADR 0059).
+pub fn compile_program<I: ToSourceText>(
     frontend: &ModuleFrontend,
-    inputs: &[(P, S)],
-) -> Result<Vec<FrontendCoreModule>, String>
-where
-    P: AsRef<Path>,
-    S: AsRef<str>,
-{
+    inputs: &[I],
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let sources: Vec<SourceText> = inputs.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| compile_sources(frontend, &sources))
+}
+
+fn compile_sources(
+    frontend: &ModuleFrontend,
+    inputs: &[SourceText],
+) -> Result<Vec<FrontendCoreModule>, String> {
     let csts = inputs
         .iter()
-        .map(|(p, src)| {
-            (frontend.parse)(src.as_ref()).map_err(|e| with_source_path(p.as_ref(), &e))
-        })
+        .map(|src| (frontend.parse)(src).map_err(|e| with_source_path(&src.path, &e)))
         .collect::<Result<Vec<_>, String>>()?;
     let interfaces = inputs
         .iter()
         .zip(&csts)
         .enumerate()
-        .map(|(idx, ((p, _), cst))| {
-            (frontend.collect_interface)(p.as_ref(), cst, idx)
-                .map_err(|e| with_source_path(p.as_ref(), &e))
+        .map(|(idx, (src, cst))| {
+            (frontend.collect_interface)(src, cst, idx).map_err(|e| with_source_path(&src.path, &e))
         })
         .collect::<Result<Vec<_>, String>>()?;
     let env = NameEnv::from_interfaces(&interfaces);
@@ -243,17 +344,20 @@ where
         .iter()
         .zip(&csts)
         .enumerate()
-        .map(|(idx, ((p, _), cst))| {
-            (frontend.compile_source)(p.as_ref(), cst, idx, idx == 0, &env)
-                .map_err(|e| with_source_path(p.as_ref(), &e))
+        .map(|(idx, (src, cst))| {
+            (frontend.compile_source)(src, cst, idx, idx == 0, &env)
+                .map_err(|e| with_source_path(&src.path, &e))
         })
         .collect()
 }
 
 /// Execute the standard compiler CLI with the two-phase driver of [`compile_program`].
 pub fn run_module_compiler_cli(lang: &str, frontend: &ModuleFrontend) -> ! {
-    let compile_all = |inputs: &[(PathBuf, String)]| compile_program(frontend, inputs);
-    exit_with(lang, run_inner(lang, compile_all, frontend.dump_cst))
+    let compile_all = |inputs: &[SourceText]| compile_program(frontend, inputs);
+    exit_with(
+        lang,
+        with_compile_stack(|| run_inner(lang, compile_all, frontend.dump_cst)),
+    )
 }
 
 fn exit_with(lang: &str, res: Result<(), String>) -> ! {
@@ -266,8 +370,8 @@ fn exit_with(lang: &str, res: Result<(), String>) -> ! {
 
 fn run_inner<F, D>(lang: &str, compile_all: F, dump_cst_fn: D) -> Result<(), String>
 where
-    F: Fn(&[(PathBuf, String)]) -> Result<Vec<FrontendCoreModule>, String>,
-    D: Fn(&str) -> Result<String, String>,
+    F: Fn(&[SourceText]) -> Result<Vec<FrontendCoreModule>, String>,
+    D: Fn(&str) -> Result<String, String> + Sync,
 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
@@ -332,12 +436,24 @@ where
         return Err("missing input source file(s)".to_owned());
     }
 
+    // Each file is read once, so a Latin-1 file is warned about once (ADR 0059).
+    let mut warned: Vec<&Path> = Vec::new();
+    let sources = inputs
+        .iter()
+        .map(|p| {
+            let src = SourceText::read(p)?;
+            if src.encoding == SourceEncoding::Latin1 && !warned.contains(&p.as_path()) {
+                warned.push(p);
+                eprintln!("{}", latin1_warning(p));
+            }
+            Ok(src)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+
     if dump_cst {
-        for p in &inputs {
-            let src = fs::read_to_string(p)
-                .map_err(|e| format!("failed to read '{}': {e}", p.display()))?;
-            println!("=== CST {} ===", p.display());
-            print!("{}", dump_cst_fn(&src)?);
+        for src in &sources {
+            println!("=== CST {} ===", src.path.display());
+            print!("{}", dump_cst_fn(&src.text)?);
         }
         if out_path.is_none() {
             return Ok(());
@@ -346,14 +462,6 @@ where
 
     let out_p = out_path.ok_or("missing required -o <output>")?;
 
-    let sources = inputs
-        .iter()
-        .map(|p| {
-            fs::read_to_string(p)
-                .map(|src| (p.clone(), src))
-                .map_err(|e| format!("failed to read '{}': {e}", p.display()))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
     let mods = compile_all(&sources)?;
 
     let linked = if mods.len() == 1 {
