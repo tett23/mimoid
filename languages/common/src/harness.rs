@@ -1,6 +1,7 @@
 //! Shared E2E execution helper verifying both Wasm32 (`node`) and native host executables.
 
 use crate::cli::compile_to_host_native_exe;
+use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
     CompileOptions, EmitKind, TargetTriple, compile_frontend_core, link_frontend_modules,
@@ -131,4 +132,73 @@ instance.exports['mimoid_entry']();
     );
     let _ = fs::remove_dir_all(&tmp);
     (wasm_stdout, native_res.stdout)
+}
+
+/// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.
+pub fn raw_string_literals(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("r#") {
+        let after = &rest[at + 1..];
+        let hashes = after.len() - after.trim_start_matches('#').len();
+        let body = &after[hashes..];
+        let Some(body) = body.strip_prefix('"') else {
+            rest = &rest[at + 2..];
+            continue;
+        };
+        let close = format!("\"{}", "#".repeat(hashes));
+        let Some(end) = body.find(&close) else { break };
+        out.push(&body[..end]);
+        rest = &body[end + close.len()..];
+    }
+    out
+}
+
+/// FNV-1a, 64 bits: a stable fingerprint of a source or a CST dump.
+pub fn fnv1a64(text: &str) -> u64 {
+    text.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// `<source hash> <CST hash>` lines for the raw string literals of `test_file` that parse.
+/// The CST hash covers the whole tree, every rule and token, at any depth.
+pub fn cst_snapshot(parse: fn(&str) -> Result<CstNode, String>, test_file: &str) -> String {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                raw_string_literals(test_file)
+                    .into_iter()
+                    .filter_map(|src| {
+                        parse(src).ok().map(|cst| {
+                            let tree = cst.debug_tree(usize::MAX);
+                            format!("{:016x} {:016x}\n", fnv1a64(src), fnv1a64(&tree))
+                        })
+                    })
+                    .collect()
+            })
+            .expect("spawn cst snapshot thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
+/// ADR 0060 I3: the CSTs of the raw string literals of `test_file` match `snapshot`, which
+/// was recorded before a grammar change. On a mismatch, the message carries the new snapshot.
+pub fn assert_cst_snapshot(
+    parse: fn(&str) -> Result<CstNode, String>,
+    test_file: &str,
+    snapshot: &str,
+) {
+    let now = cst_snapshot(parse, test_file);
+    assert!(
+        !snapshot.trim().is_empty(),
+        "empty snapshot; current:\n{now}"
+    );
+    assert_eq!(
+        now.trim(),
+        snapshot.trim(),
+        "CST snapshot changed; current:\n{now}"
+    );
 }
