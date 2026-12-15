@@ -95,9 +95,11 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
 
 /// The Koka frontend for the two-phase CLI driver (ADR 0052).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
-    parse,
-    collect_interface,
-    compile_source,
+    parse: |src| parse(&src.text),
+    collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
+    compile_source: |src, cst, idx, is_entry, env| {
+        compile_source(&src.path, cst, idx, is_entry, env)
+    },
     dump_cst,
 };
 

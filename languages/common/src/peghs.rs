@@ -183,98 +183,393 @@ impl PeghsGrammar {
     }
 
     /// Parse source code with `trivia` token kinds stripped recursively from child lists.
+    /// The CST JSON is read by [`read_cst_json`], which has no nesting limit (ADR 0059).
     pub fn parse_cst(&self, input: &str, trivia_kinds: &[&str]) -> Result<CstOutput, String> {
         let (rc, json_str) = self.parse_raw_json_bytes(input.as_bytes())?;
         if rc == 2 {
             return Err(format!("libpeghs UTF-8 error: {json_str}"));
         }
-        let val = parse_json(&json_str).map_err(|e| format!("CST JSON decode error: {e}"))?;
-        let errors = val
-            .get("errors")
-            .and_then(JsonValue::as_array)
-            .map(|arr| arr.iter().map(|e| format!("{e:?}")).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let CstJson { cst, errors } = read_cst_json(&json_str, trivia_kinds)
+            .map_err(|e| format!("CST JSON decode error: {e}"))?;
         if rc != 0 || !errors.is_empty() {
             return Err(format!(
                 "syntax error (rc={rc}): {}",
-                val.get("errors")
-                    .map(format_json_compact)
-                    .unwrap_or_else(|| json_str.clone())
+                format_json_compact(&JsonValue::Array(errors))
             ));
         }
-        let cst_v = val
-            .get("cst")
-            .ok_or_else(|| "missing 'cst' field in libpeghs JSON output".to_owned())?;
-        let cst = decode_cst_node(cst_v, trivia_kinds)?;
-        Ok(CstOutput { cst, errors })
+        let cst = cst.ok_or_else(|| "missing 'cst' field in libpeghs JSON output".to_owned())?;
+        Ok(CstOutput {
+            cst,
+            errors: Vec::new(),
+        })
     }
 }
 
-fn json_usize(v: Option<&JsonValue>) -> usize {
-    match v {
-        Some(JsonValue::Num(s)) => s.parse::<usize>().unwrap_or(0),
-        _ => 0,
-    }
+/// The parts of a `libpeghs` CST JSON document (ADR 0059).
+#[derive(Debug)]
+pub struct CstJson {
+    /// The tree, with trivia removed; `None` for `"cst": null` or a missing `cst`.
+    pub cst: Option<CstNode>,
+    /// The `errors` array, read by the ADR 0026 reader.
+    pub errors: Vec<JsonValue>,
 }
 
-fn decode_pos(v: Option<&JsonValue>) -> Pos {
-    Pos {
-        offset: json_usize(v.and_then(|o| o.get("offset"))),
-        line: json_usize(v.and_then(|o| o.get("line"))),
-        column: json_usize(v.and_then(|o| o.get("column"))),
-    }
-}
-
-fn decode_cst_node(v: &JsonValue, trivia_kinds: &[&str]) -> Result<CstNode, String> {
-    let ty = v
-        .get("type")
-        .and_then(JsonValue::as_str)
-        .ok_or_else(|| "CST node missing 'type'".to_owned())?;
-    let kind = v
-        .get("kind")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let label = v
-        .get("label")
-        .and_then(JsonValue::as_str)
-        .map(str::to_owned);
-    let range = v.get("range");
-    let span = Span {
-        start: decode_pos(range.and_then(|r| r.get("start"))),
-        end: decode_pos(range.and_then(|r| r.get("end"))),
-    };
-    let is_token = ty == "token";
-    let text = v
-        .get("text")
-        .and_then(JsonValue::as_str)
-        .unwrap_or("")
-        .to_owned();
-    let mut children = Vec::new();
-    if let Some(arr) = v.get("children").and_then(JsonValue::as_array) {
-        for ch in arr {
-            let child = decode_cst_node(ch, trivia_kinds)?;
-            if child.is_token && trivia_kinds.contains(&child.kind.as_str()) {
-                continue;
+/// Read the JSON that `peghs_parse` returns (ADR 0059): a top-level object with `cst`,
+/// `ast` and `errors`, whose nodes have `type`, `kind`, `label`, `range`, `text` and
+/// `children`. Nodes are read with an explicit stack, so the nesting depth has no limit.
+/// JSON of any other shape is an error. Child tokens of a `trivia_kinds` kind, and empty
+/// child rules of such a kind, are dropped.
+pub fn read_cst_json(json: &str, trivia_kinds: &[&str]) -> Result<CstJson, String> {
+    let mut sc = Scanner { s: json, i: 0 };
+    let mut cst = None;
+    let mut errors = Vec::new();
+    sc.ws();
+    sc.object_fields(|sc, key| {
+        match key {
+            "cst" => {
+                cst = if sc.eat_literal("null") {
+                    None
+                } else {
+                    Some(read_cst_node(sc, trivia_kinds)?)
+                };
             }
-            if !child.is_token
-                && child.children.is_empty()
-                && child.text.is_empty()
-                && trivia_kinds.contains(&child.kind.as_str())
-            {
-                continue;
+            "ast" => sc.skip_value()?,
+            "errors" => {
+                let start = sc.i;
+                sc.skip_value()?;
+                errors = match parse_json(&sc.s[start..sc.i]).map_err(|e| e.to_string())? {
+                    JsonValue::Array(xs) => xs,
+                    _ => return Err("'errors' is not an array".to_owned()),
+                };
             }
-            children.push(child);
+            other => return Err(format!("unexpected key '{other}' at byte {}", sc.i)),
+        }
+        Ok(())
+    })?;
+    sc.ws();
+    if sc.i != json.len() {
+        return Err(format!("trailing characters at byte {}", sc.i));
+    }
+    Ok(CstJson { cst, errors })
+}
+
+/// A CST node whose object is still being read.
+#[derive(Default)]
+struct NodeBuilder {
+    ty: Option<String>,
+    kind: String,
+    label: Option<String>,
+    text: String,
+    span: Span,
+    children: Vec<CstNode>,
+}
+
+impl NodeBuilder {
+    fn finish(self) -> Result<CstNode, String> {
+        let ty = self
+            .ty
+            .ok_or_else(|| "CST node missing 'type'".to_owned())?;
+        Ok(CstNode {
+            is_token: ty == "token",
+            kind: self.kind,
+            label: self.label,
+            text: self.text,
+            span: self.span,
+            children: self.children,
+        })
+    }
+
+    fn push_child(&mut self, child: CstNode, trivia_kinds: &[&str]) {
+        let trivia = trivia_kinds.contains(&child.kind.as_str());
+        if trivia && (child.is_token || (child.children.is_empty() && child.text.is_empty())) {
+            return;
+        }
+        self.children.push(child);
+    }
+}
+
+/// Read one CST node object and all its descendants without recursion: `parents` holds
+/// the nodes whose `children` array is open.
+fn read_cst_node(sc: &mut Scanner<'_>, trivia_kinds: &[&str]) -> Result<CstNode, String> {
+    let mut parents: Vec<NodeBuilder> = Vec::new();
+    let mut cur = NodeBuilder::default();
+    let mut first = true;
+    sc.expect(b'{')?;
+    loop {
+        sc.ws();
+        if sc.eat(b'}') {
+            let node = cur.finish()?;
+            let Some(mut parent) = parents.pop() else {
+                return Ok(node);
+            };
+            parent.push_child(node, trivia_kinds);
+            sc.ws();
+            if sc.eat(b',') {
+                sc.ws();
+                sc.expect(b'{')?;
+                parents.push(parent);
+                cur = NodeBuilder::default();
+                first = true;
+            } else {
+                sc.expect(b']')?;
+                cur = parent;
+                first = false;
+            }
+            continue;
+        }
+        if !first {
+            sc.expect(b',')?;
+            sc.ws();
+        }
+        first = false;
+        let key = sc.string()?;
+        sc.ws();
+        sc.expect(b':')?;
+        sc.ws();
+        match key.as_str() {
+            "type" => cur.ty = Some(sc.string()?),
+            "kind" => cur.kind = sc.opt_string()?.unwrap_or_default(),
+            "label" => cur.label = sc.opt_string()?,
+            "text" => cur.text = sc.opt_string()?.unwrap_or_default(),
+            "range" => cur.span = read_range(sc)?,
+            "children" => {
+                sc.expect(b'[')?;
+                sc.ws();
+                if !sc.eat(b']') {
+                    sc.expect(b'{')?;
+                    parents.push(std::mem::take(&mut cur));
+                    first = true;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unexpected CST node key '{other}' at byte {}",
+                    sc.i
+                ));
+            }
         }
     }
-    Ok(CstNode {
-        is_token,
-        kind,
-        label,
-        text,
-        span,
-        children,
-    })
+}
+
+/// `{"start":{..},"end":{..}}`.
+fn read_range(sc: &mut Scanner<'_>) -> Result<Span, String> {
+    let mut span = Span::default();
+    sc.object_fields(|sc, key| {
+        match key {
+            "start" => span.start = read_pos(sc)?,
+            "end" => span.end = read_pos(sc)?,
+            other => return Err(format!("unexpected range key '{other}'")),
+        }
+        Ok(())
+    })?;
+    Ok(span)
+}
+
+/// `{"offset":n,"line":n,"column":n}`.
+fn read_pos(sc: &mut Scanner<'_>) -> Result<Pos, String> {
+    let mut pos = Pos::default();
+    sc.object_fields(|sc, key| {
+        let n = sc.number_usize()?;
+        match key {
+            "offset" => pos.offset = n,
+            "line" => pos.line = n,
+            "column" => pos.column = n,
+            other => return Err(format!("unexpected position key '{other}'")),
+        }
+        Ok(())
+    })?;
+    Ok(pos)
+}
+
+/// A cursor over a JSON text.
+struct Scanner<'a> {
+    s: &'a str,
+    i: usize,
+}
+
+impl Scanner<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.s.as_bytes().get(self.i).copied()
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+            self.i += 1;
+        }
+    }
+
+    fn eat(&mut self, b: u8) -> bool {
+        if self.peek() == Some(b) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_literal(&mut self, lit: &str) -> bool {
+        if self.s.as_bytes()[self.i..].starts_with(lit.as_bytes()) {
+            self.i += lit.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect(&mut self, b: u8) -> Result<(), String> {
+        if self.eat(b) {
+            Ok(())
+        } else {
+            Err(format!("expected '{}' at byte {}", b as char, self.i))
+        }
+    }
+
+    /// Read the fields of an object, calling `field` with the cursor on each value.
+    fn object_fields(
+        &mut self,
+        mut field: impl FnMut(&mut Self, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.expect(b'{')?;
+        let mut first = true;
+        loop {
+            self.ws();
+            if self.eat(b'}') {
+                return Ok(());
+            }
+            if !first {
+                self.expect(b',')?;
+                self.ws();
+            }
+            first = false;
+            let key = self.string()?;
+            self.ws();
+            self.expect(b':')?;
+            self.ws();
+            field(self, &key)?;
+        }
+    }
+
+    fn number_usize(&mut self) -> Result<usize, String> {
+        let start = self.i;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.i += 1;
+        }
+        self.s[start..self.i]
+            .parse::<usize>()
+            .map_err(|_| format!("expected a non-negative integer at byte {start}"))
+    }
+
+    fn opt_string(&mut self) -> Result<Option<String>, String> {
+        if self.eat_literal("null") {
+            Ok(None)
+        } else {
+            self.string().map(Some)
+        }
+    }
+
+    fn hex4(&mut self) -> Result<u32, String> {
+        let h = self
+            .s
+            .get(self.i..self.i + 4)
+            .ok_or_else(|| format!("truncated \\u escape at byte {}", self.i))?;
+        let v =
+            u32::from_str_radix(h, 16).map_err(|_| format!("bad \\u escape at byte {}", self.i))?;
+        self.i += 4;
+        Ok(v)
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        self.expect(b'"')?;
+        let mut out = String::new();
+        loop {
+            let start = self.i;
+            while matches!(self.peek(), Some(b) if b != b'"' && b != b'\\' && b >= 0x20) {
+                self.i += 1;
+            }
+            out.push_str(&self.s[start..self.i]);
+            match self.peek() {
+                Some(b'"') => {
+                    self.i += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    self.i += 1;
+                    let esc = self.peek().ok_or("unterminated string")?;
+                    self.i += 1;
+                    match esc {
+                        b'"' => out.push('"'),
+                        b'\\' => out.push('\\'),
+                        b'/' => out.push('/'),
+                        b'b' => out.push('\u{8}'),
+                        b'f' => out.push('\u{c}'),
+                        b'n' => out.push('\n'),
+                        b'r' => out.push('\r'),
+                        b't' => out.push('\t'),
+                        b'u' => {
+                            let hi = self.hex4()?;
+                            let cp = if (0xD800..0xDC00).contains(&hi) {
+                                if !self.eat_literal("\\u") {
+                                    return Err(format!("lone surrogate at byte {}", self.i));
+                                }
+                                let lo = self.hex4()?;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return Err(format!("bad surrogate pair at byte {}", self.i));
+                                }
+                                0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00)
+                            } else {
+                                hi
+                            };
+                            let ch = char::from_u32(cp)
+                                .ok_or_else(|| format!("bad code point at byte {}", self.i))?;
+                            out.push(ch);
+                        }
+                        _ => return Err(format!("bad escape at byte {}", self.i - 1)),
+                    }
+                }
+                _ => return Err(format!("unterminated string at byte {}", self.i)),
+            }
+        }
+    }
+
+    /// Skip one JSON value of any depth, matching brackets with an explicit stack.
+    fn skip_value(&mut self) -> Result<(), String> {
+        let mut open: Vec<u8> = Vec::new();
+        loop {
+            self.ws();
+            match self.peek() {
+                Some(b'"') => {
+                    self.string()?;
+                }
+                Some(b @ (b'[' | b'{')) => {
+                    self.i += 1;
+                    open.push(if b == b'[' { b']' } else { b'}' });
+                    continue;
+                }
+                Some(b @ (b']' | b'}')) => {
+                    if open.pop() != Some(b) {
+                        return Err(format!("unbalanced '{}' at byte {}", b as char, self.i));
+                    }
+                    self.i += 1;
+                }
+                Some(b',' | b':') if !open.is_empty() => {
+                    self.i += 1;
+                    continue;
+                }
+                Some(b'-' | b'0'..=b'9' | b't' | b'f' | b'n') => {
+                    while matches!(
+                        self.peek(),
+                        Some(b'-' | b'+' | b'.' | b'0'..=b'9' | b'a'..=b'z' | b'A'..=b'Z')
+                    ) {
+                        self.i += 1;
+                    }
+                }
+                _ => return Err(format!("unexpected value at byte {}", self.i)),
+            }
+            if open.is_empty() {
+                return Ok(());
+            }
+        }
+    }
 }
 
 fn format_json_compact(v: &JsonValue) -> String {
@@ -332,6 +627,17 @@ pub fn unknown_module(node: &CstNode, name: &str) -> String {
         "{}:{}: unknown module `{name}`",
         node.span.start.line, node.span.start.column
     )
+}
+
+/// Drop a tree with an explicit stack, so that deep trees do not overflow the stack
+/// (ADR 0059).
+impl Drop for CstNode {
+    fn drop(&mut self) {
+        let mut stack = std::mem::take(&mut self.children);
+        while let Some(mut node) = stack.pop() {
+            stack.append(&mut node.children);
+        }
+    }
 }
 
 impl CstNode {
