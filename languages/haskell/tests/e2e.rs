@@ -1224,3 +1224,60 @@ main = do
         "(\"\\12354\",\"AAb\")\n(True,True,False)\n([(31,\"\")],[(7,\"Z\")],[])\n",
     );
 }
+
+#[test]
+fn adr0060_i1_haskell_module_reexport_parses() {
+    let m_src = "module M (f, module N) where\nimport N\nf :: Int\nf = 1\n";
+    mimoid_hs::lower::dump_cst(m_src).expect("module re-export should parse");
+    let qualified_src =
+        "module Data.Array (module Data.Ix, Arr) where\nimport Data.Ix\ndata Arr = Arr\n";
+    mimoid_hs::lower::dump_cst(qualified_src).expect("qualified module re-export should parse");
+}
+
+#[test]
+fn adr0060_i1_i2_haskell_module_reexport_runs() {
+    let main_src = "module Main where\nimport M\nmain :: IO ()\nmain = print g\n";
+    let m_src = "module M (f, module N) where\nimport N\nf :: Int\nf = 0\n";
+    let n_src = "module N (g) where\ng :: Int\ng = 41 + 1\nsecret :: Int\nsecret = 99\n";
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect("compile module re-export");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+
+    let m_plain = "module M (f, g) where\nimport N\nf :: Int\nf = 0\n";
+    let mods_plain = compile_files(&[("Main.hs", main_src), ("M.hs", m_plain), ("N.hs", n_src)])
+        .expect("compile explicit export");
+    assert_e2e_wasm_and_native(&mods_plain, "42\n");
+
+    // Non-exported items of N must not be re-exported by M.
+    let bad_main = "module Main where\nimport M\nmain :: IO ()\nmain = print secret\n";
+    let err = compile_files(&[("Main.hs", bad_main), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect_err("secret should not be exported");
+    assert!(
+        err.contains("unknown function 'secret'"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn adr0060_i2_haskell_module_reexport_alias_types_and_lib_symbols() {
+    let main_src = concat!(
+        "module Main where\n",
+        "import M (Box(..), fromMaybe, g)\n",
+        "main :: IO ()\n",
+        "main = print (fromMaybe 0 (Just (unbox (Box g))))\n",
+    );
+    let m_src = concat!(
+        "module M (module X, module D) where\n",
+        "import N as X\n",
+        "import Data.Maybe as D\n",
+    );
+    let n_src = concat!(
+        "module N (Box(..), g) where\n",
+        "data Box a = Box { unbox :: a }\n",
+        "g :: Int\n",
+        "g = 42\n",
+    );
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect("compile alias and lib module re-export");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+}

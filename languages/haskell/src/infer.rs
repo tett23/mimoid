@@ -343,6 +343,7 @@ pub struct Infer<'p> {
     new_instances: Vec<InstInfo>,
     new_classes: BTreeMap<String, ClassInfo>,
     default_methods: Vec<(String, String, String)>,
+    imported_quals: BTreeSet<String>,
 }
 
 type R<T> = Result<T, String>;
@@ -2448,12 +2449,20 @@ pub fn fn_symbol(m: &ModSrc, raw: &str, exported: bool) -> String {
     }
 }
 
-fn export_set(root: &CstNode) -> Option<Vec<(String, Option<Vec<String>>)>> {
+enum ExportItemSpec {
+    Entity(String, Option<Vec<String>>),
+    Module(String),
+}
+
+fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
     let el = root.child_rule("ExportList")?;
     Some(
         el.child_rules("ExportItem")
             .iter()
             .filter_map(|ei| {
+                if let Some(mid) = ei.child_rule("ModId") {
+                    return Some(ExportItemSpec::Module(text(mid)));
+                }
                 let qn = ei.child_rule("QName")?;
                 let n = name_of(qn);
                 let subs = if ei
@@ -2470,7 +2479,7 @@ fn export_set(root: &CstNode) -> Option<Vec<(String, Option<Vec<String>>)>> {
                         .collect();
                     if s.is_empty() { None } else { Some(s) }
                 };
-                Some((n, subs))
+                Some(ExportItemSpec::Entity(n, subs))
             })
             .collect(),
     )
@@ -2479,7 +2488,16 @@ fn export_set(root: &CstNode) -> Option<Vec<(String, Option<Vec<String>>)>> {
 pub fn is_exported(root: &CstNode, raw: &str) -> bool {
     match export_set(root) {
         None => raw != "main",
-        Some(ex) => ex.iter().any(|(n, _)| n == raw),
+        Some(ex) => {
+            let self_mod = root
+                .child_rule("ModId")
+                .map(text)
+                .unwrap_or_else(|| "Main".to_owned());
+            ex.iter().any(|item| match item {
+                ExportItemSpec::Entity(n, _) => n == raw,
+                ExportItemSpec::Module(m) => m == &self_mod && raw != "main",
+            })
+        }
     }
 }
 
@@ -2514,6 +2532,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         new_instances: Vec::new(),
         new_classes: BTreeMap::new(),
         default_methods: Vec::new(),
+        imported_quals: BTreeSet::new(),
     };
     inf.import_scope(&decls)?;
     let decl_info = inf.declare(m, &decls)?;
@@ -2630,6 +2649,9 @@ impl<'p> Infer<'p> {
             .cloned()
             .ok_or_else(|| format!("unknown module '{module}'"))?;
         let q = alias.unwrap_or(module).to_owned();
+        if alias != Some("MimoidDerive") {
+            self.imported_quals.insert(q.clone());
+        }
         // Which names are imported: listed ones (with their constructors and fields) or
         // all but hidden ones.
         let sub_of = |t: &str, subs: &Option<Vec<String>>| -> Vec<String> {
@@ -3347,6 +3369,141 @@ impl<'p> Infer<'p> {
         }
     }
 
+    fn type_all_subs(&self, t: &TypeEntity) -> Vec<String> {
+        match t {
+            TypeEntity::Data { ctors, qual, .. } => {
+                let mut v = ctors.clone();
+                for c in ctors {
+                    if let Some(ci) = self
+                        .scope
+                        .ctors
+                        .get(c)
+                        .and_then(|cs| cs.iter().find(|ci| ci.type_name == *qual).cloned())
+                    {
+                        v.extend(ci.fields.clone());
+                    }
+                }
+                v
+            }
+            TypeEntity::Class { name } => self
+                .class_info(name)
+                .map(|ci| ci.methods.iter().map(|(m, _)| m.clone()).collect())
+                .unwrap_or_default(),
+            TypeEntity::Synonym { .. } => Vec::new(),
+        }
+    }
+
+    fn reexport_module(
+        &self,
+        target: &str,
+        own_types: &[(String, TypeEntity)],
+        own_ctors: &[CtorInfo],
+        subs_of: &dyn Fn(&str) -> Vec<String>,
+        iface: &mut ModIface,
+    ) -> R<()> {
+        if target != self.module && !self.imported_quals.contains(target) {
+            return Err(format!("unknown exported module '{target}'"));
+        }
+        if target == self.module {
+            for (n, v) in &self.own_top {
+                if n != "main" {
+                    iface.values.insert(n.clone(), v.clone());
+                }
+            }
+            for (n, t) in own_types {
+                iface.type_subs.insert(n.clone(), subs_of(n));
+                iface.types.insert(n.clone(), t.clone());
+            }
+            for c in own_ctors {
+                iface.ctors.insert(c.name.clone(), c.clone());
+            }
+        }
+        let prefix = format!("{target}.");
+        for (k, qvs) in &self.scope.values {
+            let Some(unq) = k.strip_prefix(&prefix) else {
+                continue;
+            };
+            if split_qual(unq).is_some() {
+                continue;
+            }
+            let Some(uvs) = self.scope.values.get(unq) else {
+                continue;
+            };
+            if let Some(v) = qvs.iter().find(|qv| uvs.iter().any(|uv| same_val(qv, uv))) {
+                iface.values.insert(unq.to_owned(), v.clone());
+            }
+        }
+        for (k, qcs) in &self.scope.ctors {
+            let Some(unq) = k.strip_prefix(&prefix) else {
+                continue;
+            };
+            if split_qual(unq).is_some() {
+                continue;
+            }
+            let Some(ucs) = self.scope.ctors.get(unq) else {
+                continue;
+            };
+            if let Some(c) = qcs
+                .iter()
+                .find(|qc| ucs.iter().any(|uc| qc.name == uc.name && qc.module == uc.module))
+            {
+                iface.ctors.insert(unq.to_owned(), c.clone());
+            }
+        }
+        for (k, qts) in &self.scope.types {
+            let Some(unq) = k.strip_prefix(&prefix) else {
+                continue;
+            };
+            if split_qual(unq).is_some() {
+                continue;
+            }
+            let Some(uts) = self.scope.types.get(unq) else {
+                continue;
+            };
+            let Some(t) = qts
+                .iter()
+                .find(|qt| uts.iter().any(|ut| type_entity_id(qt) == type_entity_id(ut)))
+            else {
+                continue;
+            };
+            let all_subs = self.type_all_subs(t);
+            let mut chosen = Vec::new();
+            for s in all_subs {
+                let qsub = format!("{target}.{s}");
+                if is_conname(&s) {
+                    let in_scope = self.scope.ctors.get(&qsub).is_some_and(|qcs| {
+                        self.scope.ctors.get(&s).is_some_and(|ucs| {
+                            qcs.iter().any(|qc| {
+                                ucs.iter()
+                                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
+                            })
+                        })
+                    });
+                    if in_scope {
+                        chosen.push(s);
+                    }
+                } else {
+                    let in_scope = self.scope.values.get(&qsub).is_some_and(|qvs| {
+                        self.scope.values.get(&s).is_some_and(|uvs| {
+                            qvs.iter().any(|qv| uvs.iter().any(|uv| same_val(qv, uv)))
+                        })
+                    });
+                    if in_scope {
+                        chosen.push(s);
+                    }
+                }
+            }
+            let entry = iface.type_subs.entry(unq.to_owned()).or_default();
+            for s in chosen {
+                if !entry.contains(&s) {
+                    entry.push(s);
+                }
+            }
+            iface.types.insert(unq.to_owned(), t.clone());
+        }
+        Ok(())
+    }
+
     fn interface(&self, m: &ModSrc) -> R<ModIface> {
         let mut iface = ModIface {
             name: self.module.clone(),
@@ -3404,7 +3561,14 @@ impl<'p> Infer<'p> {
                 }
             }
             Some(items) => {
-                for (n, subs) in items {
+                for item in items {
+                    let (n, subs) = match item {
+                        ExportItemSpec::Module(target) => {
+                            self.reexport_module(&target, &own_types, &own_ctors, &subs_of, &mut iface)?;
+                            continue;
+                        }
+                        ExportItemSpec::Entity(n, subs) => (n, subs),
+                    };
                     if let Some(v) =
                         self.own_top.get(&n).cloned().or_else(|| {
                             self.scope.values.get(&n).and_then(|vs| vs.first().cloned())
@@ -3420,24 +3584,7 @@ impl<'p> Infer<'p> {
                         .get(&n)
                         .and_then(|ts| ts.first().cloned())
                         .ok_or_else(|| format!("exported name '{n}' is not in scope"))?;
-                    let all_subs: Vec<String> = match &t {
-                        TypeEntity::Data { ctors, qual, .. } => {
-                            let mut v = ctors.clone();
-                            for c in ctors {
-                                if let Some(ci) = self.scope.ctors.get(c).and_then(|cs| {
-                                    cs.iter().find(|ci| ci.type_name == *qual).cloned()
-                                }) {
-                                    v.extend(ci.fields.clone());
-                                }
-                            }
-                            v
-                        }
-                        TypeEntity::Class { name } => self
-                            .class_info(name)
-                            .map(|ci| ci.methods.iter().map(|(m, _)| m.clone()).collect())
-                            .unwrap_or_default(),
-                        TypeEntity::Synonym { .. } => Vec::new(),
-                    };
+                    let all_subs = self.type_all_subs(&t);
                     let chosen = match subs {
                         Some(s) if s.is_empty() => all_subs,
                         Some(s) => s,
