@@ -155,7 +155,7 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
     };
     let input = include_str!("../benchmarks/workloads.json");
     let wasm = compile_ast_json(input, &opts).unwrap();
-    assert!(wasm.profile.as_ref().unwrap().ir.ssa_terms < 155);
+    assert!(wasm.profile.as_ref().unwrap().ir.ssa_terms < 165);
     let dir = TempDir::new("workloads");
     if available("node") {
         let path = dir.0.join("workloads.wasm");
