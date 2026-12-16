@@ -1,6 +1,6 @@
 # ADR 0067: 一様な値の比較は中身のビット列で行い、ExactInt の表現操作を SmallInt に揃える
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
