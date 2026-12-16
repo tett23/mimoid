@@ -1,6 +1,6 @@
 # ADR 0093: `mCore` における一般化 Evidence Passing と単発再開エフェクト最適化の統合
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
