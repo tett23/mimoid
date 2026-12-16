@@ -1,6 +1,6 @@
 # ADR 0085: Idris 2 の FromString 多相、%runElab による導出、および標準の基本型とインターフェースを下ろす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

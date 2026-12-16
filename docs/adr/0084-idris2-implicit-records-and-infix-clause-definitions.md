@@ -1,6 +1,6 @@
 # ADR 0084: Idris 2 の暗黙と自動のフィールドおよび前方宣言を持つ record と、演算子左辺と後置射影の節を下ろす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

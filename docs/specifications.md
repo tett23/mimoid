@@ -271,7 +271,11 @@ Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実
 Idris 2 の `record` は、構築子が一つの `data` と、フィールドごとの射影の関数に下ろす。
 `constructor` の節が無い `record` の構築子は、ソースから名指せない `__mk<R>` である。
 `f r`、`r.f`、`(.f)`、`R.f` と更新 `{ f := v, g $= h } r` は、`r` の型の `record` を選ぶ。
-暗黙のフィールド（`{x : T}`）を持つ `record` と、入れ子の更新（`{ a.b := v }`）は下ろさない。
+`where` を持たない `record` の前方宣言は、型名だけを登録しコードを出さない（[ADR 0084](adr/0084-idris2-implicit-records-and-infix-clause-definitions.md)）。
+`record` の多重度 `0` の暗黙および `auto` フィールドは実行時の構築子から除き、非 `0` の `auto` フィールドには制約解決の辞書（明示の `@{d}` を優先）を、省略された通常の暗黙フィールドには `unit()` を渡す。
+名前付き引数 `MkR { b = 2, a = 1 }` はフィールド名で引数位置を揃え、入れ子の更新（`{ a.b := v }`）は下ろさない。
+左辺に中置演算子や後置射影（`_.f`）を置く節は、`FixDecl` と既定の優先順位に従って頭と引数を取り出して通常の関数へ下ろし、レシーバの型がレコードでない後置射影式 `e.f` は同名の `(.f)` 関数をレシーバの型で選んで呼び出す。
+パターン中の中置構築子、`StrLit`、および `@` パターンはそれぞれの構築子と文字列照合と束縛へ下ろす。
 
 Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞書の構築子に下ろす。
 実装は、制約の辞書を受け取って辞書を返す関数に、制約を持つ関数は辞書を先頭の引数で受け取る関数に下ろす。
@@ -279,7 +283,10 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 名前を付けた実装（`[name]`）は `@{name}` で明示したときだけ使い、実装が定義しないメソッドには既定の実装を入れる。
 宣言した `interface` のメソッドは、同じ名前の組み込みの関数（`show`、`pure` など）より先に見つかる。
 ほかのモジュールの公開の `interface`、実装、`record`、関数の型も、名前の表で渡して解決に使う。
-プログラムが宣言していない `interface`（`Show` など）の実装は、下ろせない宣言のまま残る。
+プログラムが自ら宣言していないときは、`Prelude` の基本データ型（`Nat`、`Bool`、`Ordering`、`Maybe`、`Either`、`List`、`List1`、`Pair`、`Unit`、`Dec`、`Prec`）と基本 `interface`（`FromString`、`Eq`、`Ord`、`Show`、`Semigroup`、`Monoid`、`Functor`、`Applicative`、`Monad` など）およびプリミティブ既定実装を組み込みのテーブルへ登録する（[ADR 0085](adr/0085-idris2-fromstring-overloads-and-elab-derivation.md)）。
+期待型が決まった式位置の文字列リテラルは `FromString` 実装の `fromString` を呼び出し、決まらない文字列リテラルは `String` として扱う。
+`%runElab` のうち `derive`、`deriveIndexed`、`deriveMutual`、`derivePattern` による標準インターフェースの導出は、対象型が存在する場合に実装と辞書を合成して下ろし、`%transform` はコードを出さずに読み飛ばす。
+`deriveParserState` など汎用リフレクション評価を要する `%runElab` は、下ろせない宣言のまま残る。
 
 Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約を足した最上位の定義として下ろす（[ADR 0062](adr/0062-idris2-parameters-blocks-and-determining-parameters.md)）。
 `parameters` の塊の中の定義は、塊の引数を宣言の型の先頭に持ち、明示の引数は明示の引数に、暗黙の引数は暗黙の引数に、`auto` の引数は制約になる。
