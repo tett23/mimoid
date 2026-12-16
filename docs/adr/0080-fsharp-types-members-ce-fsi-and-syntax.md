@@ -1,4 +1,4 @@
-# ADR 0076: F# の型定義、メンバー、オブジェクト式、コンピュテーション式、.fsi シグネチャおよび構文不足の下ろし
+# ADR 0080: F# の型定義、メンバー、オブジェクト式、コンピュテーション式、.fsi シグネチャおよび構文不足の下ろし
 
 Status: accepted
 
@@ -78,7 +78,7 @@ F# のフロントエンドは、判別共用体、メンバーを持たない�
 
 `builder { stmts }`（`AppExpr` でビルダー式に `{ BlockAt }` が続く形）を、F# の構文変換に従ってビルダーのメンバー呼び出しへ脱糖する。
 扱う構文は `let! pat = e in rest`（`builder.Bind(e, fun pat -> rest)`）、`use! pat = e in rest`（`Bind` と同様）、`do! e in rest`（`builder.Bind(e, fun () -> rest)`）、`return e`（`builder.Return(e)`）、`return! e`（`builder.ReturnFrom(e)`）、`yield e`（`builder.Yield(e)`）、`yield! e`（`builder.YieldFrom(e)`）、連続する文の `Combine` と `Delay`、および空分岐の `Zero` である。
-さらに、[ADR 0075](0075-fsharp-core-stdlib-and-dotnet-boundary.md) の `FSharpCore.fs` に最小の `seq` ビルダーと `async` ビルダー（`Async.RunSynchronously` を含む）を備え、`seq { yield ... }` と `async { let! ...; return ... }` がそのまま動くようにする。
+さらに、[ADR 0079](0079-fsharp-core-stdlib-and-dotnet-boundary.md) の `FSharpCore.fs` に最小の `seq` ビルダーと `async` ビルダー（`Async.RunSynchronously` を含む）を備え、`seq { yield ... }` と `async { let! ...; return ... }` がそのまま動くようにする。
 
 ### `.fsi` シグネチャファイルと最上位の `do`
 
@@ -147,7 +147,7 @@ struct ObjectVtableSlot {
 
 ## テスト設計
 
-`languages/fsharp/tests/adr0076.rs` に、境界の表の項目ごとのテスト（`adr0076_i1_...` から `adr0076_i7_...`）を実装前に書いて失敗を確かめてから実装する。
+`languages/fsharp/tests/adr0080.rs` に、境界の表の項目ごとのテスト（`adr0080_i1_...` から `adr0080_i7_...`）を実装前に書いて失敗を確かめてから実装する。
 [ADR 0051](0051-report-unsupported-declarations-in-language-frontends.md) の既存テストのうちメンバー定義と最上位 `do` を拒否していたテストは、この ADR の採択による変更として更新する。
 
 ## トレードオフ

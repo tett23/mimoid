@@ -42,7 +42,7 @@ const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 pub const STDLIB_ROOTS: &[&str] = &["System", "Microsoft", "FSharp"];
 
 /// FSharp.Core modules that are not yet provided from embedded source and are skipped when
-/// opened (ADR 0052, ADR 0075). Modules implemented in `FSharpCore.fs` are resolved through
+/// opened (ADR 0052, ADR 0079). Modules implemented in `FSharpCore.fs` are resolved through
 /// `NameEnv`.
 pub const STDLIB_MODULES: &[&str] = &[
     "Array2D",
@@ -81,7 +81,7 @@ pub fn dump_cst(source: &str) -> Result<String, String> {
     Ok(out.cst.debug_tree(8))
 }
 
-/// The F# frontend for the two-phase CLI driver (ADR 0052, ADR 0075).
+/// The F# frontend for the two-phase CLI driver (ADR 0052, ADR 0079).
 pub const FRONTEND: ModuleFrontend = ModuleFrontend {
     parse: |src| parse(&src.text),
     collect_interface: |src, cst, idx| collect_interface(&src.path, cst, idx),
@@ -335,14 +335,14 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
 }
 
 /// Compile missing `FSharp.Core` modules from embedded source and append reachable functions
-/// (ADR 0075).
+/// (ADR 0079).
 pub fn compile_fsharp_library(
     _sources: &[mimoid_lang_common::cli::SourceText],
     _csts: &[CstNode],
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    // Wire top-level `do` initializers in input order at the start of `mimoid_entry` (ADR 0076).
+    // Wire top-level `do` initializers in input order at the start of `mimoid_entry` (ADR 0080).
     let init_syms: Vec<String> = mods
         .iter()
         .flat_map(|m| m.funcs.iter())
@@ -947,13 +947,13 @@ struct LowerCtx {
     fn_arities: BTreeMap<String, usize>,
     /// Active pattern cases of this module, by case name (ADR 0063).
     active_cases: BTreeMap<String, ActiveCase>,
-    /// Literal constant values (`enum` cases and `[<Literal>]`) of this module (ADR 0076).
+    /// Literal constant values (`enum` cases and `[<Literal>]`) of this module (ADR 0080).
     literals: BTreeMap<String, LiteralValue>,
-    /// Type constructors, methods, properties, and interface vtables of this module (ADR 0076).
+    /// Type constructors, methods, properties, and interface vtables of this module (ADR 0080).
     type_infos: BTreeMap<String, TypeMemberInfo>,
-    /// Return type names of functions/values (`fn_sym -> type_name`) (ADR 0076).
+    /// Return type names of functions/values (`fn_sym -> type_name`) (ADR 0080).
     fn_ret_type: BTreeMap<String, String>,
-    /// Top-level `do <expr>` initializer expressions in source order (ADR 0076).
+    /// Top-level `do <expr>` initializer expressions in source order (ADR 0080).
     init_exprs: Vec<FrontendExpr>,
     module_path: ModulePath,
     input_index: usize,
@@ -1107,7 +1107,7 @@ impl LowerCtx {
         res
     }
 
-    /// Pass 2: lower bindings, type constructors/members, and top-level `do` (ADR 0051, ADR 0076).
+    /// Pass 2: lower bindings, type constructors/members, and top-level `do` (ADR 0051, ADR 0080).
     fn lower_decls(&mut self, decls: &[&CstNode], is_entry: bool) -> Result<(), String> {
         for d in decls {
             let Some(item) = d
@@ -4343,7 +4343,7 @@ impl LowerCtx {
             if let Some(lit) = self.lookup_literal(std::slice::from_ref(id)) {
                 return Ok(literal_to_typed_expr(lit));
             }
-            // ADR 0052, ADR 0075: this module, opened modules, then builtin constructors.
+            // ADR 0052, ADR 0079: this module, opened modules, then builtin constructors.
             if let Some(r) = self.resolve_name(std::slice::from_ref(id)) {
                 return Ok(self.resolved_value(r));
             }
@@ -5026,7 +5026,7 @@ impl LowerCtx {
     }
 }
 
-/// Builtin fixed-tag constructors shared across all modules (ADR 0052, ADR 0075).
+/// Builtin fixed-tag constructors shared across all modules (ADR 0052, ADR 0079).
 fn builtin_ctor(path: &[String]) -> Option<(String, u32, usize)> {
     let tail2 = match path {
         [n] => ("", n.as_str()),

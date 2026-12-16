@@ -1,4 +1,4 @@
-//! ADR 0075: FSharp.Core stdlib from source and .NET dependency boundary.
+//! ADR 0079: FSharp.Core stdlib from source and .NET dependency boundary.
 
 use mimoid_fsharp::lower::FRONTEND;
 use mimoid_lang_common::cli::compile_program;
@@ -11,7 +11,7 @@ fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<mimoid::frontend_ir::Front
 }
 
 #[test]
-fn adr0075_i1_result_and_value_option_constructors() {
+fn adr0079_i1_result_and_value_option_constructors() {
     let src = r#"module Main
 
 let checkResult r =
@@ -37,7 +37,7 @@ let main _ =
 }
 
 #[test]
-fn adr0075_i2_i4_fsharp_core_modules_and_literals() {
+fn adr0079_i2_i4_fsharp_core_modules_and_literals() {
     let src = r#"module Main
 
 [<EntryPoint>]
@@ -74,7 +74,7 @@ let main _ =
 }
 
 #[test]
-fn adr0075_i3_user_module_overrides_embedded_fsharp_core() {
+fn adr0079_i3_user_module_overrides_embedded_fsharp_core() {
     let custom_list = r#"module List
 
 let length _xs = 99
@@ -91,7 +91,7 @@ let main _ =
 }
 
 #[test]
-fn adr0075_i5_user_code_cannot_call_internal_mimoid_primitives() {
+fn adr0079_i5_user_code_cannot_call_internal_mimoid_primitives() {
     let src = r#"module Main
 
 [<EntryPoint>]
@@ -104,7 +104,7 @@ let main _ =
 }
 
 #[test]
-fn adr0075_i6_unknown_member_and_dotnet_bcl_are_reported() {
+fn adr0079_i6_unknown_member_and_dotnet_bcl_are_reported() {
     let src1 = r#"module Main
 
 [<EntryPoint>]

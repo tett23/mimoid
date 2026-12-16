@@ -1,4 +1,4 @@
-//! ADR 0076: F# types, members, object expressions, computation expressions, .fsi, top-level do, and grammar gaps.
+//! ADR 0080: F# types, members, object expressions, computation expressions, .fsi, top-level do, and grammar gaps.
 
 use mimoid_fsharp::lower::{FRONTEND, parse};
 use mimoid_lang_common::cli::compile_program;
@@ -11,7 +11,7 @@ fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<mimoid::frontend_ir::Front
 }
 
 #[test]
-fn adr0076_i1_enums_and_literals_in_expr_and_pattern() {
+fn adr0080_i1_enums_and_literals_in_expr_and_pattern() {
     let src = r#"module Main
 
 type Level =
@@ -44,7 +44,7 @@ let main _ =
 }
 
 #[test]
-fn adr0076_i2_classes_members_type_extensions() {
+fn adr0080_i2_classes_members_type_extensions() {
     let src = r#"module Main
 
 type Counter(init: int) =
@@ -72,7 +72,7 @@ let main _ =
 }
 
 #[test]
-fn adr0076_i3_object_expressions() {
+fn adr0080_i3_object_expressions() {
     let src = r#"module Main
 
 type IFoo =
@@ -94,7 +94,7 @@ let main _ =
 }
 
 #[test]
-fn adr0076_i4_computation_expressions_custom_seq_and_async() {
+fn adr0080_i4_computation_expressions_custom_seq_and_async() {
     let src = r#"module Main
 
 type MaybeBuilder() =
@@ -144,7 +144,7 @@ let main _ =
 }
 
 #[test]
-fn adr0076_i5_fsi_signature_filters_public_names_without_duplicate_tags() {
+fn adr0080_i5_fsi_signature_filters_public_names_without_duplicate_tags() {
     let fsi = r#"module Lib
 
 type Token =
@@ -192,7 +192,7 @@ let main _ =
 }
 
 #[test]
-fn adr0076_i6_top_level_do_executes_and_bare_expr_still_errors() {
+fn adr0080_i6_top_level_do_executes_and_bare_expr_still_errors() {
     let init_mod = r#"module InitMod
 
 do printfn "init"
@@ -216,7 +216,7 @@ printfn "bare"
 }
 
 #[test]
-fn adr0076_i7_post_adr0060_grammar_gaps_parse() {
+fn adr0080_i7_post_adr0060_grammar_gaps_parse() {
     let cases = [
         (
             "auto_prop_let",

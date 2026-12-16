@@ -317,9 +317,9 @@ fn adr0051_i1_exception_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_top_do_is_lowered_per_adr0076() {
+fn adr0051_i1_top_do_is_lowered_per_adr0080() {
     let m = compile_one("Adr0051.fs", "module A\n\ndo printfn \"hi\"\n", true)
-        .expect("top-level do is lowered per ADR 0076");
+        .expect("top-level do is lowered per ADR 0080");
     assert!(m.funcs.iter().any(|f| f.name == "__mimoid_init_0"));
 }
 
@@ -329,13 +329,13 @@ fn adr0051_i1_top_expr_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_type_member_is_lowered_per_adr0076() {
+fn adr0051_i1_type_member_is_lowered_per_adr0080() {
     let m = compile_one(
         "Adr0051.fs",
         "module A\n\ntype P =\n    { X: int }\n    member this.Twice = this.X * 2\n",
         true,
     )
-    .expect("type member is lowered per ADR 0076");
+    .expect("type member is lowered per ADR 0080");
     assert!(m.funcs.iter().any(|f| f.name == "A__P__Twice"));
 }
 

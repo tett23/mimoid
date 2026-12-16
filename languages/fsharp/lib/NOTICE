@@ -1,5 +1,5 @@
 This directory contains a pure-F# subset implementation of FSharp.Core
-(`FSharpCore.fs`) for the Mimoid F# frontend (ADR 0075).
+(`FSharpCore.fs`) for the Mimoid F# frontend (ADR 0079).
 
 The API names, module layout, and semantics are derived from `dotnet/fsharp`
 (`src/FSharp.Core/`, licensed under the MIT License; see `LICENSE`).

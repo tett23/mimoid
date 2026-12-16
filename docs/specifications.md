@@ -327,13 +327,13 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
-F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0075](adr/0075-fsharp-core-stdlib-and-dotnet-boundary.md)）。
+F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
 `Operators`（`[<AutoOpen>]`）、`Option`、`ValueOption`、`Result`、`List`、`Array`、`Seq`、`String`、`Map`、`Set`、`Printf`、`Async`、`Builders`（`seq` と `async`）を下ろし、呼び出しが使うモジュールだけをオンデマンドで読み込んで生成する。
 入力に同じ名前のモジュールがあれば入力を優先し、埋め込んだソースに無い `System.*`、`Microsoft.*`、`FSharp.*` と未実装の `STDLIB_MODULES` の `open` だけを読み飛ばす。
 標準ライブラリの内部プリミティブ（`__mimoid_*`）は埋め込んだ `FSharpCore.fs` からのみ呼ぶことができ、利用者のコードから呼ぶと `unresolved name` のエラーにする。
 後置のドットアクセス（`x.Member`）は、既知の型メンバー、レコードフィールド、`.Length`、構築子、`Option` と `ValueOption` の `.IsSome` や `.IsNone` や `.Value` 以外は、解決できないメンバーとして `` unresolved name `<名前>` `` を報告し、`.NET` 基本クラスライブラリを黙って通さない。
 
-F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0076](adr/0076-fsharp-types-members-ce-fsi-and-syntax.md)）。
+F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
 列挙型と `[<Literal>]` の整数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
 クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
 オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。

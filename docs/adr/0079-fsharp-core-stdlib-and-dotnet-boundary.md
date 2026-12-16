@@ -1,4 +1,4 @@
-# ADR 0075: F# の標準ライブラリ FSharp.Core の組み込みと .NET 依存境界
+# ADR 0079: F# の標準ライブラリ FSharp.Core の組み込みと .NET 依存境界
 
 Status: accepted
 
@@ -82,7 +82,7 @@ F# のフロントエンドは、標準ライブラリのモジュール（`List
 `FSharp.Core` の上記モジュールで提供する範囲を標準ライブラリの境界とし、`System.*` と `Microsoft.*`（`System.Span`、`System.Globalization.CultureInfo`、`System.Net.*`、`System.Threading.Tasks.*` など）は `.NET` 基本クラスライブラリとして境界の外に置く。
 `open System.*` の読み飛ばしは [ADR 0052](0052-module-qualified-symbols-and-import-resolution.md) と同じに保つが、`open` で持ち込んだ未提供の `.NET` の型や関数を呼んだ箇所は `unresolved name` として報告する。
 
-`apply_postfix`（`lower.rs` 2247 から 2309 行）の末尾にある既定の `Ok(recv)` を廃止し、`.Length` やレコードのフィールド、後続の型メンバー（[ADR 0076](0076-fsharp-types-members-ce-fsi-and-syntax.md)）に解決できない `.Name` または `.Method(...)` は、`<行>:<列>: unresolved name `<名前>`` のエラーにする。
+`apply_postfix`（`lower.rs` 2247 から 2309 行）の末尾にある既定の `Ok(recv)` を廃止し、`.Length` やレコードのフィールド、後続の型メンバー（[ADR 0080](0080-fsharp-types-members-ce-fsi-and-syntax.md)）に解決できない `.Name` または `.Method(...)` は、`<行>:<列>: unresolved name `<名前>`` のエラーにする。
 これで `CultureInfo.InvariantCulture` や `Span.Empty`、`uri.IsAbsoluteUri` のような `.NET` 依存の箇所が黙って通らなくなる。
 
 [ADR 0052](0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` のうち、今回 `FSharpCore.fs` で提供するモジュールについては、読み飛ばしを廃止して埋め込みソースの公開定義を使うように置き換える。
@@ -136,7 +136,7 @@ const FSHARP_CORE_SRC: &str = include_str!("../lib/FSharpCore.fs");
 
 ## テスト設計
 
-`languages/fsharp/tests/adr0075.rs` に、境界の表の各行と `Map`、`Set`、`Seq`、`Option`、`Result`、`ValueOption`、`String`、`sprintf` の振る舞いを確かめるテストを `adr0075_i1_...` の名前で先に書き、失敗を確認してから実装する。
+`languages/fsharp/tests/adr0079.rs` に、境界の表の各行と `Map`、`Set`、`Seq`、`Option`、`Result`、`ValueOption`、`String`、`sprintf` の振る舞いを確かめるテストを `adr0079_i1_...` の名前で先に書き、失敗を確認してから実装する。
 出力を確かめるテストは `assert_e2e_wasm_and_native` を通してネイティブと Wasm の両方で実行する。
 
 ## トレードオフ

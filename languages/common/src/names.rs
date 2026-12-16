@@ -70,7 +70,7 @@ pub enum LiteralValue {
     Str(String),
 }
 
-/// Type constructor, members, and interface vtable layout exported by a module (ADR 0076).
+/// Type constructor, members, and interface vtable layout exported by a module (ADR 0080).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeMemberExport {
     pub type_name: String,
@@ -95,14 +95,14 @@ pub struct ModuleEntry {
     pub includes: Vec<ModulePath>,
     /// F# `[<AutoOpen>]`: opened together with the enclosing module.
     pub auto_open: bool,
-    /// F# `.fsi` signature visibility filter (ADR 0076): when `Some`, only listed names stay
+    /// F# `.fsi` signature visibility filter (ADR 0080): when `Some`, only listed names stay
     /// public outside the implementation module.
     pub signature_public: Option<BTreeSet<String>>,
     /// Literal constant values (`enum` cases and `[<Literal>]`) for expressions and patterns.
     pub literals: BTreeMap<String, LiteralValue>,
     /// Type member and interface metadata exported by this module.
     pub type_infos: BTreeMap<String, TypeMemberExport>,
-    /// Return type names of exported functions/values (`fn_sym -> type_name`) (ADR 0076).
+    /// Return type names of exported functions/values (`fn_sym -> type_name`) (ADR 0080).
     pub ret_types: BTreeMap<String, String>,
 }
 
