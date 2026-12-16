@@ -1,6 +1,6 @@
 # ADR 0087: 外部言語標準ライブラリの取得スクリプト分離と CI キャッシュ
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
