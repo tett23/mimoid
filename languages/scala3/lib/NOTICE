@@ -1,0 +1,6 @@
+Mimoid Scala 3 Standard Library Core (`languages/scala3/lib/`)
+
+Clean-room minimal Scala 3 core definitions implemented for Mimoid's Scala 3
+frontend under the Apache License, Version 2.0, compatible with the standard
+Scala library interfaces (`scala-library` and `scala3-library_3`, which are
+licensed under the Apache License, Version 2.0 by EPFL and Lightbend, Inc.).

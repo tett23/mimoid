@@ -1,0 +1,116 @@
+package scala.collection.immutable {
+  sealed trait List[+A]
+
+  private def listLength[A](xs: List[A], acc: Int): Int = xs match {
+    case Nil => acc
+    case _ :: t => listLength(t, acc + 1)
+  }
+
+  private def listReverseAcc[A](xs: List[A], acc: List[A]): List[A] = xs match {
+    case Nil => acc
+    case h :: t => listReverseAcc(t, h :: acc)
+  }
+
+  private def listMap[A, B](xs: List[A], f: A => B): List[B] = xs match {
+    case Nil => Nil
+    case h :: t => f(h) :: listMap(t, f)
+  }
+
+  private def listFilter[A](xs: List[A], p: A => Boolean): List[A] = xs match {
+    case Nil => Nil
+    case h :: t => if p(h) then h :: listFilter(t, p) else listFilter(t, p)
+  }
+
+  private def listFoldLeft[A, B](xs: List[A], z: B, op: (B, A) => B): B = xs match {
+    case Nil => z
+    case h :: t => listFoldLeft(t, op(z, h), op)
+  }
+
+  private def listAppend[A](xs: List[A], ys: List[A]): List[A] = xs match {
+    case Nil => ys
+    case h :: t => h :: listAppend(t, ys)
+  }
+
+  private def listExists[A](xs: List[A], p: A => Boolean): Boolean = xs match {
+    case Nil => false
+    case h :: t => if p(h) then true else listExists(t, p)
+  }
+
+  private def listForall[A](xs: List[A], p: A => Boolean): Boolean = xs match {
+    case Nil => true
+    case h :: t => if p(h) then listForall(t, p) else false
+  }
+
+  private def listFind[A](xs: List[A], p: A => Boolean): Option[A] = xs match {
+    case Nil => None
+    case h :: t => if p(h) then Some(h) else listFind(t, p)
+  }
+
+  private def listContains[A](xs: List[A], elem: A): Boolean = xs match {
+    case Nil => false
+    case h :: t => if h == elem then true else listContains(t, elem)
+  }
+
+  private def listTake[A](xs: List[A], n: Int): List[A] =
+    if n <= 0 then Nil
+    else xs match {
+      case Nil => Nil
+      case h :: t => h :: listTake(t, n - 1)
+    }
+
+  private def listDrop[A](xs: List[A], n: Int): List[A] =
+    if n <= 0 then xs
+    else xs match {
+      case Nil => Nil
+      case _ :: t => listDrop(t, n - 1)
+    }
+
+  private def listFlatMap[A, B](xs: List[A], f: A => List[B]): List[B] = xs match {
+    case Nil => Nil
+    case h :: t => listAppend(f(h), listFlatMap(t, f))
+  }
+
+  object List {
+    def empty[A]: List[A] = Nil
+    def fill[A](n: Int)(elem: A): List[A] =
+      if n <= 0 then Nil else elem :: fill(n - 1)(elem)
+  }
+
+  extension [A](xs: List[A]) {
+    def isEmpty: Boolean = xs match {
+      case Nil => true
+      case _ :: _ => false
+    }
+    def nonEmpty: Boolean = xs match {
+      case Nil => false
+      case _ :: _ => true
+    }
+    def head: A = xs match {
+      case h :: _ => h
+      case Nil => throw "NoSuchElementException"
+    }
+    def headOption: Option[A] = xs match {
+      case h :: _ => Some(h)
+      case Nil => None
+    }
+    def tail: List[A] = xs match {
+      case _ :: t => t
+      case Nil => throw "NoSuchElementException"
+    }
+    def length: Int = listLength(xs, 0)
+    def size: Int = listLength(xs, 0)
+    def reverse: List[A] = listReverseAcc(xs, Nil)
+    def map[B](f: A => B): List[B] = listMap(xs, f)
+    def flatMap[B](f: A => List[B]): List[B] = listFlatMap(xs, f)
+    def filter(p: A => Boolean): List[A] = listFilter(xs, p)
+    def foldLeft[B](z: B)(op: (B, A) => B): B = listFoldLeft(xs, z, op)
+    def appended(elem: A): List[A] = listAppend(xs, elem :: Nil)
+    def concat(ys: List[A]): List[A] = listAppend(xs, ys)
+    def exists(p: A => Boolean): Boolean = listExists(xs, p)
+    def forall(p: A => Boolean): Boolean = listForall(xs, p)
+    def find(p: A => Boolean): Option[A] = listFind(xs, p)
+    def contains(elem: A): Boolean = listContains(xs, elem)
+    def take(n: Int): List[A] = listTake(xs, n)
+    def drop(n: Int): List[A] = listDrop(xs, n)
+  }
+}

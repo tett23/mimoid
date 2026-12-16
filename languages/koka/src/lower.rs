@@ -265,10 +265,15 @@ pub fn collect_interface(
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
     let module = module_path(path, cst);
-    if input_index == 0 {
-        ENTRY_MAIN.with(|m| m.set(defines_main(cst)));
-    }
     let mut names = declared_names(cst, &module);
+    if input_index == 0 && defines_main(cst) {
+        names.push(ExportedName {
+            name: ENTRY_MAIN_MARKER.to_owned(),
+            symbol: String::new(),
+            kind: NameKind::Value,
+            public: false,
+        });
+    }
     names.extend(typeck::type_names(cst, &module));
     let defs = top_defs(cst, &module);
     for d in &defs {
@@ -318,6 +323,8 @@ pub(crate) struct Scope {
     pub(crate) externs: Rc<BTreeMap<String, (String, String)>>,
     /// The `val`s whose right-hand side may have effects: symbol to name (ADR 0058).
     pub(crate) impure: Rc<BTreeMap<String, String>>,
+    /// Whether the entry input defines `main` without parameters (ADR 0058).
+    pub(crate) has_main: bool,
 }
 
 /// The prefix of the hidden names that mark a `val` with effects.
@@ -338,13 +345,13 @@ fn impure_vals(env: &NameEnv) -> BTreeMap<String, String> {
         .collect()
 }
 
-thread_local! {
-    /// Whether the entry input of the program being compiled defines `main`.
-    static ENTRY_MAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
+const ENTRY_MAIN_MARKER: &str = "%entry_main";
 
-fn program_has_main() -> bool {
-    ENTRY_MAIN.with(std::cell::Cell::get)
+fn program_has_main(env: &NameEnv) -> bool {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .any(|n| n.name == ENTRY_MAIN_MARKER)
 }
 
 /// Whether a file defines `main` without parameters.
@@ -464,12 +471,14 @@ pub fn compile_source(
     let imports = read_imports(cst, &env, &module)?;
     let fresh = Fresh::with_prefix(generated_symbol(&module, input_index, ""));
     let impure = Rc::new(impure_vals(&env));
+    let has_main = program_has_main(&env);
     let scope = Rc::new(Scope {
         module,
         env: Rc::new(env),
         imports,
         externs: Rc::new(extern_map(&lib)),
         impure,
+        has_main,
     });
     let checked = typeck::check(cst, &scope, false)?;
     let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
@@ -1036,7 +1045,7 @@ impl LowerCtx {
                 // A `val` of the library is read from the entry's handler in a program with
                 // `main`, and otherwise computed where it is read (see `compile_library`).
                 if sym == d.sym {
-                    let body = if program_has_main() {
+                    let body = if self.scope.has_main {
                         perform(None, format!("{sym}{VAL_LABEL}"), Vec::new())
                     } else {
                         app(format!("{sym}{VAL_INIT}"), Vec::new())
@@ -1235,7 +1244,7 @@ impl LowerCtx {
     /// Also an `unsupported expression` error when `sym` reads a `val` with effects that the
     /// program cannot evaluate once at its start, because it has no `main` (ADR 0058 `I5`).
     fn check_extern(&self, node: &CstNode, sym: &str) -> Result<(), String> {
-        if !program_has_main()
+        if !self.scope.has_main
             && let Some(name) = self.scope.impure.get(sym)
         {
             return Err(format!(
@@ -3790,6 +3799,16 @@ pub fn compile_library(
     env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
+    let owned_csts: Vec<CstNode>;
+    let csts = if csts.is_empty() {
+        owned_csts = sources
+            .iter()
+            .map(|s| parse(&s.text))
+            .collect::<Result<Vec<_>, _>>()?;
+        &owned_csts
+    } else {
+        csts
+    };
     let mut roots = vec![ModulePath::from_dotted(stdlib::CORE)];
     for c in csts {
         roots.extend(import_paths(c));
@@ -3798,6 +3817,7 @@ pub fn compile_library(
     let full_env = Rc::new(full_env);
     let externs = Rc::new(extern_map(&lib));
     let impure = Rc::new(impure_vals(&full_env));
+    let has_main = program_has_main(&full_env);
 
     // Every library definition by symbol: (module, index in `top_defs`).
     let defs: Vec<Vec<TopDef<'static>>> = lib.iter().map(|m| top_defs(&m.cst, &m.path)).collect();
@@ -3850,6 +3870,7 @@ pub fn compile_library(
                     imports,
                     externs: externs.clone(),
                     impure: impure.clone(),
+                    has_main,
                 });
                 let checked = typeck::check(&m.cst, &scope, true)?;
                 let fresh =
@@ -3860,7 +3881,7 @@ pub fn compile_library(
             }
         };
         let d = &defs[mi][di];
-        if program_has_main() && matches!(d.kind, DefKind::Val(_)) && sym == d.sym {
+        if has_main && matches!(d.kind, DefKind::Val(_)) && sym == d.sym {
             read_vals.insert(sym.clone());
             queue.push(format!("{sym}{VAL_INIT}"));
         }

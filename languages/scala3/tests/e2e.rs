@@ -308,63 +308,81 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "class C:\n  def f(x: Int): Int = x + 1\n\nobject Main:\n  def main(args: Array[String]): Unit = println(1)\n";
+const ADR0051_A2_SRC: &str =
+    "object O:\n  println(1)\n\nobject Main:\n  def main(args: Array[String]): Unit = println(1)\n";
 
 #[test]
-fn adr0051_i1_class_body_def_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 7, "ClassDef");
-}
-
-#[test]
-fn adr0051_i1_trait_body_def_is_reported() {
-    adr0051_assert_unsupported("trait T:\n  def f(x: Int): Int = x + 1\n", 1, 7, "ClassDef");
-}
-
-#[test]
-fn adr0051_i1_top_val_is_reported() {
-    adr0051_assert_unsupported("val x = 1\n", 1, 5, "PatDef");
-}
-
-#[test]
-fn adr0051_i1_top_var_is_reported() {
-    adr0051_assert_unsupported("var x = 1\n", 1, 5, "PatDef");
-}
-
-#[test]
-fn adr0051_i1_given_is_reported() {
-    adr0051_assert_unsupported(
-        "given intOrd: Ord[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n",
-        1,
-        6,
-        "GivenDef",
+fn adr0051_i1_class_body_def_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "class C:\n  def f(x: Int): Int = x + 1\n",
+            false
+        )
+        .is_ok()
     );
 }
 
 #[test]
-fn adr0051_i1_extension_is_reported() {
-    adr0051_assert_unsupported(
-        "extension (x: Int)\n  def twice: Int = x * 2\n",
-        1,
-        1,
-        "Extension",
+fn adr0051_i1_trait_body_def_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "trait T:\n  def f(x: Int): Int = x + 1\n",
+            false
+        )
+        .is_ok()
     );
 }
 
 #[test]
-fn adr0051_i1_package_body_is_reported() {
-    // ADR 0056 lowers `package p { ... }`; a `val` inside one stays unsupported.
-    adr0051_assert_unsupported("package p:\n  val x = 1\n", 2, 7, "PatDef");
+fn adr0051_i1_top_val_is_lowered() {
+    assert!(compile_one("Adr0051.scala", "val x = 1\n", false).is_ok());
 }
 
 #[test]
-fn adr0051_i1_object_in_object_is_reported() {
-    adr0051_assert_unsupported(
-        // ADR 0056 lowers an `object` inside an `object`; a `val` inside one stays
-        // unsupported.
-        "object O:\n  object I:\n    val y = 1\n",
-        3,
-        9,
-        "PatDef",
+fn adr0051_i1_top_var_is_lowered() {
+    assert!(compile_one("Adr0051.scala", "var x = 1\n", false).is_ok());
+}
+
+#[test]
+fn adr0051_i1_given_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "trait Ord[A]\ngiven intOrd: Ord[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n",
+            false
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn adr0051_i1_extension_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "extension (x: Int)\n  def twice: Int = x * 2\n",
+            false
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn adr0051_i1_package_body_patdef_is_lowered() {
+    assert!(compile_one("Adr0051.scala", "package p:\n  val x = 1\n", false).is_ok());
+}
+
+#[test]
+fn adr0051_i1_object_in_object_patdef_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "object O:\n  object I:\n    val y = 1\n",
+            false
+        )
+        .is_ok()
     );
 }
 
@@ -374,32 +392,36 @@ fn adr0051_i1_object_body_expr_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_object_body_val_is_reported() {
-    adr0051_assert_unsupported(
-        "object O:\n  val y = 1\n  def f(x: Int): Int = x\n",
-        2,
-        7,
-        "PatDef",
+fn adr0051_i1_object_body_val_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "object O:\n  val y = 1\n  def f(x: Int): Int = x\n",
+            false
+        )
+        .is_ok()
     );
 }
 
 #[test]
-fn adr0051_i1_enum_body_def_is_reported() {
-    adr0051_assert_unsupported(
-        "enum E:\n  case A, B\n  def f(x: Int): Int = x\n",
-        1,
-        6,
-        "EnumDef",
+fn adr0051_i1_enum_body_def_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "enum E:\n  case A, B\n  def f(x: Int): Int = x\n",
+            false
+        )
+        .is_ok()
     );
 }
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "object O:\n  def f(x: Int): Int = x\n\nclass C:\n  def g(x: Int): Int = x\n",
-        4,
-        7,
-        "ClassDef",
+        "object O:\n  def f(x: Int): Int = x\n\nobject P:\n  println(1)\n",
+        5,
+        3,
+        "Expr",
     );
 }
 
@@ -496,18 +518,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
-    adr0051_assert_unsupported(
-        "val a = 1\n\nclass C:\n  def f(x: Int): Int = x\n",
-        1,
-        5,
-        "PatDef",
-    );
-    adr0051_assert_unsupported(
-        "class C:\n  def f(x: Int): Int = x\n\nval a = 1\n",
-        1,
-        7,
-        "ClassDef",
-    );
+    adr0051_assert_unsupported("object O:\n  println(1)\n  println(2)\n", 2, 3, "Expr");
 }
 
 #[test]
@@ -528,7 +539,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("ClassDef"),
+        stdout.contains("=== CST") && stdout.contains("ObjectDef"),
         "stdout: {stdout}"
     );
 }
@@ -550,7 +561,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "scala3: {}:1:7: unsupported declaration `ClassDef`",
+        "scala3: {}:2:3: unsupported declaration `Expr`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -802,7 +813,7 @@ fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
         &[(
             "Main.scala",
             &adr0052_main_with(
-                "import scala.annotation.tailrec\nimport scala.collection.mutable\nimport java.util.*\nimport javax.swing.JFrame\nimport math.Pi\n",
+                "import scala.annotation.tailrec\nimport scala.collection.mutable\nimport java.util.*\nimport javax.swing.JFrame\nimport math.Pi\nimport _root_.scala.StringContext\nimport _root_.java.util.concurrent._\nimport _root_.java.math.{BigDecimal, BigInteger}\n",
                 "println(1)",
             ),
         )],
@@ -811,9 +822,26 @@ fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
     adr0052_assert_error(
         &[(
             "Main.scala",
+            &adr0052_main_with("import _root_.nope.Thing\n", "println(1)"),
+        )],
+        "Main.scala:1:1: unknown module `_root_.nope`",
+    );
+    assert_program_prints(
+        &[(
+            "Main.scala",
             &adr0052_main_with("import scala.math.max\n", "println(max(1, 2))"),
         )],
-        "Main.scala:4:13: unresolved name `max`",
+        "2\n",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.scala",
+            &adr0052_main_with(
+                "import java.security.MessageDigest\n",
+                "println(MessageDigest.getInstance(\"MD5\"))",
+            ),
+        )],
+        "Main.scala:4:13: unsupported stdlib or jdk symbol `java.security.MessageDigest.getInstance`",
     );
 }
 

@@ -444,6 +444,23 @@ F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子
 コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`Using`、`For`、`While`、`TryWith`、`TryFinally` の呼び出しへ変換し、入口を持つプログラムでは最上位の `do` を入力順に初期化する。
 `FSharp.hpeg` の括弧内改行演算子は、中置演算の列制約だけを緩め、引数の列制約と項の区切り制約を保つことで構文木の互換性と解析速度を維持する。
 
+Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class`、`trait`、無名クラス、`object` の継承、最上位と各本体の `val` / `var` / `lazy val` とパターン分解の `PatDef`、および本体に `def` を持つ `enum` を下ろす（[ADR 0070](adr/0070-scala3-classes-traits-and-patdef-lowering.md)）。
+クラスと無名クラスのインスタンスは、線形化（C3 に準ずる右優先の継承順）に従うメソッドとフィールドのテーブルを持つ `_Inst` 構築子として表し、`override` と `super` 呼び出しを動的に解決する。
+`object` による継承はシングルトン `_Inst` を生成し、最上位および `object` の `val` と `var` は入口（`main`）の開始前に依存順で一度だけ初期化し、`lazy val` は初回参照時に一度だけ評価する。
+本体に `def` を持つ `enum` は構築子表現を保ったままメソッドを `this` 引数付き関数として下ろし、パターン分解 `val (a, b) = e` と `val x, y = e` は右辺を一度だけ評価して全変数を束縛する。
+
+Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、コンテキスト境界 `[T: C]`、`extension` メソッドと `implicit class`、プレースホルダ無名関数（`_`）、単一抽象メソッド（SAM）変換、および `NotGiven[T]` を型解決付きで下ろす（[ADR 0071](adr/0071-scala3-given-using-extension-and-typeclass-resolution.md)）。
+`summon[T]`、`implicitly[T]`、および省略された `using`/`implicit` 引数は、局所変数、静的スコープ、明示およびワイルドカードインポート、コンパニオンオブジェクトの順で暗黙候補（条件付き `given` の最大 16 段再帰導出と `NotGiven[T]` を含む）から一意な辞書を合成し、重複は `ambiguous given`、欠如は `no implicit instance` のエラーにする。
+`extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
+
+Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、および `Ordering`）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
+`scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
+補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
+
+言語共通ドライバの `compile_sources` は複数ファイル入力時に 2 パスの並列構文解析と即時 CST 解放を行い、Scala 3 文法は字句規則と宣言および文規則の `%nomemo` 指定により大規模入力でのメモリ増大を抑える（[ADR 0073](adr/0073-scala3-parser-budget-and-java-library-replacement.md)）。
+100 KB 反復 Scala 3 ソースの構文解析と下ろしに対する CPU 時間および最大 RSS の予算は [Scala 3 予算一覧](scala3/budgets.md) に定め、`bin/scala3-parse-ms` と `bin/scala3-parse-mib` で計測する。
+純粋 Scala 3 評価対象は本体および推移的依存ソースに `.java` ファイルも外部 Java パッケージ依存も持たないライブラリに限定する。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。
