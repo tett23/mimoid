@@ -340,6 +340,10 @@ Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ
 `scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
 補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
 
+言語共通ドライバの `compile_sources` は複数ファイル入力時に 2 パスの並列構文解析と即時 CST 解放を行い、Scala 3 文法は字句規則と宣言および文規則の `%nomemo` 指定により大規模入力でのメモリ増大を抑える（[ADR 0073](adr/0073-scala3-parser-budget-and-java-library-replacement.md)）。
+100 KB 反復 Scala 3 ソースの構文解析と下ろしに対する CPU 時間および最大 RSS の予算は [Scala 3 予算一覧](scala3/budgets.md) に定め、`bin/scala3-parse-ms` と `bin/scala3-parse-mib` で計測する。
+純粋 Scala 3 評価対象は本体および推移的依存ソースに `.java` ファイルも外部 Java パッケージ依存も持たないライブラリに限定する。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

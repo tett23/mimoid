@@ -336,34 +336,122 @@ pub fn compile_program<I: ToSourceText>(
     with_compile_stack(|| compile_sources(frontend, &sources))
 }
 
+fn parallel_map_inputs<T: Send>(
+    inputs: &[SourceText],
+    f: impl Fn(usize, &SourceText) -> Result<T, String> + Sync,
+) -> Result<Vec<T>, String> {
+    let workers = std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(inputs.len())
+        .min(8);
+    if workers <= 1 {
+        return inputs
+            .iter()
+            .enumerate()
+            .map(|(idx, src)| f(idx, src).map_err(|e| with_source_path(&src.path, &e)))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let slot_ptrs: Vec<std::sync::Mutex<Option<Result<T, String>>>> = (0..inputs.len())
+        .map(|_| std::sync::Mutex::new(None))
+        .collect();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_ref = &next;
+            let slots_ref = &slot_ptrs;
+            let f_ref = &f;
+            let h = std::thread::Builder::new()
+                .name("mimoid-worker".to_owned())
+                .stack_size(64 * 1024 * 1024)
+                .spawn_scoped(scope, move || {
+                    loop {
+                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                        if idx >= inputs.len() {
+                            break;
+                        }
+                        let src = &inputs[idx];
+                        let res = f_ref(idx, src).map_err(|e| with_source_path(&src.path, &e));
+                        if let Ok(mut guard) = slots_ref[idx].lock() {
+                            *guard = Some(res);
+                        }
+                    }
+                })
+                .map_err(|e| format!("failed to start worker thread: {e}"))?;
+            handles.push(h);
+        }
+        for h in handles {
+            h.join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+        }
+        Ok::<(), String>(())
+    })?;
+    let mut out = Vec::with_capacity(inputs.len());
+    for slot in slot_ptrs {
+        let res = slot
+            .into_inner()
+            .map_err(|_| "worker slot poisoned".to_owned())?
+            .ok_or_else(|| "missing worker result".to_owned())?;
+        out.push(res?);
+    }
+    Ok(out)
+}
+
 fn compile_sources(
     frontend: &ModuleFrontend,
     inputs: &[SourceText],
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    let csts = inputs
-        .iter()
-        .map(|src| (frontend.parse)(src).map_err(|e| with_source_path(&src.path, &e)))
-        .collect::<Result<Vec<_>, String>>()?;
-    let interfaces = inputs
-        .iter()
-        .zip(&csts)
-        .enumerate()
-        .map(|(idx, (src, cst))| {
-            (frontend.collect_interface)(src, cst, idx).map_err(|e| with_source_path(&src.path, &e))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+    if inputs.len() <= 1 {
+        let csts = inputs
+            .iter()
+            .map(|src| (frontend.parse)(src).map_err(|e| with_source_path(&src.path, &e)))
+            .collect::<Result<Vec<_>, String>>()?;
+        let interfaces = inputs
+            .iter()
+            .zip(&csts)
+            .enumerate()
+            .map(|(idx, (src, cst))| {
+                (frontend.collect_interface)(src, cst, idx)
+                    .map_err(|e| with_source_path(&src.path, &e))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let env = NameEnv::from_interfaces(&interfaces);
+        let mods = inputs
+            .iter()
+            .zip(&csts)
+            .enumerate()
+            .map(|(idx, (src, cst))| {
+                (frontend.compile_source)(src, cst, idx, idx == 0, &env)
+                    .map_err(|e| with_source_path(&src.path, &e))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let out = match frontend.compile_library {
+            Some(hook) => hook(inputs, &csts, &env, mods),
+            None => Ok(mods),
+        };
+        drop(csts);
+        return out;
+    }
+
+    // Pass 1 (ADR 0073): parse in parallel, collect `ModuleInterface`, and drop `CstNode` immediately.
+    let interfaces = parallel_map_inputs(inputs, |idx, src| {
+        let cst = (frontend.parse)(src)?;
+        let iface = (frontend.collect_interface)(src, &cst, idx)?;
+        drop(cst);
+        Ok(iface)
+    })?;
     let env = NameEnv::from_interfaces(&interfaces);
-    let mods = inputs
-        .iter()
-        .zip(&csts)
-        .enumerate()
-        .map(|(idx, (src, cst))| {
-            (frontend.compile_source)(src, cst, idx, idx == 0, &env)
-                .map_err(|e| with_source_path(&src.path, &e))
-        })
-        .collect::<Result<Vec<_>, String>>()?;
+
+    // Pass 2 (ADR 0073): parse and lower each input independently in parallel, dropping `CstNode` immediately.
+    let mods = parallel_map_inputs(inputs, |idx, src| {
+        let cst = (frontend.parse)(src)?;
+        let m = (frontend.compile_source)(src, &cst, idx, idx == 0, &env)?;
+        drop(cst);
+        Ok(m)
+    })?;
+
     match frontend.compile_library {
-        Some(hook) => hook(inputs, &csts, &env, mods),
+        Some(hook) => hook(inputs, &[], &env, mods),
         None => Ok(mods),
     }
 }

@@ -331,15 +331,6 @@ pub fn link_reachable_stdlib(
     user_env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    let std_mods_owned;
-    let std_mods: &[FrontendCoreModule] = if has_user_override(user_env) {
-        let full_env = merge_env(user_env);
-        std_mods_owned = compile_all_embedded(&full_env)?;
-        &std_mods_owned
-    } else {
-        default_compiled_stdlib()?
-    };
-
     let mut user_funcs: BTreeSet<String> = BTreeSet::new();
     let mut user_ctors: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = Vec::new();
@@ -357,6 +348,25 @@ pub fn link_reachable_stdlib(
             ctor_needed.extend(crefs);
         }
     }
+
+    let needs_stdlib = queue
+        .iter()
+        .any(|s| s.starts_with("scala__") && !user_funcs.contains(s))
+        || ctor_needed
+            .iter()
+            .any(|c| c.starts_with("scala__") && !user_ctors.contains(c));
+    if !needs_stdlib {
+        return Ok(mods);
+    }
+
+    let std_mods_owned;
+    let std_mods: &[FrontendCoreModule] = if has_user_override(user_env) {
+        let full_env = merge_env(user_env);
+        std_mods_owned = compile_all_embedded(&full_env)?;
+        &std_mods_owned
+    } else {
+        default_compiled_stdlib()?
+    };
 
     let mut std_fn_map: BTreeMap<String, FrontendFunc> = BTreeMap::new();
     let mut std_ctor_map: BTreeMap<String, FrontendCtor> = BTreeMap::new();
