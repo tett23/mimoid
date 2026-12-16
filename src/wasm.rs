@@ -5670,6 +5670,15 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.tmp_i32_local);
             }
             emit_init_con_fields(ctx, b, *tag, fields);
+            if *is_local && ctx.local_base.is_some() && ctx.local_alloc_offsets.contains_key(dst) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x41);
+                write_i32_leb(b, i32::MAX);
+                b.push(0x36);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
             b.push(0xAD);

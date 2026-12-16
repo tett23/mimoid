@@ -313,7 +313,11 @@ pub fn lower_to_ssa(
     optimize: bool,
     stats: &mut OptimizationStats,
 ) -> Result<SsaProgram, LowerError> {
-    lower_to_ssa_profiled(core, optimize, stats, None)
+    let mut ssa = lower_to_ssa_profiled(core, optimize, stats, None)?;
+    if optimize {
+        analyze_local_allocs(&mut ssa, stats);
+    }
+    Ok(ssa)
 }
 
 struct SsaFuncEnv {
@@ -483,7 +487,6 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
     insert_shared_dups(&mut program);
     if optimize {
         analyze_uniqueness_and_branchless_reuse(&mut program, stats);
-        analyze_local_allocs(&mut program, stats);
     }
     measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
         infer_vreg_types(&mut program, stats);
@@ -7228,33 +7231,122 @@ pub fn analyze_uniqueness_and_branchless_reuse(
     }
 }
 
-/// Conservative intra-procedural escape analysis for stack/local `AllocCon` (ADR 0092).
-pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    let borrowed_map: BTreeMap<String, BTreeSet<usize>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
-        .collect();
+fn compute_escaped_vregs(
+    func: &SsaFunc,
+    non_escaping_map: &BTreeMap<String, BTreeSet<usize>>,
+) -> BTreeSet<VReg> {
+    let mut escaped: BTreeSet<VReg> = BTreeSet::new();
 
-    for func in &mut program.funcs {
-        let mut escaped: BTreeSet<VReg> = BTreeSet::new();
-
-        // Seed escaping uses from terminators and non-propagating instructions.
-        for bb in &func.blocks {
-            match &bb.term {
-                SsaTerm::Return { val } => {
-                    escaped.insert(*val);
-                }
-                SsaTerm::TailCall { args, .. } => {
+    // Seed escaping uses from terminators and non-propagating instructions.
+    for bb in &func.blocks {
+        match &bb.term {
+            SsaTerm::Return { val } => {
+                escaped.insert(*val);
+            }
+            SsaTerm::TailCall { args, .. } => {
+                escaped.extend(args.iter().copied());
+            }
+            SsaTerm::TailApplyClosure { closure, args } => {
+                escaped.insert(*closure);
+                escaped.extend(args.iter().copied());
+            }
+            SsaTerm::Br { target, args } => {
+                if *target <= bb.id {
                     escaped.extend(args.iter().copied());
                 }
-                SsaTerm::TailApplyClosure { closure, args } => {
+            }
+            SsaTerm::CondBr {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => {
+                if *then_target <= bb.id {
+                    escaped.extend(then_args.iter().copied());
+                }
+                if *else_target <= bb.id {
+                    escaped.extend(else_args.iter().copied());
+                }
+            }
+            SsaTerm::Trap => {}
+        }
+
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::StoreField { val, .. } => {
+                    escaped.insert(*val);
+                }
+                SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
+                    escaped.insert(*arg);
+                }
+                SsaInst::BinOp { op, lhs, rhs, .. } => match op {
+                    PrimOp::RefSet | PrimOp::ArrayNew => {
+                        escaped.insert(*rhs);
+                    }
+                    PrimOp::Append => {
+                        escaped.insert(*lhs);
+                        escaped.insert(*rhs);
+                    }
+                    _ => {}
+                },
+                SsaInst::TriOp { op, arg2, .. } if *op == PrimOp::ArraySet => {
+                    escaped.insert(*arg2);
+                }
+                SsaInst::Call {
+                    func: callee, args, ..
+                } => {
+                    let non_esc = non_escaping_map.get(callee);
+                    for (idx, &a) in args.iter().enumerate() {
+                        if !non_esc.is_some_and(|s| s.contains(&idx)) {
+                            escaped.insert(a);
+                        }
+                    }
+                }
+                SsaInst::ApplyClosure { closure, args, .. }
+                | SsaInst::ApplyClosureStep { closure, args, .. } => {
                     escaped.insert(*closure);
                     escaped.extend(args.iter().copied());
                 }
+                SsaInst::ApplyBounce { bounce, .. } => {
+                    escaped.insert(*bounce);
+                }
+                SsaInst::Builtin { args, .. } | SsaInst::HostCall { args, .. } => {
+                    escaped.extend(args.iter().copied());
+                }
+                SsaInst::ExcThrow { val } => {
+                    escaped.insert(*val);
+                }
+                SsaInst::AllocThunk { closure, .. } => {
+                    escaped.insert(*closure);
+                }
+                SsaInst::MakeImmortal { obj } => {
+                    escaped.insert(*obj);
+                }
+                SsaInst::DropReuse { src, .. } => {
+                    escaped.insert(*src);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // Propagate escape backwards through constructors, closures, copies, forces, selects, and block args.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bb in &func.blocks {
+            match &bb.term {
                 SsaTerm::Br { target, args } => {
-                    if *target <= bb.id {
-                        escaped.extend(args.iter().copied());
+                    if let Some(t_bb) = func.blocks.get(*target) {
+                        for (pi, &p) in t_bb.params.iter().enumerate() {
+                            if escaped.contains(&p)
+                                && let Some(&a) = args.get(pi)
+                                && escaped.insert(a)
+                            {
+                                changed = true;
+                            }
+                        }
                     }
                 }
                 SsaTerm::CondBr {
@@ -7264,82 +7356,7 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                     else_args,
                     ..
                 } => {
-                    if *then_target <= bb.id {
-                        escaped.extend(then_args.iter().copied());
-                    }
-                    if *else_target <= bb.id {
-                        escaped.extend(else_args.iter().copied());
-                    }
-                }
-                SsaTerm::Trap => {}
-            }
-
-            for inst in &bb.insts {
-                match inst {
-                    SsaInst::StoreField { val, .. } => {
-                        escaped.insert(*val);
-                    }
-                    SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
-                        escaped.insert(*arg);
-                    }
-                    SsaInst::BinOp { op, lhs, rhs, .. } => match op {
-                        PrimOp::RefSet | PrimOp::ArrayNew => {
-                            escaped.insert(*rhs);
-                        }
-                        PrimOp::Append => {
-                            escaped.insert(*lhs);
-                            escaped.insert(*rhs);
-                        }
-                        _ => {}
-                    },
-                    SsaInst::TriOp { op, arg2, .. } if *op == PrimOp::ArraySet => {
-                        escaped.insert(*arg2);
-                    }
-                    SsaInst::Call {
-                        func: callee, args, ..
-                    } => {
-                        let borrowed = borrowed_map.get(callee);
-                        for (idx, &a) in args.iter().enumerate() {
-                            if !borrowed.is_some_and(|b| b.contains(&idx)) {
-                                escaped.insert(a);
-                            }
-                        }
-                    }
-                    SsaInst::ApplyClosure { closure, args, .. }
-                    | SsaInst::ApplyClosureStep { closure, args, .. } => {
-                        escaped.insert(*closure);
-                        escaped.extend(args.iter().copied());
-                    }
-                    SsaInst::ApplyBounce { bounce, .. } => {
-                        escaped.insert(*bounce);
-                    }
-                    SsaInst::Builtin { args, .. } | SsaInst::HostCall { args, .. } => {
-                        escaped.extend(args.iter().copied());
-                    }
-                    SsaInst::ExcThrow { val } => {
-                        escaped.insert(*val);
-                    }
-                    SsaInst::AllocThunk { closure, .. } => {
-                        escaped.insert(*closure);
-                    }
-                    SsaInst::MakeImmortal { obj } => {
-                        escaped.insert(*obj);
-                    }
-                    SsaInst::DropReuse { src, .. } => {
-                        escaped.insert(*src);
-                    }
-                    _ => {}
-                }
-            }
-        }
-
-        // Propagate escape backwards through constructors, closures, copies, selects, and block args.
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for bb in &func.blocks {
-                match &bb.term {
-                    SsaTerm::Br { target, args } => {
+                    for (target, args) in [(then_target, then_args), (else_target, else_args)] {
                         if let Some(t_bb) = func.blocks.get(*target) {
                             for (pi, &p) in t_bb.params.iter().enumerate() {
                                 if escaped.contains(&p)
@@ -7351,74 +7368,95 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                             }
                         }
                     }
-                    SsaTerm::CondBr {
-                        then_target,
-                        then_args,
-                        else_target,
-                        else_args,
-                        ..
-                    } => {
-                        for (target, args) in [(then_target, then_args), (else_target, else_args)] {
-                            if let Some(t_bb) = func.blocks.get(*target) {
-                                for (pi, &p) in t_bb.params.iter().enumerate() {
-                                    if escaped.contains(&p)
-                                        && let Some(&a) = args.get(pi)
-                                        && escaped.insert(a)
-                                    {
-                                        changed = true;
-                                    }
+                }
+                _ => {}
+            }
+
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::AllocCon { dst, fields, .. }
+                    | SsaInst::AllocReuse { dst, fields, .. } => {
+                        if escaped.contains(dst) {
+                            for &f in fields {
+                                if escaped.insert(f) {
+                                    changed = true;
                                 }
                             }
+                        }
+                    }
+                    SsaInst::MakeClosure { dst, captures, .. }
+                    | SsaInst::MakeBounceClosure { dst, captures, .. } => {
+                        if escaped.contains(dst) {
+                            for &c in captures {
+                                if escaped.insert(c) {
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    SsaInst::Copy { dst, src } | SsaInst::Force { dst, src } => {
+                        if escaped.contains(dst) && escaped.insert(*src) {
+                            changed = true;
+                        }
+                    }
+                    SsaInst::LoadField { dst, src, .. }
+                        if func
+                            .vreg_types
+                            .get(*dst)
+                            .is_none_or(|t| t.may_be_heap_ptr()) =>
+                    {
+                        if escaped.contains(dst) && escaped.insert(*src) {
+                            changed = true;
+                        }
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } if escaped.contains(dst) => {
+                        if escaped.insert(*then_val) {
+                            changed = true;
+                        }
+                        if escaped.insert(*else_val) {
+                            changed = true;
                         }
                     }
                     _ => {}
                 }
+            }
+        }
+    }
 
-                for inst in &bb.insts {
-                    match inst {
-                        SsaInst::AllocCon { dst, fields, .. }
-                        | SsaInst::AllocReuse { dst, fields, .. } => {
-                            if escaped.contains(dst) {
-                                for &f in fields {
-                                    if escaped.insert(f) {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                        SsaInst::MakeClosure { dst, captures, .. }
-                        | SsaInst::MakeBounceClosure { dst, captures, .. } => {
-                            if escaped.contains(dst) {
-                                for &c in captures {
-                                    if escaped.insert(c) {
-                                        changed = true;
-                                    }
-                                }
-                            }
-                        }
-                        SsaInst::Copy { dst, src } => {
-                            if escaped.contains(dst) && escaped.insert(*src) {
-                                changed = true;
-                            }
-                        }
-                        SsaInst::Select {
-                            dst,
-                            then_val,
-                            else_val,
-                            ..
-                        } if escaped.contains(dst) => {
-                            if escaped.insert(*then_val) {
-                                changed = true;
-                            }
-                            if escaped.insert(*else_val) {
-                                changed = true;
-                            }
-                        }
-                        _ => {}
-                    }
+    escaped
+}
+
+/// Conservative inter-procedural non-escape summary + intra-procedural stack/local `AllocCon` (ADR 0092).
+pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationStats) {
+    let mut non_escaping_map: BTreeMap<String, BTreeSet<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), (0..f.params.len()).collect()))
+        .collect();
+    loop {
+        let mut shrunk = false;
+        for func in &program.funcs {
+            let escaped = compute_escaped_vregs(func, &non_escaping_map);
+            if let Some(set) = non_escaping_map.get_mut(&func.name) {
+                let before = set.len();
+                set.retain(|&idx| func.params.get(idx).is_some_and(|p| !escaped.contains(p)));
+                if set.len() != before {
+                    shrunk = true;
                 }
             }
         }
+        if !shrunk {
+            break;
+        }
+    }
+
+    for func in &mut program.funcs {
+        let escaped = compute_escaped_vregs(func, &non_escaping_map);
 
         let mut local_regs = BTreeSet::new();
         for bb in &mut func.blocks {

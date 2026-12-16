@@ -849,6 +849,9 @@ fn compile_core_program_with_profile(
         prof_ctx.as_mut().map(|(_, t)| &mut t.lower_trampolines_us),
         || mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats),
     );
+    if effective_opt {
+        mssa::analyze_local_allocs(&mut ssa, &mut stats);
+    }
     let (abi, wasm_imports) = prepare_codegen_ir(
         &mut ssa,
         opts,

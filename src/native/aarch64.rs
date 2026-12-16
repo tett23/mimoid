@@ -4249,6 +4249,10 @@ where
                 }
             }
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_off);
+            if *is_local && local_alloc_offs.contains_key(dst) {
+                asm.mov_imm64(T0, i32::MAX as u64);
+                asm.strw_base(T0, 0, 0);
+            }
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::DropReuse { dst_token, src, .. } => {
