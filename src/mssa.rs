@@ -2246,18 +2246,7 @@ fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationStats) {
 }
 
 fn is_pure_inline_block(insts: &[SsaInst]) -> bool {
-    insts.len() <= 2
-        && insts.iter().all(|i| {
-            matches!(
-                i,
-                SsaInst::ConstInt { .. }
-                    | SsaInst::ConstBool { .. }
-                    | SsaInst::BinOp { .. }
-                    | SsaInst::UnOp { .. }
-                    | SsaInst::Select { .. }
-                    | SsaInst::Copy { .. }
-            )
-        })
+    insts.len() <= 2 && insts.iter().all(is_pure_hoistable_inst)
 }
 
 fn term_targets(term: &SsaTerm) -> Vec<BlockId> {

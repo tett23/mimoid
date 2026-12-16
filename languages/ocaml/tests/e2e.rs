@@ -377,7 +377,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "module M = F(X)\n\nlet () = print_int 1\n";
+const ADR0051_A2_SRC: &str = "module M = (val x)\n\nlet () = print_int 1\n";
 
 #[test]
 fn adr0051_i1_module_binding_is_reported() {
@@ -406,7 +406,7 @@ fn adr0051_i1_class_is_reported() {
 
 #[test]
 fn adr0051_i1_include_is_reported() {
-    adr0051_assert_unsupported("include F(X)\n", 1, 1, "IncludeStmt");
+    adr0051_assert_unsupported("include (val x)\n", 1, 1, "IncludeStmt");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn adr0051_i1_pattern_let_is_reported() {
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
-    adr0051_assert_unsupported("let f x = x\n\ninclude F(X)\n", 3, 1, "IncludeStmt");
+    adr0051_assert_unsupported("let f x = x\n\ninclude (val x)\n", 3, 1, "IncludeStmt");
 }
 
 #[test]
@@ -489,9 +489,9 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[("lib_ml.ml", LIB_ML)],
             true,
             &[
-                "Adr0051__f0___lam_6",
-                "Adr0051__f0___lam_11",
+                "Adr0051__f0___lam_7",
                 "Adr0051__f0___lam_12",
+                "Adr0051__f0___lam_13",
                 "Adr0051__eff_test",
                 "Adr0051__f0__main_entry",
                 "mimoid_entry",
@@ -563,21 +563,21 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Adr0051__nqueens",
                 "Adr0051__f0__iter_20",
                 "Adr0051__sqrt_newton",
-                "Adr0051__f0__comp_25",
-                "Adr0051__f0___eta_Adr0051__f0__comp_25_31",
-                "Adr0051__f0___lam_34",
-                "Adr0051__f0___lam_36",
-                "Adr0051__f0___lam_45",
-                "Adr0051__f0___lam_48",
+                "Adr0051__f0__comp_26",
+                "Adr0051__f0___eta_Adr0051__f0__comp_26_32",
+                "Adr0051__f0___lam_35",
+                "Adr0051__f0___lam_37",
+                "Adr0051__f0___lam_46",
                 "Adr0051__f0___lam_49",
+                "Adr0051__f0___lam_50",
                 "Adr0051__state_effect_prog",
-                "Adr0051__f0__work_56",
-                "Adr0051__f0___eta_Adr0051__f0__work_56_62",
-                "Adr0051__f0___lam_70",
-                "Adr0051__f0___lam_71",
+                "Adr0051__f0__work_58",
+                "Adr0051__f0___eta_Adr0051__f0__work_58_64",
+                "Adr0051__f0___lam_72",
+                "Adr0051__f0___lam_73",
                 "Adr0051__eff_acc",
                 "Adr0051__build_expr_bytes",
-                "Adr0051__f0___lam_104",
+                "Adr0051__f0___lam_106",
                 "Adr0051__f0__main_entry",
                 "mimoid_entry",
             ],
@@ -599,13 +599,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "include F(X)\n\nclass point = object method x = 1 end\n",
+        "include (val x)\n\nclass point = object method x = 1 end\n",
         1,
         1,
         "IncludeStmt",
     );
     adr0051_assert_unsupported(
-        "class point = object method x = 1 end\n\ninclude F(X)\n",
+        "class point = object method x = 1 end\n\ninclude (val x)\n",
         1,
         1,
         "ClassDecls",
@@ -1206,22 +1206,14 @@ fn adr0056_i5_include_reexports_names_with_their_symbols() {
 
 #[test]
 fn adr0056_i1_functor_application_stays_unsupported() {
+    // ADR 0083 superseded functor definitions and applications (`tests/adr0083.rs`),
+    // while first-class module unpack `(val x)` and `module rec` remain unsupported.
     adr0052_assert_error(
-        &[(
-            "main.ml",
-            "module F (X : sig end) = struct let f x = x end\nlet () = print_int 1\n",
-        )],
+        &[("main.ml", "module M = (val x)\nlet () = print_int 1\n")],
         "main.ml:1:1: unsupported declaration `ModuleBinding`",
     );
     adr0052_assert_error(
-        &[(
-            "main.ml",
-            "module X = struct end\nmodule M = F(X)\nlet () = print_int 1\n",
-        )],
-        "main.ml:2:1: unsupported declaration `ModuleBinding`",
-    );
-    adr0052_assert_error(
-        &[("main.ml", "include F(X)\nlet () = print_int 1\n")],
+        &[("main.ml", "include (val x)\nlet () = print_int 1\n")],
         "main.ml:1:1: unsupported declaration `IncludeStmt`",
     );
     adr0052_assert_error(
