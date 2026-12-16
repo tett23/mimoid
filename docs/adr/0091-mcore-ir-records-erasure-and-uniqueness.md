@@ -1,6 +1,6 @@
 # ADR 0091: `mcore-ir` における行多相レコード表現、QTT 消去契約、および線形一意性注釈の追加
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
