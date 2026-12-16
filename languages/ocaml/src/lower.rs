@@ -525,7 +525,14 @@ pub fn collect_interface(
     let mut nested = BTreeSet::new();
     nested_module_paths(&module, st, &mut nested);
     let mut modules = Vec::new();
-    collect_module(&module, st, input_index, &nested, &mut modules);
+    collect_module(
+        &module,
+        st,
+        input_index,
+        &nested,
+        &BTreeMap::new(),
+        &mut modules,
+    );
     Ok(ModuleInterface {
         input_index,
         modules,
@@ -538,6 +545,7 @@ fn collect_module(
     st: Option<&CstNode>,
     input_index: usize,
     nested: &BTreeSet<ModulePath>,
+    outer_aliases: &BTreeMap<String, ModulePath>,
     out: &mut Vec<ModuleEntry>,
 ) {
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
@@ -565,27 +573,46 @@ fn collect_module(
             },
             public: true,
         });
-    let aliases = items.iter().filter_map(|si| {
-        let (name, target) = module_alias(si.child_rule("LocalStructureItem")?)?;
-        Some(ExportedName {
-            name,
-            symbol: target.join("."),
-            kind: NameKind::Module,
-            public: true,
-        })
-    });
-    let names = functions.chain(ctors).chain(aliases).collect();
-    let includes = items
-        .iter()
-        .filter_map(|si| plain_module_path(si.child_rule("IncludeStmt")?))
-        .map(|qual| include_target(module, &qual, nested))
-        .collect();
+    let mut local_aliases = outer_aliases.clone();
+    let mut exported_aliases = Vec::new();
+    let mut includes = Vec::new();
+    for si in &items {
+        if let Some(lsi) = si.child_rule("LocalStructureItem")
+            && let Some((name, target)) = module_alias(lsi)
+        {
+            let resolved = resolve_interface_module(module, &target, nested, &local_aliases);
+            local_aliases.insert(name.clone(), resolved.clone());
+            exported_aliases.push(ExportedName {
+                name,
+                symbol: resolved.dotted(),
+                kind: NameKind::Module,
+                public: true,
+            });
+        } else if let Some(inc) = si.child_rule("IncludeStmt")
+            && let Some(qual) = plain_module_path(inc)
+        {
+            includes.push(resolve_interface_module(
+                module,
+                &qual,
+                nested,
+                &local_aliases,
+            ));
+        }
+    }
+    let names = functions.chain(ctors).chain(exported_aliases).collect();
     out.push(ModuleEntry {
         includes,
         ..ModuleEntry::new(module.clone(), names)
     });
     for (name, body) in nested_structs(&items) {
-        collect_module(&module.child(&name), body, input_index, nested, out);
+        collect_module(
+            &module.child(&name),
+            body,
+            input_index,
+            nested,
+            &local_aliases,
+            out,
+        );
     }
 }
 
@@ -598,13 +625,30 @@ fn nested_module_paths(module: &ModulePath, st: Option<&CstNode>, out: &mut BTre
     }
 }
 
-/// The module that `include qual` inside `from` names: a nested module of this file, searched
-/// from `from` outward, else the path as written (ADR 0056).
-fn include_target(from: &ModulePath, qual: &[String], nested: &BTreeSet<ModulePath>) -> ModulePath {
-    from.ancestors()
+/// The module that `qual` inside `from` names during interface collection: a nested module of
+/// this file (excluding `from` and its enclosing modules), then a local `module U = M` alias,
+/// else the path as written (ADR 0056).
+fn resolve_interface_module(
+    from: &ModulePath,
+    qual: &[String],
+    nested: &BTreeSet<ModulePath>,
+    aliases: &BTreeMap<String, ModulePath>,
+) -> ModulePath {
+    if let Some(p) = from
+        .ancestors()
         .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
-        .find(|p| nested.contains(p))
-        .unwrap_or_else(|| ModulePath(qual.to_vec()))
+        .find(|p| !from.0.starts_with(&p.0) && nested.contains(p))
+    {
+        return p;
+    }
+    if let Some((first, rest)) = qual.split_first()
+        && let Some(target) = aliases.get(first)
+    {
+        let mut p = target.clone();
+        p.0.extend(rest.iter().cloned());
+        return p;
+    }
+    ModulePath(qual.to_vec())
 }
 
 pub fn compile_source(
@@ -714,13 +758,23 @@ fn module_alias(lsi: &CstNode) -> Option<(String, Vec<String>)> {
     Some((name, target))
 }
 
-/// The path of a node whose only meaningful child is `[Eq] ModuleExpr -> ModuleExprApp ->
-/// ModLongident` (a module body or an `open` argument that names a module and nothing else).
+/// The path of a node whose only meaningful child is `[[: S] = ] ModuleExpr -> ModuleExprApp ->
+/// ModLongident` (a module body without functor arguments or an `open` argument that names a
+/// module and nothing else).
 fn plain_module_path(node: &CstNode) -> Option<Vec<String>> {
+    if node.kind == "ModuleBindingBody" && node.child_rule("FunctorArg").is_some() {
+        return None;
+    }
     let rules: Vec<&CstNode> = node
         .children
         .iter()
-        .filter(|c| !c.is_token && !matches!(c.kind.as_str(), "Eq" | "ExtAttrs" | "PostAttrs"))
+        .filter(|c| {
+            !c.is_token
+                && !matches!(
+                    c.kind.as_str(),
+                    "Eq" | "Colon" | "ModuleType" | "ExtAttrs" | "PostAttrs"
+                )
+        })
         .collect();
     let [me] = rules.as_slice() else {
         return None;

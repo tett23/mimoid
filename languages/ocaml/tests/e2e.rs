@@ -1257,3 +1257,29 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         assert_program_prints(&inputs, "13 2\n");
     }
 }
+
+#[test]
+fn adr0056_i5_include_resolves_local_module_alias_and_non_self_nested() {
+    let string0 = (
+        "string0.ml",
+        "module String = struct\n  external raw_len : string -> int = \"%string_length\"\n  let length s = raw_len s + 10\nend\ninclude String\n",
+    );
+    let string_ml = ("string.ml", "module String = String0\ninclude String\n");
+    let main = ("main.ml", "let () = print_int (String.length \"abc\")\n");
+    assert_program_prints(&[main, string_ml, string0], "13");
+
+    // `module Stdlib = struct include Stdlib ... end` resolves `Stdlib` to the outer module.
+    let shadow_stdlib = (
+        "main.ml",
+        "module Stdlib = struct\n  include Stdlib\n  let extra x = x + 1\nend\nlet () = print_int (Stdlib.succ 40); print_string \" \"; print_int (Stdlib.extra 1)\n",
+    );
+    assert_program_prints(&[shadow_stdlib], "41 2");
+
+    // Signature-constrained module alias `module M : S = Lib`.
+    let sig_alias = (
+        "main.ml",
+        "module M : sig val f : int -> int end = Lib\nlet () = print_int (M.f 41)\n",
+    );
+    let lib = ("lib.ml", "let f x = x + 1\n");
+    assert_program_prints(&[sig_alias, lib], "42");
+}

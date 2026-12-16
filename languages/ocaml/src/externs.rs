@@ -20,6 +20,7 @@ pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
 const TAG_TUPLE2: u32 = 104;
+const TAG_TUPLE4: u32 = 106;
 
 /// The exceptions the OCaml compiler defines (ocaml/ocaml `typing/predef.ml`): the name and
 /// the arity. An exception whose argument is a tuple has one field, the tuple.
@@ -136,13 +137,126 @@ fn for_up(
     })
 }
 
+/// `body` after checking `0 <= i <= len - width`, else `Invalid_argument "index out of bounds"`.
+fn checked_range(i: FrontendExpr, len: FrontendExpr, width: usize, body: FrontendExpr) -> FrontendExpr {
+    let oob = if width == 1 {
+        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len))
+    } else {
+        or(
+            p2(PrimOp::Lt, i.clone(), int(0)),
+            p2(PrimOp::Gt, i, p2(PrimOp::Sub, len, int(width as i64))),
+        )
+    };
+    if_else(oob, invalid_arg("index out of bounds"), body)
+}
+
 /// `body` after checking `0 <= i < len`, else `Invalid_argument "index out of bounds"`.
 fn checked(i: FrontendExpr, len: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
-    if_else(
-        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len)),
-        invalid_arg("index out of bounds"),
-        body,
-    )
+    checked_range(i, len, 1, body)
+}
+
+/// Location primitive: standalone (`__LOC__`, `__POS__`) or paired with its argument (`__LOC_OF__`).
+fn loc_value(val: FrontendExpr, x: &[FrontendExpr]) -> FrontendExpr {
+    if x.is_empty() {
+        val
+    } else {
+        make_con(TAG_TUPLE2, "_Tuple2", vec![val, a(x, 0)])
+    }
+}
+
+/// Byte-swap the lowest `nbytes` bytes of `x`; 4-byte swaps wrap as signed `int32`.
+fn bswap_bytes(f: &mut Fresh, x: FrontendExpr, nbytes: usize) -> FrontendExpr {
+    bind(f, x, |_, v| {
+        let mut acc: Option<FrontendExpr> = None;
+        for k in 0..nbytes {
+            let shifted_down = if k == 0 {
+                var(v)
+            } else {
+                p2(PrimOp::LShr, var(v), int((k * 8) as i64))
+            };
+            let byte_k = p2(PrimOp::BitAnd, shifted_down, int(0xff));
+            let dst_shift = (nbytes - 1 - k) * 8;
+            let part = if dst_shift == 0 {
+                byte_k
+            } else {
+                p2(PrimOp::Shl, byte_k, int(dst_shift as i64))
+            };
+            acc = Some(match acc {
+                None => part,
+                Some(cur) => p2(PrimOp::BitOr, cur, part),
+            });
+        }
+        let res = acc.unwrap_or_else(|| int(0));
+        if nbytes == 4 { wrap(res, 32) } else { res }
+    })
+}
+
+/// Little-endian multi-byte read of `nbytes` bytes from `bytes`/`string` at `idx`.
+fn bytes_get_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, b| {
+        bind(f, a(x, 1), |_, i| {
+            let mut acc: Option<FrontendExpr> = None;
+            for k in 0..nbytes {
+                let idx = if k == 0 {
+                    var(i)
+                } else {
+                    p2(PrimOp::Add, var(i), int(k as i64))
+                };
+                let byte_k = p2(PrimOp::BytesGet, var(b), idx);
+                let part = if k == 0 {
+                    byte_k
+                } else {
+                    p2(PrimOp::Shl, byte_k, int((k * 8) as i64))
+                };
+                acc = Some(match acc {
+                    None => part,
+                    Some(cur) => p2(PrimOp::BitOr, cur, part),
+                });
+            }
+            let val = acc.unwrap_or_else(|| int(0));
+            let val = if nbytes == 4 { wrap(val, 32) } else { val };
+            if safe {
+                checked_range(var(i), p1(PrimOp::BytesLen, var(b)), nbytes, val)
+            } else {
+                val
+            }
+        })
+    })
+}
+
+/// Little-endian multi-byte write of `nbytes` bytes into `bytes`/`string` at `idx`.
+fn bytes_set_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, b| {
+        bind(f, a(x, 1), |f, i| {
+            bind(f, a(x, 2), |f, v| {
+                let writes: Vec<FrontendExpr> = (0..nbytes)
+                    .map(|k| {
+                        let idx = if k == 0 {
+                            var(i)
+                        } else {
+                            p2(PrimOp::Add, var(i), int(k as i64))
+                        };
+                        let byte_k = if k == 0 {
+                            p2(PrimOp::BitAnd, var(v), int(0xff))
+                        } else {
+                            p2(
+                                PrimOp::BitAnd,
+                                p2(PrimOp::LShr, var(v), int((k * 8) as i64)),
+                                int(0xff),
+                            )
+                        };
+                        prim(PrimOp::BytesSet, vec![var(b), idx, byte_k])
+                    })
+                    .collect();
+                let write_seq = seq(f, writes, unit());
+                if safe {
+                    checked_range(var(i), p1(PrimOp::BytesLen, var(b)), nbytes, write_seq)
+                } else {
+                    write_seq
+                }
+            })
+        })
+    })
 }
 
 /// Field `idx` of a pair.
@@ -618,8 +732,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%ignore" => |f, x| seq(f, vec![a(x, 0)], unit()),
         "%raise" | "%raise_notrace" | "%reraise" => |_, x| throw_expr(a(x, 0)),
         "%makemutable" => |_, x| p1(P::RefNew, a(x, 0)),
-        "%field0" => |f, x| pair_field(f, a(x, 0), 0),
-        "%field1" => |f, x| pair_field(f, a(x, 0), 1),
+        "%field0" | "%field0_immut" => |f, x| pair_field(f, a(x, 0), 0),
+        "%field1" | "%field1_immut" => |f, x| pair_field(f, a(x, 0), 1),
         "%setfield0" => |_, x| p2(P::RefSet, a(x, 0), a(x, 1)),
         "%incr" => |_, x| {
             p2(
@@ -661,8 +775,23 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%lslint" => |_, x| p2(P::Shl, a(x, 0), a(x, 1)),
         "%lsrint" => |_, x| p2(P::LShr, a(x, 0), a(x, 1)),
         "%asrint" => |_, x| p2(P::AShr, a(x, 0), a(x, 1)),
-        "%loc_LOC" | "%loc_FILE" | "%loc_MODULE" | "%loc_FUNCTION" => |_, _| str_lit(""),
-        "%loc_LINE" => |_, _| int(0),
+        "%loc_LOC" | "%loc_FILE" | "%loc_MODULE" | "%loc_FUNCTION" => {
+            |_, x| loc_value(str_lit(""), x)
+        }
+        "%loc_LINE" => |_, x| loc_value(int(0), x),
+        "%loc_POS" => |_, x| {
+            loc_value(
+                make_con(
+                    TAG_TUPLE4,
+                    "_Tuple4",
+                    vec![str_lit(""), int(0), int(0), int(0)],
+                ),
+                x,
+            )
+        },
+        "%bswap16" => |f, x| bswap_bytes(f, a(x, 0), 2),
+        "%bswap_int32" => |f, x| bswap_bytes(f, a(x, 0), 4),
+        "%bswap_int64" | "%bswap_native" => |f, x| bswap_bytes(f, a(x, 0), 8),
         "caml_int_of_string" => int_of_string,
         "caml_format_int" => format_int,
         "caml_int_compare" => |_, x| compare_with(a(x, 0), a(x, 1), P::Lt, P::Gt),
@@ -679,7 +808,9 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 p2(P::BytesGet, a(x, 0), a(x, 1)),
             )
         },
-        "%bytes_unsafe_set" => |_, x| prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)]),
+        "%bytes_unsafe_set" | "%string_unsafe_set" => {
+            |_, x| prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)])
+        }
         "%bytes_safe_set" => |_, x| {
             checked(
                 a(x, 1),
@@ -687,6 +818,18 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)]),
             )
         },
+        "%caml_bytes_get16" | "%caml_string_get16" => |f, x| bytes_get_le(f, x, 2, true),
+        "%caml_bytes_get16u" | "%caml_string_get16u" => |f, x| bytes_get_le(f, x, 2, false),
+        "%caml_bytes_get32" | "%caml_string_get32" => |f, x| bytes_get_le(f, x, 4, true),
+        "%caml_bytes_get32u" | "%caml_string_get32u" => |f, x| bytes_get_le(f, x, 4, false),
+        "%caml_bytes_get64" | "%caml_string_get64" => |f, x| bytes_get_le(f, x, 8, true),
+        "%caml_bytes_get64u" | "%caml_string_get64u" => |f, x| bytes_get_le(f, x, 8, false),
+        "%caml_bytes_set16" | "%caml_string_set16" => |f, x| bytes_set_le(f, x, 2, true),
+        "%caml_bytes_set16u" | "%caml_string_set16u" => |f, x| bytes_set_le(f, x, 2, false),
+        "%caml_bytes_set32" | "%caml_string_set32" => |f, x| bytes_set_le(f, x, 4, true),
+        "%caml_bytes_set32u" | "%caml_string_set32u" => |f, x| bytes_set_le(f, x, 4, false),
+        "%caml_bytes_set64" | "%caml_string_set64" => |f, x| bytes_set_le(f, x, 8, true),
+        "%caml_bytes_set64u" | "%caml_string_set64u" => |f, x| bytes_set_le(f, x, 8, false),
         "%bytes_to_string" | "%bytes_of_string" => |_, x| a(x, 0),
         "caml_create_bytes" => |_, x| {
             if_else(
