@@ -990,7 +990,7 @@ fn lower_tail_expr(
                     &b.forced_from,
                     &b.field_from,
                 );
-                let reuse = if scrut_reused {
+                let reuse = if scrut_reused || alt.tag == crate::mcore::TAG_EVIDENCE_VEC {
                     None
                 } else {
                     maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body, &loaded_fields)
@@ -2226,7 +2226,7 @@ fn lower_val_expr(
                     &b.forced_from,
                     &b.field_from,
                 );
-                let reuse = if scrut_reused {
+                let reuse = if scrut_reused || alt.tag == crate::mcore::TAG_EVIDENCE_VEC {
                     None
                 } else {
                     maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body, &loaded_fields)

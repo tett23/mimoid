@@ -1297,6 +1297,15 @@ fn rewrite_constrained_calls(expr: CoreExpr, constrained: &BTreeSet<String>) -> 
 const TAG_EFF_DONE: u32 = 0x4546_444E;
 const TAG_EFF_YIELD: u32 = 0x4546_594C;
 const TAG_EFF_ARGS: u32 = 0x4546_4152;
+pub const TAG_EVIDENCE_VEC: u32 = 0x4556_5643;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
+struct EvidenceSlot {
+    op_name: String,
+    slot_index: usize,
+    is_tail_resumptive: bool,
+}
 
 struct EffectProgramInfo {
     fn_syms: SymTable,
@@ -1306,6 +1315,8 @@ struct EffectProgramInfo {
     bounce_funcs: BitSet,
     op_ids: BTreeMap<String, i64>,
     fn_bounce_closures: BitSet,
+    evidence_slots: Vec<EvidenceSlot>,
+    op_to_slot: BTreeMap<String, usize>,
 }
 
 impl EffectProgramInfo {
@@ -1504,6 +1515,7 @@ fn lower_algebraic_effects(
         let mut transformed_lifted = Vec::new();
         for func in &mut program.funcs {
             if info.is_bounce(&func.name) {
+                func.ret_type = ValType::HeapPtr;
                 let mut bctx = BounceCtx {
                     bounce_funcs: &mut bounce_returning_funcs,
                     handle_dispatch_funcs: &handle_dispatch_funcs,
@@ -2092,6 +2104,23 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
+    let mut evidence_slots = Vec::with_capacity(all_handled_ops.len());
+    let mut op_to_slot = BTreeMap::new();
+    for (slot_index, op_name) in all_handled_ops.iter().enumerate() {
+        let is_tail_resumptive = !op_kinds
+            .get(op_name)
+            .is_some_and(|ks| ks.iter().any(|k| *k != HandlerKind::TailResumptive))
+            && op_arities
+                .get(op_name)
+                .is_none_or(|arities| arities.len() <= 1);
+        evidence_slots.push(EvidenceSlot {
+            op_name: op_name.clone(),
+            slot_index,
+            is_tail_resumptive,
+        });
+        op_to_slot.insert(op_name.clone(), slot_index);
+    }
+
     let op_ids: BTreeMap<String, i64> = all_handled_ops
         .into_iter()
         .enumerate()
@@ -2117,6 +2146,8 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         bounce_funcs,
         op_ids,
         fn_bounce_closures,
+        evidence_slots,
+        op_to_slot,
     }
 }
 
@@ -3179,6 +3210,29 @@ fn expr_calls_bounce_uncaught(
     }
 }
 
+#[derive(Clone)]
+struct EvidenceEnv {
+    ev_vec: Option<String>,
+    active_ops: BTreeMap<String, usize>,
+}
+
+fn ensure_evidence_vec_ctor(ctors: &mut BTreeMap<String, CtorInfo>, slot_count: usize) {
+    if slot_count == 0 {
+        return;
+    }
+    let field_names: Vec<String> = (0..slot_count).map(|i| format!("slot_{i}")).collect();
+    let field_name_refs: Vec<&str> = field_names.iter().map(String::as_str).collect();
+    let field_types = vec![ValType::Unknown; slot_count];
+    crate::builtins::insert_ctor(
+        ctors,
+        None,
+        "__EvidenceVec",
+        TAG_EVIDENCE_VEC,
+        &field_name_refs,
+        &field_types,
+    );
+}
+
 fn lower_tail_resumptive_cross_fn(
     program: &mut CoreProgram,
     info: &EffectProgramInfo,
@@ -3187,41 +3241,43 @@ fn lower_tail_resumptive_cross_fn(
     top_fns: &mut BTreeSet<String>,
     stats: &mut OptimizationStats,
 ) {
+    ensure_evidence_vec_ctor(&mut program.ctors, info.evidence_slots.len());
+
     for func in &mut program.funcs {
-        let Some(ops) = info.ops(&func.name) else {
-            continue;
-        };
-        if !info.is_tr(&func.name) {
+        if info.ops(&func.name).is_none() || !info.is_tr(&func.name) {
             continue;
         }
-        let mut new_params: Vec<String> = ops.iter().map(|op| format!("__ev_{op}")).collect();
-        let ev_count = new_params.len();
-        let mut new_types = vec![ValType::HeapPtr; ev_count];
+        let mut new_params = vec!["__ev_vec".to_owned()];
+        let mut new_types = vec![ValType::HeapPtr];
         new_params.append(&mut func.params);
         new_types.append(&mut func.param_types);
         func.params = new_params;
         func.param_types = new_types;
         if !func.erased_params.is_empty() {
-            func.erased_params = func.erased_params.iter().map(|i| i + ev_count).collect();
+            func.erased_params = func.erased_params.iter().map(|i| i + 1).collect();
         }
         if !func.unique_params.is_empty() {
-            func.unique_params = func.unique_params.iter().map(|i| i + ev_count).collect();
+            func.unique_params = func.unique_params.iter().map(|i| i + 1).collect();
         }
     }
 
     for func in &mut program.funcs {
-        let mut ev_map = BTreeMap::new();
-        if info.is_tr(&func.name)
+        let mut active_ops = BTreeMap::new();
+        let ev_vec = if info.is_tr(&func.name)
             && let Some(ops) = info.ops(&func.name)
         {
             for op in ops {
                 let param_len = info.tr_op_arities.get(op).copied().unwrap_or(0);
-                ev_map.insert(op.clone(), (CoreExpr::Var(format!("__ev_{op}")), param_len));
+                active_ops.insert(op.clone(), param_len);
             }
-        }
+            Some("__ev_vec".to_owned())
+        } else {
+            None
+        };
+        let ev_env = EvidenceEnv { ev_vec, active_ops };
         func.body = rewrite_tr_evidence(
             std::mem::replace(&mut func.body, CoreExpr::UnitLit),
-            &ev_map,
+            &ev_env,
             info,
             fresh,
             lifted,
@@ -3231,9 +3287,70 @@ fn lower_tail_resumptive_cross_fn(
     }
 }
 
+fn build_evidence_vector_binding(
+    outer_vec: Option<&str>,
+    ev_vec_var: String,
+    overrides: &BTreeMap<usize, CoreExpr>,
+    slot_count: usize,
+    body: CoreExpr,
+    fresh: &mut usize,
+) -> CoreExpr {
+    if let Some(outer_name) = outer_vec {
+        let outer_bindings: Vec<String> = (0..slot_count)
+            .map(|_| {
+                let id = *fresh;
+                *fresh += 1;
+                format!("__ev_outer_{id}")
+            })
+            .collect();
+        let fields: Vec<CoreExpr> = (0..slot_count)
+            .map(|idx| {
+                overrides
+                    .get(&idx)
+                    .cloned()
+                    .unwrap_or_else(|| CoreExpr::Var(outer_bindings[idx].clone()))
+            })
+            .collect();
+        let let_vec = CoreExpr::Let {
+            name: ev_vec_var,
+            value: Box::new(CoreExpr::MakeCon {
+                tag: TAG_EVIDENCE_VEC,
+                ctor_name: "__EvidenceVec".to_owned(),
+                fields,
+            }),
+            body: Box::new(body),
+            purity: Purity::TotalPure,
+        };
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var(outer_name.to_owned())),
+            alts: vec![CoreAlt {
+                tag: TAG_EVIDENCE_VEC,
+                ctor_name: "__EvidenceVec".to_owned(),
+                bindings: outer_bindings,
+                body: let_vec,
+            }],
+            default: None,
+        }
+    } else {
+        let fields: Vec<CoreExpr> = (0..slot_count)
+            .map(|idx| overrides.get(&idx).cloned().unwrap_or(CoreExpr::IntLit(0)))
+            .collect();
+        CoreExpr::Let {
+            name: ev_vec_var,
+            value: Box::new(CoreExpr::MakeCon {
+                tag: TAG_EVIDENCE_VEC,
+                ctor_name: "__EvidenceVec".to_owned(),
+                fields,
+            }),
+            body: Box::new(body),
+            purity: Purity::TotalPure,
+        }
+    }
+}
+
 fn rewrite_tr_evidence(
     expr: CoreExpr,
-    ev_map: &BTreeMap<String, (CoreExpr, usize)>,
+    ev_env: &EvidenceEnv,
     info: &EffectProgramInfo,
     fresh: &mut usize,
     lifted: &mut Vec<CoreFunc>,
@@ -3259,14 +3376,14 @@ fn rewrite_tr_evidence(
                     op: h.op,
                     params: h.params,
                     kind: h.kind,
-                    body: rewrite_tr_evidence(h.body, ev_map, info, fresh, lifted, top_fns, stats),
+                    body: rewrite_tr_evidence(h.body, ev_env, info, fresh, lifted, top_fns, stats),
                 })
                 .collect();
             let rewritten_ret = ret.map(|(v, b)| {
                 (
                     v,
                     Box::new(rewrite_tr_evidence(
-                        *b, ev_map, info, fresh, lifted, top_fns, stats,
+                        *b, ev_env, info, fresh, lifted, top_fns, stats,
                     )),
                 )
             });
@@ -3274,8 +3391,12 @@ fn rewrite_tr_evidence(
             let calls_tr =
                 expr_calls_any_in_bitset(&body, &info.fn_syms, &info.tail_resumptive_funcs);
             if !calls_tr {
+                let mut shadowed_env = ev_env.clone();
+                for h in &rewritten_handlers {
+                    shadowed_env.active_ops.remove(&h.op);
+                }
                 let rewritten_body =
-                    rewrite_tr_evidence(*body, ev_map, info, fresh, lifted, top_fns, stats);
+                    rewrite_tr_evidence(*body, &shadowed_env, info, fresh, lifted, top_fns, stats);
                 return CoreExpr::Handle {
                     body: Box::new(rewritten_body),
                     handlers: rewritten_handlers,
@@ -3283,26 +3404,45 @@ fn rewrite_tr_evidence(
                 };
             }
 
-            let mut inner_ev = ev_map.clone();
+            let mut overrides = BTreeMap::new();
+            let mut inner_env = ev_env.clone();
+            let ev_vec_id = *fresh;
+            *fresh += 1;
+            let ev_vec_var = format!("__ev_vec_{ev_vec_id}");
+            inner_env.ev_vec = Some(ev_vec_var.clone());
+
             for h in &rewritten_handlers {
                 if is_single_shot_tr_handler(h) {
                     let ev_clo = lift_tr_evidence_closure(h, fresh, lifted, top_fns);
-                    inner_ev.insert(h.op.clone(), (ev_clo, h.params.len()));
+                    if let Some(&slot_idx) = info.op_to_slot.get(&h.op) {
+                        overrides.insert(slot_idx, ev_clo);
+                    }
+                    inner_env.active_ops.insert(h.op.clone(), h.params.len());
+                } else {
+                    inner_env.active_ops.remove(&h.op);
                 }
             }
-            let mut rewritten_body =
-                rewrite_tr_evidence(*body, &inner_ev, info, fresh, lifted, top_fns, stats);
+            let rewritten_body =
+                rewrite_tr_evidence(*body, &inner_env, info, fresh, lifted, top_fns, stats);
+            let mut wrapped_body = build_evidence_vector_binding(
+                ev_env.ev_vec.as_deref(),
+                ev_vec_var,
+                &overrides,
+                info.evidence_slots.len(),
+                rewritten_body,
+                fresh,
+            );
 
             let all_tr = rewritten_handlers.iter().all(is_single_shot_tr_handler);
             let calls_bounce =
-                expr_calls_any_in_bitset(&rewritten_body, &info.fn_syms, &info.bounce_funcs);
+                expr_calls_any_in_bitset(&wrapped_body, &info.fn_syms, &info.bounce_funcs);
             if all_tr && !calls_bounce {
                 stats.tail_resumptive_handlers += 1;
-                rewritten_body = inline_tail_resumptive(rewritten_body, &rewritten_handlers, fresh);
-                return wrap_ret(rewritten_body, rewritten_ret);
+                wrapped_body = inline_tail_resumptive(wrapped_body, &rewritten_handlers, fresh);
+                return wrap_ret(wrapped_body, rewritten_ret);
             }
             CoreExpr::Handle {
-                body: Box::new(rewritten_body),
+                body: Box::new(wrapped_body),
                 handlers: rewritten_handlers,
                 ret: rewritten_ret,
             }
@@ -3310,10 +3450,15 @@ fn rewrite_tr_evidence(
         CoreExpr::Perform { eff, op, args } => {
             let new_args: Vec<CoreExpr> = args
                 .into_iter()
-                .map(|a| rewrite_tr_evidence(a, ev_map, info, fresh, lifted, top_fns, stats))
+                .map(|a| rewrite_tr_evidence(a, ev_env, info, fresh, lifted, top_fns, stats))
                 .collect();
-            if let Some((ev_clo, param_len)) = ev_map.get(&op).cloned() {
-                lower_tr_evidence_perform(eff, op, new_args, ev_clo, param_len, fresh)
+            if let Some(&param_len) = ev_env.active_ops.get(&op)
+                && let Some(ev_vec_var) = &ev_env.ev_vec
+                && let Some(&slot_idx) = info.op_to_slot.get(&op)
+            {
+                lower_tr_evidence_perform_slot(
+                    eff, op, new_args, ev_vec_var, slot_idx, param_len, fresh,
+                )
             } else {
                 CoreExpr::Perform {
                     eff,
@@ -3329,18 +3474,25 @@ fn rewrite_tr_evidence(
         } if info.is_tr(&func) => {
             let new_args: Vec<CoreExpr> = args
                 .into_iter()
-                .map(|a| rewrite_tr_evidence(a, ev_map, info, fresh, lifted, top_fns, stats))
+                .map(|a| rewrite_tr_evidence(a, ev_env, info, fresh, lifted, top_fns, stats))
                 .collect();
             let needed = info.ops(&func).expect("tr func has ops");
-            if let Some(missing) = needed.iter().find(|op| !ev_map.contains_key(*op)) {
+            if let Some(missing) = needed
+                .iter()
+                .find(|op| !ev_env.active_ops.contains_key(*op))
+            {
                 return CoreExpr::Perform {
                     eff: None,
                     op: missing.clone(),
                     args: Vec::new(),
                 };
             }
-            let mut full_args: Vec<CoreExpr> =
-                needed.iter().map(|op| ev_map[op].0.clone()).collect();
+            let ev_vec_var = ev_env
+                .ev_vec
+                .as_ref()
+                .expect("active_ops non-empty implies ev_vec");
+            let mut full_args = Vec::with_capacity(1 + new_args.len());
+            full_args.push(CoreExpr::Var(ev_vec_var.clone()));
             full_args.extend(new_args);
             CoreExpr::App {
                 func,
@@ -3351,18 +3503,25 @@ fn rewrite_tr_evidence(
         CoreExpr::Closure { func, captures } if info.is_tr(&func) => {
             let new_caps: Vec<CoreExpr> = captures
                 .into_iter()
-                .map(|c| rewrite_tr_evidence(c, ev_map, info, fresh, lifted, top_fns, stats))
+                .map(|c| rewrite_tr_evidence(c, ev_env, info, fresh, lifted, top_fns, stats))
                 .collect();
             let needed = info.ops(&func).expect("tr func has ops");
-            if let Some(missing) = needed.iter().find(|op| !ev_map.contains_key(*op)) {
+            if let Some(missing) = needed
+                .iter()
+                .find(|op| !ev_env.active_ops.contains_key(*op))
+            {
                 return CoreExpr::Perform {
                     eff: None,
                     op: missing.clone(),
                     args: Vec::new(),
                 };
             }
-            let mut full_caps: Vec<CoreExpr> =
-                needed.iter().map(|op| ev_map[op].0.clone()).collect();
+            let ev_vec_var = ev_env
+                .ev_vec
+                .as_ref()
+                .expect("active_ops non-empty implies ev_vec");
+            let mut full_caps = Vec::with_capacity(1 + new_caps.len());
+            full_caps.push(CoreExpr::Var(ev_vec_var.clone()));
             full_caps.extend(new_caps);
             CoreExpr::Closure {
                 func,
@@ -3370,8 +3529,44 @@ fn rewrite_tr_evidence(
             }
         }
         other => map_expr_children(other, &mut |child| {
-            rewrite_tr_evidence(child, ev_map, info, fresh, lifted, top_fns, stats)
+            rewrite_tr_evidence(child, ev_env, info, fresh, lifted, top_fns, stats)
         }),
+    }
+}
+
+fn lower_tr_evidence_perform_slot(
+    eff: Option<String>,
+    op: String,
+    args: Vec<CoreExpr>,
+    ev_vec_var: &str,
+    slot_idx: usize,
+    param_len: usize,
+    fresh: &mut usize,
+) -> CoreExpr {
+    if args.len() < param_len {
+        return CoreExpr::Perform { eff, op, args };
+    }
+    let mut bindings = Vec::with_capacity(slot_idx + 1);
+    for _ in 0..slot_idx {
+        let id = *fresh;
+        *fresh += 1;
+        bindings.push(format!("__ev_unused_{id}"));
+    }
+    let clo_id = *fresh;
+    *fresh += 1;
+    let clo_var = format!("__ev_clo_{clo_id}");
+    bindings.push(clo_var.clone());
+
+    let call = lower_tr_evidence_perform(eff, op, args, CoreExpr::Var(clo_var), param_len, fresh);
+    CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var(ev_vec_var.to_owned())),
+        alts: vec![CoreAlt {
+            tag: TAG_EVIDENCE_VEC,
+            ctor_name: "__EvidenceVec".to_owned(),
+            bindings,
+            body: call,
+        }],
+        default: None,
     }
 }
 
