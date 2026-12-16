@@ -41,6 +41,7 @@ fn echo_bytes_ir_module() -> FrontendCoreModule {
             ret_type: FrontendValType::HeapPtr,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::MakeCon {
                 tag: 1,
