@@ -1,6 +1,6 @@
 # ADR 0051: 言語のフロントエンドで、下ろせない宣言を黙って捨てずにエラーにする
 
-Status: superseded [{"part":"下ろせない宣言の表のうち、F# の namespace、見出しの無いファイル、入れ子の module、OCaml の module ... = struct ... end と include、Idris 2 の namespace、Scala 3 の object の中の object と package の塊を下ろせない宣言とする部分","by":["docs/adr/0056-nested-modules-and-namespaces-in-language-frontends.md"],"kind":"replace"}]
+Status: superseded [{"part":"下ろせない宣言の表のうち、F# の namespace、見出しの無いファイル、入れ子の module、OCaml の module ... = struct ... end と include、Idris 2 の namespace、Scala 3 の object の中の object と package の塊を下ろせない宣言とする部分","by":["docs/adr/0056-nested-modules-and-namespaces-in-language-frontends.md"],"kind":"replace"},{"part":"下ろせない宣言の表のうち、F# の本文を持つ型定義と最上位の do を下ろせない宣言とする部分","by":["docs/adr/0076-fsharp-types-members-ce-fsi-and-syntax.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0076: F# の型定義、メンバー、オブジェクト式、コンピュテーション式、.fsi シグネチャおよび構文不足の下ろし
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

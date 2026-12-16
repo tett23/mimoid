@@ -1,6 +1,6 @@
 # ADR 0075: F# の標準ライブラリ FSharp.Core の組み込みと .NET 依存境界
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
