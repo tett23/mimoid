@@ -265,7 +265,8 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
 `name = expr` の名前付き引数は `?name` と同様に通常の仮引数と既定値付き仮引数およびデータ構築子にも使え、名前付き引数を先に割り当ててから残りの位置引数を割り当て、省略した既定値フィールドも構築子の既定値関数から補う（[ADR 0076](adr/0076-koka-named-and-default-arguments.md)）。
 関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
-`int`、`float64`、`bool`、`char` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+`int`、`float64`、`bool`、`char`、`ssize_t` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+`int64`、`int32`、`ssize_t` の固定幅整数演算で型検査の `Plan` が欠落した場合は、`ExactInt` 演算へ黙ってフォールバックせず下ろしエラーを報告する（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
 `e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
 大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。
@@ -283,7 +284,8 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表に無い `extern` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported extern `<名前>` `` のエラーになり、使わなければ下ろせる。
-入力のファイルの `extern` は、下ろせない宣言である。
+入力のファイルの `extern`（`ExternDecl`）は、引き続き `unsupported declaration` として扱う（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
+`std/core/types` の `cctx` 関連 `extern`（`cctx/empty`、`cctx/(++.)`、`cctx/(++)`、`@cctx-create`、`@cctx-extend`、`@cctx-compose-extend` 等）は、破壊的再利用を行わない純粋な構成適用関数として組み込み表から下ろす（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 `std/core/hnd` の `yielding` は常に偽であり、ハンドラーは [ADR 0012](adr/0012-general-handle-branches-and-dynamic-effects.md) のハンドラーに下ろす。
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。

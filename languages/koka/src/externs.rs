@@ -8,10 +8,10 @@
 
 use crate::exact::{self, Want};
 use crate::fshow;
-use mimoid::frontend_ir::{FrontendExpr, PrimOp};
+use mimoid::frontend_ir::{FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ir::{
-    Fresh, bool_lit, float_lit, if_else, int, let_in, make_con, prim, rt_println, rt_putstr,
-    str_lit, throw_expr, try_catch, unit, var, while_loop,
+    Fresh, bool_lit, call_closure, closure, float_lit, if_else, int, let_in, make_con, prim,
+    rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
 };
 
 /// Builds the body of an `extern` from its parameters.
@@ -992,6 +992,24 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         },
         "std/core/types/modify" => |_, x| call(x, 1, vec![a(x, 0)]),
         "std/core/types/run" | "std/core/types/local-scope" => |_, x| call(x, 0, Vec::new()),
+        "std/core/types/cctx/empty" => |_, _| closure("std_core_types__cctx_id", Vec::new()),
+        "std/core/types/cctx/(++.)" => |_, x| call_closure(a(x, 0), vec![a(x, 1)]),
+        "std/core/types/cctx/(++)" | "std/core/types/@cctx-compose-extend" => {
+            |_, x| closure("std_core_types__cctx_compose", vec![a(x, 0), a(x, 1)])
+        }
+        "std/core/types/@cctx-create" => {
+            |_, x| closure("std_core_types__cctx_const", vec![a(x, 0)])
+        }
+        "std/core/types/@cctx-extend" => |_, x| {
+            closure(
+                "std_core_types__cctx_compose",
+                vec![
+                    a(x, 0),
+                    closure("std_core_types__cctx_const", vec![a(x, 1)]),
+                ],
+            )
+        },
+        "std/core/types/@cctx-hole-create" | "std/core/types/@field-addr-of" => |_, _| unit(),
         "std/core/types/(++)" => |_, x| p2(P::Append, a(x, 0), a(x, 1)),
         "std/core/types/@make-int32" | "std/core/char/int/char" => {
             |f, x| clamp_bits(f, a(x, 0), 32)
@@ -1208,9 +1226,12 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/vector/prim-empty" => |_, _| p2(P::ArrayNew, int(0), unit()),
         "std/core/vector/vlist" => |f, x| vector_to_list(f, a(x, 0), a(x, 1)),
         "std/core/vector/unvlist" => |f, x| list_to_vector(f, a(x, 0)),
+        "std/core/vector/ssize_t/(==)" => |_, x| p2(P::Eq, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(!=)" => |_, x| p2(P::Ne, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/(<=)" => |_, x| p2(P::Le, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/(>=)" => |_, x| p2(P::Ge, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/(<)" => |_, x| p2(P::Lt, a(x, 0), a(x, 1)),
+        "std/core/vector/ssize_t/(>)" => |_, x| p2(P::Gt, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/(+)" => |_, x| p2(P::Add, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/(-)" => |_, x| p2(P::Sub, a(x, 0), a(x, 1)),
         "std/core/vector/ssize_t/is-pos" => |_, x| p2(P::Gt, a(x, 0), int(0)),
@@ -1356,4 +1377,28 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         _ => return None,
     };
     Some(b)
+}
+
+/// Pure closure helpers for `std/core/types` constructor contexts (`cctx<a,b>`, ADR 0090).
+pub(crate) fn cctx_helpers() -> Vec<FrontendFunc> {
+    vec![
+        simple_fn(
+            "std_core_types__cctx_id",
+            false,
+            vec!["_x".to_owned()],
+            var("_x"),
+        ),
+        simple_fn(
+            "std_core_types__cctx_const",
+            false,
+            vec!["_v".to_owned(), "_x".to_owned()],
+            var("_v"),
+        ),
+        simple_fn(
+            "std_core_types__cctx_compose",
+            false,
+            vec!["_c1".to_owned(), "_c2".to_owned(), "_x".to_owned()],
+            call_closure(var("_c1"), vec![call_closure(var("_c2"), vec![var("_x")])]),
+        ),
+    ]
 }
