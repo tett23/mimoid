@@ -210,11 +210,19 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     for c in ctor_decls(root).iter().filter(|c| !c.single) {
         let tname = tester_name(&c.name);
         if !syms.contains(&tname) {
+            let symbol = syms.sym(module, &tname).1;
             out.push(ExportedName {
-                symbol: syms.sym(module, &tname).1,
+                symbol: symbol.clone(),
                 name: tname,
                 kind: NameKind::Function { arity: 1 },
                 public: c.public && c.type_pub,
+            });
+            let (ctor_sym, tag) = ctor_symbol(module, &c.name);
+            out.push(ExportedName {
+                symbol: format!("{ctor_sym}\t{tag}\t{}", c.fields.len()),
+                name: format!("{TESTER_PREFIX}{symbol}"),
+                kind: NameKind::Value,
+                public: false,
             });
         }
     }
@@ -314,6 +322,8 @@ pub(crate) struct Scope {
 
 /// The prefix of the hidden names that mark a `val` with effects.
 const IMPURE_PREFIX: &str = "%impure:";
+/// The prefix of hidden metadata entries for auto-generated constructor testers (ADR 0078).
+const TESTER_PREFIX: &str = "%tester:";
 
 /// The `val`s with effects of all modules of `env`.
 fn impure_vals(env: &NameEnv) -> BTreeMap<String, String> {
@@ -608,6 +618,7 @@ struct SubCtx {
     effect_ops: BTreeMap<String, String>,
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
+    tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
 }
@@ -622,6 +633,7 @@ impl SubCtx {
             effect_ops: self.effect_ops,
             mod_fns: self.mod_fns,
             float_elem_vars: self.float_elem_vars,
+            tester_helpers: self.tester_helpers,
             scope: self.scope,
             plans: self.plans,
             entry_target: None,
@@ -658,6 +670,7 @@ struct LowerCtx {
     /// `name -> (sym, ret_float)` for functions declared in this file.
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
+    tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
@@ -683,6 +696,7 @@ impl LowerCtx {
             effect_ops: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
             float_elem_vars: BTreeSet::new(),
+            tester_helpers: BTreeMap::new(),
             scope,
             plans,
             entry_target: None,
@@ -697,9 +711,57 @@ impl LowerCtx {
             effect_ops: self.effect_ops.clone(),
             mod_fns: self.mod_fns.clone(),
             float_elem_vars: self.float_elem_vars.clone(),
+            tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
         }
+    }
+
+    /// Emit a local tester helper lazily when an auto-generated `is-<ctor>` predicate is
+    /// actually referenced, keeping unreferenced data types free of extra IR (ADR 0051, ADR 0078).
+    fn maybe_tester_sym(&mut self, sym: &str) -> String {
+        if let Some(h) = self.tester_helpers.get(sym) {
+            return h.clone();
+        }
+        let key = format!("{TESTER_PREFIX}{sym}");
+        let meta = self.scope.env.modules.values().find_map(|m| {
+            m.names
+                .iter()
+                .find(|n| n.name == key)
+                .map(|n| n.symbol.clone())
+        });
+        let Some(meta) = meta else {
+            return sym.to_owned();
+        };
+        let mut parts = meta.splitn(3, '\t');
+        let Some(csym) = parts.next() else {
+            return sym.to_owned();
+        };
+        let Ok(tag) = parts.next().unwrap_or("").parse::<u32>() else {
+            return sym.to_owned();
+        };
+        let Ok(arity) = parts.next().unwrap_or("").parse::<usize>() else {
+            return sym.to_owned();
+        };
+        self.ctors.register_fixed(csym.to_owned(), tag, arity);
+        let helper = self.fresh.fresh(&format!("_tester_{}", clean_sym(sym)));
+        let x = self.fresh.fresh("_rec");
+        let binds: Vec<String> = (0..arity)
+            .map(|i| self.fresh.fresh(&format!("_f{i}")))
+            .collect();
+        let body = case_expr(
+            var(&x),
+            vec![FrontendAlt {
+                tag,
+                ctor_name: csym.to_owned(),
+                bindings: binds,
+                body: FrontendExpr::BoolLit(true),
+            }],
+            Some(FrontendExpr::BoolLit(false)),
+        );
+        self.funcs.push(simple_fn(&helper, false, vec![x], body));
+        self.tester_helpers.insert(sym.to_owned(), helper.clone());
+        helper
     }
 
     /// Resolve a referenced name (ADR 0052): locals, the same module, imports, builtins.
@@ -915,10 +977,7 @@ impl LowerCtx {
             }
         }
         for d in top_defs(root, &module) {
-            if matches!(
-                d.kind,
-                DefKind::Accessor { .. } | DefKind::Tester { .. }
-            ) {
+            if matches!(d.kind, DefKind::Accessor { .. }) {
                 self.lower_def(&d, &d.sym)?;
             }
         }
@@ -2323,6 +2382,7 @@ impl LowerCtx {
                 )));
             }
             self.check_extern(node, &sym)?;
+            let sym = self.maybe_tester_sym(&sym);
             let built =
                 self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
@@ -2381,6 +2441,7 @@ impl LowerCtx {
             }
             Resolved::Func { sym, ret_float } => {
                 self.check_extern(node, &sym)?;
+                let sym = self.maybe_tester_sym(&sym);
                 TypedExpr {
                     expr: app(sym, arg_exprs(args)),
                     is_float: ret_float,
@@ -2431,6 +2492,8 @@ impl LowerCtx {
                 value,
             } => {
                 self.check_extern(node, sym)?;
+                let sym_owned = self.maybe_tester_sym(sym);
+                let sym = &sym_owned;
                 if *value {
                     let mut eval_args = Vec::with_capacity(args.len());
                     for a in args {
@@ -2600,6 +2663,7 @@ impl LowerCtx {
                 }
                 Resolved::Func { sym, ret_float } => {
                     self.check_extern(ic, &sym)?;
+                    let sym = self.maybe_tester_sym(&sym);
                     Ok(TypedExpr {
                         expr: app(sym, Vec::new()),
                         is_float: ret_float,
