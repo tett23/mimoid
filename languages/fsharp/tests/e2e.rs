@@ -317,8 +317,10 @@ fn adr0051_i1_exception_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_top_do_is_reported() {
-    adr0051_assert_unsupported("module A\n\ndo printfn \"hi\"\n", 3, 1, "SeqItem");
+fn adr0051_i1_top_do_is_lowered_per_adr0080() {
+    let m = compile_one("Adr0051.fs", "module A\n\ndo printfn \"hi\"\n", true)
+        .expect("top-level do is lowered per ADR 0080");
+    assert!(m.funcs.iter().any(|f| f.name == "__mimoid_init_0"));
 }
 
 #[test]
@@ -327,13 +329,14 @@ fn adr0051_i1_top_expr_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_type_member_is_reported() {
-    adr0051_assert_unsupported(
+fn adr0051_i1_type_member_is_lowered_per_adr0080() {
+    let m = compile_one(
+        "Adr0051.fs",
         "module A\n\ntype P =\n    { X: int }\n    member this.Twice = this.X * 2\n",
-        3,
-        6,
-        "TypeDefn",
-    );
+        true,
+    )
+    .expect("type member is lowered per ADR 0080");
+    assert!(m.funcs.iter().any(|f| f.name == "A__P__Twice"));
 }
 
 #[test]
@@ -967,4 +970,48 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         inputs.extend(perm);
         assert_program_prints(&inputs, "13\n");
     }
+}
+
+#[test]
+fn adr0053_a2_int64_list_and_map() {
+    assert_program_prints(
+        &[(
+            "Main.fs",
+            r#"module Main
+
+let rec assocFind k xs =
+    match xs with
+    | [] -> 0L
+    | p :: rest ->
+        let k0 = fst p
+        let v = snd p
+        if k = k0 then v else assocFind k rest
+
+[<EntryPoint>]
+let main _ =
+    let a = 9223372036854775807L
+    let b = (-9223372036854775807L) - 1L
+    let c = 34359738376L
+    let xs = a :: b :: c :: []
+    let m = (1, a) :: (2, b) :: (3, c) :: []
+    match xs with
+    | x0 :: xs1 ->
+        match xs1 with
+        | x1 :: xs2 ->
+            match xs2 with
+            | x2 :: _ ->
+                printfn "%d" x0
+                printfn "%d" x1
+                printfn "%d" x2
+                printfn "%d" (assocFind 1 m)
+                printfn "%d" (assocFind 2 m)
+                printfn "%d" (assocFind 3 m)
+            | [] -> printfn "bad"
+        | [] -> printfn "bad"
+    | [] -> printfn "bad"
+    0
+"#,
+        )],
+        "9223372036854775807\n-9223372036854775808\n34359738376\n9223372036854775807\n-9223372036854775808\n34359738376\n",
+    );
 }

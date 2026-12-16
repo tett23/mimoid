@@ -140,6 +140,28 @@ fn adr0056_i3_find_nested_module_searches_from_current_outward() {
 }
 
 #[test]
+fn adr0056_i3_find_nested_module_does_not_match_enclosing_module_itself() {
+    let env = NameEnv::from_interfaces(&[iface(
+        0,
+        vec![
+            ModuleEntry::new(p("Stdlib"), vec![]),
+            ModuleEntry::new(p("Import0"), vec![]),
+            ModuleEntry::new(p("Import0.Stdlib"), vec![]),
+            ModuleEntry::new(p("Import0.Stdlib.Atomic"), vec![]),
+        ],
+    )]);
+    let q = |s: &str| p(s).0;
+    assert_eq!(
+        env.find_nested_module(&p("Import0.Stdlib"), &q("Stdlib")),
+        None
+    );
+    assert_eq!(
+        env.find_nested_module(&p("Import0.Stdlib.Atomic"), &q("Stdlib.Atomic")),
+        None
+    );
+}
+
+#[test]
 fn adr0056_i6_auto_open_children_are_listed() {
     let auto = |s: &str| ModuleEntry {
         auto_open: true,

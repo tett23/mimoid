@@ -1,8 +1,9 @@
 #!/bin/sh
-# Fetch (or build from PEG_HS_SRC) and SHA-256 verify libpeghs v0.1.0-rc10 (ADR 0023).
+# Build and cache libpeghs pinned to tett23/peg-hs cd37a7c (ADR 0023, ADR 0086).
 set -eu
 
-VERSION="0.1.0-rc10"
+PEG_HS_REV="cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582"
+VERSION="cd37a7c"
 REPO="tett23/peg-hs"
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -20,6 +21,13 @@ if [ -n "${PEG_HS_SRC:-}" ]; then
     echo "error: PEG_HS_SRC does not contain scripts/build-peghs.sh: $PEG_HS_SRC" >&2
     exit 1
   fi
+  if [ -z "${PEG_HS_ALLOW_UNPINNED:-}" ] && git -C "$PEG_HS_SRC" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    actual_rev=$(git -C "$PEG_HS_SRC" rev-parse HEAD)
+    if [ "$actual_rev" != "$PEG_HS_REV" ]; then
+      echo "error: PEG_HS_SRC HEAD ($actual_rev) does not match pinned $PEG_HS_REV" >&2
+      exit 1
+    fi
+  fi
   mkdir -p "$dest_dir"
   sh "$PEG_HS_SRC/scripts/build-peghs.sh" "$dest_dir"
   echo "Built libpeghs $VERSION from source into $dest_dir"
@@ -36,50 +44,25 @@ if [ -f "$user_cache/include/peghs.h" ] && [ -f "$user_cache/lib/libpeghs.a" ]; 
   exit 0
 fi
 
-os=$(uname -s)
-arch=$(uname -m)
-case "$os/$arch" in
-  Darwin/arm64) asset="libpeghs-${VERSION}-aarch64-macos.tar.gz" ;;
-  Linux/x86_64) asset="libpeghs-${VERSION}-x86_64-linux.tar.gz" ;;
-  *)
-    echo "error: unsupported platform '$os/$arch' for prebuilt libpeghs $VERSION; set PEG_HS_SRC to build from source" >&2
-    exit 1
-    ;;
-esac
-
 work=$(mktemp -d "${TMPDIR:-/tmp}/fetch-libpeghs.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
-base_url="https://github.com/$REPO/releases/download/v${VERSION}"
-if command -v gh >/dev/null 2>&1; then
-  gh release download "v${VERSION}" -R "$REPO" -p "$asset" -p "SHA256SUMS" -D "$work" --clobber
-elif command -v curl >/dev/null 2>&1; then
-  curl -fsSL "$base_url/$asset" -o "$work/$asset"
-  curl -fsSL "$base_url/SHA256SUMS" -o "$work/SHA256SUMS"
-else
-  echo "error: need gh or curl to download libpeghs $VERSION" >&2
-  exit 1
+src_dir="$work/src"
+mkdir -p "$src_dir"
+
+ghq_repo=""
+if command -v ghq >/dev/null 2>&1; then
+  ghq_repo=$(ghq list --full-path "github.com/$REPO" 2>/dev/null | head -n 1 || true)
 fi
 
-expected=$(grep " $asset\$" "$work/SHA256SUMS" | awk '{print $1}')
-if [ -z "$expected" ]; then
-  echo "error: checksum for $asset not found in SHA256SUMS" >&2
-  exit 1
-fi
-if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$work/$asset" | awk '{print $1}')
-elif command -v shasum >/dev/null 2>&1; then
-  actual=$(shasum -a 256 "$work/$asset" | awk '{print $1}')
+if [ -n "$ghq_repo" ] && git -C "$ghq_repo" cat-file -e "${PEG_HS_REV}^{commit}" 2>/dev/null; then
+  git -C "$ghq_repo" archive "$PEG_HS_REV" | tar -x -C "$src_dir"
 else
-  echo "error: need sha256sum or shasum to verify $asset" >&2
-  exit 1
-fi
-if [ "$actual" != "$expected" ]; then
-  echo "error: SHA-256 mismatch for $asset (expected $expected, got $actual)" >&2
-  exit 1
+  git init -q "$src_dir"
+  git -C "$src_dir" fetch --depth 1 "https://github.com/$REPO.git" "$PEG_HS_REV"
+  git -C "$src_dir" checkout -q FETCH_HEAD
 fi
 
-rm -rf "$dest_dir"
 mkdir -p "$dest_dir"
-tar -xzf "$work/$asset" -C "$dest_dir" --strip-components=1
-echo "Installed verified libpeghs $VERSION to $dest_dir"
+sh "$src_dir/scripts/build-peghs.sh" "$dest_dir"
+echo "Built libpeghs $VERSION ($PEG_HS_REV) from source into $dest_dir"

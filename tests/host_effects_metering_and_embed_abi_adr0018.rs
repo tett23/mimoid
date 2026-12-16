@@ -847,7 +847,7 @@ const xsOut = inst.exports.cons_head_plus_one(BigInt(nil));
   const p = Number(xsOut);
   const dv = new DataView(mem.buffer);
   if (dv.getUint32(p + 4, true) !== 1 || dv.getUint32(p + 8, true) !== 2) throw new Error('bad Cons header');
-  if (dv.getBigInt64(p + 16, true) !== 99n) throw new Error('bad head');
+  if (dv.getBigInt64(p + 16, true) !== 199n) throw new Error('bad head');
 }}
 inst.exports.__mimoid_drop(xsOut);
 "#,

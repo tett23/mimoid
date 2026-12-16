@@ -7,7 +7,7 @@
 ## 全体構成
 
 `mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）のコンパイラ基盤であり、安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドを提供する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
-フロントエンド側は、`peg-hs`（`grammar/Emet.hpeg`）と任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs v0.1.0-rc10` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備える（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
+フロントエンド側は、`peg-hs`（`grammar/Emet.hpeg`）と任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs cd37a7c` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備える（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)、[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）と WASI 版コンパイラ（`target/compiler/mimoid.wasm`）の両方が同一の入力とオプションを受理する。
 
 既定では `emet-frontend` 機能が有効であり、任意機能 `c-abi`（既定無効）を有効にすると [src/c_abi.rs](../src/c_abi.rs) と [include/mimoid.h](../include/mimoid.h) の `mimoid_version`、`mimoid_compile_mcore`、および `mimoid_free_result` を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
@@ -28,7 +28,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 ## 中間表現と最適化パイプライン（`src/frontend_ir.rs`、`src/mcore.rs`、`src/mssa.rs`）
 
 [src/frontend_ir.rs](../src/frontend_ir.rs) は、言語非依存の入力契約 `mcore-ir`（`FrontendCoreModule`）を決定論的バイナリ形式（マジック `b"MCOR"`、`version = 1` または `2`、`v1` は `flags = 0`、`v2` は `MCORE_BIN_FLAG_HOST_EFFECTS`、`MCORE_BIN_FLAG_BIGINT_LITS`、`MCORE_BIN_FLAG_LETREC`、`MCORE_BIN_FLAG_EXT_V2`、および `MCORE_BIN_FLAG_MUT_EXC_V2` の論理和、LEB128、ZigZag `i64`、重複排除 UTF-8 文字列テーブル、式ネスト深度上限 `4096`）または Rust クレート直接構築（`FrontendHostEffect`、`FrontendValType`、`FrontendRecBinding`、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を再エクスポート）として受理し、`validate` による前段検証のうえ内部表現 `CoreProgram` へ変換する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)）。
-`v2` では `FrontendValType::HostOpaque`（タグ `4`）および `FrontendValType::Float64`（タグ `5`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、64 ワード上限（`MAX_EXACT_INT_WORDS = 64`、絶対値 `2^4096` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、ならびに可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` を使わないモジュールを自動で `v1` として書き出す。
+`v2` では `FrontendValType::HostOpaque`（タグ `4`）、`FrontendValType::Float64`（タグ `5`）、および `FrontendValType::Bytes`（タグ `6`）、`FrontendExpr::HostOpaqueLit`（タグ `23`）、64 ワード上限（`MAX_EXACT_INT_WORDS = 64`、絶対値 `2^4096` 未満）の `FrontendExpr::BigIntLit`（タグ `24`）、`FrontendExpr::LetRec`（タグ `25`）、`FrontendExpr::FloatLit`（タグ `26`）、`FrontendExpr::While`（タグ `27`）、`FrontendExpr::Throw`（タグ `28`）、`FrontendExpr::TryCatch`（タグ `29`）、ビット演算とシフトと符号なし整数と IEEE-754 倍精度浮動小数点と拡張文字列および文字演算（タグ `14..=47`）、可変セルと可変配列とバイト配列（`RefNew`、`RefGet`、`RefSet`、`ArrayNew`、`ArrayLen`、`ArrayGet`、`ArraySet`、`BytesNew`、`BytesLen`、`BytesGet`、`BytesSet`、タグ `48..=58`）、ならびに `SmallInt` 表現プリミティブ（`ExactIsSmall`、`ExactSmallVal`、`ExactFromSmall`、タグ `59..=61`、`MCORE_BIN_FLAG_BIGINT_LITS` を設定）を受理し、`to_binary_bytes` は `v2` 要素と `host_effects` を使わないモジュールを自動で `v1` として書き出す（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）。
 複数モジュール結合には `link_frontend_modules` と `link_mcore_binaries`（およびコンパイルまで一括で行う `compile_mcore_binaries`）を備え、完全一致する共有定義を冪等に重複除去しつつ、タグ、本体、またはシグネチャが衝突する別定義を `CompileErrorKind::Validation` で拒否する（[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
 [src/mcore.rs](../src/mcore.rs) は `CoreProgram` を受け取って ANF と Join Point（`Join` と `Jump`）を核とする `mCore` 上で 4 段階純粋性階層（`TotalPure`、`PartialPure`、`ReadOnlyEffect`、`MutOrHostEffect`）を推論し、以下の変換と最適化を行う（[ADR 0002](adr/0002-emet-wasm-poc.md)）。
 
@@ -56,12 +56,18 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 取り除いた命令のオペランドの用途数を更新し、最後に除去対象だけを取り除く。
 残る命令の順序と削除判定は従来の反復方式と同じで、重複定義がある関数では反復方式を用いる（[ADR 0044](adr/0044-mssa-worklist-dead-instruction-elimination.md)）。
 
-`mSSA` での値種別管理と参照カウント挿入では、半束結合および関数間固定点伝播に基づく仮想レジスタ `VReg` ごとの `ValType` 推論（`Scalar`、`Float64`、`HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown`）を用いる（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
+`mSSA` での値種別管理と参照カウント挿入では、半束結合および関数間固定点伝播に基づく仮想レジスタ `VReg` ごとの `ValType` 推論（`Scalar`、`Float64`、`HeapPtr`、`SmallInt`、`HostOpaque`、`Bytes`、`Unknown`）を用いる（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
 `infer_vreg_types` は、`ValType::Scalar` と推論されたレジスタへの冗長な `Dup` および `Drop` 命令を削除して `rc_scalar_skipped` を計上し、`collect_live_vregs` で取得した生存レジスタのみを対象に `scalar_vregs`、`heap_ptr_vregs`、`small_int_vregs`、および `unknown_vregs` を集計する（[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
-実際のコード生成では、Wasm 側が `ValType::Scalar` の `Dup` と `Drop` をスキップし、ネイティブ 4 ターゲット側が `may_be_heap_ptr` により `Scalar` と非ボックス化 `Float64` の両方で `dup` と `drop` を省略する。
-そのほかの `VReg` に対しては Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）と、ヘッダオフセット 12 のポインタビットマスク `ptr_mask`、および `__mimoid_dup` と `__mimoid_drop` による可変セル `TAG_MUTREF`、可変配列 `TAG_MUTARRAY`、およびバイト配列 `TAG_BYTEARRAY`（`ptr_mask = 0`）を含む再帰解放を挿入する（[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)）。
+実際のコード生成では、Wasm 側とネイティブ 4 ターゲット側ともに `may_be_heap_ptr` により `Scalar` と `Float64` の両方で `Dup`、`Drop`、および `Force` を省略する（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)）。
+そのほかの `VReg` に対しては Perceus 参照カウント命令（`dup`、`drop`、`drop_reuse`、`alloc_reuse`）と、ヘッダオフセット 12 のポインタビットマスク `ptr_mask`（`trace_in_ptr_mask` は `HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown` で真、サンク評価後の `eval_mask` は常に `2`）、および `__mimoid_dup` と `__mimoid_drop` による可変セル `TAG_MUTREF`、可変配列 `TAG_MUTARRAY`、およびバイト配列 `TAG_BYTEARRAY`（`ptr_mask = 0`）を含む再帰解放を挿入する（[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)）。
+
+`infer_vreg_types` の後、`insert_uniform_boxing` は `Scalar` と `Float64` の生の位置とそれ以外の一様な位置（`Unknown`、クロージャ引数と捕捉値、サンク結果、可変セルと配列の要素、例外値など）の境界で `BoxInt`、`BoxF64`、`UnboxInt`、`UnboxF64`、および `DecodeBits` を挿入する（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）。
+一様な位置の整数は 63 ビットに収まれば `(n << 1) | 1` の即値に、収まらなければ 24 バイトの `TAG_BOXED_I64 = 0x4249_3634`（`ptr_mask = 0`、オフセット 16 に生 64 ビット値）に箱入れし、浮動小数点数は 24 バイトの `TAG_BOXED_F64 = 0x4246_3634` に箱入れする。
+`SmallInt` 演算と `ExactIsSmall` と `ExactSmallVal` の引数には箱出しを挿入せず、`SmallInt` 演算ではない整数の比較演算（`Eq`、`Ne`、`Lt`、`Le`、`Gt`、`Ge`、`ULt`、`ULe`、`UGt`、`UGe`）の一様な引数には `DecodeBits` を挿入して即値と `TAG_BOXED_I64` と `TAG_BOXED_F64` のみ 64 ビット値へ復号する（[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）。
+`Dup`、`Drop`、`DropReuse`、`Force`、および再帰解放のポインタ判定は、8 の倍数検査、下限検査（native は符号つき `0xFFF` 超、wasm は `rc_adjust` が `heap_init + 8` 以上かつ `force` が `DATA_BASE` 以上）、および wasm の `2^32` 未満検査のみで行い、`[HEAP_MIN, HEAP_MAX]` 範囲検査および `$heap_ptr` と `MIMO` 検査は用いない（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)）。
 
 組み込み境界向けの特殊値表現として、`HostOpaque` は 24 バイトの不変オブジェクト `TAG_HOST_OPAQUE = 0x484F_5051`（`ptr_mask = 0`、オフセット 16 に生 `u64` ハンドル）として表し、ホスト境界で自動アンボックス化とボックス化を行う（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
+また、外部公開関数および `AbiManifest`（`"mimoid.abi.v1"` の型タグ `6`）のバイト列引数・返却値・コンストラクタフィールド型 `ValType::Bytes` は、Wasm とネイティブ 4 ターゲットで共通の 16 バイトヘッダ `[rc: i32, tag: u32 = 0x4241_5252 ("BARR"), byte_len: u32, ptr_mask: u32 = 0]` に続けてオフセット 16 から `byte_len` バイトを配置（合計サイズは 8 バイト境界へ切り上げ）したヒープオブジェクトとして受け渡し、公開境界の `ValType::Bytes` 引数には外部所有権消費に合わせて借用時 `Drop` とエスケープ時 `Dup` を挿入する（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
 一方、`ExactInt` 演算と `BigIntLit` は `SmallInt`（最下位ビット `1` の 63 ビット即値 `(n << 1) | 1` と最下位ビット `0` の `TAG_BIGINT = 0x4249_4E54` ヒープ表現）へ降下して `2^4096` 超過時に `NumericOverflow` 状態コードで停止し、有理数（`ExactRat`）は未実装のためホスト側境界として拒否する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
@@ -109,7 +115,7 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 公開 ABI とホストインポートは維持する（[ADR 0046](adr/0046-wasm-structured-simple-control-flow.md)）。
 
 組み込み向け実行資源管理として `CompileOptions::limits: ResourceLimits`（既定 `MeteringMode::Disabled`、無追加命令）を備え、`Aggregated` または `Exact` 指定時には関数入口、ループバックエッジ、非末尾再帰（末尾呼び出しは深さ加算 `+0`）、および割り当て前検証を計量し、超過時は状態コード（`1 = StepLimitExceeded`、`2 = DepthLimitExceeded`、`3 = CyclicThunk`、`4 = HeapLimitExceeded`、`5 = HostEffectError`、`6 = NumericOverflow`）を記録して `TrapMode::WasmTrap` ではトラップ、ネイティブ向けの `TrapMode::StructuredError` ではシグナルを出さず安全に戻る（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)）。
-あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
+あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_heap_in_use`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
 
 ネイティブ 4 ターゲットの機械語生成と Wasm コード生成では、最適化された共有ランタイムと静的データ配置を採用している。
 ネイティブ 4 ターゲットでは [src/native/mod.rs](../src/native/mod.rs) の `BitSet` ベース共通 CFG 生存区間解析とリニアスキャン割り付け器（`allocate_linear_scan` および `allocate_linear_scan_excluding`）を用い（[ADR 0007](adr/0007-native-linear-scan-regalloc.md)、[ADR 0031](adr/0031-symbol-interning-and-dense-compiler-tables.md)）、`.text` 内 PC 相対の $O(1)$ ジャンプテーブル型 `__mimoid_dispatch` とバウンス専用アダプタ `__mimoid_apply_bounce` を備える（[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
@@ -143,8 +149,9 @@ Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit stati
 
 ## `libpeghs` 組み込み 6 言語フロントエンド（`languages/`、`scripts/fetch-libpeghs.sh`、`scripts/build-languages.sh`）
 
-Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
-`sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
+Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs cd37a7c`（`tett23/peg-hs` リビジョン `cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)、[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
+`sh scripts/fetch-libpeghs.sh` はキャッシュ（既定 `languages/.libpeghs/cd37a7c` または `$HOME/.local/share/libpeghs/cd37a7c`）を再利用するか、`PEG_HS_SRC`、`ghq` ローカルクローン、または `git fetch --depth 1` で `cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582` を取得して `scripts/build-peghs.sh` でビルド・展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
+`languages/common/src/peghs.rs` の `parse_cst` は `PEGHS_JSON_CST` を用いて AST 解析を省略しつつ CST と構文エラーを取得する（[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 
 Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入力の全てのモジュールと、それらが取り込む標準のライブラリのモジュールを、取り込みの順にまとめて型検査する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 推論は Haskell 98 の Hindley-Milner と単一引数の型クラスで、型の不一致、インスタンスの欠落、シグネチャより一般でない定義、数のクラスの既定（`Int`、次に `Double`）で決まらない曖昧な型変数、無限の型をエラーにする。
@@ -238,13 +245,14 @@ CLI は、構文エラーなど `compile_source` が返す他のエラーにも 
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
+Koka では標準ライブラリを除き、親ディレクトリを持つファイルで宣言した名前がファイルパスの末尾と一致してそれより短いとき、パス成分列を正規モジュールパスとして衝突を防ぎ、`import` と `pub import` の末尾一致では共通ディレクトリが最長の最寄り候補を選ぶ（[ADR 0075](adr/0075-koka-short-module-headers-and-path-resolution.md)）。
 関数と構築子の記号はモジュールの名前で修飾し、ラムダなど下ろしが作る名前は `<モジュール>__f<入力の番号>__<名前>` の形にする。
 構築子のタグは修飾した名前から作り、組み込みの構築子（`None`、`Some`、`Just`、`Nil` など）のタグは変えない。
 CLI は、全ての入力を構文解析し、各ファイルの公開の名前を集めて表を作ってから、各ファイルを下ろす。
 修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
 同じ強さで二つのモジュールから持ち込んだ名前を使うと `ambiguous name` のエラーに、どこにも見つからない名前は `` <行>:<列>: unresolved name `<名前>` `` のエラーになり、推測した記号は出さない。
 入力に無いモジュールを `import` や `open` で名指すと `` unknown module `<名前>` `` のエラーになる。
-ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`List`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka は埋め込んだソースにも無いときだけ）。
+ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka と F# は埋め込んだソースにも無いときだけ）。
 非公開の名前（Scala 3 と F# の `private`、Idris 2 の `export` の無い定義、Koka の `pub` の無い定義）は、ほかのモジュールから見えない。
 
 Koka のフロントエンドは、下ろしの前に式の型を検査し、多重定義と暗黙の引数を型で選ぶ（[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md)）。
@@ -259,8 +267,13 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 上の順で同じモジュールに候補があっても、どれも合わなければ、`import` したモジュールの候補からも選ぶ。
 `default/` の修飾子を持つ定義（`default/show/println`）は、ほかに合う候補が無いときだけ選ぶ。
 既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
+`name = expr` の名前付き引数は `?name` と同様に通常の仮引数と既定値付き仮引数およびデータ構築子にも使え、名前付き引数を先に割り当ててから残りの位置引数を割り当て、省略した既定値フィールドも構築子の既定値関数から補う（[ADR 0076](adr/0076-koka-named-and-default-arguments.md)）。
 関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
 `int`、`float64`、`bool`、`char` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
+`e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。
+`pub alias` 宣言は `%alias:` として `NameEnv` へ書き出し、型検査器は同じモジュールと読み込み先の型エイリアスを上限 32 段まで展開して単一化し、循環時は `cyclic type alias` のエラーにする（[ADR 0074](adr/0074-koka-type-alias-expansion.md)）。
 
 Koka のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ koka-lang/koka `6ae3355` の `lib/std` のソース（`languages/koka/lib/`、Apache License 2.0、`NOTICE`）から下ろす（[ADR 0058](adr/0058-koka-standard-library-from-source-and-top-level-values.md)）。
 埋め込むのは `std/core`、`std/num`、`std/os`、`std/data`、`std/time`（構文解析できない `timezone` と `ut1` を除く）と `std/text/parse` である。
@@ -269,6 +282,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `pub import` は持ち込んだモジュールの公開の名前を再び公開し、その名前は [ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の多重定義の候補になる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `struct` は頭を大文字にした名前の構築子（`yield-context` は `YieldContext`）を定義し、構築子が一つの型の名前の付いたフィールドは `<型>/<フィールド>` の取り出しの関数になる。
+複数の構築子を持つ `type` では、同じ名前の明示定義が無ければ各構築子に判定関数 `is-<先頭小文字化名>`（`Nil` に `is-nil` など）を自動生成する（[ADR 0078](adr/0078-koka-constructor-tester-predicates.md)）。
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
@@ -307,7 +321,44 @@ Idris 2 の同じファイルの二つの `namespace` が同じ名前を定義�
 F# の `[<AutoOpen>]` を付けた `module` は、外の `namespace` か `module` を `open` すると一緒に `open` され、同じ名前空間のほかのファイルからは `open` せずに使える。
 OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M` の公開の名前を今のモジュールの名前として `M` の記号のまま持ち込み、`include struct ... end` は中の定義を今のモジュールに直接書いたものとして下ろす。
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
-OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
+OCaml の `module rec` と第一級のモジュールは、下ろせない宣言のまま残る。
+
+OCaml のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ ocaml/ocaml のリリース `5.5.2`（`c7b6787`）の `stdlib/` のソース（`languages/ocaml/lib/`、リンクの特例を付けた GNU LGPL 2.1、`NOTICE`）から下ろす（[ADR 0064](adr/0064-ocaml-standard-library-from-source-and-local-opens.md)）。
+埋め込むのは、選んだライブラリが名指すモジュールと、`CamlinternalLazy` や `Sys` などの標準モジュールであり、`Printf`、`Format`、`Scanf`、`Effect` は埋め込まない。
+プログラムは、全てのモジュールが暗黙に `open` する `Stdlib` と、入力が名指すモジュールを、推移的に得る。
+入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
+ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
+`Printf.printf` と `Printf.sprintf` などの書式の関数は、今までどおり名前で照合して下ろす。
+同じモジュールで同じ名前を二度以上定義する最上位の `let` は、定義ごとに別の記号を持ち、後の定義の本体の中の名前は前の定義を指す。
+
+埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
+表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
+表に無い `external` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported external `<文字列>` `` のエラーになり、使わなければ下ろせる。
+入力のファイルの `external` は、最上位に加えて入れ子モジュール、`let module`、展開したファンクタ本体の中でも、`%` で始まるものだけを同じ表で下ろし、ほかは下ろせない宣言である（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
+`int`、`int64`、`nativeint` は mimoid の 64 ビットの整数であり、`int32` の演算は 32 ビットで折り返す。
+文字列とバイト列は同じ表現であり、チャンネルはファイル記述子の番号である。
+標準の出力と標準のエラーへの書き込みは、どちらも [ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) のホストの効果 `rt_putstr` を通す。
+
+OCaml のコンパイラが定義する例外（`Not_found`、`Failure`、`Invalid_argument` など）は、組み込みの構築子である。
+`stdlib.ml` の `exception Not_found = Not_found` のような `exception X = Y` は、`Y` の構築子の別名であり、`Exit` は `Stdlib` の構築子である。
+`type t = M.t = A | B` のように型を出し直す宣言の構築子は、`M` の構築子の別名である。
+
+OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.[| e |]`、`M.{ e }` を、`let open M in` の同じ式として下ろす。
+局所の `open` で開いたモジュールの名前は、今のモジュールの名前と、外で束縛した局所の名前を隠す。
+文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
+下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、ラベル付きの引数を位置の引数として受ける関数、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
+
+OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)）。
+`Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。
+`%caml_ba_*`、`caml_ba_*`、`%caml_bigstring_{get,set}{16,32,64}`（`u` 版を含む）は、`languages/ocaml/src/externs.rs` の表で C レイアウトと Fortran レイアウトの添字変換、範囲検査（範囲外では `Invalid_argument`）、リトルエンディアン固定幅アクセスに下ろす。
+
+OCaml のタプルパターン要素はコンマの直前に限り `p as x` を受理し、末尾要素の `as` はタプル全体の別名とする（[ADR 0082](adr/0082-ocaml-grammar-as-tuple-hex-ints-and-recursive-values.md)）。
+整数リテラルは `0x`、`0o`、`0b` の基数接頭辞と `l`、`L`、`n` の接尾辞を読み取り、`l` は 32 ビット符号拡張に、`L` と `n` および無接尾辞は 64 ビット 2 の補数に下ろす。
+局所の `let rec` と関数と値が混在する `let rec ... and ...` は、全束縛名を先にスコープへ入れてから `CycleMode::Blackhole` の `LetRec` として下ろし、値束縛を欠落させない。
+
+OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖と入れ子内の別名および `include (M : S)` のシグネチャ制約を剥がして元の定義モジュールまで辿る（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
+ファンクタ定義 `module F (X : S) = ...`（多引数を含む）と適用 `module M = F(X)`、`include F(X)`、`F(struct ... end).v` は型制約を消去してコンパイル時に具象展開し、インラインレコード構築子 `C of { ... }` もレコードとして下ろす。
+C スタブを前提とするパッケージおよび `cppo` 未前処理ファイル（`IF_AT_LEAST`）は言語機能の欠落とは区別し、C スタブの `external` は引き続き `PrimitiveDecl` の未対応宣言として報告する。
 
 Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
 型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。
@@ -320,7 +371,11 @@ Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実
 Idris 2 の `record` は、構築子が一つの `data` と、フィールドごとの射影の関数に下ろす。
 `constructor` の節が無い `record` の構築子は、ソースから名指せない `__mk<R>` である。
 `f r`、`r.f`、`(.f)`、`R.f` と更新 `{ f := v, g $= h } r` は、`r` の型の `record` を選ぶ。
-暗黙のフィールド（`{x : T}`）を持つ `record` と、入れ子の更新（`{ a.b := v }`）は下ろさない。
+`where` を持たない `record` の前方宣言は、型名だけを登録しコードを出さない（[ADR 0084](adr/0084-idris2-implicit-records-and-infix-clause-definitions.md)）。
+`record` の多重度 `0` の暗黙および `auto` フィールドは実行時の構築子から除き、非 `0` の `auto` フィールドには制約解決の辞書（明示の `@{d}` を優先）を、省略された通常の暗黙フィールドには `unit()` を渡す。
+名前付き引数 `MkR { b = 2, a = 1 }` はフィールド名で引数位置を揃え、入れ子の更新（`{ a.b := v }`）は下ろさない。
+左辺に中置演算子や後置射影（`_.f`）を置く節は、`FixDecl` と既定の優先順位に従って頭と引数を取り出して通常の関数へ下ろし、レシーバの型がレコードでない後置射影式 `e.f` は同名の `(.f)` 関数をレシーバの型で選んで呼び出す。
+パターン中の中置構築子、`StrLit`、および `@` パターンはそれぞれの構築子と文字列照合と束縛へ下ろす。
 
 Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞書の構築子に下ろす。
 実装は、制約の辞書を受け取って辞書を返す関数に、制約を持つ関数は辞書を先頭の引数で受け取る関数に下ろす。
@@ -328,7 +383,10 @@ Idris 2 の `interface` は、親の辞書とメソッドを順に並べた辞�
 名前を付けた実装（`[name]`）は `@{name}` で明示したときだけ使い、実装が定義しないメソッドには既定の実装を入れる。
 宣言した `interface` のメソッドは、同じ名前の組み込みの関数（`show`、`pure` など）より先に見つかる。
 ほかのモジュールの公開の `interface`、実装、`record`、関数の型も、名前の表で渡して解決に使う。
-プログラムが宣言していない `interface`（`Show` など）の実装は、下ろせない宣言のまま残る。
+プログラムが自ら宣言していないときは、`Prelude` の基本データ型（`Nat`、`Bool`、`Ordering`、`Maybe`、`Either`、`List`、`List1`、`Pair`、`Unit`、`Dec`、`Prec`）と基本 `interface`（`FromString`、`Eq`、`Ord`、`Show`、`Semigroup`、`Monoid`、`Functor`、`Applicative`、`Monad` など）およびプリミティブ既定実装を組み込みのテーブルへ登録する（[ADR 0085](adr/0085-idris2-fromstring-overloads-and-elab-derivation.md)）。
+期待型が決まった式位置の文字列リテラルは `FromString` 実装の `fromString` を呼び出し、決まらない文字列リテラルは `String` として扱う。
+`%runElab` のうち `derive`、`deriveIndexed`、`deriveMutual`、`derivePattern` による標準インターフェースの導出は、対象型が存在する場合に実装と辞書を合成して下ろし、`%transform` はコードを出さずに読み飛ばす。
+`deriveParserState` など汎用リフレクション評価を要する `%runElab` は、下ろせない宣言のまま残る。
 
 Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約を足した最上位の定義として下ろす（[ADR 0062](adr/0062-idris2-parameters-blocks-and-determining-parameters.md)）。
 `parameters` の塊の中の定義は、塊の引数を宣言の型の先頭に持ち、明示の引数は明示の引数に、暗黙の引数は暗黙の引数に、`auto` の引数は制約になる。
@@ -348,7 +406,7 @@ Idris 2 の `parameters` と `using` の塊は、中の定義に引数と制約�
 `libpeghs` が返す構文木の JSON は、入れ子の段数に上限を持たない専用の読み手（`languages/common/src/peghs.rs` の `read_cst_json`）で読み、構文木の形でない JSON はエラーにする。
 外から来る JSON の 512 段の上限（[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)）は変えない。
 CLI と `compile_program` は、構文解析から下ろしまでを 512 MiB のスタックを持つスレッドで動かし、構文木の節は再帰せずに捨てる。
-OCaml のフロントエンドは、256 個を超える式を並べた `;` の並びを半分ずつに分けて下ろし、式の入れ子を mimoid の中間表現の上限（4096 段）の内に収める。
+OCaml のフロントエンドは、256 個を超える式を並べた `;` の並びを 256 個ずつの別の関数に分けて下ろし、式の入れ子を mimoid の中間表現の上限（4096 段）の内に、一つの関数の局所変数の数を Wasm の上限の内に収める。
 CLI は、UTF-8 として正しくないソースを Latin-1 として読み、各バイトを同じ番号の文字にした文字列を構文解析に渡す。
 このとき、`<ファイル>: warning: decoded as Latin-1` を、ファイルごとに一回の実行で一度だけ標準エラーに出す。
 OCaml のフロントエンドは、Latin-1 として読んだファイルの文字と文字列のリテラルを元のバイトに戻し、`print_char` は 1 バイトを書く。
@@ -363,6 +421,7 @@ F#、Idris 2、Koka、Scala 3 の文法は、ライブラリの検査で構文�
 - Idris 2: `let` で束縛する局所の関数の節は、`let` の列より右の `where` のブロックを持ってよい（`do` の中と、`let ... in` の両方）。
 - Koka: `with override<...>` は、効果の注釈を持つハンドラーとして読む。
 - Koka: 字下げを戻した行から始まる `fn(...)` は、直前の呼び出しの後置のラムダとして読む。その行は、`fn` と同じ列の `}` か、`fn` より浅い行で閉じる（`std/time/timezone.kk` の `(try ... fn(exn) ... })`）。
+- Koka: 字下げで開いた暗黙ブロックは、同じ行または深い列に明示の `}`（`fn` と同じ列の閉じ `}` は除く）が現れたときにも閉じる（`std/time/ut1.kk` の `once` ブロックなど、[ADR 0077](adr/0077-koka-explicit-close-brace-for-implicit-blocks.md)）。
 - Scala 3: 型の位置の `A with B` を、`A & B` と同じ段の複合型として読む。下ろしは、`&` と同じく型を使わない。
 - Scala 3: 括弧の中では、改行の後の `(...)` と `{...}` を、直前の式に続く引数の並びとして読む。
 
@@ -375,6 +434,19 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
+
+F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
+`Operators`（`[<AutoOpen>]`）、`Option`、`ValueOption`、`Result`、`List`、`Array`、`Seq`、`String`、`Map`、`Set`、`Printf`、`Async`、`Builders`（`seq` と `async`）を下ろし、呼び出しが使うモジュールだけをオンデマンドで読み込んで生成する。
+入力に同じ名前のモジュールがあれば入力を優先し、埋め込んだソースに無い `System.*`、`Microsoft.*`、`FSharp.*` と未実装の `STDLIB_MODULES` の `open` だけを読み飛ばす。
+標準ライブラリの内部プリミティブ（`__mimoid_*`）は埋め込んだ `FSharpCore.fs` からのみ呼ぶことができ、利用者のコードから呼ぶと `unresolved name` のエラーにする。
+後置のドットアクセス（`x.Member`）は、既知の型メンバー、レコードフィールド、`.Length`、構築子、`Option` と `ValueOption` の `.IsSome` や `.IsNone` や `.Value` 以外は、解決できないメンバーとして `` unresolved name `<名前>` `` を報告し、`.NET` 基本クラスライブラリを黙って通さない。
+
+F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
+列挙型と `[<Literal>]` の整数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
+クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
+オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。
+コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`Using`、`For`、`While`、`TryWith`、`TryFinally` の呼び出しへ変換し、入口を持つプログラムでは最上位の `do` を入力順に初期化する。
+`FSharp.hpeg` の括弧内改行演算子は、中置演算の列制約だけを緩め、引数の列制約と項の区切り制約を保つことで構文木の互換性と解析速度を維持する。
 
 ## リリース用コンパイラの配布
 

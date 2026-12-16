@@ -1537,3 +1537,33 @@ main = do
         "Bounded",
     );
 }
+
+#[test]
+fn adr0053_a2_int_list_and_map() {
+    let src = r#"module Main where
+
+assocFind :: Int -> [(Int, Int)] -> Maybe Int
+assocFind _ [] = Nothing
+assocFind k ((k0, v) : rest) = if k == k0 then Just v else assocFind k rest
+
+main :: IO ()
+main = do
+  let a = 9223372036854775807 :: Int
+      b = (-9223372036854775807) - 1 :: Int
+      c = 34359738376 :: Int
+      xs = [a, b, c]
+      m = [(1, a), (2, b), (3, c)]
+  case xs of
+    [x0, x1, x2] ->
+      case (assocFind 1 m, assocFind 2 m, assocFind 3 m) of
+        (Just va, Just vb, Just vc) ->
+          putStrLn (show x0 ++ " " ++ show x1 ++ " " ++ show x2 ++ " " ++ show va ++ " " ++ show vb ++ " " ++ show vc)
+        _ -> putStrLn "bad"
+    _ -> putStrLn "bad"
+"#;
+    let m = compile_source(Path::new("Main.hs"), src, true).expect("compile");
+    assert_e2e_wasm_and_native(
+        &[m],
+        "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
+    );
+}

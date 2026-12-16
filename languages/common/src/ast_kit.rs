@@ -175,6 +175,10 @@ pub enum Pat {
     Wild,
     Var(String),
     Int(i64),
+    BigInt {
+        neg: bool,
+        words: Vec<u64>,
+    },
     Bool(bool),
     Str(String),
     Con {
@@ -289,6 +293,20 @@ fn compile_single_pat<'a>(
         }
         Pat::Int(n) => if_else(
             prim(PrimOp::Eq, vec![var(sv), int(*n)]),
+            cont(env.clone(), scope.clone(), fresh),
+            on_fail.clone(),
+        ),
+        Pat::BigInt { neg, words } => if_else(
+            prim(
+                PrimOp::Eq,
+                vec![
+                    var(sv),
+                    FrontendExpr::BigIntLit {
+                        neg: *neg,
+                        words: words.clone(),
+                    },
+                ],
+            ),
             cont(env.clone(), scope.clone(), fresh),
             on_fail.clone(),
         ),
@@ -419,7 +437,7 @@ fn collect_pat_names(pat: &Pat, out: &mut Vec<String>) {
             }
         }
         Pat::Or(a, _) => collect_pat_names(a, out),
-        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => {}
+        Pat::Wild | Pat::Int(_) | Pat::BigInt { .. } | Pat::Bool(_) | Pat::Str(_) => {}
     }
 }
 

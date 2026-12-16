@@ -5,6 +5,7 @@
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
 use crate::ir::clean_sym;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The full name of a module: dot-separated components. Empty is the root.
@@ -62,6 +63,28 @@ pub struct ExportedName {
     pub public: bool,
 }
 
+/// Literal scalar values (`enum` cases and `[<Literal>]` constants) exported by a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiteralValue {
+    Int(i64),
+    Bool(bool),
+    Str(String),
+}
+
+/// Type constructor, members, and interface vtable layout exported by a module (ADR 0080).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeMemberExport {
+    pub type_name: String,
+    pub ctor_sym: Option<String>,
+    pub ctor_tag: Option<u32>,
+    pub ctor_arity: usize,
+    /// `member_name -> (fn_sym, extra_arity, is_prop, is_static)`
+    pub methods: BTreeMap<String, (String, usize, bool, bool)>,
+    pub vtable_sym: Option<String>,
+    pub vtable_tag: Option<u32>,
+    pub vtable_slots: Vec<String>,
+}
+
 /// One module of an input file: its full path, the names it defines, the modules whose
 /// public names it re-exports (OCaml `include`) and whether it is opened together with its
 /// enclosing module (F# `[<AutoOpen>]`) (ADR 0056).
@@ -73,6 +96,17 @@ pub struct ModuleEntry {
     pub includes: Vec<ModulePath>,
     /// F# `[<AutoOpen>]`: opened together with the enclosing module.
     pub auto_open: bool,
+    /// F# `.fsi` signature visibility filter (ADR 0080): when `Some`, only listed names stay
+    /// public outside the implementation module.
+    pub signature_public: Option<BTreeSet<String>>,
+    /// Literal constant values (`enum` cases and `[<Literal>]`) for expressions and patterns.
+    pub literals: BTreeMap<String, LiteralValue>,
+    /// Type member and interface metadata exported by this module.
+    pub type_infos: BTreeMap<String, TypeMemberExport>,
+    /// Return type names of exported functions/values (`fn_sym -> type_name`) (ADR 0080).
+    pub ret_types: BTreeMap<String, String>,
+    /// Koka `pub import`: unresolved `includes` resolve by unique path-suffix match (ADR 0075).
+    pub suffix_includes: bool,
 }
 
 impl ModuleEntry {
@@ -84,6 +118,11 @@ impl ModuleEntry {
             names,
             includes: Vec::new(),
             auto_open: false,
+            signature_public: None,
+            literals: BTreeMap::new(),
+            type_infos: BTreeMap::new(),
+            ret_types: BTreeMap::new(),
+            suffix_includes: false,
         }
     }
 }
@@ -125,16 +164,59 @@ impl NameEnv {
                 entry.names.extend(last.into_values().cloned());
                 entry.includes.extend(m.includes.iter().cloned());
                 entry.auto_open |= m.auto_open;
+                if let Some(ref sig) = m.signature_public {
+                    match entry.signature_public {
+                        Some(ref mut cur) => cur.extend(sig.iter().cloned()),
+                        None => entry.signature_public = Some(sig.clone()),
+                    }
+                }
+                for (k, v) in &m.literals {
+                    entry.literals.insert(k.clone(), v.clone());
+                }
+                for (k, v) in &m.ret_types {
+                    entry.ret_types.insert(k.clone(), v.clone());
+                }
+                for (k, ti) in &m.type_infos {
+                    match entry.type_infos.get_mut(k) {
+                        Some(cur) => {
+                            if cur.ctor_sym.is_none() {
+                                cur.ctor_sym.clone_from(&ti.ctor_sym);
+                                cur.ctor_tag = ti.ctor_tag;
+                                cur.ctor_arity = ti.ctor_arity;
+                            }
+                            cur.methods
+                                .extend(ti.methods.iter().map(|(mk, mv)| (mk.clone(), mv.clone())));
+                            if cur.vtable_sym.is_none() {
+                                cur.vtable_sym.clone_from(&ti.vtable_sym);
+                                cur.vtable_tag = ti.vtable_tag;
+                            }
+                            for s in &ti.vtable_slots {
+                                if !cur.vtable_slots.contains(s) {
+                                    cur.vtable_slots.push(s.clone());
+                                }
+                            }
+                        }
+                        None => {
+                            entry.type_infos.insert(k.clone(), ti.clone());
+                        }
+                    }
+                }
+                entry.suffix_includes |= m.suffix_includes;
                 *sources += 1;
             }
         }
-        let raw: BTreeMap<ModulePath, ModuleEntry> = raw
+        let mut raw: BTreeMap<ModulePath, ModuleEntry> = raw
             .into_iter()
             .map(|(path, (mut entry, sources))| {
                 entry
                     .names
                     .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
                 entry.names.dedup();
+                if let Some(ref sig_set) = entry.signature_public {
+                    for n in &mut entry.names {
+                        n.public = n.public && sig_set.contains(&n.name);
+                    }
+                }
                 if sources > 1 {
                     entry.includes.sort();
                     entry.includes.dedup();
@@ -142,6 +224,19 @@ impl NameEnv {
                 (path, entry)
             })
             .collect();
+        let keys: Vec<ModulePath> = raw.keys().cloned().collect();
+        for (path, entry) in &mut raw {
+            if !entry.suffix_includes {
+                continue;
+            }
+            for inc in &mut entry.includes {
+                if !keys.contains(inc)
+                    && let Some(resolved) = resolve_in_keys(&keys, path, inc)
+                {
+                    *inc = resolved;
+                }
+            }
+        }
         let modules = raw
             .keys()
             .map(|path| {
@@ -165,6 +260,18 @@ impl NameEnv {
     #[must_use]
     pub fn names(&self, path: &ModulePath) -> Option<&[ExportedName]> {
         self.modules.get(path).map(|e| e.names.as_slice())
+    }
+
+    /// Resolve `target` from inside `from`: exact match first, otherwise the unique candidate
+    /// whose trailing components match `target` with the longest common directory prefix and
+    /// shortest total path (ADR 0075).
+    #[must_use]
+    pub fn resolve_suffix(&self, from: &ModulePath, target: &ModulePath) -> Option<ModulePath> {
+        if self.has_module(target) {
+            return Some(target.clone());
+        }
+        let keys: Vec<ModulePath> = self.modules.keys().cloned().collect();
+        resolve_in_keys(&keys, from, target)
     }
 
     /// Every name of `path`, public or not (for references from the same module).
@@ -205,8 +312,10 @@ impl NameEnv {
     }
 
     /// The nested module that the qualifier `qual` names from inside `from`: `qual` appended
-    /// to `from`, then to each enclosing module outward (ADR 0056 `I3`). The root path is not
-    /// tried, so a qualifier that names no nested module falls back to the ADR 0052 order.
+    /// to `from`, then to each enclosing module outward (ADR 0056 `I3`). An enclosing module
+    /// currently being defined (a prefix of `from`, including `from` itself) is excluded so
+    /// `module M = struct ... M.x ... end` resolves `M` outward. The root path is not tried,
+    /// so a qualifier that names no nested module falls back to the ADR 0052 order.
     #[must_use]
     pub fn find_nested_module(&self, from: &ModulePath, qual: &[String]) -> Option<ModulePath> {
         if qual.is_empty() {
@@ -214,7 +323,7 @@ impl NameEnv {
         }
         from.ancestors()
             .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
-            .find(|p| self.has_module(p))
+            .find(|p| !from.0.starts_with(&p.0) && self.has_module(p))
     }
 
     /// The `[<AutoOpen>]` modules directly inside `path`, in path order (ADR 0056 `I6`).
@@ -242,6 +351,23 @@ impl NameEnv {
                     .map(move |n| (path, n))
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn lookup_type_info(&self, path: &ModulePath, type_name: &str) -> Option<&TypeMemberExport> {
+        self.modules.get(path)?.type_infos.get(type_name)
+    }
+
+    #[must_use]
+    pub fn lookup_literal(&self, path: &ModulePath, name: &str) -> Option<&LiteralValue> {
+        self.modules.get(path)?.literals.get(name)
+    }
+
+    #[must_use]
+    pub fn lookup_ret_type(&self, fn_sym: &str) -> Option<&str> {
+        self.modules
+            .values()
+            .find_map(|e| e.ret_types.get(fn_sym).map(String::as_str))
     }
 
     fn find(
@@ -291,6 +417,61 @@ fn expand_includes(
 
 fn is_constructor(n: &ExportedName) -> bool {
     matches!(n.kind, NameKind::Constructor { .. })
+}
+
+fn dir_components(p: &ModulePath) -> &[String] {
+    if p.0.len() > 1 {
+        &p.0[..p.0.len() - 1]
+    } else {
+        &[]
+    }
+}
+
+fn common_prefix_len(a: &[String], b: &[String]) -> usize {
+    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
+}
+
+fn resolve_in_keys(
+    keys: &[ModulePath],
+    from: &ModulePath,
+    target: &ModulePath,
+) -> Option<ModulePath> {
+    if target.0.is_empty() {
+        return None;
+    }
+    if keys.contains(target) {
+        return Some(target.clone());
+    }
+    let from_dir = dir_components(from);
+    let mut best_score: Option<(usize, Reverse<usize>)> = None;
+    let mut best_key: Option<&ModulePath> = None;
+    let mut tied = false;
+    for k in keys {
+        if k.0.len() < target.0.len() || !k.0.ends_with(&target.0) {
+            continue;
+        }
+        let score = (
+            common_prefix_len(from_dir, dir_components(k)),
+            Reverse(k.0.len()),
+        );
+        match best_score {
+            None => {
+                best_score = Some(score);
+                best_key = Some(k);
+                tied = false;
+            }
+            Some(s) if score > s => {
+                best_score = Some(score);
+                best_key = Some(k);
+                tied = false;
+            }
+            Some(s) if score == s => {
+                tied = true;
+            }
+            _ => {}
+        }
+    }
+    if tied { None } else { best_key.cloned() }
 }
 
 /// The symbol of a top-level function or constructor: the module path and the name joined

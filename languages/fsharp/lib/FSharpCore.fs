@@ -1,0 +1,1161 @@
+namespace global
+
+[<AutoOpen>]
+module Operators =
+    type Choice<'T1, 'T2> =
+        | Choice1Of2 of 'T1
+        | Choice2Of2 of 'T2
+
+    let not x = if x then false else true
+    let ignore _ = ()
+    let id x = x
+    let fst (a, _) = a
+    let snd (_, b) = b
+    let defaultArg opt defVal =
+        match opt with
+        | Some v -> v
+        | None -> defVal
+    let min a b = if a < b then a else b
+    let max a b = if a > b then a else b
+    let box x = x
+    let unbox x = x
+    let char x = __mimoid_int_to_char x
+    let byte x = x
+    let int64 x = x
+    let string x = __mimoid_int_to_str x
+    let invalidArg _param msg = __mimoid_throw msg
+    let invalidOp msg = __mimoid_throw msg
+    let failwith msg = __mimoid_throw msg
+    let raise exn = __mimoid_throw exn
+    let (|>) x f = f x
+    let (<|) f x = f x
+    let (>>) f g x = g (f x)
+    let (<<) f g x = f (g x)
+
+module Option =
+    let isSome opt =
+        match opt with
+        | Some _ -> true
+        | None -> false
+    let isNone opt =
+        match opt with
+        | Some _ -> false
+        | None -> true
+    let get opt =
+        match opt with
+        | Some v -> v
+        | None -> __mimoid_throw "Option.Value was None"
+    let map f opt =
+        match opt with
+        | Some v -> Some (f v)
+        | None -> None
+    let map2 f a b =
+        match a, b with
+        | Some x, Some y -> Some (f x y)
+        | _ -> None
+    let map3 f a b c =
+        match a, b, c with
+        | Some x, Some y, Some z -> Some (f x y z)
+        | _ -> None
+    let bind f opt =
+        match opt with
+        | Some v -> f v
+        | None -> None
+    let filter pred opt =
+        match opt with
+        | Some v -> if pred v then Some v else None
+        | None -> None
+    let defaultValue defVal opt =
+        match opt with
+        | Some v -> v
+        | None -> defVal
+    let defaultWith defThunk opt =
+        match opt with
+        | Some v -> v
+        | None -> defThunk ()
+    let orElse other opt =
+        match opt with
+        | Some _ -> opt
+        | None -> other
+    let orElseWith otherThunk opt =
+        match opt with
+        | Some _ -> opt
+        | None -> otherThunk ()
+    let iter f opt =
+        match opt with
+        | Some v -> f v
+        | None -> ()
+    let fold f acc opt =
+        match opt with
+        | Some v -> f acc v
+        | None -> acc
+    let foldBack f opt acc =
+        match opt with
+        | Some v -> f v acc
+        | None -> acc
+    let exists pred opt =
+        match opt with
+        | Some v -> pred v
+        | None -> false
+    let forall pred opt =
+        match opt with
+        | Some v -> pred v
+        | None -> true
+    let count opt =
+        match opt with
+        | Some _ -> 1
+        | None -> 0
+    let contains x opt =
+        match opt with
+        | Some v -> v = x
+        | None -> false
+    let toList opt =
+        match opt with
+        | Some v -> [v]
+        | None -> []
+    let toArray opt =
+        match opt with
+        | Some v -> [| v |]
+        | None -> [||]
+    let ofObj x = if x = 0 then None else Some x
+    let toObj opt =
+        match opt with
+        | Some v -> v
+        | None -> 0
+
+module ValueOption =
+    let isSome opt =
+        match opt with
+        | ValueSome _ -> true
+        | ValueNone -> false
+    let isNone opt =
+        match opt with
+        | ValueSome _ -> false
+        | ValueNone -> true
+    let get opt =
+        match opt with
+        | ValueSome v -> v
+        | ValueNone -> __mimoid_throw "ValueOption.Value was ValueNone"
+    let map f opt =
+        match opt with
+        | ValueSome v -> ValueSome (f v)
+        | ValueNone -> ValueNone
+    let bind f opt =
+        match opt with
+        | ValueSome v -> f v
+        | ValueNone -> ValueNone
+    let filter pred opt =
+        match opt with
+        | ValueSome v -> if pred v then ValueSome v else ValueNone
+        | ValueNone -> ValueNone
+    let defaultValue defVal opt =
+        match opt with
+        | ValueSome v -> v
+        | ValueNone -> defVal
+    let defaultWith defThunk opt =
+        match opt with
+        | ValueSome v -> v
+        | ValueNone -> defThunk ()
+    let orElse other opt =
+        match opt with
+        | ValueSome _ -> opt
+        | ValueNone -> other
+    let orElseWith otherThunk opt =
+        match opt with
+        | ValueSome _ -> opt
+        | ValueNone -> otherThunk ()
+    let iter f opt =
+        match opt with
+        | ValueSome v -> f v
+        | ValueNone -> ()
+    let fold f acc opt =
+        match opt with
+        | ValueSome v -> f acc v
+        | ValueNone -> acc
+    let exists pred opt =
+        match opt with
+        | ValueSome v -> pred v
+        | ValueNone -> false
+    let forall pred opt =
+        match opt with
+        | ValueSome v -> pred v
+        | ValueNone -> true
+    let count opt =
+        match opt with
+        | ValueSome _ -> 1
+        | ValueNone -> 0
+    let contains x opt =
+        match opt with
+        | ValueSome v -> v = x
+        | ValueNone -> false
+    let toOption opt =
+        match opt with
+        | ValueSome v -> Some v
+        | ValueNone -> None
+    let ofOption opt =
+        match opt with
+        | Some v -> ValueSome v
+        | None -> ValueNone
+    let toList opt =
+        match opt with
+        | ValueSome v -> [v]
+        | ValueNone -> []
+    let toArray opt =
+        match opt with
+        | ValueSome v -> [| v |]
+        | ValueNone -> [||]
+
+module Result =
+    let isOk r =
+        match r with
+        | Ok _ -> true
+        | Error _ -> false
+    let isError r =
+        match r with
+        | Ok _ -> false
+        | Error _ -> true
+    let map f r =
+        match r with
+        | Ok v -> Ok (f v)
+        | Error e -> Error e
+    let mapError f r =
+        match r with
+        | Ok v -> Ok v
+        | Error e -> Error (f e)
+    let bind f r =
+        match r with
+        | Ok v -> f v
+        | Error e -> Error e
+    let defaultValue defVal r =
+        match r with
+        | Ok v -> v
+        | Error _ -> defVal
+    let defaultWith defFn r =
+        match r with
+        | Ok v -> v
+        | Error e -> defFn e
+    let toOption r =
+        match r with
+        | Ok v -> Some v
+        | Error _ -> None
+    let toValueOption r =
+        match r with
+        | Ok v -> ValueSome v
+        | Error _ -> ValueNone
+    let iter f r =
+        match r with
+        | Ok v -> f v
+        | Error _ -> ()
+    let exists pred r =
+        match r with
+        | Ok v -> pred v
+        | Error _ -> false
+    let forall pred r =
+        match r with
+        | Ok v -> pred v
+        | Error _ -> true
+    let fold f acc r =
+        match r with
+        | Ok v -> f acc v
+        | Error _ -> acc
+    let contains x r =
+        match r with
+        | Ok v -> v = x
+        | Error _ -> false
+
+module __CoreList =
+    let isEmpty xs =
+        match xs with
+        | [] -> true
+        | _ -> false
+    let singleton x = [x]
+    let head xs =
+        match xs with
+        | x :: _ -> x
+        | [] -> __mimoid_throw "List.head: empty list"
+    let tail xs =
+        match xs with
+        | _ :: rest -> rest
+        | [] -> __mimoid_throw "List.tail: empty list"
+    let tryHead xs =
+        match xs with
+        | x :: _ -> Some x
+        | [] -> None
+    let rec last xs =
+        match xs with
+        | [x] -> x
+        | _ :: rest -> last rest
+        | [] -> __mimoid_throw "List.last: empty list"
+    let rec tryLast xs =
+        match xs with
+        | [x] -> Some x
+        | _ :: rest -> tryLast rest
+        | [] -> None
+    let rec lengthLoop acc xs =
+        match xs with
+        | [] -> acc
+        | _ :: rest -> lengthLoop (acc + 1) rest
+    let length xs = lengthLoop 0 xs
+    let rec revLoop acc xs =
+        match xs with
+        | [] -> acc
+        | x :: rest -> revLoop (x :: acc) rest
+    let rev xs = revLoop [] xs
+    let rec fold f acc xs =
+        match xs with
+        | [] -> acc
+        | x :: rest -> fold f (f acc x) rest
+    let append xs ys = fold (fun acc x -> x :: acc) ys (rev xs)
+    let map f xs =
+        let rec go acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl -> go (f x :: acc) tl
+        go [] xs
+    let mapi f xs =
+        let rec go i acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl -> go (i + 1) (f i x :: acc) tl
+        go 0 [] xs
+    let rec map2 f xs ys =
+        match xs, ys with
+        | [], [] -> []
+        | x :: xt, y :: yt -> f x y :: map2 f xt yt
+        | _ -> __mimoid_throw "List.map2: different lengths"
+    let filter pred xs =
+        let rec go acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl -> if pred x then go (x :: acc) tl else go acc tl
+        go [] xs
+    let choose f xs =
+        let rec go acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl ->
+                match f x with
+                | Some v -> go (v :: acc) tl
+                | None -> go acc tl
+        go [] xs
+    let concat lists =
+        let rec revConcat acc ls =
+            match ls with
+            | [] -> rev acc
+            | xs :: rest -> revConcat (fold (fun a x -> x :: a) acc xs) rest
+        revConcat [] lists
+    let collect f xs = concat (map f xs)
+    let foldBack f xs acc = fold (fun a x -> f x a) acc (rev xs)
+    let reduce f xs =
+        match xs with
+        | [] -> __mimoid_throw "List.reduce: empty list"
+        | x :: tl -> fold f x tl
+    let scan f state xs =
+        let rec go s acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl ->
+                let s2 = f s x
+                go s2 (s2 :: acc) tl
+        go state [state] xs
+    let rec iter f xs =
+        match xs with
+        | [] -> ()
+        | x :: tl ->
+            f x
+            iter f tl
+    let iteri f xs =
+        let rec go i rest =
+            match rest with
+            | [] -> ()
+            | x :: tl ->
+                f i x
+                go (i + 1) tl
+        go 0 xs
+    let rec exists pred xs =
+        match xs with
+        | [] -> false
+        | x :: tl -> if pred x then true else exists pred tl
+    let rec forall pred xs =
+        match xs with
+        | [] -> true
+        | x :: tl -> if pred x then forall pred tl else false
+    let rec tryFind pred xs =
+        match xs with
+        | [] -> None
+        | x :: tl -> if pred x then Some x else tryFind pred tl
+    let find pred xs =
+        match tryFind pred xs with
+        | Some x -> x
+        | None -> __mimoid_throw "List.find: not found"
+    let rec tryPick f xs =
+        match xs with
+        | [] -> None
+        | x :: tl ->
+            match f x with
+            | Some _ as r -> r
+            | None -> tryPick f tl
+    let pick f xs =
+        match tryPick f xs with
+        | Some v -> v
+        | None -> __mimoid_throw "List.pick: not found"
+    let contains x xs = exists (fun y -> y = x) xs
+    let init count f =
+        let rec go i acc =
+            if i < 0 then acc else go (i - 1) (f i :: acc)
+        go (count - 1) []
+    let replicate count x = init count (fun _ -> x)
+    let rec item idx xs =
+        match xs with
+        | [] -> __mimoid_throw "List.item: out of range"
+        | x :: tl -> if idx = 0 then x else item (idx - 1) tl
+    let rec tryItem idx xs =
+        match xs with
+        | [] -> None
+        | x :: tl -> if idx = 0 then Some x else if idx < 0 then None else tryItem (idx - 1) tl
+    let take count xs =
+        let rec go n acc rest =
+            if n <= 0 then rev acc
+            else
+                match rest with
+                | [] -> __mimoid_throw "List.take: insufficient elements"
+                | x :: tl -> go (n - 1) (x :: acc) tl
+        go count [] xs
+    let truncate count xs =
+        let rec go n acc rest =
+            if n <= 0 then rev acc
+            else
+                match rest with
+                | [] -> rev acc
+                | x :: tl -> go (n - 1) (x :: acc) tl
+        go count [] xs
+    let rec skip count xs =
+        if count <= 0 then xs
+        else
+            match xs with
+            | [] -> __mimoid_throw "List.skip: insufficient elements"
+            | _ :: tl -> skip (count - 1) tl
+    let indexed xs = mapi (fun i x -> (i, x)) xs
+    let rec zip xs ys =
+        match xs, ys with
+        | [], [] -> []
+        | x :: xt, y :: yt -> (x, y) :: zip xt yt
+        | _ -> __mimoid_throw "List.zip: different lengths"
+    let unzip pairs =
+        let rec go a b rest =
+            match rest with
+            | [] -> (rev a, rev b)
+            | (x, y) :: tl -> go (x :: a) (y :: b) tl
+        go [] [] pairs
+    let partition pred xs =
+        let rec go t f rest =
+            match rest with
+            | [] -> (rev t, rev f)
+            | x :: tl -> if pred x then go (x :: t) f tl else go t (x :: f) tl
+        go [] [] xs
+    let distinct xs =
+        let rec go acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl -> if contains x acc then go acc tl else go (x :: acc) tl
+        go [] xs
+    let distinctBy proj xs =
+        let rec go seen acc rest =
+            match rest with
+            | [] -> rev acc
+            | x :: tl ->
+                let k = proj x
+                if contains k seen then go seen acc tl else go (k :: seen) (x :: acc) tl
+        go [] [] xs
+    let rec sortWith cmp xs =
+        let rec insert x sorted =
+            match sorted with
+            | [] -> [x]
+            | y :: tl -> if cmp x y <= 0 then x :: sorted else y :: insert x tl
+        fold (fun acc x -> insert x acc) [] xs
+    let sortBy proj xs =
+        sortWith (fun a b ->
+            let ka = proj a
+            let kb = proj b
+            if ka < kb then -1 else if ka > kb then 1 else 0) xs
+    let sort xs = sortWith (fun a b -> if a < b then -1 else if a > b then 1 else 0) xs
+    let sortDescending xs = sortWith (fun a b -> if a > b then -1 else if a < b then 1 else 0) xs
+    let sortByDescending proj xs =
+        sortWith (fun a b ->
+            let ka = proj a
+            let kb = proj b
+            if ka > kb then -1 else if ka < kb then 1 else 0) xs
+    let sum xs = fold (fun a x -> a + x) 0 xs
+    let sumBy proj xs = fold (fun a x -> a + proj x) 0 xs
+    let min xs = reduce (fun a x -> if x < a then x else a) xs
+    let max xs = reduce (fun a x -> if x > a then x else a) xs
+    let minBy proj xs =
+        match xs with
+        | [] -> __mimoid_throw "List.minBy: empty list"
+        | x :: tl ->
+            let (best, _) =
+                fold (fun (bx, bk) y ->
+                    let yk = proj y
+                    if yk < bk then (y, yk) else (bx, bk)) (x, proj x) tl
+            best
+    let maxBy proj xs =
+        match xs with
+        | [] -> __mimoid_throw "List.maxBy: empty list"
+        | x :: tl ->
+            let (best, _) =
+                fold (fun (bx, bk) y ->
+                    let yk = proj y
+                    if yk > bk then (y, yk) else (bx, bk)) (x, proj x) tl
+            best
+    let rec pairwise xs =
+        match xs with
+        | x :: (y :: _ as tl) -> (x, y) :: pairwise tl
+        | _ -> []
+    let chunkBySize size xs =
+        let rec go cur curLen acc rest =
+            match rest with
+            | [] -> if curLen = 0 then rev acc else rev (rev cur :: acc)
+            | x :: tl ->
+                if curLen + 1 = size then go [] 0 (rev (x :: cur) :: acc) tl
+                else go (x :: cur) (curLen + 1) acc tl
+        go [] 0 [] xs
+    let windowed size xs =
+        let rec go acc rest =
+            if length rest < size then rev acc
+            else
+                match rest with
+                | [] -> rev acc
+                | _ :: tl -> go (take size rest :: acc) tl
+        go [] xs
+    let toArray xs =
+        let len = length xs
+        let arr = __mimoid_array_new len 0
+        iteri (fun i x -> __mimoid_array_set arr i x) xs
+        arr
+    let ofArray arr =
+        let len = __mimoid_array_len arr
+        let rec go i acc =
+            if i < 0 then acc else go (i - 1) (__mimoid_array_get arr i :: acc)
+        go (len - 1) []
+
+module List =
+    let empty = []
+    let isEmpty xs = __CoreList.isEmpty xs
+    let singleton x = __CoreList.singleton x
+    let head xs = __CoreList.head xs
+    let tail xs = __CoreList.tail xs
+    let tryHead xs = __CoreList.tryHead xs
+    let last xs = __CoreList.last xs
+    let tryLast xs = __CoreList.tryLast xs
+    let length xs = __CoreList.length xs
+    let rev xs = __CoreList.rev xs
+    let fold f acc xs = __CoreList.fold f acc xs
+    let append xs ys = __CoreList.append xs ys
+    let map f xs = __CoreList.map f xs
+    let mapi f xs = __CoreList.mapi f xs
+    let map2 f xs ys = __CoreList.map2 f xs ys
+    let filter pred xs = __CoreList.filter pred xs
+    let choose f xs = __CoreList.choose f xs
+    let concat lists = __CoreList.concat lists
+    let collect f xs = __CoreList.collect f xs
+    let foldBack f xs acc = __CoreList.foldBack f xs acc
+    let reduce f xs = __CoreList.reduce f xs
+    let scan f state xs = __CoreList.scan f state xs
+    let iter f xs = __CoreList.iter f xs
+    let iteri f xs = __CoreList.iteri f xs
+    let exists pred xs = __CoreList.exists pred xs
+    let forall pred xs = __CoreList.forall pred xs
+    let tryFind pred xs = __CoreList.tryFind pred xs
+    let find pred xs = __CoreList.find pred xs
+    let tryPick f xs = __CoreList.tryPick f xs
+    let pick f xs = __CoreList.pick f xs
+    let contains x xs = __CoreList.contains x xs
+    let init count f = __CoreList.init count f
+    let replicate count x = __CoreList.replicate count x
+    let item idx xs = __CoreList.item idx xs
+    let tryItem idx xs = __CoreList.tryItem idx xs
+    let take count xs = __CoreList.take count xs
+    let truncate count xs = __CoreList.truncate count xs
+    let skip count xs = __CoreList.skip count xs
+    let indexed xs = __CoreList.indexed xs
+    let zip xs ys = __CoreList.zip xs ys
+    let unzip pairs = __CoreList.unzip pairs
+    let partition pred xs = __CoreList.partition pred xs
+    let distinct xs = __CoreList.distinct xs
+    let distinctBy proj xs = __CoreList.distinctBy proj xs
+    let sortWith cmp xs = __CoreList.sortWith cmp xs
+    let sortBy proj xs = __CoreList.sortBy proj xs
+    let sort xs = __CoreList.sort xs
+    let sortDescending xs = __CoreList.sortDescending xs
+    let sortByDescending proj xs = __CoreList.sortByDescending proj xs
+    let sum xs = __CoreList.sum xs
+    let sumBy proj xs = __CoreList.sumBy proj xs
+    let min xs = __CoreList.min xs
+    let max xs = __CoreList.max xs
+    let minBy proj xs = __CoreList.minBy proj xs
+    let maxBy proj xs = __CoreList.maxBy proj xs
+    let pairwise xs = __CoreList.pairwise xs
+    let chunkBySize size xs = __CoreList.chunkBySize size xs
+    let windowed size xs = __CoreList.windowed size xs
+    let toArray xs = __CoreList.toArray xs
+    let ofArray arr = __CoreList.ofArray arr
+    let ofSeq s = s
+    let toSeq s = s
+
+module Array =
+    let empty = [||]
+    let length arr = __mimoid_array_len arr
+    let isEmpty arr = __mimoid_array_len arr = 0
+    let get arr i = __mimoid_array_get arr i
+    let set arr i v = __mimoid_array_set arr i v
+    let zeroCreate n = __mimoid_array_new n 0
+    let create n v = __mimoid_array_new n v
+    let singleton x = [| x |]
+    let init n f =
+        let arr = __mimoid_array_new n 0
+        let rec go i =
+            if i < n then
+                __mimoid_array_set arr i (f i)
+                go (i + 1)
+        go 0
+        arr
+    let copy arr = init (__mimoid_array_len arr) (fun i -> __mimoid_array_get arr i)
+    let map f arr = init (__mimoid_array_len arr) (fun i -> f (__mimoid_array_get arr i))
+    let mapi f arr = init (__mimoid_array_len arr) (fun i -> f i (__mimoid_array_get arr i))
+    let map2 f a b = init (__mimoid_array_len a) (fun i -> f (__mimoid_array_get a i) (__mimoid_array_get b i))
+    let iter f arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i < n then
+                f (__mimoid_array_get arr i)
+                go (i + 1)
+        go 0
+    let iteri f arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i < n then
+                f i (__mimoid_array_get arr i)
+                go (i + 1)
+        go 0
+    let fold f acc arr =
+        let n = __mimoid_array_len arr
+        let rec go i a =
+            if i >= n then a else go (i + 1) (f a (__mimoid_array_get arr i))
+        go 0 acc
+    let foldBack f arr acc =
+        let rec go i a =
+            if i < 0 then a else go (i - 1) (f (__mimoid_array_get arr i) a)
+        go (__mimoid_array_len arr - 1) acc
+    let reduce f arr =
+        let n = __mimoid_array_len arr
+        if n = 0 then __mimoid_throw "Array.reduce: empty array"
+        else
+            let rec go i a =
+                if i >= n then a else go (i + 1) (f a (__mimoid_array_get arr i))
+            go 1 (__mimoid_array_get arr 0)
+    let toList arr = __CoreList.ofArray arr
+    let ofList xs = __CoreList.toArray xs
+    let toSeq arr = __CoreList.ofArray arr
+    let ofSeq s = __CoreList.toArray s
+    let filter pred arr = __CoreList.toArray (__CoreList.filter pred (__CoreList.ofArray arr))
+    let choose f arr = __CoreList.toArray (__CoreList.choose f (__CoreList.ofArray arr))
+    let collect f arr = __CoreList.toArray (__CoreList.collect (fun x -> __CoreList.ofArray (f x)) (__CoreList.ofArray arr))
+    let append a b = __CoreList.toArray (__CoreList.append (__CoreList.ofArray a) (__CoreList.ofArray b))
+    let concat arrs = __CoreList.toArray (__CoreList.collect __CoreList.ofArray arrs)
+    let rev arr =
+        let n = __mimoid_array_len arr
+        init n (fun i -> __mimoid_array_get arr (n - 1 - i))
+    let exists pred arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i >= n then false
+            else if pred (__mimoid_array_get arr i) then true
+            else go (i + 1)
+        go 0
+    let forall pred arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i >= n then true
+            else if pred (__mimoid_array_get arr i) then go (i + 1)
+            else false
+        go 0
+    let tryFind pred arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i >= n then None
+            else
+                let x = __mimoid_array_get arr i
+                if pred x then Some x else go (i + 1)
+        go 0
+    let find pred arr =
+        match tryFind pred arr with
+        | Some x -> x
+        | None -> __mimoid_throw "Array.find: not found"
+    let tryPick f arr =
+        let n = __mimoid_array_len arr
+        let rec go i =
+            if i >= n then None
+            else
+                match f (__mimoid_array_get arr i) with
+                | Some _ as r -> r
+                | None -> go (i + 1)
+        go 0
+    let pick f arr =
+        match tryPick f arr with
+        | Some v -> v
+        | None -> __mimoid_throw "Array.pick: not found"
+    let contains x arr = exists (fun y -> y = x) arr
+    let sub arr start count = init count (fun i -> __mimoid_array_get arr (start + i))
+    let blit src srcIdx dst dstIdx count =
+        let rec go i =
+            if i < count then
+                __mimoid_array_set dst (dstIdx + i) (__mimoid_array_get src (srcIdx + i))
+                go (i + 1)
+        go 0
+    let fill arr start count v =
+        let rec go i =
+            if i < count then
+                __mimoid_array_set arr (start + i) v
+                go (i + 1)
+        go 0
+    let item i arr = __mimoid_array_get arr i
+    let tryItem i arr =
+        if i >= 0 && i < __mimoid_array_len arr then Some (__mimoid_array_get arr i) else None
+    let head arr =
+        if __mimoid_array_len arr = 0 then __mimoid_throw "Array.head: empty" else __mimoid_array_get arr 0
+    let tryHead arr = tryItem 0 arr
+    let last arr =
+        let n = __mimoid_array_len arr
+        if n = 0 then __mimoid_throw "Array.last: empty" else __mimoid_array_get arr (n - 1)
+    let tryLast arr =
+        let n = __mimoid_array_len arr
+        if n = 0 then None else Some (__mimoid_array_get arr (n - 1))
+    let take n arr = sub arr 0 n
+    let skip n arr = sub arr n (__mimoid_array_len arr - n)
+    let truncate n arr =
+        let len = __mimoid_array_len arr
+        let k = if n < len then n else len
+        sub arr 0 k
+    let indexed arr = mapi (fun i x -> (i, x)) arr
+    let zip a b = map2 (fun x y -> (x, y)) a b
+    let unzip arr =
+        let n = __mimoid_array_len arr
+        let a = zeroCreate n
+        let b = zeroCreate n
+        let rec go i =
+            if i < n then
+                let (x, y) = __mimoid_array_get arr i
+                __mimoid_array_set a i x
+                __mimoid_array_set b i y
+                go (i + 1)
+        go 0
+        (a, b)
+    let partition pred arr =
+        let (a, b) = __CoreList.partition pred (__CoreList.ofArray arr)
+        (__CoreList.toArray a, __CoreList.toArray b)
+    let distinct arr = __CoreList.toArray (__CoreList.distinct (__CoreList.ofArray arr))
+    let sortWith cmp arr = __CoreList.toArray (__CoreList.sortWith cmp (__CoreList.ofArray arr))
+    let sortBy proj arr = __CoreList.toArray (__CoreList.sortBy proj (__CoreList.ofArray arr))
+    let sort arr = __CoreList.toArray (__CoreList.sort (__CoreList.ofArray arr))
+    let sortInPlaceWith cmp arr =
+        let sorted = sortWith cmp arr
+        blit sorted 0 arr 0 (__mimoid_array_len arr)
+    let sortInPlaceBy proj arr =
+        let sorted = sortBy proj arr
+        blit sorted 0 arr 0 (__mimoid_array_len arr)
+    let sortInPlace arr =
+        let sorted = sort arr
+        blit sorted 0 arr 0 (__mimoid_array_len arr)
+    let sum arr = fold (fun a x -> a + x) 0 arr
+    let sumBy proj arr = fold (fun a x -> a + proj x) 0 arr
+    let min arr = reduce (fun a x -> if x < a then x else a) arr
+    let max arr = reduce (fun a x -> if x > a then x else a) arr
+
+module Seq =
+    let empty = []
+    let isEmpty s = __CoreList.isEmpty s
+    let singleton x = [x]
+    let head s = __CoreList.head s
+    let tryHead s = __CoreList.tryHead s
+    let last s = __CoreList.last s
+    let tryLast s = __CoreList.tryLast s
+    let length s = __CoreList.length s
+    let rev s = __CoreList.rev s
+    let append a b = __CoreList.append a b
+    let concat ss = __CoreList.concat ss
+    let map f s = __CoreList.map f s
+    let mapi f s = __CoreList.mapi f s
+    let map2 f a b = __CoreList.map2 f a b
+    let collect f s = __CoreList.collect f s
+    let filter pred s = __CoreList.filter pred s
+    let choose f s = __CoreList.choose f s
+    let fold f acc s = __CoreList.fold f acc s
+    let foldBack f s acc = __CoreList.foldBack f s acc
+    let reduce f s = __CoreList.reduce f s
+    let scan f state s = __CoreList.scan f state s
+    let iter f s = __CoreList.iter f s
+    let iteri f s = __CoreList.iteri f s
+    let exists pred s = __CoreList.exists pred s
+    let forall pred s = __CoreList.forall pred s
+    let find pred s = __CoreList.find pred s
+    let tryFind pred s = __CoreList.tryFind pred s
+    let pick f s = __CoreList.pick f s
+    let tryPick f s = __CoreList.tryPick f s
+    let contains x s = __CoreList.contains x s
+    let init n f = __CoreList.init n f
+    let replicate n x = __CoreList.replicate n x
+    let ofList xs = xs
+    let toList s = s
+    let ofArray arr = __CoreList.ofArray arr
+    let toArray s = __CoreList.toArray s
+    let take n s = __CoreList.take n s
+    let skip n s = __CoreList.skip n s
+    let truncate n s = __CoreList.truncate n s
+    let indexed s = __CoreList.indexed s
+    let zip a b = __CoreList.zip a b
+    let distinct s = __CoreList.distinct s
+    let distinctBy proj s = __CoreList.distinctBy proj s
+    let sort s = __CoreList.sort s
+    let sortBy proj s = __CoreList.sortBy proj s
+    let sortWith cmp s = __CoreList.sortWith cmp s
+    let sum s = __CoreList.sum s
+    let sumBy proj s = __CoreList.sumBy proj s
+    let min s = __CoreList.min s
+    let max s = __CoreList.max s
+    let item i s = __CoreList.item i s
+    let tryItem i s = __CoreList.tryItem i s
+    let delay f = f ()
+    let cache s = s
+    let readonly s = s
+    let cast s = s
+    let unfold f state =
+        let rec go st acc =
+            match f st with
+            | None -> __CoreList.rev acc
+            | Some (x, nextSt) -> go nextSt (x :: acc)
+        go state []
+
+module String =
+    let length s = __mimoid_str_len s
+    let isEmpty s = __mimoid_str_len s = 0
+    let IsNullOrEmpty s = if s = 0 then true else __mimoid_str_len s = 0
+    let IsNullOrWhiteSpace s =
+        if IsNullOrEmpty s then true
+        else
+            let n = __mimoid_str_len s
+            let rec go i =
+                if i >= n then true
+                else
+                    let c = __mimoid_str_at s i
+                    if c = 32 || c = 9 || c = 10 || c = 13 then go (i + 1) else false
+            go 0
+    let concat sep strs =
+        let rec go acc first rest =
+            match rest with
+            | [] -> acc
+            | x :: tl ->
+                if first then go x false tl
+                else go (__mimoid_str_concat acc (__mimoid_str_concat sep x)) false tl
+        go "" true strs
+    let init count f =
+        let rec go i acc =
+            if i >= count then acc
+            else go (i + 1) (__mimoid_str_concat acc (f i))
+        go 0 ""
+    let replicate count s =
+        let rec go i acc =
+            if i >= count then acc
+            else go (i + 1) (__mimoid_str_concat acc s)
+        go 0 ""
+    let map f s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i >= n then acc
+            else
+                let ch = __mimoid_int_to_char (__mimoid_str_at s i)
+                go (i + 1) (__mimoid_str_concat acc (__mimoid_char_to_str (f ch)))
+        go 0 ""
+    let filter pred s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i >= n then acc
+            else
+                let b = __mimoid_str_at s i
+                let ch = __mimoid_int_to_char b
+                if pred ch then go (i + 1) (__mimoid_str_concat acc (__mimoid_char_to_str b))
+                else go (i + 1) acc
+        go 0 ""
+    let collect f s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i >= n then acc
+            else
+                let ch = __mimoid_int_to_char (__mimoid_str_at s i)
+                go (i + 1) (__mimoid_str_concat acc (f ch))
+        go 0 ""
+    let iter f s =
+        let n = __mimoid_str_len s
+        let rec go i =
+            if i < n then
+                f (__mimoid_int_to_char (__mimoid_str_at s i))
+                go (i + 1)
+        go 0
+    let iteri f s =
+        let n = __mimoid_str_len s
+        let rec go i =
+            if i < n then
+                f i (__mimoid_int_to_char (__mimoid_str_at s i))
+                go (i + 1)
+        go 0
+    let exists pred s =
+        let n = __mimoid_str_len s
+        let rec go i =
+            if i >= n then false
+            else if pred (__mimoid_int_to_char (__mimoid_str_at s i)) then true
+            else go (i + 1)
+        go 0
+    let forall pred s =
+        let n = __mimoid_str_len s
+        let rec go i =
+            if i >= n then true
+            else if pred (__mimoid_int_to_char (__mimoid_str_at s i)) then go (i + 1)
+            else false
+        go 0
+    let sub s start len = __mimoid_str_sub s start len
+    let substring s start len = __mimoid_str_sub s start len
+    let toUpper s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i >= n then acc
+            else
+                let b = __mimoid_str_at s i
+                let b2 = if b >= 97 && b <= 122 then b - 32 else b
+                go (i + 1) (__mimoid_str_concat acc (__mimoid_char_to_str b2))
+        go 0 ""
+    let toLower s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i >= n then acc
+            else
+                let b = __mimoid_str_at s i
+                let b2 = if b >= 65 && b <= 90 then b + 32 else b
+                go (i + 1) (__mimoid_str_concat acc (__mimoid_char_to_str b2))
+        go 0 ""
+    let isSpaceByte b = b = 32 || b = 9 || b = 10 || b = 13
+    let trimStart s =
+        let n = __mimoid_str_len s
+        let rec findStart i =
+            if i < n && isSpaceByte (__mimoid_str_at s i) then findStart (i + 1) else i
+        let st = findStart 0
+        __mimoid_str_sub s st (n - st)
+    let trimEnd s =
+        let n = __mimoid_str_len s
+        let rec findEnd i =
+            if i > 0 && isSpaceByte (__mimoid_str_at s (i - 1)) then findEnd (i - 1) else i
+        let en = findEnd n
+        __mimoid_str_sub s 0 en
+    let trim s = trimEnd (trimStart s)
+    let startsWith prefix s =
+        let plen = __mimoid_str_len prefix
+        let slen = __mimoid_str_len s
+        if plen > slen then false
+        else __mimoid_str_eq (__mimoid_str_sub s 0 plen) prefix
+    let endsWith suffix s =
+        let flen = __mimoid_str_len suffix
+        let slen = __mimoid_str_len s
+        if flen > slen then false
+        else __mimoid_str_eq (__mimoid_str_sub s (slen - flen) flen) suffix
+    let indexOf (subStr: string) (s: string) =
+        let n = __mimoid_str_len s
+        let m = __mimoid_str_len subStr
+        if m = 0 then 0
+        else
+            let rec go i =
+                if i + m > n then -1
+                else if __mimoid_str_eq (__mimoid_str_sub s i m) subStr then i
+                else go (i + 1)
+            go 0
+    let contains (subStr: string) (s: string) = indexOf subStr s >= 0
+    let replace (oldS: string) (newS: string) (s: string) =
+        let n = __mimoid_str_len s
+        let m = __mimoid_str_len oldS
+        if m = 0 then s
+        else
+            let rec go i acc =
+                if i + m > n then
+                    __mimoid_str_concat acc (__mimoid_str_sub s i (n - i))
+                else if __mimoid_str_eq (__mimoid_str_sub s i m) oldS then
+                    go (i + m) (__mimoid_str_concat acc newS)
+                else
+                    go (i + 1) (__mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_str_at s i)))
+            go 0 ""
+    let split (sep: char) (s: string) =
+        let n = __mimoid_str_len s
+        let rec go i start acc =
+            if i >= n then
+                __CoreList.rev (__mimoid_str_sub s start (n - start) :: acc)
+            else if __mimoid_str_at s i = __mimoid_char_to_int sep then
+                go (i + 1) (i + 1) (__mimoid_str_sub s start (i - start) :: acc)
+            else
+                go (i + 1) start acc
+        __CoreList.toArray (go 0 0 [])
+    let toSeq s =
+        let n = __mimoid_str_len s
+        let rec go i acc =
+            if i < 0 then acc else go (i - 1) (__mimoid_int_to_char (__mimoid_str_at s i) :: acc)
+        go (n - 1) []
+    let ofSeq chars =
+        __CoreList.fold (fun acc c -> __mimoid_str_concat acc (__mimoid_char_to_str (__mimoid_char_to_int c))) "" chars
+
+module Map =
+    let empty = []
+    let isEmpty m = __CoreList.isEmpty m
+    let rec tryFind key m =
+        match m with
+        | [] -> None
+        | (k, v) :: tl -> if k = key then Some v else tryFind key tl
+    let rec __tryFindStr key m =
+        match m with
+        | [] -> None
+        | (k, v) :: tl -> if __mimoid_str_eq k key then Some v else __tryFindStr key tl
+    let find key m =
+        match tryFind key m with
+        | Some v -> v
+        | None -> __mimoid_throw "Map.find: key not found"
+    let __findStr key m =
+        match __tryFindStr key m with
+        | Some v -> v
+        | None -> __mimoid_throw "Map.find: key not found"
+    let containsKey key m =
+        match tryFind key m with
+        | Some _ -> true
+        | None -> false
+    let __containsKeyStr key m =
+        match __tryFindStr key m with
+        | Some _ -> true
+        | None -> false
+    let rec remove key m =
+        match m with
+        | [] -> []
+        | (k, v) :: tl -> if k = key then tl else (k, v) :: remove key tl
+    let rec __removeStr key m =
+        match m with
+        | [] -> []
+        | (k, v) :: tl -> if __mimoid_str_eq k key then tl else (k, v) :: __removeStr key tl
+    let add key value m = (key, value) :: remove key m
+    let __addStr key value m = (key, value) :: __removeStr key m
+    let change key f m =
+        let cur = tryFind key m
+        match f cur with
+        | Some v -> add key v m
+        | None -> remove key m
+    let count m = __CoreList.length m
+    let map f m = __CoreList.map (fun (k, v) -> (k, f k v)) m
+    let filter pred m = __CoreList.filter (fun (k, v) -> pred k v) m
+    let fold f acc m = __CoreList.fold (fun a (k, v) -> f a k v) acc m
+    let iter f m = __CoreList.iter (fun (k, v) -> f k v) m
+    let exists pred m = __CoreList.exists (fun (k, v) -> pred k v) m
+    let forall pred m = __CoreList.forall (fun (k, v) -> pred k v) m
+    let tryPick f m = __CoreList.tryPick (fun (k, v) -> f k v) m
+    let toList m = m
+    let ofList pairs = __CoreList.fold (fun acc (k, v) -> add k v acc) [] pairs
+    let toSeq m = m
+    let ofSeq pairs = ofList pairs
+    let toArray m = __CoreList.toArray m
+    let ofArray arr = ofList (__CoreList.ofArray arr)
+    let keys m = __CoreList.map (fun (k, _) -> k) m
+    let values m = __CoreList.map (fun (_, v) -> v) m
+
+module Set =
+    let empty = []
+    let isEmpty s = __CoreList.isEmpty s
+    let singleton x = [x]
+    let contains x s = __CoreList.contains x s
+    let rec __containsStr x s =
+        match s with
+        | [] -> false
+        | y :: tl -> if __mimoid_str_eq y x then true else __containsStr x tl
+    let add x s = if contains x s then s else x :: s
+    let __addStr x s = if __containsStr x s then s else x :: s
+    let remove x s = __CoreList.filter (fun y -> y <> x) s
+    let __removeStr x s = __CoreList.filter (fun y -> if __mimoid_str_eq y x then false else true) s
+    let union a b = __CoreList.fold (fun acc x -> add x acc) b a
+    let unionMany sets = __CoreList.fold (fun acc s -> union acc s) [] sets
+    let intersect a b = __CoreList.filter (fun x -> contains x b) a
+    let difference a b = __CoreList.filter (fun x -> if contains x b then false else true) a
+    let isSubset a b = __CoreList.forall (fun x -> contains x b) a
+    let isSuperset a b = isSubset b a
+    let count s = __CoreList.length s
+    let map f s = __CoreList.fold (fun acc x -> add (f x) acc) [] s
+    let filter pred s = __CoreList.filter pred s
+    let fold f acc s = __CoreList.fold f acc s
+    let iter f s = __CoreList.iter f s
+    let exists pred s = __CoreList.exists pred s
+    let forall pred s = __CoreList.forall pred s
+    let minElement s = __CoreList.min s
+    let maxElement s = __CoreList.max s
+    let toList s = s
+    let ofList xs = __CoreList.fold (fun acc x -> add x acc) [] xs
+    let toSeq s = s
+    let ofSeq xs = ofList xs
+    let toArray s = __CoreList.toArray s
+    let ofArray arr = ofList (__CoreList.ofArray arr)
+
+module Printf =
+    let sprintf s = s
+    let printfn s = s
+
+module Async =
+    type Async<'T> =
+        | AsyncThunk of (unit -> 'T)
+
+    let RunSynchronously a =
+        match a with
+        | AsyncThunk f -> f ()
+    let Return x = AsyncThunk (fun () -> x)
+    let Bind a f = AsyncThunk (fun () -> RunSynchronously (f (RunSynchronously a)))
+    let Map f a = AsyncThunk (fun () -> f (RunSynchronously a))
+    let Ignore a = AsyncThunk (fun () -> let _ = RunSynchronously a in ())
+    let Catch a = AsyncThunk (fun () -> Choice1Of2 (RunSynchronously a))
+    let Sleep (_ms: int) = AsyncThunk (fun () -> ())
+    let Start a = let _ = RunSynchronously a in ()
+
+[<AutoOpen>]
+module Builders =
+    type SeqBuilder() =
+        member _.Yield(x) = [x]
+        member _.YieldFrom(xs) = xs
+        member _.Combine(a, b) = __CoreList.append a b
+        member _.Delay(f) = f ()
+        member _.Zero() = []
+        member _.For(xs, f) = __CoreList.collect f xs
+        member _.While(guard, body) =
+            let rec go acc =
+                if guard () then go (__CoreList.append acc (body ()))
+                else acc
+            go []
+        member _.Run(xs) = xs
+
+    type AsyncBuilder() =
+        member _.Return(x) = Async.Return x
+        member _.ReturnFrom(a) = a
+        member _.Bind(a, f) = Async.Bind a f
+        member _.Delay(f) = Async.AsyncThunk (fun () -> Async.RunSynchronously (f ()))
+        member _.Combine(a, b) =
+            Async.AsyncThunk (fun () ->
+                let _ = Async.RunSynchronously a
+                Async.RunSynchronously b)
+        member _.Zero() = Async.Return ()
+        member _.For(xs, f) =
+            Async.AsyncThunk (fun () ->
+                __CoreList.iter (fun x -> let _ = Async.RunSynchronously (f x) in ()) xs)
+        member _.While(guard, body) =
+            Async.AsyncThunk (fun () ->
+                let rec go () =
+                    if guard () then
+                        let _ = Async.RunSynchronously (body ())
+                        go ()
+                go ())
+
+    let seq : SeqBuilder = SeqBuilder()
+    let async : AsyncBuilder = AsyncBuilder()

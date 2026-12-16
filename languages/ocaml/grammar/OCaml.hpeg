@@ -543,7 +543,9 @@ PatternVar <- Lid
 
 # パターン --------------------------------------------------------------------------
 # 弱い順に as、|、,、::、構成子の適用
-Pattern <- Pattern K<'as'> ValIdent
+# p as x :: z は、OCaml と同じく (p as x) :: z と読む (ADR 0064)
+Pattern <- Pattern K<'as'> ValIdent ColonColon PatCons
+        / Pattern K<'as'> ValIdent
         / Pattern Attribute
         / Pattern Bar PatTuple
         / PatTuple
@@ -555,6 +557,7 @@ PatTuple <- PatTupleElem (Comma PatTupleElem)+ (Comma DotDot)?
 PatTupleElem <- LabelTok Sp SimplePattern
              / Tilde LP Lid Colon CoreType RP
              / Tilde Lid
+             / PatCons (K<'as'> ValIdent)+ (ColonColon PatCons)? &Comma
              / PatCons
 
 PatCons <- PatGen ColonColon PatCons
@@ -885,9 +888,10 @@ KLet <- 'let' !IdentChar ![$&*+\-/<=>@^|] Sp
 
 KAnd <- 'and' !IdentChar ![$&*+\-/<=>@^|] Sp
 
-LabelTok <- '~' LidTok ':'
+# ~_: と ?_: は、名前が _ のラベルとして読む (ADR 0064)
+LabelTok <- '~' (LidTok / '_') ':'
 
-OptLabelTok <- '?' LidTok ':'
+OptLabelTok <- '?' (LidTok / '_') ':'
 
 IntLit <- ('0' [xX] [0-9a-fA-F] [0-9a-fA-F_]* / '0' [oO] [0-7] [0-7_]* / '0' [bB] [01] [01_]* / [0-9] [0-9_]*) [g-zG-Z]? !IdentChar
 

@@ -14,26 +14,24 @@ use crate::externs::{
     trailing_zeros, tuple2,
 };
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
-use mimoid_lang_common::ir::{Fresh, float_lit, if_else, int, str_lit, unit, var, while_loop};
+use mimoid_lang_common::ir::{
+    Fresh, bool_lit, float_lit, if_else, int, str_lit, unit, var, while_loop,
+};
 
-const SMALL_MIN: i128 = -(1 << 62);
-const SMALL_MAX: i128 = (1 << 62) - 1;
 /// `10^18`, the largest power of ten below `2^62`: the chunk of `show`.
 const CHUNK: i64 = 1_000_000_000_000_000_000;
 
 /// The exact integer `v`.
 pub(crate) fn lit(v: i128) -> FrontendExpr {
-    if (SMALL_MIN..=SMALL_MAX).contains(&v) {
-        int(((v as i64) << 1) | 1)
+    let m = v.unsigned_abs();
+    let words = if m == 0 {
+        vec![0]
+    } else if m >> 64 == 0 {
+        vec![m as u64]
     } else {
-        let m = v.unsigned_abs();
-        let words = if m >> 64 == 0 {
-            vec![m as u64]
-        } else {
-            vec![m as u64, (m >> 64) as u64]
-        };
-        FrontendExpr::BigIntLit { neg: v < 0, words }
-    }
+        vec![m as u64, (m >> 64) as u64]
+    };
+    FrontendExpr::BigIntLit { neg: v < 0, words }
 }
 
 /// The exact integer of the little-endian 64-bit words of a magnitude.
@@ -67,25 +65,25 @@ fn ex(op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
 }
 
 fn is_small(x: &str) -> FrontendExpr {
-    p2(P::Eq, p2(P::BitAnd, var(x), int(1)), int(1))
+    p1(P::ExactIsSmall, var(x))
 }
 
 fn both_small(x: &str, y: &str) -> FrontendExpr {
     p2(
-        P::Eq,
-        p2(P::BitAnd, p2(P::BitAnd, var(x), var(y)), int(1)),
-        int(1),
+        P::BitAnd,
+        p1(P::ExactIsSmall, var(x)),
+        p1(P::ExactIsSmall, var(y)),
     )
 }
 
 /// The 64-bit integer of an immediate.
 fn raw(x: FrontendExpr) -> FrontendExpr {
-    p2(P::AShr, x, int(1))
+    p1(P::ExactSmallVal, x)
 }
 
 /// The immediate of a 64-bit integer that fits in 63 bits.
 fn tag_fit(n: FrontendExpr) -> FrontendExpr {
-    p2(P::BitOr, p2(P::Shl, n, int(1)), int(1))
+    p1(P::ExactFromSmall, n)
 }
 
 fn fits(n: &str) -> FrontendExpr {
@@ -202,9 +200,11 @@ pub(crate) fn abs(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
-pub(crate) fn is_zero(x: FrontendExpr) -> FrontendExpr {
-    // An exact integer is normalized: zero is the immediate `1`.
-    p2(P::Eq, x, int(1))
+pub(crate) fn is_zero(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+    // An exact integer is normalized: zero is the small immediate 0.
+    bind(f, x, |_, x| {
+        if_else(is_small(x), p2(P::Eq, raw(var(x)), int(0)), bool_lit(false))
+    })
 }
 
 /// Bind `q` and `r` (cells) of the truncated division of `a >= 0` by `b > 0`, by binary long
@@ -308,8 +308,8 @@ pub(crate) fn divmod(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want: Want
                 })
             })
         };
-        let small = and(both_small(x, y), not(is_zero(var(y))));
-        if_else(small, fast, if_else(is_zero(var(y)), zero, slow))
+        let small = and(both_small(x, y), not(is_zero(f, var(y))));
+        if_else(small, fast, if_else(is_zero(f, var(y)), zero, slow))
     })
 }
 
@@ -418,8 +418,8 @@ pub(crate) fn is_odd(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         let m = divmod(f, var(x), lit(2), Want::Mod);
         if_else(
             is_small(x),
-            p2(P::Ne, p2(P::BitAnd, var(x), int(2)), int(0)),
-            not(is_zero(m)),
+            p2(P::Ne, p2(P::BitAnd, raw(var(x)), int(1)), int(0)),
+            not(is_zero(f, m)),
         )
     })
 }
@@ -447,7 +447,7 @@ pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
                     );
                     let conv = bind(f, get(p), |f, pv| {
                         divmod_mag(f, ax, pv, |f, q, r| {
-                            let sticky = if_else(is_zero(get(r)), int(0), int(1));
+                            let sticky = if_else(is_zero(f, get(r)), int(0), int(1));
                             let qs = p2(P::BitOr, raw(get(q)), sticky);
                             cell(f, p1(P::IntToFloat, qs), |f, acc| {
                                 let scale = while_loop(

@@ -377,7 +377,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-const ADR0051_A2_SRC: &str = "module M = F(X)\n\nlet () = print_int 1\n";
+const ADR0051_A2_SRC: &str = "module M = (val x)\n\nlet () = print_int 1\n";
 
 #[test]
 fn adr0051_i1_module_binding_is_reported() {
@@ -406,7 +406,7 @@ fn adr0051_i1_class_is_reported() {
 
 #[test]
 fn adr0051_i1_include_is_reported() {
-    adr0051_assert_unsupported("include F(X)\n", 1, 1, "IncludeStmt");
+    adr0051_assert_unsupported("include (val x)\n", 1, 1, "IncludeStmt");
 }
 
 #[test]
@@ -451,7 +451,7 @@ fn adr0051_i1_pattern_let_is_reported() {
 
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
-    adr0051_assert_unsupported("let f x = x\n\ninclude F(X)\n", 3, 1, "IncludeStmt");
+    adr0051_assert_unsupported("let f x = x\n\ninclude (val x)\n", 3, 1, "IncludeStmt");
 }
 
 #[test]
@@ -489,9 +489,9 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
             &[("lib_ml.ml", LIB_ML)],
             true,
             &[
-                "Adr0051__f0___lam_6",
-                "Adr0051__f0___lam_11",
+                "Adr0051__f0___lam_7",
                 "Adr0051__f0___lam_12",
+                "Adr0051__f0___lam_13",
                 "Adr0051__eff_test",
                 "Adr0051__f0__main_entry",
                 "mimoid_entry",
@@ -563,21 +563,21 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
                 "Adr0051__nqueens",
                 "Adr0051__f0__iter_20",
                 "Adr0051__sqrt_newton",
-                "Adr0051__f0__comp_25",
-                "Adr0051__f0___eta_Adr0051__f0__comp_25_31",
-                "Adr0051__f0___lam_34",
-                "Adr0051__f0___lam_36",
-                "Adr0051__f0___lam_45",
-                "Adr0051__f0___lam_48",
+                "Adr0051__f0__comp_26",
+                "Adr0051__f0___eta_Adr0051__f0__comp_26_32",
+                "Adr0051__f0___lam_35",
+                "Adr0051__f0___lam_37",
+                "Adr0051__f0___lam_46",
                 "Adr0051__f0___lam_49",
+                "Adr0051__f0___lam_50",
                 "Adr0051__state_effect_prog",
-                "Adr0051__f0__work_56",
-                "Adr0051__f0___eta_Adr0051__f0__work_56_62",
-                "Adr0051__f0___lam_70",
-                "Adr0051__f0___lam_71",
+                "Adr0051__f0__work_58",
+                "Adr0051__f0___eta_Adr0051__f0__work_58_64",
+                "Adr0051__f0___lam_72",
+                "Adr0051__f0___lam_73",
                 "Adr0051__eff_acc",
                 "Adr0051__build_expr_bytes",
-                "Adr0051__f0___lam_104",
+                "Adr0051__f0___lam_106",
                 "Adr0051__f0__main_entry",
                 "mimoid_entry",
             ],
@@ -599,13 +599,13 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
     adr0051_assert_unsupported(
-        "include F(X)\n\nclass point = object method x = 1 end\n",
+        "include (val x)\n\nclass point = object method x = 1 end\n",
         1,
         1,
         "IncludeStmt",
     );
     adr0051_assert_unsupported(
-        "class point = object method x = 1 end\n\ninclude F(X)\n",
+        "class point = object method x = 1 end\n\ninclude (val x)\n",
         1,
         1,
         "ClassDecls",
@@ -1206,22 +1206,14 @@ fn adr0056_i5_include_reexports_names_with_their_symbols() {
 
 #[test]
 fn adr0056_i1_functor_application_stays_unsupported() {
+    // ADR 0083 superseded functor definitions and applications (`tests/adr0083.rs`),
+    // while first-class module unpack `(val x)` and `module rec` remain unsupported.
     adr0052_assert_error(
-        &[(
-            "main.ml",
-            "module F (X : sig end) = struct let f x = x end\nlet () = print_int 1\n",
-        )],
+        &[("main.ml", "module M = (val x)\nlet () = print_int 1\n")],
         "main.ml:1:1: unsupported declaration `ModuleBinding`",
     );
     adr0052_assert_error(
-        &[(
-            "main.ml",
-            "module X = struct end\nmodule M = F(X)\nlet () = print_int 1\n",
-        )],
-        "main.ml:2:1: unsupported declaration `ModuleBinding`",
-    );
-    adr0052_assert_error(
-        &[("main.ml", "include F(X)\nlet () = print_int 1\n")],
+        &[("main.ml", "include (val x)\nlet () = print_int 1\n")],
         "main.ml:1:1: unsupported declaration `IncludeStmt`",
     );
     adr0052_assert_error(
@@ -1256,4 +1248,107 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         inputs.extend(perm);
         assert_program_prints(&inputs, "13 2\n");
     }
+}
+
+#[test]
+fn adr0056_i5_include_resolves_local_module_alias_and_non_self_nested() {
+    let string0 = (
+        "string0.ml",
+        "module String = struct\n  external raw_len : string -> int = \"%string_length\"\n  let length s = raw_len s + 10\nend\ninclude String\n",
+    );
+    let string_ml = ("string.ml", "module String = String0\ninclude String\n");
+    let main = ("main.ml", "let () = print_int (String.length \"abc\")\n");
+    assert_program_prints(&[main, string_ml, string0], "13");
+
+    // `module Stdlib = struct include Stdlib ... end` resolves `Stdlib` to the outer module.
+    let shadow_stdlib = (
+        "main.ml",
+        "module Stdlib = struct\n  include Stdlib\n  let extra x = x + 1\nend\nlet () = print_int (Stdlib.succ 40); print_string \" \"; print_int (Stdlib.extra 1)\n",
+    );
+    assert_program_prints(&[shadow_stdlib], "41 2");
+
+    // Signature-constrained module alias `module M : S = Lib`.
+    let sig_alias = (
+        "main.ml",
+        "module M : sig val f : int -> int end = Lib\nlet () = print_int (M.f 41)\n",
+    );
+    let lib = ("lib.ml", "let f x = x + 1\n");
+    assert_program_prints(&[sig_alias, lib], "42");
+}
+
+#[test]
+fn adr0053_a1_ref_2pow35() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let () =
+  let sum = ref 0 in
+  for n = 1 to 1000 do
+    let r = ref (n * 8 + 34359738368) in
+    sum := !sum + (!r - !r + 1)
+  done;
+  print_int !sum; print_newline ()
+"#,
+        )],
+        "1000\n",
+    );
+}
+
+#[test]
+fn adr0053_a2_int64_list_and_map() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let rec assoc_find k = function
+  | [] -> 0
+  | (k0, v) :: rest -> if k = k0 then v else assoc_find k rest
+
+let () =
+  let a = Int.max_int in
+  let b = Int.min_int in
+  let c = (1 lsl 35) + 8 in
+  let xs = [a; b; c] in
+  let m = [(1, a); (2, b); (3, c)] in
+  List.iter (fun v -> print_int v; print_char ' ') xs;
+  print_int (assoc_find 1 m); print_char ' ';
+  print_int (assoc_find 2 m); print_char ' ';
+  print_int (assoc_find 3 m); print_newline ()
+"#,
+        )],
+        "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
+    );
+}
+
+#[test]
+fn adr0067_i2_phys_eq_lists() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let () =
+  let a = [1; 2] in
+  let b = [1; 2] in
+  print_string (if a == a then "true" else "false");
+  print_char ' ';
+  print_string (if a == b then "true" else "false");
+  print_newline ()
+"#,
+        )],
+        "true false\n",
+    );
+}
+
+#[test]
+fn adr0067_i6_unknown_land_asr() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let f x = (x land 1, x asr 1)
+let () =
+  let (a, _) = f (1 lsl 62) in
+  let (_, d) = f 2 in
+  print_int a; print_char ' '; print_int d; print_newline ()
+"#,
+        )],
+        "0 1\n",
+    );
 }

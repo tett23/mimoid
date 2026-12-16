@@ -35,6 +35,27 @@ fn libpeghs_loads_and_parses_simple_grammar() {
 }
 
 #[test]
+fn adr0086_i2_parse_cst_uses_cst_mode_and_rejects_empty_input() {
+    let grammar = PeghsGrammar::load(
+        "%module Probe\n%syntax\n%token Num\n%token Ws\n%trivia Ws\nExpr <- Ws? Num (Ws? '+' Ws? Num)* Ws? !.\nNum <- [0-9]+\nWs <- [ ]+\n",
+        None,
+    )
+    .expect("load grammar");
+
+    let out = grammar
+        .parse_cst("1 + 2", &["Ws"])
+        .expect("parse valid input");
+    assert_eq!(out.cst.kind, "Expr");
+    assert_eq!(out.cst.collect_text(), "1+2");
+    assert!(out.errors.is_empty());
+
+    let err = grammar
+        .parse_cst("", &["Ws"])
+        .expect_err("empty input must fail with syntax error");
+    assert!(err.contains("syntax error"), "unexpected error: {err}");
+}
+
+#[test]
 fn ast_kit_compiles_nested_patterns_and_infix() {
     use mimoid::frontend_ir::PrimOp;
     use mimoid_lang_common::ast_kit::{Pat, PatArm, compile_pat_arms, fold_infix};

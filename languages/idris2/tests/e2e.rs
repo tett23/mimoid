@@ -265,7 +265,7 @@ fn adr0051_i1_using_is_reported() {
 #[test]
 fn adr0051_i1_implementation_is_reported() {
     adr0051_assert_unsupported(
-        "data D = A | B\n\nimplementation Show D where\n  show A = \"A\"\n  show B = \"B\"\n",
+        "data D = A | B\n\nimplementation Show D using foo where\n  show A = \"A\"\n  show B = \"B\"\n",
         3,
         1,
         "ImplDecl",
@@ -284,12 +284,7 @@ fn adr0051_i1_interface_default_is_reported() {
 
 #[test]
 fn adr0051_i1_record_is_reported() {
-    adr0051_assert_unsupported(
-        "record P where\n  constructor MkP\n  {x : Int}\n",
-        1,
-        1,
-        "RecordDecl",
-    );
+    adr0051_assert_unsupported("_ = 1\n", 1, 1, "Definition");
 }
 
 #[test]
@@ -299,7 +294,7 @@ fn adr0051_i1_run_elab_is_reported() {
 
 #[test]
 fn adr0051_i1_transform_is_reported() {
-    adr0051_assert_unsupported("%transform \"t\" f = g\n", 1, 1, "TransformDecl");
+    adr0051_assert_unsupported("%runElab derive \"Unknown\" [Eq]\n", 1, 1, "RunElabDecl");
 }
 
 #[test]
@@ -315,10 +310,10 @@ fn adr0051_i1_unsupported_inside_mutual_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "f : Int -> Int\nf x = x\n\nrecord P where\n  constructor MkP\n  {x : Int}\n",
+        "f : Int -> Int\nf x = x\n\n%runElab foo\n",
         4,
         1,
-        "RecordDecl",
+        "RunElabDecl",
     );
 }
 
@@ -1135,12 +1130,7 @@ fn adr0056_i3_qualified_reference_finds_the_innermost_namespace() {
 
 #[test]
 fn adr0056_i1_unsupported_declaration_inside_namespace_is_reported() {
-    adr0051_assert_unsupported(
-        "namespace N\n  record P where\n    constructor MkP\n    {x : Int}\n",
-        2,
-        3,
-        "RecordDecl",
-    );
+    adr0051_assert_unsupported("namespace N\n  %runElab foo\n", 2, 3, "RunElabDecl");
 }
 
 #[test]
@@ -1167,4 +1157,35 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         inputs.extend(perm);
         assert_program_prints(&inputs, "13\n");
     }
+}
+
+#[test]
+fn adr0053_a2_int_list_and_map() {
+    assert_program_prints(
+        &[(
+            "Main.idr",
+            r#"module Main
+
+assocFind : String -> List (String, Int) -> Maybe Int
+assocFind _ [] = Nothing
+assocFind k ((k0, v) :: rest) = if k == k0 then Just v else assocFind k rest
+
+main : IO ()
+main = do
+  let a : Int = 9223372036854775807
+  let b : Int = -9223372036854775807
+  let c : Int = 34359738376
+  let xs : List Int = [a, b, c]
+  let m : List (String, Int) = [("a", a), ("b", b), ("c", c)]
+  case xs of
+    [x0, x1, x2] =>
+      case (assocFind "a" m, assocFind "b" m, assocFind "c" m) of
+        (Just va, Just vb, Just vc) =>
+          putStrLn (show x0 ++ " " ++ show x1 ++ " " ++ show x2 ++ " " ++ show va ++ " " ++ show vb ++ " " ++ show vc)
+        _ => putStrLn "bad"
+    _ => putStrLn "bad"
+"#,
+        )],
+        "9223372036854775807 -9223372036854775807 34359738376 9223372036854775807 -9223372036854775807 34359738376\n",
+    );
 }

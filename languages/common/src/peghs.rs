@@ -7,6 +7,7 @@ use std::os::raw::{c_char, c_int};
 use std::ptr;
 
 const PEGHS_JSON: c_int = 0;
+const PEGHS_JSON_CST: c_int = 2;
 
 #[repr(C)]
 struct PeghsGrammarRaw {
@@ -161,6 +162,10 @@ impl PeghsGrammar {
 
     /// Parse raw UTF-8 (or check non-UTF-8 rejection) bytes into raw JSON string and exit code.
     pub fn parse_raw_json_bytes(&self, input: &[u8]) -> Result<(i32, String), String> {
+        self.parse_with_format(input, PEGHS_JSON)
+    }
+
+    fn parse_with_format(&self, input: &[u8], format: c_int) -> Result<(i32, String), String> {
         let mut out_ptr: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 0;
         let rc = unsafe {
@@ -168,7 +173,7 @@ impl PeghsGrammar {
                 self.raw,
                 input.as_ptr(),
                 input.len(),
-                PEGHS_JSON,
+                format,
                 &mut out_ptr,
                 &mut out_len,
             )
@@ -184,8 +189,9 @@ impl PeghsGrammar {
 
     /// Parse source code with `trivia` token kinds stripped recursively from child lists.
     /// The CST JSON is read by [`read_cst_json`], which has no nesting limit (ADR 0059).
+    /// Uses `PEGHS_JSON_CST` so `libpeghs` skips AST parsing (ADR 0086).
     pub fn parse_cst(&self, input: &str, trivia_kinds: &[&str]) -> Result<CstOutput, String> {
-        let (rc, json_str) = self.parse_raw_json_bytes(input.as_bytes())?;
+        let (rc, json_str) = self.parse_with_format(input.as_bytes(), PEGHS_JSON_CST)?;
         if rc == 2 {
             return Err(format!("libpeghs UTF-8 error: {json_str}"));
         }

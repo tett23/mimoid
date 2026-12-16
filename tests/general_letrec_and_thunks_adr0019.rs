@@ -924,7 +924,7 @@ fn adr0019_i5_cyclic_blackhole_detection_wasm_and_native() {
 }
 
 #[test]
-fn adr0019_i6_i7_force_integers_safety_and_empty_deps() {
+fn adr0053_i1_force_integers_safety_and_empty_deps() {
     let module = FrontendCoreModule {
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
@@ -952,7 +952,8 @@ fn adr0019_i6_i7_force_integers_safety_and_empty_deps() {
         &wasm.artifact,
         "const { instance } = await WebAssembly.instantiate(wasmBytes, {});\n\
          for (const v of [0n, 42n, 4096n, -8n, (1n << 50n)]) {\n\
-           assert.equal(instance.exports.force_poly(v), v);\n\
+           const tagged = (v << 1n) | 1n;\n\
+           assert.equal(instance.exports.force_poly(tagged), tagged);\n\
          }\n",
     );
 
@@ -966,7 +967,8 @@ fn adr0019_i6_i7_force_integers_safety_and_empty_deps() {
          int main(void) {\n\
            int64_t vals[] = {0, 42, 4096, -8, ((int64_t)1 << 50)};\n\
            for (int i = 0; i < 5; i++) {\n\
-             assert(mimoid_force_poly(vals[i]) == vals[i]);\n\
+             int64_t tagged = (vals[i] << 1) | 1;\n\
+             assert(mimoid_force_poly(tagged) == tagged);\n\
            }\n\
            return 0;\n\
          }\n",

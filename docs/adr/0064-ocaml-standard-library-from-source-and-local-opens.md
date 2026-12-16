@@ -1,6 +1,6 @@
 # ADR 0064: OCaml の標準のライブラリを OCaml のソースから下ろし、`external` を mimoid の組み込みの演算に置き換え、局所の `open` を下ろす
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

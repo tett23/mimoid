@@ -92,7 +92,13 @@ pub(super) fn inst_defs_uses(
         SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }
-        | SsaInst::Copy { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        | SsaInst::Copy { dst, src: arg }
+        | SsaInst::UnboxInt { dst, src: arg }
+        | SsaInst::UnboxF64 { dst, src: arg }
+        | SsaInst::DecodeBits { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::BoxInt { dst, src: arg } | SsaInst::BoxF64 { dst, src: arg } => {
+            (Some(*dst), vec![*arg], Vec::new(), true)
+        }
         SsaInst::ExcCheck { dst } | SsaInst::ExcTake { dst } => {
             (Some(*dst), Vec::new(), Vec::new(), false)
         }
@@ -758,6 +764,7 @@ pub(crate) const DATA_OFF_HEAP_MAX: usize = 96;
 pub(crate) const DATA_OFF_EXC_ACTIVE: usize = 104;
 pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
 pub(crate) const NATIVE_DATA_SIZE: usize = 128;
+pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 
 pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
 pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;

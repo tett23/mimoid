@@ -1,5 +1,6 @@
 /target/
 languages/*/target/
+examples/*/target/
 languages/.libpeghs/
 fuzz/target/
 fuzz/artifacts/

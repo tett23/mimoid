@@ -67,7 +67,7 @@ ModuleDeclCore <- TypeDefns
                 / ValSig(m)
                 / ExternDecl
                 / LetDecl
-                / SeqItem(m)
+                / SeqItem(m, m)
 
 LetDecl <- LetAt(_col) !K<'in'>
 
@@ -92,7 +92,7 @@ HashArg <- StringLit Sp / Number Sp
 ValSig(m :: Int) :: ()
 ValSig <- K<'val'> (K<'mutable'> / K<'inline'> / Access)* IdentOrOp TypeArgsAdj? Sp ':' !':' Sp TypeWithConstraints(m) (EqTok Sp SConst Sp)?
 
-ExternDecl <- K<'extern'> ExternType IdentTok '(' Sp (ExternArg (',' Sp ExternArg)*)? ')' Sp
+ExternDecl <- K<'extern'> ExternType Access? IdentTok '(' Sp (ExternArg (',' Sp ExternArg)*)? ')' Sp
 
 ExternArg <- Attributes? ExternType IdentTok?
 
@@ -201,11 +201,11 @@ MemberCore <- K<'static'>? MemberKw K<'val'> AutoProperty(m)
             / K<'static'>? MemberKw (K<'inline'> / Access)* MemberBinding(m)
             / Access? K<'new'> CtorBody(m)
             / K<'static'>? K<'val'> (K<'mutable'> / Access)* IdentTok ':' !':' Sp Type(m)
-            / K<'inherit'> Type(m) Atomic(m)? (K<'as'> IdentTok)?
+            / InheritClause(m, _col)
             / K<'interface'> Type(m) (K<'with'> MembersAt(_col) EndAt(m)?)?
             / K<'static'> LetAt(m - 1)
             / LetAt(_col)
-            / K<'static'>? K<'do'> BlockAt(_col)
+            / K<'static'>? K<'do'> BlockAt(_col, _col + 1, _col + 1)
             / ValSig(m)
             / HeadPattern EqTok Sp Block(m)
 
@@ -226,31 +226,34 @@ Accessor <- Attributes? Access? HeadPattern EqTok Sp Block(m)
 AccessorSig <- IdentTok (',' Sp IdentTok)?
 
 AutoProperty(m :: Int) :: ()
-AutoProperty <- Access? IdentTok (':' !':' Sp Type(m))? EqTok Sp TypedExpr(m) (K<'with'> AccessorSig)?
+AutoProperty <- Access? IdentTok (':' !':' Sp Type(m))? EqTok Sp Block(m) (K<'with'> AccessorSig)?
+
+InheritClause(m :: Int, k :: Int) :: ()
+InheritClause <- K<'inherit'> Type(m) Atomic(m, m)? (K<'as'> IdentTok)? (K<'with'> (&{ _col > k } MembersAt(_col))?)?
 
 AbstractSig(m :: Int) :: ()
 AbstractSig <- Access? IdentOrOp TypeArgsAdj? Sp ':' !':' Sp TypeWithConstraints(m) (K<'with'> AccessorSig)?
 
 CtorBody(m :: Int) :: ()
 CtorBody <- ':' !':' Sp TypeWithConstraints(m)
-          / Pattern EqTok Sp Block(m) (K<'then'> BlockAt(_col))?
+          / Pattern EqTok Sp Block(m) (K<'then'> BlockAt(_col, _col + 1, _col + 1))?
 
 # Attributes ---------------------------------------------------------------------------
 Attributes <- AttributeList+
 
 AttributeList <- '[<' Sp (Attribute ((';' Sp)? Attribute)*)? (';' Sp)? '>]' Sp
 
-Attribute <- (AttributeTarget ':' !':' Sp)? LongIdentNoSp TypeArgsAdj? Sp Atomic(0)?
+Attribute <- (AttributeTarget ':' !':' Sp)? LongIdentNoSp TypeArgsAdj? Sp Atomic(0, 0)?
 
 AttributeTarget <- (IdentText / 'module' / 'type' / 'return') Sp
 
 # Expressions --------------------------------------------------------------------------
 # A block whose first token is at a column of m or more
 Block(m :: Int) :: ()
-Block <- &{ _col >= m } BlockAt(_col)
+Block <- &{ _col >= m } BlockAt(_col, _col + 1, _col + 1)
 
-BlockAt(c :: Int) :: ()
-BlockAt <- SeqItem(c + 1) (ItemSep(c) SeqItem(c + 1))* (';' !';' Sp)?
+BlockAt(c :: Int, m :: Int, im :: Int) :: ()
+BlockAt <- SeqItem(m, im) (ItemSep(c) SeqItem(m, im))* (';' !';' Sp)?
 
 ItemSep(c :: Int) :: ()
 # After ';' an item that is offside of c closes the block
@@ -258,81 +261,87 @@ ItemSep <- ';' !';' Sp &{ _col >= c } / &{ _col == c }
 
 # A value of a field: items are separated only by lines
 ValueAt(c :: Int) :: ()
-ValueAt <- SeqItem(c + 1) (&{ _col == c } SeqItem(c + 1))*
+ValueAt <- SeqItem(c + 1, c + 1) (&{ _col == c } SeqItem(c + 1, c + 1))*
 
-SeqItem(m :: Int) :: ()
-SeqItem <- LetAt(_col) (K<'in'> BlockAt(_col)?)?
-         / ('join' / 'groupJoin' / 'leftOuterJoin') !IdChar Sp Pattern K<'in'> TypedExpr(m)
-         / 'do!' Sp BlockAt(_col)
-         / K<'do'> BlockAt(_col)
-         / YieldKw TypedExpr(m)
+SeqItem(m :: Int, im :: Int) :: ()
+SeqItem <- LetAt(_col) (K<'in'> BlockAt(_col, _col + 1, _col + 1)?)?
+         / ('join' / 'groupJoin' / 'leftOuterJoin') !IdChar Sp Pattern K<'in'> TypedExpr(m, im)
+         / 'do!' Sp BlockAt(_col, _col + 1, _col + 1)
+         / K<'do'> BlockAt(_col, _col + 1, _col + 1)
+         / YieldKw TypedExpr(m, im)
          / K<'return'>
-         / TypedExpr(m)
+         / TypedExpr(m, im)
 
 YieldKw <- 'yield!' Sp / 'return!' Sp / K<'yield'> / K<'return'>
 
-TypedExpr(m :: Int) :: ()
-TypedExpr <- AssignExpr(m) (Infix(m) ':' ![:?>=] Sp TypeWithConstraints(m))?
+TypedExpr(m :: Int, im :: Int) :: ()
+TypedExpr <- AssignExpr(m, im) (Infix(im) ':' ![:?>=] Sp TypeWithConstraints(m))?
 
-AssignExpr(m :: Int) :: ()
-AssignExpr <- TupleExpr(m) (Infix(m) ('<-' / ':=') !OpChar Sp AssignExpr(m))?
+AssignExpr(m :: Int, im :: Int) :: ()
+AssignExpr <- TupleExpr(m, im) (Infix(im) ('<-' / ':=') !OpChar Sp AssignExpr(m, im))?
 
-TupleExpr(m :: Int) :: ()
-TupleExpr <- RangeExpr(m) (Infix(m) ',' Sp RangeExpr(m))*
+TupleExpr(m :: Int, im :: Int) :: ()
+TupleExpr <- RangeExpr(m, im) (Infix(im) ',' Sp RangeExpr(m, im))*
 
-RangeExpr(m :: Int) :: ()
-RangeExpr <- OrExpr(m) (Infix(m) '..' !'.' Sp OrExpr(m))* (Infix(m) '..' !'.' Sp)?
+RangeExpr(m :: Int, im :: Int) :: ()
+RangeExpr <- OrExpr(m, im) (Infix(im) '..' !'.' Sp OrExpr(m, im))* (Infix(im) '..' !'.' Sp)?
 
-OrExpr(m :: Int) :: ()
-OrExpr <- AndExpr(m) (Infix(m) OrOp AndExpr(m))*
+OrExpr(m :: Int, im :: Int) :: ()
+OrExpr <- AndExpr(m, im) (Infix(im) OrOp AndExpr(m, im))*
 
-AndExpr(m :: Int) :: ()
-AndExpr <- CompareExpr(m) (Infix(m) AndOp CompareExpr(m))*
+AndExpr(m :: Int, im :: Int) :: ()
+AndExpr <- CompareExpr(m, im) (Infix(im) AndOp CompareExpr(m, im))*
 
 
-CompareExpr(m :: Int) :: ()
+CompareExpr(m :: Int, im :: Int) :: ()
 # A cast binds less tightly than a comparison, but its right side is a type,
 # so the operators after the type continue the expression
-CompareExpr <- HatExpr(m) (Infix(m) CompareOp HatExpr(m) / Infix(m) (':>' / ':?>') Sp AppType(m))*
+CompareExpr <- HatExpr(m, im) (Infix(im) CompareOp HatExpr(m, im) / Infix(im) (':>' / ':?>') Sp AppType(m))*
 
-HatExpr(m :: Int) :: ()
-HatExpr <- ConsExpr(m) (Infix(m) HatOp HatExpr(m))?
+HatExpr(m :: Int, im :: Int) :: ()
+HatExpr <- ConsExpr(m, im) (Infix(im) HatOp HatExpr(m, im))?
 
-ConsExpr(m :: Int) :: ()
-ConsExpr <- TypeTestExpr(m) (Infix(m) '::' Sp ConsExpr(m))?
+ConsExpr(m :: Int, im :: Int) :: ()
+ConsExpr <- TypeTestExpr(m, im) (Infix(im) '::' Sp ConsExpr(m, im))?
 
-TypeTestExpr(m :: Int) :: ()
-TypeTestExpr <- AddExpr(m) (Infix(m) ':?' !'>' Sp AppType(m))*
+TypeTestExpr(m :: Int, im :: Int) :: ()
+TypeTestExpr <- AddExpr(m, im) (Infix(im) ':?' !'>' Sp AppType(m))*
 
-AddExpr(m :: Int) :: ()
-AddExpr <- MulExpr(m) (Infix(m) AddOp MulExpr(m))*
+AddExpr(m :: Int, im :: Int) :: ()
+AddExpr <- MulExpr(m, im) (Infix(im) AddOp MulExpr(m, im))*
 
-MulExpr(m :: Int) :: ()
-MulExpr <- PowExpr(m) (Infix(m) MulOp PowExpr(m))*
+MulExpr(m :: Int, im :: Int) :: ()
+MulExpr <- PowExpr(m, im) (Infix(im) MulOp PowExpr(m, im))*
 
-PowExpr(m :: Int) :: ()
-PowExpr <- PrefixExpr(m) (Infix(m) PowOp PowExpr(m))?
+PowExpr(m :: Int, im :: Int) :: ()
+PowExpr <- PrefixExpr(m, im) (Infix(im) PowOp PowExpr(m, im))?
 
-PrefixExpr(m :: Int) :: ()
-PrefixExpr <- PrefixOp PrefixExpr(m)
+PrefixExpr(m :: Int, im :: Int) :: ()
+PrefixExpr <- PrefixOp PrefixExpr(m, im)
             / KeywordExpr(m)
-            / AppExpr(m)
+            / AppExpr(m, im)
 
 # The operators. An operator is the longest run of operator characters
 OrOp <- '||' !OpChar Sp / K<'or'>
+      / '.'+ ('||' !OpChar / '|' !'|' !OpChar) Sp
 
 AndOp <- '&&' !OpChar Sp / '&' !OpChar Sp
+       / '.'+ ('&&' !OpChar / '&' !'&' !OpChar) Sp
 
 CompareOp <- !ReservedOp ('!=' / '?' [=<>|&] / [=<>|&$]) OpChar* Sp
+           / !ReservedOp '.'+ ('!=' / [=<>|$]) OpChar* Sp
 
 HatOp <- !ReservedOp [@^] OpChar* Sp
+       / !ReservedOp '.'+ [@^] OpChar* Sp
 
 AddOp <- !ReservedOp [+\-] OpChar* Sp
+       / !ReservedOp '.'+ [+\-] OpChar* Sp
 
 MulOp <- !ReservedOp !'**' [*/%] OpChar* Sp
+       / !ReservedOp '.'+ !'**' [*/%] OpChar* Sp
        / K<'mod'> / K<'land'> / K<'lor'> / K<'lxor'>
 
-PowOp <- '**' OpChar* Sp / K<'lsl'> / K<'lsr'> / K<'asr'>
+PowOp <- '**' OpChar* Sp / '.'+ '**' OpChar* Sp / K<'lsl'> / K<'lsr'> / K<'asr'>
 
 ReservedOp <- ('|' / '&' / '||' / '&&' / '<-' / '->' / '@>' / '@@>' / '<@' / '<@@' / '*)') !OpChar
             / '|' [\])}]
@@ -365,41 +374,41 @@ KeywordExpr(m :: Int) :: ()
 KeywordExpr <- IfExpr(m, _col)
              / MatchExpr(m)
              / K<'function'> Clauses(m)
-             / K<'fun'> AtomicPattern+ '->' Sp BlockAt(_col)
+             / K<'fun'> AtomicPattern+ '->' Sp BlockAt(_col, _col + 1, _col + 1)
              / TryExpr(m, _col)
-             / K<'while'> BlockAt(_col) K<'do'> BlockAt(_col) K<'done'>?
+             / K<'while'> BlockAt(_col, _col + 1, _col + 1) K<'do'> BlockAt(_col, _col + 1, _col + 1) K<'done'>?
              / ForExpr(m)
-             / LetAt(_col) K<'in'> BlockAt(_col)
-             / K<'fixed'> TypedExpr(m)
+             / LetAt(_col) K<'in'> BlockAt(_col, _col + 1, _col + 1)
+             / K<'fixed'> TypedExpr(m, m)
 
 IfExpr(m :: Int, k :: Int) :: ()
-IfExpr <- K<'if'> BlockAt(_col) K<'then'> BlockAt(_col) ElifBranch(m, k)* ElseBranch(m, k)?
+IfExpr <- K<'if'> BlockAt(_col, _col + 1, _col + 1) K<'then'> BlockAt(_col, _col + 1, _col + 1) ElifBranch(m, k)* ElseBranch(m, k)?
 
 ElifBranch(m :: Int, k :: Int) :: ()
-ElifBranch <- Ctx(k, m) K<'elif'> BlockAt(_col) K<'then'> BlockAt(_col)
-            / Ctx(k, m) K<'else'> !ElseBodyBlock(_col) K<'if'> BlockAt(_col) K<'then'> BlockAt(_col)
+ElifBranch <- Ctx(k, m) K<'elif'> BlockAt(_col, _col + 1, _col + 1) K<'then'> BlockAt(_col, _col + 1, _col + 1)
+            / Ctx(k, m) K<'else'> !ElseBodyBlock(_col) K<'if'> BlockAt(_col, _col + 1, _col + 1) K<'then'> BlockAt(_col, _col + 1, _col + 1)
 
 # An 'if' after 'else' followed by an item at its own column is the first item of the
 # body of 'else', not an 'elif' branch (ADR 0060)
 ElseBodyBlock(c :: Int) :: ()
-ElseBodyBlock <- SeqItem(c + 1) ItemSep(c)
+ElseBodyBlock <- SeqItem(c + 1, c + 1) ItemSep(c)
 
 ElseBranch(m :: Int, k :: Int) :: ()
-ElseBranch <- Ctx(k, m) K<'else'> BlockAt(_col)
+ElseBranch <- Ctx(k, m) K<'else'> BlockAt(_col, _col + 1, _col + 1)
 
 MatchExpr(m :: Int) :: ()
-MatchExpr <- ('match!' Sp / K<'match'>) BlockAt(_col) K<'with'> Clauses(m)
+MatchExpr <- ('match!' Sp / K<'match'>) BlockAt(_col, _col + 1, _col + 1) K<'with'> Clauses(m)
 
 TryExpr(m :: Int, k :: Int) :: ()
-TryExpr <- K<'try'> BlockAt(_col) Ctx(k, m) K<'with'> Clauses(m)
-         / K<'try'> BlockAt(_col) Ctx(k, m) K<'finally'> BlockAt(_col)
+TryExpr <- K<'try'> BlockAt(_col, _col + 1, _col + 1) Ctx(k, m) K<'with'> Clauses(m)
+         / K<'try'> BlockAt(_col, _col + 1, _col + 1) Ctx(k, m) K<'finally'> BlockAt(_col, _col + 1, _col + 1)
 
 ForExpr(m :: Int) :: ()
-ForExpr <- K<'for'> Pattern EqTok Sp TypedExpr(0) (K<'to'> / K<'downto'>) TypedExpr(0) ForBody
-         / K<'for'> Pattern K<'in'> BlockAt(_col) ForBody
+ForExpr <- K<'for'> Pattern EqTok Sp TypedExpr(0, 0) (K<'to'> / K<'downto'>) TypedExpr(0, 0) ForBody
+         / K<'for'> Pattern K<'in'> BlockAt(_col, _col + 1, _col + 1) ForBody
 
-ForBody <- K<'do'> BlockAt(_col) K<'done'>?
-         / '->' Sp BlockAt(_col)
+ForBody <- K<'do'> BlockAt(_col, _col + 1, _col + 1) K<'done'>?
+         / '->' Sp BlockAt(_col, _col + 1, _col + 1)
 
 # Rules of match, function and try. cc is the column of the first rule
 Clauses(m :: Int) :: ()
@@ -409,43 +418,43 @@ ClausesAt(m :: Int, cc :: Int) :: ()
 ClausesAt <- Bar? Clause(m) (Ctx(cc, m) Bar Clause(m))*
 
 Clause(m :: Int) :: ()
-Clause <- Pattern (K<'when'> TypedExpr(0))? '->' Sp BlockAt(_col)
+Clause <- Pattern (K<'when'> TypedExpr(0, 0))? '->' Sp BlockAt(_col, _col + 1, _col + 1)
 
 Bar <- '|' !OpChar ![\])}] Sp
 
-AppExpr(m :: Int) :: ()
-AppExpr <- AppHead(m) (Offside(m) ArgExpr(m))*
+AppExpr(m :: Int, im :: Int) :: ()
+AppExpr <- AppHead(m, im) (Offside(m) ArgExpr(m, im))*
 
-AppHead(m :: Int) :: ()
-AppHead <- K<'lazy'> AppExpr(m)
-         / K<'assert'> AppExpr(m)
-         / K<'upcast'> AppExpr(m)
-         / K<'downcast'> AppExpr(m)
+AppHead(m :: Int, im :: Int) :: ()
+AppHead <- K<'lazy'> AppExpr(m, im)
+         / K<'assert'> AppExpr(m, im)
+         / K<'upcast'> AppExpr(m, im)
+         / K<'downcast'> AppExpr(m, im)
          / NewExpr(m)
-         / Atomic(m)
+         / Atomic(m, im)
 
 NewExpr(m :: Int) :: ()
-NewExpr <- K<'new'> AppType(m) Atomic(m)?
+NewExpr <- K<'new'> AppType(m) Atomic(m, m)?
 
-ArgExpr(m :: Int) :: ()
-ArgExpr <- AdjacentPrefixOp Atomic(m)
-         / Atomic(m)
+ArgExpr(m :: Int, im :: Int) :: ()
+ArgExpr <- AdjacentPrefixOp Atomic(m, im)
+         / Atomic(m, im)
 
 # A prefix operator that is followed by its operand without a space
 AdjacentPrefixOp <- ('-' !'>' / '+' / '%' '%'? / '&' '&'? / '!' !'=' / '~' '~'? '~'?) ![ \t\r\n]
 
 # Atomic expressions with the postfix forms. AtomCore does not read the space
 # after it, since f<int>, f(x) and xs[i] need the next token to be adjacent.
-Atomic(m :: Int) :: ()
-Atomic <- AtomCore PostFix(m)* Sp
+Atomic(m :: Int, im :: Int) :: ()
+Atomic <- AtomCore PostFix(m, im)* Sp
 
-PostFix(m :: Int) :: ()
+PostFix(m :: Int, im :: Int) :: ()
 PostFix <- TypeArgsAdj
          / '(' Sp ParenBody ')'
          / '[' Sp IndexArgs ']'
          / '.[' Sp IndexArgs ']'
-         / Sp Infix(m) '.' !'.' Sp DotTarget
-         / Sp Infix(m) '?' !OpChar Sp IdentText
+         / Sp Infix(im) '.' !'.' Sp DotTarget
+         / Sp Infix(im) '?' !OpChar Sp (IdentText / '(' Sp BlockAt(_col, _col + 1, _col + 1) ')')
 
 DotTarget <- IdentText TypeArgsAdj?
            / '(' Sp OpName Sp ')'
@@ -453,56 +462,58 @@ DotTarget <- IdentText TypeArgsAdj?
 
 IndexArgs <- IndexElem (',' Sp IndexElem)*
 
-IndexElem <- '..' Sp OrExpr(0)?
+IndexElem <- '..' Sp OrExpr(0, 0)?
            / '*' Sp
-           / '^'? Sp RangeExpr(0) ('..' Sp)?
+           / '^'? Sp RangeExpr(0, 0) ('..' Sp)?
 
 AtomCore <- '(' Sp ')'
           / '(*)'
+          / '(#' (!'#)' .)* '#)' Sp
           / '(' Sp OpName Sp ')'
           / ActivePatternName
-          / '(' Sp ConstraintTypars ':' !':' Sp '(' Sp K<'static'>? K<'member'> IdentOrOp ':' !':' Sp Type(0) ')' Sp TypedExpr(0)? ')'
+          / '(' Sp ConstraintTypars ':' !':' Sp '(' Sp K<'static'>? K<'member'> IdentOrOp ':' !':' Sp Type(0) ')' Sp TypedExpr(0, 0)? ')'
           / '(' Sp ParenBody ')'
           / '[|' Sp '|]'
-          / '[|' Sp BlockAt(_col) '|]'
+          / '[|' Sp BlockAt(_col, _col + 1, _col + 1) '|]'
           / '[' Sp ']'
-          / '[' Sp BlockAt(_col) ']'
+          / '[' Sp BlockAt(_col, _col + 1, _col + 1) ']'
           / '{|' Sp AnonRecordBody '|}'
           / '{' Sp BraceBody '}'
-          / 'begin' !IdChar Sp BlockAt(_col)? 'end' !IdChar
-          / '<@@' Sp BlockAt(_col) '@@>'
-          / '<@' Sp BlockAt(_col) '@>'
+          / 'begin' !IdChar Sp BlockAt(_col, _col + 1, _col + 1)? 'end' !IdChar
+          / '<@@' Sp BlockAt(_col, _col + 1, _col + 1) '@@>'
+          / '<@' Sp BlockAt(_col, _col + 1, _col + 1) '@>'
           / 'struct' !IdChar Sp '(' Sp ParenBody ')'
           / 'struct' !IdChar Sp '{|' Sp AnonRecordBody '|}'
           / Const
           / KeywordAtom
           / '?' IdentText
           / '^' IdentText
+          / Typar
           / IdentText
 
 KeywordAtom <- ('base' / 'global' / '_' / 'null' / 'true' / 'false') !IdChar
 
-ParenBody <- BlockAt(_col)
+ParenBody <- BlockAt(_col, _col + 1, 1)
            / ''
 
-AnonRecordBody <- AppExpr(0) K<'with'> RecordExprFieldsAt(_col)
+AnonRecordBody <- AppExpr(0, 0) K<'with'> RecordExprFieldsAt(_col)
                 / RecordExprFieldsAt(_col)
                 / ''
 
 BraceBody <- ObjectExpr
-           / K<'inherit'> AppType(0) Atomic(0)? (';' Sp)? RecordExprFieldsAt(_col)?
-           / AppExpr(0) K<'with'> RecordExprFieldsAt(_col)
+           / K<'inherit'> AppType(0) Atomic(0, 0)? (';' Sp)? RecordExprFieldsAt(_col)?
+           / AppExpr(0, 0) K<'with'> RecordExprFieldsAt(_col)
            / RecordExprFieldsAt(_col)
-           / BlockAt(_col)
+           / BlockAt(_col, _col + 1, _col + 1)
            / ''
 
 RecordExprFieldsAt(c :: Int) :: ()
 RecordExprFieldsAt <- RecordExprField (FieldSep(c) RecordExprField)* (';' Sp)?
 
-RecordExprField <- '...' Sp TypedExpr(0)
+RecordExprField <- '...' Sp TypedExpr(0, 0)
                 / LongIdent EqTok Sp ValueAt(_col)
 
-ObjectExpr <- K<'new'> AppType(0) Atomic(0)? (K<'as'> IdentTok)? (K<'with'> MembersAt(_col))? InterfaceImpl*
+ObjectExpr <- K<'new'> AppType(0) Atomic(0, 0)? (K<'as'> IdentTok)? (K<'with'> MembersAt(_col))? InterfaceImpl*
 
 InterfaceImpl <- K<'interface'> AppType(0) (K<'with'> MembersAt(_col))?
 
@@ -634,7 +645,7 @@ Const <- Number
        / InterpolatedString
        / StringLit
 
-SConst <- '-'? Const / ('null' / 'true' / 'false') !IdChar
+SConst <- [+\-]? Const / ('null' / 'true' / 'false') !IdChar
 
 Number <- ('0' [xX] [0-9a-fA-F_]+ / '0' [oO] [0-7_]+ / '0' [bB] [01_]+ / Decimal) [a-zA-Z]* !IdChar
 
@@ -671,7 +682,7 @@ VerbatimHole <- '{' !'{' Sp HoleBody '}'
 
 RegularHole <- '{' !'{' Sp HoleBody '}'
 
-HoleBody <- BlockAt(_col) HoleFormat?
+HoleBody <- BlockAt(_col, _col + 1, _col + 1) HoleFormat?
           / HoleFormat?
 
 HoleFormat <- ':' (!'}' ![\n"] .)*

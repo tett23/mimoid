@@ -1013,7 +1013,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/int/divmod" => |f, x| exact::divmod(f, a(x, 0), a(x, 1), Want::Both),
         "std/core/int/(~)" => |f, x| exact::neg(f, a(x, 0)),
         "std/core/int/is-odd" => |f, x| exact::is_odd(f, a(x, 0)),
-        "std/core/int/is-zero" => |_, x| exact::is_zero(a(x, 0)),
+        "std/core/int/is-zero" => |f, x| exact::is_zero(f, a(x, 0)),
         "std/core/int/abs" => |f, x| exact::abs(f, a(x, 0)),
         "std/core/int/pow" => |f, x| exact::pow(f, a(x, 0), a(x, 1)),
         "std/core/int/is-exp10" => |f, x| exact::trailing_decimal_zeros(f, a(x, 0)),

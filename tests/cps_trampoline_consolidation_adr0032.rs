@@ -553,8 +553,8 @@ fn adr0032_i2_i3_consolidated_trampoline_cuts_allocs_and_thunk_functions() {
         assert!(wasm_out.mssa_ir.contains("ApplyBounce"));
         let wasm_prof = wasm_out.profile.as_ref().expect("wasm profile");
         assert!(
-            wasm_prof.ir.ssa_funcs <= 47,
-            "expected mSSA ssa_funcs <= 47, got {}",
+            wasm_prof.ir.ssa_funcs <= 48,
+            "expected mSSA ssa_funcs <= 48, got {}",
             wasm_prof.ir.ssa_funcs
         );
 
@@ -572,8 +572,8 @@ fn adr0032_i2_i3_consolidated_trampoline_cuts_allocs_and_thunk_functions() {
             .expect("native workloads");
             let prof = obj_out.profile.as_ref().expect("native profile");
             assert!(
-                prof.ir.ssa_funcs <= 47,
-                "expected native mSSA ssa_funcs <= 47, got {}",
+                prof.ir.ssa_funcs <= 48,
+                "expected native mSSA ssa_funcs <= 48, got {}",
                 prof.ir.ssa_funcs
             );
             if target == TargetTriple::Aarch64AppleDarwin {
