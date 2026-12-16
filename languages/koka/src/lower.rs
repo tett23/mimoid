@@ -2904,11 +2904,6 @@ impl LowerCtx {
                 },
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
-                FrontendExpr::BigIntLit { .. } => {
-                    let tmp = self.fresh.fresh("_pat");
-                    big_guards.push((tmp.clone(), te.expr.clone()));
-                    Pat::Var(tmp)
-                }
                 _ => Pat::Wild,
             });
         }
