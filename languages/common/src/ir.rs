@@ -370,6 +370,7 @@ pub fn simple_fn(
         ret_type: FrontendValType::Unknown,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }
@@ -386,6 +387,7 @@ pub fn make_mimoid_entry(entry_fn: &str) -> FrontendFunc {
         ret_type: FrontendValType::Unknown,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: let_in("_entry_res", app(entry_fn, Vec::new()), int(0)),
     }

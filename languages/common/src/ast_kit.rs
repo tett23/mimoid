@@ -143,6 +143,18 @@ pub fn collect_free_vars(
                 collect_free_vars(rb, &b2, out);
             }
         }
+        FrontendExpr::RecordMake { fields, .. } => {
+            for (_, v) in fields {
+                collect_free_vars(v, bound, out);
+            }
+        }
+        FrontendExpr::RecordGet { record, .. } => {
+            collect_free_vars(record, bound, out);
+        }
+        FrontendExpr::RecordSet { record, value, .. } => {
+            collect_free_vars(record, bound, out);
+            collect_free_vars(value, bound, out);
+        }
     }
 }
 
