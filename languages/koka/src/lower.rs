@@ -819,6 +819,18 @@ impl LowerCtx {
                 found.insert(resolved_key(&r), (r, m.dotted()));
             }
         }
+        if found.is_empty() {
+            for inc in included_modules(&scope.env, &scope.imports) {
+                if ends_with(&inc)
+                    && let Some(r) = scope
+                        .env
+                        .lookup_public(&inc, base)
+                        .and_then(exported_to_resolved)
+                {
+                    found.insert(resolved_key(&r), (r, inc.dotted()));
+                }
+            }
+        }
         if found.len() > 1 {
             let mods: BTreeSet<String> = found.into_values().map(|(_, m)| m).collect();
             return Err(ambiguous_name(node, &mods.into_iter().collect::<Vec<_>>()));
@@ -894,6 +906,10 @@ impl LowerCtx {
             if let DefKind::Accessor { .. } = d.kind {
                 self.lower_def(&d, &d.sym)?;
             }
+        }
+        for c in ctor_decls(root) {
+            let (sym, _) = ctor_symbol(&module, &c.name);
+            self.lower_field_defaults(&c.fields, &sym)?;
         }
 
         if is_entry
@@ -1036,6 +1052,11 @@ impl LowerCtx {
             .and_then(|f| f.child_rule("Parameters"))
             .map(|p| p.child_rules("Parameter"))
             .unwrap_or_default();
+        self.lower_field_defaults(&params, sym)
+    }
+
+    /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076).
+    fn lower_field_defaults(&mut self, params: &[&CstNode], sym: &str) -> Result<(), String> {
         for (p, par) in params.iter().enumerate() {
             if let Some(de) = par.find_first("DefaultExpr")
                 && let Some(e) = de.child_rule("Expr")
@@ -2143,6 +2164,29 @@ impl LowerCtx {
         Ok(out)
     }
 
+    fn build_plan_call_args(
+        &mut self,
+        node: &CstNode,
+        sym: &str,
+        plan_args: &[Arg],
+        args: Vec<TypedExpr>,
+        env: &BTreeMap<String, Binding>,
+    ) -> Result<Vec<FrontendExpr>, String> {
+        let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
+        let mut out = Vec::with_capacity(plan_args.len());
+        for a in plan_args {
+            out.push(match a {
+                Arg::Given(i) => given
+                    .get_mut(*i)
+                    .and_then(Option::take)
+                    .unwrap_or_else(unit),
+                Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
+                Arg::Default(p) => app(default_symbol(sym, *p), Vec::new()),
+            });
+        }
+        Ok(out)
+    }
+
     fn lower_koka_call(
         &mut self,
         node: &CstNode,
@@ -2157,20 +2201,15 @@ impl LowerCtx {
             ret,
         }) = self.plans.get(&typeck::key(node)).cloned()
         {
-            self.check_extern(node, &sym)?;
-            let mut given: Vec<Option<FrontendExpr>> =
-                args.into_iter().map(|a| Some(a.expr)).collect();
-            let mut out = Vec::with_capacity(plan_args.len());
-            for a in &plan_args {
-                out.push(match a {
-                    Arg::Given(i) => given
-                        .get_mut(*i)
-                        .and_then(Option::take)
-                        .unwrap_or_else(unit),
-                    Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
-                    Arg::Default(p) => app(default_symbol(&sym, *p), Vec::new()),
-                });
+            if let Ok(Resolved::Ctor {
+                sym: ctor_sym, tag, ..
+            }) = self.resolve(node, raw, env)
+            {
+                let out = self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env)?;
+                return Ok(TypedExpr::scalar(make_con(tag, ctor_sym, out)));
             }
+            self.check_extern(node, &sym)?;
+            let out = self.build_plan_call_args(node, &sym, &plan_args, args, env)?;
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
             return Ok(typed_by(app(sym, out), &ret, fallback_float));
         }
@@ -2918,6 +2957,30 @@ fn bind_param(env: &mut BTreeMap<String, Binding>, name: String, implicit: bool,
         env.insert(format!("?{name}"), b.clone());
     }
     env.insert(name, b);
+}
+
+pub(crate) fn included_modules(env: &NameEnv, imports: &[Import]) -> Vec<ModulePath> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<ModulePath> = imports
+        .iter()
+        .filter(|i| !i.skipped)
+        .map(|i| i.module.clone())
+        .collect();
+    let mut out = Vec::new();
+    while let Some(m) = stack.pop() {
+        if !seen.insert(m.clone()) {
+            continue;
+        }
+        if let Some(entry) = env.modules.get(&m) {
+            for inc in &entry.includes {
+                if !seen.contains(inc) {
+                    out.push(inc.clone());
+                    stack.push(inc.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {

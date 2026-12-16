@@ -16,8 +16,8 @@
 
 use crate::lower::{
     CtorDecl, DefKind, Scope, ambiguous_name, collect_stmt_seqs, ctor_decls, ctor_symbol,
-    field_name, find_token_kind, group_suffixes, is_stdlib_module, op_key, op_of_key, op_prec,
-    split_qualified, top_decls, top_defs,
+    field_name, find_token_kind, group_suffixes, included_modules, is_stdlib_module, op_key,
+    op_of_key, op_prec, split_qualified, top_decls, top_defs,
 };
 use mimoid_lang_common::ast_kit::fold_infix;
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind};
@@ -109,7 +109,7 @@ struct Cand {
 enum Found {
     Local(Ty),
     Funcs(Vec<Cand>),
-    Ctor(Ty),
+    Ctor(String, Ty),
     Other,
 }
 
@@ -339,7 +339,12 @@ fn implicit_param(name: &str, t: Ty) -> Ty {
     Ty::app(Ty::Con(format!("?{name}")), t)
 }
 
-/// A parameter with a default value: `=name` applied to its type (ADR 0058).
+/// A required named parameter: `?:name` applied to its type (ADR 0076).
+fn named_param(name: &str, t: Ty) -> Ty {
+    Ty::app(Ty::Con(format!("?:{name}")), t)
+}
+
+/// A parameter with a default value: `?=name` applied to its type (ADR 0058).
 fn optional_param(name: &str, t: Ty) -> Ty {
     Ty::app(Ty::Con(format!("?={name}")), t)
 }
@@ -350,19 +355,27 @@ fn param_ty(p: &ParamInfo, t: Ty) -> Ty {
         implicit_param(&p.name, t)
     } else if p.optional {
         optional_param(&p.name, t)
+    } else if !p.name.is_empty() && p.name != "_" {
+        named_param(&p.name, t)
     } else {
         t
     }
 }
 
-/// Whether a parameter of a function type is implicit (named, but not optional).
+/// Whether a parameter of a function type is implicit (named, not optional or plain named).
 pub(crate) fn is_implicit(name: &Option<String>) -> bool {
-    name.as_deref().is_some_and(|n| !n.starts_with('='))
+    name.as_deref()
+        .is_some_and(|n| !n.starts_with(['=', ':']))
 }
 
 /// Whether a parameter of a function type has a default value.
 pub(crate) fn is_optional(name: &Option<String>) -> bool {
     name.as_deref().is_some_and(|n| n.starts_with('='))
+}
+
+fn param_raw_name(name: &Option<String>) -> Option<&str> {
+    name.as_deref()
+        .map(|n| n.strip_prefix(['=', ':']).unwrap_or(n))
 }
 
 /// The parameters (with the name of each implicit one) and the result of a function type.
@@ -385,12 +398,12 @@ fn split_fun(t: &Ty) -> Option<(Vec<Param>, Ty)> {
     Some((params, args[n].clone()))
 }
 
-/// The function type of the explicit parameters only.
+/// The function type of the required explicit parameters only, without name markers.
 fn explicit_fun(params: &[Param], ret: &Ty) -> Ty {
     fun_ty(
         params
             .iter()
-            .filter(|(n, _)| n.is_none())
+            .filter(|(n, _)| !is_implicit(n) && !is_optional(n))
             .map(|(_, t)| t.clone())
             .collect(),
         ret.clone(),
@@ -426,7 +439,7 @@ pub(crate) fn show_ty(t: &Ty) -> String {
         let ps: Vec<String> = params
             .iter()
             .map(|(n, p)| match n {
-                Some(n) if is_optional(&Some(n.clone())) => {
+                Some(n) if n.starts_with(['=', ':']) => {
                     format!("{} : {}", &n[1..], show_ty(p))
                 }
                 Some(n) => format!("?{n} : {}", show_ty(p)),
@@ -687,7 +700,21 @@ fn ctor_types(root: &CstNode) -> BTreeMap<String, Ty> {
         let fields: Vec<Ty> = c
             .fields
             .iter()
-            .map(|f| bind_type_vars(&field_type(f), &c.type_params))
+            .map(|f| {
+                let ft = bind_type_vars(&field_type(f), &c.type_params);
+                let name = f
+                    .child_rule("ParamType")
+                    .and_then(|pt| pt.child_rule("ParamId"))
+                    .map(|id| id.collect_text().trim().to_owned())
+                    .unwrap_or_default();
+                let info = ParamInfo {
+                    name,
+                    implicit: false,
+                    annot: None,
+                    optional: f.child_rule("DefaultExpr").is_some(),
+                };
+                param_ty(&info, ft)
+            })
             .collect();
         let t = if fields.is_empty() {
             result
@@ -1365,6 +1392,16 @@ impl<'a> Checker<'a> {
         let ret = match split_fun(t) {
             Some((ps, ret)) if ps.len() == params.len() => {
                 let tys: Vec<Ty> = ps.into_iter().map(|(_, pt)| pt).collect();
+                if let Some(ps_node) = params_node {
+                    for (par, pt) in ps_node.child_rules("Parameter").into_iter().zip(&tys) {
+                        if let Some(de) = par.find_first("DefaultExpr")
+                            && let Some(e) = de.child_rule("Expr")
+                        {
+                            let dt = self.expr(e, &Env::new(), Some(pt));
+                            let _ = self.try_unify(&dt, pt);
+                        }
+                    }
+                }
                 self.bind_params_in(params_node, &params, &tys, &mut env);
                 ret
             }
@@ -1463,8 +1500,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type of a constructor of an imported module, or of a builtin constructor.
-    fn imported_ctor_type(&self, raw: &str) -> Option<Ty> {
+    /// The symbol and type of a constructor of an imported module, or of a builtin constructor.
+    fn imported_ctor_type(&self, raw: &str) -> Option<(String, Ty)> {
         // `a/T`: the constructor `T` of the imports whose path ends with `a`.
         let (qual, base) = match split_qualified(raw) {
             Some((q, b)) => (Some(ModulePath::from_dotted(q)), b),
@@ -1473,7 +1510,7 @@ impl<'a> Checker<'a> {
         if qual.is_some()
             && let Some(t) = self.ctors.get(base)
         {
-            return Some(t.clone());
+            return Some((ctor_symbol(&self.scope.module, base).0, t.clone()));
         }
         let raw = base;
         for imp in self.scope.imports.iter().filter(|i| !i.skipped) {
@@ -1491,10 +1528,10 @@ impl<'a> Checker<'a> {
                     .and_then(|t| Ty::decode(&t.symbol))
                     .map(|t| self.expand_type_at(&t, 0, self.bodies).unwrap_or(t))
             {
-                return Some(t);
+                return Some((n.symbol.clone(), t));
             }
         }
-        builtin_ctor_type(raw)
+        builtin_ctor_type(raw).map(|t| (raw.to_owned(), t))
     }
 
     fn env_cands(&self, raw: &str, env: &Env, qualified: bool) -> Vec<Cand> {
@@ -1549,12 +1586,12 @@ impl<'a> Checker<'a> {
                 && funcs.iter().all(|c| c.in_env)
                 && let Some(t) = self.ctors.get(raw)
             {
-                return Found::Ctor(t.clone());
+                return Found::Ctor(ctor_symbol(&scope.module, raw).0, t.clone());
             }
             return Found::Funcs(funcs);
         }
         if let Some(t) = self.ctors.get(raw) {
-            return Found::Ctor(t.clone());
+            return Found::Ctor(ctor_symbol(&scope.module, raw).0, t.clone());
         }
         if self.effect_ops.contains(raw) || scope.env.lookup(&scope.module, raw).is_some() {
             return Found::Other;
@@ -1565,8 +1602,8 @@ impl<'a> Checker<'a> {
         if !funcs.is_empty() {
             return Found::Funcs(funcs);
         }
-        if let Some(t) = self.imported_ctor_type(raw) {
-            return Found::Ctor(t);
+        if let Some((sym, t)) = self.imported_ctor_type(raw) {
+            return Found::Ctor(sym, t);
         }
         Found::Other
     }
@@ -1613,7 +1650,18 @@ impl<'a> Checker<'a> {
             self.module_funcs(&imp.module, raw, true, &mut funcs);
         }
         if funcs.is_empty() {
-            Found::Other
+            for inc in included_modules(&scope.env, &scope.imports) {
+                if ends_with(&inc) {
+                    self.module_funcs(&inc, base, true, &mut funcs);
+                }
+            }
+        }
+        if funcs.is_empty() {
+            if let Some((sym, t)) = self.imported_ctor_type(raw) {
+                Found::Ctor(sym, t)
+            } else {
+                Found::Other
+            }
         } else {
             Found::Funcs(funcs)
         }
@@ -1650,35 +1698,124 @@ impl<'a> Checker<'a> {
 
     /// A call of `raw` at `node` with the argument types `args` (and the name of each named
     /// implicit argument `?name = e`).
-    fn call(
+    fn call<'n>(
         &mut self,
-        node: &CstNode,
+        node: &'n CstNode,
         raw: &str,
         args: Vec<Param>,
         expected: Option<&Ty>,
         env: &Env,
-        pending: &mut Vec<Pending<'_>>,
+        pending: &mut Vec<Pending<'n>>,
     ) -> Ty {
         match self.resolve(raw, env) {
             Found::Local(t) => {
                 let r = self.s.fresh();
+                let target = if args.iter().all(|(n, _)| n.is_none()) {
+                    split_fun(&t)
+                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                        .unwrap_or(t)
+                } else {
+                    t
+                };
                 let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                self.unify_or_fail(&t, &ft);
+                self.unify_or_fail(&target, &ft);
                 r
             }
-            Found::Ctor(t) => {
-                let t = instantiate(&t, &mut self.s);
-                if args.is_empty() {
-                    return t;
-                }
-                let r = self.s.fresh();
-                let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                self.unify_or_fail(&t, &ft);
-                r
-            }
+            Found::Ctor(sym, t) => self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending),
             Found::Other => Ty::Undetermined,
             Found::Funcs(cands) => self.select_call((node, raw), &cands, &args, expected, env, pending),
         }
+    }
+
+    fn call_ctor<'n>(
+        &mut self,
+        (node, raw, sym): (&'n CstNode, &str, &str),
+        t: &Ty,
+        args: &[Param],
+        expected: Option<&Ty>,
+        env: &Env,
+        pending: &mut Vec<Pending<'n>>,
+    ) -> Ty {
+        let t = instantiate(t, &mut self.s);
+        let Some((params, ret)) = split_fun(&t) else {
+            if !args.is_empty() {
+                let want = fun_ty(
+                    args.iter().map(|(_, at)| at.clone()).collect(),
+                    expected.cloned().unwrap_or(Ty::Undetermined),
+                );
+                self.no_overload(node, raw, &want);
+                return Ty::Undetermined;
+            }
+            if let Some(e) = expected {
+                self.try_unify(&t, e);
+            }
+            return t;
+        };
+        let Some(slots) = assign_args(&params, args) else {
+            let want = fun_ty(
+                args.iter().map(|(_, at)| at.clone()).collect(),
+                expected.cloned().unwrap_or(Ty::Undetermined),
+            );
+            self.no_overload(node, raw, &want);
+            return Ty::Undetermined;
+        };
+        for (slot, (_, pt)) in slots.iter().zip(&params) {
+            if let Slot::Given(i) = slot {
+                self.unify_or_fail(pt, &args[*i].1);
+            }
+        }
+        if let Some(e) = expected {
+            self.unify_or_fail(&ret, e);
+        }
+        let Some(plan_args) = self.build_plan_args(node, &slots, env, pending) else {
+            return Ty::Undetermined;
+        };
+        self.plans.insert(
+            key(node),
+            Plan::Call {
+                sym: sym.to_owned(),
+                args: plan_args,
+                ret: ret.clone(),
+            },
+        );
+        ret
+    }
+
+    fn build_plan_args<'n>(
+        &mut self,
+        node: &'n CstNode,
+        slots: &[Slot],
+        env: &Env,
+        pending: &mut Vec<Pending<'n>>,
+    ) -> Option<Vec<Arg>> {
+        let defer = !self.trial
+            && pending
+                .iter()
+                .any(|p| matches!(p.kind, PendingKind::LambdaOrBlock(..)));
+        let mut out = Vec::with_capacity(slots.len());
+        for (idx, slot) in slots.iter().enumerate() {
+            out.push(match slot {
+                Slot::Given(i) => Arg::Given(*i),
+                Slot::Implicit(name, t) => {
+                    if defer {
+                        pending.push(Pending {
+                            kind: PendingKind::CallImplicit {
+                                node,
+                                arg_idx: idx,
+                                name: name.clone(),
+                            },
+                            ret: t.clone(),
+                            env: env.clone(),
+                        });
+                        Arg::Implicit(ImplicitVal::Unit)
+                    } else {
+                        Arg::Implicit(self.implicit(node, name, t, env, 1)?)
+                    }
+                }
+                Slot::Default(p) => Arg::Default(*p),
+            });
+        }
+        Some(out)
     }
 
     /// Unify, keeping the substitution unchanged when the types do not unify.
@@ -1692,14 +1829,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn select_call(
+    fn select_call<'n>(
         &mut self,
-        (node, raw): (&CstNode, &str),
+        (node, raw): (&'n CstNode, &str),
         cands: &[Cand],
         args: &[Param],
         expected: Option<&Ty>,
         env: &Env,
-        pending: &[Pending<'_>],
+        pending: &mut Vec<Pending<'n>>,
     ) -> Ty {
         let mut fits: Vec<(&Cand, Subst, Vec<Slot>, Ty)> = Vec::new();
         for c in cands {
@@ -1786,17 +1923,9 @@ impl<'a> Checker<'a> {
                         .insert(key(node), Plan::Value(ImplicitVal::Local(c.name.clone())));
                     return ret;
                 }
-                let mut out = Vec::with_capacity(slots.len());
-                for slot in slots {
-                    out.push(match slot {
-                        Slot::Given(i) => Arg::Given(i),
-                        Slot::Implicit(name, t) => match self.implicit(node, &name, &t, env, 1) {
-                            Some(v) => Arg::Implicit(v),
-                            None => return Ty::Undetermined,
-                        },
-                        Slot::Default(p) => Arg::Default(p),
-                    });
-                }
+                let Some(out) = self.build_plan_args(node, &slots, env, pending) else {
+                    return Ty::Undetermined;
+                };
                 self.plans.insert(
                     key(node),
                     Plan::Call {
@@ -1859,7 +1988,10 @@ impl<'a> Checker<'a> {
     ) -> Option<ImplicitVal> {
         match self.resolve(name, env) {
             Found::Local(t) => {
-                if self.try_unify(&t, want) {
+                let sig = split_fun(&t)
+                    .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                    .unwrap_or(t);
+                if self.try_unify(&sig, want) {
                     Some(ImplicitVal::Local(name.to_owned()))
                 } else {
                     self.no_overload(node, name, want);
@@ -1888,7 +2020,9 @@ impl<'a> Checker<'a> {
                     };
                     if unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
                         fits.push((c, s, params, false));
-                    } else if params.iter().all(|(n, _)| n.is_some())
+                    } else if params
+                        .iter()
+                        .all(|(n, _)| is_implicit(n) || is_optional(n))
                         && unify(&mut s, &ret, want).is_ok()
                     {
                         fits.push((c, s, params, true));
@@ -1917,14 +2051,14 @@ impl<'a> Checker<'a> {
                         let mut i = 0;
                         for (p, (pn, pt)) in params.into_iter().enumerate() {
                             match pn {
-                                None => {
-                                    args.push(Arg::Given(i));
-                                    i += 1;
-                                }
                                 Some(n) if n.starts_with('=') => args.push(Arg::Default(p)),
-                                Some(n) => {
+                                Some(n) if !n.starts_with(':') => {
                                     let v = self.implicit(node, &n, &pt, env, depth + 1)?;
                                     args.push(Arg::Implicit(v));
+                                }
+                                _ => {
+                                    args.push(Arg::Given(i));
+                                    i += 1;
                                 }
                             }
                         }
@@ -1942,7 +2076,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Found::Ctor(_) | Found::Other => {
+            Found::Ctor(..) | Found::Other => {
                 self.no_overload(node, name, want);
                 None
             }
@@ -2406,7 +2540,7 @@ impl<'a> Checker<'a> {
             let saved_q = std::mem::replace(&mut self.quiet, true);
             let saved_plans = self.plans.clone();
             let saved_s = self.s.clone();
-            self.select_call((op_node, "unsafe-assign/@index"), &unsafe_cands, &args, None, env, &[]);
+            self.select_call((op_node, "unsafe-assign/@index"), &unsafe_cands, &args, None, env, &mut Vec::new());
             self.quiet = saved_q;
             if self.plans.contains_key(&key(op_node)) {
                 return;
@@ -2434,9 +2568,12 @@ impl<'a> Checker<'a> {
             let name = format!("({op})");
             match self.resolve(&name, env) {
                 Found::Local(t) => {
+                    let sig = split_fun(&t)
+                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                        .unwrap_or(t);
                     let ret = self.s.fresh();
                     let ft = fun_ty(vec![l, r], ret.clone());
-                    self.unify_or_fail(&t, &ft);
+                    self.unify_or_fail(&sig, &ft);
                     self.plans
                         .insert(key(node), Plan::Value(ImplicitVal::Local(name)));
                     return ret;
@@ -2448,7 +2585,7 @@ impl<'a> Checker<'a> {
                         &[(None, l), (None, r)],
                         None,
                         env,
-                        &[],
+                        &mut Vec::new(),
                     );
                 }
                 Found::Funcs(cands) if cands.iter().any(|c| c.in_env) => {
@@ -2460,7 +2597,7 @@ impl<'a> Checker<'a> {
                         &[(None, l.clone()), (None, r.clone())],
                         None,
                         env,
-                        &[],
+                        &mut Vec::new(),
                     );
                     self.quiet = quiet;
                     if self.plans.contains_key(&key(node)) {
@@ -2511,8 +2648,7 @@ impl<'a> Checker<'a> {
             if let Some(e) = arg.child_rule("Expr") {
                 let name = arg
                     .child_rule("IdCon")
-                    .map(|n| n.collect_text().trim().to_owned())
-                    .and_then(|n| n.strip_prefix('?').map(str::to_owned));
+                    .map(|n| n.collect_text().trim().to_owned());
                 let t = self.arg_expr(e, env, pending);
                 out.push((name, t));
             } else if let Some(e) = arg.child_rule("AExpr").and_then(|ae| ae.child_rule("Expr")) {
@@ -2611,6 +2747,19 @@ impl<'a> Checker<'a> {
                         self.plans.insert(key(ic), Plan::Value(v));
                     }
                 }
+                PendingKind::CallImplicit {
+                    node,
+                    arg_idx,
+                    name,
+                } => {
+                    let want = self.s.apply(&p.ret);
+                    if let Some(v) = self.implicit(node, &name, &want, &p.env, 1)
+                        && let Some(Plan::Call { args, .. }) = self.plans.get_mut(&key(node))
+                        && let Some(slot) = args.get_mut(arg_idx)
+                    {
+                        *slot = Arg::Implicit(v);
+                    }
+                }
             }
         }
     }
@@ -2702,8 +2851,15 @@ impl<'a> Checker<'a> {
                     let mut args = self.args(st.node, env, &mut pending);
                     args.extend(self.trailing(&st.trailing, env, &mut pending));
                     let r = self.s.fresh();
+                    let callee = if args.iter().all(|(n, _)| n.is_none()) {
+                        split_fun(&self.s.apply(&cur))
+                            .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                            .unwrap_or(cur)
+                    } else {
+                        cur
+                    };
                     let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                    cur = if self.unify_or_fail(&cur, &ft) {
+                    cur = if self.unify_or_fail(&callee, &ft) {
                         r
                     } else {
                         Ty::Undetermined
@@ -2809,16 +2965,23 @@ impl<'a> Checker<'a> {
                         self.plans.insert(key(ic), Plan::Deref);
                         args[1].clone()
                     } else {
-                        t
+                        split_fun(&ta)
+                            .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                            .unwrap_or(t)
                     }
                 }
-                Found::Ctor(t) => instantiate(&t, &mut self.s),
+                Found::Ctor(_, t) => {
+                    let t = instantiate(&t, &mut self.s);
+                    split_fun(&t)
+                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                        .unwrap_or(t)
+                }
                 Found::Other => Ty::Undetermined,
                 Found::Funcs(cands) => {
                     // A name whose every definition takes arguments is a function value;
                     // otherwise the lowering calls it with no arguments.
                     if !cands.iter().all(|c| takes_args(c) || c.in_env) {
-                        return self.select_call((ic, &raw), &cands, &[], exp, env, &[]);
+                        return self.select_call((ic, &raw), &cands, &[], exp, env, &mut Vec::new());
                     }
                     let want = exp.cloned().unwrap_or_else(|| self.s.fresh());
                     match self.function_value(ic, &raw, &want, env, 1) {
@@ -2858,7 +3021,7 @@ impl<'a> Checker<'a> {
                 .ctors
                 .get(&tok.text)
                 .cloned()
-                .or_else(|| self.imported_ctor_type(&tok.text));
+                .or_else(|| self.imported_ctor_type(&tok.text).map(|(_, t)| t));
             let fields = match ct.map(|ct| instantiate(&ct, &mut self.s)) {
                 Some(ct) => match split_fun(&ct) {
                     Some((ps, ret)) if ps.len() == nps.len() => {
@@ -2919,7 +3082,15 @@ impl<'a> Checker<'a> {
 #[derive(Clone)]
 enum PendingKind<'n> {
     LambdaOrBlock(&'n CstNode, Vec<(ParamInfo, Ty)>),
-    FuncVal { ic: &'n CstNode, raw: String },
+    FuncVal {
+        ic: &'n CstNode,
+        raw: String,
+    },
+    CallImplicit {
+        node: &'n CstNode,
+        arg_idx: usize,
+        name: String,
+    },
 }
 
 /// A function argument whose checking is deferred until the call selects its callee.
@@ -2933,7 +3104,7 @@ struct Pending<'n> {
 fn takes_args(c: &Cand) -> bool {
     c.ty.as_ref()
         .and_then(split_fun)
-        .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| n.is_none()))
+        .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| !is_implicit(n)))
 }
 
 fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
@@ -2974,7 +3145,20 @@ fn assign_args(params: &[Param], args: &[Param]) -> Option<Vec<Slot>> {
     for (i, (name, _)) in args.iter().enumerate() {
         match name {
             Some(n) => {
-                let p = params.iter().position(|(pn, _)| pn.as_deref() == Some(n))?;
+                let p = if let Some(imp) = n.strip_prefix('?') {
+                    params
+                        .iter()
+                        .position(|(pn, _)| is_implicit(pn) && param_raw_name(pn) == Some(imp))?
+                } else {
+                    params
+                        .iter()
+                        .position(|(pn, _)| !is_implicit(pn) && param_raw_name(pn) == Some(n))
+                        .or_else(|| {
+                            params
+                                .iter()
+                                .position(|(pn, _)| param_raw_name(pn) == Some(n))
+                        })?
+                };
                 if slots[p].is_some() {
                     return None;
                 }

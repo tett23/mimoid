@@ -1,6 +1,6 @@
 # ADR 0076: Koka の名前付き引数、既定値および構築子への引数適用
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
