@@ -190,6 +190,7 @@ CLI は、構文エラーなど `compile_source` が返す他のエラーにも 
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
+Koka では標準ライブラリを除き、親ディレクトリを持つファイルで宣言した名前がファイルパスの末尾と一致してそれより短いとき、パス成分列を正規モジュールパスとして衝突を防ぎ、`import` と `pub import` の末尾一致では共通ディレクトリが最長の最寄り候補を選ぶ（[ADR 0075](adr/0075-koka-short-module-headers-and-path-resolution.md)）。
 関数と構築子の記号はモジュールの名前で修飾し、ラムダなど下ろしが作る名前は `<モジュール>__f<入力の番号>__<名前>` の形にする。
 構築子のタグは修飾した名前から作り、組み込みの構築子（`None`、`Some`、`Just`、`Nil` など）のタグは変えない。
 CLI は、全ての入力を構文解析し、各ファイルの公開の名前を集めて表を作ってから、各ファイルを下ろす。
@@ -211,8 +212,13 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 上の順で同じモジュールに候補があっても、どれも合わなければ、`import` したモジュールの候補からも選ぶ。
 `default/` の修飾子を持つ定義（`default/show/println`）は、ほかに合う候補が無いときだけ選ぶ。
 既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
+`name = expr` の名前付き引数は `?name` と同様に通常の仮引数と既定値付き仮引数およびデータ構築子にも使え、名前付き引数を先に割り当ててから残りの位置引数を割り当て、省略した既定値フィールドも構築子の既定値関数から補う（[ADR 0076](adr/0076-koka-named-and-default-arguments.md)）。
 関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
 `int`、`float64`、`bool`、`char` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
+`e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。
+`pub alias` 宣言は `%alias:` として `NameEnv` へ書き出し、型検査器は同じモジュールと読み込み先の型エイリアスを上限 32 段まで展開して単一化し、循環時は `cyclic type alias` のエラーにする（[ADR 0074](adr/0074-koka-type-alias-expansion.md)）。
 
 Koka のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ koka-lang/koka `6ae3355` の `lib/std` のソース（`languages/koka/lib/`、Apache License 2.0、`NOTICE`）から下ろす（[ADR 0058](adr/0058-koka-standard-library-from-source-and-top-level-values.md)）。
 埋め込むのは `std/core`、`std/num`、`std/os`、`std/data`、`std/time`（構文解析できない `timezone` と `ut1` を除く）と `std/text/parse` である。
@@ -221,6 +227,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `pub import` は持ち込んだモジュールの公開の名前を再び公開し、その名前は [ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の多重定義の候補になる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `struct` は頭を大文字にした名前の構築子（`yield-context` は `YieldContext`）を定義し、構築子が一つの型の名前の付いたフィールドは `<型>/<フィールド>` の取り出しの関数になる。
+複数の構築子を持つ `type` では、同じ名前の明示定義が無ければ各構築子に判定関数 `is-<先頭小文字化名>`（`Nil` に `is-nil` など）を自動生成する（[ADR 0078](adr/0078-koka-constructor-tester-predicates.md)）。
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
@@ -347,6 +354,7 @@ F#、Idris 2、Koka、Scala 3 の文法は、ライブラリの検査で構文�
 - Idris 2: `let` で束縛する局所の関数の節は、`let` の列より右の `where` のブロックを持ってよい（`do` の中と、`let ... in` の両方）。
 - Koka: `with override<...>` は、効果の注釈を持つハンドラーとして読む。
 - Koka: 字下げを戻した行から始まる `fn(...)` は、直前の呼び出しの後置のラムダとして読む。その行は、`fn` と同じ列の `}` か、`fn` より浅い行で閉じる（`std/time/timezone.kk` の `(try ... fn(exn) ... })`）。
+- Koka: 字下げで開いた暗黙ブロックは、同じ行または深い列に明示の `}`（`fn` と同じ列の閉じ `}` は除く）が現れたときにも閉じる（`std/time/ut1.kk` の `once` ブロックなど、[ADR 0077](adr/0077-koka-explicit-close-brace-for-implicit-blocks.md)）。
 - Scala 3: 型の位置の `A with B` を、`A & B` と同じ段の複合型として読む。下ろしは、`&` と同じく型を使わない。
 - Scala 3: 括弧の中では、改行の後の `(...)` と `{...}` を、直前の式に続く引数の並びとして読む。
 

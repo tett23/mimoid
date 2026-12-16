@@ -5,6 +5,7 @@
 //! `compile_source` call, so that a reference resolves against the definitions of all inputs.
 
 use crate::ir::clean_sym;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The full name of a module: dot-separated components. Empty is the root.
@@ -104,6 +105,8 @@ pub struct ModuleEntry {
     pub type_infos: BTreeMap<String, TypeMemberExport>,
     /// Return type names of exported functions/values (`fn_sym -> type_name`) (ADR 0080).
     pub ret_types: BTreeMap<String, String>,
+    /// Koka `pub import`: unresolved `includes` resolve by unique path-suffix match (ADR 0075).
+    pub suffix_includes: bool,
 }
 
 impl ModuleEntry {
@@ -119,6 +122,7 @@ impl ModuleEntry {
             literals: BTreeMap::new(),
             type_infos: BTreeMap::new(),
             ret_types: BTreeMap::new(),
+            suffix_includes: false,
         }
     }
 }
@@ -197,10 +201,11 @@ impl NameEnv {
                         }
                     }
                 }
+                entry.suffix_includes |= m.suffix_includes;
                 *sources += 1;
             }
         }
-        let raw: BTreeMap<ModulePath, ModuleEntry> = raw
+        let mut raw: BTreeMap<ModulePath, ModuleEntry> = raw
             .into_iter()
             .map(|(path, (mut entry, sources))| {
                 entry
@@ -219,6 +224,19 @@ impl NameEnv {
                 (path, entry)
             })
             .collect();
+        let keys: Vec<ModulePath> = raw.keys().cloned().collect();
+        for (path, entry) in &mut raw {
+            if !entry.suffix_includes {
+                continue;
+            }
+            for inc in &mut entry.includes {
+                if !keys.contains(inc)
+                    && let Some(resolved) = resolve_in_keys(&keys, path, inc)
+                {
+                    *inc = resolved;
+                }
+            }
+        }
         let modules = raw
             .keys()
             .map(|path| {
@@ -242,6 +260,18 @@ impl NameEnv {
     #[must_use]
     pub fn names(&self, path: &ModulePath) -> Option<&[ExportedName]> {
         self.modules.get(path).map(|e| e.names.as_slice())
+    }
+
+    /// Resolve `target` from inside `from`: exact match first, otherwise the unique candidate
+    /// whose trailing components match `target` with the longest common directory prefix and
+    /// shortest total path (ADR 0075).
+    #[must_use]
+    pub fn resolve_suffix(&self, from: &ModulePath, target: &ModulePath) -> Option<ModulePath> {
+        if self.has_module(target) {
+            return Some(target.clone());
+        }
+        let keys: Vec<ModulePath> = self.modules.keys().cloned().collect();
+        resolve_in_keys(&keys, from, target)
     }
 
     /// Every name of `path`, public or not (for references from the same module).
@@ -385,6 +415,61 @@ fn expand_includes(
 
 fn is_constructor(n: &ExportedName) -> bool {
     matches!(n.kind, NameKind::Constructor { .. })
+}
+
+fn dir_components(p: &ModulePath) -> &[String] {
+    if p.0.len() > 1 {
+        &p.0[..p.0.len() - 1]
+    } else {
+        &[]
+    }
+}
+
+fn common_prefix_len(a: &[String], b: &[String]) -> usize {
+    a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count()
+}
+
+fn resolve_in_keys(
+    keys: &[ModulePath],
+    from: &ModulePath,
+    target: &ModulePath,
+) -> Option<ModulePath> {
+    if target.0.is_empty() {
+        return None;
+    }
+    if keys.contains(target) {
+        return Some(target.clone());
+    }
+    let from_dir = dir_components(from);
+    let mut best_score: Option<(usize, Reverse<usize>)> = None;
+    let mut best_key: Option<&ModulePath> = None;
+    let mut tied = false;
+    for k in keys {
+        if k.0.len() < target.0.len() || !k.0.ends_with(&target.0) {
+            continue;
+        }
+        let score = (
+            common_prefix_len(from_dir, dir_components(k)),
+            Reverse(k.0.len()),
+        );
+        match best_score {
+            None => {
+                best_score = Some(score);
+                best_key = Some(k);
+                tied = false;
+            }
+            Some(s) if score > s => {
+                best_score = Some(score);
+                best_key = Some(k);
+                tied = false;
+            }
+            Some(s) if score == s => {
+                tied = true;
+            }
+            _ => {}
+        }
+    }
+    if tied { None } else { best_key.cloned() }
 }
 
 /// The symbol of a top-level function or constructor: the module path and the name joined

@@ -100,10 +100,13 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst)
 }
 
-/// The full module name (ADR 0052): the `module` header (`std/core/list` is
-/// `std.core.list`), or the file stem when the file has no header.
+/// The full module name (ADR 0052, ADR 0075): when an input has directories and its declared
+/// header (or file stem) is a strict suffix of its file path, use the path components so
+/// package-relative imports and identically named short headers in separate directories never
+/// collide; standard-library modules and header overrides without matching dirs stay unchanged.
 fn module_path(path: &Path, root: &CstNode) -> ModulePath {
-    root.child_rule("ModuleHead")
+    let declared = root
+        .child_rule("ModuleHead")
         .and_then(|mh| mh.child_rule("ModulePathTok"))
         .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
         .unwrap_or_else(|| {
@@ -113,7 +116,32 @@ fn module_path(path: &Path, root: &CstNode) -> ModulePath {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             )
+        });
+    if is_stdlib_module(&declared) {
+        return declared;
+    }
+    let parts = file_module_parts(path);
+    if parts.len() > 1 && parts.len() > declared.0.len() && parts.ends_with(&declared.0) {
+        ModulePath(parts)
+    } else {
+        declared
+    }
+}
+
+fn file_module_parts(path: &Path) -> Vec<String> {
+    let mut parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
         })
+        .collect();
+    if let Some(last) = parts.last_mut()
+        && let Some(stem) = Path::new(last.as_str()).file_stem()
+    {
+        *last = stem.to_string_lossy().into_owned();
+    }
+    parts.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
 /// `pub` and `public` export a declaration; no visibility and `private` do not.
@@ -178,6 +206,26 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             }
         }
     }
+    drop(func);
+    for c in ctor_decls(root).iter().filter(|c| !c.single) {
+        let tname = tester_name(&c.name);
+        if !syms.contains(&tname) {
+            let symbol = syms.sym(module, &tname).1;
+            out.push(ExportedName {
+                symbol: symbol.clone(),
+                name: tname,
+                kind: NameKind::Function { arity: 1 },
+                public: c.public && c.type_pub,
+            });
+            let (ctor_sym, tag) = ctor_symbol(module, &c.name);
+            out.push(ExportedName {
+                symbol: format!("{ctor_sym}\t{tag}\t{}", c.fields.len()),
+                name: format!("{TESTER_PREFIX}{symbol}"),
+                kind: NameKind::Value,
+                public: false,
+            });
+        }
+    }
     for c in ctor_decls(root) {
         let (symbol, tag) = ctor_symbol(module, &c.name);
         for name in std::iter::once(&c.name).chain(&c.alias) {
@@ -236,6 +284,7 @@ pub fn collect_interface(
         }
     }
     let mut entry = ModuleEntry::new(module, names);
+    entry.suffix_includes = true;
     // `pub import m` re-exports the public names of `m` (`std/core`, ADR 0058).
     entry.includes = cst
         .find_all("ImportDecl")
@@ -273,6 +322,8 @@ pub(crate) struct Scope {
 
 /// The prefix of the hidden names that mark a `val` with effects.
 const IMPURE_PREFIX: &str = "%impure:";
+/// The prefix of hidden metadata entries for auto-generated constructor testers (ADR 0078).
+const TESTER_PREFIX: &str = "%tester:";
 
 /// The `val`s with effects of all modules of `env`.
 fn impure_vals(env: &NameEnv) -> BTreeMap<String, String> {
@@ -386,7 +437,8 @@ fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Ve
         } else {
             alias_text.clone()
         };
-        let module = ModulePath::from_dotted(&module_text);
+        let requested = ModulePath::from_dotted(&module_text);
+        let module = env.resolve_suffix(module, &requested).unwrap_or(requested);
         let skipped = !env.has_module(&module);
         if skipped && !is_stdlib_module(&module) {
             return Err(unknown_module(idecl, &module_text));
@@ -566,6 +618,7 @@ struct SubCtx {
     effect_ops: BTreeMap<String, String>,
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
+    tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
 }
@@ -580,6 +633,7 @@ impl SubCtx {
             effect_ops: self.effect_ops,
             mod_fns: self.mod_fns,
             float_elem_vars: self.float_elem_vars,
+            tester_helpers: self.tester_helpers,
             scope: self.scope,
             plans: self.plans,
             entry_target: None,
@@ -616,6 +670,7 @@ struct LowerCtx {
     /// `name -> (sym, ret_float)` for functions declared in this file.
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
+    tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
@@ -641,6 +696,7 @@ impl LowerCtx {
             effect_ops: BTreeMap::new(),
             mod_fns: BTreeMap::new(),
             float_elem_vars: BTreeSet::new(),
+            tester_helpers: BTreeMap::new(),
             scope,
             plans,
             entry_target: None,
@@ -655,9 +711,57 @@ impl LowerCtx {
             effect_ops: self.effect_ops.clone(),
             mod_fns: self.mod_fns.clone(),
             float_elem_vars: self.float_elem_vars.clone(),
+            tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
         }
+    }
+
+    /// Emit a local tester helper lazily when an auto-generated `is-<ctor>` predicate is
+    /// actually referenced, keeping unreferenced data types free of extra IR (ADR 0051, ADR 0078).
+    fn maybe_tester_sym(&mut self, sym: &str) -> String {
+        if let Some(h) = self.tester_helpers.get(sym) {
+            return h.clone();
+        }
+        let key = format!("{TESTER_PREFIX}{sym}");
+        let meta = self.scope.env.modules.values().find_map(|m| {
+            m.names
+                .iter()
+                .find(|n| n.name == key)
+                .map(|n| n.symbol.clone())
+        });
+        let Some(meta) = meta else {
+            return sym.to_owned();
+        };
+        let mut parts = meta.splitn(3, '\t');
+        let Some(csym) = parts.next() else {
+            return sym.to_owned();
+        };
+        let Ok(tag) = parts.next().unwrap_or("").parse::<u32>() else {
+            return sym.to_owned();
+        };
+        let Ok(arity) = parts.next().unwrap_or("").parse::<usize>() else {
+            return sym.to_owned();
+        };
+        self.ctors.register_fixed(csym.to_owned(), tag, arity);
+        let helper = self.fresh.fresh(&format!("_tester_{}", clean_sym(sym)));
+        let x = self.fresh.fresh("_rec");
+        let binds: Vec<String> = (0..arity)
+            .map(|i| self.fresh.fresh(&format!("_f{i}")))
+            .collect();
+        let body = case_expr(
+            var(&x),
+            vec![FrontendAlt {
+                tag,
+                ctor_name: csym.to_owned(),
+                bindings: binds,
+                body: FrontendExpr::BoolLit(true),
+            }],
+            Some(FrontendExpr::BoolLit(false)),
+        );
+        self.funcs.push(simple_fn(&helper, false, vec![x], body));
+        self.tester_helpers.insert(sym.to_owned(), helper.clone());
+        helper
     }
 
     /// Resolve a referenced name (ADR 0052): locals, the same module, imports, builtins.
@@ -669,9 +773,13 @@ impl LowerCtx {
         raw: &str,
         env: &BTreeMap<String, Binding>,
     ) -> Result<Resolved, String> {
-        let found = match split_qualified(raw) {
-            None => self.resolve_unqualified(node, raw, env)?,
-            Some((qual, base)) => self.resolve_qualified(node, qual, base)?,
+        let found = if let Some(b) = env.get(raw) {
+            Some(Resolved::Local(b.clone()))
+        } else {
+            match split_qualified(raw) {
+                None => self.resolve_unqualified(node, raw, env)?,
+                Some((qual, base)) => self.resolve_qualified(node, qual, base)?,
+            }
         };
         if let Some(Resolved::Ctor { sym, tag, arity }) = &found {
             self.ctors.register_fixed(sym.clone(), *tag, *arity);
@@ -785,6 +893,18 @@ impl LowerCtx {
                 found.insert(resolved_key(&r), (r, m.dotted()));
             }
         }
+        if found.is_empty() {
+            for inc in included_modules(&scope.env, &scope.imports) {
+                if ends_with(&inc)
+                    && let Some(r) = scope
+                        .env
+                        .lookup_public(&inc, base)
+                        .and_then(exported_to_resolved)
+                {
+                    found.insert(resolved_key(&r), (r, inc.dotted()));
+                }
+            }
+        }
         if found.len() > 1 {
             let mods: BTreeSet<String> = found.into_values().map(|(_, m)| m).collect();
             return Err(ambiguous_name(node, &mods.into_iter().collect::<Vec<_>>()));
@@ -853,13 +973,17 @@ impl LowerCtx {
                     self.lower_defaults(fd, &d.sym)?;
                 }
                 DefKind::Val(vd) => self.lower_top_val(vd, &d.sym)?,
-                DefKind::Accessor { .. } | DefKind::Extern(_) => {}
+                DefKind::Accessor { .. } | DefKind::Tester { .. } | DefKind::Extern(_) => {}
             }
         }
         for d in top_defs(root, &module) {
-            if let DefKind::Accessor { .. } = d.kind {
+            if matches!(d.kind, DefKind::Accessor { .. }) {
                 self.lower_def(&d, &d.sym)?;
             }
+        }
+        for c in ctor_decls(root) {
+            let (sym, _) = ctor_symbol(&module, &c.name);
+            self.lower_field_defaults(&c.fields, &sym)?;
         }
 
         if is_entry
@@ -901,13 +1025,9 @@ impl LowerCtx {
                     .and_then(|f| f.child_rule("Parameters"))
                     .map(|p| p.child_rules("Parameter"))
                     .unwrap_or_default();
-                for (p, par) in params.iter().enumerate() {
-                    if default_symbol(&d.sym, p) == sym
-                        && let Some(de) = par.find_first("DefaultExpr")
-                        && let Some(e) = de.child_rule("Expr")
-                    {
-                        let body = self.lower_expr(e, &BTreeMap::new(), &BTreeSet::new())?;
-                        self.funcs.push(simple_fn(sym, true, Vec::new(), body.expr));
+                for p in 0..params.len() {
+                    if default_symbol(&d.sym, p) == sym {
+                        self.lower_fun_default(&params, p, &d.sym)?;
                     }
                 }
                 Ok(())
@@ -992,6 +1112,27 @@ impl LowerCtx {
                 self.funcs.push(simple_fn(sym, true, vec![x], body));
                 Ok(())
             }
+            DefKind::Tester { ctor } => {
+                let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
+                    return Ok(());
+                };
+                let x = self.fresh.fresh("_rec");
+                let binds: Vec<String> = (0..arity)
+                    .map(|i| self.fresh.fresh(&format!("_f{i}")))
+                    .collect();
+                let body = case_expr(
+                    var(&x),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: csym,
+                        bindings: binds,
+                        body: FrontendExpr::BoolLit(true),
+                    }],
+                    Some(FrontendExpr::BoolLit(false)),
+                );
+                self.funcs.push(simple_fn(sym, true, vec![x], body));
+                Ok(())
+            }
         }
     }
 
@@ -1002,6 +1143,57 @@ impl LowerCtx {
             .and_then(|f| f.child_rule("Parameters"))
             .map(|p| p.child_rules("Parameter"))
             .unwrap_or_default();
+        for p in 0..params.len() {
+            self.lower_fun_default(&params, p, sym)?;
+        }
+        Ok(())
+    }
+
+    /// Lower the `DefaultExpr` of function parameter `p` with preceding parameters `0..p` in
+    /// scope so dependent defaults (such as `rows = mslice.rows - top`) work cleanly.
+    fn lower_fun_default(
+        &mut self,
+        params: &[&CstNode],
+        p: usize,
+        sym: &str,
+    ) -> Result<(), String> {
+        let Some(de) = params[p].find_first("DefaultExpr") else {
+            return Ok(());
+        };
+        let Some(e) = de.child_rule("Expr") else {
+            return Ok(());
+        };
+        let mut def_env = BTreeMap::new();
+        let mut def_scope = BTreeSet::new();
+        let mut pvars = Vec::with_capacity(p);
+        for par in &params[..p] {
+            let (pname, is_flt, is_arr, implicit) = extract_koka_param(par);
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+            bind_param(
+                &mut def_env,
+                pname,
+                implicit,
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float: is_flt,
+                    is_array: is_arr,
+                },
+            );
+            def_scope.insert(pv.clone());
+            pvars.push(pv);
+        }
+        let body = self.lower_expr(e, &def_env, &def_scope)?;
+        self.funcs.push(simple_fn(
+            default_symbol(sym, p),
+            true,
+            pvars,
+            body.expr,
+        ));
+        Ok(())
+    }
+
+    /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076).
+    fn lower_field_defaults(&mut self, params: &[&CstNode], sym: &str) -> Result<(), String> {
         for (p, par) in params.iter().enumerate() {
             if let Some(de) = par.find_first("DefaultExpr")
                 && let Some(e) = de.child_rule("Expr")
@@ -1063,17 +1255,30 @@ impl LowerCtx {
             .map(|q| q.collect_text().trim().to_owned())
             .ok_or("FunDecl missing QIdentifier")?;
         let sym = sym.to_owned();
-        let params_info = fd
-            .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
-            .map(extract_koka_params)
-            .unwrap_or_default();
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        let prep = self.prepare_koka_params(fd, &mut env, &mut scope)?;
+        let pvars = prep.pvars;
+        let body = self.lower_body_with_params(fd, &prep.matches, &env, &scope)?;
+        if is_entry && raw == "main" && pvars.is_empty() {
+            self.entry_target = Some(sym.clone());
+        }
+        self.funcs.push(simple_fn(sym, true, pvars, body));
+        Ok(())
+    }
 
-        // A parameter that is a pattern (`YieldContext(yld) : yield-context`) is matched
-        // before the body (ADR 0058).
-        let param_pats: Vec<Option<&CstNode>> = fd
+    /// Prepare parameters and pattern matches for a `FunDecl`, `LocalFunDecl`, or `Lambda`.
+    fn prepare_koka_params(
+        &mut self,
+        node: &CstNode,
+        env: &mut BTreeMap<String, Binding>,
+        scope: &mut BTreeSet<String>,
+    ) -> Result<PreparedParams, String> {
+        let params_node = node
             .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
+            .and_then(|d| d.child_rule("Parameters"));
+        let params_info = params_node.map(extract_koka_params).unwrap_or_default();
+        let param_pats: Vec<Option<&CstNode>> = params_node
             .map(|ps| {
                 ps.child_rules("Parameter")
                     .into_iter()
@@ -1090,8 +1295,6 @@ impl LowerCtx {
                     .collect()
             })
             .unwrap_or_default();
-        let mut env = BTreeMap::new();
-        let mut scope = BTreeSet::new();
         let mut pvars = Vec::with_capacity(params_info.len());
         let mut matches = Vec::new();
         for (k, (pname, is_flt, is_arr, implicit)) in params_info.into_iter().enumerate() {
@@ -1100,7 +1303,7 @@ impl LowerCtx {
                 matches.push((pv.clone(), self.lower_pat_atom(pa)?));
             } else {
                 bind_param(
-                    &mut env,
+                    env,
                     pname,
                     implicit,
                     Binding::Val {
@@ -1113,22 +1316,27 @@ impl LowerCtx {
             scope.insert(pv.clone());
             pvars.push(pv);
         }
-        let body = if let Some(be) = fd.child_rule("BodyExpr")
+        Ok(PreparedParams { pvars, matches })
+    }
+
+    fn lower_body_with_params(
+        &mut self,
+        node: &CstNode,
+        matches: &[(String, Pat)],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        if let Some(be) = node.child_rule("BodyExpr")
             && let Some(ble) = be.child_rule("BlockExpr")
         {
             if matches.is_empty() {
-                self.lower_block_expr(ble, &env, &scope)?.expr
+                Ok(self.lower_block_expr(ble, env, scope)?.expr)
             } else {
-                self.lower_matched_params(&matches, ble, &env, &scope)?
+                self.lower_matched_params(matches, ble, env, scope)
             }
         } else {
-            unit()
-        };
-        if is_entry && raw == "main" && pvars.is_empty() {
-            self.entry_target = Some(sym.clone());
+            Ok(unit())
         }
-        self.funcs.push(simple_fn(sym, true, pvars, body));
-        Ok(())
     }
 
     /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
@@ -1250,36 +1458,17 @@ impl LowerCtx {
                     }
                 }
                 for (raw, fd, sym, ret_f) in placeholders {
-                    let params_info = fd
-                        .child_rule("FunDef")
-                        .and_then(|d| d.child_rule("Parameters"))
-                        .map(extract_koka_params)
-                        .unwrap_or_default();
                     let mut inner_env = env_after.clone();
                     let mut inner_scope = scope.clone();
-                    let mut raw_pvars = Vec::with_capacity(params_info.len());
-                    for (pname, is_flt, is_arr, implicit) in params_info {
-                        let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                        bind_param(
-                            &mut inner_env,
-                            pname,
-                            implicit,
-                            Binding::Val {
-                                var: pv.clone(),
-                                is_float: is_flt,
-                                is_array: is_arr,
-                            },
-                        );
-                        inner_scope.insert(pv.clone());
-                        raw_pvars.push(pv);
-                    }
-                    let tmp_body = if let Some(be) = fd.child_rule("BodyExpr")
-                        && let Some(ble) = be.child_rule("BlockExpr")
-                    {
-                        self.lower_block_expr(ble, &inner_env, &inner_scope)?.expr
-                    } else {
-                        unit()
-                    };
+                    let prep = self.prepare_koka_params(fd, &mut inner_env, &mut inner_scope)?;
+                    let raw_pvars = prep.pvars;
+                    let matches = prep.matches;
+                    let tmp_body = self.lower_body_with_params(
+                        fd,
+                        &matches,
+                        &inner_env,
+                        &inner_scope,
+                    )?;
                     let bound: BTreeSet<String> = raw_pvars.iter().cloned().collect();
                     let mut fvs = BTreeSet::new();
                     collect_free_vars(&tmp_body, &bound, &mut fvs);
@@ -1304,13 +1493,7 @@ impl LowerCtx {
                                 ret_float: ret_f,
                             },
                         );
-                        if let Some(be) = fd.child_rule("BodyExpr")
-                            && let Some(ble) = be.child_rule("BlockExpr")
-                        {
-                            self.lower_block_expr(ble, &inner_env, &inner_scope)?.expr
-                        } else {
-                            unit()
-                        }
+                        self.lower_body_with_params(fd, &matches, &inner_env, &inner_scope)?
                     };
                     let mut full_params = caps.clone();
                     full_params.extend(raw_pvars);
@@ -1683,37 +1866,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let params_info = lam
-            .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
-            .map(extract_koka_params)
-            .unwrap_or_default();
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
-        let mut pvars = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr, implicit) in params_info {
-            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-            bind_param(
-                &mut env2,
-                pname,
-                implicit,
-                Binding::Val {
-                    var: pv.clone(),
-                    is_float: is_flt,
-                    is_array: is_arr,
-                },
-            );
-            scope2.insert(pv.clone());
-            pvars.push(pv);
-        }
-        let body = if let Some(be) = lam.child_rule("BodyExpr")
-            && let Some(ble) = be.child_rule("BlockExpr")
-        {
-            self.lower_block_expr(ble, &env2, &scope2)?.expr
-        } else {
-            unit()
-        };
-        Ok(TypedExpr::scalar(self.lift_closure(pvars, body, scope)))
+        let prep = self.prepare_koka_params(lam, &mut env2, &mut scope2)?;
+        let body = self.lower_body_with_params(lam, &prep.matches, &env2, &scope2)?;
+        Ok(TypedExpr::scalar(self.lift_closure(prep.pvars, body, scope)))
     }
 
     fn lower_basic_expr(
@@ -1845,7 +2002,7 @@ impl LowerCtx {
                     &|op| op_prec(op_of_key(op).0),
                     &mut |l, op, r| {
                         let (o, i) = op_of_key(op);
-                        self.combine_op(ops[i], o, l, r, &mut err)
+                        self.combine_op(ops[i], o, l, r, env, &mut err)
                     },
                 );
                 if let Some(e) = err {
@@ -1853,7 +2010,7 @@ impl LowerCtx {
                 }
                 out
             };
-            return self.lower_assign(pres[0], is_ntl, rhs, env, scope);
+            return self.lower_assign(pres[0], ops[0], is_ntl, rhs, env, scope);
         }
         let first = self.lower_prefix_expr(pres[0], is_ntl, env, scope)?;
         if ops.is_empty() {
@@ -1875,7 +2032,7 @@ impl LowerCtx {
             &|op| op_prec(op_of_key(op).0),
             &mut |l, op, r| {
                 let (o, i) = op_of_key(op);
-                self.combine_op(ops[i], o, l, r, &mut err)
+                self.combine_op(ops[i], o, l, r, env, &mut err)
             },
         );
         err.map_or(Ok(out), Err)
@@ -1885,19 +2042,23 @@ impl LowerCtx {
     /// operation of mimoid on `float64`, `bool`, `char` and `string`, or otherwise the exact
     /// operation on `int` of `std/core/int` (ADR 0065).
     fn combine_op(
-        &self,
+        &mut self,
         node: &CstNode,
         op: &str,
         l: TypedExpr,
         r: TypedExpr,
+        env: &BTreeMap<String, Binding>,
         err: &mut Option<String>,
     ) -> TypedExpr {
-        match self.plans.get(&typeck::key(node)) {
-            Some(Plan::Call { sym, ret, .. }) => {
-                if let Err(e) = self.check_extern(node, sym) {
-                    err.get_or_insert(e);
+        match self.plans.get(&typeck::key(node)).cloned() {
+            Some(Plan::Call { .. }) | Some(Plan::Value(ImplicitVal::Local(_))) => {
+                match self.lower_koka_call(node, &format!("({op})"), vec![l.clone(), r], env) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        err.get_or_insert(e);
+                        l
+                    }
                 }
-                typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
             }
             Some(Plan::RawOp) => combine_koka_op(l, op, r),
             _ if l.is_float || r.is_float => combine_koka_op(l, op, r),
@@ -1922,6 +2083,7 @@ impl LowerCtx {
     fn lower_assign(
         &mut self,
         lhs_pre: &CstNode,
+        op_node: &CstNode,
         is_ntl: bool,
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
@@ -1953,13 +2115,31 @@ impl LowerCtx {
             if indexers.len() == 1
                 && let Some(idx_e) = indexers[0].child_rule("Expr")
             {
-                let arr_t = self.lower_atom(atom, env, scope)?;
-                let idx = self.lower_expr(idx_e, env, scope)?.expr;
-                // The index is an `int`: an exact integer (ADR 0065).
-                let idx = exact::untag(&mut self.fresh, idx);
+                let recv = if let Some(ic) = atom.child_rule("IdCon")
+                    && ae.child_rules("DotSuffix").is_empty()
+                    && let Some(b) = env.get(ic.collect_text().trim())
+                {
+                    match b {
+                        Binding::MutCell { cell, .. } => TypedExpr::scalar(var(cell)),
+                        Binding::Val { var: v, .. } => TypedExpr::scalar(var(v)),
+                        _ => self.lower_atom(atom, env, scope)?,
+                    }
+                } else {
+                    self.lower_atom(atom, env, scope)?
+                };
+                let idx = self.lower_expr(idx_e, env, scope)?;
+                if matches!(self.plans.get(&typeck::key(op_node)), Some(Plan::Call { .. })) {
+                    return self.lower_koka_call(
+                        op_node,
+                        "assign/@index",
+                        vec![recv, idx, rhs],
+                        env,
+                    );
+                }
+                let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArraySet,
-                    vec![arr_t.expr, idx, rhs.expr],
+                    vec![recv.expr, idx_untagged, rhs.expr],
                 )));
             }
         }
@@ -2045,9 +2225,13 @@ impl LowerCtx {
                 }
                 "Indexer" => {
                     if let Some(e) = s.child_rule("Expr") {
-                        let idx = self.lower_expr(e, env, scope)?.expr;
+                        let idx = self.lower_expr(e, env, scope)?;
+                        if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
+                            cur = self.lower_koka_call(s, "@index", vec![cur, idx], env)?;
+                            continue;
+                        }
                         // The index is an `int`: an exact integer (ADR 0065).
-                        let idx = exact::untag(&mut self.fresh, idx);
+                        let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
                         let is_arr = cur.is_array;
                         let elem_flt = cur.elem_float;
                         cur = TypedExpr {
@@ -2057,7 +2241,7 @@ impl LowerCtx {
                                 } else {
                                     PrimOp::StrByteAt
                                 },
-                                vec![cur.expr, idx],
+                                vec![cur.expr, idx_untagged],
                             ),
                             is_float: elem_flt,
                             is_array: false,
@@ -2117,6 +2301,61 @@ impl LowerCtx {
         Ok(out)
     }
 
+    fn build_plan_call_args(
+        &mut self,
+        node: &CstNode,
+        sym: &str,
+        plan_args: &[Arg],
+        args: Vec<TypedExpr>,
+        env: &BTreeMap<String, Binding>,
+        pass_prev: bool,
+    ) -> Result<BuiltCallArgs, String> {
+        let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
+        let mut out = Vec::with_capacity(plan_args.len());
+        let mut lets = Vec::new();
+        for a in plan_args {
+            let expr = match a {
+                Arg::Given(i) => given
+                    .get_mut(*i)
+                    .and_then(Option::take)
+                    .unwrap_or_else(unit),
+                Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
+                Arg::Default(p) => {
+                    let prev = if pass_prev {
+                        let mut prev_args = Vec::with_capacity(*p);
+                        for slot in &mut out {
+                            if !matches!(
+                                slot,
+                                FrontendExpr::Var(_)
+                                    | FrontendExpr::IntLit(_)
+                                    | FrontendExpr::BoolLit(_)
+                                    | FrontendExpr::UnitLit
+                            ) {
+                                let tmp = self.fresh.fresh("_da");
+                                let rhs = std::mem::replace(slot, var(&tmp));
+                                lets.push((tmp, rhs));
+                            }
+                            prev_args.push(slot.clone());
+                        }
+                        prev_args
+                    } else {
+                        Vec::new()
+                    };
+                    app(default_symbol(sym, *p), prev)
+                }
+            };
+            out.push(expr);
+        }
+        Ok(BuiltCallArgs { lets, out })
+    }
+
+    fn wrap_lets(lets: Vec<(String, FrontendExpr)>, mut body: FrontendExpr) -> FrontendExpr {
+        for (tmp, rhs) in lets.into_iter().rev() {
+            body = let_in(tmp, rhs, body);
+        }
+        body
+    }
+
     fn lower_koka_call(
         &mut self,
         node: &CstNode,
@@ -2131,22 +2370,50 @@ impl LowerCtx {
             ret,
         }) = self.plans.get(&typeck::key(node)).cloned()
         {
-            self.check_extern(node, &sym)?;
-            let mut given: Vec<Option<FrontendExpr>> =
-                args.into_iter().map(|a| Some(a.expr)).collect();
-            let mut out = Vec::with_capacity(plan_args.len());
-            for a in &plan_args {
-                out.push(match a {
-                    Arg::Given(i) => given
-                        .get_mut(*i)
-                        .and_then(Option::take)
-                        .unwrap_or_else(unit),
-                    Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
-                    Arg::Default(p) => app(default_symbol(&sym, *p), Vec::new()),
-                });
+            if let Ok(Resolved::Ctor {
+                sym: ctor_sym, tag, ..
+            }) = self.resolve(node, raw, env)
+            {
+                let built =
+                    self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env, false)?;
+                return Ok(TypedExpr::scalar(Self::wrap_lets(
+                    built.lets,
+                    make_con(tag, ctor_sym, built.out),
+                )));
             }
+            self.check_extern(node, &sym)?;
+            let sym = self.maybe_tester_sym(&sym);
+            let built =
+                self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
-            return Ok(typed_by(app(sym, out), &ret, fallback_float));
+            return Ok(typed_by(
+                Self::wrap_lets(built.lets, app(sym, built.out)),
+                &ret,
+                fallback_float,
+            ));
+        }
+        if let Some(Plan::Value(ImplicitVal::Local(name))) =
+            self.plans.get(&typeck::key(node)).cloned()
+            && let Some(b) = env.get(&name)
+        {
+            return Ok(match b {
+                Binding::LocalFn {
+                    sym,
+                    caps,
+                    ret_float,
+                } => {
+                    let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                    full_args.extend(args.into_iter().map(|a| a.expr));
+                    TypedExpr {
+                        expr: app(sym, full_args),
+                        is_float: *ret_float,
+                        is_array: false,
+                        is_str: false,
+                        elem_float: false,
+                    }
+                }
+                _ => TypedExpr::scalar(call_clo(self.eval_binding(b).expr, arg_exprs(args))),
+            });
         }
         if BUILTIN_FNS.contains(&raw) && !env.contains_key(raw) {
             return self
@@ -2174,6 +2441,7 @@ impl LowerCtx {
             }
             Resolved::Func { sym, ret_float } => {
                 self.check_extern(node, &sym)?;
+                let sym = self.maybe_tester_sym(&sym);
                 TypedExpr {
                     expr: app(sym, arg_exprs(args)),
                     is_float: ret_float,
@@ -2217,8 +2485,28 @@ impl LowerCtx {
                 )),
                 None => Err(unresolved_name(node)),
             },
-            ImplicitVal::Global { sym, arity, args } => {
+            ImplicitVal::Global {
+                sym,
+                arity,
+                args,
+                value,
+            } => {
                 self.check_extern(node, sym)?;
+                let sym_owned = self.maybe_tester_sym(sym);
+                let sym = &sym_owned;
+                if *value {
+                    let mut eval_args = Vec::with_capacity(args.len());
+                    for a in args {
+                        match a {
+                            Arg::Given(_) => eval_args.push(unit()),
+                            Arg::Implicit(iv) => eval_args.push(self.lower_implicit(node, iv, env)?),
+                            Arg::Default(p) => {
+                                eval_args.push(app(default_symbol(sym, *p), eval_args.clone()))
+                            }
+                        }
+                    }
+                    return Ok(app(sym, eval_args));
+                }
                 let direct = args.len() == *arity
                     && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
                 if direct && *arity > 0 {
@@ -2239,7 +2527,13 @@ impl LowerCtx {
                             call_args.push(var(&c));
                             caps.push(c);
                         }
-                        Arg::Default(p) => call_args.push(app(default_symbol(sym, *p), Vec::new())),
+                        Arg::Default(_) => call_args.push(app(
+                            default_symbol(
+                                sym,
+                                call_args.len(),
+                            ),
+                            call_args.clone(),
+                        )),
                     }
                 }
                 let wrapper = self.fresh.fresh("_imp");
@@ -2346,7 +2640,18 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(self.lower_implicit(ic, &v, env)?));
                 }
                 Some(Plan::Call { .. }) => return self.lower_koka_call(ic, &raw, Vec::new(), env),
-                Some(Plan::Deref | Plan::RawOp) | None => {}
+                Some(Plan::Deref) => {
+                    if let Resolved::Local(b) = self.resolve(ic, &raw, env)? {
+                        let te = self.eval_binding(&b);
+                        return Ok(match b {
+                            Binding::Val { .. } => {
+                                TypedExpr::scalar(prim(PrimOp::RefGet, vec![te.expr]))
+                            }
+                            _ => te,
+                        });
+                    }
+                }
+                Some(Plan::RawOp) | None => {}
             }
             return match self.resolve(ic, &raw, env)? {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
@@ -2358,6 +2663,7 @@ impl LowerCtx {
                 }
                 Resolved::Func { sym, ret_float } => {
                     self.check_extern(ic, &sym)?;
+                    let sym = self.maybe_tester_sym(&sym);
                     Ok(TypedExpr {
                         expr: app(sym, Vec::new()),
                         is_float: ret_float,
@@ -2458,6 +2764,21 @@ impl LowerCtx {
         })
     }
 
+fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> ArmFn {
+    Box::new(move |p_env, p_scope, fr| {
+        let mut cond = match extra {
+            Some(f) => f(p_env, p_scope, fr),
+            None => bool_lit(true),
+        };
+        for (tmp, lit_expr) in checks.into_iter().rev() {
+            let bound = p_env.get(&tmp).cloned().unwrap_or(tmp);
+            let eq = exact::cmp(fr, PrimOp::Eq, var(&bound), lit_expr);
+            cond = if_else(eq, cond, bool_lit(false));
+        }
+        cond
+    })
+}
+
     fn lower_match_rules(
         &mut self,
         sv: &str,
@@ -2469,7 +2790,8 @@ impl LowerCtx {
         let err_slot: ErrSlot = Rc::new(RefCell::new(None));
         let mut arms: Vec<PatArm<'static>> = Vec::new();
         for mr in rules {
-            let pat = self.lower_pattern(mr.child_rule("Pattern").unwrap())?;
+            let mut big_guards = Vec::new();
+            let pat = self.lower_pattern_with(mr.child_rule("Pattern").unwrap(), &mut big_guards)?;
             let guards = mr.child_rule("Guards").unwrap();
             let bars = guards.child_rules("GuardBar");
             if bars.is_empty() {
@@ -2482,7 +2804,8 @@ impl LowerCtx {
                         |_: &BTreeMap<String, String>, _: &BTreeSet<String>, _: &mut Fresh| unit(),
                     ),
                 };
-                arms.push((pat, None, f));
+                let g = (!big_guards.is_empty()).then(|| Self::big_guard_fn(big_guards, None));
+                arms.push((pat, g, f));
                 continue;
             }
             // `P | g1 -> e1 | g2 -> e2`: one arm per guard (ADR 0058).
@@ -2491,6 +2814,11 @@ impl LowerCtx {
                     continue;
                 };
                 let guard = self.arm_fn(g.clone(), env, &arm_funcs, &err_slot);
+                let guard = if big_guards.is_empty() {
+                    guard
+                } else {
+                    Self::big_guard_fn(big_guards.clone(), Some(guard))
+                };
                 let body = self.arm_fn(b.clone(), env, &arm_funcs, &err_slot);
                 arms.push((pat.clone(), Some(guard), body));
             }
@@ -2503,10 +2831,26 @@ impl LowerCtx {
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
-        self.lower_pat_atom(pn.child_rule("PatAtom").unwrap())
+        self.lower_pattern_with(pn, &mut Vec::new())
+    }
+
+    fn lower_pattern_with(
+        &mut self,
+        pn: &CstNode,
+        big_guards: &mut Vec<(String, FrontendExpr)>,
+    ) -> Result<Pat, String> {
+        self.lower_pat_atom_with(pn.child_rule("PatAtom").unwrap(), big_guards)
     }
 
     fn lower_pat_atom(&mut self, pa: &CstNode) -> Result<Pat, String> {
+        self.lower_pat_atom_with(pa, &mut Vec::new())
+    }
+
+    fn lower_pat_atom_with(
+        &mut self,
+        pa: &CstNode,
+        big_guards: &mut Vec<(String, FrontendExpr)>,
+    ) -> Result<Pat, String> {
         if let Some(tok) = pa
             .children
             .iter()
@@ -2517,7 +2861,8 @@ impl LowerCtx {
             let no_args = nps.is_empty();
             let mut arg_pats = Vec::with_capacity(nps.len());
             for np in nps {
-                arg_pats.push(self.lower_pattern(np.child_rule("Pattern").unwrap())?);
+                arg_pats
+                    .push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
             if (cname == "True" || cname == "False") && no_args {
                 return Ok(Pat::Bool(cname == "True"));
@@ -2552,13 +2897,21 @@ impl LowerCtx {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
+                FrontendExpr::BigIntLit { .. } => {
+                    let tmp = self.fresh.fresh("_pat");
+                    big_guards.push((tmp.clone(), te.expr.clone()));
+                    Pat::Var(tmp)
+                }
                 _ => Pat::Wild,
             });
         }
         if let Some(qi) = pa.child_rule("QIdentifier") {
             let v = qi.collect_text().trim().to_owned();
             if let Some(inner_p) = pa.child_rule("Pattern") {
-                return Ok(Pat::As(v, Box::new(self.lower_pattern(inner_p)?)));
+                return Ok(Pat::As(
+                    v,
+                    Box::new(self.lower_pattern_with(inner_p, big_guards)?),
+                ));
             }
             return Ok(Pat::Var(v));
         }
@@ -2568,11 +2921,11 @@ impl LowerCtx {
                 return Ok(Pat::Wild);
             }
             if nps.len() == 1 {
-                return self.lower_pattern(nps[0].child_rule("Pattern").unwrap());
+                return self.lower_pattern_with(nps[0].child_rule("Pattern").unwrap(), big_guards);
             }
             let mut args = Vec::with_capacity(nps.len());
             for np in nps {
-                args.push(self.lower_pattern(np.child_rule("Pattern").unwrap())?);
+                args.push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
             let (tag, cname) = match args.len() {
                 2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
@@ -2758,28 +3111,43 @@ pub(crate) fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode
 
 /// The parameters of a definition: name, whether declared `float64`, whether declared a
 /// `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
+fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
+    let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
+        let name = pn
+            .child_rule("PatAtom")
+            .map(|pa| pa.collect_text().trim().to_owned())
+            .unwrap_or_else(|| "_".to_owned());
+        (name, false, pn.child_rule("TypeAnnotPar"))
+    } else if let Some(pi) = p.child_rule("ParImplicit") {
+        let name = pi
+            .child_rule("ImplicitName")
+            .map(|n| n.collect_text().trim().trim_start_matches('?').to_owned())
+            .unwrap_or_else(|| "_".to_owned());
+        (name, true, pi.child_rule("TypeAnnotPar"))
+    } else {
+        ("_".to_owned(), false, None)
+    };
+    let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
+    (name, ty.contains("float"), ty.contains("vector"), implicit)
+}
+
 fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool, bool)> {
-    let mut out = Vec::new();
-    for p in params.child_rules("Parameter") {
-        let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
-            let name = pn
-                .child_rule("PatAtom")
-                .map(|pa| pa.collect_text().trim().to_owned())
-                .unwrap_or_else(|| "_".to_owned());
-            (name, false, pn.child_rule("TypeAnnotPar"))
-        } else if let Some(pi) = p.child_rule("ParImplicit") {
-            let name = pi
-                .child_rule("ImplicitName")
-                .map(|n| n.collect_text().trim().trim_start_matches('?').to_owned())
-                .unwrap_or_else(|| "_".to_owned());
-            (name, true, pi.child_rule("TypeAnnotPar"))
-        } else {
-            continue;
-        };
-        let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
-        out.push((name, ty.contains("float"), ty.contains("vector"), implicit));
-    }
-    out
+    params
+        .child_rules("Parameter")
+        .into_iter()
+        .filter(|p| p.child_rule("ParNormal").is_some() || p.child_rule("ParImplicit").is_some())
+        .map(extract_koka_param)
+        .collect()
+}
+
+struct BuiltCallArgs {
+    lets: Vec<(String, FrontendExpr)>,
+    out: Vec<FrontendExpr>,
+}
+
+struct PreparedParams {
+    pvars: Vec<String>,
+    matches: Vec<(String, Pat)>,
 }
 
 /// Bind a parameter by its name, and an implicit one also as `?name`.
@@ -2788,6 +3156,30 @@ fn bind_param(env: &mut BTreeMap<String, Binding>, name: String, implicit: bool,
         env.insert(format!("?{name}"), b.clone());
     }
     env.insert(name, b);
+}
+
+pub(crate) fn included_modules(env: &NameEnv, imports: &[Import]) -> Vec<ModulePath> {
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<ModulePath> = imports
+        .iter()
+        .filter(|i| !i.skipped)
+        .map(|i| i.module.clone())
+        .collect();
+    let mut out = Vec::new();
+    while let Some(m) = stack.pop() {
+        if !seen.insert(m.clone()) {
+            continue;
+        }
+        if let Some(entry) = env.modules.get(&m) {
+            for inc in &entry.includes {
+                if !seen.contains(inc) {
+                    out.push(inc.clone());
+                    stack.push(inc.clone());
+                }
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn find_token_kind<'a>(n: &'a CstNode, kind: &str) -> Option<&'a CstNode> {
@@ -3065,6 +3457,11 @@ pub(crate) fn default_symbol(sym: &str, p: usize) -> String {
 pub(crate) struct SymGen(BTreeMap<String, usize>);
 
 impl SymGen {
+    /// Whether `raw` already has a top-level definition recorded in this module.
+    pub(crate) fn contains(&self, raw: &str) -> bool {
+        self.0.contains_key(raw)
+    }
+
     /// The key (`name` or `name@k`) and the symbol of the next definition of `raw`.
     pub(crate) fn sym(&mut self, module: &ModulePath, raw: &str) -> (String, String) {
         let n = self.0.entry(raw.to_owned()).or_insert(0);
@@ -3089,6 +3486,8 @@ pub(crate) enum DefKind<'a> {
     Extern(&'a CstNode),
     /// The accessor of field `field` of constructor `ctor`.
     Accessor { ctor: String, field: usize },
+    /// Auto-generated predicate `is-<ctor>` of constructor `ctor` (ADR 0078).
+    Tester { ctor: String },
 }
 
 /// A top-level function, `val`, `extern` or field accessor of a file.
@@ -3174,6 +3573,38 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
             }
         }
     }
+    drop(push);
+    for c in ctor_decls(root).iter().filter(|c| !c.single) {
+        let tname = tester_name(&c.name);
+        if !syms.contains(&tname) {
+            let (key, sym) = syms.sym(module, &tname);
+            out.push(TopDef {
+                raw: tname,
+                key,
+                sym,
+                kind: DefKind::Tester {
+                    ctor: c.name.clone(),
+                },
+                annot: "bool".to_owned(),
+            });
+        }
+    }
+    out
+}
+
+/// Auto-generated predicate name `is-<to_var_name(ctor)>` (Koka `synTester`, ADR 0078).
+fn tester_name(ctor_name: &str) -> String {
+    let mut out = String::from("is-");
+    let mut chars = ctor_name.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_uppercase() {
+            out.push(c.to_ascii_lowercase());
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    out.extend(chars);
     out
 }
 
@@ -3594,7 +4025,7 @@ pub(crate) fn val_is_pure(vd: &CstNode, defs: &[TopDef<'_>], seen: &mut BTreeSet
                     })
                 })),
                 DefKind::Val(v) => !seen.insert(d.sym.clone()) || val_is_pure(v, defs, seen),
-                DefKind::Accessor { .. } => true,
+                DefKind::Accessor { .. } | DefKind::Tester { .. } => true,
             })
     })
 }

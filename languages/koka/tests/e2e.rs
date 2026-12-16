@@ -1060,6 +1060,86 @@ fn adr0061_i3_implicit_selection_stops_at_the_depth_limit() {
     );
 }
 
+#[test]
+fn adr0061_i1_overloaded_function_value_argument_is_deferred() {
+    assert_program_prints(
+        &[("main.kk", "fun main()\n  ['a', 'b'].map(string).join.println\n")],
+        "ab\n",
+    );
+}
+
+#[test]
+fn adr0061_i1_lambda_argument_body_disambiguates_overloads() {
+    let main = r#"type box-a { BoxA(x : int) }
+type box-b { BoxB(x : string) }
+fun a/wrap(s : string, f : int -> string) : string { f(42) }
+fun b/wrap(s : string, f : string -> string) : string { f(s) }
+fun use-a(b : box-a) : string { "a" }
+
+fun main()
+  println(wrap("hi", fn(p) use-a(BoxA(p))))
+"#;
+    assert_program_prints(&[("main.kk", main)], "a\n");
+}
+
+#[test]
+fn adr0061_i3_operator_implicit_parameter_is_bound_and_called() {
+    let main = r#"fun contains(xs : list<a>, y : a, ?(==) : (a, a) -> bool) : bool
+  match xs
+    Nil -> False
+    Cons(x, rest) -> if x == y then True else contains(rest, y)
+
+fun apply-eq(x : a, y : a, ?(==) : (a, a) -> bool) : bool
+  val f = (==)
+  f(x, y)
+
+fun main()
+  println(["a", "b"].contains("b").show ++ " " ++ ["a", "b"].contains("c").show ++ " " ++ [1, 2].contains(2, ?(==) = fn(x, y) False).show ++ " " ++ apply-eq("x", "x").show)
+"#;
+    assert_program_prints(&[("main.kk", main)], "True False False True\n");
+}
+
+#[test]
+fn adr0061_i3_locally_qualified_implicit_overloads_and_bypass() {
+    let main = r#"fun int/sh(x : int) : string { "I" }
+fun bool/sh(b : bool) : string { "B" }
+fun string/sh(s : string) : string { s }
+fun default/obj/sh(x : a, ?show : a -> string) : string { x.show }
+
+fun default/pair/sh(x : a, y : b, ?a/sh : a -> string, ?b/sh : b -> string) : string
+  sh(x) ++ ":" ++ sh(y)
+
+fun join-sh(xs : list<a>, sep : string, ?sh : a -> string) : string
+  var acc := ""
+  xs.foreach fn(x)
+    if acc != "" then acc := acc ++ sep.sh
+    acc := acc ++ x.sh
+  acc
+
+fun main()
+  println(sh(1, True) ++ " " ++ [True, False].join-sh(","))
+"#;
+    assert_program_prints(&[("main.kk", main)], "I:B B,B\n");
+}
+
+#[test]
+fn adr0061_i3_value_implicit_parameter_shadows_and_resolves() {
+    let main = r#"struct monoid<a>
+  one : a
+  combine : (a, a) -> a
+
+val int/add/monoid : monoid<int> = Monoid(0, (+))
+val list/app/monoid : monoid<list<a>> = Monoid([], (++))
+
+fun use-monoid(x : a, ?monoid : monoid<a>) : a
+  (monoid.combine)(monoid.one, x)
+
+fun main()
+  println(use-monoid(7).show ++ " " ++ use-monoid([1, 2]).length.show)
+"#;
+    assert_program_prints(&[("main.kk", main)], "7 2\n");
+}
+
 // ADR 0058: the standard library is compiled from the embedded Koka sources, `extern`s are
 // replaced by mimoid operations, and top-level `val`s are evaluated once at the start.
 
@@ -1255,4 +1335,15 @@ fn adr0058_i2_int_division_is_euclidean_like_koka() {
         )],
         "-4\n1\n-3\n1\n0\n",
     );
+}
+
+#[test]
+fn adr0061_i1_multichar_type_params_and_pattern_lambda() {
+    let main = r#"fun wrap<elem, rowe::E>(xs : list<(string, elem)>, action : (elem) -> rowe string) : rowe string
+  xs.map(fn((k, v)) k ++ "=" ++ action(v)).join(",")
+
+fun main()
+  println(wrap([("a", 1), ("b", 2)], fn(n) n.show))
+"#;
+    assert_program_prints(&[("main.kk", main)], "a=1,b=2\n");
 }

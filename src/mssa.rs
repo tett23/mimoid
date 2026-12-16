@@ -434,6 +434,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
+    insert_shared_dups(&mut program);
     measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
         infer_vreg_types(&mut program, stats)
     });
@@ -904,21 +905,27 @@ fn lower_tail_expr(
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
                 let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
-                for (idx, binding) in alt.bindings.iter().enumerate() {
-                    let f_reg = b.fresh_vreg();
-                    let field_ty = ctor_fields
-                        .and_then(|ft| ft.get(idx))
-                        .copied()
-                        .unwrap_or(ValType::Unknown);
-                    b.set_seed_type(f_reg, field_ty);
-                    b.emit(SsaInst::LoadField {
-                        dst: f_reg,
-                        src: s_reg,
-                        index: idx,
-                    });
-                    b.field_from.insert(f_reg, s_reg);
-                    alt_env.insert(binding.clone(), f_reg);
-                }
+                let loaded_fields: Vec<VReg> = alt
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, binding)| {
+                        let f_reg = b.fresh_vreg();
+                        let field_ty = ctor_fields
+                            .and_then(|ft| ft.get(idx))
+                            .copied()
+                            .unwrap_or(ValType::Unknown);
+                        b.set_seed_type(f_reg, field_ty);
+                        b.emit(SsaInst::LoadField {
+                            dst: f_reg,
+                            src: s_reg,
+                            index: idx,
+                        });
+                        b.field_from.insert(f_reg, s_reg);
+                        alt_env.insert(binding.clone(), f_reg);
+                        occurs_in(binding, &alt.body).then_some(f_reg)
+                    })
+                    .collect();
                 let scrut_reused = is_scrutinee_reused(
                     s_reg,
                     env,
@@ -930,7 +937,7 @@ fn lower_tail_expr(
                 let reuse = if scrut_reused {
                     None
                 } else {
-                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body)
+                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body, &loaded_fields)
                 };
                 lower_tail_expr(b, &alt.body, &alt_env, reuse)?;
                 cur_bb = next_bb;
@@ -1552,6 +1559,7 @@ fn maybe_emit_reuse(
     scrut_reg: VReg,
     arity: usize,
     body: &CoreExpr,
+    dups: &[VReg],
 ) -> Option<(VReg, usize)> {
     if arity > 0 && contains_matching_alloc(body, arity) {
         let tok = b.fresh_vreg();
@@ -1560,9 +1568,184 @@ fn maybe_emit_reuse(
             src: scrut_reg,
             arity,
         });
+        if !dups.is_empty() {
+            let zero = b.fresh_vreg();
+            let is_shared = b.fresh_vreg();
+            b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
+            b.emit(SsaInst::BinOp {
+                dst: is_shared,
+                op: PrimOp::Eq,
+                lhs: tok,
+                rhs: zero,
+            });
+            let dup_bb = b.new_block(Vec::new());
+            let cont_bb = b.new_block(Vec::new());
+            b.set_term(SsaTerm::CondBr {
+                cond: is_shared,
+                then_target: dup_bb,
+                then_args: Vec::new(),
+                else_target: cont_bb,
+                else_args: Vec::new(),
+            });
+            b.cur_bb = dup_bb;
+            for &f_reg in dups {
+                b.emit(SsaInst::Dup { src: f_reg });
+            }
+            b.set_term(SsaTerm::Br {
+                target: cont_bb,
+                args: Vec::new(),
+            });
+            b.cur_bb = cont_bb;
+        }
         Some((tok, arity))
     } else {
         None
+    }
+}
+
+/// Insert `Dup` before any call/tail-call passing a `VReg` to a consumed (non-borrowed)
+/// parameter while that `VReg` remains live afterwards, so `DropReuse` never frees or
+/// overwrites a constructor cell still referenced by its caller.
+fn insert_shared_dups(program: &mut SsaProgram) {
+    let mut consumed: BTreeMap<String, BTreeSet<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            let set = (0..f.params.len())
+                .filter(|i| !f.borrowed_params.contains(i))
+                .collect();
+            (f.name.clone(), set)
+        })
+        .collect();
+    loop {
+        let mut changed = false;
+        for f in &program.funcs {
+            let param_idx: BTreeMap<VReg, usize> = f
+                .params
+                .iter()
+                .enumerate()
+                .map(|(i, &r)| (r, i))
+                .collect();
+            let cur = consumed.get(&f.name).cloned().unwrap_or_default();
+            let mut next = cur.clone();
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    if let SsaInst::Call { func, args, .. } = inst
+                        && let Some(c_set) = consumed.get(func)
+                    {
+                        for (ai, &ar) in args.iter().enumerate() {
+                            if c_set.contains(&ai)
+                                && let Some(&pi) = param_idx.get(&ar)
+                            {
+                                next.insert(pi);
+                            }
+                        }
+                    }
+                }
+                if let SsaTerm::TailCall { func, args } = &bb.term
+                    && let Some(c_set) = consumed.get(func)
+                {
+                    for (ai, &ar) in args.iter().enumerate() {
+                        if c_set.contains(&ai)
+                            && let Some(&pi) = param_idx.get(&ar)
+                        {
+                            next.insert(pi);
+                        }
+                    }
+                }
+            }
+            if next.len() > cur.len() {
+                consumed.insert(f.name.clone(), next);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    for f in &mut program.funcs {
+        // Precompute backward liveness per block so only VRegs live after a call get `Dup`.
+        let n_blocks = f.blocks.len();
+        let mut live_in: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); n_blocks];
+        let mut live_out: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); n_blocks];
+        loop {
+            let mut changed = false;
+            for bi in (0..n_blocks).rev() {
+                let mut lo = BTreeSet::new();
+                match &f.blocks[bi].term {
+                    SsaTerm::Br { target, args } => {
+                        if *target < n_blocks {
+                            lo.extend(&live_in[*target]);
+                        }
+                        lo.extend(args);
+                    }
+                    SsaTerm::CondBr {
+                        cond,
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                    } => {
+                        if *then_target < n_blocks {
+                            lo.extend(&live_in[*then_target]);
+                        }
+                        if *else_target < n_blocks {
+                            lo.extend(&live_in[*else_target]);
+                        }
+                        lo.insert(*cond);
+                        lo.extend(then_args);
+                        lo.extend(else_args);
+                    }
+                    t => lo.extend(term_inputs(t)),
+                }
+                let mut li = lo.clone();
+                for inst in f.blocks[bi].insts.iter().rev() {
+                    if let Some(d) = inst_dst(inst) {
+                        li.remove(&d);
+                    }
+                    li.extend(inst_inputs(inst));
+                }
+                for &p in &f.blocks[bi].params {
+                    li.remove(&p);
+                }
+                if lo != live_out[bi] || li != live_in[bi] {
+                    live_out[bi] = lo;
+                    live_in[bi] = li;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        for (bi, bb) in f.blocks.iter_mut().enumerate() {
+            let n_insts = bb.insts.len();
+            let mut after = live_out[bi].clone();
+            after.extend(term_inputs(&bb.term));
+            let mut inserts: Vec<(usize, VReg)> = Vec::new();
+            for ii in (0..n_insts).rev() {
+                let inst = &bb.insts[ii];
+                if let SsaInst::Call { func, args, .. } = inst
+                    && let Some(c_set) = consumed.get(func)
+                {
+                    let mut seen_in_call = BTreeSet::new();
+                    for (ai, &ar) in args.iter().enumerate() {
+                        if c_set.contains(&ai) && (after.contains(&ar) || !seen_in_call.insert(ar))
+                        {
+                            inserts.push((ii, ar));
+                        }
+                    }
+                }
+                if let Some(d) = inst_dst(inst) {
+                    after.remove(&d);
+                }
+                after.extend(inst_inputs(inst));
+            }
+            inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (pos, src) in inserts {
+                bb.insts.insert(pos, SsaInst::Dup { src });
+            }
+        }
     }
 }
 
@@ -1932,21 +2115,27 @@ fn lower_val_expr(
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
                 let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
-                for (idx, binding) in alt.bindings.iter().enumerate() {
-                    let f_reg = b.fresh_vreg();
-                    let field_ty = ctor_fields
-                        .and_then(|ft| ft.get(idx))
-                        .copied()
-                        .unwrap_or(ValType::Unknown);
-                    b.set_seed_type(f_reg, field_ty);
-                    b.emit(SsaInst::LoadField {
-                        dst: f_reg,
-                        src: s_reg,
-                        index: idx,
-                    });
-                    b.field_from.insert(f_reg, s_reg);
-                    alt_env.insert(binding.clone(), f_reg);
-                }
+                let loaded_fields: Vec<VReg> = alt
+                    .bindings
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, binding)| {
+                        let f_reg = b.fresh_vreg();
+                        let field_ty = ctor_fields
+                            .and_then(|ft| ft.get(idx))
+                            .copied()
+                            .unwrap_or(ValType::Unknown);
+                        b.set_seed_type(f_reg, field_ty);
+                        b.emit(SsaInst::LoadField {
+                            dst: f_reg,
+                            src: s_reg,
+                            index: idx,
+                        });
+                        b.field_from.insert(f_reg, s_reg);
+                        alt_env.insert(binding.clone(), f_reg);
+                        occurs_in(binding, &alt.body).then_some(f_reg)
+                    })
+                    .collect();
                 let scrut_reused = is_scrutinee_reused(
                     s_reg,
                     env,
@@ -1958,7 +2147,7 @@ fn lower_val_expr(
                 let reuse = if scrut_reused {
                     None
                 } else {
-                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body)
+                    maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body, &loaded_fields)
                 };
                 let val = lower_val_expr(b, &alt.body, &alt_env, reuse)?;
                 b.set_term(SsaTerm::Br {
