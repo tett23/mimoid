@@ -528,10 +528,12 @@ pub fn finish_program(
     _sources: &[mimoid_lang_common::cli::SourceText],
     _csts: &[CstNode],
     env: &NameEnv,
-    mut mods: Vec<FrontendCoreModule>,
+    mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    let val_metas = env_val_metas(env);
-    let class_metas = env_class_metas(env);
+    let mut mods = crate::stdlib::link_reachable_stdlib(env, mods)?;
+    let full_env = crate::stdlib::merge_env(env);
+    let val_metas = env_val_metas(&full_env);
+    let class_metas = env_class_metas(&full_env);
     let has_entry = mods
         .first()
         .is_some_and(|m| m.funcs.iter().any(|f| f.name == "mimoid_entry"));

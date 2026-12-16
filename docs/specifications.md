@@ -336,6 +336,10 @@ Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、
 `summon[T]`、`implicitly[T]`、および省略された `using`/`implicit` 引数は、局所変数、静的スコープ、明示およびワイルドカードインポート、コンパニオンオブジェクトの順で暗黙候補（条件付き `given` の最大 16 段再帰導出と `NotGiven[T]` を含む）から一意な辞書を合成し、重複は `ambiguous given`、欠如は `no implicit instance` のエラーにする。
 `extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
 
+Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ純粋 Scala 標準ライブラリ核（基底型、`scala.annotation`、`Predef`、`Option`、`Either`、`Try`、`List`、`scala.math`、および `Ordering`）と組み込み演算（`__mimoid_scala_*` および `java.lang.{Math, Integer, Long}` の純粋演算）により、標準定義を入力の再定義無しで解決する（[ADR 0072](adr/0072-scala3-standard-library-and-jdk-boundary.md)）。
+`scala.*` と `scala.Predef.*` は最下位優先度で暗黙スコープに入り、入力ファイルが同名のモジュールまたは定義を持つ場合は入力の定義を優先する。
+補間文字列リテラル（`InterpolatedString`）は式と文字列片の `PrimOp::Append` 連結へ下ろし、埋め込み核と純粋演算に無い `java.*` や未実装の `scala.*` 参照には `unsupported stdlib or jdk symbol`、引用と接合（`'{ ... }` と `${ ... }`）および `scala.quoted` または `scala.compiletime` の参照には `unsupported macro construct` のエラーを返す。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

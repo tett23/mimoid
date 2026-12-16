@@ -826,12 +826,22 @@ fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
         )],
         "Main.scala:1:1: unknown module `_root_.nope`",
     );
-    adr0052_assert_error(
+    assert_program_prints(
         &[(
             "Main.scala",
             &adr0052_main_with("import scala.math.max\n", "println(max(1, 2))"),
         )],
-        "Main.scala:4:13: unresolved name `max`",
+        "2\n",
+    );
+    adr0052_assert_error(
+        &[(
+            "Main.scala",
+            &adr0052_main_with(
+                "import java.security.MessageDigest\n",
+                "println(MessageDigest.getInstance(\"MD5\"))",
+            ),
+        )],
+        "Main.scala:4:13: unsupported stdlib or jdk symbol `java.security.MessageDigest.getInstance`",
     );
 }
 
