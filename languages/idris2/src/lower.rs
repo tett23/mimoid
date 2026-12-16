@@ -965,7 +965,13 @@ impl LowerCtx {
 
         let prev_grammar = self.in_grammar;
         self.in_grammar = sig.is_grammar;
-        let body = if extra.is_empty() {
+        let is_type_def = self
+            .tables
+            .type_defs
+            .contains_key(&(self.cur_ns.clone(), head.to_owned()));
+        let body = if is_type_def {
+            Ok(unit())
+        } else if extra.is_empty() {
             self.lower_clause_list(
                 clauses,
                 &pvars[nblock..],
@@ -3547,6 +3553,9 @@ fn clause_head_and_arity(def: &CstNode) -> Option<(String, usize)> {
     let ca = def.child_rule("ClauseAt")?;
     let oe = ca.child_rule("OpExpr")?;
     let oeb = oe.child_rule("OpExprBase")?;
+    if oeb.child_rule("OpTail").is_some() {
+        return None;
+    }
     let ae = oeb.child_rule("AppExpr")?;
     let se = ae.child_rule("SimpleExpr")?;
     let raw = se
@@ -3622,6 +3631,22 @@ fn clean_idr_name(nm: &CstNode) -> String {
     }
 }
 
+pub(super) fn parse_idr_int(s: &str) -> Result<i64, String> {
+    let clean: String = s.trim().chars().filter(|ch| *ch != '_').collect();
+    let (radix, digits) = if let Some(d) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+        (16, d)
+    } else if let Some(d) = clean.strip_prefix("0o").or_else(|| clean.strip_prefix("0O")) {
+        (8, d)
+    } else if let Some(d) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+        (2, d)
+    } else {
+        (10, clean.as_str())
+    };
+    let v = u64::from_str_radix(digits, radix)
+        .map_err(|e| format!("bad Idris int '{s}': {e}"))?;
+    Ok(v as i64)
+}
+
 fn lower_idr_constant(c: &CstNode) -> Result<TypedExpr, String> {
     if let Some(tok) = find_token_kind(c, "CharTok") {
         let inner = tok
@@ -3643,11 +3668,7 @@ fn lower_idr_constant(c: &CstNode) -> Result<TypedExpr, String> {
                 .map_err(|e| format!("bad Idris float '{s}': {e}"))?;
             return Ok(TypedExpr::float(float_lit(v)));
         }
-        let clean: String = s.chars().filter(|ch| *ch != '_').collect();
-        let v: i64 = clean
-            .parse()
-            .map_err(|e| format!("bad Idris int '{s}': {e}"))?;
-        return Ok(TypedExpr::scalar(int(v)));
+        return Ok(TypedExpr::scalar(int(parse_idr_int(s)?)));
     }
     Ok(TypedExpr::scalar(int(0)))
 }

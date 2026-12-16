@@ -6,7 +6,7 @@ use super::{LowerCtx, clause_head_and_arity, clean_idr_name, split_qualified};
 use mimoid_lang_common::names::{ExportedName, ModulePath, NameKind, qualified_symbol};
 use mimoid_lang_common::peghs::{CstNode, unsupported_declaration};
 use mimoid_lang_common::types::{Constraint, Instance, Interface, Literal, Quantity, Ty};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A declared type: constraints (`C a =>` and `{auto _ : C a}` at the front) and the rest.
 /// Free type variables and leading implicit binders are the implicit arguments.
@@ -30,6 +30,7 @@ impl FnType {
 pub(super) struct RecordInfo {
     pub name: String,
     pub params: Vec<String>,
+    pub param_implicits: Vec<bool>,
     pub ctor_sym: String,
     pub tag: u32,
     pub fields: Vec<(String, Ty)>,
@@ -73,6 +74,7 @@ impl IfaceInfo {
 pub(super) struct TypeDef {
     pub params: Vec<String>,
     pub body: Option<CstNode>,
+    pub body_ty: Option<Ty>,
     pub ns: ModulePath,
 }
 
@@ -95,6 +97,8 @@ pub(super) struct Tables {
     pub instances: Vec<Instance>,
     /// `Type`-returning definitions of this file, by (namespace, name).
     pub type_defs: BTreeMap<(ModulePath, String), TypeDef>,
+    /// Imported `Type`-returning definitions: (module, name) -> TypeDef.
+    pub imported_type_defs: BTreeMap<(ModulePath, String), TypeDef>,
     /// Imported data and record types: (module, name) -> qualified type name.
     pub imported_types: BTreeMap<(ModulePath, String), String>,
     /// Imported interfaces: (module, name) -> qualified interface name.
@@ -117,6 +121,7 @@ const RS: char = '\u{1e}';
 const GS: char = '\u{1d}';
 
 pub(super) const TYPE_PREFIX: &str = "%ty:";
+pub(super) const TYPEDEF_PREFIX: &str = "%tdef:";
 pub(super) const IFACE_PREFIX: &str = "%iface:";
 pub(super) const FN_PREFIX: &str = "%fn:";
 pub(super) const CTOR_PREFIX: &str = "%ctor:";
@@ -168,6 +173,34 @@ pub(super) fn dec_fn_type(s: &str) -> Option<FnType> {
     })
 }
 
+fn enc_typedef(d: &TypeDef) -> Option<String> {
+    let ty = d.body_ty.as_ref()?;
+    Some(format!(
+        "{}{US}{}{US}{}",
+        d.ns.dotted(),
+        enc_list(d.params.iter().cloned()),
+        ty.encode()
+    ))
+}
+
+fn dec_typedef(s: &str) -> Option<TypeDef> {
+    let p: Vec<&str> = s.split(US).collect();
+    let [ns_s, params_s, ty_s] = p.as_slice() else {
+        return None;
+    };
+    let ns = if ns_s.is_empty() {
+        ModulePath(Vec::new())
+    } else {
+        ModulePath(ns_s.split('.').map(ToOwned::to_owned).collect())
+    };
+    Some(TypeDef {
+        params: dec_list(params_s).into_iter().map(ToOwned::to_owned).collect(),
+        body: None,
+        body_ty: Some(Ty::decode(ty_s)?),
+        ns,
+    })
+}
+
 fn enc_record(r: &RecordInfo) -> String {
     [
         r.name.clone(),
@@ -180,13 +213,18 @@ fn enc_record(r: &RecordInfo) -> String {
                 .zip(&r.proj_syms)
                 .map(|((n, t), p)| format!("{n}{GS}{}{GS}{p}", t.encode())),
         ),
+        enc_list(
+            r.param_implicits
+                .iter()
+                .map(|b| if *b { "1" } else { "0" }.to_owned()),
+        ),
     ]
     .join(&US.to_string())
 }
 
 fn dec_record(s: &str) -> Option<RecordInfo> {
     let p: Vec<&str> = s.split(US).collect();
-    let [name, params, ctor_sym, tag, fields] = p.as_slice() else {
+    let [name, params, ctor_sym, tag, fields, imps] = p.as_slice() else {
         return None;
     };
     let mut fs = Vec::new();
@@ -199,12 +237,12 @@ fn dec_record(s: &str) -> Option<RecordInfo> {
         fs.push(((*n).to_owned(), Ty::decode(t)?));
         ps.push((*sym).to_owned());
     }
+    let param_list: Vec<String> = dec_list(params).into_iter().map(ToOwned::to_owned).collect();
+    let param_implicits: Vec<bool> = dec_list(imps).into_iter().map(|b| b == "1").collect();
     Some(RecordInfo {
         name: (*name).to_owned(),
-        params: dec_list(params)
-            .into_iter()
-            .map(ToOwned::to_owned)
-            .collect(),
+        param_implicits,
+        params: param_list,
         ctor_sym: (*ctor_sym).to_owned(),
         tag: tag.parse().ok()?,
         fields: fs,
@@ -579,6 +617,21 @@ impl LowerCtx {
                 }
             }
         }
+        let td_keys: Vec<(ModulePath, String)> = t.type_defs.keys().cloned().collect();
+        for k in td_keys {
+            if let Some(def) = t.type_defs.get(&k).cloned()
+                && def.body_ty.is_none()
+                && let Some(body) = &def.body
+            {
+                let saved = std::mem::replace(&mut self.cur_ns, def.ns.clone());
+                let bset: std::collections::BTreeSet<String> = def.params.iter().cloned().collect();
+                let ty = self.read_node_bound(body, &t, 0, &bset);
+                self.cur_ns = saved;
+                if let Some(entry) = t.type_defs.get_mut(&k) {
+                    entry.body_ty = Some(ty);
+                }
+            }
+        }
         self.cur_ns = self.module_path.clone();
         // A declared type with binders gives the arity: its explicit arguments, not
         // its implicit ones (ADR 0057).
@@ -636,6 +689,10 @@ impl LowerCtx {
                 if let Some(name) = n.name.strip_prefix(TYPE_PREFIX) {
                     t.imported_types
                         .insert((m.clone(), name.to_owned()), sym.to_owned());
+                } else if let Some(name) = n.name.strip_prefix(TYPEDEF_PREFIX) {
+                    if let Some(def) = dec_typedef(sym) {
+                        t.imported_type_defs.insert((m.clone(), name.to_owned()), def);
+                    }
                 } else if let Some(name) = n.name.strip_prefix(IFACE_PREFIX) {
                     if let Some(info) = dec_iface(sym) {
                         t.imported_ifaces
@@ -766,6 +823,14 @@ impl LowerCtx {
                             hidden(format!("{FN_PREFIX}{raw}"), enc_fn_type(f), public),
                         ));
                     }
+                    if let Some(def) = t.type_defs.get(&(ns.clone(), raw.clone()))
+                        && let Some(enc) = enc_typedef(def)
+                    {
+                        out.push((
+                            ns.clone(),
+                            hidden(format!("{TYPEDEF_PREFIX}{raw}"), enc, public),
+                        ));
+                    }
                 }
             } else if let Some(idecl) = td.child_rule("ImplDecl") {
                 let named = impl_header(idecl).and_then(|h| h.named);
@@ -842,13 +907,19 @@ impl LowerCtx {
         };
         let qname = qualified_name(ns, &name);
         let mut params = Vec::new();
+        let mut param_implicits = Vec::new();
         if let Some(body) = rd.child_rule("RecordBody") {
             for p in body.child_rules("RecordParam") {
                 if let Some(u) = p.child_rule("UserName") {
                     params.push(u.collect_text().trim().to_owned());
+                    param_implicits.push(false);
                 } else {
+                    let is_imp = p
+                        .child_rule("TypedArg")
+                        .is_some_and(|ta| ta.child_rule("LBrace").is_some());
                     for b in p.find_all("BinderName") {
                         params.push(b.collect_text().trim().to_owned());
+                        param_implicits.push(is_imp);
                     }
                 }
             }
@@ -865,6 +936,7 @@ impl LowerCtx {
         let info = RecordInfo {
             name: qname.clone(),
             params,
+            param_implicits,
             ctor_sym: ctor_sym.clone(),
             tag,
             proj_syms: fields
@@ -1038,7 +1110,8 @@ impl LowerCtx {
             return FnType::plain(Ty::Undetermined);
         };
         let mut constraints = Vec::new();
-        let ty = self.read_te(te, t, &mut Some(&mut constraints), 0);
+        let bound = BTreeSet::new();
+        let ty = self.read_te(te, t, &mut Some(&mut constraints), 0, &bound);
         FnType { ty, constraints }
     }
 
@@ -1047,15 +1120,20 @@ impl LowerCtx {
         self.read_node(node, t, 0)
     }
 
+    fn read_node(&mut self, node: &CstNode, t: &Tables, depth: usize) -> Ty {
+        self.read_node_bound(node, t, depth, &BTreeSet::new())
+    }
+
     fn read_te(
         &mut self,
         te: &CstNode,
         t: &Tables,
         constraints: &mut Option<&mut Vec<Constraint>>,
         depth: usize,
+        bound: &BTreeSet<String>,
     ) -> Ty {
         if let Some(b) = te.child_rule("Binder") {
-            return self.read_binder(b, t, constraints, depth);
+            return self.read_binder(b, t, constraints, depth, bound);
         }
         let Some(e) = te.child_rule("Expr") else {
             return Ty::Undetermined;
@@ -1066,31 +1144,40 @@ impl LowerCtx {
         let rest = te.child_rule("TypeExpr");
         match (sym.as_deref(), rest) {
             (Some("=>"), Some(rest)) => {
-                let cs = self.read_constraints_expr(e, t);
+                let cs = self.read_constraints_expr_bound(e, t, bound);
                 match constraints {
                     Some(v) => {
                         v.extend(cs);
-                        self.read_te(rest, t, constraints, depth)
+                        self.read_te(rest, t, constraints, depth, bound)
                     }
-                    None => self.read_te(rest, t, &mut None, depth),
+                    None => self.read_te(rest, t, &mut None, depth, bound),
                 }
             }
             (Some("->"), Some(rest)) => {
-                let dom = self.read_node(e, t, depth);
-                let cod = self.read_te(rest, t, &mut None, depth);
+                let dom = self.read_node_bound(e, t, depth, bound);
+                let cod = self.read_te(rest, t, constraints, depth, bound);
                 Ty::arrow(dom, cod)
             }
-            _ => self.read_node(e, t, depth),
+            _ => self.read_node_bound(e, t, depth, bound),
         }
     }
 
     /// `C a` or `(C a, D b)` before `=>`.
     pub(super) fn read_constraints_expr(&mut self, e: &CstNode, t: &Tables) -> Vec<Constraint> {
+        self.read_constraints_expr_bound(e, t, &BTreeSet::new())
+    }
+
+    fn read_constraints_expr_bound(
+        &mut self,
+        e: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Vec<Constraint> {
         let Some(ae) = single_app_expr(e) else {
             return Vec::new();
         };
         if ae.child_rule("ArgExpr").is_some() {
-            return self.read_constraint(ae, t).into_iter().collect();
+            return self.read_constraint_bound(ae, t, bound).into_iter().collect();
         }
         if let Some(be) = ae
             .child_rule("SimpleExpr")
@@ -1107,10 +1194,28 @@ impl LowerCtx {
             return tes
                 .into_iter()
                 .filter_map(|te| te.child_rule("Expr").and_then(single_app_expr))
-                .filter_map(|ae| self.read_constraint(ae, t))
+                .filter_map(|ae| self.read_constraint_bound(ae, t, bound))
                 .collect();
         }
         Vec::new()
+    }
+
+    fn read_constraint_bound(
+        &mut self,
+        ae: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Option<Constraint> {
+        let head = ae
+            .child_rule("SimpleExpr")
+            .and_then(|s| s.find_first("Name"))?;
+        let iface = self.lookup_iface(&clean_idr_name(head), t)?;
+        let args = ae
+            .child_rules("ArgExpr")
+            .into_iter()
+            .map(|a| self.read_node_bound(a, t, 0, bound))
+            .collect();
+        Some(Constraint { iface, args })
     }
 
     fn read_binder(
@@ -1119,13 +1224,44 @@ impl LowerCtx {
         t: &Tables,
         constraints: &mut Option<&mut Vec<Constraint>>,
         depth: usize,
+        bound: &BTreeSet<String>,
     ) -> Ty {
         let Some(pi) = b.children.iter().find(|c| !c.is_token) else {
             return Ty::Undetermined;
         };
-        let (implicit, auto) = match pi.kind.as_str() {
+        if pi.kind == "Forall" {
+            let Some(rest) = pi
+                .child_rule("TypeExpr")
+                .or_else(|| pi.children.iter().rfind(|c| c.kind == "TypeExpr"))
+            else {
+                return Ty::Undetermined;
+            };
+            let mut inner_bound = bound.clone();
+            let names: Vec<String> = pi
+                .child_rules("UserName")
+                .into_iter()
+                .map(|n| n.collect_text().trim().to_owned())
+                .collect();
+            for n in &names {
+                inner_bound.insert(n.clone());
+            }
+            let cod = self.read_te(rest, t, constraints, depth, &inner_bound);
+            return names.into_iter().rev().fold(cod, |acc, n| Ty::Pi {
+                name: (n != "_").then_some(n),
+                implicit: true,
+                quantity: Quantity::Zero,
+                dom: Box::new(Ty::con("Type")),
+                cod: Box::new(acc),
+            });
+        }
+        let (mut implicit, auto) = match pi.kind.as_str() {
             "ImplicitPi" => (true, false),
-            "ExplicitPi" => (false, false),
+            "ExplicitPi" => {
+                let is_fat = pi
+                    .child_rule("BindSymbol")
+                    .is_some_and(|bs| bs.collect_text().trim() == "=>");
+                (is_fat, is_fat)
+            }
             "AutoImplicitPi" => (true, true),
             _ => return Ty::Undetermined,
         };
@@ -1138,15 +1274,6 @@ impl LowerCtx {
         else {
             return Ty::Undetermined;
         };
-        let dom_te = pbl.child_rule("TypeExpr");
-        if auto {
-            if let (Some(v), Some(dte)) = (constraints.as_deref_mut(), dom_te)
-                && let Some(e) = dte.child_rule("Expr")
-            {
-                v.extend(self.read_constraints_expr(e, t));
-            }
-            return self.read_te(rest, t, constraints, depth);
-        }
         let quantity = match pbl
             .child_rule("Multiplicity")
             .map(|m| m.collect_text().trim().to_owned())
@@ -1156,17 +1283,34 @@ impl LowerCtx {
             Some("1") => Quantity::One,
             _ => Quantity::Many,
         };
-        let dom = dom_te.map_or(Ty::Undetermined, |d| self.read_te(d, t, &mut None, depth));
+        let dom_te = pbl.child_rule("TypeExpr");
+        if auto && quantity != Quantity::Zero {
+            if let (Some(v), Some(dte)) = (constraints.as_deref_mut(), dom_te)
+                && let Some(e) = dte.child_rule("Expr")
+            {
+                let cs = self.read_constraints_expr_bound(e, t, bound);
+                if !cs.is_empty() {
+                    v.extend(cs);
+                    return self.read_te(rest, t, constraints, depth, bound);
+                }
+            }
+            implicit = true;
+        }
+        let dom = dom_te.map_or(Ty::Undetermined, |d| {
+            self.read_te(d, t, &mut None, depth, bound)
+        });
         let names: Vec<String> = pbl
             .child_rules("BinderName")
             .into_iter()
             .map(|n| n.collect_text().trim().to_owned())
             .collect();
-        let cod = if implicit {
-            self.read_te(rest, t, constraints, depth)
-        } else {
-            self.read_te(rest, t, &mut None, depth)
-        };
+        let mut inner_bound = bound.clone();
+        for n in &names {
+            if n != "_" {
+                inner_bound.insert(n.clone());
+            }
+        }
+        let cod = self.read_te(rest, t, constraints, depth, &inner_bound);
         names.into_iter().rev().fold(cod, |acc, n| Ty::Pi {
             name: (n != "_").then_some(n),
             implicit,
@@ -1176,25 +1320,31 @@ impl LowerCtx {
         })
     }
 
-    fn read_node(&mut self, node: &CstNode, t: &Tables, depth: usize) -> Ty {
+    fn read_node_bound(
+        &mut self,
+        node: &CstNode,
+        t: &Tables,
+        depth: usize,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
         if depth > 16 {
             return Ty::Undetermined;
         }
         match node.kind.as_str() {
-            "TypeExpr" => self.read_te(node, t, &mut None, depth),
+            "TypeExpr" => self.read_te(node, t, &mut None, depth, bound),
             "Expr" => match node.child_rule("OpExpr") {
-                Some(oe) => self.read_node(oe, t, depth),
+                Some(oe) => self.read_node_bound(oe, t, depth, bound),
                 None => Ty::Undetermined,
             },
             "OpExpr" => match node.child_rule("OpExprBase") {
-                Some(b) => self.read_node(b, t, depth),
+                Some(b) => self.read_node_bound(b, t, depth, bound),
                 None => Ty::Undetermined,
             },
             "OpExprBase" => {
                 let Some(ae) = node.child_rule("AppExpr") else {
                     return Ty::Undetermined;
                 };
-                let lhs = self.read_node(ae, t, depth);
+                let lhs = self.read_node_bound(ae, t, depth, bound);
                 let Some(tail) = node.child_rule("OpTail") else {
                     return lhs;
                 };
@@ -1204,7 +1354,7 @@ impl LowerCtx {
                         if op == "=" {
                             return Ty::Undetermined;
                         }
-                        let rhs = self.read_node(e, t, depth);
+                        let rhs = self.read_node_bound(e, t, depth, bound);
                         Ty::apps(Ty::Con(op), vec![lhs, rhs])
                     }
                     _ => Ty::Undetermined,
@@ -1219,21 +1369,59 @@ impl LowerCtx {
                     .into_iter()
                     .filter(|a| a.child_rule("SimpleExpr").is_some())
                     .collect();
-                if let Some(nm) = simple_name(se)
-                    && let Some(def) = self.lookup_type_def(&clean_idr_name(nm), t)
-                {
+                if let Some(nm) = simple_name(se) {
+                    let raw = clean_idr_name(nm);
+                    if !bound.contains(&raw)
+                        && let Some(def) = self.lookup_type_def(&raw, t)
+                    {
+                        let arg_tys: Vec<Ty> = args
+                            .iter()
+                            .map(|a| self.read_node_bound(a, t, depth + 1, bound))
+                            .collect();
+                        return self.unfold_type_def(&def, arg_tys, t, depth);
+                    }
                     let arg_tys: Vec<Ty> = args
                         .iter()
-                        .map(|a| self.read_node(a, t, depth + 1))
+                        .map(|a| self.read_node_bound(a, t, depth, bound))
                         .collect();
-                    return self.unfold_type_def(&def, arg_tys, t, depth);
+                    if let Some(q) = self.lookup_type(&raw, t)
+                        && let Some(r) = t.records.get(&q)
+                        && r.param_implicits.iter().any(|b| *b)
+                        && arg_tys.len() < r.params.len()
+                    {
+                        let explicit_count = r.param_implicits.iter().filter(|b| !**b).count();
+                        if arg_tys.len() <= explicit_count {
+                            let mut full = Vec::with_capacity(r.params.len());
+                            let mut it = arg_tys.into_iter();
+                            for is_imp in &r.param_implicits {
+                                if *is_imp {
+                                    full.push(Ty::Undetermined);
+                                } else if let Some(a) = it.next() {
+                                    full.push(a);
+                                }
+                            }
+                            return Ty::apps(Ty::Con(q), full);
+                        }
+                    }
+                    if !args.is_empty()
+                        && !bound.contains(&raw)
+                        && self.lookup_type(&raw, t).is_none()
+                        && self.is_known_fn(nm, &raw)
+                    {
+                        return Ty::apps(Ty::Con(format!("%fn:{raw}")), arg_tys);
+                    }
+                    let head = self.read_node_bound(se, t, depth, bound);
+                    return Ty::apps(head, arg_tys);
                 }
-                let head = self.read_node(se, t, depth);
-                let arg_tys = args.iter().map(|a| self.read_node(a, t, depth)).collect();
+                let head = self.read_node_bound(se, t, depth, bound);
+                let arg_tys = args
+                    .iter()
+                    .map(|a| self.read_node_bound(a, t, depth, bound))
+                    .collect();
                 Ty::apps(head, arg_tys)
             }
             "ArgExpr" => match node.child_rule("SimpleExpr") {
-                Some(se) => self.read_node(se, t, depth),
+                Some(se) => self.read_node_bound(se, t, depth, bound),
                 None => Ty::Undetermined,
             },
             "SimpleExpr" => {
@@ -1241,13 +1429,13 @@ impl LowerCtx {
                     return Ty::Undetermined;
                 }
                 match node.child_rule("SimplerExpr") {
-                    Some(s) => self.read_node(s, t, depth),
+                    Some(s) => self.read_node_bound(s, t, depth, bound),
                     None => Ty::Undetermined,
                 }
             }
             "SimplerExpr" => {
                 if let Some(a) = node.child_rule("Atom") {
-                    return self.read_atom(a, t, depth);
+                    return self.read_atom(a, t, depth, bound);
                 }
                 if let Some(be) = node.child_rule("BracketedExpr") {
                     let mut tes: Vec<&CstNode> = be.child_rules("TypeExpr");
@@ -1262,7 +1450,10 @@ impl LowerCtx {
                     {
                         return Ty::Undetermined;
                     }
-                    let tys: Vec<Ty> = tes.iter().map(|te| self.read_node(te, t, depth)).collect();
+                    let tys: Vec<Ty> = tes
+                        .iter()
+                        .map(|te| self.read_node_bound(te, t, depth, bound))
+                        .collect();
                     return tuple_ty(tys);
                 }
                 if let Some(sl) = node.child_rule("StrLit") {
@@ -1276,12 +1467,32 @@ impl LowerCtx {
                 }
                 Ty::Undetermined
             }
-            "Atom" => self.read_atom(node, t, depth),
+            "Atom" => self.read_atom(node, t, depth, bound),
             _ => Ty::Undetermined,
         }
     }
 
-    fn read_atom(&mut self, a: &CstNode, t: &Tables, depth: usize) -> Ty {
+    fn is_known_fn(&mut self, nm: &CstNode, raw: &str) -> bool {
+        if self
+            .file_modules
+            .iter()
+            .any(|m| self.mod_fns.contains_key(&(m.clone(), raw.to_owned())))
+        {
+            return true;
+        }
+        matches!(
+            self.resolve(nm, raw, &BTreeMap::new()),
+            Ok(super::Resolved::Fn { .. })
+        )
+    }
+
+    fn read_atom(
+        &mut self,
+        a: &CstNode,
+        t: &Tables,
+        depth: usize,
+        bound: &BTreeSet<String>,
+    ) -> Ty {
         if a.has_token("Type") {
             return Ty::con("Type");
         }
@@ -1290,8 +1501,7 @@ impl LowerCtx {
                 return Ty::Con(p.collect_text().trim().to_owned());
             }
             let txt = c.collect_text();
-            let txt = txt.trim();
-            if let Ok(i) = txt.replace('_', "").parse::<i64>() {
+            if let Ok(i) = super::parse_idr_int(txt.trim()) {
                 return Ty::Lit(Literal::Int(i));
             }
             return Ty::Undetermined;
@@ -1301,11 +1511,13 @@ impl LowerCtx {
         };
         let raw = clean_idr_name(nm);
         let last = raw.rsplit('.').next().unwrap_or(&raw);
+        if !bound.contains(&raw)
+            && let Some(def) = self.lookup_type_def(&raw, t)
+        {
+            return self.unfold_type_def(&def, Vec::new(), t, depth);
+        }
         if last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && !raw.contains('.') {
             return Ty::Var(raw);
-        }
-        if let Some(def) = self.lookup_type_def(&raw, t) {
-            return self.unfold_type_def(&def, Vec::new(), t, depth);
         }
         match self.lookup_type(&raw, t) {
             Some(q) => Ty::Con(q),
@@ -1316,25 +1528,45 @@ impl LowerCtx {
     fn lookup_type_def(&self, raw: &str, t: &Tables) -> Option<TypeDef> {
         if let Some((q, name)) = split_qualified(raw) {
             let m = self.qualifier_module(q)?;
-            return t.type_defs.get(&(m, name.to_owned())).cloned();
+            return t
+                .type_defs
+                .get(&(m.clone(), name.to_owned()))
+                .or_else(|| t.imported_type_defs.get(&(m, name.to_owned())))
+                .cloned();
         }
-        self.cur_ns
+        if let Some(d) = self
+            .cur_ns
             .ancestors()
             .find_map(|m| t.type_defs.get(&(m, raw.to_owned())).cloned())
+        {
+            return Some(d);
+        }
+        for m in &self.imports.unqualified {
+            if let Some(d) = t.imported_type_defs.get(&(m.clone(), raw.to_owned())) {
+                return Some(d.clone());
+            }
+        }
+        None
     }
 
     /// One step of unfolding: a one-clause definition whose result, with the arguments
     /// substituted, is a constructor application. Anything else is undetermined.
     fn unfold_type_def(&mut self, def: &TypeDef, args: Vec<Ty>, t: &Tables, depth: usize) -> Ty {
-        let Some(body) = &def.body else {
-            return Ty::Undetermined;
-        };
         if args.len() != def.params.len() {
             return Ty::Undetermined;
         }
-        let saved = std::mem::replace(&mut self.cur_ns, def.ns.clone());
-        let ty = self.read_node(body, t, depth + 1);
-        self.cur_ns = saved;
+        let ty = if let Some(bty) = &def.body_ty {
+            bty.clone()
+        } else {
+            let Some(body) = &def.body else {
+                return Ty::Undetermined;
+            };
+            let saved = std::mem::replace(&mut self.cur_ns, def.ns.clone());
+            let bset: BTreeSet<String> = def.params.iter().cloned().collect();
+            let ty = self.read_node_bound(body, t, depth + 1, &bset);
+            self.cur_ns = saved;
+            ty
+        };
         let map: BTreeMap<String, Ty> = def.params.iter().cloned().zip(args).collect();
         let ty = ty.subst_vars(&map);
         match ty.spine().0 {
@@ -1384,6 +1616,7 @@ fn type_def_of(defs: &[&CstNode], ns: &ModulePath) -> TypeDef {
     let none = TypeDef {
         params: Vec::new(),
         body: None,
+        body_ty: None,
         ns: ns.clone(),
     };
     let [def] = defs else {
@@ -1417,6 +1650,7 @@ fn type_def_of(defs: &[&CstNode], ns: &ModulePath) -> TypeDef {
     TypeDef {
         params,
         body: Some(body.clone()),
+        body_ty: None,
         ns: ns.clone(),
     }
 }

@@ -195,3 +195,53 @@ fn adr0057_type_and_erased_arguments_are_not_passed() {
 fn adr0057_type_and_erased_arguments_print_the_value() {
     assert_prints(ERASED, "4\n5\n42\n6\n5\n");
 }
+
+#[test]
+fn adr0057_hex_octal_binary_and_u64_int_literals() {
+    assert_prints(
+        "module Main\n\nmax64 : Int\nmax64 = 0xffff_ffff_ffff_ffff\n\nmain : IO ()\nmain = do\n  printLn 0x0\n  printLn 0x2a\n  printLn 0o52\n  printLn 0b101010\n  printLn (max64 + 1)\n",
+        "0\n42\n42\n42\n0\n",
+    );
+}
+
+#[test]
+fn adr0057_cross_module_type_synonym_unfolds() {
+    let lib = "module Lib\n\npublic export\nPairList : Type -> Type\nPairList a = List (Int, a)\n";
+    let main = "module Main\n\nimport Lib\n\nmk : a -> PairList a\nmk x = [(42, x)]\n\nmain : IO ()\nmain = case mk \"ok\" of\n  [] => putStrLn \"empty\"\n  (n, s) :: _ => putStrLn (show n ++ s)\n";
+    let mods = compile_all(&[("Main.idr", main), ("Lib.idr", lib)]).expect("compile program");
+    assert_e2e_wasm_and_native(&mods, "42ok\n");
+}
+
+#[test]
+fn adr0057_implicit_binder_in_local_arg_and_mid_arrow_constraint() {
+    assert_prints(
+        &format!(
+            "module Main\n\n{SH}data EqBox : a -> a -> Type where\n  EqRefl : EqBox x x\n\nuseLocal : ({{0 x : Int}} -> EqBox x x) -> Int -> Int\nuseLocal pf n = case pf of EqRefl => n\n\nmidImplicit : Int -> {{0 m : Nat}} -> Int -> Int\nmidImplicit x y = x + y\n\nmidConstraint : Int -> Sh a => a -> String\nmidConstraint k x = show k ++ sh x\n\nmidErasedConstraint : Int -> (0 p : EqBox 1 1) => Int\nmidErasedConstraint x = x + 1\n\nmain : IO ()\nmain = do\n  putStrLn (show (useLocal EqRefl 10))\n  putStrLn (show (midImplicit 20 22))\n  putStrLn (midConstraint 7 5)\n  putStrLn (show (midErasedConstraint 41 @{{EqRefl}}))\n"
+        ),
+        "10\n42\n75\n42\n",
+    );
+}
+
+#[test]
+fn adr0057_unevaluated_type_level_fn_and_gadt_pattern_no_false_mismatch() {
+    assert_prints(
+        "module Main\n\ndata Nat = Z | S Nat\n\ndata EqP : a -> a -> Type where\n  ERefl : EqP x x\n\ncoe : (f : a -> Type) -> EqP i j -> f i -> f j\ncoe f ERefl x = x\n\ndata Box : Nat -> Type where\n  MkBox : Int -> Box n\n\ndoubleN : Nat -> Nat\ndoubleN Z = Z\ndoubleN (S k) = S (S (doubleN k))\n\nboxApp : (n : Nat) -> Box (doubleN n) -> Int\nboxApp Z (MkBox v) = v\nboxApp (S k) (MkBox v) = v\n\nmain : IO ()\nmain = do\n  let b : Box (doubleN Z) = MkBox 42\n  printLn (boxApp Z b)\n  printLn (coe (\\_ => Int) ERefl 42)\n",
+        "42\n42\n",
+    );
+}
+
+#[test]
+fn adr0057_record_with_implicit_parameters_unifies() {
+    assert_prints(
+        "module Main\n\nrecord Box {0 a : Type} (x : a) where\n  constructor MkBox\n  val : Int\n\ngetVal : Box 1 -> Int\ngetVal (MkBox v) = v\n\nmk : Int -> Box 1\nmk n = MkBox n\n\nmain : IO ()\nmain = printLn (getVal (mk 42))\n",
+        "42\n",
+    );
+}
+
+#[test]
+fn adr0057_user_defined_cons_pattern_uses_ctor_type() {
+    assert_prints(
+        "module Main\n\ndata MySeq : Type -> Type where\n  MyNil : MySeq a\n  (::) : a -> MySeq a -> MySeq a\n\nheadOr : a -> MySeq a -> a\nheadOr d MyNil = d\nheadOr d (x :: xs) = x\n\nmain : IO ()\nmain = printLn (headOr 0 (42 :: MyNil))\n",
+        "42\n",
+    );
+}

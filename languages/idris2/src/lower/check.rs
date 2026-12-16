@@ -92,6 +92,7 @@ struct Tc {
     list_metas: Vec<u32>,
     decided: Vec<(usize, Decision)>,
     t: Rc<Tables>,
+    gadt_refined: bool,
 }
 
 impl Tc {
@@ -104,6 +105,7 @@ impl Tc {
             list_metas: Vec::new(),
             decided: Vec::new(),
             t,
+            gadt_refined: false,
         }
     }
 
@@ -128,16 +130,43 @@ impl Tc {
         Ty::app(f, elem)
     }
 
+    fn check_ty_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
+        let mut exp = self.s.shallow(expected);
+        let mut act = self.s.shallow(actual);
+        if !matches!(exp, Ty::Pi { implicit: true, .. }) {
+            act = self.skip_implicits(act);
+            return self.unify_at(node, expected, &act);
+        }
+        if !matches!(act, Ty::Pi { implicit: true, .. }) {
+            while let Ty::Pi {
+                implicit: true,
+                cod,
+                ..
+            } = exp
+            {
+                exp = self.s.shallow(&cod);
+            }
+            return self.unify_at(node, &exp, &act);
+        }
+        self.unify_at(node, expected, actual)
+    }
+
     fn unify_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
-        unify(&mut self.s, expected, actual).map_err(|_| {
-            format!(
-                "{}:{}: type mismatch: expected `{}`, found `{}`",
-                node.span.start.line,
-                node.span.start.column,
-                self.s.apply(expected),
-                self.s.apply(actual)
-            )
-        })
+        if unify(&mut self.s, expected, actual).is_ok() {
+            return Ok(());
+        }
+        let e = self.s.apply(expected);
+        let a = self.s.apply(actual);
+        if has_unevaluated_type(&e)
+            || has_unevaluated_type(&a)
+            || (self.gadt_refined && (has_var(&e) || has_var(&a)))
+        {
+            return Ok(());
+        }
+        Err(format!(
+            "{}:{}: type mismatch: expected `{}`, found `{}`",
+            node.span.start.line, node.span.start.column, e, a
+        ))
     }
 
     /// Instantiate a declared type: its free variables and leading implicit binders become
@@ -817,6 +846,8 @@ impl LowerCtx {
         let Some(rhs) = ca.child_rule("ParseRHS") else {
             return Ok(());
         };
+        let prev_gadt = tc.gadt_refined;
+        tc.gadt_refined = false;
         let mut env = env.clone();
         let mut cur = ty.unwrap_or(Ty::Undetermined);
         // Rigid: leading implicit binders of the declared type stay variables.
@@ -834,11 +865,23 @@ impl LowerCtx {
             .and_then(|o| o.child_rule("AppExpr"))
         {
             for arg in ae.child_rules("ArgExpr") {
+                if let Some(ba) = arg.child_rule("BraceArgs") {
+                    bind_all(ba, &mut env);
+                    tc.gadt_refined = true;
+                    continue;
+                }
                 let Some(se) = arg.child_rule("SimpleExpr") else {
                     continue;
                 };
+                while let Ty::Pi {
+                    implicit: true,
+                    cod,
+                    ..
+                } = cur.clone()
+                {
+                    cur = *cod;
+                }
                 let (dom, cod) = match cur.clone() {
-                    Ty::Pi { implicit: true, .. } => (Ty::Undetermined, Ty::Undetermined),
                     Ty::Pi { name, dom, cod, .. } => {
                         // A dependent binder: the pattern variable is the type variable.
                         let cod = match (&name, simple_name(se)) {
@@ -855,7 +898,16 @@ impl LowerCtx {
                 cur = cod;
             }
         }
+        while let Ty::Pi {
+            implicit: true,
+            cod,
+            ..
+        } = cur.clone()
+        {
+            cur = *cod;
+        }
         if rhs.child_rule("TypeExpr").is_none() {
+            tc.gadt_refined = prev_gadt;
             return Ok(());
         }
         if let Some(wb) = rhs.child_rule("WhereBlock")
@@ -865,10 +917,13 @@ impl LowerCtx {
         {
             env = self.tc_local_block(tc, blk, &env)?;
         }
-        if let Some(te) = rhs.child_rule("TypeExpr") {
-            self.tc_check(tc, te, &cur, &env)?;
-        }
-        Ok(())
+        let res = if let Some(te) = rhs.child_rule("TypeExpr") {
+            self.tc_check(tc, te, &cur, &env)
+        } else {
+            Ok(())
+        };
+        tc.gadt_refined = prev_gadt;
+        res
     }
 
     /// Local declarations (`where`, `let` blocks): claims, then definitions.
@@ -948,16 +1003,33 @@ impl LowerCtx {
                 match node.child_rule("OpTail") {
                     None => self.tc_pat(tc, ae, expected, env),
                     Some(tail) => {
-                        let is_cons = tail
-                            .child_rule("IOperator")
+                        let iop = tail.child_rule("IOperator");
+                        let is_cons = iop
                             .is_some_and(|o| o.collect_text().trim() == "::");
                         match (is_cons, tail.child_rule("Expr")) {
                             (true, Some(e)) => {
-                                let elem = tc.fresh();
-                                let lst = tc.listy(elem.clone());
-                                let _ = unify(&mut tc.s, expected, &lst);
-                                self.tc_pat(tc, ae, &elem, env);
-                                self.tc_pat(tc, e, &lst, env);
+                                let user_cons = iop
+                                    .and_then(|o| self.resolve_pat_ctor(o, "::").ok().flatten())
+                                    .filter(|(sym, _)| sym != "Cons")
+                                    .and_then(|(sym, _)| tc.t.ctor_types.get(&sym).cloned());
+                                if let Some(cty) = user_cons {
+                                    let cty = tc.instantiate(&cty).0;
+                                    let (d1, c1) = tc.split_arrow(&cty);
+                                    let (d2, res) = tc.split_arrow(&c1);
+                                    self.tc_pat(tc, ae, &d1, env);
+                                    self.tc_pat(tc, e, &d2, env);
+                                    if unify(&mut tc.s, expected, &res).is_err() {
+                                        tc.gadt_refined = true;
+                                    }
+                                } else {
+                                    let elem = tc.fresh();
+                                    let lst = tc.listy(elem.clone());
+                                    if unify(&mut tc.s, expected, &lst).is_err() {
+                                        tc.gadt_refined = true;
+                                    }
+                                    self.tc_pat(tc, ae, &elem, env);
+                                    self.tc_pat(tc, e, &lst, env);
+                                }
                             }
                             _ => bind_all(node, env),
                         }
@@ -985,13 +1057,17 @@ impl LowerCtx {
                     self.tc_pat(tc, a, &d, env);
                     cur = c;
                 }
-                let _ = unify(&mut tc.s, expected, &cur);
+                if unify(&mut tc.s, expected, &cur).is_err() {
+                    tc.gadt_refined = true;
+                }
             }
             "SimplerExpr" => {
                 if let Some(a) = node.child_rule("Atom") {
                     if let Some(c) = a.child_rule("Constant") {
                         let lt = constant_ty(tc, c);
-                        let _ = unify(&mut tc.s, expected, &lt);
+                        if unify(&mut tc.s, expected, &lt).is_err() {
+                            tc.gadt_refined = true;
+                        }
                         return;
                     }
                     if let Some(nm) = a.child_rule("Name") {
@@ -1000,8 +1076,10 @@ impl LowerCtx {
                             || raw.starts_with(|c: char| c.is_ascii_uppercase())
                             || self.pat_ctor_type(tc, node).is_some();
                         if is_ctor {
-                            if let Some(cty) = self.pat_ctor_type(tc, node) {
-                                let _ = unify(&mut tc.s, expected, &cty);
+                            if let Some(cty) = self.pat_ctor_type(tc, node)
+                                && unify(&mut tc.s, expected, &cty).is_err()
+                            {
+                                tc.gadt_refined = true;
                             }
                         } else {
                             env.insert(raw, Local::Mono(expected.clone()));
@@ -1023,7 +1101,9 @@ impl LowerCtx {
                         return self.tc_pat(tc, items[0], expected, env);
                     }
                     let tys: Vec<Ty> = items.iter().map(|_| tc.fresh()).collect();
-                    let _ = unify(&mut tc.s, expected, &tuple_ty(tys.clone()));
+                    if unify(&mut tc.s, expected, &tuple_ty(tys.clone())).is_err() {
+                        tc.gadt_refined = true;
+                    }
                     for (i, t) in items.iter().zip(tys) {
                         self.tc_pat(tc, i, &t, env);
                     }
@@ -1032,7 +1112,9 @@ impl LowerCtx {
                 if let Some(le) = node.child_rule("ListExpr") {
                     let elem = tc.fresh();
                     let lst = tc.listy(elem.clone());
-                    let _ = unify(&mut tc.s, expected, &lst);
+                    if unify(&mut tc.s, expected, &lst).is_err() {
+                        tc.gadt_refined = true;
+                    }
                     for e in le.child_rules("Expr") {
                         self.tc_pat(tc, e, &elem, env);
                     }
@@ -1083,7 +1165,7 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<(), String> {
         let actual = self.tc_infer(tc, node, env)?;
-        tc.unify_at(node, expected, &actual)
+        tc.check_ty_at(node, expected, &actual)
     }
 
     fn tc_infer(&mut self, tc: &mut Tc, node: &CstNode, env: &Env) -> Result<Ty, String> {
@@ -1242,16 +1324,21 @@ impl LowerCtx {
         env: &Env,
     ) -> Result<(), String> {
         for alt in alts {
+            let prev_gadt = tc.gadt_refined;
             let mut env2 = env.clone();
             if let Some(p) = alt.child_rule("OpExpr") {
                 self.tc_pat(tc, p, scrut, &mut env2);
             }
-            if let Some(te) = alt
+            let res = if let Some(te) = alt
                 .child_rule("CaseRHS")
                 .and_then(|r| r.child_rule("TypeExpr"))
             {
-                self.tc_check(tc, te, result, &env2)?;
-            }
+                self.tc_check(tc, te, result, &env2)
+            } else {
+                Ok(())
+            };
+            tc.gadt_refined = prev_gadt;
+            res?;
         }
         Ok(())
     }
@@ -1346,7 +1433,10 @@ impl LowerCtx {
     fn tc_app_expr(&mut self, tc: &mut Tc, ae: &CstNode, env: &Env) -> Result<Ty, String> {
         if let Some(c) = ae.child_rule("Case") {
             let scrut = match c.child_rule("Expr") {
-                Some(e) => self.tc_infer(tc, e, env)?,
+                Some(e) => {
+                    let t = self.tc_infer(tc, e, env)?;
+                    tc.skip_implicits(t)
+                }
                 None => Ty::Undetermined,
             };
             let res = tc.fresh();
@@ -1474,7 +1564,7 @@ impl LowerCtx {
         for a in args {
             let (d, c) = tc.split_arrow(&fty);
             let aty = self.tc_infer(tc, a, env)?;
-            tc.unify_at(a, &d, &aty)?;
+            tc.check_ty_at(a, &d, &aty)?;
             fty = c;
         }
         Ok(fty)
@@ -1930,5 +2020,34 @@ fn choose_record(tc: &Tc, arg: &Ty, fields: &[String]) -> Option<String> {
             Some((*only).clone())
         }
         _ => None,
+    }
+}
+
+fn is_type_op(name: &str) -> bool {
+    !matches!(name, "=" | "===" | "~=~")
+        && name
+            .chars()
+            .any(|c| !c.is_ascii_alphanumeric() && c != '.' && c != '_' && c != '-')
+}
+
+fn has_unevaluated_type(ty: &Ty) -> bool {
+    match ty {
+        Ty::Con(c) => c.starts_with("%fn:") || is_type_op(c),
+        Ty::App(f, a) => {
+            matches!(f.spine().0, Ty::Var(_))
+                || has_unevaluated_type(f)
+                || has_unevaluated_type(a)
+        }
+        Ty::Pi { dom, cod, .. } => has_unevaluated_type(dom) || has_unevaluated_type(cod),
+        _ => false,
+    }
+}
+
+fn has_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) => true,
+        Ty::App(f, a) => has_var(f) || has_var(a),
+        Ty::Pi { dom, cod, .. } => has_var(dom) || has_var(cod),
+        _ => false,
     }
 }
