@@ -1,0 +1,875 @@
+//! Class, trait, enum, and top-level `val`/`var`/`lazy val` metadata & runtime wiring (ADR 0070).
+
+use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr, FrontendHandler, HandlerKind, PrimOp};
+use mimoid_lang_common::ir::{
+    app, case_expr, clean_sym, ctor_hash, handle_expr, let_in, make_con, perform, prim,
+    resume_expr, unit, var,
+};
+use mimoid_lang_common::names::{ExportedName, ModulePath, NameEnv, NameKind, qualified_symbol};
+use mimoid_lang_common::peghs::CstNode;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const CLASS_META_PREFIX: &str = "%class:";
+pub const VAL_META_PREFIX: &str = "%val:";
+pub const VAL_INIT_SUFFIX: &str = "%init";
+pub const VAL_GET_OP_SUFFIX: &str = "%get";
+pub const VAL_SET_OP_SUFFIX: &str = "%set";
+pub const OBJ_INST_SUFFIX: &str = "__instance";
+
+pub const TAG_NONE: u32 = 102;
+pub const TAG_SOME: u32 = 103;
+pub const TAG_INST: u32 = 107;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassKind {
+    Class,
+    CaseClass,
+    Trait,
+    Object,
+    Enum,
+}
+
+impl ClassKind {
+    fn tag_str(self) -> &'static str {
+        match self {
+            Self::Class => "C",
+            Self::CaseClass => "K",
+            Self::Trait => "T",
+            Self::Object => "O",
+            Self::Enum => "E",
+        }
+    }
+
+    fn from_tag(s: &str) -> Option<Self> {
+        match s {
+            "C" => Some(Self::Class),
+            "K" => Some(Self::CaseClass),
+            "T" => Some(Self::Trait),
+            "O" => Some(Self::Object),
+            "E" => Some(Self::Enum),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalaValKind {
+    Val,
+    Var,
+    LazyVal,
+}
+
+impl ScalaValKind {
+    pub fn encode(self, is_float: bool, is_array: bool, is_str: bool) -> String {
+        let k = match self {
+            Self::Val => 'v',
+            Self::Var => 'm',
+            Self::LazyVal => 'l',
+        };
+        let b = |v: bool| if v { '1' } else { '0' };
+        format!("{k}:{}:{}:{}", b(is_float), b(is_array), b(is_str))
+    }
+
+    pub fn decode(s: &str) -> Option<(Self, bool, bool, bool)> {
+        let mut parts = s.split(':');
+        let k = match parts.next()? {
+            "v" => Self::Val,
+            "m" => Self::Var,
+            "l" => Self::LazyVal,
+            _ => return None,
+        };
+        let flt = parts.next()? == "1";
+        let arr = parts.next()? == "1";
+        let str_ty = parts.next()? == "1";
+        Some((k, flt, arr, str_ty))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassFieldMeta {
+    pub name: String,
+    pub is_var: bool,
+    pub is_lazy: bool,
+    pub is_float: bool,
+    pub is_array: bool,
+    pub is_str: bool,
+    pub has_init: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClassMethodMeta {
+    pub name: String,
+    pub arity: usize,
+    pub is_abstract: bool,
+    pub ret_float: bool,
+    pub ret_class: Option<String>,
+    pub param_lists: Vec<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScalaClassMeta {
+    pub symbol: String,
+    pub module_path: ModulePath,
+    pub kind: ClassKind,
+    pub parent_refs: Vec<Vec<String>>,
+    pub ctor_params: Vec<ClassFieldMeta>,
+    pub body_fields: Vec<ClassFieldMeta>,
+    pub methods: Vec<ClassMethodMeta>,
+    pub enum_cases: Vec<(String, u32, usize)>,
+    pub has_body_defs: bool,
+}
+
+impl ScalaClassMeta {
+    pub fn to_exported(&self) -> ExportedName {
+        ExportedName {
+            name: format!("{CLASS_META_PREFIX}{}", self.symbol),
+            symbol: self.encode(),
+            kind: NameKind::Value,
+            public: false,
+        }
+    }
+
+    fn encode(&self) -> String {
+        let mut out = String::new();
+        out.push_str(self.kind.tag_str());
+        out.push('|');
+        out.push_str(&self.symbol);
+        out.push('|');
+        out.push_str(&self.module_path.0.join("."));
+        out.push('|');
+        out.push(if self.has_body_defs { '1' } else { '0' });
+        out.push('|');
+        let parents: Vec<String> = self.parent_refs.iter().map(|p| p.join(".")).collect();
+        out.push_str(&parents.join(","));
+        out.push('|');
+        out.push_str(&encode_fields(&self.ctor_params));
+        out.push('|');
+        out.push_str(&encode_fields(&self.body_fields));
+        out.push('|');
+        out.push_str(&encode_methods(&self.methods));
+        out.push('|');
+        let cases: Vec<String> = self
+            .enum_cases
+            .iter()
+            .map(|(s, t, a)| format!("{s}:{t}:{a}"))
+            .collect();
+        out.push_str(&cases.join(","));
+        out
+    }
+
+    pub fn decode(s: &str) -> Option<Self> {
+        let parts: Vec<&str> = s.split('|').collect();
+        if parts.len() < 9 {
+            return None;
+        }
+        let kind = ClassKind::from_tag(parts[0])?;
+        let symbol = parts[1].to_owned();
+        let module_path = ModulePath::from_dotted(parts[2]);
+        let has_body_defs = parts[3] == "1";
+        let parent_refs = parts[4]
+            .split(',')
+            .filter(|p| !p.is_empty())
+            .map(|p| p.split('.').map(ToOwned::to_owned).collect())
+            .collect();
+        let ctor_params = decode_fields(parts[5]);
+        let body_fields = decode_fields(parts[6]);
+        let methods = decode_methods(parts[7]);
+        let enum_cases = parts[8]
+            .split(',')
+            .filter(|c| !c.is_empty())
+            .filter_map(|c| {
+                let mut sp = c.split(':');
+                let sym = sp.next()?.to_owned();
+                let tag = sp.next()?.parse().ok()?;
+                let arity = sp.next()?.parse().ok()?;
+                Some((sym, tag, arity))
+            })
+            .collect();
+        Some(Self {
+            symbol,
+            module_path,
+            kind,
+            parent_refs,
+            ctor_params,
+            body_fields,
+            methods,
+            enum_cases,
+            has_body_defs,
+        })
+    }
+
+    /// Runtime functions needed when lowering this class/trait/object as an `_Inst`.
+    pub fn emits_class_runtime(&self) -> bool {
+        match self.kind {
+            ClassKind::Class => true,
+            ClassKind::Trait => self.has_body_defs || !self.parent_refs.is_empty(),
+            ClassKind::Object => !self.parent_refs.is_empty(),
+            ClassKind::CaseClass | ClassKind::Enum => false,
+        }
+    }
+}
+
+fn encode_fields(fields: &[ClassFieldMeta]) -> String {
+    fields
+        .iter()
+        .map(|f| {
+            let b = |v: bool| if v { '1' } else { '0' };
+            format!(
+                "{}:{}{}{}{}{}",
+                f.name,
+                b(f.is_var),
+                b(f.is_lazy),
+                b(f.is_float),
+                b(f.is_array),
+                b(f.has_init),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn decode_fields(s: &str) -> Vec<ClassFieldMeta> {
+    s.split(',')
+        .filter(|f| !f.is_empty())
+        .filter_map(|f| {
+            let (name, flags) = f.split_once(':')?;
+            let bytes = flags.as_bytes();
+            if bytes.len() < 5 {
+                return None;
+            }
+            Some(ClassFieldMeta {
+                name: name.to_owned(),
+                is_var: bytes[0] == b'1',
+                is_lazy: bytes[1] == b'1',
+                is_float: bytes[2] == b'1',
+                is_array: bytes[3] == b'1',
+                is_str: false,
+                has_init: bytes[4] == b'1',
+            })
+        })
+        .collect()
+}
+
+fn encode_methods(methods: &[ClassMethodMeta]) -> String {
+    methods
+        .iter()
+        .map(|m| {
+            let pl: Vec<String> = m.param_lists.iter().map(usize::to_string).collect();
+            let rc = m.ret_class.as_deref().unwrap_or("");
+            format!(
+                "{}:{}:{}:{}:{}:{}",
+                m.name,
+                m.arity,
+                if m.is_abstract { '1' } else { '0' },
+                if m.ret_float { '1' } else { '0' },
+                rc,
+                pl.join(";")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+fn decode_methods(s: &str) -> Vec<ClassMethodMeta> {
+    s.split(',')
+        .filter(|m| !m.is_empty())
+        .filter_map(|m| {
+            let sp: Vec<&str> = m.split(':').collect();
+            if sp.len() < 6 {
+                return None;
+            }
+            let param_lists = sp[5]
+                .split(';')
+                .filter(|x| !x.is_empty())
+                .filter_map(|x| x.parse().ok())
+                .collect();
+            Some(ClassMethodMeta {
+                name: sp[0].to_owned(),
+                arity: sp[1].parse().ok()?,
+                is_abstract: sp[2] == "1",
+                ret_float: sp[3] == "1",
+                ret_class: (!sp[4].is_empty()).then(|| sp[4].to_owned()),
+                param_lists,
+            })
+        })
+        .collect()
+}
+
+pub fn env_class_metas(env: &NameEnv) -> BTreeMap<String, ScalaClassMeta> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| {
+            n.name.strip_prefix(CLASS_META_PREFIX)?;
+            let meta = ScalaClassMeta::decode(&n.symbol)?;
+            Some((meta.symbol.clone(), meta))
+        })
+        .collect()
+}
+
+pub fn env_val_metas(env: &NameEnv) -> BTreeMap<String, (ScalaValKind, bool, bool, bool)> {
+    env.modules
+        .values()
+        .flat_map(|m| m.names.iter())
+        .filter_map(|n| {
+            let sym = n.name.strip_prefix(VAL_META_PREFIX)?;
+            let decoded = ScalaValKind::decode(&n.symbol)?;
+            Some((sym.to_owned(), decoded))
+        })
+        .collect()
+}
+
+pub fn parent_constr_apps(node: &CstNode) -> Vec<(&CstNode, Vec<String>)> {
+    let Some(tmpl) = node.child_rule("Template") else {
+        return Vec::new();
+    };
+    let Some(inh) = tmpl.child_rule("InheritClauses") else {
+        return Vec::new();
+    };
+    let Some(cas) = inh.child_rule("ConstrApps") else {
+        return Vec::new();
+    };
+    cas.child_rules("ConstrApp")
+        .into_iter()
+        .filter_map(|ca| {
+            let st1 = ca.child_rule("SimpleType1")?;
+            let raw = st1.collect_text();
+            let base = raw.split('[').next().unwrap_or(&raw).trim();
+            let parts: Vec<String> = base
+                .split('.')
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if parts.is_empty() {
+                None
+            } else {
+                Some((ca, parts))
+            }
+        })
+        .collect()
+}
+
+/// Resolve a parent reference `parts` starting from `enclosing_mod` against `metas`.
+pub fn resolve_parent_symbol(
+    enclosing_mod: &ModulePath,
+    parts: &[String],
+    metas: &BTreeMap<String, ScalaClassMeta>,
+) -> Option<String> {
+    if parts.is_empty() {
+        return None;
+    }
+    for anc in enclosing_mod.ancestors() {
+        let mut full = anc.0.clone();
+        full.extend(parts.iter().cloned());
+        let cand = qualified_symbol(&ModulePath(full), "");
+        let cand = cand.strip_suffix("__").unwrap_or(&cand);
+        if metas.contains_key(cand) {
+            return Some(cand.to_owned());
+        }
+    }
+    let direct = ModulePath(parts.to_vec());
+    let direct_sym = qualified_symbol(&direct, "");
+    let direct_sym = direct_sym.strip_suffix("__").unwrap_or(&direct_sym);
+    if metas.contains_key(direct_sym) {
+        return Some(direct_sym.to_owned());
+    }
+    None
+}
+
+/// Scala class/trait linearization (C3 right-to-left precedence, most specific first).
+pub fn linearize_class(
+    sym: &str,
+    metas: &BTreeMap<String, ScalaClassMeta>,
+    visiting: &mut BTreeSet<String>,
+) -> Vec<String> {
+    let Some(meta) = metas.get(sym) else {
+        return vec![sym.to_owned()];
+    };
+    if !visiting.insert(sym.to_owned()) {
+        return vec![sym.to_owned()];
+    }
+    let parent_syms: Vec<String> = meta
+        .parent_refs
+        .iter()
+        .filter_map(|parts| resolve_parent_symbol(&meta.module_path, parts, metas))
+        .collect();
+    let mut acc: Vec<String> = Vec::new();
+    for (idx, psym) in parent_syms.iter().enumerate() {
+        let plin = linearize_class(psym, metas, visiting);
+        if idx == 0 {
+            acc = plin;
+        } else {
+            for item in plin.into_iter().rev() {
+                if !acc.contains(&item) {
+                    acc.insert(0, item);
+                }
+            }
+        }
+    }
+    visiting.remove(sym);
+    if !acc.contains(&sym.to_owned()) {
+        acc.insert(0, sym.to_owned());
+    }
+    acc
+}
+
+pub fn linearized_ancestors(sym: &str, metas: &BTreeMap<String, ScalaClassMeta>) -> Vec<String> {
+    let mut visiting = BTreeSet::new();
+    linearize_class(sym, metas, &mut visiting)
+}
+
+pub fn field_cell_name(owner_sym: &str, field: &str) -> String {
+    format!("_cell_{}_{}", clean_sym(owner_sym), clean_sym(field))
+}
+
+pub fn vt_key_field_get(owner_sym: &str, field: &str) -> u32 {
+    ctor_hash(&format!("__get__{owner_sym}__{field}"))
+}
+
+pub fn vt_key_field_set(owner_sym: &str, field: &str) -> u32 {
+    ctor_hash(&format!("__set__{owner_sym}__{field}"))
+}
+
+pub fn vt_key_method(method: &str) -> u32 {
+    ctor_hash(&format!("__m__{method}"))
+}
+
+pub fn vt_key_setter(field: &str) -> u32 {
+    ctor_hash(&format!("__m__{field}_="))
+}
+
+pub fn vt_key_super(class_sym: &str, method: &str) -> u32 {
+    ctor_hash(&format!("__super__{class_sym}__{method}"))
+}
+
+pub fn vt_call(
+    inst: FrontendExpr,
+    key: u32,
+    args: Vec<FrontendExpr>,
+    extra_alts: Vec<mimoid::frontend_ir::FrontendAlt>,
+    fresh: &mut mimoid_lang_common::ir::Fresh,
+) -> FrontendExpr {
+    let iv = fresh.fresh("_inst");
+    let vtv = fresh.fresh("_vt");
+    let tagv = fresh.fresh("_itag");
+    let mv = fresh.fresh("_meth");
+    let mut call_args = Vec::with_capacity(1 + args.len());
+    call_args.push(var(&iv));
+    call_args.extend(args);
+    let mut alts = vec![mimoid::frontend_ir::FrontendAlt {
+        tag: TAG_INST,
+        ctor_name: "_Inst".to_owned(),
+        bindings: vec![vtv.clone(), tagv],
+        body: let_in(
+            &mv,
+            mimoid_lang_common::ir::call_closure(
+                var(&vtv),
+                vec![mimoid_lang_common::ir::int(key as i64)],
+            ),
+            mimoid_lang_common::ir::call_closure(var(&mv), call_args),
+        ),
+    }];
+    alts.extend(extra_alts);
+    let_in(&iv, inst, case_expr(var(&iv), alts, Some(unit())))
+}
+
+/// Extract bound variable identifiers from a `Pattern2` (for `val (a, b) = e` etc.).
+pub fn collect_pattern_vars(node: &CstNode, out: &mut Vec<String>) {
+    if node.kind == "PatVar" {
+        let t = node.collect_text();
+        if t != "_" && !t.is_empty() {
+            out.push(t);
+        }
+        return;
+    }
+    if node.kind == "SimplePattern1"
+        && node.child_rule("Id").is_none()
+        && let Some(sr) = node.child_rule("SimpleRef")
+        && let Some(id) = sr.child_rule("Id")
+    {
+        let txt_owned = id.collect_text();
+        let txt = txt_owned.trim();
+        if txt != "Nil"
+            && txt != "None"
+            && !txt.is_empty()
+            && !txt.starts_with(|c: char| c.is_ascii_uppercase())
+        {
+            out.push(txt.to_owned());
+        }
+        return;
+    }
+    if node.kind == "Pattern2"
+        && node.has_token("@")
+        && let Some(id) = node.child_rule("Id")
+    {
+        out.push(id.collect_text().trim().to_owned());
+    }
+    for ch in &node.children {
+        if !ch.is_token {
+            collect_pattern_vars(ch, out);
+        }
+    }
+}
+
+/// Top-level / object `val`, `var`, `lazy val`, and extended `object` singleton initializer info
+/// passed to `compile_library` (`finish_program`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TopValKind {
+    Val,
+    Var,
+    LazyVal,
+    ObjInst,
+}
+
+/// Post-compilation program hook for Scala 3 (`FRONTEND.compile_library`):
+/// wires top-level and `object`-level `val`, `var`, `lazy val`, and `object extends` singletons
+/// into `mimoid_entry` using `RefNew` cells and `TailResumptive` handlers (ADR 0070).
+pub fn finish_program(
+    _sources: &[mimoid_lang_common::cli::SourceText],
+    _csts: &[CstNode],
+    env: &NameEnv,
+    mut mods: Vec<FrontendCoreModule>,
+) -> Result<Vec<FrontendCoreModule>, String> {
+    let val_metas = env_val_metas(env);
+    let class_metas = env_class_metas(env);
+    let has_entry = mods
+        .first()
+        .is_some_and(|m| m.funcs.iter().any(|f| f.name == "mimoid_entry"));
+
+    let mut top_vals: Vec<(String, TopValKind)> = Vec::new();
+    let mut init_funcs: BTreeMap<String, FrontendExpr> = BTreeMap::new();
+    for m in &mods {
+        for f in &m.funcs {
+            if let Some(base) = f.name.strip_suffix(VAL_INIT_SUFFIX) {
+                init_funcs.insert(base.to_owned(), f.body.clone());
+                let kind = if let Some((vk, _, _, _)) = val_metas.get(base) {
+                    match vk {
+                        ScalaValKind::Val => TopValKind::Val,
+                        ScalaValKind::Var => TopValKind::Var,
+                        ScalaValKind::LazyVal => TopValKind::LazyVal,
+                    }
+                } else if base.ends_with(OBJ_INST_SUFFIX)
+                    || class_metas.contains_key(base.strip_suffix(OBJ_INST_SUFFIX).unwrap_or(""))
+                {
+                    TopValKind::ObjInst
+                } else {
+                    TopValKind::Val
+                };
+                top_vals.push((base.to_owned(), kind));
+            }
+        }
+    }
+
+    if top_vals.is_empty() || !has_entry {
+        return Ok(mods);
+    }
+
+    // Topological sort among eager initializers (`Val`, `Var`, `ObjInst`) while keeping original order as tie-breaker.
+    let mut eager: Vec<(String, TopValKind)> = Vec::new();
+    let mut lazy: Vec<String> = Vec::new();
+    for (sym, kind) in &top_vals {
+        if *kind == TopValKind::LazyVal {
+            lazy.push(sym.clone());
+        } else {
+            eager.push((sym.clone(), *kind));
+        }
+    }
+    let ordered_eager = topo_sort_inits(&eager, &init_funcs);
+
+    // Rewrite getters so reads go through the runtime handlers inside `mimoid_entry`.
+    let kind_map: BTreeMap<String, TopValKind> = top_vals.iter().cloned().collect();
+    for m in &mut mods {
+        for f in &mut m.funcs {
+            if let Some(&kind) = kind_map.get(&f.name) {
+                f.body = match kind {
+                    TopValKind::Val | TopValKind::Var | TopValKind::ObjInst => {
+                        perform(None, format!("{}{VAL_GET_OP_SUFFIX}", f.name), Vec::new())
+                    }
+                    TopValKind::LazyVal => {
+                        let vname = "_lv".to_owned();
+                        let init_name = format!("{}{VAL_INIT_SUFFIX}", f.name);
+                        let get_op = format!("{}{VAL_GET_OP_SUFFIX}", f.name);
+                        let set_op = format!("{}{VAL_SET_OP_SUFFIX}", f.name);
+                        case_expr(
+                            perform(None, get_op, Vec::new()),
+                            vec![
+                                mimoid::frontend_ir::FrontendAlt {
+                                    tag: TAG_SOME,
+                                    ctor_name: "Some".to_owned(),
+                                    bindings: vec![vname.clone()],
+                                    body: var(&vname),
+                                },
+                                mimoid::frontend_ir::FrontendAlt {
+                                    tag: TAG_NONE,
+                                    ctor_name: "None".to_owned(),
+                                    bindings: Vec::new(),
+                                    body: let_in(
+                                        &vname,
+                                        app(init_name, Vec::new()),
+                                        let_in(
+                                            "_ls",
+                                            perform(None, set_op, vec![var(&vname)]),
+                                            var(&vname),
+                                        ),
+                                    ),
+                                },
+                            ],
+                            None,
+                        )
+                    }
+                };
+            }
+        }
+    }
+
+    if let Some(entry) = mods
+        .first_mut()
+        .and_then(|m| m.funcs.iter_mut().find(|f| f.name == "mimoid_entry"))
+    {
+        let main_body = std::mem::replace(&mut entry.body, unit());
+        let mut body = main_body;
+
+        // Initialize eager `val`, `var`, and `object extends` singletons in dependency order.
+        for (k, (sym, _)) in ordered_eager.iter().enumerate().rev() {
+            let cell_name = format!("_sval{k}");
+            body = let_in(
+                format!("_svalinit{k}"),
+                prim(
+                    PrimOp::RefSet,
+                    vec![
+                        var(&cell_name),
+                        app(format!("{sym}{VAL_INIT_SUFFIX}"), Vec::new()),
+                    ],
+                ),
+                body,
+            );
+        }
+
+        // Install `TailResumptive` handlers for lazy vals (`None`/`Some(v)` cells).
+        let base_lazy = ordered_eager.len();
+        for (k, sym) in lazy.iter().enumerate().rev() {
+            let cell_name = format!("_sval{}", base_lazy + k);
+            body = handle_expr(
+                body,
+                vec![
+                    FrontendHandler {
+                        op: format!("{sym}{VAL_GET_OP_SUFFIX}"),
+                        params: Vec::new(),
+                        kind: HandlerKind::TailResumptive,
+                        body: resume_expr(prim(PrimOp::RefGet, vec![var(&cell_name)])),
+                    },
+                    FrontendHandler {
+                        op: format!("{sym}{VAL_SET_OP_SUFFIX}"),
+                        params: vec!["_sv".to_owned()],
+                        kind: HandlerKind::TailResumptive,
+                        body: resume_expr(prim(
+                            PrimOp::RefSet,
+                            vec![
+                                var(&cell_name),
+                                make_con(TAG_SOME, "Some", vec![var("_sv")]),
+                            ],
+                        )),
+                    },
+                ],
+                None,
+            );
+        }
+
+        // Install `TailResumptive` handlers for eager `val`, `var`, and object singletons.
+        for (k, (sym, kind)) in ordered_eager.iter().enumerate().rev() {
+            let cell_name = format!("_sval{k}");
+            let mut handlers = vec![FrontendHandler {
+                op: format!("{sym}{VAL_GET_OP_SUFFIX}"),
+                params: Vec::new(),
+                kind: HandlerKind::TailResumptive,
+                body: resume_expr(prim(PrimOp::RefGet, vec![var(&cell_name)])),
+            }];
+            if *kind == TopValKind::Var {
+                handlers.push(FrontendHandler {
+                    op: format!("{sym}{VAL_SET_OP_SUFFIX}"),
+                    params: vec!["_sv".to_owned()],
+                    kind: HandlerKind::TailResumptive,
+                    body: resume_expr(prim(PrimOp::RefSet, vec![var(&cell_name), var("_sv")])),
+                });
+            }
+            body = handle_expr(body, handlers, None);
+        }
+
+        // Allocate cells for lazy vals (`RefNew(None)`) and eager vals (`RefNew(unit())`).
+        for k in (0..lazy.len()).rev() {
+            let cell_name = format!("_sval{}", base_lazy + k);
+            body = let_in(
+                cell_name,
+                prim(PrimOp::RefNew, vec![make_con(TAG_NONE, "None", Vec::new())]),
+                body,
+            );
+        }
+        for k in (0..ordered_eager.len()).rev() {
+            let cell_name = format!("_sval{k}");
+            body = let_in(cell_name, prim(PrimOp::RefNew, vec![unit()]), body);
+        }
+        entry.body = body;
+    }
+
+    for f in mods.iter_mut().flat_map(|m| m.funcs.iter_mut()) {
+        if f.name != "mimoid_entry" {
+            f.is_pub = false;
+        }
+    }
+
+    Ok(mods)
+}
+
+fn topo_sort_inits(
+    eager: &[(String, TopValKind)],
+    init_funcs: &BTreeMap<String, FrontendExpr>,
+) -> Vec<(String, TopValKind)> {
+    let idx_of: BTreeMap<String, usize> = eager
+        .iter()
+        .enumerate()
+        .map(|(i, (s, _))| (s.clone(), i))
+        .collect();
+    let mut deps: Vec<Vec<usize>> = Vec::with_capacity(eager.len());
+    for (sym, _) in eager {
+        let mut refs = BTreeSet::new();
+        if let Some(expr) = init_funcs.get(sym) {
+            collect_expr_refs(expr, &mut refs);
+        }
+        let mut ds = Vec::new();
+        for r in refs {
+            let clean = r
+                .strip_suffix(VAL_GET_OP_SUFFIX)
+                .or_else(|| r.strip_suffix(VAL_SET_OP_SUFFIX))
+                .unwrap_or(&r);
+            if let Some(&di) = idx_of.get(clean)
+                && di != idx_of[sym]
+            {
+                ds.push(di);
+            }
+        }
+        deps.push(ds);
+    }
+
+    let mut state = vec![0u8; eager.len()]; // 0=unvisited, 1=visiting, 2=done
+    let mut out = Vec::with_capacity(eager.len());
+    fn visit(
+        i: usize,
+        deps: &[Vec<usize>],
+        eager: &[(String, TopValKind)],
+        state: &mut [u8],
+        out: &mut Vec<(String, TopValKind)>,
+    ) {
+        if state[i] != 0 {
+            return;
+        }
+        state[i] = 1;
+        for &d in &deps[i] {
+            visit(d, deps, eager, state, out);
+        }
+        state[i] = 2;
+        out.push(eager[i].clone());
+    }
+    for i in 0..eager.len() {
+        visit(i, &deps, eager, &mut state, &mut out);
+    }
+    out
+}
+
+fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
+    match e {
+        FrontendExpr::Var(s) => {
+            out.insert(s.clone());
+        }
+        FrontendExpr::App { func, args, .. } => {
+            out.insert(func.clone());
+            args.iter().for_each(|a| collect_expr_refs(a, out));
+        }
+        FrontendExpr::Closure { func, captures } => {
+            out.insert(func.clone());
+            captures.iter().for_each(|a| collect_expr_refs(a, out));
+        }
+        FrontendExpr::Perform { op, args, .. } => {
+            out.insert(op.clone());
+            args.iter().for_each(|a| collect_expr_refs(a, out));
+        }
+        FrontendExpr::Force(body)
+        | FrontendExpr::Resume(body)
+        | FrontendExpr::Throw(body)
+        | FrontendExpr::Assume { body, .. } => collect_expr_refs(body, out),
+        FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
+            collect_expr_refs(value, out);
+            collect_expr_refs(body, out);
+        }
+        FrontendExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_expr_refs(&b.value, out);
+            }
+            collect_expr_refs(body, out);
+        }
+        FrontendExpr::Join { body, cont, .. } => {
+            collect_expr_refs(body, out);
+            collect_expr_refs(cont, out);
+        }
+        FrontendExpr::Jump { args, .. }
+        | FrontendExpr::Prim { args, .. }
+        | FrontendExpr::MakeCon { fields: args, .. }
+        | FrontendExpr::BuiltinCall { args, .. } => {
+            args.iter().for_each(|a| collect_expr_refs(a, out));
+        }
+        FrontendExpr::CallClosure { closure, args, .. } => {
+            collect_expr_refs(closure, out);
+            args.iter().for_each(|a| collect_expr_refs(a, out));
+        }
+        FrontendExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_expr_refs(cond, out);
+            collect_expr_refs(then_br, out);
+            collect_expr_refs(else_br, out);
+        }
+        FrontendExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_expr_refs(scrutinee, out);
+            for a in alts {
+                collect_expr_refs(&a.body, out);
+            }
+            if let Some(d) = default {
+                collect_expr_refs(d, out);
+            }
+        }
+        FrontendExpr::While { cond, body } => {
+            collect_expr_refs(cond, out);
+            collect_expr_refs(body, out);
+        }
+        FrontendExpr::TryCatch { body, handler, .. } => {
+            collect_expr_refs(body, out);
+            collect_expr_refs(handler, out);
+        }
+        FrontendExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_expr_refs(body, out);
+            for h in handlers {
+                collect_expr_refs(&h.body, out);
+            }
+            if let Some((_, rb)) = ret {
+                collect_expr_refs(rb, out);
+            }
+        }
+        FrontendExpr::IntLit(_)
+        | FrontendExpr::FloatLit(_)
+        | FrontendExpr::BoolLit(_)
+        | FrontendExpr::StrLit(_)
+        | FrontendExpr::HostOpaqueLit { .. }
+        | FrontendExpr::BigIntLit { .. }
+        | FrontendExpr::Erased
+        | FrontendExpr::UnitLit => {}
+    }
+}

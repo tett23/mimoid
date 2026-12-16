@@ -327,6 +327,11 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
 
+Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class`、`trait`、無名クラス、`object` の継承、最上位と各本体の `val` / `var` / `lazy val` とパターン分解の `PatDef`、および本体に `def` を持つ `enum` を下ろす（[ADR 0070](adr/0070-scala3-classes-traits-and-patdef-lowering.md)）。
+クラスと無名クラスのインスタンスは、線形化（C3 に準ずる右優先の継承順）に従うメソッドとフィールドのテーブルを持つ `_Inst` 構築子として表し、`override` と `super` 呼び出しを動的に解決する。
+`object` による継承はシングルトン `_Inst` を生成し、最上位および `object` の `val` と `var` は入口（`main`）の開始前に依存順で一度だけ初期化し、`lazy val` は初回参照時に一度だけ評価する。
+本体に `def` を持つ `enum` は構築子表現を保ったままメソッドを `this` 引数付き関数として下ろし、パターン分解 `val (a, b) = e` と `val x, y = e` は右辺を一度だけ評価して全変数を束縛する。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

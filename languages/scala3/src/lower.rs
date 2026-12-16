@@ -1,12 +1,19 @@
 //! CST -> `FrontendCoreModule` lowering for Scala 3 via `libpeghs` (`Scala3.hpeg`).
 
+use crate::classes::{
+    ClassFieldMeta, ClassKind, ClassMethodMeta, OBJ_INST_SUFFIX, ScalaClassMeta, ScalaValKind,
+    TAG_INST, VAL_GET_OP_SUFFIX, VAL_INIT_SUFFIX, VAL_META_PREFIX, VAL_SET_OP_SUFFIX,
+    collect_pattern_vars, env_class_metas, env_val_metas, field_cell_name, linearized_ancestors,
+    parent_constr_apps, resolve_parent_symbol, vt_call, vt_key_field_get, vt_key_field_set,
+    vt_key_method, vt_key_setter, vt_key_super,
+};
 use mimoid::frontend_ir::{FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp};
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::ModuleFrontend;
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, ctor_hash, float_lit,
-    if_else, int, let_in, make_con, make_mimoid_entry, make_module, prim, rt_println, simple_fn,
-    str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
+    if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, rt_println,
+    simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -95,7 +102,7 @@ pub const FRONTEND: ModuleFrontend = ModuleFrontend {
         compile_source(&src.path, cst, idx, is_entry, env)
     },
     dump_cst,
-    compile_library: None,
+    compile_library: Some(crate::classes::finish_program),
 };
 
 pub fn parse(source: &str) -> Result<CstNode, String> {
@@ -223,6 +230,8 @@ fn collect_stats(module: &ModulePath, stats: &[&CstNode], out: &mut InterfaceMod
         let public = !is_private(stat);
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(def_export(module, dd, public).into_iter().flatten());
+        } else if let Some(pd) = def.child_rule("PatDef") {
+            names.extend(patdef_exports(module, stat, def, pd, public));
         } else if let Some(tmpl) = def.child_rule("TmplDef") {
             collect_tmpl(module, tmpl, public, &mut names, out);
         }
@@ -263,16 +272,53 @@ fn collect_tmpl(
         collect_object(module, obj, public, names, out);
     } else if let Some(cd) = tmpl.child_rule("ClassDef") {
         if let Some((symbol, name, fields)) = class_ctor(module, cd) {
-            names.push(ctor_export(name, symbol, fields.len(), public));
+            let kind = if has_kw(tmpl, "trait") {
+                ClassKind::Trait
+            } else if has_kw(tmpl, "case") {
+                ClassKind::CaseClass
+            } else {
+                ClassKind::Class
+            };
+            let meta = build_class_meta(module, &symbol, kind, cd);
+            if matches!(kind, ClassKind::CaseClass)
+                || (!meta.has_body_defs && meta.parent_refs.is_empty())
+            {
+                names.push(ctor_export(name, symbol, fields.len(), public));
+            } else {
+                names.push(ExportedName {
+                    name,
+                    symbol: format!("{symbol}__new"),
+                    kind: NameKind::Function {
+                        arity: meta.ctor_params.len(),
+                    },
+                    public,
+                });
+            }
+            names.push(meta.to_exported());
         }
     } else if let Some(ed) = tmpl.child_rule("EnumDef")
         && let Some((path, cases)) = enum_cases(module, ed)
     {
-        let cases = cases
+        let enum_name = ed.child_rule("Id").map(node_id_text).unwrap_or_default();
+        let enum_sym = qualified_symbol(module, &enum_name);
+        let enum_meta = build_enum_meta(module, &enum_sym, &path, ed, &cases);
+        let mut enum_exports: Vec<ExportedName> = cases
             .into_iter()
             .map(|(symbol, name, fields)| ctor_export(name, symbol, fields.len(), true))
             .collect();
-        out.push((path, cases));
+        for ts in template_stats(ed) {
+            let Some(def) = ts.child_rule("Def") else {
+                continue;
+            };
+            let pub_m = !is_private(ts);
+            if let Some(dd) = def.child_rule("DefDef") {
+                enum_exports.extend(def_export(&path, dd, pub_m).into_iter().flatten());
+            } else if let Some(pd) = def.child_rule("PatDef") {
+                enum_exports.extend(patdef_exports(&path, ts, def, pd, pub_m));
+            }
+        }
+        names.push(enum_meta.to_exported());
+        out.push((path, enum_exports));
     }
 }
 
@@ -290,12 +336,17 @@ fn collect_object(
         return;
     };
     let path = module.child(&name);
+    let obj_sym = qualified_symbol(module, &name);
     parent.push(ExportedName {
-        symbol: qualified_symbol(module, &name),
+        symbol: obj_sym.clone(),
         name,
         kind: NameKind::Module,
         public,
     });
+    let obj_meta = build_class_meta(module, &obj_sym, ClassKind::Object, obj);
+    if !obj_meta.parent_refs.is_empty() {
+        parent.push(obj_meta.to_exported());
+    }
     let mut names = Vec::new();
     for ts in template_stats(obj) {
         let Some(def) = ts.child_rule("Def") else {
@@ -304,6 +355,8 @@ fn collect_object(
         let public = !is_private(ts);
         if let Some(dd) = def.child_rule("DefDef") {
             names.extend(def_export(&path, dd, public).into_iter().flatten());
+        } else if let Some(pd) = def.child_rule("PatDef") {
+            names.extend(patdef_exports(&path, ts, def, pd, public));
         } else if let Some(tmpl) = def.child_rule("TmplDef") {
             collect_tmpl(&path, tmpl, public, &mut names, out);
         }
@@ -447,6 +500,236 @@ fn ctor_export(name: String, symbol: String, arity: usize, public: bool) -> Expo
     }
 }
 
+fn patdef_bound_names(pd: &CstNode) -> Vec<String> {
+    if let Some(ids) = pd.child_rule("Ids") {
+        return ids
+            .child_rules("Id")
+            .into_iter()
+            .map(node_id_text)
+            .collect();
+    }
+    if let Some(p2) = pd.child_rule("Pattern2") {
+        let mut names = Vec::new();
+        collect_pattern_vars(p2, &mut names);
+        return names;
+    }
+    Vec::new()
+}
+
+fn patdef_exports(
+    module: &ModulePath,
+    stat: &CstNode,
+    def: &CstNode,
+    pd: &CstNode,
+    public: bool,
+) -> Vec<ExportedName> {
+    let val_kind = if stat_has_keyword(def, "var") {
+        ScalaValKind::Var
+    } else if stat_has_keyword(stat, "lazy") {
+        ScalaValKind::LazyVal
+    } else {
+        ScalaValKind::Val
+    };
+    let ty_txt = pd
+        .child_rule("Type")
+        .map(|t| t.collect_text())
+        .unwrap_or_default();
+    let is_float = is_float_type_text(&ty_txt);
+    let is_arr = ty_txt.contains("Array[");
+    let is_str = ty_txt.trim() == "String";
+    let mut out = Vec::new();
+    for name in patdef_bound_names(pd) {
+        let sym = qualified_symbol(module, &name);
+        out.push(ExportedName {
+            name,
+            symbol: sym.clone(),
+            kind: NameKind::Value,
+            public,
+        });
+        out.push(ExportedName {
+            name: format!("{VAL_META_PREFIX}{sym}"),
+            symbol: val_kind.encode(is_float, is_arr, is_str),
+            kind: NameKind::Value,
+            public: false,
+        });
+    }
+    out
+}
+
+fn extract_cls_params_meta(cd: &CstNode) -> Vec<ClassFieldMeta> {
+    let mut out = Vec::new();
+    let Some(cc) = cd.child_rule("ClassConstr") else {
+        return out;
+    };
+    for cp in cc.find_all("ClsParam") {
+        if let Some(p) = cp.child_rule("Param")
+            && let Some(id) = p.child_rule("Id")
+        {
+            let ty_txt = p
+                .child_rule("ParamType")
+                .map(|pt| pt.collect_text())
+                .unwrap_or_default();
+            let is_var = has_kw(cp, "var");
+            out.push(ClassFieldMeta {
+                name: node_id_text(id),
+                is_var,
+                is_lazy: false,
+                is_float: is_float_type_text(&ty_txt),
+                is_array: ty_txt.contains("Array["),
+                is_str: ty_txt.trim() == "String",
+                has_init: true,
+            });
+        }
+    }
+    out
+}
+
+fn collect_template_members(
+    tstats: &[&CstNode],
+) -> (Vec<ClassFieldMeta>, Vec<ClassMethodMeta>, bool) {
+    let mut body_fields = Vec::new();
+    let mut methods = Vec::new();
+    let mut has_body_defs = false;
+    for ts in tstats {
+        if ts.child_rule("EnumCase").is_some()
+            || ts.child_rule("Import").is_some()
+            || ts.child_rule("EndMarker").is_some()
+        {
+            continue;
+        }
+        has_body_defs = true;
+        let Some(def) = ts.child_rule("Def") else {
+            continue;
+        };
+        if let Some(pd) = def.child_rule("PatDef") {
+            let is_var = stat_has_keyword(def, "var");
+            let is_lazy = stat_has_keyword(ts, "lazy");
+            let has_init = pd.child_rule("Body").is_some();
+            let ty_txt = pd
+                .child_rule("Type")
+                .map(|t| t.collect_text())
+                .unwrap_or_default();
+            for fname in patdef_bound_names(pd) {
+                body_fields.push(ClassFieldMeta {
+                    name: fname,
+                    is_var,
+                    is_lazy,
+                    is_float: is_float_type_text(&ty_txt),
+                    is_array: ty_txt.contains("Array["),
+                    is_str: ty_txt.trim() == "String",
+                    has_init,
+                });
+            }
+        } else if let Some(dd) = def.child_rule("DefDef") {
+            if has_kw(dd, "this") {
+                continue;
+            }
+            if let Some(id) = dd.child_rule("Id") {
+                let name = node_id_text(id);
+                let arity = dd
+                    .child_rule("DefParamClauses")
+                    .map(|p| extract_def_params(p).len())
+                    .unwrap_or(0);
+                let param_lists = dd
+                    .child_rule("DefParamClauses")
+                    .map(clause_sizes)
+                    .unwrap_or_default();
+                let is_abstract = dd.child_rule("Body").is_none();
+                let ty_txt = dd
+                    .child_rule("Type")
+                    .map(|t| t.collect_text())
+                    .unwrap_or_default();
+                let ret_float = is_float_type_text(&ty_txt);
+                methods.push(ClassMethodMeta {
+                    name,
+                    arity,
+                    is_abstract,
+                    ret_float,
+                    ret_class: None,
+                    param_lists,
+                });
+            }
+        }
+    }
+    (body_fields, methods, has_body_defs)
+}
+
+fn build_class_meta(
+    module: &ModulePath,
+    symbol: &str,
+    kind: ClassKind,
+    node: &CstNode,
+) -> ScalaClassMeta {
+    let parent_refs: Vec<Vec<String>> = parent_constr_apps(node)
+        .into_iter()
+        .map(|(_, parts)| parts)
+        .collect();
+    let ctor_params = if matches!(kind, ClassKind::Object) {
+        Vec::new()
+    } else {
+        extract_cls_params_meta(node)
+    };
+    let tstats = template_stats(node);
+    let (body_fields, methods, has_body_defs) = collect_template_members(&tstats);
+    ScalaClassMeta {
+        symbol: symbol.to_owned(),
+        module_path: module.clone(),
+        kind,
+        parent_refs,
+        ctor_params,
+        body_fields,
+        methods,
+        enum_cases: Vec::new(),
+        has_body_defs,
+    }
+}
+
+fn build_enum_meta(
+    module: &ModulePath,
+    symbol: &str,
+    enum_path: &ModulePath,
+    ed: &CstNode,
+    cases: &[(String, String, Vec<String>)],
+) -> ScalaClassMeta {
+    let parent_refs: Vec<Vec<String>> = parent_constr_apps(ed)
+        .into_iter()
+        .map(|(_, parts)| parts)
+        .collect();
+    let ctor_params = extract_cls_params_meta(ed);
+    let tstats = template_stats(ed);
+    let (body_fields, methods, has_body_defs) = collect_template_members(&tstats);
+    let enum_cases = cases
+        .iter()
+        .map(|(csym, _, fields)| (csym.clone(), ctor_hash(csym), fields.len()))
+        .collect();
+    let _ = enum_path;
+    ScalaClassMeta {
+        symbol: symbol.to_owned(),
+        module_path: module.clone(),
+        kind: ClassKind::Enum,
+        parent_refs,
+        ctor_params,
+        body_fields,
+        methods,
+        enum_cases,
+        has_body_defs,
+    }
+}
+
+fn template_self_alias(node: &CstNode) -> Option<String> {
+    let tmpl = node.child_rule("Template")?;
+    let tb = tmpl.child_rule("TemplateBody")?;
+    for ts in tb.child_rules("TemplateStats") {
+        if let Some(st) = ts.child_rule("SelfType")
+            && !has_kw(st, "this")
+            && let Some(id) = st.child_rule("Id")
+        {
+            return Some(node_id_text(id));
+        }
+    }
+    None
+}
+
 /// The constructor of a `class`, `case class` or `trait`: `(symbol, name, field names)`.
 fn class_ctor(module: &ModulePath, cd: &CstNode) -> Option<(String, String, Vec<String>)> {
     let name = cd.child_rule("Id").map(node_id_text)?;
@@ -566,6 +849,24 @@ enum Binding {
         is_float: bool,
         is_array: bool,
     },
+    LazyVal {
+        cell: String,
+        init_clo: String,
+        is_float: bool,
+        is_array: bool,
+    },
+    InstanceField {
+        owner_sym: String,
+        name: String,
+        is_var: bool,
+        is_float: bool,
+        is_array: bool,
+        is_str: bool,
+    },
+    InstanceMethod {
+        name: String,
+        ret_float: bool,
+    },
     LocalFn {
         sym: String,
         caps: Vec<String>,
@@ -579,6 +880,7 @@ struct TypedExpr {
     is_float: bool,
     is_array: bool,
     is_str: bool,
+    class_sym: Option<String>,
 }
 
 impl TypedExpr {
@@ -588,6 +890,7 @@ impl TypedExpr {
             is_float: false,
             is_array: false,
             is_str: false,
+            class_sym: None,
         }
     }
 
@@ -597,6 +900,7 @@ impl TypedExpr {
             is_float: true,
             is_array: false,
             is_str: false,
+            class_sym: None,
         }
     }
 
@@ -606,6 +910,7 @@ impl TypedExpr {
             is_float: false,
             is_array: true,
             is_str: false,
+            class_sym: None,
         }
     }
 
@@ -615,9 +920,23 @@ impl TypedExpr {
             is_float: false,
             is_array: false,
             is_str: true,
+            class_sym: None,
+        }
+    }
+
+    fn inst(expr: FrontendExpr, sym: impl Into<String>) -> Self {
+        Self {
+            expr,
+            is_float: false,
+            is_array: false,
+            is_str: false,
+            class_sym: Some(sym.into()),
         }
     }
 }
+
+type EnumMethodEntry = Vec<(String, String, u32, usize)>;
+type ValMetaEntry = (ScalaValKind, bool, bool, bool);
 
 /// A lexically enclosing module: a package (or `package a { ... }` block) or an `object`.
 #[derive(Debug, Clone)]
@@ -655,6 +974,21 @@ struct LowerCtx {
     param_lists: Rc<BTreeMap<String, Vec<usize>>>,
     /// The parameter lists of the local `def`s, by lifted symbol (ADR 0063).
     local_param_lists: BTreeMap<String, Vec<usize>>,
+    /// Class/trait/object/enum metadata collected across all inputs (ADR 0070).
+    class_metas: Rc<BTreeMap<String, ScalaClassMeta>>,
+    /// Top-level & object `val`/`var`/`lazy val` metadata across all inputs (ADR 0070).
+    val_metas: Rc<BTreeMap<String, ValMetaEntry>>,
+    /// Static class symbol for local IR variables (`_x -> "C"`) when known.
+    var_classes: BTreeMap<String, String>,
+    /// Static return class symbol for functions/methods.
+    fn_ret_class: BTreeMap<String, String>,
+    /// Currently lowered class/trait/anonymous class symbol and its `this` IR var.
+    current_class: Option<String>,
+    current_this: Option<String>,
+    /// All method/field names defined on any class/trait in `NameEnv`.
+    all_class_members: Rc<BTreeSet<String>>,
+    /// Enum methods indexed by method name -> `(enum_sym, case_ctor_sym, tag, arity)`.
+    enum_by_method: Rc<BTreeMap<String, EnumMethodEntry>>,
 }
 
 impl LowerCtx {
@@ -667,6 +1001,37 @@ impl LowerCtx {
         ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
         ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
         ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
+        ctors.register_fixed("_Inst", TAG_INST, 2);
+
+        let class_metas = env_class_metas(&env);
+        let val_metas = env_val_metas(&env);
+        let mut all_class_members = BTreeSet::new();
+        let mut enum_by_method: BTreeMap<String, Vec<(String, String, u32, usize)>> =
+            BTreeMap::new();
+        for m in class_metas.values() {
+            for f in &m.ctor_params {
+                all_class_members.insert(f.name.clone());
+            }
+            for f in &m.body_fields {
+                all_class_members.insert(f.name.clone());
+            }
+            for meth in &m.methods {
+                all_class_members.insert(meth.name.clone());
+                if m.kind == ClassKind::Enum && !meth.is_abstract {
+                    let entry = enum_by_method.entry(meth.name.clone()).or_default();
+                    for (csym, tag, arity) in &m.enum_cases {
+                        entry.push((m.symbol.clone(), csym.clone(), *tag, *arity));
+                    }
+                }
+            }
+        }
+        for m in class_metas.values() {
+            if m.kind == ClassKind::Enum {
+                for (csym, tag, arity) in &m.enum_cases {
+                    ctors.register_fixed(csym, *tag, *arity);
+                }
+            }
+        }
 
         Self {
             ctors,
@@ -685,6 +1050,14 @@ impl LowerCtx {
             arm: Rc::new(ArmState::default()),
             param_lists: Rc::new(BTreeMap::new()),
             local_param_lists: BTreeMap::new(),
+            class_metas: Rc::new(class_metas),
+            val_metas: Rc::new(val_metas),
+            var_classes: BTreeMap::new(),
+            fn_ret_class: BTreeMap::new(),
+            current_class: None,
+            current_this: None,
+            all_class_members: Rc::new(all_class_members),
+            enum_by_method: Rc::new(enum_by_method),
         }
     }
 
@@ -707,6 +1080,14 @@ impl LowerCtx {
             arm: self.arm.clone(),
             param_lists: self.param_lists.clone(),
             local_param_lists: self.local_param_lists.clone(),
+            class_metas: self.class_metas.clone(),
+            val_metas: self.val_metas.clone(),
+            var_classes: self.var_classes.clone(),
+            fn_ret_class: self.fn_ret_class.clone(),
+            current_class: self.current_class.clone(),
+            current_this: self.current_this.clone(),
+            all_class_members: self.all_class_members.clone(),
+            enum_by_method: self.enum_by_method.clone(),
         }
     }
 
@@ -826,11 +1207,12 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Classify one `TopStat` (ADR 0051).
-    /// Lowered: `def`, `object` (also `package object`), `package a { ... }` (ADR 0056).
+    /// Classify one `TopStat` (ADR 0051, ADR 0070).
+    /// Lowered: `def`, `val`/`var`, `class`/`trait`, `enum`, `object` (also `package object`),
+    /// `package a { ... }` (ADR 0056).
     /// No-code: `import`/`export`, `end` markers, `type`, a `package` clause without a body,
-    /// `enum`/`class`/`trait` without body definitions (registered in pass 1).
-    /// Everything else is an unsupported declaration.
+    /// empty `case class`/`trait`/`enum` without body definitions (registered in pass 1).
+    /// Everything else (`given`, `extension`) is an unsupported declaration until ADR 0071.
     fn lower_top_stat(&mut self, stat: &CstNode, is_entry: bool) -> Result<(), String> {
         if let Some(imp) = stat.child_rule("Import") {
             return self.push_import(imp);
@@ -858,6 +1240,9 @@ impl LowerCtx {
             self.funcs.push(f);
             return Ok(());
         }
+        if let Some(pd) = def.child_rule("PatDef") {
+            return self.lower_module_patdef(stat, def, pd);
+        }
         if def.child_rule("TypeDef").is_some() {
             return Ok(());
         }
@@ -865,11 +1250,11 @@ impl LowerCtx {
             if let Some(obj) = tmpl.child_rule("ObjectDef") {
                 return self.lower_object(obj, is_entry);
             }
-            if let Some(cd) = tmpl
-                .child_rule("ClassDef")
-                .or_else(|| tmpl.child_rule("EnumDef"))
-            {
-                return ensure_registration_only(cd);
+            if let Some(cd) = tmpl.child_rule("ClassDef") {
+                return self.lower_class_decl(cd, tmpl);
+            }
+            if let Some(ed) = tmpl.child_rule("EnumDef") {
+                return self.lower_enum_decl(ed);
             }
             return Err(unsupported_declaration(decl_node(tmpl)));
         }
@@ -1209,13 +1594,29 @@ impl LowerCtx {
         match n.kind {
             NameKind::Constructor { tag, arity } => {
                 self.ctors.get_or_register(&n.symbol, args.len().max(arity));
-                TypedExpr::scalar(make_con(tag, n.symbol.clone(), args))
+                let class_sym = self
+                    .class_metas
+                    .values()
+                    .find(|m| {
+                        m.symbol == n.symbol
+                            || m.enum_cases.iter().any(|(cs, _, _)| cs == &n.symbol)
+                    })
+                    .map(|m| m.symbol.clone());
+                TypedExpr {
+                    expr: make_con(tag, n.symbol.clone(), args),
+                    is_float: false,
+                    is_array: false,
+                    is_str: false,
+                    class_sym,
+                }
             }
             _ => TypedExpr {
                 expr: app(n.symbol.clone(), args),
-                is_float: self.fn_ret_float.get(&n.symbol).copied().unwrap_or(false),
-                is_array: false,
-                is_str: false,
+                is_float: self.fn_ret_float.get(&n.symbol).copied().unwrap_or(false)
+                    || self.val_metas.get(&n.symbol).is_some_and(|v| v.1),
+                is_array: self.val_metas.get(&n.symbol).is_some_and(|v| v.2),
+                is_str: self.val_metas.get(&n.symbol).is_some_and(|v| v.3),
+                class_sym: self.fn_ret_class.get(&n.symbol).cloned(),
             },
         }
     }
@@ -1245,16 +1646,65 @@ impl LowerCtx {
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
                 return Ok(self.value_of_resolved(&n));
             }
+            if let Some(m) = self.resolve_module_ref(parts) {
+                let sym = qualified_symbol(&m, "");
+                let sym = sym.strip_suffix("__").unwrap_or(&sym).to_owned();
+                if self
+                    .class_metas
+                    .get(&sym)
+                    .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
+                {
+                    return Ok(TypedExpr::inst(
+                        app(format!("{sym}{OBJ_INST_SUFFIX}"), Vec::new()),
+                        sym,
+                    ));
+                }
+            }
             return Err(unresolved_at(node, raw));
         }
-        let Some((n, used)) = self.resolve_qualified(parts, any_kind) else {
-            return Err(unresolved_at(node, &parts.join(".")));
-        };
-        let mut cur = self.value_of_resolved(&n);
-        for p in &parts[used..] {
-            cur = self.lower_property(cur, p);
+        if let Some((n, used)) = self.resolve_qualified(parts, any_kind) {
+            let mut cur = self.value_of_resolved(&n);
+            for p in &parts[used..] {
+                cur = self.lower_property(cur, p);
+            }
+            return Ok(cur);
         }
-        Ok(cur)
+        // Inherited member on an `object O extends T`: `O.member`.
+        for k in (1..parts.len()).rev() {
+            if let Some(m) = self.resolve_module_ref(&parts[..k]) {
+                let obj_sym = qualified_symbol(&m, "");
+                let obj_sym = obj_sym.strip_suffix("__").unwrap_or(&obj_sym).to_owned();
+                if self
+                    .class_metas
+                    .get(&obj_sym)
+                    .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
+                {
+                    let mut cur = TypedExpr::inst(
+                        app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new()),
+                        obj_sym,
+                    );
+                    for p in &parts[k..] {
+                        cur = self.lower_property(cur, p);
+                    }
+                    return Ok(cur);
+                }
+            }
+        }
+        if let Some(m) = self.resolve_module_ref(parts) {
+            let sym = qualified_symbol(&m, "");
+            let sym = sym.strip_suffix("__").unwrap_or(&sym).to_owned();
+            if self
+                .class_metas
+                .get(&sym)
+                .is_some_and(|cm| cm.kind == ClassKind::Object && !cm.parent_refs.is_empty())
+            {
+                return Ok(TypedExpr::inst(
+                    app(format!("{sym}{OBJ_INST_SUFFIX}"), Vec::new()),
+                    sym,
+                ));
+            }
+        }
+        Err(unresolved_at(node, &parts.join(".")))
     }
 
     fn lower_object(&mut self, obj: &CstNode, is_entry: bool) -> Result<(), String> {
@@ -1263,6 +1713,10 @@ impl LowerCtx {
             .map(node_id_text)
             .ok_or("object missing Id")?;
         let tstats = template_stats(obj);
+        let obj_sym = qualified_symbol(&self.module_path, &obj_name);
+        let obj_meta = self.class_metas.get(&obj_sym).cloned();
+        let has_parents = obj_meta.as_ref().is_some_and(|m| !m.parent_refs.is_empty());
+
         let outer = self.enter_module(self.module_path.child(&obj_name), false);
         let outer_imports = self.imports.len();
 
@@ -1287,8 +1741,7 @@ impl LowerCtx {
             }
         }
 
-        // ADR 0051: lowered `def` and `object` (ADR 0056); no-code `import`, `end`, `type`,
-        // and `enum`/`class`/`trait` without body definitions; everything else is unsupported.
+        // ADR 0051 & ADR 0070: lowered `def`, `val`/`var`, `class`/`trait`/`enum`, `object`.
         for ts in &tstats {
             if let Some(imp) = ts.child_rule("Import") {
                 self.push_import(imp)?;
@@ -1303,16 +1756,21 @@ impl LowerCtx {
             if def.child_rule("TypeDef").is_some() {
                 continue;
             }
+            if let Some(pd) = def.child_rule("PatDef") {
+                self.lower_module_patdef(ts, def, pd)?;
+                continue;
+            }
             if let Some(tmpl) = def.child_rule("TmplDef") {
                 if let Some(obj) = tmpl.child_rule("ObjectDef") {
                     self.lower_object(obj, is_entry)?;
                     continue;
                 }
-                if let Some(cd) = tmpl
-                    .child_rule("ClassDef")
-                    .or_else(|| tmpl.child_rule("EnumDef"))
-                {
-                    ensure_registration_only(cd)?;
+                if let Some(cd) = tmpl.child_rule("ClassDef") {
+                    self.lower_class_decl(cd, tmpl)?;
+                    continue;
+                }
+                if let Some(ed) = tmpl.child_rule("EnumDef") {
+                    self.lower_enum_decl(ed)?;
                     continue;
                 }
                 return Err(unsupported_declaration(decl_node(tmpl)));
@@ -1320,10 +1778,30 @@ impl LowerCtx {
             let Some(dd) = def.child_rule("DefDef") else {
                 return Err(unsupported_declaration(decl_node(def)));
             };
-            let f = self.lower_top_def(dd, &BTreeMap::new(), &BTreeSet::new())?;
             let is_main = dd
                 .child_rule("Id")
                 .is_some_and(|n| node_id_text(n) == "main");
+            if has_parents && !is_main {
+                // Emit both `O__m__impl(this_inst, params...)` for vtable dispatch and static `O__m(params...)`.
+                let f_impl = self.lower_object_method_impl(&obj_sym, dd)?;
+                let mname = dd.child_rule("Id").map(node_id_text).unwrap_or_default();
+                let static_sym = qualified_symbol(&self.module_path, &mname);
+                let impl_sym = f_impl.name.clone();
+                let pnames: Vec<String> = (1..f_impl.params.len())
+                    .map(|k| self.fresh.fresh(&format!("_oa{k}")))
+                    .collect();
+                let mut call_args = vec![app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new())];
+                call_args.extend(pnames.iter().map(var));
+                self.funcs.push(f_impl);
+                self.funcs.push(simple_fn(
+                    static_sym,
+                    true,
+                    pnames,
+                    app(impl_sym, call_args),
+                ));
+                continue;
+            }
+            let f = self.lower_top_def(dd, &BTreeMap::new(), &BTreeSet::new())?;
             if is_main && is_entry {
                 if f.params.is_empty() {
                     self.entry_target = Some(f.name.clone());
@@ -1347,7 +1825,1465 @@ impl LowerCtx {
 
         self.imports.truncate(outer_imports);
         self.leave_module(outer);
+
+        if let Some(meta) = obj_meta
+            && has_parents
+        {
+            self.lower_object_instance(&meta, obj)?;
+        }
         Ok(())
+    }
+
+    fn combine_compound_op(
+        op: &str,
+        cur: FrontendExpr,
+        cur_flt: bool,
+        rhs: TypedExpr,
+    ) -> FrontendExpr {
+        let bin_op = match op {
+            "+=" => PrimOp::Add,
+            "-=" => PrimOp::Sub,
+            "*=" => PrimOp::Mul,
+            "/=" => PrimOp::Div,
+            _ => PrimOp::Add,
+        };
+        if cur_flt || rhs.is_float {
+            let fop = match op {
+                "+=" => PrimOp::FAdd,
+                "-=" => PrimOp::FSub,
+                "*=" => PrimOp::FMul,
+                "/=" => PrimOp::FDiv,
+                _ => PrimOp::FAdd,
+            };
+            prim(
+                fop,
+                vec![
+                    promote_if_needed(cur, cur_flt, true),
+                    promote_if_needed(rhs.expr, rhs.is_float, true),
+                ],
+            )
+        } else {
+            prim(bin_op, vec![cur, rhs.expr])
+        }
+    }
+
+    fn resolve_class_by_parts(&self, parts: &[String]) -> Option<String> {
+        if parts.is_empty() {
+            return None;
+        }
+        for s in self.scopes.iter().rev() {
+            if let Some(hit) = resolve_parent_symbol(&s.path, parts, &self.class_metas) {
+                return Some(hit);
+            }
+        }
+        if let Some(hit) = resolve_parent_symbol(&ModulePath::default(), parts, &self.class_metas) {
+            return Some(hit);
+        }
+        for item in &self.imports {
+            match item {
+                ImportItem::Named {
+                    local,
+                    name,
+                    member_of: Some(m),
+                    ..
+                } if local == &parts[0] && parts.len() == 1 => {
+                    let sym = qualified_symbol(m, name);
+                    if self.class_metas.contains_key(&sym) {
+                        return Some(sym);
+                    }
+                }
+                ImportItem::Wildcard { module, hidden } if !hidden.contains(&parts[0]) => {
+                    if let Some(hit) = resolve_parent_symbol(module, parts, &self.class_metas) {
+                        return Some(hit);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn resolve_type_class_sym(&self, ty_node: &CstNode) -> Option<String> {
+        let raw = ty_node.collect_text();
+        let base = raw.split('[').next().unwrap_or(&raw).trim();
+        let parts: Vec<String> = base
+            .split('.')
+            .map(|p| p.trim().to_owned())
+            .filter(|s| !s.is_empty())
+            .collect();
+        self.resolve_class_by_parts(&parts)
+    }
+
+    fn extract_def_param_classes(&self, dpc: &CstNode) -> Vec<Option<String>> {
+        dpc.find_all("DefTermParam")
+            .into_iter()
+            .filter_map(|dp| {
+                let p = dp.child_rule("Param")?;
+                let _ = p.child_rule("Id")?;
+                Some(
+                    p.child_rule("ParamType")
+                        .and_then(|pt| self.resolve_type_class_sym(pt)),
+                )
+            })
+            .collect()
+    }
+
+    fn lower_module_patdef(
+        &mut self,
+        _stat: &CstNode,
+        _def: &CstNode,
+        pd: &CstNode,
+    ) -> Result<(), String> {
+        let rhs = if let Some(b) = pd.child_rule("Body") {
+            self.lower_body(b, &BTreeMap::new(), &BTreeSet::new())?
+        } else {
+            TypedExpr::scalar(unit())
+        };
+        let mut is_flt = rhs.is_float;
+        let mut ret_cls = rhs.class_sym.clone();
+        if let Some(t) = pd.child_rule("Type") {
+            if is_float_type_text(&t.collect_text()) {
+                is_flt = true;
+            }
+            if ret_cls.is_none() {
+                ret_cls = self.resolve_type_class_sym(t);
+            }
+        }
+
+        if let Some(ids_n) = pd.child_rule("Ids") {
+            let ids: Vec<String> = ids_n
+                .child_rules("Id")
+                .into_iter()
+                .map(node_id_text)
+                .collect();
+            if ids.len() == 1 {
+                let raw = &ids[0];
+                let sym = qualified_symbol(&self.module_path, raw);
+                self.fn_ret_float.insert(sym.clone(), is_flt);
+                if let Some(ref cs) = ret_cls {
+                    self.fn_ret_class.insert(sym.clone(), cs.clone());
+                }
+                let init_sym = format!("{sym}{VAL_INIT_SUFFIX}");
+                self.funcs
+                    .push(simple_fn(&init_sym, false, Vec::new(), rhs.expr));
+                self.funcs
+                    .push(simple_fn(sym, true, Vec::new(), app(init_sym, Vec::new())));
+                return Ok(());
+            }
+            let pat_sym = self.fresh.fresh("_mpat");
+            let pat_init = format!("{pat_sym}{VAL_INIT_SUFFIX}");
+            self.funcs
+                .push(simple_fn(&pat_init, false, Vec::new(), rhs.expr));
+            self.funcs.push(simple_fn(
+                &pat_sym,
+                false,
+                Vec::new(),
+                app(pat_init, Vec::new()),
+            ));
+            for raw in ids {
+                let sym = qualified_symbol(&self.module_path, &raw);
+                self.fn_ret_float.insert(sym.clone(), is_flt);
+                let init_sym = format!("{sym}{VAL_INIT_SUFFIX}");
+                self.funcs.push(simple_fn(
+                    &init_sym,
+                    false,
+                    Vec::new(),
+                    app(&pat_sym, Vec::new()),
+                ));
+                self.funcs
+                    .push(simple_fn(sym, true, Vec::new(), app(init_sym, Vec::new())));
+            }
+            return Ok(());
+        }
+
+        if let Some(p2) = pd.child_rule("Pattern2") {
+            let pat = self.lower_pattern2(p2)?;
+            let names = patdef_bound_names(pd);
+            let pat_sym = self.fresh.fresh("_mpat");
+            let pat_init = format!("{pat_sym}{VAL_INIT_SUFFIX}");
+            self.funcs
+                .push(simple_fn(&pat_init, false, Vec::new(), rhs.expr));
+            self.funcs.push(simple_fn(
+                &pat_sym,
+                false,
+                Vec::new(),
+                app(pat_init, Vec::new()),
+            ));
+            for raw in names {
+                let sym = qualified_symbol(&self.module_path, &raw);
+                let sv = self.fresh.fresh("_mps");
+                let mut s2 = BTreeSet::new();
+                s2.insert(sv.clone());
+                let raw_c = raw.clone();
+                let arm: PatArm<'_> = (
+                    pat.clone(),
+                    None,
+                    Box::new(move |pat_env, _, _| {
+                        pat_env.get(&raw_c).map(var).unwrap_or_else(unit)
+                    }),
+                );
+                let extract =
+                    compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &s2, &mut self.fresh);
+                let init_sym = format!("{sym}{VAL_INIT_SUFFIX}");
+                self.funcs.push(simple_fn(
+                    &init_sym,
+                    false,
+                    Vec::new(),
+                    let_in(sv, app(&pat_sym, Vec::new()), extract),
+                ));
+                self.funcs
+                    .push(simple_fn(sym, true, Vec::new(), app(init_sym, Vec::new())));
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_block_patdef(
+        &mut self,
+        stat: &CstNode,
+        def: &CstNode,
+        pd: &CstNode,
+        rest: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let is_var = stat_has_keyword(def, "var");
+        let is_lazy = stat_has_keyword(stat, "lazy");
+
+        if is_lazy && let Some(ids_n) = pd.child_rule("Ids") {
+            let ids: Vec<String> = ids_n
+                .child_rules("Id")
+                .into_iter()
+                .map(node_id_text)
+                .collect();
+            if let Some(raw) = ids.first() {
+                let init_v = self.fresh.fresh("_lzp");
+                let mut init_scope = scope.clone();
+                init_scope.insert(init_v.clone());
+                let rhs = if let Some(b) = pd.child_rule("Body") {
+                    self.lower_body(b, env, &init_scope)?
+                } else {
+                    TypedExpr::scalar(unit())
+                };
+                let mut is_flt = rhs.is_float;
+                if let Some(t) = pd.child_rule("Type")
+                    && is_float_type_text(&t.collect_text())
+                {
+                    is_flt = true;
+                }
+                let init_clo = self.lift_closure(vec![init_v], rhs.expr, scope);
+                let cell = self.fresh.fresh(&format!("_lz_{}", clean_sym(raw)));
+                let clo_var = self.fresh.fresh("_lzclo");
+                let mut env2 = env.clone();
+                let mut scope2 = scope.clone();
+                scope2.insert(cell.clone());
+                scope2.insert(clo_var.clone());
+                env2.insert(
+                    raw.clone(),
+                    Binding::LazyVal {
+                        cell: cell.clone(),
+                        init_clo: clo_var.clone(),
+                        is_float: is_flt,
+                        is_array: rhs.is_array,
+                    },
+                );
+                let tail = self.lower_block_stats(rest, &env2, &scope2)?;
+                let body = let_in(
+                    clo_var,
+                    init_clo,
+                    let_in(
+                        cell,
+                        prim(PrimOp::RefNew, vec![make_con(TAG_NONE, "None", Vec::new())]),
+                        tail.expr,
+                    ),
+                );
+                return Ok(TypedExpr {
+                    expr: body,
+                    is_float: tail.is_float,
+                    is_array: tail.is_array,
+                    is_str: tail.is_str,
+                    class_sym: tail.class_sym,
+                });
+            }
+        }
+
+        let rhs = if let Some(b) = pd.child_rule("Body") {
+            self.lower_body(b, env, scope)?
+        } else {
+            TypedExpr::scalar(unit())
+        };
+        let mut is_flt = rhs.is_float;
+        let mut cls_sym = rhs.class_sym.clone();
+        if let Some(t) = pd.child_rule("Type") {
+            if is_float_type_text(&t.collect_text()) {
+                is_flt = true;
+            }
+            if cls_sym.is_none() {
+                cls_sym = self.resolve_type_class_sym(t);
+            }
+        }
+
+        if let Some(ids_n) = pd.child_rule("Ids") {
+            let ids: Vec<String> = ids_n
+                .child_rules("Id")
+                .into_iter()
+                .map(node_id_text)
+                .collect();
+            if ids.len() == 1 {
+                let raw = &ids[0];
+                let vn = self.fresh.fresh(&format!("_{}", clean_sym(raw)));
+                if let Some(cs) = cls_sym {
+                    self.var_classes.insert(vn.clone(), cs);
+                }
+                let mut env2 = env.clone();
+                let mut scope2 = scope.clone();
+                scope2.insert(vn.clone());
+                let bind_val = if is_var {
+                    env2.insert(
+                        raw.clone(),
+                        Binding::MutCell {
+                            cell: vn.clone(),
+                            is_float: is_flt,
+                            is_array: rhs.is_array,
+                        },
+                    );
+                    prim(PrimOp::RefNew, vec![rhs.expr])
+                } else {
+                    env2.insert(
+                        raw.clone(),
+                        Binding::Val {
+                            var: vn.clone(),
+                            is_float: is_flt,
+                            is_array: rhs.is_array,
+                        },
+                    );
+                    rhs.expr
+                };
+                let tail = self.lower_block_stats(rest, &env2, &scope2)?;
+                return Ok(TypedExpr {
+                    expr: let_in(vn, bind_val, tail.expr),
+                    is_float: tail.is_float,
+                    is_array: tail.is_array,
+                    is_str: tail.is_str,
+                    class_sym: tail.class_sym,
+                });
+            }
+            if !ids.is_empty() {
+                let rhs_v = self.fresh.fresh("_mrhs");
+                let mut env2 = env.clone();
+                let mut scope2 = scope.clone();
+                scope2.insert(rhs_v.clone());
+                let mut lets = vec![(rhs_v.clone(), rhs.expr)];
+                for raw in ids {
+                    let vn = self.fresh.fresh(&format!("_{}", clean_sym(&raw)));
+                    if let Some(ref cs) = cls_sym {
+                        self.var_classes.insert(vn.clone(), cs.clone());
+                    }
+                    scope2.insert(vn.clone());
+                    let bval = if is_var {
+                        env2.insert(
+                            raw,
+                            Binding::MutCell {
+                                cell: vn.clone(),
+                                is_float: is_flt,
+                                is_array: rhs.is_array,
+                            },
+                        );
+                        prim(PrimOp::RefNew, vec![var(&rhs_v)])
+                    } else {
+                        env2.insert(
+                            raw,
+                            Binding::Val {
+                                var: vn.clone(),
+                                is_float: is_flt,
+                                is_array: rhs.is_array,
+                            },
+                        );
+                        var(&rhs_v)
+                    };
+                    lets.push((vn, bval));
+                }
+                let tail = self.lower_block_stats(rest, &env2, &scope2)?;
+                let expr = lets
+                    .into_iter()
+                    .rev()
+                    .fold(tail.expr, |acc, (k, v)| let_in(k, v, acc));
+                return Ok(TypedExpr {
+                    expr,
+                    is_float: tail.is_float,
+                    is_array: tail.is_array,
+                    is_str: tail.is_str,
+                    class_sym: tail.class_sym,
+                });
+            }
+        }
+
+        if let Some(p2) = pd.child_rule("Pattern2") {
+            let pat = self.lower_pattern2(p2)?;
+            let sv = self.fresh.fresh("_ps");
+            let mut s2 = scope.clone();
+            s2.insert(sv.clone());
+            let env_c = env.clone();
+            let rest_vec: Vec<CstNode> = rest.iter().map(|n| (*n).clone()).collect();
+            let sub = self.snapshot();
+            let arm: PatArm<'_> = (
+                pat,
+                None,
+                Box::new(move |pat_env, pat_scope, fr| {
+                    let mut env2 = env_c;
+                    for (raw, pv) in pat_env {
+                        env2.insert(
+                            raw.clone(),
+                            Binding::Val {
+                                var: pv.clone(),
+                                is_float: false,
+                                is_array: false,
+                            },
+                        );
+                    }
+                    let rest_refs: Vec<&CstNode> = rest_vec.iter().collect();
+                    let res = sub.clone_and_lower_block(&rest_refs, &env2, pat_scope);
+                    let expr_res = res.as_ref().map(|t| t.expr.clone()).map_err(|e| e.clone());
+                    sub.finish_arm(fr, expr_res, unit())
+                }),
+            );
+            let match_e = compile_pat_arms(&sv, vec![arm], &BTreeMap::new(), &s2, &mut self.fresh);
+            self.drain_arms()?;
+            return Ok(TypedExpr::scalar(let_in(sv, rhs.expr, match_e)));
+        }
+
+        self.lower_block_stats(rest, env, scope)
+    }
+
+    fn clone_and_lower_block(
+        &self,
+        stats: &[&CstNode],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let mut sub = self.snapshot();
+        let res = sub.lower_block_stats(stats, env, scope);
+        self.arm.funcs.borrow_mut().extend(sub.funcs);
+        self.arm.ctors.borrow_mut().extend(sub.ctors.ctors);
+        res
+    }
+
+    fn build_class_member_env(
+        &self,
+        _class_sym: &str,
+        this_var: &str,
+        self_alias: Option<&str>,
+        lin: &[String],
+    ) -> (BTreeMap<String, Binding>, BTreeSet<String>) {
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        scope.insert(this_var.to_owned());
+        env.insert(
+            "this".to_owned(),
+            Binding::Val {
+                var: this_var.to_owned(),
+                is_float: false,
+                is_array: false,
+            },
+        );
+        if let Some(alias) = self_alias {
+            env.insert(
+                alias.to_owned(),
+                Binding::Val {
+                    var: this_var.to_owned(),
+                    is_float: false,
+                    is_array: false,
+                },
+            );
+        }
+        // Register fields/methods from base to most-derived so overrides win.
+        for anc_sym in lin.iter().rev() {
+            let Some(meta) = self.class_metas.get(anc_sym) else {
+                continue;
+            };
+            for f in meta.ctor_params.iter().chain(meta.body_fields.iter()) {
+                env.insert(
+                    f.name.clone(),
+                    Binding::InstanceField {
+                        owner_sym: anc_sym.clone(),
+                        name: f.name.clone(),
+                        is_var: f.is_var,
+                        is_float: f.is_float,
+                        is_array: f.is_array,
+                        is_str: f.is_str,
+                    },
+                );
+            }
+            for m in &meta.methods {
+                env.insert(
+                    m.name.clone(),
+                    Binding::InstanceMethod {
+                        name: m.name.clone(),
+                        ret_float: m.ret_float,
+                    },
+                );
+            }
+        }
+        (env, scope)
+    }
+
+    fn lower_class_decl(&mut self, cd: &CstNode, _tmpl: &CstNode) -> Result<(), String> {
+        let Some(name) = cd.child_rule("Id").map(node_id_text) else {
+            return Ok(());
+        };
+        let sym = qualified_symbol(&self.module_path, &name);
+        let Some(meta) = self.class_metas.get(&sym).cloned() else {
+            return Ok(());
+        };
+        if meta.kind == ClassKind::CaseClass && meta.has_body_defs {
+            self.lower_case_class_methods(&meta, cd)?;
+        }
+        if !meta.emits_class_runtime() {
+            return Ok(());
+        }
+        let lin = linearized_ancestors(&sym, &self.class_metas);
+        self.lower_template_impl(&meta, &lin, cd, &[])
+    }
+
+    fn lower_case_class_methods(
+        &mut self,
+        meta: &ScalaClassMeta,
+        cd: &CstNode,
+    ) -> Result<(), String> {
+        let tag = self
+            .ctors
+            .ctors
+            .get(&meta.symbol)
+            .map(|(t, _)| *t)
+            .unwrap_or_else(|| ctor_hash(&meta.symbol));
+        let arity = meta.ctor_params.len();
+        for ts in template_stats(cd) {
+            let Some(def) = ts.child_rule("Def") else {
+                continue;
+            };
+            let Some(dd) = def.child_rule("DefDef") else {
+                continue;
+            };
+            if has_kw(dd, "this") {
+                continue;
+            }
+            let Some(mname) = dd.child_rule("Id").map(node_id_text) else {
+                continue;
+            };
+            let Some(body_n) = dd.child_rule("Body") else {
+                continue;
+            };
+            let this_v = self.fresh.fresh("_this");
+            let mut env = BTreeMap::new();
+            let mut scope = BTreeSet::new();
+            scope.insert(this_v.clone());
+            self.var_classes.insert(this_v.clone(), meta.symbol.clone());
+            env.insert(
+                "this".to_owned(),
+                Binding::Val {
+                    var: this_v.clone(),
+                    is_float: false,
+                    is_array: false,
+                },
+            );
+            let mut fbinds = Vec::with_capacity(arity);
+            for f in &meta.ctor_params {
+                let fv = self.fresh.fresh(&format!("_{}", clean_sym(&f.name)));
+                scope.insert(fv.clone());
+                env.insert(
+                    f.name.clone(),
+                    Binding::Val {
+                        var: fv.clone(),
+                        is_float: f.is_float,
+                        is_array: f.is_array,
+                    },
+                );
+                fbinds.push(fv);
+            }
+            let params_info = dd
+                .child_rule("DefParamClauses")
+                .map(extract_def_params)
+                .unwrap_or_default();
+            let mut pnames = vec![this_v.clone()];
+            for (pname, is_flt, is_arr) in params_info {
+                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+                env.insert(
+                    pname,
+                    Binding::Val {
+                        var: pv.clone(),
+                        is_float: is_flt,
+                        is_array: is_arr,
+                    },
+                );
+                scope.insert(pv.clone());
+                pnames.push(pv);
+            }
+            let prev_cls = self.current_class.replace(meta.symbol.clone());
+            let prev_this = self.current_this.replace(this_v.clone());
+            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            self.current_class = prev_cls;
+            self.current_this = prev_this;
+            let wrapped = if fbinds.is_empty() {
+                body_e
+            } else {
+                case_expr(
+                    var(&this_v),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: meta.symbol.clone(),
+                        bindings: fbinds,
+                        body: body_e,
+                    }],
+                    None,
+                )
+            };
+            self.funcs.push(simple_fn(
+                format!("{}__{mname}", meta.symbol),
+                true,
+                pnames,
+                wrapped,
+            ));
+        }
+        Ok(())
+    }
+
+    fn lower_enum_decl(&mut self, ed: &CstNode) -> Result<(), String> {
+        let Some(enum_name) = ed.child_rule("Id").map(node_id_text) else {
+            return Ok(());
+        };
+        let enum_sym = qualified_symbol(&self.module_path, &enum_name);
+        let tstats = template_stats(ed);
+        let has_methods = tstats.iter().any(|ts| {
+            ts.child_rule("Def")
+                .and_then(|d| d.child_rule("DefDef"))
+                .is_some_and(|dd| dd.child_rule("Body").is_some())
+        });
+        if !has_methods {
+            return Ok(());
+        }
+        let outer = self.enter_module(self.module_path.child(&enum_name), false);
+        for ts in tstats {
+            let Some(def) = ts.child_rule("Def") else {
+                continue;
+            };
+            let Some(dd) = def.child_rule("DefDef") else {
+                continue;
+            };
+            let Some(mname) = dd.child_rule("Id").map(node_id_text) else {
+                continue;
+            };
+            let Some(body_n) = dd.child_rule("Body") else {
+                continue;
+            };
+            let this_v = self.fresh.fresh("_this");
+            let mut env = BTreeMap::new();
+            let mut scope = BTreeSet::new();
+            scope.insert(this_v.clone());
+            self.var_classes.insert(this_v.clone(), enum_sym.clone());
+            env.insert(
+                "this".to_owned(),
+                Binding::Val {
+                    var: this_v.clone(),
+                    is_float: false,
+                    is_array: false,
+                },
+            );
+            let params_info = dd
+                .child_rule("DefParamClauses")
+                .map(extract_def_params)
+                .unwrap_or_default();
+            let mut pnames = vec![this_v.clone()];
+            for (pname, is_flt, is_arr) in params_info {
+                let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+                env.insert(
+                    pname,
+                    Binding::Val {
+                        var: pv.clone(),
+                        is_float: is_flt,
+                        is_array: is_arr,
+                    },
+                );
+                scope.insert(pv.clone());
+                pnames.push(pv);
+            }
+            let prev_cls = self.current_class.replace(enum_sym.clone());
+            let prev_this = self.current_this.replace(this_v);
+            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            self.current_class = prev_cls;
+            self.current_this = prev_this;
+            self.funcs.push(simple_fn(
+                format!("{enum_sym}__{mname}"),
+                true,
+                pnames,
+                body_e,
+            ));
+        }
+        self.leave_module(outer);
+        Ok(())
+    }
+
+    fn lower_object_method_impl(
+        &mut self,
+        obj_sym: &str,
+        dd: &CstNode,
+    ) -> Result<FrontendFunc, String> {
+        let name = dd
+            .child_rule("Id")
+            .map(node_id_text)
+            .ok_or("def missing Id")?;
+        let sym = format!("{obj_sym}__{name}__impl");
+        let this_v = self.fresh.fresh("_this");
+        let lin = linearized_ancestors(obj_sym, &self.class_metas);
+        let (mut env, mut scope) = self.build_class_member_env(obj_sym, &this_v, None, &lin);
+        self.var_classes.insert(this_v.clone(), obj_sym.to_owned());
+
+        let params_info = dd
+            .child_rule("DefParamClauses")
+            .map(extract_def_params)
+            .unwrap_or_default();
+        let mut pnames = vec![this_v.clone()];
+        for (pname, is_flt, is_arr) in params_info {
+            let v = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+            env.insert(
+                pname,
+                Binding::Val {
+                    var: v.clone(),
+                    is_float: is_flt,
+                    is_array: is_arr,
+                },
+            );
+            scope.insert(v.clone());
+            pnames.push(v);
+        }
+        let prev_cls = self.current_class.replace(obj_sym.to_owned());
+        let prev_this = self.current_this.replace(this_v);
+        let body = if let Some(b) = dd.child_rule("Body") {
+            self.lower_body(b, &env, &scope)?.expr
+        } else {
+            unit()
+        };
+        self.current_class = prev_cls;
+        self.current_this = prev_this;
+        Ok(simple_fn(sym, true, pnames, body))
+    }
+
+    fn lower_object_instance(
+        &mut self,
+        meta: &ScalaClassMeta,
+        obj: &CstNode,
+    ) -> Result<(), String> {
+        let lin = linearized_ancestors(&meta.symbol, &self.class_metas);
+        self.lower_ctor_args_fn(&meta.symbol, obj, &[])?;
+        self.funcs.push(simple_fn(
+            format!("{}__body_init", meta.symbol),
+            true,
+            vec!["_this".to_owned()],
+            unit(),
+        ));
+        let inst_expr = self.build_inst_expr(&meta.symbol, &lin, Vec::new(), &[]);
+        let inst_sym = format!("{}{OBJ_INST_SUFFIX}", meta.symbol);
+        let init_sym = format!("{inst_sym}{VAL_INIT_SUFFIX}");
+        self.funcs
+            .push(simple_fn(&init_sym, false, Vec::new(), inst_expr));
+        self.funcs.push(simple_fn(
+            inst_sym,
+            true,
+            Vec::new(),
+            app(init_sym, Vec::new()),
+        ));
+        Ok(())
+    }
+
+    fn lower_anon_new_body(
+        &mut self,
+        nb: &CstNode,
+        outer_env: &BTreeMap<String, Binding>,
+        _scope: &BTreeSet<String>,
+    ) -> Result<TypedExpr, String> {
+        let anon_sym = generated_symbol(
+            &self.module_path,
+            self.input_index,
+            &self.fresh.fresh("_Anon"),
+        );
+        let parent_apps = parent_constr_apps(nb);
+        let parent_refs: Vec<Vec<String>> = parent_apps.iter().map(|(_, p)| p.clone()).collect();
+        let tstats = template_stats_from_body_container(nb);
+        let (body_fields, methods, has_body_defs) = collect_template_members(&tstats);
+
+        // Capture outer `Val` / `MutCell` locals as hidden constructor parameters on the anon class.
+        let mut cap_names: Vec<(String, FrontendExpr, bool, bool, bool)> = Vec::new();
+        for (raw, b) in outer_env {
+            match b {
+                Binding::Val {
+                    var: v,
+                    is_float,
+                    is_array,
+                } => {
+                    cap_names.push((raw.clone(), var(v), false, *is_float, *is_array));
+                }
+                Binding::MutCell {
+                    cell,
+                    is_float,
+                    is_array,
+                } => {
+                    cap_names.push((raw.clone(), var(cell), true, *is_float, *is_array));
+                }
+                _ => {}
+            }
+        }
+        let ctor_params: Vec<ClassFieldMeta> = cap_names
+            .iter()
+            .map(|(n, _, is_mut, is_flt, is_arr)| ClassFieldMeta {
+                name: if *is_mut {
+                    format!("_cap_mut_{n}")
+                } else {
+                    format!("_cap_{n}")
+                },
+                is_var: false,
+                is_lazy: false,
+                is_float: *is_flt,
+                is_array: *is_arr,
+                is_str: false,
+                has_init: true,
+            })
+            .collect();
+
+        let anon_meta = ScalaClassMeta {
+            symbol: anon_sym.clone(),
+            module_path: self.module_path.clone(),
+            kind: ClassKind::Class,
+            parent_refs,
+            ctor_params,
+            body_fields,
+            methods,
+            enum_cases: Vec::new(),
+            has_body_defs,
+        };
+
+        // Compute linearization using parent_refs + temporary meta insertion.
+        let mut metas_owned = (*self.class_metas).clone();
+        metas_owned.insert(anon_sym.clone(), anon_meta.clone());
+        let prev_metas = std::mem::replace(&mut self.class_metas, Rc::new(metas_owned));
+        let lin = linearized_ancestors(&anon_sym, &self.class_metas);
+
+        let mut extra_cap_env = Vec::new();
+        for (raw, _, is_mut, is_flt, is_arr) in &cap_names {
+            let field_key = if *is_mut {
+                format!("_cap_mut_{raw}")
+            } else {
+                format!("_cap_{raw}")
+            };
+            let owner = if *is_mut {
+                format!("_cap_mut_{anon_sym}")
+            } else {
+                format!("_cap_{anon_sym}")
+            };
+            extra_cap_env.push((
+                raw.clone(),
+                Binding::InstanceField {
+                    owner_sym: owner,
+                    name: field_key,
+                    is_var: false,
+                    is_float: *is_flt,
+                    is_array: *is_arr,
+                    is_str: false,
+                },
+            ));
+        }
+
+        // Lower methods, ctor_args (passing parent constr args from `nb`), body_init, and `new`.
+        self.lower_anon_template_impl(&anon_meta, &lin, nb, outer_env, _scope, &extra_cap_env)?;
+        let cap_exprs: Vec<FrontendExpr> = cap_names.into_iter().map(|(_, e, _, _, _)| e).collect();
+        self.class_metas = prev_metas;
+
+        Ok(TypedExpr::inst(
+            app(format!("{anon_sym}__new"), cap_exprs),
+            anon_sym,
+        ))
+    }
+
+    fn lower_template_impl(
+        &mut self,
+        meta: &ScalaClassMeta,
+        lin: &[String],
+        node: &CstNode,
+        extra_env: &[(String, Binding)],
+    ) -> Result<(), String> {
+        let tstats = template_stats(node);
+        let self_alias = template_self_alias(node);
+        self.lower_methods_for_class(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
+        self.lower_ctor_args_fn(&meta.symbol, node, extra_env)?;
+        self.lower_body_init_fn(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
+        if meta.kind == ClassKind::Class {
+            let mut pvars = Vec::with_capacity(meta.ctor_params.len());
+            for cp in &meta.ctor_params {
+                pvars.push(self.fresh.fresh(&format!("_cp_{}", clean_sym(&cp.name))));
+            }
+            let body =
+                self.build_inst_expr(&meta.symbol, lin, pvars.iter().map(var).collect(), &[]);
+            self.funcs.push(simple_fn(
+                format!("{}__new", meta.symbol),
+                true,
+                pvars,
+                body,
+            ));
+        }
+        Ok(())
+    }
+
+    fn lower_anon_template_impl(
+        &mut self,
+        meta: &ScalaClassMeta,
+        lin: &[String],
+        nb: &CstNode,
+        outer_env: &BTreeMap<String, Binding>,
+        outer_scope: &BTreeSet<String>,
+        extra_env: &[(String, Binding)],
+    ) -> Result<(), String> {
+        let tstats = template_stats_from_body_container(nb);
+        let self_alias = nb.child_rule("TemplateBody").and_then(|tb| {
+            tb.child_rules("TemplateStats").into_iter().find_map(|ts| {
+                ts.child_rule("SelfType")
+                    .filter(|st| !has_kw(st, "this"))
+                    .and_then(|st| st.child_rule("Id").map(node_id_text))
+            })
+        });
+        self.lower_methods_for_class(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
+        self.lower_anon_ctor_args_fn(meta, nb, outer_env, outer_scope)?;
+        self.lower_body_init_fn(meta, lin, &tstats, self_alias.as_deref(), extra_env)?;
+
+        let mut pvars = Vec::with_capacity(meta.ctor_params.len());
+        for cp in &meta.ctor_params {
+            pvars.push(self.fresh.fresh(&format!("_capv_{}", clean_sym(&cp.name))));
+        }
+        let body = self.build_inst_expr(&meta.symbol, lin, pvars.iter().map(var).collect(), &[]);
+        self.funcs.push(simple_fn(
+            format!("{}__new", meta.symbol),
+            false,
+            pvars,
+            body,
+        ));
+        Ok(())
+    }
+
+    fn lower_methods_for_class(
+        &mut self,
+        meta: &ScalaClassMeta,
+        lin: &[String],
+        tstats: &[&CstNode],
+        self_alias: Option<&str>,
+        extra_env: &[(String, Binding)],
+    ) -> Result<(), String> {
+        for ts in tstats {
+            let Some(def) = ts.child_rule("Def") else {
+                continue;
+            };
+            let Some(dd) = def.child_rule("DefDef") else {
+                continue;
+            };
+            if has_kw(dd, "this") {
+                continue;
+            }
+            let Some(mname) = dd.child_rule("Id").map(node_id_text) else {
+                continue;
+            };
+            let Some(body_n) = dd.child_rule("Body") else {
+                continue;
+            };
+            let this_v = self.fresh.fresh("_this");
+            let (mut env, mut scope) =
+                self.build_class_member_env(&meta.symbol, &this_v, self_alias, lin);
+            for (k, b) in extra_env {
+                env.insert(k.clone(), b.clone());
+            }
+            self.var_classes.insert(this_v.clone(), meta.symbol.clone());
+
+            let params_info = dd
+                .child_rule("DefParamClauses")
+                .map(extract_def_params)
+                .unwrap_or_default();
+            let param_classes = dd
+                .child_rule("DefParamClauses")
+                .map(|p| self.extract_def_param_classes(p))
+                .unwrap_or_default();
+            let mut pnames = vec![this_v.clone()];
+            for (idx, (pname, is_flt, is_arr)) in params_info.into_iter().enumerate() {
+                let v = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+                if let Some(Some(csym)) = param_classes.get(idx) {
+                    self.var_classes.insert(v.clone(), csym.clone());
+                }
+                env.insert(
+                    pname,
+                    Binding::Val {
+                        var: v.clone(),
+                        is_float: is_flt,
+                        is_array: is_arr,
+                    },
+                );
+                scope.insert(v.clone());
+                pnames.push(v);
+            }
+            let prev_cls = self.current_class.replace(meta.symbol.clone());
+            let prev_this = self.current_this.replace(this_v);
+            let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+            self.current_class = prev_cls;
+            self.current_this = prev_this;
+            self.funcs.push(simple_fn(
+                format!("{}__{mname}", meta.symbol),
+                true,
+                pnames,
+                body_e,
+            ));
+        }
+        Ok(())
+    }
+
+    fn lower_ctor_args_fn(
+        &mut self,
+        sym: &str,
+        node: &CstNode,
+        _extra_env: &[(String, Binding)],
+    ) -> Result<(), String> {
+        let meta = self.class_metas.get(sym).cloned();
+        let ctor_params = meta.map(|m| m.ctor_params).unwrap_or_default();
+        let this_v = self.fresh.fresh("_this");
+        let mut pnames = vec![this_v.clone()];
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        scope.insert(this_v.clone());
+        let mut stmts = Vec::new();
+        for cp in &ctor_params {
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&cp.name)));
+            pnames.push(pv.clone());
+            scope.insert(pv.clone());
+            env.insert(
+                cp.name.clone(),
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float: cp.is_float,
+                    is_array: cp.is_array,
+                },
+            );
+            stmts.push(vt_call(
+                var(&this_v),
+                vt_key_field_set(sym, &cp.name),
+                vec![var(&pv)],
+                Vec::new(),
+                &mut self.fresh,
+            ));
+        }
+
+        let prev_cls = self.current_class.replace(sym.to_owned());
+        let prev_this = self.current_this.replace(this_v.clone());
+        for (ca, parts) in parent_constr_apps(node) {
+            if let Some(psym) = self.resolve_class_by_parts(&parts)
+                && let Some(pmeta) = self.class_metas.get(&psym).cloned()
+                && pmeta.emits_class_runtime()
+            {
+                let mut pargs = Vec::new();
+                if let Some(pa) = ca.child_rule("ParArgumentExprs") {
+                    pargs = self.extract_parens_exprs(pa, &env, &scope)?;
+                }
+                let expected = pmeta.ctor_params.len();
+                let mut call_args = vec![var(&this_v)];
+                call_args.extend(pargs.into_iter().take(expected).map(|a| a.expr));
+                while call_args.len() < 1 + expected {
+                    call_args.push(unit());
+                }
+                stmts.push(app(format!("{psym}__ctor_args"), call_args));
+            }
+        }
+        self.current_class = prev_cls;
+        self.current_this = prev_this;
+
+        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
+            let tmp = self.fresh.fresh("_ca");
+            let_in(tmp, s, acc)
+        });
+        self.funcs
+            .push(simple_fn(format!("{sym}__ctor_args"), true, pnames, body));
+        Ok(())
+    }
+
+    fn lower_anon_ctor_args_fn(
+        &mut self,
+        meta: &ScalaClassMeta,
+        nb: &CstNode,
+        _outer_env: &BTreeMap<String, Binding>,
+        _outer_scope: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let this_v = self.fresh.fresh("_this");
+        let mut pnames = vec![this_v.clone()];
+        let mut stmts = Vec::new();
+        for cp in &meta.ctor_params {
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&cp.name)));
+            pnames.push(pv.clone());
+            stmts.push(vt_call(
+                var(&this_v),
+                vt_key_field_set(&meta.symbol, &cp.name),
+                vec![var(&pv)],
+                Vec::new(),
+                &mut self.fresh,
+            ));
+        }
+        // Pass any parent constructor arguments `(new Base(arg) { ... })` directly in the caller or here
+        // For parent constr apps with literal/no-arg parents (common case): evaluate inside ctor_args.
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        scope.insert(this_v.clone());
+        for cp in &meta.ctor_params {
+            if let Some(raw) = cp
+                .name
+                .strip_prefix("_cap_mut_")
+                .or_else(|| cp.name.strip_prefix("_cap_"))
+            {
+                let owner = if cp.name.starts_with("_cap_mut_") {
+                    format!("_cap_mut_{}", meta.symbol)
+                } else {
+                    format!("_cap_{}", meta.symbol)
+                };
+                env.insert(
+                    raw.to_owned(),
+                    Binding::InstanceField {
+                        owner_sym: owner,
+                        name: cp.name.clone(),
+                        is_var: false,
+                        is_float: cp.is_float,
+                        is_array: cp.is_array,
+                        is_str: false,
+                    },
+                );
+            }
+        }
+        let prev_cls = self.current_class.replace(meta.symbol.clone());
+        let prev_this = self.current_this.replace(this_v.clone());
+        for (ca, parts) in parent_constr_apps(nb) {
+            if let Some(psym) = self.resolve_class_by_parts(&parts)
+                && let Some(pmeta) = self.class_metas.get(&psym).cloned()
+                && pmeta.emits_class_runtime()
+            {
+                let mut pargs = Vec::new();
+                if let Some(pa) = ca.child_rule("ParArgumentExprs") {
+                    pargs = self.extract_parens_exprs(pa, &env, &scope)?;
+                }
+                let expected = pmeta.ctor_params.len();
+                let mut call_args = vec![var(&this_v)];
+                call_args.extend(pargs.into_iter().take(expected).map(|a| a.expr));
+                while call_args.len() < 1 + expected {
+                    call_args.push(unit());
+                }
+                stmts.push(app(format!("{psym}__ctor_args"), call_args));
+            }
+        }
+        self.current_class = prev_cls;
+        self.current_this = prev_this;
+
+        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
+            let tmp = self.fresh.fresh("_aca");
+            let_in(tmp, s, acc)
+        });
+        self.funcs.push(simple_fn(
+            format!("{}__ctor_args", meta.symbol),
+            false,
+            pnames,
+            body,
+        ));
+        Ok(())
+    }
+
+    fn lower_body_init_fn(
+        &mut self,
+        meta: &ScalaClassMeta,
+        lin: &[String],
+        tstats: &[&CstNode],
+        self_alias: Option<&str>,
+        extra_env: &[(String, Binding)],
+    ) -> Result<(), String> {
+        let this_v = self.fresh.fresh("_this");
+        let (mut env, scope) = self.build_class_member_env(&meta.symbol, &this_v, self_alias, lin);
+        for (k, b) in extra_env {
+            env.insert(k.clone(), b.clone());
+        }
+        self.var_classes.insert(this_v.clone(), meta.symbol.clone());
+        let prev_cls = self.current_class.replace(meta.symbol.clone());
+        let prev_this = self.current_this.replace(this_v.clone());
+
+        let mut stmts = Vec::new();
+        for ts in tstats {
+            let Some(def) = ts.child_rule("Def") else {
+                continue;
+            };
+            let Some(pd) = def.child_rule("PatDef") else {
+                continue;
+            };
+            let is_lazy = stat_has_keyword(ts, "lazy");
+            let Some(body_n) = pd.child_rule("Body") else {
+                continue;
+            };
+            if is_lazy {
+                for fname in patdef_bound_names(pd) {
+                    let body_e = self.lower_body(body_n, &env, &scope)?.expr;
+                    self.funcs.push(simple_fn(
+                        format!("{}__{VAL_INIT_SUFFIX}_{fname}", meta.symbol),
+                        false,
+                        vec![this_v.clone()],
+                        body_e,
+                    ));
+                }
+                continue;
+            }
+            let rhs = self.lower_body(body_n, &env, &scope)?;
+            if let Some(ids_n) = pd.child_rule("Ids") {
+                let ids: Vec<String> = ids_n
+                    .child_rules("Id")
+                    .into_iter()
+                    .map(node_id_text)
+                    .collect();
+                if ids.len() == 1 {
+                    stmts.push(vt_call(
+                        var(&this_v),
+                        vt_key_field_set(&meta.symbol, &ids[0]),
+                        vec![rhs.expr],
+                        Vec::new(),
+                        &mut self.fresh,
+                    ));
+                } else {
+                    let rv = self.fresh.fresh("_fbi");
+                    let mut set_seq = unit();
+                    for raw in ids.into_iter().rev() {
+                        let tmp = self.fresh.fresh("_fbs");
+                        set_seq = let_in(
+                            tmp,
+                            vt_call(
+                                var(&this_v),
+                                vt_key_field_set(&meta.symbol, &raw),
+                                vec![var(&rv)],
+                                Vec::new(),
+                                &mut self.fresh,
+                            ),
+                            set_seq,
+                        );
+                    }
+                    stmts.push(let_in(rv, rhs.expr, set_seq));
+                }
+            }
+        }
+        self.current_class = prev_cls;
+        self.current_this = prev_this;
+
+        let body = stmts.into_iter().rev().fold(unit(), |acc, s| {
+            let tmp = self.fresh.fresh("_bi");
+            let_in(tmp, s, acc)
+        });
+        self.funcs.push(simple_fn(
+            format!("{}__body_init", meta.symbol),
+            true,
+            vec![this_v],
+            body,
+        ));
+        Ok(())
+    }
+
+    fn build_inst_expr(
+        &mut self,
+        sym: &str,
+        lin: &[String],
+        ctor_args: Vec<FrontendExpr>,
+        _extra: &[String],
+    ) -> FrontendExpr {
+        // 1. Allocate `RefNew` cells for every field across `lin`.
+        let mut cells: Vec<(String, String, bool, bool)> = Vec::new(); // (owner, fname, is_lazy, is_var)
+        for anc_sym in lin.iter().rev() {
+            let Some(meta) = self.class_metas.get(anc_sym) else {
+                continue;
+            };
+            for f in meta.ctor_params.iter().chain(meta.body_fields.iter()) {
+                cells.push((anc_sym.clone(), f.name.clone(), f.is_lazy, f.is_var));
+            }
+        }
+        let mut cell_scope = BTreeSet::new();
+        let mut cell_vars = BTreeMap::new();
+        for (owner, fname, _, _) in &cells {
+            let cv = field_cell_name(owner, fname);
+            cell_scope.insert(cv.clone());
+            cell_vars.insert((owner.clone(), fname.clone()), cv);
+        }
+
+        // 2. Build vtable closure dispatching on integer `method_key` (base to derived so overrides win).
+        let mid_v = self.fresh.fresh("_mid");
+        let mut vt_entries: BTreeMap<u32, FrontendExpr> = BTreeMap::new();
+        let metas_rc = self.class_metas.clone();
+
+        for anc_sym in lin.iter().rev() {
+            let Some(meta) = metas_rc.get(anc_sym) else {
+                continue;
+            };
+            // Constructor params & body fields for this ancestor
+            for f in meta.ctor_params.iter().chain(meta.body_fields.iter()) {
+                let cv = cell_vars[&(anc_sym.clone(), f.name.clone())].clone();
+                let get_key = vt_key_field_get(anc_sym, &f.name);
+                let set_key = vt_key_field_set(anc_sym, &f.name);
+                let t_p = self.fresh.fresh("_ft");
+                let getter_clo = if f.is_lazy {
+                    let lv = self.fresh.fresh("_flz");
+                    let lazy_body = case_expr(
+                        prim(PrimOp::RefGet, vec![var(&cv)]),
+                        vec![
+                            FrontendAlt {
+                                tag: TAG_SOME,
+                                ctor_name: "Some".to_owned(),
+                                bindings: vec![lv.clone()],
+                                body: var(&lv),
+                            },
+                            FrontendAlt {
+                                tag: TAG_NONE,
+                                ctor_name: "None".to_owned(),
+                                bindings: Vec::new(),
+                                body: let_in(
+                                    &lv,
+                                    app(
+                                        format!("{anc_sym}__{VAL_INIT_SUFFIX}_{}", f.name),
+                                        vec![var(&t_p)],
+                                    ),
+                                    let_in(
+                                        "_ls",
+                                        prim(
+                                            PrimOp::RefSet,
+                                            vec![
+                                                var(&cv),
+                                                make_con(TAG_SOME, "Some", vec![var(&lv)]),
+                                            ],
+                                        ),
+                                        var(&lv),
+                                    ),
+                                ),
+                            },
+                        ],
+                        None,
+                    );
+                    self.lift_closure(vec![t_p], lazy_body, &cell_scope)
+                } else {
+                    self.lift_closure(vec![t_p], prim(PrimOp::RefGet, vec![var(&cv)]), &cell_scope)
+                };
+                vt_entries.insert(get_key, getter_clo.clone());
+                if f.has_init || !vt_entries.contains_key(&vt_key_method(&f.name)) {
+                    vt_entries.insert(vt_key_method(&f.name), getter_clo);
+                }
+
+                let t_s = self.fresh.fresh("_st");
+                let v_s = self.fresh.fresh("_sv");
+                let setter_clo = self.lift_closure(
+                    vec![t_s, v_s.clone()],
+                    prim(PrimOp::RefSet, vec![var(&cv), var(&v_s)]),
+                    &cell_scope,
+                );
+                vt_entries.insert(set_key, setter_clo.clone());
+                if f.is_var {
+                    vt_entries.insert(vt_key_setter(&f.name), setter_clo);
+                }
+            }
+            if meta.kind == ClassKind::Object {
+                for f in &meta.body_fields {
+                    let tp = self.fresh.fresh("_ot");
+                    let fn_sym = qualified_symbol(
+                        &meta
+                            .module_path
+                            .child(anc_sym.rsplit("__").next().unwrap_or(anc_sym)),
+                        &f.name,
+                    );
+                    let clo = self.lift_closure(vec![tp], app(&fn_sym, Vec::new()), &cell_scope);
+                    vt_entries.insert(vt_key_method(&f.name), clo);
+                }
+            }
+            for m in &meta.methods {
+                if !m.is_abstract {
+                    let fn_sym = if meta.kind == ClassKind::Object {
+                        format!("{anc_sym}__{}__impl", m.name)
+                    } else {
+                        format!("{anc_sym}__{}", m.name)
+                    };
+                    vt_entries.insert(
+                        vt_key_method(&m.name),
+                        mimoid_lang_common::ir::closure(fn_sym, Vec::new()),
+                    );
+                }
+            }
+        }
+
+        // Super entries: for each class `anc` at index `idx` in `lin`, find the first class AFTER `idx`
+        // in `lin` that defines a concrete method `m`.
+        for (idx, anc_sym) in lin.iter().enumerate() {
+            let Some(meta) = self.class_metas.get(anc_sym) else {
+                continue;
+            };
+            for m in &meta.methods {
+                if let Some(super_owner) = lin[idx + 1..].iter().find(|next_sym| {
+                    self.class_metas.get(*next_sym).is_some_and(|nm| {
+                        nm.methods
+                            .iter()
+                            .any(|pm| pm.name == m.name && !pm.is_abstract)
+                    })
+                }) {
+                    let fn_sym = format!("{super_owner}__{}", m.name);
+                    vt_entries.insert(
+                        vt_key_super(anc_sym, &m.name),
+                        mimoid_lang_common::ir::closure(fn_sym, Vec::new()),
+                    );
+                }
+            }
+        }
+
+        let vt_body = vt_entries.into_iter().fold(unit(), |acc, (key, clo)| {
+            if_else(
+                prim(PrimOp::Eq, vec![var(&mid_v), int(key as i64)]),
+                clo,
+                acc,
+            )
+        });
+        let vt_clo = self.lift_closure(vec![mid_v], vt_body, &cell_scope);
+
+        let inst_v = self.fresh.fresh("_new_inst");
+        let mut call_args = vec![var(&inst_v)];
+        call_args.extend(ctor_args);
+
+        let mut init_seq = var(&inst_v);
+        for anc_sym in lin {
+            if self
+                .class_metas
+                .get(anc_sym)
+                .is_some_and(ScalaClassMeta::emits_class_runtime)
+            {
+                let tmp = self.fresh.fresh("_bi_res");
+                init_seq = let_in(
+                    tmp,
+                    app(format!("{anc_sym}__body_init"), vec![var(&inst_v)]),
+                    init_seq,
+                );
+            }
+        }
+        let tmp_ca = self.fresh.fresh("_ca_res");
+        let with_ctor = let_in(
+            tmp_ca,
+            app(format!("{sym}__ctor_args"), call_args),
+            init_seq,
+        );
+        let with_inst = let_in(
+            &inst_v,
+            make_con(TAG_INST, "_Inst", vec![vt_clo, int(ctor_hash(sym) as i64)]),
+            with_ctor,
+        );
+        cells
+            .into_iter()
+            .rev()
+            .fold(with_inst, |acc, (owner, fname, is_lazy, _)| {
+                let cv = cell_vars[&(owner, fname)].clone();
+                let init_val = if is_lazy {
+                    make_con(TAG_NONE, "None", Vec::new())
+                } else {
+                    unit()
+                };
+                let_in(cv, prim(PrimOp::RefNew, vec![init_val]), acc)
+            })
     }
 
     fn lower_top_def(
@@ -1373,8 +3309,15 @@ impl LowerCtx {
         let mut env = outer_env.clone();
         let mut scope = outer_scope.clone();
         let mut pnames = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr) in params_info {
+        let param_class_names = dd
+            .child_rule("DefParamClauses")
+            .map(|p| self.extract_def_param_classes(p))
+            .unwrap_or_default();
+        for (idx, (pname, is_flt, is_arr)) in params_info.into_iter().enumerate() {
             let v = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+            if let Some(Some(csym)) = param_class_names.get(idx) {
+                self.var_classes.insert(v.clone(), csym.clone());
+            }
             env.insert(
                 pname,
                 Binding::Val {
@@ -1385,6 +3328,11 @@ impl LowerCtx {
             );
             scope.insert(v.clone());
             pnames.push(v);
+        }
+        if let Some(t) = dd.child_rule("Type")
+            && let Some(csym) = self.resolve_type_class_sym(t)
+        {
+            self.fn_ret_class.insert(sym.clone(), csym);
         }
         let body = if let Some(b) = dd.child_rule("Body") {
             self.lower_body(b, &env, &scope)?.expr
@@ -1461,56 +3409,7 @@ impl LowerCtx {
 
         if let Some(def) = stat.child_rule("Def") {
             if let Some(pd) = def.child_rule("PatDef") {
-                let is_var = stat_has_keyword(def, "var");
-                let ids: Vec<String> = pd
-                    .child_rule("Ids")
-                    .map(|n| n.child_rules("Id").into_iter().map(node_id_text).collect())
-                    .unwrap_or_default();
-                let rhs = if let Some(b) = pd.child_rule("Body") {
-                    self.lower_body(b, env, scope)?
-                } else {
-                    TypedExpr::scalar(unit())
-                };
-                let mut is_flt = rhs.is_float;
-                if let Some(t) = pd.child_rule("Type")
-                    && is_float_type_text(&t.collect_text())
-                {
-                    is_flt = true;
-                }
-                if let Some(raw) = ids.first() {
-                    let vn = self.fresh.fresh(&format!("_{}", clean_sym(raw)));
-                    let mut env2 = env.clone();
-                    let mut scope2 = scope.clone();
-                    scope2.insert(vn.clone());
-                    let bind_val = if is_var {
-                        env2.insert(
-                            raw.clone(),
-                            Binding::MutCell {
-                                cell: vn.clone(),
-                                is_float: is_flt,
-                                is_array: rhs.is_array,
-                            },
-                        );
-                        prim(PrimOp::RefNew, vec![rhs.expr])
-                    } else {
-                        env2.insert(
-                            raw.clone(),
-                            Binding::Val {
-                                var: vn.clone(),
-                                is_float: is_flt,
-                                is_array: rhs.is_array,
-                            },
-                        );
-                        rhs.expr
-                    };
-                    let tail = self.lower_block_stats(rest, &env2, &scope2)?;
-                    return Ok(TypedExpr {
-                        expr: let_in(vn, bind_val, tail.expr),
-                        is_float: tail.is_float,
-                        is_array: tail.is_array,
-                        is_str: tail.is_str,
-                    });
-                }
+                return self.lower_block_patdef(stat, def, pd, rest, env, scope);
             } else if let Some(dd) = def.child_rule("DefDef") {
                 let raw_name = dd
                     .child_rule("Id")
@@ -1624,6 +3523,7 @@ impl LowerCtx {
                 is_float: tail.is_float,
                 is_array: tail.is_array,
                 is_str: tail.is_str,
+                class_sym: tail.class_sym,
             });
         }
 
@@ -1698,6 +3598,7 @@ impl LowerCtx {
                     is_float: try_body.is_float,
                     is_array: try_body.is_array,
                     is_str: try_body.is_str,
+                    class_sym: try_body.class_sym,
                 }
             } else {
                 try_body
@@ -1754,11 +3655,73 @@ impl LowerCtx {
         if tails.is_empty()
             && let Some(sr) = se0.child_rule("SimpleRef")
             && let Some(id) = sr.child_rule("Id").map(node_id_text)
-            && let Some(Binding::MutCell { cell, .. }) = env.get(&id)
         {
-            return Ok(TypedExpr::scalar(prim(
-                PrimOp::RefSet,
-                vec![var(cell), rhs.expr],
+            match env.get(&id) {
+                Some(Binding::MutCell { cell, .. }) => {
+                    return Ok(TypedExpr::scalar(prim(
+                        PrimOp::RefSet,
+                        vec![var(cell), rhs.expr],
+                    )));
+                }
+                Some(Binding::InstanceField {
+                    name, is_var: true, ..
+                }) => {
+                    if let Some(this_v) = self.current_this.as_deref() {
+                        return Ok(TypedExpr::scalar(vt_call(
+                            var(this_v),
+                            vt_key_setter(name),
+                            vec![rhs.expr],
+                            Vec::new(),
+                            &mut self.fresh,
+                        )));
+                    }
+                }
+                _ => {
+                    if let Some(n) = self.resolve_name(&id, is_value_kind, se0)?
+                        && self
+                            .val_metas
+                            .get(&n.symbol)
+                            .is_some_and(|v| v.0 == ScalaValKind::Var)
+                    {
+                        return Ok(TypedExpr::scalar(perform(
+                            None,
+                            format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
+                            vec![rhs.expr],
+                        )));
+                    }
+                }
+            }
+        }
+        // `obj.field = rhs` or `Module.varField = rhs`
+        if tails.len() == 1
+            && tails[0].has_token(".")
+            && let Some(id_n) = tails[0].child_rule("Id")
+        {
+            let field = node_id_text(id_n);
+            if let Some(sr) = se0.child_rule("SimpleRef")
+                && let Some(base_id) = sr.child_rule("Id").map(node_id_text)
+                && !env.contains_key(&base_id)
+                && let Some((n, used)) =
+                    self.resolve_qualified(&[base_id, field.clone()], is_value_kind)
+                && used == 2
+                && self
+                    .val_metas
+                    .get(&n.symbol)
+                    .is_some_and(|v| v.0 == ScalaValKind::Var)
+            {
+                return Ok(TypedExpr::scalar(perform(
+                    None,
+                    format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
+                    vec![rhs.expr],
+                )));
+            }
+            let recv = self.lower_simple_expr0(se0, env, scope)?;
+            return Ok(TypedExpr::scalar(vt_call(
+                recv.expr,
+                vt_key_setter(&field),
+                vec![rhs.expr],
+                Vec::new(),
+                &mut self.fresh,
             )));
         }
         // arr(i) = val
@@ -1812,6 +3775,7 @@ impl LowerCtx {
             is_float: then_t.is_float || else_t.is_float,
             is_array: then_t.is_array || else_t.is_array,
             is_str: then_t.is_str || else_t.is_str,
+            class_sym: then_t.class_sym.or(else_t.class_sym),
         })
     }
 
@@ -1967,33 +3931,59 @@ impl LowerCtx {
         if se.child_rules("SimpleExprTail").is_empty()
             && let Some(sr) = se0.child_rule("SimpleRef")
             && let Some(id) = sr.child_rule("Id").map(node_id_text)
-            && let Some(Binding::MutCell { cell, is_float, .. }) = env.get(&id)
         {
-            let cur = prim(PrimOp::RefGet, vec![var(cell)]);
-            let combined = if *is_float || rhs.is_float {
-                let fop = match op {
-                    "+=" => PrimOp::FAdd,
-                    "-=" => PrimOp::FSub,
-                    "*=" => PrimOp::FMul,
-                    "/=" => PrimOp::FDiv,
-                    _ => unreachable!(),
-                };
-                prim(
-                    fop,
-                    vec![
-                        promote_if_needed(cur, *is_float, true),
-                        promote_if_needed(rhs.expr, rhs.is_float, true),
-                    ],
-                )
-            } else {
-                prim(bin_op, vec![cur, rhs.expr])
-            };
-            return Ok(TypedExpr::scalar(prim(
-                PrimOp::RefSet,
-                vec![var(cell), combined],
-            )));
+            if let Some(Binding::MutCell { cell, is_float, .. }) = env.get(&id) {
+                let cur = prim(PrimOp::RefGet, vec![var(cell)]);
+                let combined = Self::combine_compound_op(op, cur, *is_float, rhs);
+                return Ok(TypedExpr::scalar(prim(
+                    PrimOp::RefSet,
+                    vec![var(cell), combined],
+                )));
+            }
+            if let Some(Binding::InstanceField {
+                name,
+                is_var: true,
+                is_float,
+                ..
+            }) = env.get(&id)
+                && let Some(this_v) = self.current_this.clone()
+            {
+                let cur_v = self.fresh.fresh("_fcur");
+                let cur_get = vt_call(
+                    var(&this_v),
+                    vt_key_method(name),
+                    Vec::new(),
+                    Vec::new(),
+                    &mut self.fresh,
+                );
+                let combined = Self::combine_compound_op(op, var(&cur_v), *is_float, rhs);
+                let set_expr = vt_call(
+                    var(&this_v),
+                    vt_key_setter(name),
+                    vec![combined],
+                    Vec::new(),
+                    &mut self.fresh,
+                );
+                return Ok(TypedExpr::scalar(let_in(cur_v, cur_get, set_expr)));
+            }
+            if !env.contains_key(&id)
+                && let Some(n) = self.resolve_name(&id, is_value_kind, se0)?
+                && let Some((vk, is_flt, _, _)) = self.val_metas.get(&n.symbol).copied()
+                && vk == ScalaValKind::Var
+            {
+                let cur_v = self.fresh.fresh("_vcur");
+                let get_expr =
+                    perform(None, format!("{}{VAL_GET_OP_SUFFIX}", n.symbol), Vec::new());
+                let combined = Self::combine_compound_op(op, var(&cur_v), is_flt, rhs);
+                let set_expr = perform(
+                    None,
+                    format!("{}{VAL_SET_OP_SUFFIX}", n.symbol),
+                    vec![combined],
+                );
+                return Ok(TypedExpr::scalar(let_in(cur_v, get_expr, set_expr)));
+            }
         }
-        let _ = scope;
+        let _ = (bin_op, scope);
         Ok(TypedExpr::scalar(unit()))
     }
 
@@ -2047,33 +4037,61 @@ impl LowerCtx {
             .find(|t| t.child_rule("ExprTypeArgs").is_none())
             .is_some_and(|t| t.child_rule("ArgumentExprs").is_some());
         let mut cur: Option<TypedExpr> = None;
-        if let Some(sr) = se0.child_rule("SimpleRef")
-            && sr.child_rule("ClassQualifier").is_none()
-            && !sr.has_token("this")
-            && !sr.has_token("super")
-            && let Some(id) = sr.child_rule("Id").map(node_id_text)
-        {
-            if let Some(b) = env.get(&id) {
-                // A local `def` called with its parameter lists is a call of the lifted
-                // function, not of a closure (ADR 0063).
-                if matches!(b, Binding::LocalFn { .. }) && starts_with_call {
-                    base_name_parts = Some(vec![id]);
-                } else {
-                    cur = Some(self.eval_binding(b));
-                }
-            } else if id != "Nil"
-                && id != "None"
-                && (starts_with_call
-                    || !matches!(self.resolve_name(&id, is_value_kind, se0), Ok(Some(_))))
+        let mut i = 0;
+        if let Some(sr) = se0.child_rule("SimpleRef") {
+            if has_kw(sr, "super")
+                && let Some(id_n) = sr.child_rules("Id").into_iter().last()
+                && let Some(ref cur_cls) = self.current_class.clone()
+                && let Some(ref this_v) = self.current_this.clone()
             {
-                base_name_parts = Some(vec![id]);
+                let member = node_id_text(id_n);
+                let mut args = Vec::new();
+                while i < tails.len() {
+                    if tails[i].child_rule("ExprTypeArgs").is_some() {
+                        i += 1;
+                    } else if let Some(args_n) = tails[i].child_rule("ArgumentExprs") {
+                        args.extend(self.extract_arg_exprs(args_n, env, scope)?);
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                let call = vt_call(
+                    var(this_v),
+                    vt_key_super(cur_cls, &member),
+                    args.into_iter().map(|a| a.expr).collect(),
+                    Vec::new(),
+                    &mut self.fresh,
+                );
+                cur = Some(TypedExpr::scalar(call));
+            } else if sr.child_rule("ClassQualifier").is_none()
+                && !has_kw(sr, "this")
+                && !has_kw(sr, "super")
+                && let Some(id) = sr.child_rule("Id").map(node_id_text)
+            {
+                if let Some(b) = env.get(&id) {
+                    // A local `def` or instance method called with its parameter lists is a
+                    // direct/method call, not a closure (ADR 0063, ADR 0070).
+                    if matches!(b, Binding::LocalFn { .. } | Binding::InstanceMethod { .. })
+                        && starts_with_call
+                    {
+                        base_name_parts = Some(vec![id]);
+                    } else {
+                        cur = Some(self.eval_binding(b));
+                    }
+                } else if id != "Nil"
+                    && id != "None"
+                    && (starts_with_call
+                        || !matches!(self.resolve_name(&id, is_value_kind, se0), Ok(Some(_))))
+                {
+                    base_name_parts = Some(vec![id]);
+                }
             }
         }
         if cur.is_none() && base_name_parts.is_none() {
             cur = Some(self.lower_simple_expr0(se0, env, scope)?);
         }
 
-        let mut i = 0;
         while i < tails.len() {
             let t = tails[i];
             if t.has_token("match")
@@ -2109,16 +4127,28 @@ impl LowerCtx {
                     continue;
                 }
                 let recv = cur.take().ok_or("member access missing receiver")?;
-                // Look ahead for ArgumentExprs (method call like s.charAt(i))
-                if i + 1 < tails.len()
-                    && let Some(args_n) = tails[i + 1].child_rule("ArgumentExprs")
-                {
-                    let args = self.extract_arg_exprs(args_n, env, scope)?;
+                // Look ahead for ArgumentExprs (method call like s.charAt(i) or obj.add[Int](1)(2))
+                let mut j = i + 1;
+                while j < tails.len() && tails[j].child_rule("ExprTypeArgs").is_some() {
+                    j += 1;
+                }
+                if j < tails.len() && tails[j].child_rule("ArgumentExprs").is_some() {
+                    let mut args = Vec::new();
+                    while j < tails.len() {
+                        if tails[j].child_rule("ExprTypeArgs").is_some() {
+                            j += 1;
+                        } else if let Some(args_n) = tails[j].child_rule("ArgumentExprs") {
+                            args.extend(self.extract_arg_exprs(args_n, env, scope)?);
+                            j += 1;
+                        } else {
+                            break;
+                        }
+                    }
                     cur = Some(self.lower_method_call(recv, &member, args));
-                    i += 2;
+                    i = j;
                     continue;
                 }
-                // Property access (.length, ._1, .toInt, case class field)
+                // Property access (.length, ._1, .toInt, case class field, or 0-arg method/val)
                 cur = Some(self.lower_property(recv, &member));
                 i += 1;
                 continue;
@@ -2196,6 +4226,9 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
         if let Some(nb) = se0.child_rule("NewBody") {
+            if nb.child_rule("TemplateBody").is_some() {
+                return self.lower_anon_new_body(nb, env, scope);
+            }
             if let Some(ca) = nb.child_rule("ConstrApp") {
                 let ty_txt = ca
                     .child_rule("SimpleType1")
@@ -2220,13 +4253,29 @@ impl LowerCtx {
                     .unwrap_or_default()
                     .split('.')
                     .map(|p| p.trim().to_owned())
+                    .filter(|s| !s.is_empty())
                     .collect();
+                if let Some(csym) = self.resolve_class_by_parts(&ty_parts)
+                    && let Some(meta) = self.class_metas.get(&csym)
+                    && meta.emits_class_runtime()
+                {
+                    return Ok(TypedExpr::inst(
+                        app(
+                            format!("{csym}__new"),
+                            args.into_iter().map(|a| a.expr).collect(),
+                        ),
+                        csym,
+                    ));
+                }
                 if let Some((cname, tag, _)) = self.resolve_ctor(&ty_parts, ca)? {
-                    return Ok(TypedExpr::scalar(make_con(
-                        tag,
+                    return Ok(TypedExpr::inst(
+                        make_con(
+                            tag,
+                            cname.clone(),
+                            args.into_iter().map(|a| a.expr).collect(),
+                        ),
                         cname,
-                        args.into_iter().map(|a| a.expr).collect(),
-                    )));
+                    ));
                 }
                 return Ok(TypedExpr::scalar(
                     args.into_iter()
@@ -2253,25 +4302,50 @@ impl LowerCtx {
             return Ok(TypedExpr::scalar(unit()));
         }
 
-        if let Some(sr) = se0.child_rule("SimpleRef")
-            && let Some(id) = sr.child_rule("Id").map(node_id_text)
-        {
-            if id == "Nil" {
-                return Ok(TypedExpr::scalar(make_con(TAG_NIL, "Nil", Vec::new())));
+        if let Some(sr) = se0.child_rule("SimpleRef") {
+            if has_kw(sr, "this") {
+                if let Some(ref this_v) = self.current_this {
+                    return Ok(TypedExpr {
+                        expr: var(this_v),
+                        is_float: false,
+                        is_array: false,
+                        is_str: false,
+                        class_sym: self.current_class.clone(),
+                    });
+                }
+                return Ok(TypedExpr::scalar(var("this")));
             }
-            if id == "None" {
-                return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())));
+            if has_kw(sr, "super") {
+                if let Some(id_n) = sr.child_rules("Id").into_iter().last()
+                    && let Some(ref cur_cls) = self.current_class.clone()
+                    && let Some(ref this_v) = self.current_this.clone()
+                {
+                    let member = node_id_text(id_n);
+                    return Ok(TypedExpr::scalar(vt_call(
+                        var(this_v),
+                        vt_key_super(cur_cls, &member),
+                        Vec::new(),
+                        Vec::new(),
+                        &mut self.fresh,
+                    )));
+                }
+                return Ok(TypedExpr::scalar(var("super")));
             }
-            if sr.has_token("this") || sr.has_token("super") {
-                return Ok(TypedExpr::scalar(var(clean_sym(&id))));
+            if let Some(id) = sr.child_rule("Id").map(node_id_text) {
+                if id == "Nil" {
+                    return Ok(TypedExpr::scalar(make_con(TAG_NIL, "Nil", Vec::new())));
+                }
+                if id == "None" {
+                    return Ok(TypedExpr::scalar(make_con(TAG_NONE, "None", Vec::new())));
+                }
+                return self.lower_name_value(&[id], env, se0);
             }
-            return self.lower_name_value(&[id], env, se0);
         }
 
         Ok(TypedExpr::scalar(unit()))
     }
 
-    fn eval_binding(&self, b: &Binding) -> TypedExpr {
+    fn eval_binding(&mut self, b: &Binding) -> TypedExpr {
         match b {
             Binding::Val {
                 var: v,
@@ -2282,6 +4356,7 @@ impl LowerCtx {
                 is_float: *is_float,
                 is_array: *is_array,
                 is_str: false,
+                class_sym: self.var_classes.get(v).cloned(),
             },
             Binding::MutCell {
                 cell,
@@ -2292,7 +4367,107 @@ impl LowerCtx {
                 is_float: *is_float,
                 is_array: *is_array,
                 is_str: false,
+                class_sym: self.var_classes.get(cell).cloned(),
             },
+            Binding::LazyVal {
+                cell,
+                init_clo,
+                is_float,
+                is_array,
+            } => {
+                let vname = self.fresh.fresh("_lv");
+                let e = case_expr(
+                    prim(PrimOp::RefGet, vec![var(cell)]),
+                    vec![
+                        FrontendAlt {
+                            tag: TAG_SOME,
+                            ctor_name: "Some".to_owned(),
+                            bindings: vec![vname.clone()],
+                            body: var(&vname),
+                        },
+                        FrontendAlt {
+                            tag: TAG_NONE,
+                            ctor_name: "None".to_owned(),
+                            bindings: Vec::new(),
+                            body: let_in(
+                                &vname,
+                                call_closure(var(init_clo), vec![unit()]),
+                                let_in(
+                                    "_ls",
+                                    prim(
+                                        PrimOp::RefSet,
+                                        vec![
+                                            var(cell),
+                                            make_con(TAG_SOME, "Some", vec![var(&vname)]),
+                                        ],
+                                    ),
+                                    var(&vname),
+                                ),
+                            ),
+                        },
+                    ],
+                    None,
+                );
+                TypedExpr {
+                    expr: e,
+                    is_float: *is_float,
+                    is_array: *is_array,
+                    is_str: false,
+                    class_sym: None,
+                }
+            }
+            Binding::InstanceField {
+                owner_sym,
+                name,
+                is_float,
+                is_array,
+                is_str,
+                ..
+            } => {
+                let key = if owner_sym.starts_with("_cap_") {
+                    vt_key_field_get(owner_sym.strip_prefix("_cap_").unwrap_or(owner_sym), name)
+                } else {
+                    vt_key_field_get(owner_sym, name)
+                };
+                let expr = if let Some(ref this_v) = self.current_this {
+                    let raw_get =
+                        vt_call(var(this_v), key, Vec::new(), Vec::new(), &mut self.fresh);
+                    if owner_sym.starts_with("_cap_mut_") {
+                        prim(PrimOp::RefGet, vec![raw_get])
+                    } else {
+                        raw_get
+                    }
+                } else {
+                    unit()
+                };
+                TypedExpr {
+                    expr,
+                    is_float: *is_float,
+                    is_array: *is_array,
+                    is_str: *is_str,
+                    class_sym: None,
+                }
+            }
+            Binding::InstanceMethod { name, ret_float } => {
+                let expr = if let Some(ref this_v) = self.current_this {
+                    vt_call(
+                        var(this_v),
+                        vt_key_method(name),
+                        Vec::new(),
+                        Vec::new(),
+                        &mut self.fresh,
+                    )
+                } else {
+                    unit()
+                };
+                TypedExpr {
+                    expr,
+                    is_float: *ret_float,
+                    is_array: false,
+                    is_str: false,
+                    class_sym: None,
+                }
+            }
             Binding::LocalFn {
                 sym,
                 caps,
@@ -2304,6 +4479,7 @@ impl LowerCtx {
                         is_float: *ret_float,
                         is_array: false,
                         is_str: false,
+                        class_sym: None,
                     }
                 } else {
                     TypedExpr::scalar(mimoid_lang_common::ir::closure(
@@ -2431,6 +4607,24 @@ impl LowerCtx {
                     args.into_iter().map(|a| a.expr).collect(),
                 )));
             }
+            if let Some(Binding::InstanceMethod { name, ret_float }) = env.get(raw)
+                && let Some(ref this_v) = self.current_this
+            {
+                let call = vt_call(
+                    var(this_v),
+                    vt_key_method(name),
+                    args.into_iter().map(|a| a.expr).collect(),
+                    Vec::new(),
+                    &mut self.fresh,
+                );
+                return Ok(TypedExpr {
+                    expr: call,
+                    is_float: *ret_float,
+                    is_array: false,
+                    is_str: false,
+                    class_sym: None,
+                });
+            }
             if let Some(Binding::LocalFn {
                 sym,
                 caps,
@@ -2444,6 +4638,7 @@ impl LowerCtx {
                     is_float: *ret_float,
                     is_array: false,
                     is_str: false,
+                    class_sym: None,
                 });
             }
             if let Some(n) = self.resolve_name(raw, any_kind, node)? {
@@ -2459,6 +4654,26 @@ impl LowerCtx {
                 recv = self.lower_property(recv, p);
             }
             return Ok(self.lower_method_call(recv, &parts[parts.len() - 1], args));
+        } else {
+            // Check `Object.inheritedMethod(args)` for `object O extends T`
+            for k in (1..parts.len()).rev() {
+                if let Some(m) = self.resolve_module_ref(&parts[..k]) {
+                    let obj_sym = qualified_symbol(&m, "");
+                    let obj_sym = obj_sym.strip_suffix("__").unwrap_or(&obj_sym).to_owned();
+                    if self.class_metas.get(&obj_sym).is_some_and(|cm| {
+                        cm.kind == ClassKind::Object && !cm.parent_refs.is_empty()
+                    }) {
+                        let mut recv = TypedExpr::inst(
+                            app(format!("{obj_sym}{OBJ_INST_SUFFIX}"), Vec::new()),
+                            obj_sym,
+                        );
+                        for p in &parts[k..parts.len() - 1] {
+                            recv = self.lower_property(recv, p);
+                        }
+                        return Ok(self.lower_method_call(recv, &parts[parts.len() - 1], args));
+                    }
+                }
+            }
         }
         let joined = parts.join(".");
         self.lower_builtin_call(&joined, args)
@@ -2536,7 +4751,7 @@ impl LowerCtx {
         method: &str,
         args: Vec<TypedExpr>,
     ) -> TypedExpr {
-        if method == "charAt" && args.len() == 1 {
+        if method == "charAt" && args.len() == 1 && recv.class_sym.is_none() {
             return TypedExpr::scalar(prim(
                 PrimOp::StrByteAt,
                 vec![recv.expr, args[0].expr.clone()],
@@ -2548,32 +4763,86 @@ impl LowerCtx {
                 vec![recv.expr, args[0].expr.clone()],
             ));
         }
+        let arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
+        if let Some(ref csym) = recv.class_sym
+            && let Some(meta) = self.class_metas.get(csym).cloned()
+        {
+            if meta.kind == ClassKind::Enum
+                && meta
+                    .methods
+                    .iter()
+                    .any(|m| m.name == method && !m.is_abstract)
+            {
+                let mut call_args = vec![recv.expr];
+                call_args.extend(arg_exprs);
+                return TypedExpr::scalar(app(format!("{csym}__{method}"), call_args));
+            }
+            if meta.kind == ClassKind::CaseClass
+                && meta
+                    .methods
+                    .iter()
+                    .any(|m| m.name == method && !m.is_abstract)
+            {
+                let mut call_args = vec![recv.expr];
+                call_args.extend(arg_exprs);
+                return TypedExpr::scalar(app(format!("{csym}__{method}"), call_args));
+            }
+        }
+        if recv.class_sym.is_some() || self.all_class_members.contains(method) {
+            let mut extra_alts = Vec::new();
+            if let Some(ecands) = self.enum_by_method.get(method) {
+                for (esym, csym, tag, arity) in ecands {
+                    let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
+                    let scrut_var = self.fresh.fresh("_escr");
+                    let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
+                    let mut call_args = vec![var(&scrut_var)];
+                    call_args.extend(arg_exprs.iter().cloned());
+                    extra_alts.push(FrontendAlt {
+                        tag: *tag,
+                        ctor_name: csym.clone(),
+                        bindings: binds,
+                        body: let_in(
+                            &scrut_var,
+                            recon,
+                            app(format!("{esym}__{method}"), call_args),
+                        ),
+                    });
+                }
+            }
+            return TypedExpr::scalar(vt_call(
+                recv.expr,
+                vt_key_method(method),
+                arg_exprs,
+                extra_alts,
+                &mut self.fresh,
+            ));
+        }
         TypedExpr::scalar(recv.expr)
     }
 
     fn lower_property(&mut self, recv: TypedExpr, prop: &str) -> TypedExpr {
-        if prop == "length" {
+        if prop == "length" && (recv.is_array || recv.is_str || recv.class_sym.is_none()) {
             return TypedExpr::scalar(if recv.is_array {
                 prim(PrimOp::ArrayLen, vec![recv.expr])
             } else {
                 prim(PrimOp::StrLen, vec![recv.expr])
             });
         }
-        if prop == "toInt" {
+        if prop == "toInt" && recv.class_sym.is_none() {
             return TypedExpr::scalar(if recv.is_float {
                 prim(PrimOp::FloatToInt, vec![recv.expr])
             } else {
                 recv.expr
             });
         }
-        if prop == "toDouble" {
+        if prop == "toDouble" && recv.class_sym.is_none() {
             return TypedExpr::float(if recv.is_float {
                 recv.expr
             } else {
                 prim(PrimOp::IntToFloat, vec![recv.expr])
             });
         }
-        if prop == "toString" {
+        if prop == "toString" && recv.class_sym.is_none() {
             return TypedExpr::text(if recv.is_str {
                 recv.expr
             } else if recv.is_float {
@@ -2610,20 +4879,70 @@ impl LowerCtx {
             }
             return TypedExpr::scalar(case_expr(recv.expr, alts, None));
         }
+        // Known static enum / case class method without parens (e.g. `E.A.code`)
+        if let Some(ref csym) = recv.class_sym
+            && let Some(meta) = self.class_metas.get(csym).cloned()
+        {
+            if meta.kind == ClassKind::Enum
+                && meta
+                    .methods
+                    .iter()
+                    .any(|m| m.name == prop && !m.is_abstract)
+            {
+                return TypedExpr::scalar(app(format!("{csym}__{prop}"), vec![recv.expr]));
+            }
+            if meta.kind == ClassKind::CaseClass
+                && meta
+                    .methods
+                    .iter()
+                    .any(|m| m.name == prop && !m.is_abstract)
+            {
+                return TypedExpr::scalar(app(format!("{csym}__{prop}"), vec![recv.expr]));
+            }
+        }
+        let mut extra_alts = Vec::new();
         // Case class field access
         if let Some(cands) = self.field_accessors.get(prop) {
-            let mut alts = Vec::with_capacity(cands.len());
             for (cname, tag, arity, idx) in cands {
                 let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_cf")).collect();
                 let body = var(&binds[*idx]);
-                alts.push(FrontendAlt {
+                extra_alts.push(FrontendAlt {
                     tag: *tag,
                     ctor_name: cname.clone(),
                     bindings: binds,
                     body,
                 });
             }
-            return TypedExpr::scalar(case_expr(recv.expr, alts, None));
+        }
+        // Enum methods when receiver static type is not tracked
+        if let Some(ecands) = self.enum_by_method.get(prop) {
+            for (esym, csym, tag, arity) in ecands {
+                let binds: Vec<String> = (0..*arity).map(|_| self.fresh.fresh("_ef")).collect();
+                let scrut_var = self.fresh.fresh("_escr");
+                let recon = make_con(*tag, csym.clone(), binds.iter().map(var).collect());
+                extra_alts.push(FrontendAlt {
+                    tag: *tag,
+                    ctor_name: csym.clone(),
+                    bindings: binds,
+                    body: let_in(
+                        &scrut_var,
+                        recon,
+                        app(format!("{esym}__{prop}"), vec![var(&scrut_var)]),
+                    ),
+                });
+            }
+        }
+        if recv.class_sym.is_some() || self.all_class_members.contains(prop) {
+            return TypedExpr::scalar(vt_call(
+                recv.expr,
+                vt_key_method(prop),
+                Vec::new(),
+                extra_alts,
+                &mut self.fresh,
+            ));
+        }
+        if !extra_alts.is_empty() {
+            return TypedExpr::scalar(case_expr(recv.expr, extra_alts, None));
         }
         TypedExpr::scalar(recv.expr)
     }
@@ -3166,6 +5485,7 @@ fn combine_infix(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 is_float: is_f,
                 is_array: false,
                 is_str: false,
+                class_sym: None,
             }
         }
         "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
@@ -3329,6 +5649,17 @@ fn with_pattern_vars(
 
 /// Collect `Item` nodes from recursive PEG list rules like `TopStats <- TopStat TopMore*` / `Block <- BlockStat BlockMore*`.
 /// The declaration node to report: the first rule child that is not an annotation or modifier.
+fn has_kw(node: &CstNode, kw: &str) -> bool {
+    node.children.iter().any(|c| {
+        if c.is_token {
+            let t = c.text.trim();
+            t == kw || (kw == "super" && (t == "super." || t.starts_with("super.")))
+        } else {
+            (c.kind == "K" || c.kind.starts_with("K<")) && c.collect_text().trim() == kw
+        }
+    })
+}
+
 fn decl_node(node: &CstNode) -> &CstNode {
     node.children
         .iter()
@@ -3336,33 +5667,20 @@ fn decl_node(node: &CstNode) -> &CstNode {
         .unwrap_or(node)
 }
 
-/// `class`, `trait` and `enum` only register constructors; one with body definitions
-/// (anything but `case`, `import` or `end` in its template) is unsupported (ADR 0051).
-fn ensure_registration_only(cd: &CstNode) -> Result<(), String> {
+fn template_stats_from_body_container(node: &CstNode) -> Vec<&CstNode> {
     let mut tstats = Vec::new();
-    if let Some(tmpl) = cd.child_rule("Template")
-        && let Some(tb) = tmpl.child_rule("TemplateBody")
+    if let Some(tb) = node.child_rule("TemplateBody")
+        && let Some(ts) = tb.child_rule("TemplateStats")
     {
-        for ts in tb.child_rules("TemplateStats") {
-            collect_list_nodes(
-                ts,
-                "TemplateStat",
-                "TemplateMore",
-                "TemplateStats",
-                &mut tstats,
-            );
-        }
+        collect_list_nodes(
+            ts,
+            "TemplateStat",
+            "TemplateMore",
+            "TemplateStats",
+            &mut tstats,
+        );
     }
-    let has_defs = tstats.iter().any(|ts| {
-        ts.child_rule("EnumCase").is_none()
-            && ts.child_rule("Import").is_none()
-            && ts.child_rule("EndMarker").is_none()
-    });
-    if has_defs {
-        Err(unsupported_declaration(cd))
-    } else {
-        Ok(())
-    }
+    tstats
 }
 
 fn collect_list_nodes<'a>(
