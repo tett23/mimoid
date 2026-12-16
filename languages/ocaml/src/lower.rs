@@ -445,7 +445,25 @@ pub fn compile_library(
     env: &NameEnv,
     mut mods: Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String> {
-    let roots: Vec<ModulePath> = csts.iter().flat_map(module_roots).collect();
+    let mut roots: Vec<ModulePath> = csts.iter().flat_map(module_roots).collect();
+    if csts.is_empty() {
+        let mut refs = Vec::new();
+        for m in &mods {
+            for f in &m.funcs {
+                collect_refs(&f.body, &mut refs);
+            }
+        }
+        let mut seen_roots = BTreeSet::new();
+        for sym in refs {
+            if let Some((head, _)) = sym.split_once("__")
+                && head.starts_with(|c: char| c.is_ascii_uppercase())
+                && seen_roots.insert(head.to_owned())
+            {
+                roots.push(ModulePath(vec![head.to_owned()]));
+            }
+        }
+        roots.extend(user_functor_roots());
+    }
     let (full_env, lib) = stdlib::with_library(env, &roots)?;
     if lib.is_empty() {
         return Ok(mods);
@@ -534,28 +552,26 @@ fn stdlib_functors() -> &'static RwLock<BTreeMap<ModulePath, FunctorDef>> {
     MAP.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
-thread_local! {
-    static USER_FUNCTORS: RefCell<BTreeMap<ModulePath, FunctorDef>> = const { RefCell::new(BTreeMap::new()) };
-}
-
-fn clear_user_functors() {
-    USER_FUNCTORS.with(|cell| cell.borrow_mut().clear());
+fn user_functors() -> &'static RwLock<BTreeMap<ModulePath, FunctorDef>> {
+    static MAP: OnceLock<RwLock<BTreeMap<ModulePath, FunctorDef>>> = OnceLock::new();
+    MAP.get_or_init(|| RwLock::new(BTreeMap::new()))
 }
 
 fn register_functor_def(input_index: usize, path: ModulePath, def: FunctorDef) {
-    if stdlib::is_library_index(input_index) {
-        if let Ok(mut guard) = stdlib_functors().write() {
-            guard.insert(path, def);
-        }
+    let map = if stdlib::is_library_index(input_index) {
+        stdlib_functors()
     } else {
-        USER_FUNCTORS.with(|cell| {
-            cell.borrow_mut().insert(path, def);
-        });
+        user_functors()
+    };
+    if let Ok(mut guard) = map.write() {
+        guard.insert(path, def);
     }
 }
 
 fn find_functor_def(path: &ModulePath) -> Option<FunctorDef> {
-    if let Some(def) = USER_FUNCTORS.with(|cell| cell.borrow().get(path).cloned()) {
+    if let Ok(guard) = user_functors().read()
+        && let Some(def) = guard.get(path).cloned()
+    {
         return Some(def);
     }
     if let Ok(guard) = stdlib_functors().read()
@@ -575,12 +591,13 @@ fn find_functor_def(path: &ModulePath) -> Option<FunctorDef> {
 }
 
 fn user_functor_roots() -> Vec<ModulePath> {
-    USER_FUNCTORS.with(|cell| {
-        cell.borrow()
+    if let Ok(guard) = user_functors().read() {
+        return guard
             .values()
             .flat_map(|def| module_roots(&def.body))
-            .collect()
-    })
+            .collect();
+    }
+    Vec::new()
 }
 
 fn extend_name_env(env: &mut Rc<NameEnv>, extra: Vec<ModuleEntry>) {
@@ -601,9 +618,6 @@ pub fn collect_interface(
     cst: &CstNode,
     input_index: usize,
 ) -> Result<ModuleInterface, String> {
-    if input_index == 0 {
-        clear_user_functors();
-    }
     let module = module_path_from_path(path);
     let st = cst.child_rule("Structure");
     let mut nested = BTreeSet::new();
