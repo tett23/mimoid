@@ -1,6 +1,6 @@
 # ADR 0092: `mSSA` における Perceus 一意性インプレース更新、非脱出局所割当、および Wasm フリーリスト回収
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
