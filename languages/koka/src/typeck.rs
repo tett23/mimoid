@@ -63,6 +63,8 @@ pub(crate) enum ImplicitVal {
         sym: String,
         arity: usize,
         args: Vec<Arg>,
+        /// True when the implicit expects a non-function value returned by a 0-arg `fun`/`val`.
+        value: bool,
     },
 }
 
@@ -94,6 +96,8 @@ struct Cand {
     ty: Option<Ty>,
     /// A definition of the same module (`true`) shadows the imported ones that also fit.
     local: bool,
+    /// A lexical binding from `env` (an implicit parameter or locally qualified local function).
+    in_env: bool,
 }
 
 enum Found {
@@ -563,6 +567,7 @@ fn read_param_type_x(p: &CstNode) -> Ty {
 
 /// One parameter of a function definition: its name, whether it is implicit and its
 /// declared type.
+#[derive(Clone)]
 pub(crate) struct ParamInfo {
     pub name: String,
     pub implicit: bool,
@@ -769,6 +774,9 @@ struct Checker<'a> {
     bodies: bool,
     /// Record no error (an operator that selects no overload is a builtin operation).
     quiet: bool,
+    /// True while testing one candidate in `select_call` against deferred arguments.
+    trial: bool,
+    trial_failed: bool,
 }
 
 /// Check a file. `lenient` ignores the errors (when only the types of the file are wanted).
@@ -809,6 +817,8 @@ pub(crate) fn check_with(
         error: None,
         bodies,
         quiet: false,
+        trial: false,
+        trial_failed: false,
     };
     ck.check_all();
     if !lenient && let Some(e) = ck.error.take() {
@@ -866,7 +876,22 @@ impl<'a> Checker<'a> {
         if self.quiet {
             return;
         }
+        if self.trial {
+            self.trial_failed = true;
+            return;
+        }
         self.error.get_or_insert(msg);
+    }
+
+    fn unify_or_fail(&mut self, a: &Ty, b: &Ty) -> bool {
+        if self.try_unify(a, b) {
+            true
+        } else {
+            if self.trial {
+                self.trial_failed = true;
+            }
+            false
+        }
     }
 
     fn apply_plan(&self, p: &Plan) -> Plan {
@@ -1019,6 +1044,7 @@ impl<'a> Checker<'a> {
                         name: f.raw.clone(),
                         ty: self.schemes.get(&f.sym).cloned(),
                         local: *module == self.scope.module,
+                        in_env: false,
                     },
                 );
             }
@@ -1039,6 +1065,7 @@ impl<'a> Checker<'a> {
                         name: n.name.clone(),
                         ty: self.cand_type(module, &n.symbol),
                         local: *module == self.scope.module,
+                        in_env: false,
                     },
                 );
             }
@@ -1078,10 +1105,37 @@ impl<'a> Checker<'a> {
         builtin_ctor_type(raw)
     }
 
+    fn env_cands(&self, raw: &str, env: &Env, qualified: bool) -> Vec<Cand> {
+        let mut out = Vec::new();
+        let suffix = format!("/{raw}");
+        for (k, t) in env {
+            let bare = k.strip_prefix('?').unwrap_or(k);
+            let matches = if qualified {
+                k.starts_with('?') && bare == raw
+            } else {
+                (k.starts_with('?') && bare == raw) || bare.ends_with(&suffix)
+            };
+            if matches {
+                out.push(Cand {
+                    sym: k.clone(),
+                    module: self.scope.module.dotted(),
+                    name: bare.to_owned(),
+                    ty: Some(t.clone()),
+                    local: true,
+                    in_env: true,
+                });
+            }
+        }
+        out
+    }
+
     fn resolve(&self, raw: &str, env: &Env) -> Found {
+        if let Some(t) = env.get(raw) {
+            return Found::Local(t.clone());
+        }
         match split_qualified(raw) {
             None => self.resolve_unqualified(raw, env),
-            Some((qual, base)) => self.resolve_qualified(raw, qual, base),
+            Some((qual, base)) => self.resolve_qualified(raw, qual, base, env),
         }
     }
 
@@ -1090,13 +1144,20 @@ impl<'a> Checker<'a> {
             return Found::Local(t.clone());
         }
         let scope = self.scope;
-        let mut funcs = Vec::new();
+        let mut funcs = self.env_cands(raw, env, false);
+        let has_env = !funcs.is_empty();
         self.module_funcs(&scope.module, raw, false, &mut funcs);
         if !funcs.is_empty() {
             // The imported definitions are overloads too, when no definition of the module
             // fits (`join` of `std/core/string` in `std/core/list`, ADR 0058).
             for imp in scope.imports.iter().filter(|i| !i.skipped) {
                 self.module_funcs(&imp.module, raw, true, &mut funcs);
+            }
+            if has_env
+                && funcs.iter().all(|c| c.in_env)
+                && let Some(t) = self.ctors.get(raw)
+            {
+                return Found::Ctor(t.clone());
             }
             return Found::Funcs(funcs);
         }
@@ -1118,7 +1179,7 @@ impl<'a> Checker<'a> {
         Found::Other
     }
 
-    fn resolve_qualified(&self, raw: &str, qual: &str, base: &str) -> Found {
+    fn resolve_qualified(&self, raw: &str, qual: &str, base: &str, env: &Env) -> Found {
         let scope = self.scope;
         let qpath = ModulePath::from_dotted(qual);
         let ends_with = |m: &ModulePath| m.0.ends_with(&qpath.0);
@@ -1142,7 +1203,7 @@ impl<'a> Checker<'a> {
                 .chain(ends_with(&scope.module).then(|| (scope.module.clone(), false)))
                 .collect(),
         ];
-        let mut funcs = Vec::new();
+        let mut funcs = self.env_cands(raw, env, true);
         if let Some(cands) = stages.into_iter().find(|c| !c.is_empty()) {
             if cands.iter().any(|(_, skipped)| *skipped) {
                 return Found::Other;
@@ -1151,7 +1212,7 @@ impl<'a> Checker<'a> {
                 let public_only = m != scope.module;
                 self.module_funcs(&m, base, public_only, &mut funcs);
             }
-        } else if is_stdlib_module(&qpath) {
+        } else if is_stdlib_module(&qpath) && funcs.is_empty() {
             return Found::Other;
         }
         // Locally qualified definitions (`fun int/show`) of this module and the imports.
@@ -1204,12 +1265,13 @@ impl<'a> Checker<'a> {
         args: Vec<Param>,
         expected: Option<&Ty>,
         env: &Env,
+        pending: &mut Vec<Pending<'_>>,
     ) -> Ty {
         match self.resolve(raw, env) {
             Found::Local(t) => {
                 let r = self.s.fresh();
                 let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                self.try_unify(&t, &ft);
+                self.unify_or_fail(&t, &ft);
                 r
             }
             Found::Ctor(t) => {
@@ -1219,11 +1281,11 @@ impl<'a> Checker<'a> {
                 }
                 let r = self.s.fresh();
                 let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                self.try_unify(&t, &ft);
+                self.unify_or_fail(&t, &ft);
                 r
             }
             Found::Other => Ty::Undetermined,
-            Found::Funcs(cands) => self.select_call(node, raw, &cands, &args, expected, env),
+            Found::Funcs(cands) => self.select_call((node, raw), &cands, &args, expected, env, pending),
         }
     }
 
@@ -1240,12 +1302,12 @@ impl<'a> Checker<'a> {
 
     fn select_call(
         &mut self,
-        node: &CstNode,
-        raw: &str,
+        (node, raw): (&CstNode, &str),
         cands: &[Cand],
         args: &[Param],
         expected: Option<&Ty>,
         env: &Env,
+        pending: &[Pending<'_>],
     ) -> Ty {
         let mut fits: Vec<(&Cand, Subst, Vec<Slot>, Ty)> = Vec::new();
         for c in cands {
@@ -1255,8 +1317,18 @@ impl<'a> Checker<'a> {
                 fits.push((c, s, slots, Ty::Undetermined));
                 continue;
             };
-            let t = instantiate(scheme, &mut s);
+            let t = if c.in_env {
+                scheme.clone()
+            } else {
+                instantiate(scheme, &mut s)
+            };
             let Some((params, ret)) = split_fun(&t) else {
+                if c.in_env {
+                    if args.is_empty() && expected.is_none_or(|e| unify(&mut s, &t, e).is_ok()) {
+                        fits.push((c, s, Vec::new(), t));
+                    }
+                    continue;
+                }
                 let slots = (0..args.len()).map(Slot::Given).collect();
                 fits.push((c, s, slots, Ty::Undetermined));
                 continue;
@@ -1272,14 +1344,38 @@ impl<'a> Checker<'a> {
                 fits.push((c, s, slots, ret));
             }
         }
-        // A definition of the module shadows the imported ones; a `default/` definition
-        // (`default/show/println`) is chosen only when no other definition fits (Koka's
-        // locally qualified `default` names, ADR 0058).
-        if fits.iter().any(|f| f.0.local) {
-            fits.retain(|f| f.0.local);
-        }
+        // A non-`default/` definition takes precedence over `default/` (`default/show/println`);
+        // among remaining candidates, lexical bindings shadow module definitions, which shadow
+        // imported ones (ADR 0058, ADR 0061).
         if fits.iter().any(|f| !is_default(&f.0.name)) {
             fits.retain(|f| !is_default(&f.0.name));
+        }
+        if fits.iter().any(|f| f.0.in_env) {
+            fits.retain(|f| f.0.in_env);
+        } else if fits.iter().any(|f| f.0.local) {
+            fits.retain(|f| f.0.local);
+        }
+        if fits.len() > 1 && !pending.is_empty() && !self.trial {
+            let saved_s = std::mem::take(&mut self.s);
+            let saved_plans = std::mem::take(&mut self.plans);
+            let saved_trial = self.trial;
+            let saved_failed = self.trial_failed;
+            let mut surviving = Vec::new();
+            for (c, s_cand, slots_cand, ret_cand) in fits {
+                self.s = s_cand.clone();
+                self.plans.clear();
+                self.trial = true;
+                self.trial_failed = false;
+                self.finish(pending.to_vec());
+                if !self.trial_failed {
+                    surviving.push((c, s_cand, slots_cand, ret_cand));
+                }
+            }
+            self.s = saved_s;
+            self.plans = saved_plans;
+            self.trial = saved_trial;
+            self.trial_failed = saved_failed;
+            fits = surviving;
         }
         match fits.len() {
             0 => {
@@ -1293,6 +1389,11 @@ impl<'a> Checker<'a> {
             1 => {
                 let (c, s, slots, ret) = fits.pop().expect("one candidate");
                 self.s = s;
+                if c.in_env {
+                    self.plans
+                        .insert(key(node), Plan::Value(ImplicitVal::Local(c.name.clone())));
+                    return ret;
+                }
                 let mut out = Vec::with_capacity(slots.len());
                 for slot in slots {
                     out.push(match slot {
@@ -1351,7 +1452,8 @@ impl<'a> Checker<'a> {
         if name == "hdiv" && matches!(self.s.apply(want).spine().0, Ty::Con(c) if c == "hdiv") {
             return Some(ImplicitVal::Unit);
         }
-        self.function_value(node, name, want, env, depth)
+        let lookup = name.rsplit('/').next().unwrap_or(name);
+        self.function_value(node, lookup, want, env, depth)
     }
 
     /// Select the definition of `name` whose (explicit) function type is `want`.
@@ -1379,19 +1481,34 @@ impl<'a> Checker<'a> {
                     let Some(scheme) = &c.ty else {
                         continue;
                     };
+                    if c.in_env {
+                        let sig = split_fun(scheme)
+                            .map(|(params, ret)| explicit_fun(&params, &ret))
+                            .unwrap_or_else(|| scheme.clone());
+                        if unify(&mut s, &sig, want).is_ok() {
+                            fits.push((c, s, Vec::new(), false));
+                        }
+                        continue;
+                    }
                     let t = instantiate(scheme, &mut s);
                     let Some((params, ret)) = split_fun(&t) else {
                         continue;
                     };
                     if unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
-                        fits.push((c, s, params));
+                        fits.push((c, s, params, false));
+                    } else if params.iter().all(|(n, _)| n.is_some())
+                        && unify(&mut s, &ret, want).is_ok()
+                    {
+                        fits.push((c, s, params, true));
                     }
-                }
-                if fits.iter().any(|f| f.0.local) {
-                    fits.retain(|f| f.0.local);
                 }
                 if fits.iter().any(|f| !is_default(&f.0.name)) {
                     fits.retain(|f| !is_default(&f.0.name));
+                }
+                if fits.iter().any(|f| f.0.in_env) {
+                    fits.retain(|f| f.0.in_env);
+                } else if fits.iter().any(|f| f.0.local) {
+                    fits.retain(|f| f.0.local);
                 }
                 match fits.len() {
                     0 => {
@@ -1399,8 +1516,11 @@ impl<'a> Checker<'a> {
                         None
                     }
                     1 => {
-                        let (c, s, params) = fits.pop().expect("one candidate");
+                        let (c, s, params, value) = fits.pop().expect("one candidate");
                         self.s = s;
+                        if c.in_env {
+                            return Some(ImplicitVal::Local(c.name.clone()));
+                        }
                         let mut args = Vec::with_capacity(params.len());
                         let mut i = 0;
                         for (p, (pn, pt)) in params.into_iter().enumerate() {
@@ -1420,6 +1540,7 @@ impl<'a> Checker<'a> {
                             sym: c.sym.clone(),
                             arity: i,
                             args,
+                            value,
                         })
                     }
                     _ => {
@@ -1604,7 +1725,7 @@ impl<'a> Checker<'a> {
             && let Some(ble) = be.child_rule("BlockExpr")
         {
             let bt = self.block_expr(ble, &env2, Some(&ret));
-            self.try_unify(&bt, &ret);
+            self.unify_or_fail(&bt, &ret);
         }
         fun_ty(ps, ret)
     }
@@ -1817,22 +1938,41 @@ impl<'a> Checker<'a> {
         };
         let (la, ra) = (self.s.apply(&l), self.s.apply(&r));
         let overloadable = !matches!(op, "&&" | "||" | ":=");
-        if overloadable && !(builtin(la.spine().0) && builtin(ra.spine().0)) {
+        if overloadable {
             let name = format!("({op})");
-            if let Found::Funcs(cands) = self.resolve(&name, env) {
-                let quiet = std::mem::replace(&mut self.quiet, true);
-                let t = self.select_call(
-                    node,
-                    &name,
-                    &cands,
-                    &[(None, l.clone()), (None, r.clone())],
-                    None,
-                    env,
-                );
-                self.quiet = quiet;
-                if self.plans.contains_key(&key(node)) {
-                    return t;
+            match self.resolve(&name, env) {
+                Found::Local(t) => {
+                    let ret = self.s.fresh();
+                    let ft = fun_ty(vec![l, r], ret.clone());
+                    self.unify_or_fail(&t, &ft);
+                    self.plans
+                        .insert(key(node), Plan::Value(ImplicitVal::Local(name)));
+                    return ret;
                 }
+                Found::Funcs(cands)
+                    if !(builtin(la.spine().0) && builtin(ra.spine().0))
+                        || cands.iter().any(|c| c.in_env) =>
+                {
+                    let pool: Vec<Cand> = if builtin(la.spine().0) && builtin(ra.spine().0) {
+                        cands.into_iter().filter(|c| c.in_env).collect()
+                    } else {
+                        cands
+                    };
+                    let quiet = std::mem::replace(&mut self.quiet, true);
+                    let t = self.select_call(
+                        (node, &name),
+                        &pool,
+                        &[(None, l.clone()), (None, r.clone())],
+                        None,
+                        env,
+                        &[],
+                    );
+                    self.quiet = quiet;
+                    if self.plans.contains_key(&key(node)) {
+                        return t;
+                    }
+                }
+                _ => {}
             }
         }
         let raw = |t: &Ty| matches!(t.spine().0, Ty::Con(c) if matches!(c.as_str(), "float64" | "bool" | "char" | "string"));
@@ -1900,6 +2040,21 @@ impl<'a> Checker<'a> {
         if let Some(n) = e.child_rule("Block").or(lam) {
             return self.defer(n, env, pending);
         }
+        if let Some(ic) = bare_idcon(e) {
+            let raw = ic.collect_text().trim().to_owned();
+            if !matches!(raw.as_str(), "True" | "true" | "False" | "false")
+                && let Found::Funcs(cands) = self.resolve(&raw, env)
+                && cands.iter().all(takes_args)
+            {
+                let ret = self.s.fresh();
+                pending.push(Pending {
+                    kind: PendingKind::FuncVal { ic, raw },
+                    ret: ret.clone(),
+                    env: env.clone(),
+                });
+                return ret;
+            }
+        }
         self.expr(e, env, None)
     }
 
@@ -1919,8 +2074,7 @@ impl<'a> Checker<'a> {
         let ret = self.s.fresh();
         let t = fun_ty(ps.clone(), ret.clone());
         pending.push(Pending {
-            node: n,
-            params: params.into_iter().zip(ps).collect(),
+            kind: PendingKind::LambdaOrBlock(n, params.into_iter().zip(ps).collect()),
             ret,
             env: env.clone(),
         });
@@ -1930,23 +2084,32 @@ impl<'a> Checker<'a> {
     /// Check the bodies of the deferred function arguments.
     fn finish(&mut self, pending: Vec<Pending<'_>>) {
         for p in pending {
-            let mut env2 = p.env;
-            for (pi, t) in &p.params {
-                bind_param(&mut env2, pi, t.clone());
-            }
-            let bt = if p.node.kind == "Lambda" {
-                match p
-                    .node
-                    .child_rule("BodyExpr")
-                    .and_then(|be| be.child_rule("BlockExpr"))
-                {
-                    Some(ble) => self.block_expr(ble, &env2, Some(&p.ret)),
-                    None => unit_ty(),
+            match p.kind {
+                PendingKind::LambdaOrBlock(node, params) => {
+                    let mut env2 = p.env;
+                    for (pi, t) in &params {
+                        bind_param(&mut env2, pi, t.clone());
+                    }
+                    let bt = if node.kind == "Lambda" {
+                        match node
+                            .child_rule("BodyExpr")
+                            .and_then(|be| be.child_rule("BlockExpr"))
+                        {
+                            Some(ble) => self.block_expr(ble, &env2, Some(&p.ret)),
+                            None => unit_ty(),
+                        }
+                    } else {
+                        self.block(node, &env2, Some(&p.ret))
+                    };
+                    self.unify_or_fail(&bt, &p.ret);
                 }
-            } else {
-                self.block(p.node, &env2, Some(&p.ret))
-            };
-            self.try_unify(&bt, &p.ret);
+                PendingKind::FuncVal { ic, raw } => {
+                    let want = self.s.apply(&p.ret);
+                    if let Some(v) = self.function_value(ic, &raw, &want, &p.env, 1) {
+                        self.plans.insert(key(ic), Plan::Value(v));
+                    }
+                }
+            }
         }
     }
 
@@ -1991,7 +2154,14 @@ impl<'a> Checker<'a> {
             } else {
                 args.extend(self.trailing(&lead, env, &mut pending));
             }
-            let t = self.call(ic, &raw, args, if n_rest == 0 { exp } else { None }, env);
+            let t = self.call(
+                ic,
+                &raw,
+                args,
+                if n_rest == 0 { exp } else { None },
+                env,
+                &mut pending,
+            );
             self.finish(pending);
             t
         } else {
@@ -2022,7 +2192,7 @@ impl<'a> Checker<'a> {
                     args.extend(self.trailing(&st.trailing, env, &mut pending));
                     let r = self.s.fresh();
                     let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
-                    cur = if self.try_unify(&cur, &ft) {
+                    cur = if self.unify_or_fail(&cur, &ft) {
                         r
                     } else {
                         Ty::Undetermined
@@ -2076,7 +2246,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let t = self.call(method_node, &method, args, exp, env);
+        let t = self.call(method_node, &method, args, exp, env, &mut pending);
         self.finish(pending);
         t
     }
@@ -2125,13 +2295,8 @@ impl<'a> Checker<'a> {
                 Found::Funcs(cands) => {
                     // A name whose every definition takes arguments is a function value;
                     // otherwise the lowering calls it with no arguments.
-                    let takes_args = |c: &Cand| {
-                        c.ty.as_ref()
-                            .and_then(split_fun)
-                            .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| n.is_none()))
-                    };
-                    if !cands.iter().all(takes_args) {
-                        return self.select_call(ic, &raw, &cands, &[], exp, env);
+                    if !cands.iter().all(|c| takes_args(c) || c.in_env) {
+                        return self.select_call((ic, &raw), &cands, &[], exp, env, &[]);
                     }
                     let want = exp.cloned().unwrap_or_else(|| self.s.fresh());
                     match self.function_value(ic, &raw, &want, env, 1) {
@@ -2168,11 +2333,11 @@ impl<'a> Checker<'a> {
             let fields = match ct.map(|ct| instantiate(&ct, &mut self.s)) {
                 Some(ct) => match split_fun(&ct) {
                     Some((ps, ret)) if ps.len() == nps.len() => {
-                        self.try_unify(&ret, t);
+                        self.unify_or_fail(&ret, t);
                         ps.into_iter().map(|(_, p)| p).collect()
                     }
                     None if nps.is_empty() => {
-                        self.try_unify(&ct, t);
+                        self.unify_or_fail(&ct, t);
                         Vec::new()
                     }
                     _ => vec![Ty::Undetermined; nps.len()],
@@ -2206,7 +2371,7 @@ impl<'a> Checker<'a> {
                 }
                 n => {
                     let items: Vec<Ty> = (0..n).map(|_| self.s.fresh()).collect();
-                    let items = if self.try_unify(&tuple_ty(items.clone()), t) {
+                    let items = if self.unify_or_fail(&tuple_ty(items.clone()), t) {
                         items
                     } else {
                         vec![Ty::Undetermined; n]
@@ -2222,12 +2387,46 @@ impl<'a> Checker<'a> {
     }
 }
 
-/// A function argument whose body is checked after the call selected its callee.
+#[derive(Clone)]
+enum PendingKind<'n> {
+    LambdaOrBlock(&'n CstNode, Vec<(ParamInfo, Ty)>),
+    FuncVal { ic: &'n CstNode, raw: String },
+}
+
+/// A function argument whose checking is deferred until the call selects its callee.
+#[derive(Clone)]
 struct Pending<'n> {
-    node: &'n CstNode,
-    params: Vec<(ParamInfo, Ty)>,
+    kind: PendingKind<'n>,
     ret: Ty,
     env: Env,
+}
+
+fn takes_args(c: &Cand) -> bool {
+    c.ty.as_ref()
+        .and_then(split_fun)
+        .is_some_and(|(ps, _)| ps.iter().any(|(n, _)| n.is_none()))
+}
+
+fn bare_idcon(e: &CstNode) -> Option<&CstNode> {
+    let oe = e.child_rule("BasicExpr")?.child_rule("OpExpr")?;
+    if !oe.child_rules("OperatorVar").is_empty() {
+        return None;
+    }
+    let pre = oe.child_rule("PrefixExpr")?;
+    if !pre.child_rules("PrefixOp").is_empty() {
+        return None;
+    }
+    let ae = pre.child_rule("AppExpr")?;
+    if ae.children.iter().any(|c| {
+        !c.is_token
+            && matches!(
+                c.kind.as_str(),
+                "DotSuffix" | "Applier" | "Indexer" | "Block" | "Lambda"
+            )
+    }) {
+        return None;
+    }
+    ae.child_rule("Atom")?.child_rule("IdCon")
 }
 
 /// How a call fills one parameter.
@@ -2303,9 +2502,10 @@ fn push_cand(out: &mut Vec<Cand>, c: Cand) {
 
 fn bind_param(env: &mut Env, p: &ParamInfo, t: Ty) {
     if p.implicit {
-        env.insert(format!("?{}", p.name), t.clone());
+        env.insert(format!("?{}", p.name), t);
+    } else {
+        env.insert(p.name.clone(), t);
     }
-    env.insert(p.name.clone(), t);
 }
 
 fn combine_types(s: &mut Subst, l: Ty, op: &str, r: Ty) -> Ty {

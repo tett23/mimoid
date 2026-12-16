@@ -669,9 +669,13 @@ impl LowerCtx {
         raw: &str,
         env: &BTreeMap<String, Binding>,
     ) -> Result<Resolved, String> {
-        let found = match split_qualified(raw) {
-            None => self.resolve_unqualified(node, raw, env)?,
-            Some((qual, base)) => self.resolve_qualified(node, qual, base)?,
+        let found = if let Some(b) = env.get(raw) {
+            Some(Resolved::Local(b.clone()))
+        } else {
+            match split_qualified(raw) {
+                None => self.resolve_unqualified(node, raw, env)?,
+                Some((qual, base)) => self.resolve_qualified(node, qual, base)?,
+            }
         };
         if let Some(Resolved::Ctor { sym, tag, arity }) = &found {
             self.ctors.register_fixed(sym.clone(), *tag, *arity);
@@ -1845,7 +1849,7 @@ impl LowerCtx {
                     &|op| op_prec(op_of_key(op).0),
                     &mut |l, op, r| {
                         let (o, i) = op_of_key(op);
-                        self.combine_op(ops[i], o, l, r, &mut err)
+                        self.combine_op(ops[i], o, l, r, env, &mut err)
                     },
                 );
                 if let Some(e) = err {
@@ -1875,7 +1879,7 @@ impl LowerCtx {
             &|op| op_prec(op_of_key(op).0),
             &mut |l, op, r| {
                 let (o, i) = op_of_key(op);
-                self.combine_op(ops[i], o, l, r, &mut err)
+                self.combine_op(ops[i], o, l, r, env, &mut err)
             },
         );
         err.map_or(Ok(out), Err)
@@ -1890,6 +1894,7 @@ impl LowerCtx {
         op: &str,
         l: TypedExpr,
         r: TypedExpr,
+        env: &BTreeMap<String, Binding>,
         err: &mut Option<String>,
     ) -> TypedExpr {
         match self.plans.get(&typeck::key(node)) {
@@ -1898,6 +1903,13 @@ impl LowerCtx {
                     err.get_or_insert(e);
                 }
                 typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
+            }
+            Some(Plan::Value(ImplicitVal::Local(name))) => {
+                if let Some(b) = env.get(name) {
+                    TypedExpr::scalar(call_clo(self.eval_binding(b).expr, vec![l.expr, r.expr]))
+                } else {
+                    combine_koka_op(l, op, r)
+                }
             }
             Some(Plan::RawOp) => combine_koka_op(l, op, r),
             _ if l.is_float || r.is_float => combine_koka_op(l, op, r),
@@ -2148,6 +2160,29 @@ impl LowerCtx {
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
             return Ok(typed_by(app(sym, out), &ret, fallback_float));
         }
+        if let Some(Plan::Value(ImplicitVal::Local(name))) =
+            self.plans.get(&typeck::key(node)).cloned()
+            && let Some(b) = env.get(&name)
+        {
+            return Ok(match b {
+                Binding::LocalFn {
+                    sym,
+                    caps,
+                    ret_float,
+                } => {
+                    let mut full_args: Vec<FrontendExpr> = caps.iter().map(var).collect();
+                    full_args.extend(args.into_iter().map(|a| a.expr));
+                    TypedExpr {
+                        expr: app(sym, full_args),
+                        is_float: *ret_float,
+                        is_array: false,
+                        is_str: false,
+                        elem_float: false,
+                    }
+                }
+                _ => TypedExpr::scalar(call_clo(self.eval_binding(b).expr, arg_exprs(args))),
+            });
+        }
         if BUILTIN_FNS.contains(&raw) && !env.contains_key(raw) {
             return self
                 .lower_builtin_call(raw, args)
@@ -2217,8 +2252,26 @@ impl LowerCtx {
                 )),
                 None => Err(unresolved_name(node)),
             },
-            ImplicitVal::Global { sym, arity, args } => {
+            ImplicitVal::Global {
+                sym,
+                arity,
+                args,
+                value,
+            } => {
                 self.check_extern(node, sym)?;
+                if *value {
+                    let mut eval_args = Vec::with_capacity(args.len());
+                    for a in args {
+                        match a {
+                            Arg::Given(_) => eval_args.push(unit()),
+                            Arg::Implicit(iv) => eval_args.push(self.lower_implicit(node, iv, env)?),
+                            Arg::Default(p) => {
+                                eval_args.push(app(default_symbol(sym, *p), Vec::new()))
+                            }
+                        }
+                    }
+                    return Ok(app(sym, eval_args));
+                }
                 let direct = args.len() == *arity
                     && args.iter().enumerate().all(|(i, a)| *a == Arg::Given(i));
                 if direct && *arity > 0 {

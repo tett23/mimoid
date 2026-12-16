@@ -137,7 +137,7 @@ Parameter <- SE<Caret>(n)? (ParImplicit(n) / ParNormal(n))
 ParImplicit(n :: Int) :: ()
 ParImplicit <- SE<Dot>(n)? T<ImplicitName> TypeAnnotPar(n)?
 
-ImplicitName <- '?' ModPart* LowerRaw
+ImplicitName <- '?' ModPart* (LowerRaw / '(' IdSym ')')
 
 ParNormal(n :: Int) :: ()
 ParNormal <- PatAtom(n) TypeAnnotPar(n)? DefaultExpr(n)?
