@@ -38,6 +38,7 @@ fn function(name: &str, params: &[usize], num_vregs: usize, blocks: Vec<SsaBlock
         is_pub: true,
         params: params.to_vec(),
         borrowed_params: Default::default(),
+        unique_params: Default::default(),
         returns_bounce: false,
         step_func: None,
         blocks,

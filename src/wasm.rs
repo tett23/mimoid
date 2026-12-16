@@ -341,6 +341,22 @@ fn emit_wasm_with_flavor(
     } else {
         None
     };
+    let has_local_allocs = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, SsaInst::AllocCon { is_local: true, .. }))
+        })
+    });
+    let gl_local_sp = if has_local_allocs {
+        Some(
+            base_after_heap
+                + if has_exceptions { 2 } else { 0 }
+                + u32::from(gl_heap_in_use.is_some()),
+        )
+    } else {
+        None
+    };
 
     let mut extra_rt = ExtraRtFns::default();
     let mut next_rt = import_func_count + RT_HELPER_COUNT;
@@ -822,7 +838,8 @@ fn emit_wasm_with_flavor(
     let mut sec_global = Vec::new();
     let global_count = (if needs_heap_check { 7 } else { 1 })
         + if has_exceptions { 2 } else { 0 }
-        + u32::from(gl_heap_in_use.is_some());
+        + u32::from(gl_heap_in_use.is_some())
+        + u32::from(gl_local_sp.is_some());
     if needs_heap_check {
         write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
@@ -898,6 +915,14 @@ fn emit_wasm_with_flavor(
         sec_global.push(0x01);
         sec_global.push(0x42);
         write_i64_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+    }
+    if gl_local_sp.is_some() {
+        // $local_sp (mut i32), starts at 16 (non-null, 8-byte aligned, < DATA_BASE)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 16);
         sec_global.push(0x0B);
     }
     emit_section(&mut out, 6, &sec_global);
@@ -978,7 +1003,7 @@ fn emit_wasm_with_flavor(
         } else {
             build_rt_alloc(freelist_base, gl_heap_in_use)
         },
-        build_rt_drop_reuse(),
+        build_rt_drop_reuse(freelist_base, rt.drop, gl_heap_in_use),
         build_rt_append(rt),
         build_rt_str_eq(),
         build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
@@ -1107,6 +1132,7 @@ fn emit_wasm_with_flavor(
         metering_active,
         exc_active_gl,
         exc_val_gl,
+        gl_local_sp,
         heap_init,
     };
 
@@ -1263,10 +1289,14 @@ fn build_rt_alloc(freelist_base: i32, gl_heap_in_use: Option<u32>) -> Vec<u8> {
     build_rt_alloc_impl(false, freelist_base, gl_heap_in_use)
 }
 
-fn build_rt_drop_reuse() -> Vec<u8> {
+fn build_rt_drop_reuse(
+    freelist_base: i32,
+    drop_fn_idx: u32,
+    gl_heap_in_use: Option<u32>,
+) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
-    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 7);
     b.push(VALTYPE_I32);
 
     b.push(0x20);
@@ -1301,12 +1331,18 @@ fn build_rt_drop_reuse() -> Vec<u8> {
     b.push(0x0F);
     b.push(0x0B);
 
-    // Do not decrement immortal rc (i32::MAX)
+    // Do not decrement immortal rc (i32::MAX) or already-nonpositive rc
     b.push(0x20);
     write_u32_leb(&mut b, 2);
     b.push(0x41);
     write_i32_leb(&mut b, i32::MAX);
     b.push(0x47); // i32.ne
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x4E); // i32.gt_s
+    b.push(0x71); // i32.and
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x20);
@@ -1316,9 +1352,13 @@ fn build_rt_drop_reuse() -> Vec<u8> {
     b.push(0x41);
     write_i32_leb(&mut b, 1);
     b.push(0x6B);
+    b.push(0x22); // local.tee 2 (rc - 1)
+    write_u32_leb(&mut b, 2);
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 0);
+
+    emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use);
     b.push(0x0B);
 
     b.push(0x42);
@@ -1428,427 +1468,438 @@ fn build_rt_rc_adjust(
         write_u32_leb(&mut b, 0);
 
         // If rc dropped to 0: resolve block_sz, drop traced children, account heap_in_use, and push onto freelist.
-        b.push(0x20);
-        write_u32_leb(&mut b, 2);
-        b.push(0x45); // i32.eqz
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-
-        // local 3 = bin_tag = [ptr - 8]
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x41);
-        write_i32_leb(&mut b, 8);
-        b.push(0x6B);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 0);
-        b.push(0x22);
-        write_u32_leb(&mut b, 3);
-
-        // Compute local 7 = block_sz
-        b.push(0x41);
-        write_i32_leb(&mut b, 8);
-        b.push(0x49); // i32.lt_u
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x02);
-        b.push(BLOCKTYPE_EMPTY);
-        for (idx, &sz) in [16i32, 24, 32, 48, 64, 96, 128].iter().enumerate() {
-            b.push(0x20);
-            write_u32_leb(&mut b, 3);
-            b.push(0x41);
-            write_i32_leb(&mut b, idx as i32);
-            b.push(0x46); // i32.eq
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
-            b.push(0x41);
-            write_i32_leb(&mut b, sz);
-            b.push(0x21);
-            write_u32_leb(&mut b, 7);
-            b.push(0x0C);
-            write_u32_leb(&mut b, 1);
-            b.push(0x0B);
-        }
-        b.push(0x41);
-        write_i32_leb(&mut b, 256);
-        b.push(0x21);
-        write_u32_leb(&mut b, 7);
-        b.push(0x0B);
-        b.push(0x05);
-        if gl_heap_in_use.is_some() {
-            b.push(0x20);
-            write_u32_leb(&mut b, 3);
-            b.push(0x41);
-            write_i32_leb(&mut b, -1);
-            b.push(0x46);
-            b.push(0x20);
-            write_u32_leb(&mut b, 1);
-            b.push(0x41);
-            write_i32_leb(&mut b, 4);
-            b.push(0x6B);
-            b.push(0x28);
-            write_u32_leb(&mut b, 2);
-            write_u32_leb(&mut b, 0);
-            b.push(0x41);
-            write_i32_leb(&mut b, 0x4D49_4D4F_u32 as i32);
-            b.push(0x46);
-            b.push(0x71);
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
-            b.push(0x20);
-            write_u32_leb(&mut b, 1);
-            b.push(0x41);
-            write_i32_leb(&mut b, 16);
-            b.push(0x6B);
-            b.push(0x28);
-            write_u32_leb(&mut b, 2);
-            write_u32_leb(&mut b, 0);
-            b.push(0x21);
-            write_u32_leb(&mut b, 7);
-            b.push(0x05);
-            b.push(0x41);
-            write_i32_leb(&mut b, 0);
-            b.push(0x21);
-            write_u32_leb(&mut b, 7);
-            b.push(0x0B);
-        } else {
-            b.push(0x41);
-            write_i32_leb(&mut b, 0);
-            b.push(0x21);
-            write_u32_leb(&mut b, 7);
-        }
-        b.push(0x0B);
-
-        // Recursively drop traced child fields (skipping TAG_CLOSURE and TAG_TRAMP_MORE).
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 4);
-        b.push(0x22);
-        write_u32_leb(&mut b, 4); // tag
-        b.push(0x41);
-        write_i32_leb(&mut b, TAG_CLOSURE);
-        b.push(0x47);
-        b.push(0x20);
-        write_u32_leb(&mut b, 4);
-        b.push(0x41);
-        write_i32_leb(&mut b, TAG_TRAMP_MORE as i32);
-        b.push(0x47);
-        b.push(0x71);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        // if tag == TAG_MUTARRAY
-        b.push(0x20);
-        write_u32_leb(&mut b, 4);
-        b.push(0x41);
-        write_i32_leb(&mut b, TAG_MUTARRAY);
-        b.push(0x46);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 8);
-        b.push(0x21);
-        write_u32_leb(&mut b, 5); // len
-        b.push(0x41);
-        write_i32_leb(&mut b, 0);
-        b.push(0x21);
-        write_u32_leb(&mut b, 6); // idx = 0
-        b.push(0x02);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x03);
-        b.push(BLOCKTYPE_EMPTY);
-        // break if idx >=u len
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x20);
-        write_u32_leb(&mut b, 5);
-        b.push(0x4F);
-        b.push(0x0D);
-        write_u32_leb(&mut b, 1);
-        // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x41);
-        write_i32_leb(&mut b, 0);
-        b.push(0x47);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 3);
-        b.push(0x74);
-        b.push(0x41);
-        write_i32_leb(&mut b, 24);
-        b.push(0x6A);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x4B);
-        b.push(0x71);
-        b.push(0x0D);
-        write_u32_leb(&mut b, 1);
-        // rt.drop([ptr + 16 + (idx << 3)])
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 3);
-        b.push(0x74);
-        b.push(0x6A);
-        b.push(0x29);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 16);
-        b.push(0x10);
-        write_u32_leb(&mut b, drop_fn_idx);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 1);
-        b.push(0x6A);
-        b.push(0x21);
-        write_u32_leb(&mut b, 6);
-        b.push(0x0C);
-        write_u32_leb(&mut b, 0);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x05);
-        // else if tag == TAG_THUNK
-        b.push(0x20);
-        write_u32_leb(&mut b, 4);
-        b.push(0x41);
-        write_i32_leb(&mut b, TAG_THUNK as i32);
-        b.push(0x46);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 8);
-        b.push(0x22);
-        write_u32_leb(&mut b, 5); // state
-        b.push(0x41);
-        write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
-        b.push(0x46);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 12);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x45);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x41);
-        write_i32_leb(&mut b, 32);
-        b.push(0x4F);
-        b.push(0x72);
-        b.push(0x71);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x29);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 24);
-        b.push(0x10);
-        write_u32_leb(&mut b, drop_fn_idx);
-        b.push(0x0B);
-        b.push(0x05);
-        b.push(0x20);
-        write_u32_leb(&mut b, 5);
-        b.push(0x41);
-        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
-        b.push(0x46);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x45);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x41);
-        write_i32_leb(&mut b, 24);
-        b.push(0x4F);
-        b.push(0x72);
-        b.push(0x71);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x29);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 16);
-        b.push(0x10);
-        write_u32_leb(&mut b, drop_fn_idx);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x05);
-        // else: scan ptr_mask at [ptr + 12]
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 12);
-        b.push(0x22);
-        write_u32_leb(&mut b, 5); // mask
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x41);
-        write_i32_leb(&mut b, 0);
-        b.push(0x21);
-        write_u32_leb(&mut b, 6); // idx = 0
-        b.push(0x02);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x03);
-        b.push(BLOCKTYPE_EMPTY);
-        // break if mask == 0
-        b.push(0x20);
-        write_u32_leb(&mut b, 5);
-        b.push(0x45);
-        b.push(0x0D);
-        write_u32_leb(&mut b, 1);
-        // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x41);
-        write_i32_leb(&mut b, 0);
-        b.push(0x47);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 3);
-        b.push(0x74);
-        b.push(0x41);
-        write_i32_leb(&mut b, 24);
-        b.push(0x6A);
-        b.push(0x20);
-        write_u32_leb(&mut b, 7);
-        b.push(0x4B);
-        b.push(0x71);
-        b.push(0x0D);
-        write_u32_leb(&mut b, 1);
-        // if (mask & 1) != 0 -> rt.drop([ptr + 16 + (idx << 3)])
-        b.push(0x20);
-        write_u32_leb(&mut b, 5);
-        b.push(0x41);
-        write_i32_leb(&mut b, 1);
-        b.push(0x71);
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 3);
-        b.push(0x74);
-        b.push(0x6A);
-        b.push(0x29);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 16);
-        b.push(0x10);
-        write_u32_leb(&mut b, drop_fn_idx);
-        b.push(0x0B);
-        // mask >>= 1 (unsigned); idx += 1
-        b.push(0x20);
-        write_u32_leb(&mut b, 5);
-        b.push(0x41);
-        write_i32_leb(&mut b, 1);
-        b.push(0x76);
-        b.push(0x21);
-        write_u32_leb(&mut b, 5);
-        b.push(0x20);
-        write_u32_leb(&mut b, 6);
-        b.push(0x41);
-        write_i32_leb(&mut b, 1);
-        b.push(0x6A);
-        b.push(0x21);
-        write_u32_leb(&mut b, 6);
-        b.push(0x0C);
-        write_u32_leb(&mut b, 0);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x0B);
-        b.push(0x0B);
-
-        if let Some(g) = gl_heap_in_use {
-            b.push(0x20);
-            write_u32_leb(&mut b, 7);
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
-            b.push(0x23);
-            write_u32_leb(&mut b, g);
-            b.push(0x20);
-            write_u32_leb(&mut b, 7);
-            b.push(0xAD);
-            b.push(0x5A); // i64.ge_u
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
-            b.push(0x23);
-            write_u32_leb(&mut b, g);
-            b.push(0x20);
-            write_u32_leb(&mut b, 7);
-            b.push(0xAD);
-            b.push(0x7D); // i64.sub
-            b.push(0x24);
-            write_u32_leb(&mut b, g);
-            b.push(0x05);
-            b.push(0x42);
-            write_i64_leb(&mut b, 0);
-            b.push(0x24);
-            write_u32_leb(&mut b, g);
-            b.push(0x0B);
-            b.push(0x0B);
-        }
-
-        // Push ptr onto freelist[bin_tag] if bin_tag <u 8.
-        b.push(0x20);
-        write_u32_leb(&mut b, 3);
-        b.push(0x41);
-        write_i32_leb(&mut b, 8);
-        b.push(0x49); // i32.lt_u
-        b.push(0x04);
-        b.push(BLOCKTYPE_EMPTY);
-        b.push(0x41);
-        write_i32_leb(&mut b, freelist_base);
-        b.push(0x20);
-        write_u32_leb(&mut b, 3);
-        b.push(0x41);
-        write_i32_leb(&mut b, 2);
-        b.push(0x74); // i32.shl
-        b.push(0x6A); // slot_addr
-        b.push(0x21);
-        write_u32_leb(&mut b, 3);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x20);
-        write_u32_leb(&mut b, 3);
-        b.push(0x28);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 0); // old_head
-        b.push(0x36);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 8); // [ptr + 8] = old_head
-        b.push(0x20);
-        write_u32_leb(&mut b, 3);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x36);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 0); // [slot_addr] = ptr
-        b.push(0x0B);
-        b.push(0x0B);
+        emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use);
     }
     b.push(0x0B);
     b
+}
+
+/// Emits Wasm instructions to reclaim a cell whose `rc` (local 2) just dropped to 0,
+/// recursively dropping traced children, updating `gl_heap_in_use`, and pushing onto `freelist_base`.
+fn emit_rc_zero_reclaim(
+    b: &mut Vec<u8>,
+    freelist_base: i32,
+    drop_fn_idx: u32,
+    gl_heap_in_use: Option<u32>,
+) {
+    b.push(0x20);
+    write_u32_leb(b, 2);
+    b.push(0x45); // i32.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+
+    // local 3 = bin_tag = [ptr - 8]
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x41);
+    write_i32_leb(b, 8);
+    b.push(0x6B);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 0);
+    b.push(0x22);
+    write_u32_leb(b, 3);
+
+    // Compute local 7 = block_sz
+    b.push(0x41);
+    write_i32_leb(b, 8);
+    b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    for (idx, &sz) in [16i32, 24, 32, 48, 64, 96, 128].iter().enumerate() {
+        b.push(0x20);
+        write_u32_leb(b, 3);
+        b.push(0x41);
+        write_i32_leb(b, idx as i32);
+        b.push(0x46); // i32.eq
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x41);
+        write_i32_leb(b, sz);
+        b.push(0x21);
+        write_u32_leb(b, 7);
+        b.push(0x0C);
+        write_u32_leb(b, 1);
+        b.push(0x0B);
+    }
+    b.push(0x41);
+    write_i32_leb(b, 256);
+    b.push(0x21);
+    write_u32_leb(b, 7);
+    b.push(0x0B);
+    b.push(0x05);
+    if gl_heap_in_use.is_some() {
+        b.push(0x20);
+        write_u32_leb(b, 3);
+        b.push(0x41);
+        write_i32_leb(b, -1);
+        b.push(0x46);
+        b.push(0x20);
+        write_u32_leb(b, 1);
+        b.push(0x41);
+        write_i32_leb(b, 4);
+        b.push(0x6B);
+        b.push(0x28);
+        write_u32_leb(b, 2);
+        write_u32_leb(b, 0);
+        b.push(0x41);
+        write_i32_leb(b, 0x4D49_4D4F_u32 as i32);
+        b.push(0x46);
+        b.push(0x71);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(b, 1);
+        b.push(0x41);
+        write_i32_leb(b, 16);
+        b.push(0x6B);
+        b.push(0x28);
+        write_u32_leb(b, 2);
+        write_u32_leb(b, 0);
+        b.push(0x21);
+        write_u32_leb(b, 7);
+        b.push(0x05);
+        b.push(0x41);
+        write_i32_leb(b, 0);
+        b.push(0x21);
+        write_u32_leb(b, 7);
+        b.push(0x0B);
+    } else {
+        b.push(0x41);
+        write_i32_leb(b, 0);
+        b.push(0x21);
+        write_u32_leb(b, 7);
+    }
+    b.push(0x0B);
+
+    // Recursively drop traced child fields (skipping TAG_CLOSURE and TAG_TRAMP_MORE).
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 4);
+    b.push(0x22);
+    write_u32_leb(b, 4); // tag
+    b.push(0x41);
+    write_i32_leb(b, TAG_CLOSURE);
+    b.push(0x47);
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x41);
+    write_i32_leb(b, TAG_TRAMP_MORE as i32);
+    b.push(0x47);
+    b.push(0x71);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // if tag == TAG_MUTARRAY
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x41);
+    write_i32_leb(b, TAG_MUTARRAY);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8);
+    b.push(0x21);
+    write_u32_leb(b, 5); // len
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x21);
+    write_u32_leb(b, 6); // idx = 0
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    // break if idx >=u len
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x4F);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x47);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x4B);
+    b.push(0x71);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // rt.drop([ptr + 16 + (idx << 3)])
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 16);
+    b.push(0x10);
+    write_u32_leb(b, drop_fn_idx);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x0C);
+    write_u32_leb(b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x05);
+    // else if tag == TAG_THUNK
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x41);
+    write_i32_leb(b, TAG_THUNK as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8);
+    b.push(0x22);
+    write_u32_leb(b, 5); // state
+    b.push(0x41);
+    write_i32_leb(b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x45);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x41);
+    write_i32_leb(b, 32);
+    b.push(0x4F);
+    b.push(0x72);
+    b.push(0x71);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 24);
+    b.push(0x10);
+    write_u32_leb(b, drop_fn_idx);
+    b.push(0x0B);
+    b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+    b.push(0x46);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x45);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x4F);
+    b.push(0x72);
+    b.push(0x71);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 16);
+    b.push(0x10);
+    write_u32_leb(b, drop_fn_idx);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x05);
+    // else: scan ptr_mask at [ptr + 12]
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
+    b.push(0x22);
+    write_u32_leb(b, 5); // mask
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x21);
+    write_u32_leb(b, 6); // idx = 0
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    // break if mask == 0
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x45);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x47);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x4B);
+    b.push(0x71);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // if (mask & 1) != 0 -> rt.drop([ptr + 16 + (idx << 3)])
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x71);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 16);
+    b.push(0x10);
+    write_u32_leb(b, drop_fn_idx);
+    b.push(0x0B);
+    // mask >>= 1 (unsigned); idx += 1
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x76);
+    b.push(0x21);
+    write_u32_leb(b, 5);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x0C);
+    write_u32_leb(b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    if let Some(g) = gl_heap_in_use {
+        b.push(0x20);
+        write_u32_leb(b, 7);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x23);
+        write_u32_leb(b, g);
+        b.push(0x20);
+        write_u32_leb(b, 7);
+        b.push(0xAD);
+        b.push(0x5A); // i64.ge_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x23);
+        write_u32_leb(b, g);
+        b.push(0x20);
+        write_u32_leb(b, 7);
+        b.push(0xAD);
+        b.push(0x7D); // i64.sub
+        b.push(0x24);
+        write_u32_leb(b, g);
+        b.push(0x05);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        b.push(0x24);
+        write_u32_leb(b, g);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
+
+    // Push ptr onto freelist[bin_tag] if bin_tag <u 8.
+    b.push(0x20);
+    write_u32_leb(b, 3);
+    b.push(0x41);
+    write_i32_leb(b, 8);
+    b.push(0x49); // i32.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(b, freelist_base);
+    b.push(0x20);
+    write_u32_leb(b, 3);
+    b.push(0x41);
+    write_i32_leb(b, 2);
+    b.push(0x74); // i32.shl
+    b.push(0x6A); // slot_addr
+    b.push(0x21);
+    write_u32_leb(b, 3);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x20);
+    write_u32_leb(b, 3);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 0); // old_head
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8); // [ptr + 8] = old_head
+    b.push(0x20);
+    write_u32_leb(b, 3);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 0); // [slot_addr] = ptr
+    b.push(0x0B);
+    b.push(0x0B);
 }
 
 fn build_rt_force(
@@ -4656,6 +4707,7 @@ struct WasmEmitEnv<'a> {
     metering_active: bool,
     exc_active_gl: Option<u32>,
     exc_val_gl: Option<u32>,
+    gl_local_sp: Option<u32>,
     heap_init: i32,
 }
 
@@ -4674,6 +4726,10 @@ struct EmitCtx<'a> {
     metering_active: bool,
     exc_active_gl: Option<u32>,
     exc_val_gl: Option<u32>,
+    gl_local_sp: Option<u32>,
+    local_sp_save: Option<u32>,
+    local_base: Option<u32>,
+    local_alloc_offsets: BTreeMap<VReg, i32>,
     vreg_types: &'a [ValType],
     vreg_to_local: Vec<u32>,
     pc_local: u32,
@@ -4714,6 +4770,30 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     let pc_local = next_local;
     let tmp_i32_local = next_local + 1;
 
+    let mut local_alloc_offsets = BTreeMap::new();
+    let mut total_local_bytes: i32 = 0;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                fields,
+                is_local: true,
+                ..
+            } = inst
+            {
+                let sz = 16 + (fields.len() as i32) * 8;
+                local_alloc_offsets.insert(*dst, total_local_bytes);
+                total_local_bytes += sz;
+            }
+        }
+    }
+    let has_locals = !local_alloc_offsets.is_empty() && env.gl_local_sp.is_some();
+    let (local_sp_save, local_base, i32_locals_count) = if has_locals {
+        (Some(next_local + 2), Some(next_local + 3), 4u32)
+    } else {
+        (None, None, 2u32)
+    };
+
     let ctx = EmitCtx {
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
@@ -4729,6 +4809,10 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         metering_active: env.metering_active,
         exc_active_gl: env.exc_active_gl,
         exc_val_gl: env.exc_val_gl,
+        gl_local_sp: env.gl_local_sp,
+        local_sp_save,
+        local_base,
+        local_alloc_offsets,
         vreg_types: &func.vreg_types,
         vreg_to_local,
         pc_local,
@@ -4741,8 +4825,42 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, i64_locals_count);
     b.push(VALTYPE_I64);
-    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, i32_locals_count);
     b.push(VALTYPE_I32);
+
+    if let (Some(gl_sp), Some(sp_save), Some(lbase)) = (env.gl_local_sp, local_sp_save, local_base)
+    {
+        // sp_save = global.get $local_sp
+        b.push(0x23);
+        write_u32_leb(&mut b, gl_sp);
+        b.push(0x22);
+        write_u32_leb(&mut b, sp_save);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x6A); // i32.add
+        b.push(0x41);
+        write_i32_leb(&mut b, DATA_BASE);
+        b.push(0x4D); // i32.le_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, sp_save);
+        b.push(0x22);
+        write_u32_leb(&mut b, lbase);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x6A);
+        b.push(0x24);
+        write_u32_leb(&mut b, gl_sp);
+        b.push(0x05);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x10);
+        write_u32_leb(&mut b, env.rt.alloc);
+        b.push(0x21);
+        write_u32_leb(&mut b, lbase);
+        b.push(0x0B);
+    }
 
     if let Some(consume_fn) = env.extra_rt.consume_fuel {
         b.push(0x42);
@@ -5523,14 +5641,34 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
-        SsaInst::AllocCon { dst, tag, fields } => {
-            let byte_size = 16 + (fields.len() as i32) * 8;
-            b.push(0x41);
-            write_i32_leb(b, byte_size);
-            b.push(0x10);
-            write_u32_leb(b, ctx.rt.alloc);
-            b.push(0x21);
-            write_u32_leb(b, ctx.tmp_i32_local);
+        SsaInst::AllocCon {
+            dst,
+            tag,
+            fields,
+            is_local,
+        } => {
+            if *is_local
+                && let (Some(lbase), Some(&off)) =
+                    (ctx.local_base, ctx.local_alloc_offsets.get(dst))
+            {
+                b.push(0x20);
+                write_u32_leb(b, lbase);
+                if off != 0 {
+                    b.push(0x41);
+                    write_i32_leb(b, off);
+                    b.push(0x6A);
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            } else {
+                let byte_size = 16 + (fields.len() as i32) * 8;
+                b.push(0x41);
+                write_i32_leb(b, byte_size);
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.alloc);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            }
             emit_init_con_fields(ctx, b, *tag, fields);
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
@@ -5576,28 +5714,37 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             token,
             tag,
             fields,
+            guaranteed_unique,
         } => {
-            b.push(0x20);
-            write_u32_leb(b, ctx.local_of(*token));
-            b.push(0x42);
-            write_i64_leb(b, 0);
-            b.push(0x52);
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
-            b.push(0x20);
-            write_u32_leb(b, ctx.local_of(*token));
-            b.push(0xA7);
-            b.push(0x21);
-            write_u32_leb(b, ctx.tmp_i32_local);
-            b.push(0x05);
-            let byte_size = 16 + (fields.len() as i32) * 8;
-            b.push(0x41);
-            write_i32_leb(b, byte_size);
-            b.push(0x10);
-            write_u32_leb(b, ctx.rt.alloc);
-            b.push(0x21);
-            write_u32_leb(b, ctx.tmp_i32_local);
-            b.push(0x0B);
+            if *guaranteed_unique {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0xA7);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            } else {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x52);
+                b.push(0x04);
+                b.push(BLOCKTYPE_EMPTY);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0xA7);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x05);
+                let byte_size = 16 + (fields.len() as i32) * 8;
+                b.push(0x41);
+                write_i32_leb(b, byte_size);
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.alloc);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x0B);
+            }
             emit_init_con_fields(ctx, b, *tag, fields);
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
@@ -6507,6 +6654,12 @@ fn emit_term(
         SsaTerm::Return { val } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*val));
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
+            }
             b.push(0x0F);
         }
         SsaTerm::TailCall { func: callee, args } => {
@@ -6520,6 +6673,12 @@ fn emit_term(
                 write_i64_leb(b, 1);
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
+            }
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
             }
             for a in args {
                 b.push(0x20);
@@ -6551,6 +6710,12 @@ fn emit_term(
                 write_u32_leb(b, ctx.local_of(*a));
                 b.push(0x10);
                 write_u32_leb(b, ctx.rt.apply1);
+            }
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
             }
             b.push(0x0F);
         }

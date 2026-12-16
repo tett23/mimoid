@@ -332,6 +332,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
             is_pub: false,
             params: vec![0],
             borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             returns_bounce: false,
             step_func: None,
             blocks: vec![SsaBlock {
@@ -362,6 +363,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
         is_pub: true,
         params: vec![0, 1],
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![SsaBlock {
@@ -396,6 +398,7 @@ fn adr0027_i2_native_dispatch_jump_table_o1_and_oob_returns_zero() {
             is_pub: true,
             params: Vec::new(),
             borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             returns_bounce: false,
             step_func: None,
             blocks: vec![SsaBlock {
@@ -529,6 +532,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
         is_pub: true,
         params: vec![0, 1],
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![
@@ -602,6 +606,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
         is_pub: true,
         params: vec![0],
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![SsaBlock {
@@ -699,6 +704,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
                 is_pub: true,
                 params: vec![0, 1],
                 borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![
@@ -750,6 +756,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
         is_pub: true,
         params: vec![0],
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![
@@ -990,6 +997,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
                 is_pub: true,
                 params: vec![0, 1],
                 borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![SsaBlock {
@@ -999,6 +1007,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
                         dst: 2,
                         tag: 1,
                         fields: vec![0, 1],
+                        is_local: false,
                     }],
                     term: SsaTerm::Return { val: 2 },
                 }],
@@ -1012,6 +1021,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
                 is_pub: true,
                 params: vec![0],
                 borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![SsaBlock {
@@ -1034,6 +1044,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
                 is_pub: true,
                 params: vec![0, 1],
                 borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![SsaBlock {
@@ -1051,6 +1062,7 @@ fn build_drop_reuse_ssa() -> SsaProgram {
                             token: 3,
                             tag: 1,
                             fields: vec![1, 2],
+                            guaranteed_unique: false,
                         },
                     ],
                     term: SsaTerm::Return { val: 4 },

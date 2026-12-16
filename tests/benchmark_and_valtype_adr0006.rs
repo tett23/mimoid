@@ -431,6 +431,7 @@ fn adr0006_i3_join_semilattice_widens_mixed_types_to_unknown() {
             is_pub: true,
             params: vec![0],
             borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             returns_bounce: false,
             step_func: None,
             blocks: vec![
@@ -466,6 +467,7 @@ fn adr0006_i3_join_semilattice_widens_mixed_types_to_unknown() {
                             dst: 3,
                             tag: 1,
                             fields: Vec::new(),
+                            is_local: false,
                         },
                         SsaInst::ConstInt { dst: 4, val: 9 },
                     ],

@@ -18,6 +18,7 @@ fn function(blocks: Vec<SsaBlock>) -> SsaFunc {
         is_pub: true,
         params: vec![0, 1, 2],
         borrowed_params: Default::default(),
+        unique_params: Default::default(),
         returns_bounce: false,
         step_func: None,
         blocks,

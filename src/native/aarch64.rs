@@ -3615,7 +3615,24 @@ where
     let spill_base = outgoing_bytes;
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
-    let raw_frame = tmp_base + max_bargs.max(max_host).max(4) * 8;
+    let local_base = tmp_base + max_bargs.max(max_host).max(4) * 8;
+    let mut local_alloc_offs = BTreeMap::new();
+    let mut local_bytes = 0usize;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                fields,
+                is_local: true,
+                ..
+            } = inst
+            {
+                local_alloc_offs.insert(*dst, local_base + local_bytes);
+                local_bytes += 16 + fields.len() * 8;
+            }
+        }
+    }
+    let raw_frame = local_base + local_bytes;
     let frame_size = (raw_frame + 15) & !15;
 
     let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
@@ -3677,6 +3694,7 @@ where
                 &loc_of,
                 &slot_off,
                 &tmp_slot,
+                &local_alloc_offs,
                 env,
                 bail_label,
             )?;
@@ -3720,6 +3738,7 @@ fn emit_ssa_inst<F, L>(
     loc_of: &L,
     slot_off: &impl Fn(usize) -> usize,
     tmp_slot: &impl Fn(usize) -> usize,
+    local_alloc_offs: &BTreeMap<VReg, usize>,
     env: &ArmEmitEnv<'_, F>,
     bail_label: Option<usize>,
 ) -> Result<(), LowerError>
@@ -4214,11 +4233,20 @@ where
             asm.csel(rd, rt, re, Cond::Ne);
             store_loc(asm, dl, rd, slot_off);
         }
-        SsaInst::AllocCon { dst, tag, fields } => {
-            asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
-            asm.bl_sym("__mimoid_alloc");
-            if let Some(bail) = bail_label {
-                asm.cbz_label(0, bail);
+        SsaInst::AllocCon {
+            dst,
+            tag,
+            fields,
+            is_local,
+        } => {
+            if *is_local && let Some(&off) = local_alloc_offs.get(dst) {
+                asm.add_imm12(0, REG_SP, off as u32);
+            } else {
+                asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
+                asm.bl_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.cbz_label(0, bail);
+                }
             }
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_off);
             store_loc(asm, loc_of(*dst), 0, slot_off);
@@ -4244,19 +4272,22 @@ where
             token,
             tag,
             fields,
+            guaranteed_unique,
         } => {
             let rt = load_loc(asm, loc_of(*token), 0, slot_off);
             if rt != 0 {
                 asm.mov_reg(0, rt);
             }
-            let have_tok = asm.new_label();
-            asm.cbnz_label(0, have_tok);
-            asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
-            asm.bl_sym("__mimoid_alloc");
-            if let Some(bail) = bail_label {
-                asm.cbz_label(0, bail);
+            if !*guaranteed_unique {
+                let have_tok = asm.new_label();
+                asm.cbnz_label(0, have_tok);
+                asm.mov_imm64(0, (16 + fields.len() * 8) as u64);
+                asm.bl_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.cbz_label(0, bail);
+                }
+                asm.bind(have_tok);
             }
-            asm.bind(have_tok);
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_off);
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
@@ -5283,6 +5314,7 @@ mod tests {
                 is_pub: true,
                 params: vec![],
                 borrowed_params: Default::default(),
+                unique_params: Default::default(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![SsaBlock {

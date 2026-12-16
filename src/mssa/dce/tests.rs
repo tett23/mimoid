@@ -9,6 +9,7 @@ fn function(num_vregs: usize, insts: Vec<SsaInst>, term: SsaTerm) -> SsaFunc {
         is_pub: false,
         params: vec![0, 1],
         borrowed_params: Default::default(),
+        unique_params: Default::default(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![SsaBlock {

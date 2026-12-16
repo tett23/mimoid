@@ -569,6 +569,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
                 is_pub: true,
                 params: vec![0],
                 borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 returns_bounce: false,
                 step_func: None,
                 blocks: vec![SsaBlock {
@@ -628,6 +629,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
             is_pub: true,
             params: vec![0],
             borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             returns_bounce: false,
             step_func: None,
             blocks: vec![SsaBlock {
@@ -639,6 +641,7 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
                         dst: 2,
                         tag: 1,
                         fields: vec![0, 1],
+                        is_local: false,
                     },
                     SsaInst::MakeImmortal { obj: 2 },
                     SsaInst::StoreField {
@@ -652,11 +655,13 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
                         dst: 3,
                         tag: 1,
                         fields: vec![0, 1],
+                        is_local: false,
                     },
                     SsaInst::AllocCon {
                         dst: 4,
                         tag: 1,
                         fields: vec![0, 3],
+                        is_local: false,
                     },
                     SsaInst::Drop { src: 4 },
                     SsaInst::Dup { src: 0 },
