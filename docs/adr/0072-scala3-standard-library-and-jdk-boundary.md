@@ -1,6 +1,6 @@
 # ADR 0072: Scala 3 の標準ライブラリ（`scala-library` と `scala3-library_3`）の最小核の下ろしと JDK 境界の定義
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

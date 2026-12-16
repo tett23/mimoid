@@ -1,6 +1,6 @@
 # ADR 0071: Scala 3 のフロントエンドで、型検査により `given`、`using`、`implicit`、`extension`、および型クラスを展開する
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

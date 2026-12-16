@@ -1,6 +1,6 @@
 # ADR 0073: Scala 3 構文解析の速度と記憶量の予算、および Java 依存ライブラリの境界と差し替え
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

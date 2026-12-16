@@ -1,6 +1,6 @@
 # ADR 0070: Scala 3 のフロントエンドで、`class`、`trait`、`val` と `var` の定義、および本体付き `enum` を下ろす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
