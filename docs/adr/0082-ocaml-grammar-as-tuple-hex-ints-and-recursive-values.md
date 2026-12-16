@@ -1,6 +1,6 @@
 # ADR 0082: OCaml のタプル要素 as パターン、基数や接尾辞付き整数定数、値再帰 let rec を下ろす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

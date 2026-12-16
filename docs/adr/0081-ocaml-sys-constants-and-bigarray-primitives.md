@@ -1,6 +1,6 @@
 # ADR 0081: OCaml の Sys 定数モジュールと Bigarray プリミティブを下ろす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

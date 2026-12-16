@@ -1,6 +1,6 @@
 # ADR 0083: OCaml の多段モジュール再輸出、ファンクタ展開、C スタブと前処理の境界を定める
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
