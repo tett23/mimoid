@@ -1,6 +1,6 @@
 # ADR 0089: OCaml の `Format` モジュール、`ppx_optcomp` 重複モジュール境界、および C スタブ除外運用
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
