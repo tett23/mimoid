@@ -1282,13 +1282,15 @@ impl FrontendCoreModule {
             || has_letrec
             || has_ext_v2
             || has_mut_exc_v2
-            || self
-                .ctors
-                .iter()
-                .any(|c| c.field_types.contains(&FrontendValType::HostOpaque))
+            || self.ctors.iter().any(|c| {
+                c.field_types.contains(&FrontendValType::HostOpaque)
+                    || c.field_types.contains(&FrontendValType::Bytes)
+            })
             || self.funcs.iter().any(|f| {
                 f.ret_type == FrontendValType::HostOpaque
+                    || f.ret_type == FrontendValType::Bytes
                     || f.param_types.contains(&FrontendValType::HostOpaque)
+                    || f.param_types.contains(&FrontendValType::Bytes)
                     || expr_has_host_opaque_lit(&f.body)
             });
         if has_v2_only || self.schema_version == MCORE_IR_SCHEMA_VERSION_V2 {
@@ -1989,6 +1991,7 @@ const fn val_type_tag(vt: FrontendValType) -> u8 {
         FrontendValType::Unknown => 3,
         FrontendValType::HostOpaque => 4,
         FrontendValType::Float64 => 5,
+        FrontendValType::Bytes => 6,
     }
 }
 
@@ -2000,6 +2003,7 @@ fn decode_val_type(tag: u8, version: u16) -> Result<FrontendValType, String> {
         3 => Ok(FrontendValType::Unknown),
         4 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => Ok(FrontendValType::HostOpaque),
         5 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => Ok(FrontendValType::Float64),
+        6 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => Ok(FrontendValType::Bytes),
         _ => Err(format!(
             "invalid ValType tag {tag} for schema_version {version}"
         )),

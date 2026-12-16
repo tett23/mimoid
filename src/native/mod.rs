@@ -758,6 +758,7 @@ pub(crate) const DATA_OFF_HEAP_MAX: usize = 96;
 pub(crate) const DATA_OFF_EXC_ACTIVE: usize = 104;
 pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
 pub(crate) const NATIVE_DATA_SIZE: usize = 128;
+pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 
 pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
 pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;

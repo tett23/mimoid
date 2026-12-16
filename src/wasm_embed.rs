@@ -238,7 +238,11 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
 const FREELIST_BIN_SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
 
 /// Allocates a heap block from an 8-size-class freelist or bumps `$heap_ptr` (with optional metering/heap-limit checks).
-pub(crate) fn build_rt_alloc_impl(metering_active: bool, freelist_base: i32) -> Vec<u8> {
+pub(crate) fn build_rt_alloc_impl(
+    metering_active: bool,
+    freelist_base: i32,
+    gl_heap_in_use: Option<u32>,
+) -> Vec<u8> {
     // param 0: size (i32) -> ptr (i32)
     // locals: 1: cur (i32), 2: next/zero_off (i32), 3: needed_pages (i32),
     //         4: payload (i32), 5: bin_tag (i32), 6: slot_addr/chunk_size (i32), 7: cost (i64)
@@ -364,14 +368,34 @@ pub(crate) fn build_rt_alloc_impl(metering_active: bool, freelist_base: i32) -> 
     b.push(0x0B);
     b.push(0x0B);
 
+    if let Some(g) = gl_heap_in_use {
+        push_global_get(&mut b, g);
+        push_local_get(&mut b, 4);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x7C); // i64.add
+        push_global_set(&mut b, g);
+    }
+
     push_local_get(&mut b, 1);
     b.push(0x0F); // return head
     b.push(0x0B);
     b.push(0x0B);
 
-    // Bump allocation: chunk_size = payload + 8.
+    // Bump allocation: chunk_size = payload + 8 (or +16 for >256B when tracking heap_in_use).
     push_local_get(&mut b, 4);
-    push_i32_const(&mut b, 8);
+    if gl_heap_in_use.is_some() {
+        push_local_get(&mut b, 5);
+        push_i32_const(&mut b, 8);
+        b.push(0x49); // i32.lt_u
+        b.push(0x04);
+        b.push(VALTYPE_I32);
+        push_i32_const(&mut b, 8);
+        b.push(0x05);
+        push_i32_const(&mut b, 16);
+        b.push(0x0B);
+    } else {
+        push_i32_const(&mut b, 8);
+    }
     b.push(0x6A);
     push_local_set(&mut b, 6);
 
@@ -437,28 +461,70 @@ pub(crate) fn build_rt_alloc_impl(metering_active: bool, freelist_base: i32) -> 
     push_local_get(&mut b, 2);
     push_global_set(&mut b, GL_HEAP_PTR);
 
-    // Store unified 8-byte prefix [cur] = (0x4D49_4D4F << 32) | (bin_tag as u32) and return cur + 8.
-    push_local_get(&mut b, 1);
-    push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
-    push_local_get(&mut b, 5);
-    b.push(0xAD); // i64.extend_i32_u
-    b.push(0x84); // i64.or
-    push_store_i64(&mut b, 0);
-    push_local_get(&mut b, 1);
-    push_i32_const(&mut b, 8);
-    b.push(0x6A);
+    if let Some(g) = gl_heap_in_use {
+        push_global_get(&mut b, g);
+        push_local_get(&mut b, 4);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x7C); // i64.add
+        push_global_set(&mut b, g);
+
+        push_local_get(&mut b, 5);
+        push_i32_const(&mut b, 8);
+        b.push(0x49); // i32.lt_u
+        b.push(0x04);
+        b.push(VALTYPE_I32);
+        // bin_tag < 8: 8-byte prefix [cur] = (0x4D49_4D4F << 32) | bin_tag, return cur + 8
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
+        push_local_get(&mut b, 5);
+        b.push(0xAD);
+        b.push(0x84);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+        b.push(0x05);
+        // bin_tag == -1: 16-byte prefix [cur+0] = payload, [cur+8] = (0x4D49_4D4F << 32) | 0xFFFF_FFFF, return cur + 16
+        push_local_get(&mut b, 1);
+        push_local_get(&mut b, 4);
+        b.push(0xAD);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_FFFF_FFFF_u64 as i64);
+        push_store_i64(&mut b, 8);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 16);
+        b.push(0x6A);
+        b.push(0x0B);
+    } else {
+        // Store unified 8-byte prefix [cur] = (0x4D49_4D4F << 32) | (bin_tag as u32) and return cur + 8.
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
+        push_local_get(&mut b, 5);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x84); // i64.or
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+    }
     b.push(0x0B);
     b
 }
 
-pub(crate) fn build_rt_alloc_checked(metering_active: bool, freelist_base: i32) -> Vec<u8> {
-    build_rt_alloc_impl(metering_active, freelist_base)
+pub(crate) fn build_rt_alloc_checked(
+    metering_active: bool,
+    freelist_base: i32,
+    gl_heap_in_use: Option<u32>,
+) -> Vec<u8> {
+    build_rt_alloc_impl(metering_active, freelist_base, gl_heap_in_use)
 }
 
 pub(crate) fn build_rt_reset_heap(
     heap_init: i32,
     freelist_base: i32,
     has_metering_globals: bool,
+    gl_heap_in_use: Option<u32>,
 ) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 0);
@@ -475,6 +541,18 @@ pub(crate) fn build_rt_reset_heap(
         push_i32_const(&mut b, 0);
         push_global_set(&mut b, GL_DEPTH);
     }
+    if let Some(g) = gl_heap_in_use {
+        push_i64_const(&mut b, 0);
+        push_global_set(&mut b, g);
+    }
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_heap_in_use(gl_heap_in_use: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_global_get(&mut b, gl_heap_in_use);
     b.push(0x0B);
     b
 }
