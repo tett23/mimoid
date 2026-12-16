@@ -332,6 +332,10 @@ Scala 3 のフロントエンドは、`class`、`abstract class`、`sealed class
 `object` による継承はシングルトン `_Inst` を生成し、最上位および `object` の `val` と `var` は入口（`main`）の開始前に依存順で一度だけ初期化し、`lazy val` は初回参照時に一度だけ評価する。
 本体に `def` を持つ `enum` は構築子表現を保ったままメソッドを `this` 引数付き関数として下ろし、パターン分解 `val (a, b) = e` と `val x, y = e` は右辺を一度だけ評価して全変数を束縛する。
 
+Scala 3 のフロントエンドは、`given` と `using`、`implicit` 定義、コンテキスト境界 `[T: C]`、`extension` メソッドと `implicit class`、プレースホルダ無名関数（`_`）、単一抽象メソッド（SAM）変換、および `NotGiven[T]` を型解決付きで下ろす（[ADR 0071](adr/0071-scala3-given-using-extension-and-typeclass-resolution.md)）。
+`summon[T]`、`implicitly[T]`、および省略された `using`/`implicit` 引数は、局所変数、静的スコープ、明示およびワイルドカードインポート、コンパニオンオブジェクトの順で暗黙候補（条件付き `given` の最大 16 段再帰導出と `NotGiven[T]` を含む）から一意な辞書を合成し、重複は `ambiguous given`、欠如は `no implicit instance` のエラーにする。
+`extension` と `implicit class` はレシーバに固有メソッドが無い場合にレシーバ型との単一化で展開し、`_` を直接含む式は出現順に引数へ束縛した無名関数または単一抽象メソッドトレイトの `_Inst` 実装へ変換する。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。

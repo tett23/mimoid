@@ -309,7 +309,7 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
 }
 
 const ADR0051_A2_SRC: &str =
-    "given g: Int = 1\n\nobject Main:\n  def main(args: Array[String]): Unit = println(1)\n";
+    "object O:\n  println(1)\n\nobject Main:\n  def main(args: Array[String]): Unit = println(1)\n";
 
 #[test]
 fn adr0051_i1_class_body_def_is_lowered() {
@@ -346,22 +346,26 @@ fn adr0051_i1_top_var_is_lowered() {
 }
 
 #[test]
-fn adr0051_i1_given_is_reported() {
-    adr0051_assert_unsupported(
-        "given intOrd: Ord[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n",
-        1,
-        6,
-        "GivenDef",
+fn adr0051_i1_given_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "trait Ord[A]\ngiven intOrd: Ord[Int] with\n  def compare(a: Int, b: Int): Int = a - b\n",
+            false
+        )
+        .is_ok()
     );
 }
 
 #[test]
-fn adr0051_i1_extension_is_reported() {
-    adr0051_assert_unsupported(
-        "extension (x: Int)\n  def twice: Int = x * 2\n",
-        1,
-        1,
-        "Extension",
+fn adr0051_i1_extension_is_lowered() {
+    assert!(
+        compile_one(
+            "Adr0051.scala",
+            "extension (x: Int)\n  def twice: Int = x * 2\n",
+            false
+        )
+        .is_ok()
     );
 }
 
@@ -414,10 +418,10 @@ fn adr0051_i1_enum_body_def_is_lowered() {
 #[test]
 fn adr0051_i1_unsupported_after_lowered_is_reported() {
     adr0051_assert_unsupported(
-        "object O:\n  def f(x: Int): Int = x\n\ngiven g: Int = 1\n",
-        4,
-        6,
-        "GivenDef",
+        "object O:\n  def f(x: Int): Int = x\n\nobject P:\n  println(1)\n",
+        5,
+        3,
+        "Expr",
     );
 }
 
@@ -514,18 +518,7 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 
 #[test]
 fn adr0051_i3_first_of_two_unsupported_is_reported() {
-    adr0051_assert_unsupported(
-        "extension (x: Int) def d: Int = x\n\ngiven g: Int = 1\n",
-        1,
-        1,
-        "Extension",
-    );
-    adr0051_assert_unsupported(
-        "given g: Int = 1\n\nextension (x: Int) def d: Int = x\n",
-        1,
-        6,
-        "GivenDef",
-    );
+    adr0051_assert_unsupported("object O:\n  println(1)\n  println(2)\n", 2, 3, "Expr");
 }
 
 #[test]
@@ -546,7 +539,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("GivenDef"),
+        stdout.contains("=== CST") && stdout.contains("ObjectDef"),
         "stdout: {stdout}"
     );
 }
@@ -568,7 +561,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "scala3: {}:1:6: unsupported declaration `GivenDef`",
+        "scala3: {}:2:3: unsupported declaration `Expr`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
