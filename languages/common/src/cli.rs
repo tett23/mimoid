@@ -340,26 +340,59 @@ pub type LibraryHook = fn(
     Vec<FrontendCoreModule>,
 ) -> Result<Vec<FrontendCoreModule>, String>;
 
+/// Environment variable controlling the maximum number of parallel parse/lower worker
+/// threads (ADR 0088).
+pub const PARSE_THREADS_ENV: &str = "MIMOID_PARSE_THREADS";
+
+/// Parse `MIMOID_PARSE_THREADS` (ADR 0088): positive integers set the upper bound on
+/// worker threads, clamped to `input_len.max(1)`. Unset, zero, negative, or non-numeric
+/// values default to `1`.
+#[must_use]
+pub fn parse_thread_count(value: Option<&str>, input_len: usize) -> usize {
+    let requested = value
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|&n| n >= 1)
+        .unwrap_or(1);
+    requested.min(input_len.max(1))
+}
+
+fn parse_threads_from_env(input_len: usize) -> usize {
+    parse_thread_count(std::env::var(PARSE_THREADS_ENV).ok().as_deref(), input_len)
+}
+
 /// Compile a whole program in two phases (ADR 0052): parse every input, collect every
 /// interface, merge them into one `NameEnv`, then lower each input against it. The first
 /// input is the entry. Errors carry the source path (ADR 0051). Parsing and lowering run on
 /// a thread with a large stack, so that deep syntax trees compile (ADR 0059).
+///
+/// The maximum number of parallel worker threads is controlled by [`PARSE_THREADS_ENV`]
+/// (ADR 0088, default `1`).
 pub fn compile_program<I: ToSourceText>(
     frontend: &ModuleFrontend,
     inputs: &[I],
 ) -> Result<Vec<FrontendCoreModule>, String> {
+    let max_threads = parse_threads_from_env(inputs.len());
+    compile_sources_with_threads(frontend, inputs, max_threads)
+}
+
+/// Compile a whole program with an explicit upper bound on parallel worker threads
+/// (ADR 0088). Values below `1` fall back to `1`, and the count is clamped to
+/// `inputs.len().max(1)`.
+pub fn compile_sources_with_threads<I: ToSourceText>(
+    frontend: &ModuleFrontend,
+    inputs: &[I],
+    max_threads: usize,
+) -> Result<Vec<FrontendCoreModule>, String> {
     let sources: Vec<SourceText> = inputs.iter().map(ToSourceText::to_source_text).collect();
-    with_compile_stack(|| compile_sources(frontend, &sources))
+    with_compile_stack(|| compile_sources(frontend, &sources, max_threads))
 }
 
 fn parallel_map_inputs<T: Send>(
     inputs: &[SourceText],
+    max_threads: usize,
     f: impl Fn(usize, &SourceText) -> Result<T, String> + Sync,
 ) -> Result<Vec<T>, String> {
-    let workers = std::thread::available_parallelism()
-        .map_or(1, std::num::NonZeroUsize::get)
-        .min(inputs.len())
-        .min(8);
+    let workers = max_threads.max(1).min(inputs.len().max(1));
     if workers <= 1 {
         return inputs
             .iter()
@@ -367,47 +400,44 @@ fn parallel_map_inputs<T: Send>(
             .map(|(idx, src)| f(idx, src).map_err(|e| with_source_path(&src.path, &e)))
             .collect();
     }
-    let next = AtomicUsize::new(0);
-    let slot_ptrs: Vec<std::sync::Mutex<Option<Result<T, String>>>> = (0..inputs.len())
-        .map(|_| std::sync::Mutex::new(None))
-        .collect();
-    std::thread::scope(|scope| {
+    let worker_results: Vec<Vec<(usize, Result<T, String>)>> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
-        for _ in 0..workers {
-            let next_ref = &next;
-            let slots_ref = &slot_ptrs;
+        for w in 0..workers {
             let f_ref = &f;
             let h = std::thread::Builder::new()
-                .name("mimoid-worker".to_owned())
-                .stack_size(64 * 1024 * 1024)
+                .name(format!("mimoid-parse-{w}"))
+                .stack_size(COMPILE_STACK_BYTES)
                 .spawn_scoped(scope, move || {
-                    loop {
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= inputs.len() {
-                            break;
-                        }
-                        let src = &inputs[idx];
-                        let res = f_ref(idx, src).map_err(|e| with_source_path(&src.path, &e));
-                        if let Ok(mut guard) = slots_ref[idx].lock() {
-                            *guard = Some(res);
-                        }
-                    }
+                    (w..inputs.len())
+                        .step_by(workers)
+                        .map(|idx| {
+                            let src = &inputs[idx];
+                            let res = f_ref(idx, src).map_err(|e| with_source_path(&src.path, &e));
+                            (idx, res)
+                        })
+                        .collect::<Vec<_>>()
                 })
                 .map_err(|e| format!("failed to start worker thread: {e}"))?;
             handles.push(h);
         }
+        let mut per_worker = Vec::with_capacity(workers);
         for h in handles {
-            h.join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            per_worker.push(
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            );
         }
-        Ok::<(), String>(())
+        Ok::<Vec<Vec<(usize, Result<T, String>)>>, String>(per_worker)
     })?;
+    let mut slots: Vec<Option<Result<T, String>>> = (0..inputs.len()).map(|_| None).collect();
+    for items in worker_results {
+        for (idx, res) in items {
+            slots[idx] = Some(res);
+        }
+    }
     let mut out = Vec::with_capacity(inputs.len());
-    for slot in slot_ptrs {
-        let res = slot
-            .into_inner()
-            .map_err(|_| "worker slot poisoned".to_owned())?
-            .ok_or_else(|| "missing worker result".to_owned())?;
+    for slot in slots {
+        let res = slot.ok_or_else(|| "missing worker result".to_owned())?;
         out.push(res?);
     }
     Ok(out)
@@ -416,6 +446,7 @@ fn parallel_map_inputs<T: Send>(
 fn compile_sources(
     frontend: &ModuleFrontend,
     inputs: &[SourceText],
+    max_threads: usize,
 ) -> Result<Vec<FrontendCoreModule>, String> {
     if inputs.len() <= 1 {
         let csts = inputs
@@ -450,7 +481,7 @@ fn compile_sources(
     }
 
     // Pass 1 (ADR 0073): parse in parallel, collect `ModuleInterface`, and drop `CstNode` immediately.
-    let interfaces = parallel_map_inputs(inputs, |idx, src| {
+    let interfaces = parallel_map_inputs(inputs, max_threads, |idx, src| {
         let cst = (frontend.parse)(src)?;
         let iface = (frontend.collect_interface)(src, &cst, idx)?;
         drop(cst);
@@ -459,7 +490,7 @@ fn compile_sources(
     let env = NameEnv::from_interfaces(&interfaces);
 
     // Pass 2 (ADR 0073): parse and lower each input independently in parallel, dropping `CstNode` immediately.
-    let mods = parallel_map_inputs(inputs, |idx, src| {
+    let mods = parallel_map_inputs(inputs, max_threads, |idx, src| {
         let cst = (frontend.parse)(src)?;
         let m = (frontend.compile_source)(src, &cst, idx, idx == 0, &env)?;
         drop(cst);

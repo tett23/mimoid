@@ -461,6 +461,9 @@ Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ
 100 KB 反復 Scala 3 ソースの構文解析と下ろしに対する CPU 時間および最大 RSS の予算は [Scala 3 予算一覧](scala3/budgets.md) に定め、`bin/scala3-parse-ms` と `bin/scala3-parse-mib` で計測する。
 純粋 Scala 3 評価対象は本体および推移的依存ソースに `.java` ファイルも外部 Java パッケージ依存も持たないライブラリに限定する。
 
+言語共通ドライバの並列ワーカー数上限は環境変数 `MIMOID_PARSE_THREADS`（未設定または無効値は既定値 `1`、上限は入力ファイル数で丸める）で制御し、`2` 以上の場合は `COMPILE_STACK_BYTES` スタックのワーカーへストライド割り当てを行い、エラー時は最小の入力インデックスのエラーを返す（[ADR 0088](adr/0088-fsharp-library-replacement-and-parallel-parse.md)）。
+純粋 F# 評価対象は、本体と推移的 F# 依存に `.cs` と `.csproj` を含まず、`FSharp.Core` と .NET 基本クラスライブラリ以外の外部 C# NuGet パッケージに依存しないライブラリに限定する（[ADR 0088](adr/0088-fsharp-library-replacement-and-parallel-parse.md)）。
+
 ## リリース用コンパイラの配布
 
 GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。
