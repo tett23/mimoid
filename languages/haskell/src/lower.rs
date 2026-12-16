@@ -14,10 +14,9 @@
 //!   directly with all their arguments, partial applications become closures.
 //! - Arguments, constructor fields and `let` bindings are delayed in thunks; the places
 //!   that need a value in weak head normal form force it.
-//! - `Bool` is a boolean and `()` the unit literal. An `Int`, `Double` or `Char` is a box
-//!   of one field holding the raw integer, float or code point (see `Boxed`); the
-//!   arithmetic builtins open their arguments and box their results. Lists, tuples and
-//!   data types are constructors.
+//! - `Bool` is a boolean, `()` the unit literal, `Int` and `Char` are scalars, and
+//!   `Double` is a 64-bit float; the uniform value representation (ADR 0053, ADR 0067)
+//!   boxes them at untyped boundaries. Lists, tuples and data types are constructors.
 //! - An `IO a` is a closure that takes the unit value and runs the action.
 //! - A class dictionary is a constructor with the superclass dictionaries and then the
 //!   methods.
@@ -29,7 +28,6 @@ use crate::infer::{
     pattern_binders, text, top_decls,
 };
 use crate::types::{Dict, InstInfo, fold_by_fixity};
-use mimoid::ValType;
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp,
 };
@@ -136,13 +134,7 @@ pub fn lower_program(prog: &Program, mods: &[LowerModule]) -> R<FrontendCoreModu
         })?;
     }
     out.funcs.extend(runtime_funcs());
-    let mut module = make_module("haskell", out.ctors, out.funcs);
-    for c in &mut module.ctors {
-        if let Some(k) = Boxed::ALL.into_iter().find(|k| k.name() == c.name) {
-            c.field_types = vec![k.field_type()];
-        }
-    }
-    Ok(module)
+    Ok(make_module("haskell", out.ctors, out.funcs))
 }
 
 fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
@@ -153,9 +145,6 @@ fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
         reg.register_fixed(name, tag, n);
     }
     reg.register_fixed(ERROR_CALL, ctor_hash(ERROR_CALL), 1);
-    for k in Boxed::ALL {
-        reg.register_fixed(k.name(), k.tag(), 1);
-    }
     for ((m, c), ci) in &prog.ctors {
         if m == "Prelude" && (c == "True" || c == "False") {
             continue;
@@ -268,95 +257,6 @@ fn wrap(binds: Vec<(String, E)>, body: E) -> E {
         })
 }
 
-// ---------------------------------------------------------------------------
-// Boxed primitive values
-// ---------------------------------------------------------------------------
-
-/// A primitive type whose values live in a box of one field, as GHC's `I#`, `D#` and
-/// `C#`. The backend takes an `Unknown`-typed word that is aligned and lies in the heap's
-/// address range for a pointer when it duplicates, drops or forces it, so a raw `Int`,
-/// `Double` or `Char` must never travel as a thunk's result, a constructor field or a
-/// polymorphic value. The box's field is typed `Scalar` or `Float64`, which the backend
-/// neither traces nor counts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Boxed {
-    Int,
-    Double,
-    Char,
-}
-
-impl Boxed {
-    const ALL: [Boxed; 3] = [Boxed::Int, Boxed::Double, Boxed::Char];
-
-    fn name(self) -> &'static str {
-        match self {
-            Boxed::Int => "_HsI",
-            Boxed::Double => "_HsD",
-            Boxed::Char => "_HsC",
-        }
-    }
-
-    fn tag(self) -> u32 {
-        ctor_hash(self.name())
-    }
-
-    fn field_type(self) -> ValType {
-        match self {
-            Boxed::Int | Boxed::Char => ValType::Scalar,
-            Boxed::Double => ValType::Float64,
-        }
-    }
-}
-
-const BOX_TMP: &str = "_hbox";
-const UNBOX_TMP: &str = "_hunbox";
-
-/// The box allocation of `k` around the atomic raw value `raw`, without the `con`
-/// wrapper (for fields of constants built at compile time).
-fn box_cell(k: Boxed, raw: E) -> E {
-    make_con(k.tag(), k.name(), vec![raw])
-}
-
-/// A box of `k` holding the raw value `raw`.
-fn box_val(k: Boxed, raw: E) -> E {
-    if matches!(raw, E::Var(_) | E::IntLit(_) | E::FloatLit(_)) {
-        return con(k.tag(), k.name(), vec![raw]);
-    }
-    let_in(BOX_TMP, raw, con(k.tag(), k.name(), vec![var(BOX_TMP)]))
-}
-
-/// The raw literal inside a box built by `box_val` or `box_cell`.
-fn boxed_lit(k: Boxed, e: &E) -> Option<&E> {
-    let cell = wrapped_con(e).unwrap_or(e);
-    match cell {
-        E::MakeCon { tag, fields, .. }
-            if *tag == k.tag()
-                && fields.len() == 1
-                && matches!(fields[0], E::IntLit(_) | E::FloatLit(_)) =>
-        {
-            Some(&fields[0])
-        }
-        _ => None,
-    }
-}
-
-/// The raw value of the boxed `k` value `e`, which is forced first.
-fn unbox(k: Boxed, e: E) -> E {
-    if let Some(l) = boxed_lit(k, &e) {
-        return l.clone();
-    }
-    case_expr(
-        force(e),
-        vec![alt(
-            k.tag(),
-            k.name(),
-            vec![UNBOX_TMP.to_owned()],
-            var(UNBOX_TMP),
-        )],
-        None,
-    )
-}
-
 fn alt(tag: u32, ctor_name: &str, bindings: Vec<String>, body: E) -> FrontendAlt {
     FrontendAlt {
         tag,
@@ -377,7 +277,7 @@ fn cons(h: E, t: E) -> E {
 /// A string as a list of characters, built at compile time. Only the outer cell needs
 /// the `con` wrapper: the inner cells are fields, never the result of an alternative.
 fn str_list(s: &str) -> E {
-    let ch = |c: char| box_cell(Boxed::Char, int(i64::from(u32::from(c))));
+    let ch = |c: char| int(i64::from(u32::from(c)));
     let mut cs = s.chars();
     match cs.next() {
         None => nil(),
@@ -592,29 +492,6 @@ fn unop(name: &str) -> Option<PrimOp> {
     })
 }
 
-/// The boxed type of the arguments of the arithmetic builtin `name`, and of its result
-/// (`None` for a comparison, whose result is a `Bool`).
-fn prim_kinds(name: &str) -> (Boxed, Option<Boxed>) {
-    match name {
-        "intToDouble" => (Boxed::Int, Some(Boxed::Double)),
-        "truncDouble" => (Boxed::Double, Some(Boxed::Int)),
-        _ => {
-            let k = if name.ends_with("Double") {
-                Boxed::Double
-            } else if name.ends_with("Char") {
-                Boxed::Char
-            } else {
-                Boxed::Int
-            };
-            let cmp = ["eq", "ne", "lt", "le", "gt", "ge"].iter().any(|p| {
-                name.strip_prefix(p)
-                    .is_some_and(|r| r.starts_with(char::is_uppercase))
-            });
-            (k, (!cmp).then_some(k))
-        }
-    }
-}
-
 /// IO builtins: the helper that runs the action, given the arguments and the world.
 fn io_helper(name: &str) -> Option<&'static str> {
     Some(match name {
@@ -689,7 +566,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                                     PrimOp::Append,
                                     vec![
                                         var("acc"),
-                                        prim(PrimOp::CharToStr, vec![unbox(Boxed::Char, var("h"))]),
+                                        prim(PrimOp::CharToStr, vec![force(var("h"))]),
                                     ],
                                 ),
                                 var("t"),
@@ -737,7 +614,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
             "_hs_io_bytesnew",
             false,
             p("n,w"),
-            prim(PrimOp::BytesNew, vec![unbox(Boxed::Int, var("n"))]),
+            prim(PrimOp::BytesNew, vec![force(var("n"))]),
         ),
         simple_fn(
             "_hs_io_bytesset",
@@ -747,11 +624,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 "_u",
                 prim(
                     PrimOp::BytesSet,
-                    vec![
-                        force(var("b")),
-                        unbox(Boxed::Int, var("i")),
-                        unbox(Boxed::Int, var("x")),
-                    ],
+                    vec![force(var("b")), force(var("i")), force(var("x"))],
                 ),
                 unit(),
             ),
@@ -760,10 +633,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
             "_hs_io_arraynew",
             false,
             p("n,x,w"),
-            prim(
-                PrimOp::ArrayNew,
-                vec![unbox(Boxed::Int, var("n")), var("x")],
-            ),
+            prim(PrimOp::ArrayNew, vec![force(var("n")), var("x")]),
         ),
         simple_fn(
             "_hs_io_arrayset",
@@ -773,7 +643,7 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 "_u",
                 prim(
                     PrimOp::ArraySet,
-                    vec![force(var("a")), unbox(Boxed::Int, var("i")), var("x")],
+                    vec![force(var("a")), force(var("i")), var("x")],
                 ),
                 unit(),
             ),
@@ -1082,22 +952,12 @@ impl Lw<'_> {
         let mut it = args.into_iter();
         let mut next = || it.next().unwrap_or(E::UnitLit);
         if let Some(op) = binop(name) {
-            let (ak, rk) = prim_kinds(name);
-            let a = unbox(ak, next());
-            let b = unbox(ak, next());
-            let r = prim(op, vec![a, b]);
-            return Ok(match rk {
-                Some(k) => box_val(k, r),
-                None => r,
-            });
+            let a = force(next());
+            let b = force(next());
+            return Ok(prim(op, vec![a, b]));
         }
         if let Some(op) = unop(name) {
-            let (ak, rk) = prim_kinds(name);
-            let r = prim(op, vec![unbox(ak, next())]);
-            return Ok(match rk {
-                Some(k) => box_val(k, r),
-                None => r,
-            });
+            return Ok(prim(op, vec![force(next())]));
         }
         if let Some(h) = io_helper(name) {
             let ar = prim_arity(name).unwrap_or(0);
@@ -1110,8 +970,8 @@ impl Lw<'_> {
             return Ok(wrap(binds, closure(h, caps)));
         }
         Ok(match name {
-            "ord" => box_val(Boxed::Int, unbox(Boxed::Char, next())),
-            "chr" => box_val(Boxed::Char, unbox(Boxed::Int, next())),
+            "ord" => force(next()),
+            "chr" => force(next()),
             "error" => {
                 let mut binds = Vec::new();
                 let m = self.delay(next(), &mut binds);
@@ -1126,16 +986,16 @@ impl Lw<'_> {
                 let t = self.fresh("_seq");
                 let_strict(t, force(a), b)
             }
-            "bytesLen" => box_val(Boxed::Int, prim(PrimOp::BytesLen, vec![force(next())])),
+            "bytesLen" => prim(PrimOp::BytesLen, vec![force(next())]),
             "bytesGet" => {
                 let b = force(next());
-                let i = unbox(Boxed::Int, next());
-                box_val(Boxed::Int, prim(PrimOp::BytesGet, vec![b, i]))
+                let i = force(next());
+                prim(PrimOp::BytesGet, vec![b, i])
             }
-            "arrayLen" => box_val(Boxed::Int, prim(PrimOp::ArrayLen, vec![force(next())])),
+            "arrayLen" => prim(PrimOp::ArrayLen, vec![force(next())]),
             "arrayGet" => {
                 let a = force(next());
-                let i = unbox(Boxed::Int, next());
+                let i = force(next());
                 prim(PrimOp::ArrayGet, vec![a, i])
             }
             "runIO" => call_closure(force(next()), vec![unit()]),
@@ -1370,16 +1230,13 @@ impl Lw<'_> {
             .cloned()
             .ok_or("internal: no type for a negation")?;
         Ok(match lt {
-            LitTy::Int => match boxed_lit(Boxed::Int, &e) {
-                Some(E::IntLit(i)) => box_val(Boxed::Int, int(i.wrapping_neg())),
-                _ => box_val(Boxed::Int, prim(PrimOp::Neg, vec![unbox(Boxed::Int, e)])),
+            LitTy::Int => match e {
+                E::IntLit(i) => int(i.wrapping_neg()),
+                _ => prim(PrimOp::Neg, vec![force(e)]),
             },
-            LitTy::Double => match boxed_lit(Boxed::Double, &e) {
-                Some(E::FloatLit(f)) => box_val(Boxed::Double, float_lit(-f)),
-                _ => box_val(
-                    Boxed::Double,
-                    prim(PrimOp::FNeg, vec![unbox(Boxed::Double, e)]),
-                ),
+            LitTy::Double => match e {
+                E::FloatLit(f) => float_lit(-f),
+                _ => prim(PrimOp::FNeg, vec![force(e)]),
             },
             LitTy::Dict(d) => self.method("Num", "negate", &d, vec![e])?,
         })
@@ -1453,28 +1310,23 @@ impl Lw<'_> {
         if let Some(i) = lit.child_rule("IntLit") {
             let v = parse_int_lit(&text(i))?;
             return match self.info.lits.get(&key(lit)).cloned() {
-                Some(LitTy::Int) => Ok(box_val(Boxed::Int, int(v))),
-                Some(LitTy::Double) => Ok(box_val(Boxed::Double, float_lit(v as f64))),
-                Some(LitTy::Dict(d)) => {
-                    self.method("Num", "fromInteger", &d, vec![box_val(Boxed::Int, int(v))])
-                }
+                Some(LitTy::Int) => Ok(int(v)),
+                Some(LitTy::Double) => Ok(float_lit(v as f64)),
+                Some(LitTy::Dict(d)) => self.method("Num", "fromInteger", &d, vec![int(v)]),
                 None => Err("internal: no type for an integer literal".to_owned()),
             };
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             let v = parse_float_lit(&text(f))?;
             return match self.info.lits.get(&key(lit)).cloned() {
-                Some(LitTy::Dict(d)) => self.method(
-                    "Fractional",
-                    "fromRational",
-                    &d,
-                    vec![box_val(Boxed::Double, float_lit(v))],
-                ),
-                _ => Ok(box_val(Boxed::Double, float_lit(v))),
+                Some(LitTy::Dict(d)) => {
+                    self.method("Fractional", "fromRational", &d, vec![float_lit(v)])
+                }
+                _ => Ok(float_lit(v)),
             };
         }
         if let Some(c) = lit.child_rule("CharLit") {
-            return Ok(box_val(Boxed::Char, int(parse_hs_char(&text(c)))));
+            return Ok(int(parse_hs_char(&text(c))));
         }
         if let Some(s) = lit.child_rule("StrLit") {
             let chars = str_list(&str_lit_text(s));
@@ -2181,7 +2033,7 @@ impl Lw<'_> {
             Pat::Char(c) => {
                 let yes = k(self)?;
                 Ok(if_else(
-                    prim(PrimOp::Eq, vec![unbox(Boxed::Char, var(v)), int(*c)]),
+                    prim(PrimOp::Eq, vec![force(var(v)), int(*c)]),
                     yes,
                     fail.clone(),
                 ))
@@ -2194,29 +2046,23 @@ impl Lw<'_> {
                     .cloned()
                     .ok_or("internal: no type for a literal pattern")?;
                 let test = match (lt, *n) {
-                    (LitTy::Int, NumLit::Int(i)) => {
-                        prim(PrimOp::Eq, vec![unbox(Boxed::Int, var(v)), int(i)])
+                    (LitTy::Int, NumLit::Int(i)) => prim(PrimOp::Eq, vec![force(var(v)), int(i)]),
+                    (LitTy::Double, NumLit::Int(i)) => {
+                        prim(PrimOp::FEq, vec![force(var(v)), float_lit(i as f64)])
                     }
-                    (LitTy::Double, NumLit::Int(i)) => prim(
-                        PrimOp::FEq,
-                        vec![unbox(Boxed::Double, var(v)), float_lit(i as f64)],
-                    ),
-                    (LitTy::Double, NumLit::Float(f)) => prim(
-                        PrimOp::FEq,
-                        vec![unbox(Boxed::Double, var(v)), float_lit(f)],
-                    ),
+                    (LitTy::Double, NumLit::Float(f)) => {
+                        prim(PrimOp::FEq, vec![force(var(v)), float_lit(f)])
+                    }
                     (lt, n) => {
                         let lit = match (lt, n) {
                             (LitTy::Dict(d), NumLit::Int(i)) => {
-                                let lit = box_val(Boxed::Int, int(i));
-                                self.method("Num", "fromInteger", &d, vec![lit])?
+                                self.method("Num", "fromInteger", &d, vec![int(i)])?
                             }
                             (LitTy::Dict(d), NumLit::Float(f)) => {
-                                let lit = box_val(Boxed::Double, float_lit(f));
-                                self.method("Fractional", "fromRational", &d, vec![lit])?
+                                self.method("Fractional", "fromRational", &d, vec![float_lit(f)])?
                             }
-                            (_, NumLit::Int(i)) => box_val(Boxed::Int, int(i)),
-                            (_, NumLit::Float(f)) => box_val(Boxed::Double, float_lit(f)),
+                            (_, NumLit::Int(i)) => int(i),
+                            (_, NumLit::Float(f)) => float_lit(f),
                         };
                         force(self.method("Eq", "==", &eq, vec![var(v), lit])?)
                     }
@@ -2361,6 +2207,20 @@ impl Lw<'_> {
                 };
                 binds.push((ir, CycleMode::Blackhole, v));
             }
+            if g.funs.is_empty() && g.pats.len() == 1 {
+                let (pat, e) = s.pat_binding_parts(g.pats[0])?;
+                if let Pat::Bang(inner) = &pat
+                    && let Pat::Var(n) = &**inner
+                {
+                    let ir = s.lookup_local(n)?;
+                    let mut fvs = BTreeSet::new();
+                    collect_free_vars(&e, &BTreeSet::new(), &mut fvs);
+                    if !fvs.contains(&ir) {
+                        let b = body(s)?;
+                        return Ok(let_strict(ir, force(e), b));
+                    }
+                }
+            }
             let mut strict_vars = Vec::new();
             for (pb, names) in g.pats.iter().zip(&pat_names) {
                 let (pat, e) = s.pat_binding_parts(pb)?;
@@ -2474,7 +2334,7 @@ impl Lw<'_> {
                 self.instance_decl(idx, ib)?;
             }
         }
-        if is_entry {
+        if is_entry && g.funs.iter().any(|(n, _)| n == "main") {
             let main = self.top_sym("main");
             let run = call_closure(force(app(main, Vec::new())), vec![unit()]);
             let body = try_catch(run, "_hs_uncaught", abort_program());
