@@ -7,7 +7,7 @@
 ## 全体構成
 
 `mimoid` は外部クレート依存を持たない純粋 Rust（`Cargo.toml` の `[dependencies]` は空）のコンパイラ基盤であり、安定入力 IR 契約（バイナリ `mcore-ir v1` および `v2`）、静的リンク、最適化、およびコード生成バックエンドを提供する（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)）。
-フロントエンド側は、`peg-hs`（`grammar/Emet.hpeg`）と任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs v0.1.0-rc10` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備える（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
+フロントエンド側は、`peg-hs`（`grammar/Emet.hpeg`）と任意機能 `emet-frontend`（`src/emet/` と `src/json.rs`）による Emet フロントエンド分離構成に加え、`languages/` 配下に `libpeghs cd37a7c` を組み込んだ Emet 外 6 言語の独立コンパイラプロジェクト群を備える（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)、[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 Rust 側コアと同一コードから 7 つの第 1 級ターゲットすべてへビルドでき、ネイティブバイナリ版（`target/compiler/mimoid`）と WASI 版コンパイラ（`target/compiler/mimoid.wasm`）の両方が同一の入力とオプションを受理する。
 
 既定では `emet-frontend` 機能が有効であり、任意機能 `c-abi`（既定無効）を有効にすると [src/c_abi.rs](../src/c_abi.rs) と [include/mimoid.h](../include/mimoid.h) の `mimoid_version`、`mimoid_compile_mcore`、および `mimoid_free_result` を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
@@ -143,8 +143,9 @@ Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit stati
 
 ## `libpeghs` 組み込み 6 言語フロントエンド（`languages/`、`scripts/fetch-libpeghs.sh`、`scripts/build-languages.sh`）
 
-Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs v0.1.0-rc10`（`tett23/peg-hs`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。
-`sh scripts/fetch-libpeghs.sh` はプラットフォームに応じた `libpeghs` アーカイブを取得して `SHA256SUMS` 検証のうえキャッシュ（既定 `languages/.libpeghs/0.1.0-rc10`、または `PEG_HS_SRC` からのソースビルド）へ展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
+Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）については、ルートワークスペースから分離した `languages/common`（`mimoid-lang-common`）および言語別独立クレート `languages/{haskell,scala3,ocaml,fsharp,koka,idris2}` を置き、`libpeghs cd37a7c`（`tett23/peg-hs` リビジョン `cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582`）と内蔵 `.hpeg` 文法（`grammar/*.hpeg`）を用いて外部公式コンパイラや `peg-hs` CLI なしに `FrontendCoreModule` へ低下してコンパイルする（[ADR 0023](adr/0023-peghs-libpeghs-language-frontends.md)、[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)、[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
+`sh scripts/fetch-libpeghs.sh` はキャッシュ（既定 `languages/.libpeghs/cd37a7c` または `$HOME/.local/share/libpeghs/cd37a7c`）を再利用するか、`PEG_HS_SRC`、`ghq` ローカルクローン、または `git fetch --depth 1` で `cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582` を取得して `scripts/build-peghs.sh` でビルド・展開し、`sh scripts/build-languages.sh` が各言語ディレクトリ内の `target/release/` へ単体バイナリ `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}`（入力ソース複数指定時の `link_frontend_modules` 結合、標準出力ホストシムリンク、および `--emit auto|exe|obj|staticlib|sharedlib|mcor` 対応）を生成する。
+`languages/common/src/peghs.rs` の `parse_cst` は `PEGHS_JSON_CST` を用いて AST 解析を省略しつつ CST と構文エラーを取得する（[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 
 Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパーサーと peg-runtime が使う次の構文を読む（[ADR 0048](adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md)）。
 

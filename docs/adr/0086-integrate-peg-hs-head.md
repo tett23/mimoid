@@ -1,6 +1,6 @@
 # ADR 0086: tett23/peg-hs HEAD (cd37a7c) の組み込みとソースビルド対応
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
