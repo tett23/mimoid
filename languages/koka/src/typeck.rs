@@ -858,6 +858,9 @@ fn sccs(n: usize, edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
 /// The result of checking a file.
 pub(crate) struct Checked {
     pub plans: BTreeMap<Key, Plan>,
+    /// Binary operator nodes whose operands include a fixed-width integer (`int64`, `int32`,
+    /// `ssize_t`), which must never fall back to `ExactInt` `int_op` (ADR 0090).
+    pub fixed_int_ops: BTreeSet<Key>,
     /// The symbol, the type and the visibility of each top-level function.
     pub schemes: Vec<(String, Ty, bool)>,
 }
@@ -871,6 +874,7 @@ struct Checker<'a> {
     effect_ops: BTreeSet<String>,
     s: Subst,
     plans: BTreeMap<Key, Plan>,
+    fixed_int_ops: BTreeSet<Key>,
     error: Option<String>,
     /// Check the bodies of the declared functions too (only the types are wanted otherwise).
     bodies: bool,
@@ -1024,6 +1028,7 @@ pub(crate) fn check_with(
         effect_ops,
         s: Subst::new(),
         plans: BTreeMap::new(),
+        fixed_int_ops: BTreeSet::new(),
         error: None,
         bodies,
         quiet: false,
@@ -1049,7 +1054,11 @@ pub(crate) fn check_with(
                 .map(|t| (f.sym.clone(), t.clone(), f.public))
         })
         .collect();
-    Ok(Checked { plans, schemes })
+    Ok(Checked {
+        plans,
+        fixed_int_ops: ck.fixed_int_ops,
+        schemes,
+    })
 }
 
 /// The hidden names that carry the types of the functions of a file to the other inputs.
@@ -2604,12 +2613,16 @@ impl<'a> Checker<'a> {
     fn binary(&mut self, node: &CstNode, op: &str, l: Ty, r: Ty, env: &Env) -> Ty {
         let builtin = |t: &Ty| match t {
             Ty::Con(c) => {
-                matches!(c.as_str(), "int" | "float64" | "bool" | "char")
+                matches!(c.as_str(), "int" | "float64" | "bool" | "char" | "ssize_t")
                     || (c == "string" && op == "++")
             }
             _ => false,
         };
+        let is_fixed_int = |t: &Ty| matches!(t.spine().0, Ty::Con(c) if matches!(c.as_str(), "int64" | "int32" | "ssize_t"));
         let (la, ra) = (self.s.apply(&l), self.s.apply(&r));
+        if is_fixed_int(&la) || is_fixed_int(&ra) {
+            self.fixed_int_ops.insert(key(node));
+        }
         let overloadable = !matches!(op, "&&" | "||" | ":=");
         if overloadable {
             let name = format!("({op})");
@@ -2654,7 +2667,7 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
-        let raw = |t: &Ty| matches!(t.spine().0, Ty::Con(c) if matches!(c.as_str(), "float64" | "bool" | "char" | "string"));
+        let raw = |t: &Ty| matches!(t.spine().0, Ty::Con(c) if matches!(c.as_str(), "float64" | "bool" | "char" | "string" | "ssize_t"));
         if raw(&la) || raw(&ra) {
             self.plans.insert(key(node), Plan::RawOp);
         }

@@ -481,7 +481,12 @@ pub fn compile_source(
         has_main,
     });
     let checked = typeck::check(cst, &scope, false)?;
-    let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+    let mut ctx = LowerCtx::new(
+        scope,
+        fresh,
+        Rc::new(checked.plans),
+        Rc::new(checked.fixed_int_ops),
+    );
     ctx.lower_program(cst, is_entry)?;
     Ok(make_module("koka", ctx.ctors, ctx.funcs))
 }
@@ -512,6 +517,7 @@ struct TypedExpr {
     is_array: bool,
     is_str: bool,
     elem_float: bool,
+    is_fixed_int: bool,
 }
 
 impl TypedExpr {
@@ -522,6 +528,7 @@ impl TypedExpr {
             is_array: false,
             is_str: false,
             elem_float: false,
+            is_fixed_int: false,
         }
     }
 
@@ -532,6 +539,7 @@ impl TypedExpr {
             is_array: false,
             is_str: false,
             elem_float: false,
+            is_fixed_int: false,
         }
     }
 
@@ -542,6 +550,7 @@ impl TypedExpr {
             is_array: false,
             is_str: true,
             elem_float: false,
+            is_fixed_int: false,
         }
     }
 }
@@ -630,6 +639,7 @@ struct SubCtx {
     tester_helpers: BTreeMap<String, String>,
     scope: Rc<Scope>,
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
 }
 
 impl SubCtx {
@@ -643,8 +653,10 @@ impl SubCtx {
             mod_fns: self.mod_fns,
             float_elem_vars: self.float_elem_vars,
             tester_helpers: self.tester_helpers,
+            cctx_emitted: false,
             scope: self.scope,
             plans: self.plans,
+            fixed_int_ops: self.fixed_int_ops,
             entry_target: None,
         }
     }
@@ -680,14 +692,21 @@ struct LowerCtx {
     mod_fns: BTreeMap<String, (String, bool)>,
     float_elem_vars: BTreeSet<String>,
     tester_helpers: BTreeMap<String, String>,
+    cctx_emitted: bool,
     scope: Rc<Scope>,
     /// The overloads and implicit arguments the type checker selected (ADR 0061).
     plans: Rc<BTreeMap<typeck::Key, Plan>>,
+    fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
     entry_target: Option<String>,
 }
 
 impl LowerCtx {
-    fn new(scope: Rc<Scope>, fresh: Fresh, plans: Rc<BTreeMap<typeck::Key, Plan>>) -> Self {
+    fn new(
+        scope: Rc<Scope>,
+        fresh: Fresh,
+        plans: Rc<BTreeMap<typeck::Key, Plan>>,
+        fixed_int_ops: Rc<BTreeSet<typeck::Key>>,
+    ) -> Self {
         let mut ctors = CtorRegistry::new();
         ctors.register_fixed("Nil", TAG_NIL, 0);
         ctors.register_fixed("Cons", TAG_CONS, 2);
@@ -706,8 +725,10 @@ impl LowerCtx {
             mod_fns: BTreeMap::new(),
             float_elem_vars: BTreeSet::new(),
             tester_helpers: BTreeMap::new(),
+            cctx_emitted: false,
             scope,
             plans,
+            fixed_int_ops,
             entry_target: None,
         }
     }
@@ -723,6 +744,7 @@ impl LowerCtx {
             tester_helpers: self.tester_helpers.clone(),
             scope: self.scope.clone(),
             plans: self.plans.clone(),
+            fixed_int_ops: self.fixed_int_ops.clone(),
         }
     }
 
@@ -1068,6 +1090,13 @@ impl LowerCtx {
                 let Some(build) = externs::lookup(&full) else {
                     return Err(unsupported_extern(ed, &d.raw));
                 };
+                if full.starts_with("std/core/types/")
+                    && full.contains("cctx")
+                    && !self.cctx_emitted
+                {
+                    self.cctx_emitted = true;
+                    self.funcs.extend(externs::cctx_helpers());
+                }
                 let params: Vec<String> = (0..extern_arity(ed))
                     .map(|i| self.fresh.fresh(&format!("_e{i}")))
                     .collect();
@@ -1924,6 +1953,7 @@ impl LowerCtx {
                     is_array: et.is_array || else_t.is_array,
                     is_str: et.is_str || else_t.is_str,
                     elem_float: et.elem_float || else_t.elem_float,
+                    is_fixed_int: et.is_fixed_int || else_t.is_fixed_int,
                 };
             }
             return Ok(TypedExpr {
@@ -1932,6 +1962,7 @@ impl LowerCtx {
                 is_array: then_t.is_array || else_t.is_array,
                 is_str: then_t.is_str || else_t.is_str,
                 elem_float: then_t.elem_float || else_t.elem_float,
+                is_fixed_int: then_t.is_fixed_int || else_t.is_fixed_int,
             });
         }
 
@@ -2065,6 +2096,18 @@ impl LowerCtx {
             }
             Some(Plan::RawOp) => combine_koka_op(l, op, r),
             _ if l.is_float || r.is_float => combine_koka_op(l, op, r),
+            _ if l.is_fixed_int
+                || r.is_fixed_int
+                || self.fixed_int_ops.contains(&typeck::key(node)) =>
+            {
+                err.get_or_insert_with(|| {
+                    format!(
+                        "{}:{}: missing plan for fixed-width integer operator `{op}`",
+                        node.span.start.line, node.span.start.column
+                    )
+                });
+                l
+            }
             _ => {
                 let name = match op {
                     "+" => "int-add",
@@ -2253,6 +2296,7 @@ impl LowerCtx {
                             is_array: false,
                             is_str: false,
                             elem_float: false,
+                            is_fixed_int: false,
                         };
                     }
                 }
@@ -2415,6 +2459,7 @@ impl LowerCtx {
                         is_array: false,
                         is_str: false,
                         elem_float: false,
+                        is_fixed_int: false,
                     }
                 }
                 _ => TypedExpr::scalar(call_clo(self.eval_binding(b).expr, arg_exprs(args))),
@@ -2439,6 +2484,7 @@ impl LowerCtx {
                     is_array: false,
                     is_str: false,
                     elem_float: false,
+                    is_fixed_int: false,
                 }
             }
             Resolved::Local(b) => {
@@ -2453,6 +2499,7 @@ impl LowerCtx {
                     is_array: false,
                     is_str: false,
                     elem_float: false,
+                    is_fixed_int: false,
                 }
             }
             Resolved::Ctor { sym, tag, .. } => {
@@ -2672,6 +2719,7 @@ impl LowerCtx {
                         is_array: false,
                         is_str: false,
                         elem_float: false,
+                        is_fixed_int: false,
                     })
                 }
                 // A builtin function is matched only where it is called.
@@ -2693,6 +2741,7 @@ impl LowerCtx {
                 is_array: *is_array,
                 is_str: false,
                 elem_float: self.float_elem_vars.contains(v),
+                is_fixed_int: false,
             },
             Binding::MutCell {
                 cell,
@@ -2704,6 +2753,7 @@ impl LowerCtx {
                 is_array: *is_array,
                 is_str: false,
                 elem_float: self.float_elem_vars.contains(cell),
+                is_fixed_int: false,
             },
             Binding::LocalFn {
                 sym,
@@ -2717,6 +2767,7 @@ impl LowerCtx {
                         is_array: false,
                         is_str: false,
                         elem_float: false,
+                        is_fixed_int: false,
                     }
                 } else {
                     TypedExpr::scalar(mimoid_lang_common::ir::closure(
@@ -2985,6 +3036,7 @@ fn typed_by(expr: FrontendExpr, ret: &Ty, fallback_float: bool) -> TypedExpr {
         is_array: is_vector,
         is_str: con(ret, "string"),
         elem_float: is_vector && con(args[0], "float64"),
+        is_fixed_int: matches!(head, Ty::Con(c) if matches!(c.as_str(), "int64" | "int32" | "ssize_t")),
     }
 }
 
@@ -3022,6 +3074,7 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 is_array: false,
                 is_str: false,
                 elem_float: false,
+                is_fixed_int: l.is_fixed_int || r.is_fixed_int,
             }
         }
         "%" if !(l.is_float || r.is_float) => int_op("(%)", l.expr, r.expr),
@@ -3864,7 +3917,12 @@ pub fn compile_library(
                 let checked = typeck::check(&m.cst, &scope, true)?;
                 let fresh =
                     Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
-                let mut ctx = LowerCtx::new(scope, fresh, Rc::new(checked.plans));
+                let mut ctx = LowerCtx::new(
+                    scope,
+                    fresh,
+                    Rc::new(checked.plans),
+                    Rc::new(checked.fixed_int_ops),
+                );
                 ctx.register_program(&m.cst);
                 v.insert(LibState { module: m, ctx })
             }
@@ -4052,5 +4110,59 @@ fn total_result(tr: Option<&CstNode>) -> bool {
         [_] => true,
         [eff, _] => eff.collect_text().trim() == "total",
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimoid_lang_common::peghs::{Pos, Span};
+
+    #[test]
+    fn combine_op_rejects_fixed_int_without_plan() {
+        let scope = Rc::new(Scope {
+            module: ModulePath::from_dotted("main"),
+            env: Default::default(),
+            imports: Vec::new(),
+            externs: Rc::new(BTreeMap::new()),
+            impure: Rc::new(BTreeMap::new()),
+            has_main: false,
+        });
+        let mut ctx = LowerCtx::new(
+            scope,
+            Fresh::with_prefix("test"),
+            Rc::new(BTreeMap::new()),
+            Rc::new(BTreeSet::new()),
+        );
+        let node = CstNode {
+            kind: "OpExpr".to_owned(),
+            label: None,
+            span: Span {
+                start: Pos {
+                    line: 3,
+                    column: 7,
+                    offset: 0,
+                },
+                end: Pos {
+                    line: 3,
+                    column: 9,
+                    offset: 2,
+                },
+            },
+            is_token: false,
+            text: String::new(),
+            children: Vec::new(),
+        };
+        let mut l = TypedExpr::scalar(int(1));
+        l.is_fixed_int = true;
+        let mut r = TypedExpr::scalar(int(2));
+        r.is_fixed_int = true;
+        let mut err = None;
+        let _ = ctx.combine_op(&node, "==", l, r, &BTreeMap::new(), &mut err);
+        let msg = err.expect("fixed-width integer op without Plan must error");
+        assert!(
+            msg.contains("missing plan for fixed-width integer operator `==`"),
+            "unexpected error: {msg}"
+        );
     }
 }
