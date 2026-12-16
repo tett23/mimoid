@@ -1,6 +1,6 @@
 # ADR 0090: Koka のユーザー定義 `extern` 境界、`cctx` と固定幅整数比較、および高階引数推論の残課題
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
