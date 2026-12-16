@@ -226,6 +226,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `pub import` は持ち込んだモジュールの公開の名前を再び公開し、その名前は [ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の多重定義の候補になる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
 `struct` は頭を大文字にした名前の構築子（`yield-context` は `YieldContext`）を定義し、構築子が一つの型の名前の付いたフィールドは `<型>/<フィールド>` の取り出しの関数になる。
+複数の構築子を持つ `type` では、同じ名前の明示定義が無ければ各構築子に判定関数 `is-<先頭小文字化名>`（`Nil` に `is-nil` など）を自動生成する（[ADR 0078](adr/0078-koka-constructor-tester-predicates.md)）。
 `std/core/types` のリスト、`maybe`、組の構築子は、組み込みの構築子のタグを使う。
 
 埋め込んだソースの `extern` は、修飾した Koka の名前（`std/core/int/int-add`）で `languages/koka/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。

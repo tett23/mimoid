@@ -131,6 +131,14 @@ struct TopFn<'a> {
 /// The top-level definitions of a file that the checker types (ADR 0058, ADR 0061).
 fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
     let mut accs = accessors(root).into_iter();
+    let testers: BTreeMap<String, (Ty, bool)> = ctor_decls(root)
+        .into_iter()
+        .filter(|c| !c.single)
+        .map(|c| {
+            let owner = ctor_result(&c);
+            (c.name, (owner, c.public && c.type_pub))
+        })
+        .collect();
     let public_of = |n: &CstNode| is_pub_decl(n);
     let mut fns = Vec::new();
     // The `PureDecl` of each function and `val`, for its visibility.
@@ -198,6 +206,21 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     body: None,
                     declared: Some(fun_ty(vec![acc.owner], acc.field)),
                     public: acc.public,
+                }
+            }
+            DefKind::Tester { ctor } => {
+                let Some((owner, public)) = testers.get(&ctor).cloned() else {
+                    continue;
+                };
+                TopFn {
+                    raw: d.raw,
+                    sym: d.sym,
+                    params: Vec::new(),
+                    result: None,
+                    params_node: None,
+                    body: None,
+                    declared: Some(fun_ty(vec![owner], Ty::con("bool"))),
+                    public,
                 }
             }
         };

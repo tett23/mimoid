@@ -206,6 +206,18 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
             }
         }
     }
+    drop(func);
+    for c in ctor_decls(root).iter().filter(|c| !c.single) {
+        let tname = tester_name(&c.name);
+        if !syms.contains(&tname) {
+            out.push(ExportedName {
+                symbol: syms.sym(module, &tname).1,
+                name: tname,
+                kind: NameKind::Function { arity: 1 },
+                public: c.public && c.type_pub,
+            });
+        }
+    }
     for c in ctor_decls(root) {
         let (symbol, tag) = ctor_symbol(module, &c.name);
         for name in std::iter::once(&c.name).chain(&c.alias) {
@@ -899,11 +911,14 @@ impl LowerCtx {
                     self.lower_defaults(fd, &d.sym)?;
                 }
                 DefKind::Val(vd) => self.lower_top_val(vd, &d.sym)?,
-                DefKind::Accessor { .. } | DefKind::Extern(_) => {}
+                DefKind::Accessor { .. } | DefKind::Tester { .. } | DefKind::Extern(_) => {}
             }
         }
         for d in top_defs(root, &module) {
-            if let DefKind::Accessor { .. } = d.kind {
+            if matches!(
+                d.kind,
+                DefKind::Accessor { .. } | DefKind::Tester { .. }
+            ) {
                 self.lower_def(&d, &d.sym)?;
             }
         }
@@ -1038,6 +1053,27 @@ impl LowerCtx {
                         body: var(&binds[*field]),
                     }],
                     None,
+                );
+                self.funcs.push(simple_fn(sym, true, vec![x], body));
+                Ok(())
+            }
+            DefKind::Tester { ctor } => {
+                let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
+                    return Ok(());
+                };
+                let x = self.fresh.fresh("_rec");
+                let binds: Vec<String> = (0..arity)
+                    .map(|i| self.fresh.fresh(&format!("_f{i}")))
+                    .collect();
+                let body = case_expr(
+                    var(&x),
+                    vec![FrontendAlt {
+                        tag,
+                        ctor_name: csym,
+                        bindings: binds,
+                        body: FrontendExpr::BoolLit(true),
+                    }],
+                    Some(FrontendExpr::BoolLit(false)),
                 );
                 self.funcs.push(simple_fn(sym, true, vec![x], body));
                 Ok(())
@@ -3258,6 +3294,11 @@ pub(crate) fn default_symbol(sym: &str, p: usize) -> String {
 pub(crate) struct SymGen(BTreeMap<String, usize>);
 
 impl SymGen {
+    /// Whether `raw` already has a top-level definition recorded in this module.
+    pub(crate) fn contains(&self, raw: &str) -> bool {
+        self.0.contains_key(raw)
+    }
+
     /// The key (`name` or `name@k`) and the symbol of the next definition of `raw`.
     pub(crate) fn sym(&mut self, module: &ModulePath, raw: &str) -> (String, String) {
         let n = self.0.entry(raw.to_owned()).or_insert(0);
@@ -3282,6 +3323,8 @@ pub(crate) enum DefKind<'a> {
     Extern(&'a CstNode),
     /// The accessor of field `field` of constructor `ctor`.
     Accessor { ctor: String, field: usize },
+    /// Auto-generated predicate `is-<ctor>` of constructor `ctor` (ADR 0078).
+    Tester { ctor: String },
 }
 
 /// A top-level function, `val`, `extern` or field accessor of a file.
@@ -3367,6 +3410,38 @@ pub(crate) fn top_defs<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopDef
             }
         }
     }
+    drop(push);
+    for c in ctor_decls(root).iter().filter(|c| !c.single) {
+        let tname = tester_name(&c.name);
+        if !syms.contains(&tname) {
+            let (key, sym) = syms.sym(module, &tname);
+            out.push(TopDef {
+                raw: tname,
+                key,
+                sym,
+                kind: DefKind::Tester {
+                    ctor: c.name.clone(),
+                },
+                annot: "bool".to_owned(),
+            });
+        }
+    }
+    out
+}
+
+/// Auto-generated predicate name `is-<to_var_name(ctor)>` (Koka `synTester`, ADR 0078).
+fn tester_name(ctor_name: &str) -> String {
+    let mut out = String::from("is-");
+    let mut chars = ctor_name.chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_ascii_uppercase() {
+            out.push(c.to_ascii_lowercase());
+            chars.next();
+        } else {
+            break;
+        }
+    }
+    out.extend(chars);
     out
 }
 
@@ -3787,7 +3862,7 @@ pub(crate) fn val_is_pure(vd: &CstNode, defs: &[TopDef<'_>], seen: &mut BTreeSet
                     })
                 })),
                 DefKind::Val(v) => !seen.insert(d.sym.clone()) || val_is_pure(v, defs, seen),
-                DefKind::Accessor { .. } => true,
+                DefKind::Accessor { .. } | DefKind::Tester { .. } => true,
             })
     })
 }

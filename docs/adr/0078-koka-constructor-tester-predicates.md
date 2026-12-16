@@ -1,6 +1,6 @@
 # ADR 0078: Koka のデータ構築子判定関数（`is-<ctor>`）の自動生成
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
