@@ -92,7 +92,13 @@ pub(super) fn inst_defs_uses(
         SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }
-        | SsaInst::Copy { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        | SsaInst::Copy { dst, src: arg }
+        | SsaInst::UnboxInt { dst, src: arg }
+        | SsaInst::UnboxF64 { dst, src: arg }
+        | SsaInst::DecodeBits { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::BoxInt { dst, src: arg } | SsaInst::BoxF64 { dst, src: arg } => {
+            (Some(*dst), vec![*arg], Vec::new(), true)
+        }
         SsaInst::ExcCheck { dst } | SsaInst::ExcTake { dst } => {
             (Some(*dst), Vec::new(), Vec::new(), false)
         }

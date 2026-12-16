@@ -1168,3 +1168,34 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         assert_program_prints(&inputs, "13\n");
     }
 }
+
+#[test]
+fn adr0053_a2_int_list_and_map() {
+    assert_program_prints(
+        &[(
+            "Main.idr",
+            r#"module Main
+
+assocFind : String -> List (String, Int) -> Maybe Int
+assocFind _ [] = Nothing
+assocFind k ((k0, v) :: rest) = if k == k0 then Just v else assocFind k rest
+
+main : IO ()
+main = do
+  let a : Int = 9223372036854775807
+  let b : Int = -9223372036854775807
+  let c : Int = 34359738376
+  let xs : List Int = [a, b, c]
+  let m : List (String, Int) = [("a", a), ("b", b), ("c", c)]
+  case xs of
+    [x0, x1, x2] =>
+      case (assocFind "a" m, assocFind "b" m, assocFind "c" m) of
+        (Just va, Just vb, Just vc) =>
+          putStrLn (show x0 ++ " " ++ show x1 ++ " " ++ show x2 ++ " " ++ show va ++ " " ++ show vb ++ " " ++ show vc)
+        _ => putStrLn "bad"
+    _ => putStrLn "bad"
+"#,
+        )],
+        "9223372036854775807 -9223372036854775807 34359738376 9223372036854775807 -9223372036854775807 34359738376\n",
+    );
+}

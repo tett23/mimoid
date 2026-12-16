@@ -2114,7 +2114,16 @@ fn check_expr_bigint_bounds(root: &FrontendExpr) -> Result<(), String> {
 }
 
 fn expr_has_bigint_lit(root: &FrontendExpr) -> bool {
-    expr_any(root, &|e| matches!(e, FrontendExpr::BigIntLit { .. }))
+    expr_any(root, &|e| {
+        matches!(
+            e,
+            FrontendExpr::BigIntLit { .. }
+                | FrontendExpr::Prim {
+                    op: PrimOp::ExactIsSmall | PrimOp::ExactSmallVal | PrimOp::ExactFromSmall,
+                    ..
+                }
+        )
+    })
 }
 
 fn expr_has_letrec(root: &FrontendExpr) -> bool {
@@ -2136,7 +2145,7 @@ fn expr_has_ext_v2(root: &FrontendExpr) -> bool {
 fn expr_has_mut_exc_v2(root: &FrontendExpr) -> bool {
     expr_any(root, &|e| match e {
         FrontendExpr::While { .. } | FrontendExpr::Throw(_) | FrontendExpr::TryCatch { .. } => true,
-        FrontendExpr::Prim { op, .. } => prim_op_tag(*op) >= 48,
+        FrontendExpr::Prim { op, .. } => (48..=58).contains(&prim_op_tag(*op)),
         _ => false,
     })
 }
@@ -2364,6 +2373,9 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         PrimOp::BytesLen => 56,
         PrimOp::BytesGet => 57,
         PrimOp::BytesSet => 58,
+        PrimOp::ExactIsSmall => 59,
+        PrimOp::ExactSmallVal => 60,
+        PrimOp::ExactFromSmall => 61,
     }
 }
 
@@ -2432,6 +2444,12 @@ fn decode_prim_op(tag: u8, version: u16) -> Result<PrimOp, String> {
             56 => Ok(PrimOp::BytesLen),
             57 => Ok(PrimOp::BytesGet),
             58 => Ok(PrimOp::BytesSet),
+            _ => unreachable!(),
+        },
+        59..=61 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
+            59 => Ok(PrimOp::ExactIsSmall),
+            60 => Ok(PrimOp::ExactSmallVal),
+            61 => Ok(PrimOp::ExactFromSmall),
             _ => unreachable!(),
         },
         _ => Err(format!("invalid PrimOp tag {tag}")),

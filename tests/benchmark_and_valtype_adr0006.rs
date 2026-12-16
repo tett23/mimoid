@@ -374,13 +374,13 @@ fn adr0006_i2_mssa_vreg_types_and_inst_rules() {
         .find(|f| f.name == "head_or_zero")
         .expect("head_or_zero");
     assert_eq!(head_fn.vreg_types[head_fn.params[0]], ValType::HeapPtr);
-    // Verify LoadField for ICons fields: index 0 (Int -> Scalar) survives DCE,
-    // and index 1 (IList -> HeapPtr) is inferred before DCE removes unused bindings.
+    // Under ADR 0053, constructor fields hold uniform values (`ValType::Unknown`),
+    // so LoadField yields `ValType::Unknown`.
     let mut saw_field0 = false;
     for bb in &head_fn.blocks {
         for inst in &bb.insts {
             if let SsaInst::LoadField { dst, index: 0, .. } = inst {
-                assert_eq!(head_fn.vreg_types[*dst], ValType::Scalar);
+                assert_eq!(head_fn.vreg_types[*dst], ValType::Unknown);
                 saw_field0 = true;
             }
         }
@@ -395,7 +395,7 @@ fn adr0006_i2_mssa_vreg_types_and_inst_rules() {
     for bb in &head_noopt.blocks {
         for inst in &bb.insts {
             if let SsaInst::LoadField { dst, index: 1, .. } = inst {
-                assert_eq!(head_noopt.vreg_types[*dst], ValType::HeapPtr);
+                assert_eq!(head_noopt.vreg_types[*dst], ValType::Unknown);
                 saw_field1 = true;
             }
         }

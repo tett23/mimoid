@@ -12,9 +12,10 @@ use super::{
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BYTEARRAY,
-    TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
+    BlockId, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
+    TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
+    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    THUNK_STATE_UNFORCED, VReg,
 };
 use crate::sym::SymTable;
 use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -202,6 +203,18 @@ impl ArmAsm {
             self.mov_imm64(T6, u64::from(bytes));
             // sub sp, sp, x15 (extended reg)
             self.emit(0xCB20_63FF | (u32::from(T6) << 16));
+        }
+    }
+
+    fn add_sp_imm(&mut self, bytes: u32) {
+        if bytes == 0 {
+            return;
+        }
+        if bytes <= 0xFFF {
+            self.emit(0x9100_03FF | (bytes << 10));
+        } else {
+            self.mov_imm64(T6, u64::from(bytes));
+            self.emit(0x8B20_63FF | (u32::from(T6) << 16));
         }
     }
 
@@ -961,16 +974,6 @@ where
     asm.mov_imm64(T0, 7);
     asm.and_reg(T1, 0, T0);
     asm.cbnz_label(T1, dup_done);
-    if has_thunks || has_mut_ops {
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.ldr_base(T1, T0, DATA_OFF_HEAP_MIN);
-        asm.cbz_label(T1, dup_done);
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Cc, dup_done);
-        asm.ldr_base(T2, T0, DATA_OFF_HEAP_MAX);
-        asm.cmp_reg(0, T2);
-        asm.b_cond_label(Cond::Hi, dup_done);
-    }
     asm.ldrsw_base(T0, 0, 0);
     asm.cmp_imm12(T0, 0);
     asm.b_cond_label(Cond::Le, dup_done);
@@ -990,16 +993,6 @@ where
     asm.mov_imm64(T0, 7);
     asm.and_reg(T1, 0, T0);
     asm.cbnz_label(T1, drop_done);
-    if has_thunks || has_mut_ops {
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.ldr_base(T1, T0, DATA_OFF_HEAP_MIN);
-        asm.cbz_label(T1, drop_done);
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Cc, drop_done);
-        asm.ldr_base(T2, T0, DATA_OFF_HEAP_MAX);
-        asm.cmp_reg(0, T2);
-        asm.b_cond_label(Cond::Hi, drop_done);
-    }
     asm.ldrsw_base(T0, 0, 0);
     asm.cmp_imm12(T0, 0);
     asm.b_cond_label(Cond::Le, drop_done);
@@ -1333,18 +1326,11 @@ where
             is_global: false,
         });
         let force_ret_orig = asm.new_label();
-        asm.cbz_label(0, force_ret_orig);
+        asm.cmp_imm12(0, 0xFFF);
+        asm.b_cond_label(Cond::Le, force_ret_orig);
         asm.mov_imm64(T0, 7);
         asm.and_reg(T1, 0, T0);
         asm.cbnz_label(T1, force_ret_orig);
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.ldr_base(T1, T0, DATA_OFF_HEAP_MIN);
-        asm.cbz_label(T1, force_ret_orig);
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Cc, force_ret_orig);
-        asm.ldr_base(T2, T0, DATA_OFF_HEAP_MAX);
-        asm.cmp_reg(0, T2);
-        asm.b_cond_label(Cond::Hi, force_ret_orig);
         asm.ldrw_base(T1, 0, 4);
         asm.mov_imm64(T2, u64::from(TAG_THUNK));
         asm.cmp_reg(T1, T2);
@@ -1369,6 +1355,7 @@ where
         asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
         let do_eval = asm.new_label();
         asm.b_cond_label(Cond::Ne, do_eval);
+        asm.adrp_add(T0, RelocTarget::Data(0));
         asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
         asm.str_base(T2, T0, DATA_OFF_ERR);
         if opts.limits.trap_mode == TrapMode::WasmTrap {
@@ -1431,18 +1418,11 @@ where
         }
         // If evaluation returned another thunk, force it to WHNF before caching.
         let cache_res = asm.new_label();
-        asm.cbz_label(20, cache_res);
+        asm.cmp_imm12(20, 0xFFF);
+        asm.b_cond_label(Cond::Le, cache_res);
         asm.mov_imm64(T0, 7);
         asm.and_reg(T1, 20, T0);
         asm.cbnz_label(T1, cache_res);
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.ldr_base(T1, T0, DATA_OFF_HEAP_MIN);
-        asm.cbz_label(T1, cache_res);
-        asm.cmp_reg(20, T1);
-        asm.b_cond_label(Cond::Cc, cache_res);
-        asm.ldr_base(T2, T0, DATA_OFF_HEAP_MAX);
-        asm.cmp_reg(20, T2);
-        asm.b_cond_label(Cond::Hi, cache_res);
         asm.ldrw_base(T1, 20, 4);
         asm.mov_imm64(T2, u64::from(TAG_THUNK));
         asm.cmp_reg(T1, T2);
@@ -1525,6 +1505,8 @@ where
     asm.strw_base(T0, 0, 4);
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 8);
+    asm.mov_imm64(T0, 0);
+    asm.strw_base(T0, 0, 12);
     asm.ldr_sp_off(T0, 0);
     asm.str_base(T0, 0, 16);
     asm.ldp_fp_lr_post();
@@ -1672,6 +1654,33 @@ where
     asm.ldr_sp_off(T1, 0); // a
     asm.cmp_reg(T0, T1);
     asm.b_cond_label(Cond::Lt, rg_done);
+    // Box cur into [sp + 24]: if ((cur << 1) >> 1) == cur -> (cur << 1) | 1 else alloc TAG_BOXED_I64
+    asm.lsl_imm(T1, T0, 1);
+    asm.asr_imm(T2, T1, 1);
+    asm.cmp_reg(T2, T0);
+    let rg_box_alloc = asm.new_label();
+    let rg_box_ready = asm.new_label();
+    asm.b_cond_label(Cond::Ne, rg_box_alloc);
+    asm.mov_imm64(T2, 1);
+    asm.orr_reg(T1, T1, T2);
+    asm.str_sp_off(T1, 24);
+    asm.b_label(rg_box_ready);
+    asm.bind(rg_box_alloc);
+    asm.mov_imm64(0, 24);
+    asm.bl_sym("__mimoid_alloc");
+    asm.cbz_label(0, rg_alloc_fail);
+    asm.mov_imm64(T0, 1);
+    asm.strw_base(T0, 0, 0);
+    asm.mov_imm64(T0, u64::from(TAG_BOXED_I64));
+    asm.strw_base(T0, 0, 4);
+    asm.mov_imm64(T0, 1);
+    asm.strw_base(T0, 0, 8);
+    asm.mov_imm64(T0, 0);
+    asm.strw_base(T0, 0, 12);
+    asm.ldr_sp_off(T1, 8);
+    asm.str_base(T1, 0, 16);
+    asm.str_sp_off(0, 24);
+    asm.bind(rg_box_ready);
     asm.mov_imm64(0, 32);
     asm.bl_sym("__mimoid_alloc");
     asm.cbz_label(0, rg_alloc_fail);
@@ -1680,11 +1689,12 @@ where
     asm.strw_base(T0, 0, 4);
     asm.mov_imm64(T0, 2);
     asm.strw_base(T0, 0, 8);
-    asm.ldr_sp_off(T1, 8);
+    asm.ldr_sp_off(T1, 24);
     asm.str_base(T1, 0, 16);
     asm.ldr_sp_off(T2, 16);
     asm.str_base(T2, 0, 24);
     asm.str_sp_off(0, 16);
+    asm.ldr_sp_off(T1, 8);
     asm.mov_imm64(T3, 1);
     asm.sub_reg(T1, T1, T3);
     asm.str_sp_off(T1, 8);
@@ -3738,20 +3748,18 @@ where
             store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::UnOp { dst, op, arg } => {
-            if func.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
-                || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
+            if matches!(op, PrimOp::Neg)
+                && (func.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                    || func.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
             {
-                if matches!(op, PrimOp::Neg) {
-                    let ra = load_loc(asm, loc_of(*arg), 0, slot_off);
-                    if ra != 0 {
-                        asm.mov_reg(0, ra);
-                    }
-                    asm.bl_sym("__mimoid_exact_neg");
-                    emit_err_check(asm);
-                    store_loc(asm, loc_of(*dst), 0, slot_off);
-                    return Ok(());
+                let ra = load_loc(asm, loc_of(*arg), 0, slot_off);
+                if ra != 0 {
+                    asm.mov_reg(0, ra);
                 }
-                return Err(LowerError::new("invalid unary op"));
+                asm.bl_sym("__mimoid_exact_neg");
+                emit_err_check(asm);
+                store_loc(asm, loc_of(*dst), 0, slot_off);
+                return Ok(());
             }
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
@@ -3821,6 +3829,18 @@ where
                     emit_err_check(asm);
                     store_loc(asm, dl, 0, slot_off);
                     return Ok(());
+                }
+                PrimOp::ExactIsSmall => {
+                    asm.mov_imm64(T1, 1);
+                    asm.and_reg(rd, ra, T1);
+                }
+                PrimOp::ExactSmallVal => {
+                    asm.asr_imm(rd, ra, 1);
+                }
+                PrimOp::ExactFromSmall => {
+                    asm.lsl_imm(rd, ra, 1);
+                    asm.mov_imm64(T1, 1);
+                    asm.orr_reg(rd, rd, T1);
                 }
                 _ => return Err(LowerError::new("invalid unary op")),
             }
@@ -4344,7 +4364,7 @@ where
         SsaInst::AllocThunk {
             dst,
             closure,
-            result_traced,
+            result_traced: _,
         } => {
             asm.mov_imm64(0, 32);
             asm.bl_sym("__mimoid_alloc");
@@ -4361,13 +4381,18 @@ where
             asm.strw_base(T0, 0, 12);
             let rclo = load_loc(asm, loc_of(*closure), T0, slot_off);
             asm.str_base(rclo, 0, 16);
-            asm.mov_imm64(T0, if *result_traced { 2 } else { 0 });
+            asm.mov_imm64(T0, 2);
             asm.str_base(T0, 0, 24);
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::Force { dst, src } => {
             let dl = loc_of(*dst);
-            if func.vreg_types.get(*src).copied() == Some(ValType::Scalar) {
+            if !func
+                .vreg_types
+                .get(*src)
+                .copied()
+                .is_none_or(ValType::may_be_heap_ptr)
+            {
                 let rs = load_loc(asm, loc_of(*src), T0, slot_off);
                 let rd = dst_loc_reg(dl, T0);
                 if rd != rs {
@@ -4682,6 +4707,142 @@ where
                     }
                 }
             }
+        }
+        SsaInst::BoxInt { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.lsl_imm(T1, rs, 1);
+            asm.asr_imm(T2, T1, 1);
+            asm.cmp_reg(T2, rs);
+            let slow = asm.new_label();
+            let done = asm.new_label();
+            asm.b_cond_label(Cond::Ne, slow);
+            asm.mov_imm64(T2, 1);
+            asm.orr_reg(rd, T1, T2);
+            asm.b_label(done);
+            asm.bind(slow);
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(rs, 0);
+            asm.mov_imm64(0, 24);
+            asm.bl_sym("__mimoid_alloc");
+            asm.ldr_sp_off(T1, 0);
+            asm.add_sp_imm(16);
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
+            asm.mov_imm64(T2, 1);
+            asm.strw_base(T2, 0, 0);
+            asm.mov_imm64(T2, u64::from(TAG_BOXED_I64));
+            asm.strw_base(T2, 0, 4);
+            asm.mov_imm64(T2, 1);
+            asm.strw_base(T2, 0, 8);
+            asm.mov_imm64(T2, 0);
+            asm.strw_base(T2, 0, 12);
+            asm.str_base(T1, 0, 16);
+            if rd != 0 {
+                asm.mov_reg(rd, 0);
+            }
+            asm.bind(done);
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::BoxF64 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(rs, 0);
+            asm.mov_imm64(0, 24);
+            asm.bl_sym("__mimoid_alloc");
+            asm.ldr_sp_off(T1, 0);
+            asm.add_sp_imm(16);
+            if let Some(bail) = bail_label {
+                asm.cbz_label(0, bail);
+            }
+            asm.mov_imm64(T2, 1);
+            asm.strw_base(T2, 0, 0);
+            asm.mov_imm64(T2, u64::from(TAG_BOXED_F64));
+            asm.strw_base(T2, 0, 4);
+            asm.mov_imm64(T2, 1);
+            asm.strw_base(T2, 0, 8);
+            asm.mov_imm64(T2, 0);
+            asm.strw_base(T2, 0, 12);
+            asm.str_base(T1, 0, 16);
+            if rd != 0 {
+                asm.mov_reg(rd, 0);
+            }
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::UnboxInt { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.mov_imm64(T1, 1);
+            asm.and_reg(T2, rs, T1);
+            let boxed = asm.new_label();
+            let done = asm.new_label();
+            asm.cbz_label(T2, boxed);
+            asm.asr_imm(rd, rs, 1);
+            asm.b_label(done);
+            asm.bind(boxed);
+            let not_null = asm.new_label();
+            asm.cbnz_label(rs, not_null);
+            asm.mov_imm64(rd, 0);
+            asm.b_label(done);
+            asm.bind(not_null);
+            asm.ldr_base(rd, rs, 16);
+            asm.bind(done);
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::UnboxF64 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            let not_null = asm.new_label();
+            let done = asm.new_label();
+            asm.cbnz_label(rs, not_null);
+            asm.mov_imm64(rd, 0);
+            asm.b_label(done);
+            asm.bind(not_null);
+            asm.ldr_base(rd, rs, 16);
+            asm.bind(done);
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::DecodeBits { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            let check_ptr = asm.new_label();
+            let keep_raw = asm.new_label();
+            let unbox_val = asm.new_label();
+            let done = asm.new_label();
+            asm.mov_imm64(T1, 1);
+            asm.and_reg(T2, rs, T1);
+            asm.cbz_label(T2, check_ptr);
+            asm.asr_imm(rd, rs, 1);
+            asm.b_label(done);
+            asm.bind(check_ptr);
+            asm.cmp_imm12(rs, 0xFFF);
+            asm.b_cond_label(Cond::Le, keep_raw);
+            asm.mov_imm64(T1, 7);
+            asm.and_reg(T2, rs, T1);
+            asm.cbnz_label(T2, keep_raw);
+            asm.ldrw_base(T1, rs, 4);
+            asm.mov_imm64(T2, u64::from(TAG_BOXED_I64));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Eq, unbox_val);
+            asm.mov_imm64(T2, u64::from(TAG_BOXED_F64));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Ne, keep_raw);
+            asm.bind(unbox_val);
+            asm.ldr_base(rd, rs, 16);
+            asm.b_label(done);
+            asm.bind(keep_raw);
+            if rd != rs {
+                asm.mov_reg(rd, rs);
+            }
+            asm.bind(done);
+            store_loc(asm, dl, rd, slot_off);
         }
     }
     Ok(())

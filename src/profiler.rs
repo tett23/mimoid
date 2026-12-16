@@ -261,6 +261,11 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::Builtin { .. } => "Builtin",
         SsaInst::HostCall { .. } => "HostCall",
         SsaInst::Copy { .. } => "Copy",
+        SsaInst::BoxInt { .. } => "BoxInt",
+        SsaInst::BoxF64 { .. } => "BoxF64",
+        SsaInst::UnboxInt { .. } => "UnboxInt",
+        SsaInst::UnboxF64 { .. } => "UnboxF64",
+        SsaInst::DecodeBits { .. } => "DecodeBits",
     }
 }
 

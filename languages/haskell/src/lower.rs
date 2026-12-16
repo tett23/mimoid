@@ -5093,7 +5093,7 @@ fn pat_vars(p: &Pat) -> Vec<String> {
         Pat::As(v, inner) => std::iter::once(v.clone()).chain(pat_vars(inner)).collect(),
         Pat::Con { args, .. } => args.iter().flat_map(pat_vars).collect(),
         Pat::Or(l, _) => pat_vars(l),
-        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) => Vec::new(),
+        Pat::Wild | Pat::Int(_) | Pat::Bool(_) | Pat::Str(_) | Pat::BigInt { .. } => Vec::new(),
     }
 }
 

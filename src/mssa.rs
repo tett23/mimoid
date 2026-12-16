@@ -20,6 +20,8 @@ pub const TAG_TRAMP_DONE: u32 = 0x5452_444E;
 pub const TAG_TRAMP_MORE: u32 = 0x5452_4D52;
 pub const TAG_HOST_OPAQUE: u32 = 0x484F_5051; // "HOPQ"
 pub const TAG_BIGINT: u32 = 0x4249_4E54; // "BINT"
+pub const TAG_BOXED_I64: u32 = 0x4249_3634; // "BI64"
+pub const TAG_BOXED_F64: u32 = 0x4246_3634; // "BF64"
 pub const TAG_THUNK: u32 = 0x5448_4E4B; // "THNK"
 pub const TAG_MUTREF: u32 = 0x4D52_4546; // "MREF"
 pub const TAG_MUTARRAY: u32 = 0x4D41_5252; // "MARR"
@@ -222,6 +224,26 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
     },
+    BoxInt {
+        dst: VReg,
+        src: VReg,
+    },
+    BoxF64 {
+        dst: VReg,
+        src: VReg,
+    },
+    UnboxInt {
+        dst: VReg,
+        src: VReg,
+    },
+    UnboxF64 {
+        dst: VReg,
+        src: VReg,
+    },
+    DecodeBits {
+        dst: VReg,
+        src: VReg,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -380,8 +402,9 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
     let mut lifted_thunks: Vec<CoreFunc> = Vec::new();
     let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
+    let mut alloc_ctor_fields: BTreeMap<(String, VReg), Vec<ValType>> = BTreeMap::new();
     for func in &core.funcs {
-        let mut ssa = measure_slot_us(
+        let (mut ssa, mut ctor_fields) = measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
             || {
                 lower_func(
@@ -398,7 +421,17 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
             },
         )?;
         if optimize {
-            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut(), worklist_dce);
+            optimize_ssa_func(
+                &mut ssa,
+                &env,
+                &mut ctor_fields,
+                stats,
+                timings.as_deref_mut(),
+                worklist_dce,
+            );
+        }
+        for (v, fts) in ctor_fields {
+            alloc_ctor_fields.insert((ssa.name.clone(), v), fts);
         }
         ssa_funcs.push(ssa);
     }
@@ -407,7 +440,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
         let func = lifted_thunks[idx].clone();
         idx += 1;
         env.register(&func, false);
-        let mut ssa = measure_slot_us(
+        let (mut ssa, mut ctor_fields) = measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
             || {
                 lower_func(
@@ -424,7 +457,17 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
             },
         )?;
         if optimize {
-            optimize_ssa_func(&mut ssa, &env, stats, timings.as_deref_mut(), worklist_dce);
+            optimize_ssa_func(
+                &mut ssa,
+                &env,
+                &mut ctor_fields,
+                stats,
+                timings.as_deref_mut(),
+                worklist_dce,
+            );
+        }
+        for (v, fts) in ctor_fields {
+            alloc_ctor_fields.insert((ssa.name.clone(), v), fts);
         }
         ssa_funcs.push(ssa);
     }
@@ -435,14 +478,21 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
     measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
-        infer_vreg_types(&mut program, stats)
+        infer_vreg_types(&mut program, stats);
+        insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
     });
+    debug_assert!(
+        verify_uniform_representation(&program).is_ok(),
+        "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
+        verify_uniform_representation(&program)
+    );
     Ok(program)
 }
 
 fn optimize_ssa_func(
     ssa: &mut SsaFunc,
     env: &SsaFuncEnv,
+    ctor_fields: &mut BTreeMap<VReg, Vec<ValType>>,
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
@@ -460,7 +510,7 @@ fn optimize_ssa_func(
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
-        prune_loop_block_args_and_dce(ssa, worklist_dce);
+        prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
     });
 }
 
@@ -479,6 +529,7 @@ struct FuncBuilder<'a> {
     joins: BTreeMap<String, BlockId>,
     forced_from: BTreeMap<VReg, VReg>,
     field_from: BTreeMap<VReg, VReg>,
+    alloc_ctor_fields: BTreeMap<VReg, Vec<ValType>>,
     lifted_thunks: &'a mut Vec<CoreFunc>,
     thunk_counter: &'a mut usize,
     existing_fn_names: &'a mut SymTable,
@@ -531,7 +582,7 @@ fn lower_func(
     thunk_counter: &mut usize,
     existing_fn_names: &mut SymTable,
     stats: &mut OptimizationStats,
-) -> Result<SsaFunc, LowerError> {
+) -> Result<(SsaFunc, BTreeMap<VReg, Vec<ValType>>), LowerError> {
     let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
     let mut builder = FuncBuilder {
         func_name: &func.name,
@@ -548,6 +599,7 @@ fn lower_func(
         joins: BTreeMap::new(),
         forced_from: BTreeMap::new(),
         field_from: BTreeMap::new(),
+        alloc_ctor_fields: BTreeMap::new(),
         lifted_thunks,
         thunk_counter,
         existing_fn_names,
@@ -614,19 +666,22 @@ fn lower_func(
         }
     }
 
-    Ok(SsaFunc {
-        name: func.name.clone(),
-        is_pub: func.is_pub,
-        params,
-        borrowed_params,
-        returns_bounce: false,
-        step_func: None,
-        blocks: builder.blocks,
-        num_vregs: builder.next_vreg,
-        vreg_types,
-        ret_type: func.ret_type,
-        purity: func.purity,
-    })
+    Ok((
+        SsaFunc {
+            name: func.name.clone(),
+            is_pub: func.is_pub,
+            params,
+            borrowed_params,
+            returns_bounce: false,
+            step_func: None,
+            blocks: builder.blocks,
+            num_vregs: builder.next_vreg,
+            vreg_types,
+            ret_type: func.ret_type,
+            purity: func.purity,
+        },
+        builder.alloc_ctor_fields,
+    ))
 }
 
 fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
@@ -1083,10 +1138,21 @@ fn try_lower_cyclic_thunk(
     value: &CoreExpr,
     env: &BTreeMap<String, VReg>,
 ) -> Result<Option<BTreeMap<String, VReg>>, LowerError> {
-    let (exprs, base_offset, is_con, tag, func_name) = match value {
-        CoreExpr::MakeCon { tag, fields, .. } => (fields.as_slice(), 16usize, true, *tag, ""),
+    let (exprs, base_offset, is_con, tag, ctor_name, func_name) = match value {
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } => (
+            fields.as_slice(),
+            16usize,
+            true,
+            *tag,
+            ctor_name.as_str(),
+            "",
+        ),
         CoreExpr::Closure { func, captures } => {
-            (captures.as_slice(), 24usize, false, 0, func.as_str())
+            (captures.as_slice(), 24usize, false, 0, "", func.as_str())
         }
         _ => return Ok(None),
     };
@@ -1097,6 +1163,9 @@ fn try_lower_cyclic_thunk(
     b.set_seed_type(cell, ValType::HeapPtr);
     let placeholders = vec![zero; exprs.len()];
     if is_con {
+        if let Some(info) = b.ctors.get(ctor_name) {
+            b.alloc_ctor_fields.insert(cell, info.field_types.clone());
+        }
         b.emit(SsaInst::AllocCon {
             dst: cell,
             tag,
@@ -1237,7 +1306,7 @@ fn outline_blackhole_closure(
     };
     let mut params = cap_names;
     params.push("__thunk_unit".to_owned());
-    param_types.push(ValType::Scalar);
+    param_types.push(ValType::Unknown);
     b.lifted_thunks.push(CoreFunc {
         name: fn_name.clone(),
         is_pub: false,
@@ -1463,11 +1532,16 @@ fn lower_letrec_bindings(
         for &idx in &scc {
             let bind = &bindings[idx];
             match &bind.value {
-                CoreExpr::MakeCon { tag, fields, .. }
-                    if con_fields_safe_for_direct_patch(fields, &scc_names) =>
-                {
+                CoreExpr::MakeCon {
+                    tag,
+                    ctor_name,
+                    fields,
+                } if con_fields_safe_for_direct_patch(fields, &scc_names) => {
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
+                    if let Some(info) = b.ctors.get(ctor_name) {
+                        b.alloc_ctor_fields.insert(cell, info.field_types.clone());
+                    }
                     b.emit(SsaInst::AllocCon {
                         dst: cell,
                         tag: *tag,
@@ -1723,6 +1797,9 @@ fn lower_val_expr(
                     | PrimOp::ArrayLen
                     | PrimOp::BytesNew
                     | PrimOp::BytesLen
+                    | PrimOp::ExactIsSmall
+                    | PrimOp::ExactSmallVal
+                    | PrimOp::ExactFromSmall
             ) {
                 if args.len() != 1 {
                     return Err(LowerError::new("unary prim expects 1 arg"));
@@ -1767,12 +1844,19 @@ fn lower_val_expr(
             });
             Ok(dst)
         }
-        CoreExpr::MakeCon { tag, fields, .. } => {
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } => {
             let mut fregs = Vec::with_capacity(fields.len());
             for f in fields {
                 fregs.push(lower_val_expr(b, f, env, None)?);
             }
             let dst = b.fresh_vreg();
+            if let Some(info) = b.ctors.get(ctor_name) {
+                b.alloc_ctor_fields.insert(dst, info.field_types.clone());
+            }
             if let Some((tok, max_arity)) = reuse_token
                 && fregs.len() <= max_arity
                 && !fregs.is_empty()
@@ -2354,6 +2438,11 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::Builtin { dst, .. }
         | SsaInst::HostCall { dst, .. }
         | SsaInst::Copy { dst, .. }
+        | SsaInst::BoxInt { dst, .. }
+        | SsaInst::BoxF64 { dst, .. }
+        | SsaInst::UnboxInt { dst, .. }
+        | SsaInst::UnboxF64 { dst, .. }
+        | SsaInst::DecodeBits { dst, .. }
         | SsaInst::ExcCheck { dst }
         | SsaInst::ExcTake { dst } => Some(dst),
         SsaInst::Dup { .. }
@@ -2393,6 +2482,11 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::Builtin { dst, .. }
         | SsaInst::HostCall { dst, .. }
         | SsaInst::Copy { dst, .. }
+        | SsaInst::BoxInt { dst, .. }
+        | SsaInst::BoxF64 { dst, .. }
+        | SsaInst::UnboxInt { dst, .. }
+        | SsaInst::UnboxF64 { dst, .. }
+        | SsaInst::DecodeBits { dst, .. }
         | SsaInst::ExcCheck { dst }
         | SsaInst::ExcTake { dst } => Some(*dst),
         SsaInst::Dup { .. }
@@ -2427,7 +2521,12 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
-        | SsaInst::Copy { src: arg, .. } => vec![*arg],
+        | SsaInst::Copy { src: arg, .. }
+        | SsaInst::BoxInt { src: arg, .. }
+        | SsaInst::BoxF64 { src: arg, .. }
+        | SsaInst::UnboxInt { src: arg, .. }
+        | SsaInst::UnboxF64 { src: arg, .. }
+        | SsaInst::DecodeBits { src: arg, .. } => vec![*arg],
         SsaInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
         SsaInst::StoreField { obj, val, .. } => vec![*obj, *val],
         SsaInst::MakeImmortal { obj } => vec![*obj],
@@ -2489,7 +2588,12 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
-        | SsaInst::Copy { src: arg, .. } => sub(arg),
+        | SsaInst::Copy { src: arg, .. }
+        | SsaInst::BoxInt { src: arg, .. }
+        | SsaInst::BoxF64 { src: arg, .. }
+        | SsaInst::UnboxInt { src: arg, .. }
+        | SsaInst::UnboxF64 { src: arg, .. }
+        | SsaInst::DecodeBits { src: arg, .. } => sub(arg),
         SsaInst::BinOp { lhs, rhs, .. } => {
             sub(lhs);
             sub(rhs);
@@ -2767,6 +2871,9 @@ const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::BytesLen => 57,
         PrimOp::BytesGet => 58,
         PrimOp::BytesSet => 59,
+        PrimOp::ExactIsSmall => 60,
+        PrimOp::ExactSmallVal => 61,
+        PrimOp::ExactFromSmall => 62,
     }
 }
 
@@ -3184,6 +3291,11 @@ const fn is_pure_dce_inst(inst: &SsaInst) -> bool {
         | SsaInst::ConstBool { .. }
         | SsaInst::ConstFloat { .. }
         | SsaInst::Copy { .. }
+        | SsaInst::BoxInt { .. }
+        | SsaInst::BoxF64 { .. }
+        | SsaInst::UnboxInt { .. }
+        | SsaInst::UnboxF64 { .. }
+        | SsaInst::DecodeBits { .. }
         | SsaInst::Select { .. }
         | SsaInst::LoadTag { .. }
         | SsaInst::LoadField { .. }
@@ -3467,7 +3579,7 @@ fn remove_block_params_by_mask(func: &mut SsaFunc, target_bb: BlockId, keep: &[b
     }
 }
 
-fn compact_vregs(func: &mut SsaFunc) {
+fn compact_vregs(func: &mut SsaFunc, ctor_fields: &mut BTreeMap<VReg, Vec<ValType>>) {
     let live = collect_live_vregs(func);
     if live.iter().all(|&b| b) {
         return;
@@ -3505,9 +3617,19 @@ fn compact_vregs(func: &mut SsaFunc) {
     }
     func.num_vregs = next_id;
     func.vreg_types = new_types;
+    let old_cf = std::mem::take(ctor_fields);
+    for (v, fts) in old_cf {
+        if let Some(&nv) = map.get(&v) {
+            ctor_fields.insert(nv, fts);
+        }
+    }
 }
 
-fn prune_loop_block_args_and_dce(func: &mut SsaFunc, worklist_dce: bool) {
+fn prune_loop_block_args_and_dce(
+    func: &mut SsaFunc,
+    ctor_fields: &mut BTreeMap<VReg, Vec<ValType>>,
+    worklist_dce: bool,
+) {
     loop {
         let mut changed = if worklist_dce {
             dce::eliminate_with_worklist(func)
@@ -3519,7 +3641,7 @@ fn prune_loop_block_args_and_dce(func: &mut SsaFunc, worklist_dce: bool) {
             break;
         }
     }
-    compact_vregs(func);
+    compact_vregs(func, ctor_fields);
 }
 
 fn alloc_scalar_vreg(func: &mut SsaFunc) -> VReg {
@@ -4195,12 +4317,24 @@ pub fn lower_trampolines(
         for bb in &mut step.blocks {
             match std::mem::replace(&mut bb.term, SsaTerm::Trap) {
                 SsaTerm::Return { val } => {
+                    let stored = if is_raw_val_type(f.ret_type) {
+                        let b = step.num_vregs;
+                        step.num_vregs += 1;
+                        if f.ret_type == ValType::Float64 {
+                            bb.insts.push(SsaInst::BoxF64 { dst: b, src: val });
+                        } else {
+                            bb.insts.push(SsaInst::BoxInt { dst: b, src: val });
+                        }
+                        b
+                    } else {
+                        val
+                    };
                     let dst = step.num_vregs;
                     step.num_vregs += 1;
                     bb.insts.push(SsaInst::AllocCon {
                         dst,
                         tag: TAG_TRAMP_DONE,
-                        fields: vec![val],
+                        fields: vec![stored],
                     });
                     bb.term = SsaTerm::Return { val: dst };
                 }
@@ -4218,17 +4352,30 @@ pub fn lower_trampolines(
                         bb.term = SsaTerm::Return { val: more };
                     } else {
                         let res = step.num_vregs;
-                        let done = step.num_vregs + 1;
-                        step.num_vregs += 2;
+                        step.num_vregs += 1;
                         bb.insts.push(SsaInst::Call {
                             dst: res,
                             func: callee,
                             args,
                         });
+                        let stored = if is_raw_val_type(f.ret_type) {
+                            let b = step.num_vregs;
+                            step.num_vregs += 1;
+                            if f.ret_type == ValType::Float64 {
+                                bb.insts.push(SsaInst::BoxF64 { dst: b, src: res });
+                            } else {
+                                bb.insts.push(SsaInst::BoxInt { dst: b, src: res });
+                            }
+                            b
+                        } else {
+                            res
+                        };
+                        let done = step.num_vregs;
+                        step.num_vregs += 1;
                         bb.insts.push(SsaInst::AllocCon {
                             dst: done,
                             tag: TAG_TRAMP_DONE,
-                            fields: vec![res],
+                            fields: vec![stored],
                         });
                         bb.term = SsaTerm::Return { val: done };
                     }
@@ -4356,26 +4503,72 @@ pub fn lower_trampolines(
                 args: vec![next_b],
             },
         };
+        let mut bb3_insts = vec![
+            SsaInst::LoadField {
+                dst: res_v,
+                src: loop_b,
+                index: 0,
+            },
+            SsaInst::Drop { src: loop_b },
+        ];
+        let mut unboxed_res_opt: Option<VReg> = None;
+        let bb3_ret = if is_raw_val_type(f.ret_type) {
+            let u = next_vreg;
+            next_vreg += 1;
+            unboxed_res_opt = Some(u);
+            if f.ret_type == ValType::Float64 {
+                bb3_insts.push(SsaInst::UnboxF64 { dst: u, src: res_v });
+            } else {
+                bb3_insts.push(SsaInst::UnboxInt { dst: u, src: res_v });
+            }
+            u
+        } else {
+            res_v
+        };
         let bb3 = SsaBlock {
             id: 3,
             params: Vec::new(),
-            insts: vec![
-                SsaInst::LoadField {
-                    dst: res_v,
-                    src: loop_b,
-                    index: 0,
-                },
-                SsaInst::Drop { src: loop_b },
-            ],
-            term: SsaTerm::Return { val: res_v },
+            insts: bb3_insts,
+            term: SsaTerm::Return { val: bb3_ret },
         };
 
         f.borrowed_params = BTreeSet::new();
         f.returns_bounce = false;
         f.step_func = Some(step_name);
+        let mut un_zero_opt: Option<(VReg, ValType)> = None;
         if has_exc {
             let un_zero = next_vreg;
             next_vreg += 1;
+            let (zero_inst, zero_ty) = if f.ret_type == ValType::Float64 {
+                (
+                    SsaInst::ConstFloat {
+                        dst: un_zero,
+                        bits: 0,
+                    },
+                    ValType::Float64,
+                )
+            } else {
+                (
+                    SsaInst::ConstInt {
+                        dst: un_zero,
+                        val: 0,
+                    },
+                    ValType::Scalar,
+                )
+            };
+            un_zero_opt = Some((un_zero, zero_ty));
+            let mut bb5_insts = vec![zero_inst];
+            let bb5_ret = if is_raw_val_type(f.ret_type) {
+                un_zero
+            } else {
+                let boxed_zero = next_vreg;
+                next_vreg += 1;
+                bb5_insts.push(SsaInst::BoxInt {
+                    dst: boxed_zero,
+                    src: un_zero,
+                });
+                boxed_zero
+            };
             let bb4 = SsaBlock {
                 id: 4,
                 params: Vec::new(),
@@ -4406,11 +4599,8 @@ pub fn lower_trampolines(
             let bb5 = SsaBlock {
                 id: 5,
                 params: Vec::new(),
-                insts: vec![SsaInst::ConstInt {
-                    dst: un_zero,
-                    val: 0,
-                }],
-                term: SsaTerm::Return { val: un_zero },
+                insts: bb5_insts,
+                term: SsaTerm::Return { val: bb5_ret },
             };
             f.blocks = vec![bb0, bb1, bb2, bb3, bb4, bb5];
         } else {
@@ -4429,7 +4619,13 @@ pub fn lower_trampolines(
         f.vreg_types[init_b] = ValType::HeapPtr;
         f.vreg_types[loop_b] = ValType::HeapPtr;
         f.vreg_types[next_b] = ValType::HeapPtr;
-        f.vreg_types[res_v] = f.ret_type;
+        f.vreg_types[res_v] = ValType::Unknown;
+        if let Some(u) = unboxed_res_opt {
+            f.vreg_types[u] = f.ret_type;
+        }
+        if let Some((uz, zty)) = un_zero_opt {
+            f.vreg_types[uz] = zty;
+        }
         stats.rc_drops_emitted += 2;
         stats.trampolines_lowered += 1;
     }
@@ -4569,6 +4765,11 @@ pub fn lower_trampolines(
     }
 
     infer_vreg_types(program, stats);
+    debug_assert!(
+        verify_uniform_representation(program).is_ok(),
+        "ADR 0053/0067 mSSA verification failed after trampolines: {:?}",
+        verify_uniform_representation(program)
+    );
 }
 
 fn collect_live_vregs(func: &SsaFunc) -> Vec<bool> {
@@ -4663,7 +4864,7 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
             }
             infer_func_vreg_types(func, &fn_syms, &func_ret_types);
 
-            if func.ret_type == ValType::Unknown {
+            if !func.is_pub && func.ret_type == ValType::Unknown {
                 let reachable = &reachable_per_func[fi];
                 let mut ret_acc: Option<ValType> = None;
                 for (bi, bb) in func.blocks.iter().enumerate() {
@@ -4876,7 +5077,10 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                             | PrimOp::FloatToInt
                             | PrimOp::StrLen
                             | PrimOp::ArrayLen
-                            | PrimOp::BytesLen => ValType::Scalar,
+                            | PrimOp::BytesLen
+                            | PrimOp::ExactIsSmall
+                            | PrimOp::ExactSmallVal => ValType::Scalar,
+                            PrimOp::ExactFromSmall => ValType::SmallInt,
                             _ => {
                                 if a_ty == Some(ValType::SmallInt)
                                     || func.ret_type == ValType::SmallInt
@@ -4978,10 +5182,7 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                         let next_ty = if sty == Some(ValType::Scalar) {
                             ValType::Scalar
                         } else {
-                            func.vreg_types
-                                .get(*dst)
-                                .copied()
-                                .unwrap_or(ValType::Unknown)
+                            ValType::Unknown
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(next_ty));
                     }
@@ -5002,20 +5203,19 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::LoadField { dst, .. } => {
-                        let ty = func
-                            .vreg_types
-                            .get(*dst)
-                            .copied()
-                            .unwrap_or(ValType::Unknown);
-                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    }
+                    SsaInst::BoxInt { dst, .. } | SsaInst::BoxF64 { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    }
+                    SsaInst::UnboxInt { dst, .. } | SsaInst::DecodeBits { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
+                    }
+                    SsaInst::UnboxF64 { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Float64));
                     }
                     SsaInst::ApplyClosure { dst, .. } => {
-                        let ty = func
-                            .vreg_types
-                            .get(*dst)
-                            .copied()
-                            .unwrap_or(ValType::Unknown);
-                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }
                     SsaInst::ApplyClosureStep { dst, .. } | SsaInst::ApplyBounce { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
@@ -5115,4 +5315,1087 @@ fn is_unoptimizable_tail_call(
         TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => arg_count > 8,
         TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => arg_count > 6,
     }
+}
+
+const fn is_raw_val_type(ty: ValType) -> bool {
+    matches!(ty, ValType::Scalar | ValType::Float64)
+}
+
+const fn is_int_cmp_prim(op: PrimOp) -> bool {
+    matches!(
+        op,
+        PrimOp::Eq
+            | PrimOp::Ne
+            | PrimOp::Lt
+            | PrimOp::Le
+            | PrimOp::Gt
+            | PrimOp::Ge
+            | PrimOp::ULt
+            | PrimOp::ULe
+            | PrimOp::UGt
+            | PrimOp::UGe
+    )
+}
+
+const fn is_smallint_binop_types(
+    op: PrimOp,
+    lhs_ty: ValType,
+    rhs_ty: ValType,
+    dst_ty: ValType,
+) -> bool {
+    matches!(
+        op,
+        PrimOp::Add
+            | PrimOp::Sub
+            | PrimOp::Mul
+            | PrimOp::Eq
+            | PrimOp::Ne
+            | PrimOp::Lt
+            | PrimOp::Le
+            | PrimOp::Gt
+            | PrimOp::Ge
+    ) && (matches!(lhs_ty, ValType::SmallInt)
+        || matches!(rhs_ty, ValType::SmallInt)
+        || matches!(dst_ty, ValType::SmallInt))
+}
+
+fn ensure_uniform_vreg(
+    v: VReg,
+    vreg_types: &mut Vec<ValType>,
+    num_vregs: &mut usize,
+    out_insts: &mut Vec<SsaInst>,
+) -> VReg {
+    let ty = vreg_types.get(v).copied().unwrap_or(ValType::Unknown);
+    match ty {
+        ValType::Scalar => {
+            let dst = *num_vregs;
+            *num_vregs += 1;
+            vreg_types.push(ValType::Unknown);
+            out_insts.push(SsaInst::BoxInt { dst, src: v });
+            dst
+        }
+        ValType::Float64 => {
+            let dst = *num_vregs;
+            *num_vregs += 1;
+            vreg_types.push(ValType::Unknown);
+            out_insts.push(SsaInst::BoxF64 { dst, src: v });
+            dst
+        }
+        _ => v,
+    }
+}
+
+fn ensure_raw_vreg(
+    v: VReg,
+    expected: ValType,
+    vreg_types: &mut Vec<ValType>,
+    num_vregs: &mut usize,
+    out_insts: &mut Vec<SsaInst>,
+) -> VReg {
+    let ty = vreg_types.get(v).copied().unwrap_or(ValType::Unknown);
+    if ty == expected {
+        return v;
+    }
+    match expected {
+        ValType::Scalar => {
+            if ty == ValType::Float64 {
+                return v;
+            }
+            let dst = *num_vregs;
+            *num_vregs += 1;
+            vreg_types.push(ValType::Scalar);
+            out_insts.push(SsaInst::UnboxInt { dst, src: v });
+            dst
+        }
+        ValType::Float64 => {
+            if ty == ValType::Scalar {
+                return v;
+            }
+            let dst = *num_vregs;
+            *num_vregs += 1;
+            vreg_types.push(ValType::Float64);
+            out_insts.push(SsaInst::UnboxF64 { dst, src: v });
+            dst
+        }
+        _ => v,
+    }
+}
+
+fn ensure_decode_bits_vreg(
+    v: VReg,
+    vreg_types: &mut Vec<ValType>,
+    num_vregs: &mut usize,
+    out_insts: &mut Vec<SsaInst>,
+) -> VReg {
+    let ty = vreg_types.get(v).copied().unwrap_or(ValType::Unknown);
+    if is_raw_val_type(ty) {
+        return v;
+    }
+    let dst = *num_vregs;
+    *num_vregs += 1;
+    vreg_types.push(ValType::Scalar);
+    out_insts.push(SsaInst::DecodeBits { dst, src: v });
+    dst
+}
+
+fn build_closure_wrapper(
+    wrap_name: String,
+    target_name: &str,
+    param_types: &[ValType],
+    ret_type: ValType,
+    purity: Purity,
+) -> SsaFunc {
+    let arity = param_types.len();
+    let mut params = Vec::with_capacity(arity);
+    let mut vreg_types = Vec::with_capacity(arity * 2 + 2);
+    for i in 0..arity {
+        params.push(i);
+        vreg_types.push(ValType::Unknown);
+    }
+    let mut next_vreg = arity;
+    let mut insts = Vec::new();
+    let mut call_args = Vec::with_capacity(arity);
+    for (i, &pty) in param_types.iter().enumerate() {
+        let arg = match pty {
+            ValType::Scalar => {
+                let u = next_vreg;
+                next_vreg += 1;
+                vreg_types.push(ValType::Scalar);
+                insts.push(SsaInst::UnboxInt { dst: u, src: i });
+                u
+            }
+            ValType::Float64 => {
+                let u = next_vreg;
+                next_vreg += 1;
+                vreg_types.push(ValType::Float64);
+                insts.push(SsaInst::UnboxF64 { dst: u, src: i });
+                u
+            }
+            _ => i,
+        };
+        call_args.push(arg);
+    }
+    let call_dst = next_vreg;
+    next_vreg += 1;
+    vreg_types.push(ret_type);
+    insts.push(SsaInst::Call {
+        dst: call_dst,
+        func: target_name.to_owned(),
+        args: call_args,
+    });
+    let ret_val = match ret_type {
+        ValType::Scalar => {
+            let b = next_vreg;
+            next_vreg += 1;
+            vreg_types.push(ValType::Unknown);
+            insts.push(SsaInst::BoxInt {
+                dst: b,
+                src: call_dst,
+            });
+            b
+        }
+        ValType::Float64 => {
+            let b = next_vreg;
+            next_vreg += 1;
+            vreg_types.push(ValType::Unknown);
+            insts.push(SsaInst::BoxF64 {
+                dst: b,
+                src: call_dst,
+            });
+            b
+        }
+        _ => call_dst,
+    };
+    SsaFunc {
+        name: wrap_name,
+        is_pub: false,
+        params,
+        borrowed_params: BTreeSet::new(),
+        returns_bounce: false,
+        step_func: None,
+        blocks: vec![SsaBlock {
+            id: 0,
+            params: Vec::new(),
+            insts,
+            term: SsaTerm::Return { val: ret_val },
+        }],
+        num_vregs: next_vreg,
+        vreg_types,
+        ret_type: ValType::Unknown,
+        purity,
+    }
+}
+
+/// Inserts `BoxInt`, `BoxF64`, `UnboxInt`, `UnboxF64`, and `DecodeBits` per ADR 0053 and ADR 0067.
+pub fn insert_uniform_boxing(
+    program: &mut SsaProgram,
+    _alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+    stats: &mut OptimizationStats,
+) {
+    let mut fn_sigs: BTreeMap<String, (Vec<ValType>, ValType, Purity)> = BTreeMap::new();
+    for f in &program.funcs {
+        let ptypes: Vec<ValType> = f
+            .params
+            .iter()
+            .map(|&p| f.vreg_types.get(p).copied().unwrap_or(ValType::Unknown))
+            .collect();
+        fn_sigs.insert(f.name.clone(), (ptypes, f.ret_type, f.purity));
+    }
+
+    let mut existing_names: BTreeSet<String> =
+        program.funcs.iter().map(|f| f.name.clone()).collect();
+    let mut wrapper_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut new_wrappers: Vec<SsaFunc> = Vec::new();
+
+    for f in &mut program.funcs {
+        let fn_ret_type = f.ret_type;
+        let fn_borrowed_params = f.borrowed_params.clone();
+        let mut vreg_types = f.vreg_types.clone();
+        if vreg_types.len() < f.num_vregs {
+            vreg_types.resize(f.num_vregs, ValType::Unknown);
+        }
+        let mut num_vregs = f.num_vregs;
+
+        let bb_param_types: Vec<Vec<ValType>> = f
+            .blocks
+            .iter()
+            .map(|bb| {
+                bb.params
+                    .iter()
+                    .map(|&p| vreg_types.get(p).copied().unwrap_or(ValType::Unknown))
+                    .collect()
+            })
+            .collect();
+
+        for bb in &mut f.blocks {
+            let old_insts = std::mem::take(&mut bb.insts);
+            let mut new_insts = Vec::with_capacity(old_insts.len());
+
+            for mut inst in old_insts {
+                match &mut inst {
+                    SsaInst::Dup { src } | SsaInst::Drop { src } => {
+                        let ty = vreg_types.get(*src).copied().unwrap_or(ValType::Unknown);
+                        if is_raw_val_type(ty) {
+                            continue;
+                        }
+                    }
+                    SsaInst::Force { dst, src } => {
+                        let ty = vreg_types.get(*src).copied().unwrap_or(ValType::Unknown);
+                        if is_raw_val_type(ty) {
+                            let d = *dst;
+                            let s = *src;
+                            new_insts.push(SsaInst::Copy { dst: d, src: s });
+                            continue;
+                        }
+                    }
+                    SsaInst::AllocCon { fields, .. } | SsaInst::AllocReuse { fields, .. } => {
+                        for field in fields.iter_mut() {
+                            *field = ensure_uniform_vreg(
+                                *field,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                    }
+                    SsaInst::StoreField { val, .. } => {
+                        *val = ensure_uniform_vreg(
+                            *val,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
+                    SsaInst::UnOp { dst, op, arg } => {
+                        let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
+                        let arg_ty = vreg_types.get(*arg).copied().unwrap_or(ValType::Unknown);
+                        match op {
+                            PrimOp::ExactIsSmall | PrimOp::ExactSmallVal => {}
+                            PrimOp::ExactFromSmall => {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    ValType::Scalar,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            PrimOp::Neg => {
+                                if arg_ty != ValType::SmallInt && dst_ty != ValType::SmallInt {
+                                    *arg = ensure_raw_vreg(
+                                        *arg,
+                                        ValType::Scalar,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                }
+                            }
+                            PrimOp::FNeg
+                            | PrimOp::FSqrt
+                            | PrimOp::FAbs
+                            | PrimOp::FloatToInt
+                            | PrimOp::FRound32 => {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    ValType::Float64,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            PrimOp::BitNot
+                            | PrimOp::IntToFloat
+                            | PrimOp::CharToStr
+                            | PrimOp::IntToStr
+                            | PrimOp::BytesNew => {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    ValType::Scalar,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            PrimOp::RefNew => {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            PrimOp::StrLen
+                            | PrimOp::ArrayLen
+                            | PrimOp::BytesLen
+                            | PrimOp::RefGet => {}
+                            _ => {}
+                        }
+                    }
+                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                        let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
+                        let lhs_ty = vreg_types.get(*lhs).copied().unwrap_or(ValType::Unknown);
+                        let rhs_ty = vreg_types.get(*rhs).copied().unwrap_or(ValType::Unknown);
+                        if is_smallint_binop_types(*op, lhs_ty, rhs_ty, dst_ty) {
+                            // SmallInt ops take uniform (SmallInt / Unknown) operands directly.
+                        } else if is_int_cmp_prim(*op) {
+                            *lhs = ensure_decode_bits_vreg(
+                                *lhs,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *rhs = ensure_decode_bits_vreg(
+                                *rhs,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else if matches!(
+                            op,
+                            PrimOp::FAdd
+                                | PrimOp::FSub
+                                | PrimOp::FMul
+                                | PrimOp::FDiv
+                                | PrimOp::FEq
+                                | PrimOp::FNe
+                                | PrimOp::FLt
+                                | PrimOp::FLe
+                                | PrimOp::FGt
+                                | PrimOp::FGe
+                        ) {
+                            *lhs = ensure_raw_vreg(
+                                *lhs,
+                                ValType::Float64,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *rhs = ensure_raw_vreg(
+                                *rhs,
+                                ValType::Float64,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else if matches!(op, PrimOp::Append | PrimOp::StrEq) {
+                            // Pointer operands.
+                        } else if matches!(
+                            op,
+                            PrimOp::StrByteAt | PrimOp::ArrayGet | PrimOp::BytesGet
+                        ) {
+                            *rhs = ensure_raw_vreg(
+                                *rhs,
+                                ValType::Scalar,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else if *op == PrimOp::RefSet {
+                            *rhs = ensure_uniform_vreg(
+                                *rhs,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else if *op == PrimOp::ArrayNew {
+                            *lhs = ensure_raw_vreg(
+                                *lhs,
+                                ValType::Scalar,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *rhs = ensure_uniform_vreg(
+                                *rhs,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else {
+                            *lhs = ensure_raw_vreg(
+                                *lhs,
+                                ValType::Scalar,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *rhs = ensure_raw_vreg(
+                                *rhs,
+                                ValType::Scalar,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                    }
+                    SsaInst::TriOp { op, arg1, arg2, .. } => {
+                        *arg1 = ensure_raw_vreg(
+                            *arg1,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        match op {
+                            PrimOp::ArraySet => {
+                                *arg2 = ensure_uniform_vreg(
+                                    *arg2,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            PrimOp::StrSlice | PrimOp::BytesSet => {
+                                *arg2 = ensure_raw_vreg(
+                                    *arg2,
+                                    ValType::Scalar,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
+                    SsaInst::Select {
+                        dst,
+                        cond,
+                        then_val,
+                        else_val,
+                    } => {
+                        *cond = ensure_raw_vreg(
+                            *cond,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
+                        if is_raw_val_type(dst_ty) {
+                            *then_val = ensure_raw_vreg(
+                                *then_val,
+                                dst_ty,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *else_val = ensure_raw_vreg(
+                                *else_val,
+                                dst_ty,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else {
+                            *then_val = ensure_uniform_vreg(
+                                *then_val,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                            *else_val = ensure_uniform_vreg(
+                                *else_val,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                    }
+                    SsaInst::ExcThrow { val } => {
+                        *val = ensure_uniform_vreg(
+                            *val,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
+                    SsaInst::Call { func, args, .. } => {
+                        if let Some((ptypes, _, _)) = fn_sigs.get(func) {
+                            for (i, arg) in args.iter_mut().enumerate() {
+                                let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                                if is_raw_val_type(pty) {
+                                    *arg = ensure_raw_vreg(
+                                        *arg,
+                                        pty,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                } else {
+                                    *arg = ensure_uniform_vreg(
+                                        *arg,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                }
+                            }
+                        } else {
+                            for arg in args.iter_mut() {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                    SsaInst::MakeClosure { func, captures, .. } => {
+                        for cap in captures.iter_mut() {
+                            *cap = ensure_uniform_vreg(
+                                *cap,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                        if let Some((ptypes, rtype, purity)) = fn_sigs.get(func).cloned()
+                            && (ptypes.iter().any(|t| is_raw_val_type(*t))
+                                || is_raw_val_type(rtype))
+                        {
+                            let wrap_name = wrapper_names
+                                .entry(func.clone())
+                                .or_insert_with(|| {
+                                    let mut cand = format!("__wrap_{func}");
+                                    let mut idx = 0usize;
+                                    while existing_names.contains(&cand) {
+                                        idx += 1;
+                                        cand = format!("__wrap_{func}_{idx}");
+                                    }
+                                    existing_names.insert(cand.clone());
+                                    new_wrappers.push(build_closure_wrapper(
+                                        cand.clone(),
+                                        func,
+                                        &ptypes,
+                                        rtype,
+                                        purity,
+                                    ));
+                                    cand
+                                })
+                                .clone();
+                            *func = wrap_name;
+                        }
+                    }
+                    SsaInst::ApplyClosure { args, .. } => {
+                        for arg in args.iter_mut() {
+                            *arg = ensure_uniform_vreg(
+                                *arg,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                    }
+                    SsaInst::Builtin { name, args, .. } => {
+                        if name == "List.range" {
+                            for arg in args.iter_mut() {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    ValType::Scalar,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                    SsaInst::HostCall {
+                        args, arg_types, ..
+                    } => {
+                        for (i, arg) in args.iter_mut().enumerate() {
+                            let ty = arg_types.get(i).copied().unwrap_or(ValType::Unknown);
+                            if is_raw_val_type(ty) {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    ty,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                    SsaInst::Copy { dst, src } => {
+                        let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
+                        if is_raw_val_type(dst_ty) {
+                            *src = ensure_raw_vreg(
+                                *src,
+                                dst_ty,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        } else {
+                            *src = ensure_uniform_vreg(
+                                *src,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+                new_insts.push(inst);
+            }
+
+            match &mut bb.term {
+                SsaTerm::Br { target, args } => {
+                    if let Some(ptypes) = bb_param_types.get(*target) {
+                        for (i, arg) in args.iter_mut().enumerate() {
+                            let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                            if is_raw_val_type(pty) {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    pty,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                }
+                SsaTerm::CondBr {
+                    cond,
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                } => {
+                    *cond = ensure_raw_vreg(
+                        *cond,
+                        ValType::Scalar,
+                        &mut vreg_types,
+                        &mut num_vregs,
+                        &mut new_insts,
+                    );
+                    if let Some(ptypes) = bb_param_types.get(*then_target) {
+                        for (i, arg) in then_args.iter_mut().enumerate() {
+                            let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                            if is_raw_val_type(pty) {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    pty,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(ptypes) = bb_param_types.get(*else_target) {
+                        for (i, arg) in else_args.iter_mut().enumerate() {
+                            let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                            if is_raw_val_type(pty) {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    pty,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                    }
+                }
+                SsaTerm::TailCall { func, args } => {
+                    let callee_ret = if let Some((ptypes, rtype, _)) = fn_sigs.get(func) {
+                        for (i, arg) in args.iter_mut().enumerate() {
+                            let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                            if is_raw_val_type(pty) {
+                                *arg = ensure_raw_vreg(
+                                    *arg,
+                                    pty,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *arg = ensure_uniform_vreg(
+                                    *arg,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
+                        }
+                        *rtype
+                    } else {
+                        for arg in args.iter_mut() {
+                            *arg = ensure_uniform_vreg(
+                                *arg,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            );
+                        }
+                        ValType::Unknown
+                    };
+                    if is_raw_val_type(fn_ret_type) != is_raw_val_type(callee_ret) {
+                        let call_dst = num_vregs;
+                        num_vregs += 1;
+                        vreg_types.push(callee_ret);
+                        let call_func = std::mem::take(func);
+                        let call_args = std::mem::take(args);
+                        new_insts.push(SsaInst::Call {
+                            dst: call_dst,
+                            func: call_func,
+                            args: call_args,
+                        });
+                        let ret_val = if is_raw_val_type(fn_ret_type) {
+                            ensure_raw_vreg(
+                                call_dst,
+                                fn_ret_type,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            )
+                        } else {
+                            ensure_uniform_vreg(
+                                call_dst,
+                                &mut vreg_types,
+                                &mut num_vregs,
+                                &mut new_insts,
+                            )
+                        };
+                        bb.term = SsaTerm::Return { val: ret_val };
+                    }
+                }
+                SsaTerm::TailApplyClosure { closure, args } => {
+                    for arg in args.iter_mut() {
+                        *arg = ensure_uniform_vreg(
+                            *arg,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
+                    if is_raw_val_type(fn_ret_type) {
+                        let call_dst = num_vregs;
+                        num_vregs += 1;
+                        vreg_types.push(ValType::Unknown);
+                        let clo = *closure;
+                        let call_args = std::mem::take(args);
+                        new_insts.push(SsaInst::ApplyClosure {
+                            dst: call_dst,
+                            closure: clo,
+                            args: call_args,
+                        });
+                        if !fn_borrowed_params.contains(&clo) {
+                            new_insts.push(SsaInst::Drop { src: clo });
+                        }
+                        let ret_val = ensure_raw_vreg(
+                            call_dst,
+                            fn_ret_type,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        bb.term = SsaTerm::Return { val: ret_val };
+                    }
+                }
+                SsaTerm::Return { val } => {
+                    if is_raw_val_type(fn_ret_type) {
+                        *val = ensure_raw_vreg(
+                            *val,
+                            fn_ret_type,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    } else {
+                        *val = ensure_uniform_vreg(
+                            *val,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
+                }
+                SsaTerm::Trap => {}
+            }
+
+            bb.insts = new_insts;
+        }
+
+        f.num_vregs = num_vregs;
+        f.vreg_types = vreg_types;
+    }
+
+    program.funcs.extend(new_wrappers);
+
+    stats.scalar_vregs = 0;
+    stats.heap_ptr_vregs = 0;
+    stats.small_int_vregs = 0;
+    stats.unknown_vregs = 0;
+    for func in &program.funcs {
+        let live_vregs = collect_live_vregs(func);
+        for (v, ty) in func.vreg_types.iter().enumerate() {
+            if !live_vregs.get(v).copied().unwrap_or(false) {
+                continue;
+            }
+            match ty {
+                ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
+                ValType::HeapPtr | ValType::HostOpaque => stats.heap_ptr_vregs += 1,
+                ValType::SmallInt => stats.small_int_vregs += 1,
+                ValType::Unknown => stats.unknown_vregs += 1,
+            }
+        }
+    }
+}
+
+/// Verifies ADR 0053 I3 and ADR 0067 I3/I4: raw/uniform representation discipline on mSSA.
+pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String> {
+    let mut fn_sigs: BTreeMap<&str, (Vec<ValType>, ValType)> = BTreeMap::new();
+    for f in &program.funcs {
+        let ptypes: Vec<ValType> = f
+            .params
+            .iter()
+            .map(|&p| f.vreg_types.get(p).copied().unwrap_or(ValType::Unknown))
+            .collect();
+        fn_sigs.insert(f.name.as_str(), (ptypes, f.ret_type));
+    }
+
+    for f in &program.funcs {
+        let ty_of =
+            |v: VReg| -> ValType { f.vreg_types.get(v).copied().unwrap_or(ValType::Unknown) };
+        let is_tramp_helper = f.name.starts_with("__tramp_");
+        let reachable = compute_reachable_blocks(&f.blocks);
+        for (bi, bb) in f.blocks.iter().enumerate() {
+            if !reachable[bi] {
+                continue;
+            }
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::BoxInt { dst, src } => {
+                        if ty_of(*src) != ValType::Scalar || is_raw_val_type(ty_of(*dst)) {
+                            return Err(format!("{}: invalid BoxInt types", f.name));
+                        }
+                    }
+                    SsaInst::BoxF64 { dst, src } => {
+                        if ty_of(*src) != ValType::Float64 || is_raw_val_type(ty_of(*dst)) {
+                            return Err(format!("{}: invalid BoxF64 types", f.name));
+                        }
+                    }
+                    SsaInst::UnboxInt { dst, src } | SsaInst::DecodeBits { dst, src } => {
+                        if is_raw_val_type(ty_of(*src)) || ty_of(*dst) != ValType::Scalar {
+                            return Err(format!("{}: invalid UnboxInt/DecodeBits types", f.name));
+                        }
+                    }
+                    SsaInst::UnboxF64 { dst, src } => {
+                        if is_raw_val_type(ty_of(*src)) || ty_of(*dst) != ValType::Float64 {
+                            return Err(format!("{}: invalid UnboxF64 types", f.name));
+                        }
+                    }
+                    SsaInst::UnOp { dst, op, arg } => {
+                        let aty = ty_of(*arg);
+                        let dty = ty_of(*dst);
+                        match op {
+                            PrimOp::ExactIsSmall | PrimOp::ExactSmallVal => {
+                                if is_raw_val_type(aty) || dty != ValType::Scalar {
+                                    return Err(format!(
+                                        "{}: ExactIsSmall/ExactSmallVal requires uniform arg and Scalar dst",
+                                        f.name
+                                    ));
+                                }
+                            }
+                            PrimOp::ExactFromSmall => {
+                                if aty != ValType::Scalar || dty != ValType::SmallInt {
+                                    return Err(format!(
+                                        "{}: ExactFromSmall requires Scalar arg and SmallInt dst",
+                                        f.name
+                                    ));
+                                }
+                            }
+                            PrimOp::Neg => {
+                                if dty == ValType::SmallInt {
+                                    if is_raw_val_type(aty) {
+                                        return Err(format!(
+                                            "{}: SmallInt Neg received raw arg",
+                                            f.name
+                                        ));
+                                    }
+                                } else if !is_raw_val_type(aty) {
+                                    return Err(format!(
+                                        "{}: Scalar Neg received uniform arg",
+                                        f.name
+                                    ));
+                                }
+                            }
+                            PrimOp::RefNew if is_raw_val_type(aty) => {
+                                return Err(format!("{}: RefNew received raw arg", f.name));
+                            }
+                            _ => {}
+                        }
+                    }
+                    SsaInst::BinOp { dst, op, lhs, rhs } => {
+                        let lty = ty_of(*lhs);
+                        let rty = ty_of(*rhs);
+                        let dty = ty_of(*dst);
+                        if is_smallint_binop_types(*op, lty, rty, dty) {
+                            if is_raw_val_type(lty) || is_raw_val_type(rty) {
+                                return Err(format!(
+                                    "{}: SmallInt BinOp {op:?} received raw arg",
+                                    f.name
+                                ));
+                            }
+                        } else if is_int_cmp_prim(*op) {
+                            if !is_raw_val_type(lty) || !is_raw_val_type(rty) {
+                                return Err(format!(
+                                    "{}: int comparison {op:?} received uniform arg",
+                                    f.name
+                                ));
+                            }
+                        } else if *op == PrimOp::RefSet {
+                            if is_raw_val_type(rty) {
+                                return Err(format!("{}: RefSet received raw val", f.name));
+                            }
+                        } else if *op == PrimOp::ArrayNew
+                            && (lty != ValType::Scalar || is_raw_val_type(rty))
+                        {
+                            return Err(format!("{}: ArrayNew type mismatch", f.name));
+                        }
+                    }
+                    SsaInst::TriOp {
+                        op: PrimOp::ArraySet,
+                        arg1,
+                        arg2,
+                        ..
+                    } => {
+                        if ty_of(*arg1) != ValType::Scalar || is_raw_val_type(ty_of(*arg2)) {
+                            return Err(format!("{}: ArraySet type mismatch", f.name));
+                        }
+                    }
+                    SsaInst::ExcThrow { val } => {
+                        if is_raw_val_type(ty_of(*val)) {
+                            return Err(format!("{}: ExcThrow received raw val", f.name));
+                        }
+                    }
+                    SsaInst::MakeClosure { captures, .. } => {
+                        if captures.iter().any(|c| is_raw_val_type(ty_of(*c))) {
+                            return Err(format!("{}: MakeClosure received raw capture", f.name));
+                        }
+                    }
+                    SsaInst::ApplyClosure { args, .. } => {
+                        if args.iter().any(|a| is_raw_val_type(ty_of(*a))) {
+                            return Err(format!("{}: ApplyClosure received raw arg", f.name));
+                        }
+                    }
+                    SsaInst::Dup { src } | SsaInst::Drop { src } => {
+                        if is_raw_val_type(ty_of(*src)) {
+                            return Err(format!("{}: Dup/Drop on raw vreg", f.name));
+                        }
+                    }
+                    SsaInst::Call {
+                        func: callee, args, ..
+                    } if !is_tramp_helper => {
+                        if let Some((ptypes, _)) = fn_sigs.get(callee.as_str()) {
+                            for (i, a) in args.iter().enumerate() {
+                                let pty = ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                                if is_raw_val_type(pty) != is_raw_val_type(ty_of(*a)) {
+                                    return Err(format!(
+                                        "{}: Call to {callee} arg {i} mismatch",
+                                        f.name
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if !is_tramp_helper {
+                match &bb.term {
+                    SsaTerm::CondBr { cond, .. } => {
+                        if ty_of(*cond) != ValType::Scalar {
+                            return Err(format!("{}: CondBr cond is not Scalar", f.name));
+                        }
+                    }
+                    SsaTerm::TailApplyClosure { args, .. } => {
+                        if args.iter().any(|a| is_raw_val_type(ty_of(*a))) {
+                            return Err(format!("{}: TailApplyClosure received raw arg", f.name));
+                        }
+                    }
+                    SsaTerm::Return { val }
+                        if is_raw_val_type(f.ret_type) != is_raw_val_type(ty_of(*val)) =>
+                    {
+                        return Err(format!("{}: Return type mismatch", f.name));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
 }

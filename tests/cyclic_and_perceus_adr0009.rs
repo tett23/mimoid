@@ -541,8 +541,9 @@ int main(void) {
 "#
         );
         let out = run_arm64_c_harness(&macho, &c_code, "ptr_mask");
-        // Fields 1 and 3 are HeapPtr -> 0b1010 = 10; ICons(7, INil) has field 1 as HeapPtr -> 0b10 = 2
-        assert_eq!(out.trim(), "mask=10 child_mask=2");
+        // Under ADR 0053, all constructor fields store uniform Val (`ValType::Unknown`),
+        // so all 4 fields of the outer ctor (0b1111 = 15) and both fields of ICons (0b11 = 3) are traced.
+        assert_eq!(out.trim(), "mask=15 child_mask=3");
     }
 }
 

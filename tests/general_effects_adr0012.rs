@@ -228,9 +228,13 @@ fn adr0012_i1_intra_tail_resumptive_zero_closure_and_zero_bounce() {
     run_node_wasm_calls_if_available(
         &out.wasm,
         "i1",
-        &[("choose_tr(1n)", 42), ("choose_tr(0n)", 9), ("main()", 42)],
+        &[
+            ("choose_tr(3n)", (42 << 1) | 1),
+            ("choose_tr(1n)", (9 << 1) | 1),
+            ("main()", (42 << 1) | 1),
+        ],
     );
-    run_darwin_exe(&module, "i1", 42);
+    run_darwin_exe(&module, "i1", (42 << 1) | 1);
     assert_all_7_targets_compile(&module, "i1");
 }
 
@@ -568,13 +572,13 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
         &out.wasm,
         "i2_case_seq",
         &[
-            ("case_branches(0n)", 117),
-            ("case_branches(1n)", 777),
-            ("seq_and_positions()", 113),
-            ("main()", 1007),
+            ("case_branches(1n)", (117 << 1) | 1),
+            ("case_branches(3n)", (777 << 1) | 1),
+            ("seq_and_positions()", (113 << 1) | 1),
+            ("main()", (1007 << 1) | 1),
         ],
     );
-    run_darwin_exe(&module, "i2_case_seq", 1007);
+    run_darwin_exe(&module, "i2_case_seq", (1007 << 1) | 1);
     assert_all_7_targets_compile(&module, "i2_case_seq");
 }
 
@@ -714,13 +718,13 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
         &out.wasm,
         "i3_cross",
         &[
-            ("run_tr(4n)", 110),
-            ("run_general(3n)", 1027),
-            ("run_general(-1n)", 65),
-            ("main()", 1202),
+            ("run_tr(9n)", (110 << 1) | 1),
+            ("run_general(7n)", (1027 << 1) | 1),
+            ("run_general(-1n)", (65 << 1) | 1),
+            ("main()", (1202 << 1) | 1),
         ],
     );
-    run_darwin_exe(&module, "i3_cross", 1202);
+    run_darwin_exe(&module, "i3_cross", (1202 << 1) | 1);
     assert_all_7_targets_compile(&module, "i3_cross");
 }
 
@@ -888,9 +892,12 @@ fn adr0012_i4_pure_functions_unchanged_without_effect_overhead() {
     run_node_wasm_calls_if_available(
         &out.wasm,
         "i4",
-        &[("pure_sum(10n, 0n)", 55), ("main()", 70)],
+        &[
+            ("pure_sum(21n, 1n)", (55 << 1) | 1),
+            ("main()", (70 << 1) | 1),
+        ],
     );
-    run_darwin_exe(&module, "i4", 70);
+    run_darwin_exe(&module, "i4", (70 << 1) | 1);
 }
 
 #[test]
@@ -939,8 +946,8 @@ fn adr0012_i2_call_closure_force_and_no_opt() {
     // outer Ask wraps +10 -> 10 + (10 + (5 + 5)) = 30.
     let out = compile_frontend_core(&module, &CompileOptions::default())
         .expect("CallClosure + Force performs compile");
-    run_node_wasm_calls_if_available(&out.wasm, "i2_clo_opt", &[("main()", 30)]);
-    run_darwin_exe(&module, "i2_clo_opt", 30);
+    run_node_wasm_calls_if_available(&out.wasm, "i2_clo_opt", &[("main()", (30 << 1) | 1)]);
+    run_darwin_exe(&module, "i2_clo_opt", (30 << 1) | 1);
 
     let out_no_opt = compile_frontend_core(
         &module,
@@ -950,7 +957,11 @@ fn adr0012_i2_call_closure_force_and_no_opt() {
         },
     )
     .expect("no-opt algebraic effects compile");
-    run_node_wasm_calls_if_available(&out_no_opt.wasm, "i2_clo_noopt", &[("main()", 30)]);
+    run_node_wasm_calls_if_available(
+        &out_no_opt.wasm,
+        "i2_clo_noopt",
+        &[("main()", (30 << 1) | 1)],
+    );
 }
 
 #[test]
@@ -1043,8 +1054,8 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
     // main catches Outer -> ret (+1) = 121 -> 1000 + 121 = 1121
     let out = compile_frontend_core(&module, &CompileOptions::default())
         .expect("nested cross-function handles compile");
-    run_node_wasm_calls_if_available(&out.wasm, "i3_nested", &[("main()", 1121)]);
-    run_darwin_exe(&module, "i3_nested", 1121);
+    run_node_wasm_calls_if_available(&out.wasm, "i3_nested", &[("main()", (1121 << 1) | 1)]);
+    run_darwin_exe(&module, "i3_nested", (1121 << 1) | 1);
     assert_all_7_targets_compile(&module, "i3_nested");
 }
 
@@ -1138,7 +1149,11 @@ fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
 
     let out = compile_frontend_core(&module, &CompileOptions::default())
         .expect("nested tr wrapping general_cont compiles");
-    run_node_wasm_calls_if_available(&out.wasm, "i3_nested_tr_bounce", &[("main()", 99)]);
-    run_darwin_exe(&module, "i3_nested_tr_bounce", 99);
+    run_node_wasm_calls_if_available(
+        &out.wasm,
+        "i3_nested_tr_bounce",
+        &[("main()", (99 << 1) | 1)],
+    );
+    run_darwin_exe(&module, "i3_nested_tr_bounce", (99 << 1) | 1);
     assert_all_7_targets_compile(&module, "i3_nested_tr_bounce");
 }

@@ -1257,3 +1257,80 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         assert_program_prints(&inputs, "13 2\n");
     }
 }
+
+#[test]
+fn adr0053_a1_ref_2pow35() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let () =
+  let sum = ref 0 in
+  for n = 1 to 1000 do
+    let r = ref (n * 8 + 34359738368) in
+    sum := !sum + (!r - !r + 1)
+  done;
+  print_int !sum; print_newline ()
+"#,
+        )],
+        "1000\n",
+    );
+}
+
+#[test]
+fn adr0053_a2_int64_list_and_map() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let rec assoc_find k = function
+  | [] -> 0
+  | (k0, v) :: rest -> if k = k0 then v else assoc_find k rest
+
+let () =
+  let a = Int.max_int in
+  let b = Int.min_int in
+  let c = (1 lsl 35) + 8 in
+  let xs = [a; b; c] in
+  let m = [(1, a); (2, b); (3, c)] in
+  List.iter (fun v -> print_int v; print_char ' ') xs;
+  print_int (assoc_find 1 m); print_char ' ';
+  print_int (assoc_find 2 m); print_char ' ';
+  print_int (assoc_find 3 m); print_newline ()
+"#,
+        )],
+        "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
+    );
+}
+
+#[test]
+fn adr0067_i2_phys_eq_lists() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let () =
+  let a = [1; 2] in
+  let b = [1; 2] in
+  print_string (if a == a then "true" else "false");
+  print_char ' ';
+  print_string (if a == b then "true" else "false");
+  print_newline ()
+"#,
+        )],
+        "true false\n",
+    );
+}
+
+#[test]
+fn adr0067_i6_unknown_land_asr() {
+    assert_program_prints(
+        &[(
+            "main.ml",
+            r#"let f x = (x land 1, x asr 1)
+let () =
+  let (a, _) = f (1 lsl 62) in
+  let (_, d) = f 2 in
+  print_int a; print_char ' '; print_int d; print_newline ()
+"#,
+        )],
+        "0 1\n",
+    );
+}
