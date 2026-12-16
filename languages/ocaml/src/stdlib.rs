@@ -12,6 +12,55 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
 
+/// Minimal `Format` module for mimoid (ADR 0089).
+/// Formatting functions with static `format4` strings (`fprintf`, `printf`, `eprintf`, `sprintf`,
+/// `asprintf`, `ksprintf`, `kasprintf`) are lowered by name in `lower_builtin_call`.
+const FORMAT_ML: &str = r#"
+type formatter = Std | Err | Str
+
+type _fmt_eff =
+  | Fmt_append of string
+  | Fmt_flush
+
+let std_formatter = Std
+let err_formatter = Err
+let str_formatter = Str
+
+let flush_str_formatter () = perform Fmt_flush
+
+let _pp_str s = perform (Fmt_append s)
+
+let pp_print_string ppf s =
+  match ppf with
+  | Str -> _pp_str s
+  | Std -> print_string s
+  | Err -> print_string s
+
+let pp_print_int ppf n = pp_print_string ppf (string_of_int n)
+let pp_print_float ppf f = pp_print_string ppf (string_of_int (int_of_float f))
+let pp_print_char ppf c = pp_print_string ppf (String.make 1 c)
+let pp_print_bool ppf b = pp_print_string ppf (if b then "true" else "false")
+let pp_print_newline ppf () = pp_print_string ppf "\n"
+let pp_print_space ppf () = pp_print_string ppf " "
+let pp_force_newline ppf () = pp_print_string ppf "\n"
+
+let rec _pp_print_list_sep pp_sep pp_v ppf xs =
+  match xs with
+  | [] -> ()
+  | [v] -> pp_v ppf v
+  | v :: vs ->
+    pp_v ppf v;
+    pp_sep ppf ();
+    _pp_print_list_sep pp_sep pp_v ppf vs
+
+let rec pp_print_list pp_v ppf xs =
+  match xs with
+  | [] -> ()
+  | v :: vs ->
+    pp_v ppf v;
+    pp_print_list pp_v ppf vs
+"#;
+
 /// The embedded modules: the module name and the source.
 pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("Arg", include_str!("../lib/stdlib/arg.ml")),
@@ -41,6 +90,7 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
     ("Ephemeron", include_str!("../lib/stdlib/ephemeron.ml")),
     ("Filename", include_str!("../lib/stdlib/filename.ml")),
     ("Float", include_str!("../lib/stdlib/float.ml")),
+    ("Format", FORMAT_ML),
     ("Fun", include_str!("../lib/stdlib/fun.ml")),
     ("Gc", include_str!("../lib/stdlib/gc.ml")),
     ("Hashtbl", include_str!("../lib/stdlib/hashtbl.ml")),

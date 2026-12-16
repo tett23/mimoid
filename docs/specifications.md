@@ -320,7 +320,7 @@ OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の�
 OCaml の `module rec` と第一級のモジュールは、下ろせない宣言のまま残る。
 
 OCaml のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ ocaml/ocaml のリリース `5.5.2`（`c7b6787`）の `stdlib/` のソース（`languages/ocaml/lib/`、リンクの特例を付けた GNU LGPL 2.1、`NOTICE`）から下ろす（[ADR 0064](adr/0064-ocaml-standard-library-from-source-and-local-opens.md)）。
-埋め込むのは、選んだライブラリが名指すモジュールと、`CamlinternalLazy` や `Sys` などの標準モジュールであり、`Printf`、`Format`、`Scanf`、`Effect` は埋め込まない。
+埋め込むのは、選んだライブラリが名指すモジュールと、`CamlinternalLazy` や `Sys`、`Format`（最小実装）などの標準モジュールであり、`Printf`、`Scanf`、`Effect` は埋め込まない。
 プログラムは、全てのモジュールが暗黙に `open` する `Stdlib` と、入力が名指すモジュールを、推移的に得る。
 入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
@@ -355,6 +355,8 @@ OCaml のタプルパターン要素はコンマの直前に限り `p as x` を�
 OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖と入れ子内の別名および `include (M : S)` のシグネチャ制約を剥がして元の定義モジュールまで辿る（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
 ファンクタ定義 `module F (X : S) = ...`（多引数を含む）と適用 `module M = F(X)`、`include F(X)`、`F(struct ... end).v` は型制約を消去してコンパイル時に具象展開し、インラインレコード構築子 `C of { ... }` もレコードとして下ろす。
 C スタブを前提とするパッケージおよび `cppo` 未前処理ファイル（`IF_AT_LEAST`）は言語機能の欠落とは区別し、C スタブの `external` は引き続き `PrimitiveDecl` の未対応宣言として報告する。
+
+OCaml の `Format` モジュールは主要出力関数（`pp_print_string`、`pp_print_int`、`pp_print_float`、`pp_print_char`、`pp_print_bool`、`pp_print_newline`、`pp_print_space`、`pp_force_newline`、`pp_print_list`）、整形器（`std_formatter`、`err_formatter`、`str_formatter`、`flush_str_formatter`）、および静的書式文字列を受け取る `fprintf`、`printf`、`eprintf`、`sprintf`、`asprintf`、`ksprintf`、`kasprintf` を提供する（[ADR 0089](adr/0089-ocaml-format-stdlib-and-optcomp-boundary.md)）。動的書式文字列や `make_formatter` 等の未対応機能は呼び出し時にエラーとする。また `ppx_optcomp` の `[@@if ...]` 属性を OCaml `5.5.2`（`(5, 5, 2)`）の `ocaml_version` に対して静的に評価し、偽の項目をインタフェース収集と下ろしから除外し、未知の条件式はエラーとして報告する。
 
 Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
 型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。
