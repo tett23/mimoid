@@ -1067,17 +1067,30 @@ impl LowerCtx {
             .map(|q| q.collect_text().trim().to_owned())
             .ok_or("FunDecl missing QIdentifier")?;
         let sym = sym.to_owned();
-        let params_info = fd
-            .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
-            .map(extract_koka_params)
-            .unwrap_or_default();
+        let mut env = BTreeMap::new();
+        let mut scope = BTreeSet::new();
+        let prep = self.prepare_koka_params(fd, &mut env, &mut scope)?;
+        let pvars = prep.pvars;
+        let body = self.lower_body_with_params(fd, &prep.matches, &env, &scope)?;
+        if is_entry && raw == "main" && pvars.is_empty() {
+            self.entry_target = Some(sym.clone());
+        }
+        self.funcs.push(simple_fn(sym, true, pvars, body));
+        Ok(())
+    }
 
-        // A parameter that is a pattern (`YieldContext(yld) : yield-context`) is matched
-        // before the body (ADR 0058).
-        let param_pats: Vec<Option<&CstNode>> = fd
+    /// Prepare parameters and pattern matches for a `FunDecl`, `LocalFunDecl`, or `Lambda`.
+    fn prepare_koka_params(
+        &mut self,
+        node: &CstNode,
+        env: &mut BTreeMap<String, Binding>,
+        scope: &mut BTreeSet<String>,
+    ) -> Result<PreparedParams, String> {
+        let params_node = node
             .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
+            .and_then(|d| d.child_rule("Parameters"));
+        let params_info = params_node.map(extract_koka_params).unwrap_or_default();
+        let param_pats: Vec<Option<&CstNode>> = params_node
             .map(|ps| {
                 ps.child_rules("Parameter")
                     .into_iter()
@@ -1094,8 +1107,6 @@ impl LowerCtx {
                     .collect()
             })
             .unwrap_or_default();
-        let mut env = BTreeMap::new();
-        let mut scope = BTreeSet::new();
         let mut pvars = Vec::with_capacity(params_info.len());
         let mut matches = Vec::new();
         for (k, (pname, is_flt, is_arr, implicit)) in params_info.into_iter().enumerate() {
@@ -1104,7 +1115,7 @@ impl LowerCtx {
                 matches.push((pv.clone(), self.lower_pat_atom(pa)?));
             } else {
                 bind_param(
-                    &mut env,
+                    env,
                     pname,
                     implicit,
                     Binding::Val {
@@ -1117,22 +1128,27 @@ impl LowerCtx {
             scope.insert(pv.clone());
             pvars.push(pv);
         }
-        let body = if let Some(be) = fd.child_rule("BodyExpr")
+        Ok(PreparedParams { pvars, matches })
+    }
+
+    fn lower_body_with_params(
+        &mut self,
+        node: &CstNode,
+        matches: &[(String, Pat)],
+        env: &BTreeMap<String, Binding>,
+        scope: &BTreeSet<String>,
+    ) -> Result<FrontendExpr, String> {
+        if let Some(be) = node.child_rule("BodyExpr")
             && let Some(ble) = be.child_rule("BlockExpr")
         {
             if matches.is_empty() {
-                self.lower_block_expr(ble, &env, &scope)?.expr
+                Ok(self.lower_block_expr(ble, env, scope)?.expr)
             } else {
-                self.lower_matched_params(&matches, ble, &env, &scope)?
+                self.lower_matched_params(matches, ble, env, scope)
             }
         } else {
-            unit()
-        };
-        if is_entry && raw == "main" && pvars.is_empty() {
-            self.entry_target = Some(sym.clone());
+            Ok(unit())
         }
-        self.funcs.push(simple_fn(sym, true, pvars, body));
-        Ok(())
     }
 
     /// Match each `(param, pattern)` in turn, then lower `ble` with the pattern variables.
@@ -1254,36 +1270,17 @@ impl LowerCtx {
                     }
                 }
                 for (raw, fd, sym, ret_f) in placeholders {
-                    let params_info = fd
-                        .child_rule("FunDef")
-                        .and_then(|d| d.child_rule("Parameters"))
-                        .map(extract_koka_params)
-                        .unwrap_or_default();
                     let mut inner_env = env_after.clone();
                     let mut inner_scope = scope.clone();
-                    let mut raw_pvars = Vec::with_capacity(params_info.len());
-                    for (pname, is_flt, is_arr, implicit) in params_info {
-                        let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-                        bind_param(
-                            &mut inner_env,
-                            pname,
-                            implicit,
-                            Binding::Val {
-                                var: pv.clone(),
-                                is_float: is_flt,
-                                is_array: is_arr,
-                            },
-                        );
-                        inner_scope.insert(pv.clone());
-                        raw_pvars.push(pv);
-                    }
-                    let tmp_body = if let Some(be) = fd.child_rule("BodyExpr")
-                        && let Some(ble) = be.child_rule("BlockExpr")
-                    {
-                        self.lower_block_expr(ble, &inner_env, &inner_scope)?.expr
-                    } else {
-                        unit()
-                    };
+                    let prep = self.prepare_koka_params(fd, &mut inner_env, &mut inner_scope)?;
+                    let raw_pvars = prep.pvars;
+                    let matches = prep.matches;
+                    let tmp_body = self.lower_body_with_params(
+                        fd,
+                        &matches,
+                        &inner_env,
+                        &inner_scope,
+                    )?;
                     let bound: BTreeSet<String> = raw_pvars.iter().cloned().collect();
                     let mut fvs = BTreeSet::new();
                     collect_free_vars(&tmp_body, &bound, &mut fvs);
@@ -1308,13 +1305,7 @@ impl LowerCtx {
                                 ret_float: ret_f,
                             },
                         );
-                        if let Some(be) = fd.child_rule("BodyExpr")
-                            && let Some(ble) = be.child_rule("BlockExpr")
-                        {
-                            self.lower_block_expr(ble, &inner_env, &inner_scope)?.expr
-                        } else {
-                            unit()
-                        }
+                        self.lower_body_with_params(fd, &matches, &inner_env, &inner_scope)?
                     };
                     let mut full_params = caps.clone();
                     full_params.extend(raw_pvars);
@@ -1687,37 +1678,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
     ) -> Result<TypedExpr, String> {
-        let params_info = lam
-            .child_rule("FunDef")
-            .and_then(|d| d.child_rule("Parameters"))
-            .map(extract_koka_params)
-            .unwrap_or_default();
         let mut env2 = env.clone();
         let mut scope2 = scope.clone();
-        let mut pvars = Vec::with_capacity(params_info.len());
-        for (pname, is_flt, is_arr, implicit) in params_info {
-            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
-            bind_param(
-                &mut env2,
-                pname,
-                implicit,
-                Binding::Val {
-                    var: pv.clone(),
-                    is_float: is_flt,
-                    is_array: is_arr,
-                },
-            );
-            scope2.insert(pv.clone());
-            pvars.push(pv);
-        }
-        let body = if let Some(be) = lam.child_rule("BodyExpr")
-            && let Some(ble) = be.child_rule("BlockExpr")
-        {
-            self.lower_block_expr(ble, &env2, &scope2)?.expr
-        } else {
-            unit()
-        };
-        Ok(TypedExpr::scalar(self.lift_closure(pvars, body, scope)))
+        let prep = self.prepare_koka_params(lam, &mut env2, &mut scope2)?;
+        let body = self.lower_body_with_params(lam, &prep.matches, &env2, &scope2)?;
+        Ok(TypedExpr::scalar(self.lift_closure(prep.pvars, body, scope)))
     }
 
     fn lower_basic_expr(
@@ -2910,6 +2875,11 @@ fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool, bool)> {
         out.push((name, ty.contains("float"), ty.contains("vector"), implicit));
     }
     out
+}
+
+struct PreparedParams {
+    pvars: Vec<String>,
+    matches: Vec<(String, Pat)>,
 }
 
 /// Bind a parameter by its name, and an implicit one also as `?name`.

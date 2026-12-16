@@ -1,6 +1,6 @@
 # ADR 0074: Koka の型エイリアス（`alias`）の展開
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -1336,3 +1336,14 @@ fn adr0058_i2_int_division_is_euclidean_like_koka() {
         "-4\n1\n-3\n1\n0\n",
     );
 }
+
+#[test]
+fn adr0061_i1_multichar_type_params_and_pattern_lambda() {
+    let main = r#"fun wrap<elem, rowe::E>(xs : list<(string, elem)>, action : (elem) -> rowe string) : rowe string
+  xs.map(fn((k, v)) k ++ "=" ++ action(v)).join(",")
+
+fun main()
+  println(wrap([("a", 1), ("b", 2)], fn(n) n.show))
+"#;
+    assert_program_prints(&[("main.kk", main)], "a=1,b=2\n");
+}
