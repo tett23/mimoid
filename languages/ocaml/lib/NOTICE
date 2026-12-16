@@ -16,11 +16,11 @@ repository at the tag above.
 
 Copied: the modules of stdlib/ that the selected OCaml libraries name, and the
 modules those modules need (CamlinternalLazy, CamlinternalFormatBasics,
-BytesLabels, StringLabels).
+BytesLabels, StringLabels), plus sys.ml instantiated from OCaml 5.5.2
+stdlib/sys.ml.in with fixed target constants (docs/adr/0081).
 
 Not copied: printf.ml, format.ml, scanf.ml and camlinternalFormat.ml (the
 lowering keeps its name-matched Printf and Format functions, ADR 0064, and the
 grammar of mimoid does not parse camlinternalFormat.ml); effect.ml (the
-lowering keeps its own lowering of effects); sys.ml (the release has only the
-template sys.ml.in, which the build of OCaml fills in); and the modules the
-selected libraries do not name.
+lowering keeps its own lowering of effects); and the modules the selected
+libraries do not name.

@@ -557,6 +557,7 @@ PatTuple <- PatTupleElem (Comma PatTupleElem)+ (Comma DotDot)?
 PatTupleElem <- LabelTok Sp SimplePattern
              / Tilde LP Lid Colon CoreType RP
              / Tilde Lid
+             / PatCons (K<'as'> ValIdent)+ (ColonColon PatCons)? &Comma
              / PatCons
 
 PatCons <- PatGen ColonColon PatCons

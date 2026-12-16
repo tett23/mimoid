@@ -78,6 +78,7 @@ pub(crate) const EMBEDDED: &[(&str, &str)] = &[
         "StringLabels",
         include_str!("../lib/stdlib/stringLabels.ml"),
     ),
+    ("Sys", include_str!("../lib/stdlib/sys.ml")),
     ("Type", include_str!("../lib/stdlib/type.ml")),
     ("Uchar", include_str!("../lib/stdlib/uchar.ml")),
     ("Unit", include_str!("../lib/stdlib/unit.ml")),

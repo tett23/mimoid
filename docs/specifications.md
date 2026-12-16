@@ -266,10 +266,10 @@ Idris 2 の同じファイルの二つの `namespace` が同じ名前を定義�
 F# の `[<AutoOpen>]` を付けた `module` は、外の `namespace` か `module` を `open` すると一緒に `open` され、同じ名前空間のほかのファイルからは `open` せずに使える。
 OCaml の `include M` は、`M` が入力か入れ子のモジュールなら `M` の公開の名前を今のモジュールの名前として `M` の記号のまま持ち込み、`include struct ... end` は中の定義を今のモジュールに直接書いたものとして下ろす。
 OCaml のシグネチャと F# の `[<RequireQualifiedAccess>]` は、公開の範囲と修飾の強制に使わない。
-OCaml のファンクター、`module rec`、第一級のモジュールは、下ろせない宣言のまま残る。
+OCaml の `module rec` と第一級のモジュールは、下ろせない宣言のまま残る。
 
 OCaml のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ ocaml/ocaml のリリース `5.5.2`（`c7b6787`）の `stdlib/` のソース（`languages/ocaml/lib/`、リンクの特例を付けた GNU LGPL 2.1、`NOTICE`）から下ろす（[ADR 0064](adr/0064-ocaml-standard-library-from-source-and-local-opens.md)）。
-埋め込むのは、選んだライブラリが名指すモジュールと、それらが使う `CamlinternalLazy` などであり、`Printf`、`Format`、`Scanf`、`Effect`、`Sys` は埋め込まない。
+埋め込むのは、選んだライブラリが名指すモジュールと、`CamlinternalLazy` や `Sys` などの標準モジュールであり、`Printf`、`Format`、`Scanf`、`Effect` は埋め込まない。
 プログラムは、全てのモジュールが暗黙に `open` する `Stdlib` と、入力が名指すモジュールを、推移的に得る。
 入力に同じ名前のモジュールがあれば入力を使い、[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md) の `STDLIB_MODULES` による読み飛ばしは、埋め込んだソースに無いモジュールにだけ当てはめる。
 ライブラリの定義は、入力を下ろした後に、呼ばれるものだけを、推移的に、そのモジュールの文脈で下ろす。
@@ -279,7 +279,7 @@ OCaml のフロントエンドは、標準のライブラリを、実行ファ�
 埋め込んだソースの `external` は、宣言の最初の文字列（`"%identity"`、`"caml_create_bytes"` など）で `languages/ocaml/src/externs.rs` の表を引き、mimoid の組み込みの演算を組み合わせた関数に下ろす。
 表は、表現の演算と整数、文字列とバイト列、配列、固定幅の整数と浮動小数点数、例外、入出力の順に並べる。
 表に無い `external` は、それを呼ぶ式か関数の値として使う式で `` <行>:<列>: unsupported external `<文字列>` `` のエラーになり、使わなければ下ろせる。
-入力のファイルの `external` は、`%` で始まるものだけを同じ表で下ろし、ほかは下ろせない宣言である。
+入力のファイルの `external` は、最上位に加えて入れ子モジュール、`let module`、展開したファンクタ本体の中でも、`%` で始まるものだけを同じ表で下ろし、ほかは下ろせない宣言である（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
 `int`、`int64`、`nativeint` は mimoid の 64 ビットの整数であり、`int32` の演算は 32 ビットで折り返す。
 文字列とバイト列は同じ表現であり、チャンネルはファイル記述子の番号である。
 標準の出力と標準のエラーへの書き込みは、どちらも [ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) のホストの効果 `rt_putstr` を通す。
@@ -292,6 +292,18 @@ OCaml のフロントエンドは、局所の `open` `M.( e )`、`M.[ e ]`、`M.
 局所の `open` で開いたモジュールの名前は、今のモジュールの名前と、外で束縛した局所の名前を隠す。
 文法は、`p as x :: z` を `(p as x) :: z` と読み、名前の無いラベルの引数 `~_:e` と `?_:e` を読む。
 下ろしは、ほかに次の形を扱う: `for` の繰り返し、リストのパターン `[p1; p2]`、ラベル付きの引数を位置の引数として受ける関数、演算子 `|>`、`@@`、`@` などを `( op )` の関数の呼び出しとする二項演算。
+
+OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として埋め込み、64 ビット幅かつリトルエンディアンの環境値（`big_endian = false`、`word_size = 64`、`int_size = 64`、`os_type = "Unix"`、`backend_type = Native`、`ocaml_version = "5.5.2"`）および `%opaque` の `Sys.opaque_identity` と決定論的なスタブを提供する（[ADR 0081](adr/0081-ocaml-sys-constants-and-bigarray-primitives.md)）。
+`Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。
+`%caml_ba_*`、`caml_ba_*`、`%caml_bigstring_{get,set}{16,32,64}`（`u` 版を含む）は、`languages/ocaml/src/externs.rs` の表で C レイアウトと Fortran レイアウトの添字変換、範囲検査（範囲外では `Invalid_argument`）、リトルエンディアン固定幅アクセスに下ろす。
+
+OCaml のタプルパターン要素はコンマの直前に限り `p as x` を受理し、末尾要素の `as` はタプル全体の別名とする（[ADR 0082](adr/0082-ocaml-grammar-as-tuple-hex-ints-and-recursive-values.md)）。
+整数リテラルは `0x`、`0o`、`0b` の基数接頭辞と `l`、`L`、`n` の接尾辞を読み取り、`l` は 32 ビット符号拡張に、`L` と `n` および無接尾辞は 64 ビット 2 の補数に下ろす。
+局所の `let rec` と関数と値が混在する `let rec ... and ...` は、全束縛名を先にスコープへ入れてから `CycleMode::Blackhole` の `LetRec` として下ろし、値束縛を欠落させない。
+
+OCaml のモジュール参照と `include` は、`module A = B` の多段連鎖と入れ子内の別名および `include (M : S)` のシグネチャ制約を剥がして元の定義モジュールまで辿る（[ADR 0083](adr/0083-ocaml-module-reexports-functors-and-c-stub-boundaries.md)）。
+ファンクタ定義 `module F (X : S) = ...`（多引数を含む）と適用 `module M = F(X)`、`include F(X)`、`F(struct ... end).v` は型制約を消去してコンパイル時に具象展開し、インラインレコード構築子 `C of { ... }` もレコードとして下ろす。
+C スタブを前提とするパッケージおよび `cppo` 未前処理ファイル（`IF_AT_LEAST`）は言語機能の欠落とは区別し、C スタブの `external` は引き続き `PrimitiveDecl` の未対応宣言として報告する。
 
 Idris 2 のフロントエンドは、下ろす前に、最上位の定義、実装のメソッド、既定のメソッドの本体を、宣言の型に照らして検査する（[ADR 0057](adr/0057-type-checking-for-idris2-records-and-interfaces.md)）。
 型の項、単一化、`interface` の実装の解決は、言語に依らない共通の部品（`languages/common/src/types.rs`）に置く。

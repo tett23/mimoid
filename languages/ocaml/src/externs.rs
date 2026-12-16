@@ -20,6 +20,7 @@ pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
 const TAG_TUPLE2: u32 = 104;
+const TAG_TUPLE4: u32 = 106;
 
 /// The exceptions the OCaml compiler defines (ocaml/ocaml `typing/predef.ml`): the name and
 /// the arity. An exception whose argument is a tuple has one field, the tuple.
@@ -136,13 +137,1024 @@ fn for_up(
     })
 }
 
+/// `body` after checking `0 <= i <= len - width`, else `Invalid_argument "index out of bounds"`.
+fn checked_range(i: FrontendExpr, len: FrontendExpr, width: usize, body: FrontendExpr) -> FrontendExpr {
+    let oob = if width == 1 {
+        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len))
+    } else {
+        or(
+            p2(PrimOp::Lt, i.clone(), int(0)),
+            p2(PrimOp::Gt, i, p2(PrimOp::Sub, len, int(width as i64))),
+        )
+    };
+    if_else(oob, invalid_arg("index out of bounds"), body)
+}
+
 /// `body` after checking `0 <= i < len`, else `Invalid_argument "index out of bounds"`.
 fn checked(i: FrontendExpr, len: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
-    if_else(
-        or(p2(PrimOp::Lt, i.clone(), int(0)), p2(PrimOp::Ge, i, len)),
-        invalid_arg("index out of bounds"),
-        body,
+    checked_range(i, len, 1, body)
+}
+
+/// Location primitive: standalone (`__LOC__`, `__POS__`) or paired with its argument (`__LOC_OF__`).
+fn loc_value(val: FrontendExpr, x: &[FrontendExpr]) -> FrontendExpr {
+    if x.is_empty() {
+        val
+    } else {
+        make_con(TAG_TUPLE2, "_Tuple2", vec![val, a(x, 0)])
+    }
+}
+
+/// Byte-swap the lowest `nbytes` bytes of `x`; 4-byte swaps wrap as signed `int32`.
+fn bswap_bytes(f: &mut Fresh, x: FrontendExpr, nbytes: usize) -> FrontendExpr {
+    bind(f, x, |_, v| {
+        let mut acc: Option<FrontendExpr> = None;
+        for k in 0..nbytes {
+            let shifted_down = if k == 0 {
+                var(v)
+            } else {
+                p2(PrimOp::LShr, var(v), int((k * 8) as i64))
+            };
+            let byte_k = p2(PrimOp::BitAnd, shifted_down, int(0xff));
+            let dst_shift = (nbytes - 1 - k) * 8;
+            let part = if dst_shift == 0 {
+                byte_k
+            } else {
+                p2(PrimOp::Shl, byte_k, int(dst_shift as i64))
+            };
+            acc = Some(match acc {
+                None => part,
+                Some(cur) => p2(PrimOp::BitOr, cur, part),
+            });
+        }
+        let res = acc.unwrap_or_else(|| int(0));
+        if nbytes == 4 { wrap(res, 32) } else { res }
+    })
+}
+
+/// Little-endian multi-byte read of `nbytes` bytes from `b` starting at `base_idx`.
+fn bytes_le_read_at(
+    b: &str,
+    base_idx: FrontendExpr,
+    nbytes: usize,
+) -> FrontendExpr {
+    let mut acc: Option<FrontendExpr> = None;
+    for k in 0..nbytes {
+        let idx = if k == 0 {
+            base_idx.clone()
+        } else {
+            p2(PrimOp::Add, base_idx.clone(), int(k as i64))
+        };
+        let byte_k = p2(PrimOp::BytesGet, var(b), idx);
+        let part = if k == 0 {
+            byte_k
+        } else {
+            p2(PrimOp::Shl, byte_k, int((k * 8) as i64))
+        };
+        acc = Some(match acc {
+            None => part,
+            Some(cur) => p2(PrimOp::BitOr, cur, part),
+        });
+    }
+    let val = acc.unwrap_or_else(|| int(0));
+    if nbytes == 4 { wrap(val, 32) } else { val }
+}
+
+/// Little-endian multi-byte read of `nbytes` bytes from `bytes`/`string` at `idx`.
+fn bytes_get_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, b| {
+        bind(f, a(x, 1), |_, i| {
+            let val = bytes_le_read_at(b, var(i), nbytes);
+            if safe {
+                checked_range(var(i), p1(PrimOp::BytesLen, var(b)), nbytes, val)
+            } else {
+                val
+            }
+        })
+    })
+}
+
+/// Little-endian multi-byte write of `nbytes` bytes into `b` starting at `base_idx`.
+fn bytes_le_write_at(
+    f: &mut Fresh,
+    b: &str,
+    base_idx: FrontendExpr,
+    v: &str,
+    nbytes: usize,
+) -> FrontendExpr {
+    let writes: Vec<FrontendExpr> = (0..nbytes)
+        .map(|k| {
+            let idx = if k == 0 {
+                base_idx.clone()
+            } else {
+                p2(PrimOp::Add, base_idx.clone(), int(k as i64))
+            };
+            let byte_k = if k == 0 {
+                p2(PrimOp::BitAnd, var(v), int(0xff))
+            } else {
+                p2(
+                    PrimOp::BitAnd,
+                    p2(PrimOp::LShr, var(v), int((k * 8) as i64)),
+                    int(0xff),
+                )
+            };
+            prim(PrimOp::BytesSet, vec![var(b), idx, byte_k])
+        })
+        .collect();
+    seq(f, writes, unit())
+}
+
+/// Little-endian multi-byte write of `nbytes` bytes into `bytes`/`string` at `idx`.
+fn bytes_set_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, b| {
+        bind(f, a(x, 1), |f, i| {
+            bind(f, a(x, 2), |f, v| {
+                let write_seq = bytes_le_write_at(f, b, var(i), v, nbytes);
+                if safe {
+                    checked_range(var(i), p1(PrimOp::BytesLen, var(b)), nbytes, write_seq)
+                } else {
+                    write_seq
+                }
+            })
+        })
+    })
+}
+
+fn ba_and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    if_else(x, y, bool_lit(false))
+}
+
+fn is_ba_con(scrutinee: FrontendExpr, sym: &str) -> FrontendExpr {
+    case_expr(
+        scrutinee,
+        vec![FrontendAlt {
+            tag: ctor_hash(sym),
+            ctor_name: sym.to_owned(),
+            bindings: Vec::new(),
+            body: bool_lit(true),
+        }],
+        Some(bool_lit(false)),
     )
+}
+
+fn is_ba_fortran(layout: &str) -> FrontendExpr {
+    is_ba_con(var(layout), "Bigarray__Fortran_layout")
+}
+
+fn is_ba_byte_kind(kind: &str) -> FrontendExpr {
+    or(
+        is_ba_con(var(kind), "Bigarray__Char"),
+        or(
+            is_ba_con(var(kind), "Bigarray__Int8_signed"),
+            is_ba_con(var(kind), "Bigarray__Int8_unsigned"),
+        ),
+    )
+}
+
+fn make_bigarray(
+    is_bytes: FrontendExpr,
+    kind: FrontendExpr,
+    layout: FrontendExpr,
+    dims: FrontendExpr,
+    offset: FrontendExpr,
+    bytes_data: FrontendExpr,
+    array_data: FrontendExpr,
+) -> FrontendExpr {
+    make_con(
+        ctor_hash("_Bigarray"),
+        "_Bigarray",
+        vec![is_bytes, kind, layout, dims, offset, bytes_data, array_data],
+    )
+}
+
+struct BaFields<'a> {
+    is_bytes: &'a str,
+    kind: &'a str,
+    layout: &'a str,
+    dims: &'a str,
+    offset: &'a str,
+    bytes_data: &'a str,
+    array_data: &'a str,
+}
+
+fn unpack_bigarray(
+    f: &mut Fresh,
+    ba: FrontendExpr,
+    body: impl FnOnce(&mut Fresh, BaFields<'_>) -> FrontendExpr,
+) -> FrontendExpr {
+    let scrut = f.fresh("_ba_scrut");
+    let is_bytes = f.fresh("_ba_ib");
+    let kind = f.fresh("_ba_k");
+    let layout = f.fresh("_ba_l");
+    let dims = f.fresh("_ba_d");
+    let offset = f.fresh("_ba_o");
+    let bytes_data = f.fresh("_ba_bd");
+    let array_data = f.fresh("_ba_ad");
+    let inner = body(
+        f,
+        BaFields {
+            is_bytes: &is_bytes,
+            kind: &kind,
+            layout: &layout,
+            dims: &dims,
+            offset: &offset,
+            bytes_data: &bytes_data,
+            array_data: &array_data,
+        },
+    );
+    // Reference `scrut` inside the branch so Perceus reuse never mutates a
+    // borrowed Bigarray view in place across `sub`, `slice`, or `reshape`.
+    let guarded = if_else(
+        p2(PrimOp::Ge, p1(PrimOp::ArrayLen, var(&dims)), int(0)),
+        inner,
+        var(&scrut),
+    );
+    let_in(
+        scrut.clone(),
+        ba,
+        case_expr(
+            var(&scrut),
+            vec![FrontendAlt {
+                tag: ctor_hash("_Bigarray"),
+                ctor_name: "_Bigarray".to_owned(),
+                bindings: vec![
+                    is_bytes,
+                    kind,
+                    layout,
+                    dims,
+                    offset,
+                    bytes_data,
+                    array_data,
+                ],
+                body: guarded,
+            }],
+            None,
+        ),
+    )
+}
+
+fn ba_copy_dims(f: &mut Fresh, dims: &str) -> FrontendExpr {
+    bind(f, p1(PrimOp::ArrayLen, var(dims)), |f, n| {
+        bind(f, p2(PrimOp::ArrayNew, var(n), int(0)), |f, out| {
+            let copy = for_up(f, int(0), var(n), |_, i| {
+                prim(
+                    PrimOp::ArraySet,
+                    vec![var(out), i.clone(), p2(PrimOp::ArrayGet, var(dims), i)],
+                )
+            });
+            seq(f, vec![copy], var(out))
+        })
+    })
+}
+
+fn ba_product_range(
+    f: &mut Fresh,
+    dims: &str,
+    lo: FrontendExpr,
+    hi: FrontendExpr,
+) -> FrontendExpr {
+    cell(f, int(1), |f, acc| {
+        let lp = for_up(f, lo, hi, |_, i| {
+            set(
+                acc,
+                p2(PrimOp::Mul, get(acc), p2(PrimOp::ArrayGet, var(dims), i)),
+            )
+        });
+        seq(f, vec![lp], get(acc))
+    })
+}
+
+fn ba_create(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, kind| {
+        bind(f, a(x, 1), |f, layout| {
+            bind(f, a(x, 2), |f, dims_in| {
+                bind(f, p1(PrimOp::ArrayLen, var(dims_in)), |f, ndims| {
+                    cell(f, bool_lit(false), |f, neg| {
+                        let chk = for_up(f, int(0), var(ndims), |_, i| {
+                            if_else(
+                                p2(PrimOp::Lt, p2(PrimOp::ArrayGet, var(dims_in), i), int(0)),
+                                set(neg, bool_lit(true)),
+                                unit(),
+                            )
+                        });
+                        let dims_copied = ba_copy_dims(f, dims_in);
+                        let body = bind(f, dims_copied, |f, dims| {
+                            let total_e = ba_product_range(f, dims, int(0), var(ndims));
+                            bind(f, total_e, |f, total| {
+                                bind(f, is_ba_byte_kind(kind), |_, ib| {
+                                    let bytes_expr = if_else(
+                                        var(ib),
+                                        p1(PrimOp::BytesNew, var(total)),
+                                        p1(PrimOp::BytesNew, int(0)),
+                                    );
+                                    let is_flt = or(
+                                        is_ba_con(var(kind), "Bigarray__Float32"),
+                                        or(
+                                            is_ba_con(var(kind), "Bigarray__Float64"),
+                                            is_ba_con(var(kind), "Bigarray__Float16"),
+                                        ),
+                                    );
+                                    let arr_init = if_else(
+                                        is_flt,
+                                        p2(PrimOp::ArrayNew, var(total), float_lit(0.0)),
+                                        p2(PrimOp::ArrayNew, var(total), int(0)),
+                                    );
+                                    let arr_expr = if_else(
+                                        var(ib),
+                                        p2(PrimOp::ArrayNew, int(0), int(0)),
+                                        arr_init,
+                                    );
+                                    make_bigarray(
+                                        var(ib),
+                                        var(kind),
+                                        var(layout),
+                                        var(dims),
+                                        int(0),
+                                        bytes_expr,
+                                        arr_expr,
+                                    )
+                                })
+                            })
+                        });
+                        seq(
+                            f,
+                            vec![chk],
+                            if_else(get(neg), invalid_arg("Bigarray.create"), body),
+                        )
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_read_linear(f: &mut Fresh, ba: &BaFields<'_>, lin: FrontendExpr) -> FrontendExpr {
+    bind(f, lin, |f, idx| {
+        let byte_val = bind(
+            f,
+            p2(PrimOp::BytesGet, var(ba.bytes_data), var(idx)),
+            |_, b| {
+                if_else(
+                    is_ba_con(var(ba.kind), "Bigarray__Int8_signed"),
+                    wrap(var(b), 8),
+                    var(b),
+                )
+            },
+        );
+        let arr_val = p2(PrimOp::ArrayGet, var(ba.array_data), var(idx));
+        if_else(var(ba.is_bytes), byte_val, arr_val)
+    })
+}
+
+fn ba_write_linear(
+    f: &mut Fresh,
+    ba: &BaFields<'_>,
+    lin: FrontendExpr,
+    val: FrontendExpr,
+) -> FrontendExpr {
+    bind(f, lin, |f, idx| {
+        bind(f, val, |_, v| {
+            let byte_set = prim(
+                PrimOp::BytesSet,
+                vec![
+                    var(ba.bytes_data),
+                    var(idx),
+                    p2(PrimOp::BitAnd, var(v), int(0xff)),
+                ],
+            );
+            let arr_set = prim(PrimOp::ArraySet, vec![var(ba.array_data), var(idx), var(v)]);
+            if_else(var(ba.is_bytes), byte_set, arr_set)
+        })
+    })
+}
+
+fn ba_linear_nd(
+    f: &mut Fresh,
+    ba: &BaFields<'_>,
+    idxs: &[&str],
+    safe: bool,
+    err_msg: &'static str,
+    cont: impl FnOnce(&mut Fresh, FrontendExpr) -> FrontendExpr,
+) -> FrontendExpr {
+    let n = idxs.len();
+    let dims_n: Vec<String> = (0..n).map(|k| f.fresh(&format!("_d{k}"))).collect();
+    let mut expr = bind(f, is_ba_fortran(ba.layout), |f, fortran| {
+        let c_lin = {
+            let mut acc = var(idxs[0]);
+            for k in 1..n {
+                acc = p2(
+                    PrimOp::Add,
+                    p2(PrimOp::Mul, acc, var(&dims_n[k])),
+                    var(idxs[k]),
+                );
+            }
+            p2(PrimOp::Add, var(ba.offset), acc)
+        };
+        let f_lin = {
+            let mut acc = p2(PrimOp::Sub, var(idxs[n - 1]), int(1));
+            for k in (0..(n - 1)).rev() {
+                acc = p2(
+                    PrimOp::Add,
+                    p2(PrimOp::Mul, acc, var(&dims_n[k])),
+                    p2(PrimOp::Sub, var(idxs[k]), int(1)),
+                );
+            }
+            p2(PrimOp::Add, var(ba.offset), acc)
+        };
+        let lin_expr = if_else(var(fortran), f_lin, c_lin);
+        let body = cont(f, lin_expr);
+        if !safe {
+            return body;
+        }
+        let mut ok = p2(
+            PrimOp::Eq,
+            p1(PrimOp::ArrayLen, var(ba.dims)),
+            int(n as i64),
+        );
+        for k in 0..n {
+            let adj = if_else(
+                var(fortran),
+                p2(PrimOp::Sub, var(idxs[k]), int(1)),
+                var(idxs[k]),
+            );
+            let in_range = ba_and(
+                p2(PrimOp::Ge, adj.clone(), int(0)),
+                p2(PrimOp::Lt, adj, var(&dims_n[k])),
+            );
+            ok = ba_and(ok, in_range);
+        }
+        if_else(ok, body, invalid_arg(err_msg))
+    });
+    for k in (0..n).rev() {
+        let dk_name = dims_n[k].clone();
+        let val = p2(PrimOp::ArrayGet, var(ba.dims), int(k as i64));
+        expr = let_in(dk_name, val, expr);
+    }
+    expr
+}
+
+fn ba_get_nd(f: &mut Fresh, x: &[FrontendExpr], n: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        let mut idx_names = Vec::with_capacity(n);
+        for k in 0..n {
+            idx_names.push(f.fresh(&format!("_i{k}")));
+        }
+        let inner = unpack_bigarray(f, var(ba_v), |f, ba| {
+            let refs: Vec<&str> = idx_names.iter().map(String::as_str).collect();
+            ba_linear_nd(f, &ba, &refs, safe, "index out of bounds", |f, lin| {
+                ba_read_linear(f, &ba, lin)
+            })
+        });
+        idx_names
+            .into_iter()
+            .enumerate()
+            .rev()
+            .fold(inner, |acc, (k, name)| let_in(name, a(x, k + 1), acc))
+    })
+}
+
+fn ba_set_nd(f: &mut Fresh, x: &[FrontendExpr], n: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        let mut idx_names = Vec::with_capacity(n);
+        for k in 0..n {
+            idx_names.push(f.fresh(&format!("_i{k}")));
+        }
+        bind(f, a(x, n + 1), |f, val_v| {
+            let inner = unpack_bigarray(f, var(ba_v), |f, ba| {
+                let refs: Vec<&str> = idx_names.iter().map(String::as_str).collect();
+                ba_linear_nd(f, &ba, &refs, safe, "index out of bounds", |f, lin| {
+                    ba_write_linear(f, &ba, lin, var(val_v))
+                })
+            });
+            idx_names
+                .into_iter()
+                .enumerate()
+                .rev()
+                .fold(inner, |acc, (k, name)| let_in(name, a(x, k + 1), acc))
+        })
+    })
+}
+
+fn ba_generic_linear(
+    f: &mut Fresh,
+    ba: &BaFields<'_>,
+    idxs: &str,
+    err_msg: &'static str,
+    cont: impl FnOnce(&mut Fresh, FrontendExpr) -> FrontendExpr,
+) -> FrontendExpr {
+    bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, ndims| {
+        bind(f, is_ba_fortran(ba.layout), |f, fortran| {
+            cell(f, int(0), |f, acc| {
+                cell(f, int(1), |f, stride| {
+                    cell(f, bool_lit(false), |f, oob| {
+                        let lp = for_up(f, int(0), var(ndims), |f, k| {
+                            bind(f, p2(PrimOp::ArrayGet, var(ba.dims), k.clone()), |f, d| {
+                                bind(f, p2(PrimOp::ArrayGet, var(idxs), k), |f, raw_idx| {
+                                    let idx = if_else(
+                                        var(fortran),
+                                        p2(PrimOp::Sub, var(raw_idx), int(1)),
+                                        var(raw_idx),
+                                    );
+                                    let bad = or(
+                                        p2(PrimOp::Lt, idx.clone(), int(0)),
+                                        p2(PrimOp::Ge, idx.clone(), var(d)),
+                                    );
+                                    let step_c = set(
+                                        acc,
+                                        p2(PrimOp::Add, p2(PrimOp::Mul, get(acc), var(d)), idx.clone()),
+                                    );
+                                    let step_f = seq(
+                                        f,
+                                        vec![set(
+                                            acc,
+                                            p2(PrimOp::Add, get(acc), p2(PrimOp::Mul, idx, get(stride))),
+                                        )],
+                                        set(stride, p2(PrimOp::Mul, get(stride), var(d))),
+                                    );
+                                    if_else(
+                                        bad,
+                                        set(oob, bool_lit(true)),
+                                        if_else(var(fortran), step_f, step_c),
+                                    )
+                                })
+                            })
+                        });
+                        let len_ok = p2(PrimOp::Eq, p1(PrimOp::ArrayLen, var(idxs)), var(ndims));
+                        let ok = ba_and(len_ok.clone(), not(get(oob)));
+                        let body = cont(f, p2(PrimOp::Add, var(ba.offset), get(acc)));
+                        if_else(len_ok, seq(f, vec![lp], if_else(ok, body, invalid_arg(err_msg))), invalid_arg(err_msg))
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_sub(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, ofs_v| {
+            bind(f, a(x, 2), |f, len_v| {
+                unpack_bigarray(f, var(ba_v), |f, ba| {
+                    bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, ndims| {
+                        bind(f, is_ba_fortran(ba.layout), |f, fortran| {
+                            let outer_idx = if_else(
+                                var(fortran),
+                                p2(PrimOp::Sub, var(ndims), int(1)),
+                                int(0),
+                            );
+                            let base_ofs = if_else(
+                                var(fortran),
+                                p2(PrimOp::Sub, var(ofs_v), int(1)),
+                                var(ofs_v),
+                            );
+                            let outer_dim = p2(PrimOp::ArrayGet, var(ba.dims), outer_idx.clone());
+                            let ok = ba_and(
+                                p2(PrimOp::Gt, var(ndims), int(0)),
+                                ba_and(
+                                    p2(PrimOp::Ge, base_ofs.clone(), int(0)),
+                                    ba_and(
+                                        p2(PrimOp::Ge, var(len_v), int(0)),
+                                        p2(
+                                            PrimOp::Le,
+                                            p2(PrimOp::Add, base_ofs.clone(), var(len_v)),
+                                            outer_dim,
+                                        ),
+                                    ),
+                                ),
+                            );
+                            let inner_lo = if_else(var(fortran), int(0), int(1));
+                            let inner_hi = if_else(
+                                var(fortran),
+                                p2(PrimOp::Sub, var(ndims), int(1)),
+                                var(ndims),
+                            );
+                            let stride = ba_product_range(f, ba.dims, inner_lo, inner_hi);
+                            let dims_copied = ba_copy_dims(f, ba.dims);
+                            let new_dims = bind(f, dims_copied, |f, nd| {
+                                seq(
+                                    f,
+                                    vec![prim(PrimOp::ArraySet, vec![var(nd), outer_idx, var(len_v)])],
+                                    var(nd),
+                                )
+                            });
+                            let new_ba = make_bigarray(
+                                var(ba.is_bytes),
+                                var(ba.kind),
+                                var(ba.layout),
+                                new_dims,
+                                p2(PrimOp::Add, var(ba.offset), p2(PrimOp::Mul, base_ofs, stride)),
+                                var(ba.bytes_data),
+                                var(ba.array_data),
+                            );
+                            if_else(ok, new_ba, invalid_arg("Bigarray.sub"))
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_slice(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, coords| {
+            unpack_bigarray(f, var(ba_v), |f, ba| {
+                bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, ndims| {
+                    bind(f, p1(PrimOp::ArrayLen, var(coords)), |f, m| {
+                        bind(f, p2(PrimOp::Sub, var(ndims), var(m)), |f, rem| {
+                            bind(f, is_ba_fortran(ba.layout), |f, fortran| {
+                                cell(f, bool_lit(false), |f, oob| {
+                                    let new_dims = bind(f, p2(PrimOp::ArrayNew, var(rem), int(0)), |f, nd| {
+                                        let cp = for_up(f, int(0), var(rem), |_, i| {
+                                            let src_i = if_else(
+                                                var(fortran),
+                                                i.clone(),
+                                                p2(PrimOp::Add, var(m), i.clone()),
+                                            );
+                                            prim(
+                                                PrimOp::ArraySet,
+                                                vec![var(nd), i, p2(PrimOp::ArrayGet, var(ba.dims), src_i)],
+                                            )
+                                        });
+                                        seq(f, vec![cp], var(nd))
+                                    });
+                                    let c_offset = cell(f, int(0), |f, acc| {
+                                        let lp = for_up(f, int(0), var(m), |f, k| {
+                                            bind(f, p2(PrimOp::ArrayGet, var(ba.dims), k.clone()), |f, d| {
+                                                bind(f, p2(PrimOp::ArrayGet, var(coords), k), |_, idx| {
+                                                    let bad = or(
+                                                        p2(PrimOp::Lt, var(idx), int(0)),
+                                                        p2(PrimOp::Ge, var(idx), var(d)),
+                                                    );
+                                                    if_else(
+                                                        bad,
+                                                        set(oob, bool_lit(true)),
+                                                        set(
+                                                            acc,
+                                                            p2(
+                                                                PrimOp::Add,
+                                                                p2(PrimOp::Mul, get(acc), var(d)),
+                                                                var(idx),
+                                                            ),
+                                                        ),
+                                                    )
+                                                })
+                                            })
+                                        });
+                                        let sub_stride = ba_product_range(f, ba.dims, var(m), var(ndims));
+                                        seq(f, vec![lp], p2(PrimOp::Mul, get(acc), sub_stride))
+                                    });
+                                    let f_offset = cell(f, int(0), |f, acc| {
+                                        let init_stride = ba_product_range(f, ba.dims, int(0), var(rem));
+                                        cell(f, init_stride, |f, stride| {
+                                            let lp = for_up(f, int(0), var(m), |f, j| {
+                                                let d_idx = p2(PrimOp::Add, var(rem), j.clone());
+                                                bind(f, p2(PrimOp::ArrayGet, var(ba.dims), d_idx), |f, d| {
+                                                    bind(
+                                                        f,
+                                                        p2(
+                                                            PrimOp::Sub,
+                                                            p2(PrimOp::ArrayGet, var(coords), j),
+                                                            int(1),
+                                                        ),
+                                                        |f, idx| {
+                                                            let bad = or(
+                                                                p2(PrimOp::Lt, var(idx), int(0)),
+                                                                p2(PrimOp::Ge, var(idx), var(d)),
+                                                            );
+                                                            let ok_step = seq(
+                                                                f,
+                                                                vec![set(
+                                                                    acc,
+                                                                    p2(
+                                                                        PrimOp::Add,
+                                                                        get(acc),
+                                                                        p2(PrimOp::Mul, var(idx), get(stride)),
+                                                                    ),
+                                                                )],
+                                                                set(
+                                                                    stride,
+                                                                    p2(PrimOp::Mul, get(stride), var(d)),
+                                                                ),
+                                                            );
+                                                            if_else(bad, set(oob, bool_lit(true)), ok_step)
+                                                        },
+                                                    )
+                                                })
+                                            });
+                                            seq(f, vec![lp], get(acc))
+                                        })
+                                    });
+                                    let rel = if_else(var(fortran), f_offset, c_offset);
+                                    let shape_ok = p2(PrimOp::Lt, var(m), var(ndims));
+                                    bind(f, rel, |_, rel_ofs| {
+                                        let new_ba = make_bigarray(
+                                            var(ba.is_bytes),
+                                            var(ba.kind),
+                                            var(ba.layout),
+                                            new_dims,
+                                            p2(PrimOp::Add, var(ba.offset), var(rel_ofs)),
+                                            var(ba.bytes_data),
+                                            var(ba.array_data),
+                                        );
+                                        if_else(
+                                            ba_and(shape_ok, not(get(oob))),
+                                            new_ba,
+                                            invalid_arg("Bigarray.slice"),
+                                        )
+                                    })
+                                })
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_blit(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, src_v| {
+        bind(f, a(x, 1), |f, dst_v| {
+            unpack_bigarray(f, var(src_v), |f, src| {
+                unpack_bigarray(f, var(dst_v), |f, dst| {
+                    bind(f, p1(PrimOp::ArrayLen, var(src.dims)), |f, nd| {
+                        cell(
+                            f,
+                            p2(PrimOp::Eq, var(nd), p1(PrimOp::ArrayLen, var(dst.dims))),
+                            |f, same| {
+                                let chk = if_else(
+                                    get(same),
+                                    for_up(f, int(0), var(nd), |_, k| {
+                                        if_else(
+                                            p2(
+                                                PrimOp::Ne,
+                                                p2(PrimOp::ArrayGet, var(src.dims), k.clone()),
+                                                p2(PrimOp::ArrayGet, var(dst.dims), k),
+                                            ),
+                                            set(same, bool_lit(false)),
+                                            unit(),
+                                        )
+                                    }),
+                                    unit(),
+                                );
+                                let total_e = ba_product_range(f, src.dims, int(0), var(nd));
+                                let copy = bind(
+                                    f,
+                                    total_e,
+                                    |f, total| {
+                                        let copy_bytes_fwd = for_up(f, int(0), var(total), |_, i| {
+                                            prim(
+                                                PrimOp::BytesSet,
+                                                vec![
+                                                    var(dst.bytes_data),
+                                                    p2(PrimOp::Add, var(dst.offset), i.clone()),
+                                                    p2(
+                                                        PrimOp::BytesGet,
+                                                        var(src.bytes_data),
+                                                        p2(PrimOp::Add, var(src.offset), i),
+                                                    ),
+                                                ],
+                                            )
+                                        });
+                                        let copy_bytes_bwd = for_up(f, int(0), var(total), |_, i| {
+                                            let rev = p2(
+                                                PrimOp::Sub,
+                                                p2(PrimOp::Sub, var(total), int(1)),
+                                                i,
+                                            );
+                                            prim(
+                                                PrimOp::BytesSet,
+                                                vec![
+                                                    var(dst.bytes_data),
+                                                    p2(PrimOp::Add, var(dst.offset), rev.clone()),
+                                                    p2(
+                                                        PrimOp::BytesGet,
+                                                        var(src.bytes_data),
+                                                        p2(PrimOp::Add, var(src.offset), rev),
+                                                    ),
+                                                ],
+                                            )
+                                        });
+                                        let copy_arr_fwd = for_up(f, int(0), var(total), |_, i| {
+                                            prim(
+                                                PrimOp::ArraySet,
+                                                vec![
+                                                    var(dst.array_data),
+                                                    p2(PrimOp::Add, var(dst.offset), i.clone()),
+                                                    p2(
+                                                        PrimOp::ArrayGet,
+                                                        var(src.array_data),
+                                                        p2(PrimOp::Add, var(src.offset), i),
+                                                    ),
+                                                ],
+                                            )
+                                        });
+                                        let copy_arr_bwd = for_up(f, int(0), var(total), |_, i| {
+                                            let rev = p2(
+                                                PrimOp::Sub,
+                                                p2(PrimOp::Sub, var(total), int(1)),
+                                                i,
+                                            );
+                                            prim(
+                                                PrimOp::ArraySet,
+                                                vec![
+                                                    var(dst.array_data),
+                                                    p2(PrimOp::Add, var(dst.offset), rev.clone()),
+                                                    p2(
+                                                        PrimOp::ArrayGet,
+                                                        var(src.array_data),
+                                                        p2(PrimOp::Add, var(src.offset), rev),
+                                                    ),
+                                                ],
+                                            )
+                                        });
+                                        let bytes_copy = if_else(
+                                            p2(PrimOp::Gt, var(dst.offset), var(src.offset)),
+                                            copy_bytes_bwd,
+                                            copy_bytes_fwd,
+                                        );
+                                        let arr_copy = if_else(
+                                            p2(PrimOp::Gt, var(dst.offset), var(src.offset)),
+                                            copy_arr_bwd,
+                                            copy_arr_fwd,
+                                        );
+                                        if_else(
+                                            ba_and(var(src.is_bytes), var(dst.is_bytes)),
+                                            bytes_copy,
+                                            if_else(
+                                                ba_and(
+                                                    not(var(src.is_bytes)),
+                                                    not(var(dst.is_bytes)),
+                                                ),
+                                                arr_copy,
+                                                invalid_arg("Bigarray.blit"),
+                                            ),
+                                        )
+                                    },
+                                );
+                                seq(f, vec![chk], if_else(get(same), copy, invalid_arg("Bigarray.blit")))
+                            },
+                        )
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_fill(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, val_v| {
+            unpack_bigarray(f, var(ba_v), |f, ba| {
+                bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, nd| {
+                    let total_e = ba_product_range(f, ba.dims, int(0), var(nd));
+                    bind(f, total_e, |f, total| {
+                        let fill_bytes = bind(
+                            f,
+                            p2(PrimOp::BitAnd, var(val_v), int(0xff)),
+                            |f, bval| {
+                                for_up(f, int(0), var(total), |_, i| {
+                                    prim(
+                                        PrimOp::BytesSet,
+                                        vec![
+                                            var(ba.bytes_data),
+                                            p2(PrimOp::Add, var(ba.offset), i),
+                                            var(bval),
+                                        ],
+                                    )
+                                })
+                            },
+                        );
+                        let fill_arr = for_up(f, int(0), var(total), |_, i| {
+                            prim(
+                                PrimOp::ArraySet,
+                                vec![
+                                    var(ba.array_data),
+                                    p2(PrimOp::Add, var(ba.offset), i),
+                                    var(val_v),
+                                ],
+                            )
+                        });
+                        if_else(var(ba.is_bytes), fill_bytes, fill_arr)
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn ba_change_layout(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, new_layout| {
+            unpack_bigarray(f, var(ba_v), |f, ba| {
+                let same_layout = p2(
+                    PrimOp::Eq,
+                    is_ba_fortran(ba.layout),
+                    is_ba_fortran(new_layout),
+                );
+                let rev_dims = bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, nd| {
+                    bind(f, p2(PrimOp::ArrayNew, var(nd), int(0)), |f, out| {
+                        let cp = for_up(f, int(0), var(nd), |_, i| {
+                            let src_i = p2(PrimOp::Sub, p2(PrimOp::Sub, var(nd), int(1)), i.clone());
+                            prim(
+                                PrimOp::ArraySet,
+                                vec![var(out), i, p2(PrimOp::ArrayGet, var(ba.dims), src_i)],
+                            )
+                        });
+                        seq(f, vec![cp], var(out))
+                    })
+                });
+                let changed = make_bigarray(
+                    var(ba.is_bytes),
+                    var(ba.kind),
+                    var(new_layout),
+                    rev_dims,
+                    var(ba.offset),
+                    var(ba.bytes_data),
+                    var(ba.array_data),
+                );
+                if_else(same_layout, var(ba_v), changed)
+            })
+        })
+    })
+}
+
+fn ba_reshape(f: &mut Fresh, x: &[FrontendExpr]) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, new_dims_in| {
+            unpack_bigarray(f, var(ba_v), |f, ba| {
+                bind(f, p1(PrimOp::ArrayLen, var(ba.dims)), |f, old_nd| {
+                    bind(f, p1(PrimOp::ArrayLen, var(new_dims_in)), |f, new_nd| {
+                        cell(f, bool_lit(false), |f, neg| {
+                            let chk = for_up(f, int(0), var(new_nd), |_, i| {
+                                if_else(
+                                    p2(
+                                        PrimOp::Lt,
+                                        p2(PrimOp::ArrayGet, var(new_dims_in), i),
+                                        int(0),
+                                    ),
+                                    set(neg, bool_lit(true)),
+                                    unit(),
+                                )
+                            });
+                            let old_total = ba_product_range(f, ba.dims, int(0), var(old_nd));
+                            let new_total =
+                                ba_product_range(f, new_dims_in, int(0), var(new_nd));
+                            let ok = ba_and(not(get(neg)), p2(PrimOp::Eq, old_total, new_total));
+                            let body = make_bigarray(
+                                var(ba.is_bytes),
+                                var(ba.kind),
+                                var(ba.layout),
+                                ba_copy_dims(f, new_dims_in),
+                                var(ba.offset),
+                                var(ba.bytes_data),
+                                var(ba.array_data),
+                            );
+                            seq(f, vec![chk], if_else(ok, body, invalid_arg("Bigarray.reshape")))
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn bigstring_get_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, idx| {
+            unpack_bigarray(f, var(ba_v), |_, ba| {
+                let abs_idx = p2(PrimOp::Add, var(ba.offset), var(idx));
+                let val = bytes_le_read_at(ba.bytes_data, abs_idx, nbytes);
+                let op = if safe {
+                    let len = p2(PrimOp::ArrayGet, var(ba.dims), int(0));
+                    checked_range(var(idx), len, nbytes, val)
+                } else {
+                    val
+                };
+                if_else(var(ba.is_bytes), op, invalid_arg("Bigstring"))
+            })
+        })
+    })
+}
+
+fn bigstring_set_le(f: &mut Fresh, x: &[FrontendExpr], nbytes: usize, safe: bool) -> FrontendExpr {
+    bind(f, a(x, 0), |f, ba_v| {
+        bind(f, a(x, 1), |f, idx| {
+            bind(f, a(x, 2), |f, v| {
+                unpack_bigarray(f, var(ba_v), |f, ba| {
+                    let abs_idx = p2(PrimOp::Add, var(ba.offset), var(idx));
+                    let write_seq = bytes_le_write_at(f, ba.bytes_data, abs_idx, v, nbytes);
+                    let op = if safe {
+                        let len = p2(PrimOp::ArrayGet, var(ba.dims), int(0));
+                        checked_range(var(idx), len, nbytes, write_seq)
+                    } else {
+                        write_seq
+                    };
+                    if_else(var(ba.is_bytes), op, invalid_arg("Bigstring"))
+                })
+            })
+        })
+    })
 }
 
 /// Field `idx` of a pair.
@@ -618,8 +1630,8 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%ignore" => |f, x| seq(f, vec![a(x, 0)], unit()),
         "%raise" | "%raise_notrace" | "%reraise" => |_, x| throw_expr(a(x, 0)),
         "%makemutable" => |_, x| p1(P::RefNew, a(x, 0)),
-        "%field0" => |f, x| pair_field(f, a(x, 0), 0),
-        "%field1" => |f, x| pair_field(f, a(x, 0), 1),
+        "%field0" | "%field0_immut" => |f, x| pair_field(f, a(x, 0), 0),
+        "%field1" | "%field1_immut" => |f, x| pair_field(f, a(x, 0), 1),
         "%setfield0" => |_, x| p2(P::RefSet, a(x, 0), a(x, 1)),
         "%incr" => |_, x| {
             p2(
@@ -661,8 +1673,23 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         "%lslint" => |_, x| p2(P::Shl, a(x, 0), a(x, 1)),
         "%lsrint" => |_, x| p2(P::LShr, a(x, 0), a(x, 1)),
         "%asrint" => |_, x| p2(P::AShr, a(x, 0), a(x, 1)),
-        "%loc_LOC" | "%loc_FILE" | "%loc_MODULE" | "%loc_FUNCTION" => |_, _| str_lit(""),
-        "%loc_LINE" => |_, _| int(0),
+        "%loc_LOC" | "%loc_FILE" | "%loc_MODULE" | "%loc_FUNCTION" => {
+            |_, x| loc_value(str_lit(""), x)
+        }
+        "%loc_LINE" => |_, x| loc_value(int(0), x),
+        "%loc_POS" => |_, x| {
+            loc_value(
+                make_con(
+                    TAG_TUPLE4,
+                    "_Tuple4",
+                    vec![str_lit(""), int(0), int(0), int(0)],
+                ),
+                x,
+            )
+        },
+        "%bswap16" => |f, x| bswap_bytes(f, a(x, 0), 2),
+        "%bswap_int32" => |f, x| bswap_bytes(f, a(x, 0), 4),
+        "%bswap_int64" | "%bswap_native" => |f, x| bswap_bytes(f, a(x, 0), 8),
         "caml_int_of_string" => int_of_string,
         "caml_format_int" => format_int,
         "caml_int_compare" => |_, x| compare_with(a(x, 0), a(x, 1), P::Lt, P::Gt),
@@ -679,7 +1706,9 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 p2(P::BytesGet, a(x, 0), a(x, 1)),
             )
         },
-        "%bytes_unsafe_set" => |_, x| prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)]),
+        "%bytes_unsafe_set" | "%string_unsafe_set" => {
+            |_, x| prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)])
+        }
         "%bytes_safe_set" => |_, x| {
             checked(
                 a(x, 1),
@@ -687,6 +1716,18 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
                 prim(P::BytesSet, vec![a(x, 0), a(x, 1), a(x, 2)]),
             )
         },
+        "%caml_bytes_get16" | "%caml_string_get16" => |f, x| bytes_get_le(f, x, 2, true),
+        "%caml_bytes_get16u" | "%caml_string_get16u" => |f, x| bytes_get_le(f, x, 2, false),
+        "%caml_bytes_get32" | "%caml_string_get32" => |f, x| bytes_get_le(f, x, 4, true),
+        "%caml_bytes_get32u" | "%caml_string_get32u" => |f, x| bytes_get_le(f, x, 4, false),
+        "%caml_bytes_get64" | "%caml_string_get64" => |f, x| bytes_get_le(f, x, 8, true),
+        "%caml_bytes_get64u" | "%caml_string_get64u" => |f, x| bytes_get_le(f, x, 8, false),
+        "%caml_bytes_set16" | "%caml_string_set16" => |f, x| bytes_set_le(f, x, 2, true),
+        "%caml_bytes_set16u" | "%caml_string_set16u" => |f, x| bytes_set_le(f, x, 2, false),
+        "%caml_bytes_set32" | "%caml_string_set32" => |f, x| bytes_set_le(f, x, 4, true),
+        "%caml_bytes_set32u" | "%caml_string_set32u" => |f, x| bytes_set_le(f, x, 4, false),
+        "%caml_bytes_set64" | "%caml_string_set64" => |f, x| bytes_set_le(f, x, 8, true),
+        "%caml_bytes_set64u" | "%caml_string_set64u" => |f, x| bytes_set_le(f, x, 8, false),
         "%bytes_to_string" | "%bytes_of_string" => |_, x| a(x, 0),
         "caml_create_bytes" => |_, x| {
             if_else(
@@ -861,6 +1902,106 @@ pub(crate) fn lookup(name: &str) -> Option<Builder> {
         },
         "caml_ml_flush" | "caml_ml_set_channel_name" | "caml_ml_set_binary_mode" => |_, _| unit(),
         "caml_ml_out_channels_list" => |_, _| make_con(TAG_NIL, "Nil", Vec::new()),
+
+        // Group 7: Bigarray and Bigstring primitives (ADR 0081).
+        "caml_ba_create" => ba_create,
+        "caml_ba_num_dims" => |f, x| {
+            unpack_bigarray(f, a(x, 0), |_, ba| p1(P::ArrayLen, var(ba.dims)))
+        },
+        "caml_ba_dim" => |f, x| {
+            bind(f, a(x, 1), |f, dim_i| {
+                unpack_bigarray(f, a(x, 0), |_, ba| {
+                    checked(
+                        var(dim_i),
+                        p1(P::ArrayLen, var(ba.dims)),
+                        p2(P::ArrayGet, var(ba.dims), var(dim_i)),
+                    )
+                })
+            })
+        },
+        "%caml_ba_dim_1" => |f, x| {
+            unpack_bigarray(f, a(x, 0), |_, ba| {
+                checked(
+                    int(0),
+                    p1(P::ArrayLen, var(ba.dims)),
+                    p2(P::ArrayGet, var(ba.dims), int(0)),
+                )
+            })
+        },
+        "%caml_ba_dim_2" => |f, x| {
+            unpack_bigarray(f, a(x, 0), |_, ba| {
+                checked(
+                    int(1),
+                    p1(P::ArrayLen, var(ba.dims)),
+                    p2(P::ArrayGet, var(ba.dims), int(1)),
+                )
+            })
+        },
+        "%caml_ba_dim_3" => |f, x| {
+            unpack_bigarray(f, a(x, 0), |_, ba| {
+                checked(
+                    int(2),
+                    p1(P::ArrayLen, var(ba.dims)),
+                    p2(P::ArrayGet, var(ba.dims), int(2)),
+                )
+            })
+        },
+        "caml_ba_kind" => |f, x| unpack_bigarray(f, a(x, 0), |_, ba| var(ba.kind)),
+        "caml_ba_layout" => |f, x| unpack_bigarray(f, a(x, 0), |_, ba| var(ba.layout)),
+        "%caml_ba_ref_1" | "caml_ba_get_1" => |f, x| ba_get_nd(f, x, 1, true),
+        "%caml_ba_ref_2" | "caml_ba_get_2" => |f, x| ba_get_nd(f, x, 2, true),
+        "%caml_ba_ref_3" | "caml_ba_get_3" => |f, x| ba_get_nd(f, x, 3, true),
+        "%caml_ba_unsafe_ref_1" => |f, x| ba_get_nd(f, x, 1, false),
+        "%caml_ba_unsafe_ref_2" => |f, x| ba_get_nd(f, x, 2, false),
+        "%caml_ba_unsafe_ref_3" => |f, x| ba_get_nd(f, x, 3, false),
+        "%caml_ba_set_1" | "caml_ba_set_1" => |f, x| ba_set_nd(f, x, 1, true),
+        "%caml_ba_set_2" | "caml_ba_set_2" => |f, x| ba_set_nd(f, x, 2, true),
+        "%caml_ba_set_3" | "caml_ba_set_3" => |f, x| ba_set_nd(f, x, 3, true),
+        "%caml_ba_unsafe_set_1" => |f, x| ba_set_nd(f, x, 1, false),
+        "%caml_ba_unsafe_set_2" => |f, x| ba_set_nd(f, x, 2, false),
+        "%caml_ba_unsafe_set_3" => |f, x| ba_set_nd(f, x, 3, false),
+        "caml_ba_get_generic" => |f, x| {
+            bind(f, a(x, 0), |f, ba_v| {
+                bind(f, a(x, 1), |f, idxs| {
+                    unpack_bigarray(f, var(ba_v), |f, ba| {
+                        ba_generic_linear(f, &ba, idxs, "index out of bounds", |f, lin| {
+                            ba_read_linear(f, &ba, lin)
+                        })
+                    })
+                })
+            })
+        },
+        "caml_ba_set_generic" => |f, x| {
+            bind(f, a(x, 0), |f, ba_v| {
+                bind(f, a(x, 1), |f, idxs| {
+                    bind(f, a(x, 2), |f, val_v| {
+                        unpack_bigarray(f, var(ba_v), |f, ba| {
+                            ba_generic_linear(f, &ba, idxs, "index out of bounds", |f, lin| {
+                                ba_write_linear(f, &ba, lin, var(val_v))
+                            })
+                        })
+                    })
+                })
+            })
+        },
+        "caml_ba_sub" => ba_sub,
+        "caml_ba_slice" => ba_slice,
+        "caml_ba_blit" => ba_blit,
+        "caml_ba_fill" => ba_fill,
+        "caml_ba_change_layout" => ba_change_layout,
+        "caml_ba_reshape" => ba_reshape,
+        "%caml_bigstring_get16" => |f, x| bigstring_get_le(f, x, 2, true),
+        "%caml_bigstring_get16u" => |f, x| bigstring_get_le(f, x, 2, false),
+        "%caml_bigstring_get32" => |f, x| bigstring_get_le(f, x, 4, true),
+        "%caml_bigstring_get32u" => |f, x| bigstring_get_le(f, x, 4, false),
+        "%caml_bigstring_get64" => |f, x| bigstring_get_le(f, x, 8, true),
+        "%caml_bigstring_get64u" => |f, x| bigstring_get_le(f, x, 8, false),
+        "%caml_bigstring_set16" => |f, x| bigstring_set_le(f, x, 2, true),
+        "%caml_bigstring_set16u" => |f, x| bigstring_set_le(f, x, 2, false),
+        "%caml_bigstring_set32" => |f, x| bigstring_set_le(f, x, 4, true),
+        "%caml_bigstring_set32u" => |f, x| bigstring_set_le(f, x, 4, false),
+        "%caml_bigstring_set64" => |f, x| bigstring_set_le(f, x, 8, true),
+        "%caml_bigstring_set64u" => |f, x| bigstring_set_le(f, x, 8, false),
         _ => return None,
     };
     Some(b)

@@ -312,8 +312,10 @@ impl NameEnv {
     }
 
     /// The nested module that the qualifier `qual` names from inside `from`: `qual` appended
-    /// to `from`, then to each enclosing module outward (ADR 0056 `I3`). The root path is not
-    /// tried, so a qualifier that names no nested module falls back to the ADR 0052 order.
+    /// to `from`, then to each enclosing module outward (ADR 0056 `I3`). An enclosing module
+    /// currently being defined (a prefix of `from`, including `from` itself) is excluded so
+    /// `module M = struct ... M.x ... end` resolves `M` outward. The root path is not tried,
+    /// so a qualifier that names no nested module falls back to the ADR 0052 order.
     #[must_use]
     pub fn find_nested_module(&self, from: &ModulePath, qual: &[String]) -> Option<ModulePath> {
         if qual.is_empty() {
@@ -321,7 +323,7 @@ impl NameEnv {
         }
         from.ancestors()
             .map(|m| ModulePath(m.0.iter().chain(qual).cloned().collect()))
-            .find(|p| self.has_module(p))
+            .find(|p| !from.0.starts_with(&p.0) && self.has_module(p))
     }
 
     /// The `[<AutoOpen>]` modules directly inside `path`, in path order (ADR 0056 `I6`).

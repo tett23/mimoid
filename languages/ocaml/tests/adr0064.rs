@@ -180,3 +180,53 @@ fn adr0064_i8_dump_cst_cli_exits_zero_on_unnamed_labels() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn adr0064_i2_tabled_bytes_bswap_field_immut_and_loc_pos_match_ocaml() {
+    let main = "\
+external bswap16 : int -> int = \"%bswap16\"
+external bswap32 : int32 -> int32 = \"%bswap_int32\"
+external bswap64 : int64 -> int64 = \"%bswap_int64\"
+external bswap_nat : nativeint -> nativeint = \"%bswap_native\"
+external f0 : int * int -> int = \"%field0_immut\"
+external f1 : int * int -> int = \"%field1_immut\"
+external b_set16 : bytes -> int -> int -> unit = \"%caml_bytes_set16\"
+external b_get16 : bytes -> int -> int = \"%caml_bytes_get16\"
+external b_get16u : bytes -> int -> int = \"%caml_bytes_get16u\"
+external b_set32 : bytes -> int -> int32 -> unit = \"%caml_bytes_set32\"
+external b_get32 : bytes -> int -> int32 = \"%caml_bytes_get32\"
+external b_set64 : bytes -> int -> int64 -> unit = \"%caml_bytes_set64\"
+external b_get64 : bytes -> int -> int64 = \"%caml_bytes_get64\"
+external s_get16 : string -> int -> int = \"%caml_string_get16\"
+external s_get32 : string -> int -> int32 = \"%caml_string_get32\"
+external s_get64 : string -> int -> int64 = \"%caml_string_get64\"
+let () =
+  let b = Bytes.make 8 '\\000' in
+  b_set16 b 0 4660;
+  print_int (b_get16 b 0); print_char ' ';
+  print_int (b_get16u b 0); print_char ' ';
+  print_int (bswap16 4660); print_char ' ';
+  b_set32 b 0 (Int32.of_int 16909060);
+  print_int (Int32.to_int (b_get32 b 0)); print_char ' ';
+  print_int (Int32.to_int (bswap32 (Int32.of_int 16909060))); print_char ' ';
+  b_set64 b 0 (Int64.of_int 72623859790382856);
+  print_int (Int64.to_int (b_get64 b 0)); print_char ' ';
+  print_int (Int64.to_int (bswap64 (Int64.of_int 72623859790382856))); print_char ' ';
+  print_int (Nativeint.to_int (bswap_nat (Nativeint.of_int 72623859790382856))); print_char ' ';
+  let s = Bytes.to_string b in
+  print_int (s_get16 s 0); print_char ' ';
+  print_int (Int32.to_int (s_get32 s 0)); print_char ' ';
+  print_int (Int64.to_int (s_get64 s 0)); print_char ' ';
+  print_int (f0 (11, 22)); print_char ' ';
+  print_int (f1 (11, 22)); print_char ' ';
+  let (_, _, _, _) = __POS__ in
+  let ((_, _, _, _), pv) = __POS_OF__ 7 in
+  print_int pv; print_char ' ';
+  (try ignore (b_get16 (Bytes.make 1 'a') 0) with Invalid_argument _ -> print_string \"oob16\");
+  print_newline ()
+";
+    assert_main_prints(
+        main,
+        "4660 4660 13330 16909060 67305985 72623859790382856 578437695752307201 578437695752307201 1800 84281096 72623859790382856 11 22 7 oob16\n",
+    );
+}
