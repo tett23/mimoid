@@ -62,6 +62,28 @@ pub struct ExportedName {
     pub public: bool,
 }
 
+/// Literal scalar values (`enum` cases and `[<Literal>]` constants) exported by a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiteralValue {
+    Int(i64),
+    Bool(bool),
+    Str(String),
+}
+
+/// Type constructor, members, and interface vtable layout exported by a module (ADR 0080).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeMemberExport {
+    pub type_name: String,
+    pub ctor_sym: Option<String>,
+    pub ctor_tag: Option<u32>,
+    pub ctor_arity: usize,
+    /// `member_name -> (fn_sym, extra_arity, is_prop, is_static)`
+    pub methods: BTreeMap<String, (String, usize, bool, bool)>,
+    pub vtable_sym: Option<String>,
+    pub vtable_tag: Option<u32>,
+    pub vtable_slots: Vec<String>,
+}
+
 /// One module of an input file: its full path, the names it defines, the modules whose
 /// public names it re-exports (OCaml `include`) and whether it is opened together with its
 /// enclosing module (F# `[<AutoOpen>]`) (ADR 0056).
@@ -73,6 +95,15 @@ pub struct ModuleEntry {
     pub includes: Vec<ModulePath>,
     /// F# `[<AutoOpen>]`: opened together with the enclosing module.
     pub auto_open: bool,
+    /// F# `.fsi` signature visibility filter (ADR 0080): when `Some`, only listed names stay
+    /// public outside the implementation module.
+    pub signature_public: Option<BTreeSet<String>>,
+    /// Literal constant values (`enum` cases and `[<Literal>]`) for expressions and patterns.
+    pub literals: BTreeMap<String, LiteralValue>,
+    /// Type member and interface metadata exported by this module.
+    pub type_infos: BTreeMap<String, TypeMemberExport>,
+    /// Return type names of exported functions/values (`fn_sym -> type_name`) (ADR 0080).
+    pub ret_types: BTreeMap<String, String>,
 }
 
 impl ModuleEntry {
@@ -84,6 +115,10 @@ impl ModuleEntry {
             names,
             includes: Vec::new(),
             auto_open: false,
+            signature_public: None,
+            literals: BTreeMap::new(),
+            type_infos: BTreeMap::new(),
+            ret_types: BTreeMap::new(),
         }
     }
 }
@@ -125,6 +160,43 @@ impl NameEnv {
                 entry.names.extend(last.into_values().cloned());
                 entry.includes.extend(m.includes.iter().cloned());
                 entry.auto_open |= m.auto_open;
+                if let Some(ref sig) = m.signature_public {
+                    match entry.signature_public {
+                        Some(ref mut cur) => cur.extend(sig.iter().cloned()),
+                        None => entry.signature_public = Some(sig.clone()),
+                    }
+                }
+                for (k, v) in &m.literals {
+                    entry.literals.insert(k.clone(), v.clone());
+                }
+                for (k, v) in &m.ret_types {
+                    entry.ret_types.insert(k.clone(), v.clone());
+                }
+                for (k, ti) in &m.type_infos {
+                    match entry.type_infos.get_mut(k) {
+                        Some(cur) => {
+                            if cur.ctor_sym.is_none() {
+                                cur.ctor_sym.clone_from(&ti.ctor_sym);
+                                cur.ctor_tag = ti.ctor_tag;
+                                cur.ctor_arity = ti.ctor_arity;
+                            }
+                            cur.methods
+                                .extend(ti.methods.iter().map(|(mk, mv)| (mk.clone(), mv.clone())));
+                            if cur.vtable_sym.is_none() {
+                                cur.vtable_sym.clone_from(&ti.vtable_sym);
+                                cur.vtable_tag = ti.vtable_tag;
+                            }
+                            for s in &ti.vtable_slots {
+                                if !cur.vtable_slots.contains(s) {
+                                    cur.vtable_slots.push(s.clone());
+                                }
+                            }
+                        }
+                        None => {
+                            entry.type_infos.insert(k.clone(), ti.clone());
+                        }
+                    }
+                }
                 *sources += 1;
             }
         }
@@ -135,6 +207,11 @@ impl NameEnv {
                     .names
                     .sort_by(|a, b| (&a.name, &a.symbol).cmp(&(&b.name, &b.symbol)));
                 entry.names.dedup();
+                if let Some(ref sig_set) = entry.signature_public {
+                    for n in &mut entry.names {
+                        n.public = n.public && sig_set.contains(&n.name);
+                    }
+                }
                 if sources > 1 {
                     entry.includes.sort();
                     entry.includes.dedup();
@@ -242,6 +319,23 @@ impl NameEnv {
                     .map(move |n| (path, n))
             })
             .collect()
+    }
+
+    #[must_use]
+    pub fn lookup_type_info(&self, path: &ModulePath, type_name: &str) -> Option<&TypeMemberExport> {
+        self.modules.get(path)?.type_infos.get(type_name)
+    }
+
+    #[must_use]
+    pub fn lookup_literal(&self, path: &ModulePath, name: &str) -> Option<&LiteralValue> {
+        self.modules.get(path)?.literals.get(name)
+    }
+
+    #[must_use]
+    pub fn lookup_ret_type(&self, fn_sym: &str) -> Option<&str> {
+        self.modules
+            .values()
+            .find_map(|e| e.ret_types.get(fn_sym).map(String::as_str))
     }
 
     fn find(

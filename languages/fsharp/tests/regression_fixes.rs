@@ -1,0 +1,89 @@
+//! Regression tests for ADR 0051, ADR 0056, and ADR 0063 edge cases in the F# frontend.
+
+use mimoid_fsharp::lower::FRONTEND;
+use mimoid_lang_common::cli::compile_program;
+use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use std::path::Path;
+
+fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let paths: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
+    compile_program(&FRONTEND, &paths)
+}
+
+#[test]
+fn adr0051_i2_attributed_signature_members_are_no_code() {
+    let sig = r#"namespace Lib
+
+[<Class>]
+type Widget =
+    inherit obj
+    [<Obsolete("use other")>]
+    new: name:string -> Widget
+    [<Experimental("preview")>]
+    member Flag: bool with get, set
+"#;
+    let main = r#"module Main
+
+[<EntryPoint>]
+let main _ =
+    printfn "%d" 42
+    0
+"#;
+    let mods = compile_all(&[("Main.fs", main), ("Widget.fsi", sig)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+}
+
+#[test]
+fn adr0056_i2_adr0063_i3_nested_active_pattern_does_not_leak() {
+    let src = r#"module Main
+
+module Inner =
+    let (|Tag|Other|) n = if n = 0 then Tag else Other
+
+type Kind =
+    | Tag of int
+    | Other
+
+[<EntryPoint>]
+let main _ =
+    let k = Tag 42
+    let r =
+        match k with
+        | Tag v -> v
+        | Other -> 0
+    printfn "%d" r
+    0
+"#;
+    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+}
+
+#[test]
+fn adr0063_let_pattern_destructuring_and_let_in_expr() {
+    let src = r#"module Main
+
+let swapSum pair =
+    let (a, b) = pair
+    a * 10 + b
+
+let structPairSum (s: struct (int * int)) =
+    let struct (x, y) = s
+    x + y
+
+[<EntryPoint>]
+let main _ =
+    let p = (3, 7)
+    let sp = struct (10, 32)
+    let r1 = swapSum p
+    let r2 = structPairSum sp
+    let r3 = (let x = 20 in x + 22)
+    let r4 = 0 + let x = 20 in x + 22
+    printfn "%d" r1
+    printfn "%d" r2
+    printfn "%d" r3
+    printfn "%d" r4
+    0
+"#;
+    let mods = compile_all(&[("Main.fs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, "37\n42\n42\n42\n");
+}

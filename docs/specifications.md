@@ -196,7 +196,7 @@ CLI は、全ての入力を構文解析し、各ファイルの公開の名前�
 修飾しない名前は、局所の束縛、同じモジュール、`import` と `open` で持ち込んだ名前、同じパッケージや名前空間のほかのファイル、組み込みの名前の順に探す。
 同じ強さで二つのモジュールから持ち込んだ名前を使うと `ambiguous name` のエラーに、どこにも見つからない名前は `` <行>:<列>: unresolved name `<名前>` `` のエラーになり、推測した記号は出さない。
 入力に無いモジュールを `import` や `open` で名指すと `` unknown module `<名前>` `` のエラーになる。
-ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`List`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka は埋め込んだソースにも無いときだけ）。
+ただし、言語ごとに決めた標準のライブラリのモジュール（`scala.*`、`System.*`、`Prelude`、`Data.*`、`std/*` など）は、入力に同じ名前のモジュールが無ければ読み飛ばす（Koka と F# は埋め込んだソースにも無いときだけ）。
 非公開の名前（Scala 3 と F# の `private`、Idris 2 の `export` の無い定義、Koka の `pub` の無い定義）は、ほかのモジュールから見えない。
 
 Koka のフロントエンドは、下ろしの前に式の型を検査し、多重定義と暗黙の引数を型で選ぶ（[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md)）。
@@ -352,6 +352,19 @@ F# の `let (|A|B|) x = ...` は、`A` と `B` をこのモジュールの外か
 照合に失敗した節は、後の節に移る。
 部分の能動パターン（`(|A|_|)`）は `Some` の照合に、`Div 3 x` の `3` のような引数は値に下ろし、ほかのパターンの中の能動パターンは `unsupported pattern` のエラーにする。
 Koka の呼び出しの後置と、Scala 3 の引数の並びで、下ろしが知らない種類の構文木の節は、`` <ファイル>:<行>:<列>: unsupported expression `<規則の名前>` `` のエラーにする。
+
+F# のフロントエンドは、標準ライブラリ `FSharp.Core` の主要モジュールを、実行ファイルに埋め込んだ純 F# のソース（`languages/fsharp/lib/FSharpCore.fs`、MIT ライセンス、`LICENSE` と `NOTICE`）から下ろす（[ADR 0079](adr/0079-fsharp-core-stdlib-and-dotnet-boundary.md)）。
+`Operators`（`[<AutoOpen>]`）、`Option`、`ValueOption`、`Result`、`List`、`Array`、`Seq`、`String`、`Map`、`Set`、`Printf`、`Async`、`Builders`（`seq` と `async`）を下ろし、呼び出しが使うモジュールだけをオンデマンドで読み込んで生成する。
+入力に同じ名前のモジュールがあれば入力を優先し、埋め込んだソースに無い `System.*`、`Microsoft.*`、`FSharp.*` と未実装の `STDLIB_MODULES` の `open` だけを読み飛ばす。
+標準ライブラリの内部プリミティブ（`__mimoid_*`）は埋め込んだ `FSharpCore.fs` からのみ呼ぶことができ、利用者のコードから呼ぶと `unresolved name` のエラーにする。
+後置のドットアクセス（`x.Member`）は、既知の型メンバー、レコードフィールド、`.Length`、構築子、`Option` と `ValueOption` の `.IsSome` や `.IsNone` や `.Value` 以外は、解決できないメンバーとして `` unresolved name `<名前>` `` を報告し、`.NET` 基本クラスライブラリを黙って通さない。
+
+F# のフロントエンドは、列挙型、`[<Literal>]` 定数、主構築子とメンバーを持つクラスや構造体、型拡張（`type T with member ...`）、オブジェクト式（`{ new T with ... }`）、コンピュテーション式（`seq`、`async`、利用者のビルダー）、`.fsi` シグネチャファイル、最上位の `do`、および追加の構文を下ろす（[ADR 0080](adr/0080-fsharp-types-members-ce-fsi-and-syntax.md)）。
+列挙型と `[<Literal>]` の整数、真偽値、文字、文字列定数は、式とパターンの双方で定数の値に展開する。
+クラスと構造体は、主構築子からフィールド束縛、`do` の式、メンバーの閉包を詰めた表現を作り、インスタンスメンバー、静的メンバー、プロパティ、同じモジュールの型拡張を下ろす。
+オブジェクト式はメソッド名を閉包と並べた仮想テーブルの表現に下ろし、`.fsi` シグネチャファイルは同じモジュールの公開名だけを残して構築子タグの重複を防ぐ。
+コンピュテーション式はビルダーの `Bind`、`Return`、`ReturnFrom`、`Yield`、`YieldFrom`、`Combine`、`Delay`、`Zero`、`Run`、`Using`、`For`、`While`、`TryWith`、`TryFinally` の呼び出しへ変換し、入口を持つプログラムでは最上位の `do` を入力順に初期化する。
+`FSharp.hpeg` の括弧内改行演算子は、中置演算の列制約だけを緩め、引数の列制約と項の区切り制約を保つことで構文木の互換性と解析速度を維持する。
 
 ## リリース用コンパイラの配布
 
