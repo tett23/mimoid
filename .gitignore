@@ -2,6 +2,12 @@
 languages/*/target/
 examples/*/target/
 languages/.libpeghs/
+languages/koka/lib/std/
+languages/koka/lib/LICENSE
+languages/koka/lib/.fetched-rev
+languages/ocaml/lib/stdlib/
+languages/ocaml/lib/LICENSE
+languages/ocaml/lib/.fetched-rev
 fuzz/target/
 fuzz/artifacts/
 fuzz/corpus/

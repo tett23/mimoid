@@ -185,6 +185,29 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        id: cache-koka-lib
+        if: matrix.lang == 'koka'
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Cache OCaml stdlib
+        id: cache-ocaml-lib
+        if: matrix.lang == 'ocaml'
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2
+      - name: Fetch language stdlib
+        if: (matrix.lang == 'koka' && steps.cache-koka-lib.outputs.cache-hit != 'true') || (matrix.lang == 'ocaml' && steps.cache-ocaml-lib.outputs.cache-hit != 'true')
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
       - name: Check language formatting and Clippy
         if: matrix.os == 'ubuntu-latest'
         shell: bash

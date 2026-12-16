@@ -20,6 +20,7 @@ for lang in $langs; do
     exit 1
   fi
   echo "=== Building languages/$lang ==="
+  sh "$script_dir/fetch-lang-libs.sh" "$lang"
   LIBPEGHS_DIR="$libpeghs_dir" CARGO_INCREMENTAL=0 \
     cargo build --locked --release --manifest-path "$manifest"
 done
