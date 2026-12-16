@@ -7,7 +7,7 @@
 
 use crate::infer::TypeInfo;
 use crate::infer::{ModSrc, Program, imports_of, infer_module};
-use crate::lower::{clean_hs_sym, parse_module};
+use crate::lower::{clean_hs_sym, parse_module, parse_module_with_path};
 use crate::types::{Assoc, standard_fixities};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
@@ -17,10 +17,23 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Prelude", include_str!("../lib/Prelude.hs")),
     (
+        "Control.Applicative",
+        include_str!("../lib/Control/Applicative.hs"),
+    ),
+    ("Control.Arrow", include_str!("../lib/Control/Arrow.hs")),
+    (
         "Control.Exception",
         include_str!("../lib/Control/Exception.hs"),
     ),
     ("Control.Monad", include_str!("../lib/Control/Monad.hs")),
+    (
+        "Control.Monad.Fail",
+        include_str!("../lib/Control/Monad/Fail.hs"),
+    ),
+    (
+        "Control.Monad.IO.Class",
+        include_str!("../lib/Control/Monad/IO/Class.hs"),
+    ),
     (
         "Control.Monad.ST",
         include_str!("../lib/Control/Monad/ST.hs"),
@@ -37,6 +50,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Array.Unboxed",
         include_str!("../lib/Data/Array/Unboxed.hs"),
     ),
+    ("Data.Bifunctor", include_str!("../lib/Data/Bifunctor.hs")),
     ("Data.Bits", include_str!("../lib/Data/Bits.hs")),
     ("Data.ByteString", include_str!("../lib/Data/ByteString.hs")),
     (
@@ -52,12 +66,24 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/Lazy.hs"),
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
+    ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
+    ("Data.Either", include_str!("../lib/Data/Either.hs")),
+    ("Data.Foldable", include_str!("../lib/Data/Foldable.hs")),
+    ("Data.Function", include_str!("../lib/Data/Function.hs")),
+    ("Data.Functor", include_str!("../lib/Data/Functor.hs")),
+    (
+        "Data.Functor.Identity",
+        include_str!("../lib/Data/Functor/Identity.hs"),
+    ),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),
+    ("Data.Int", include_str!("../lib/Data/Int.hs")),
     (
         "Data.IntMap.Strict",
         include_str!("../lib/Data/IntMap/Strict.hs"),
     ),
     ("Data.IntSet", include_str!("../lib/Data/IntSet.hs")),
+    ("Data.Ix", include_str!("../lib/Data/Ix.hs")),
+    ("Data.Kind", include_str!("../lib/Data/Kind.hs")),
     ("Data.List", include_str!("../lib/Data/List.hs")),
     (
         "Data.Map.Internal",
@@ -65,7 +91,11 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ),
     ("Data.Map.Strict", include_str!("../lib/Data/Map/Strict.hs")),
     ("Data.Maybe", include_str!("../lib/Data/Maybe.hs")),
+    ("Data.Monoid", include_str!("../lib/Data/Monoid.hs")),
+    ("Data.Ord", include_str!("../lib/Data/Ord.hs")),
+    ("Data.Proxy", include_str!("../lib/Data/Proxy.hs")),
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
+    ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
     ("Data.Set", include_str!("../lib/Data/Set.hs")),
     (
         "Data.Set.Internal",
@@ -95,9 +125,18 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Text.Unsafe",
         include_str!("../lib/Data/Text/Unsafe.hs"),
     ),
+    (
+        "Data.Traversable",
+        include_str!("../lib/Data/Traversable.hs"),
+    ),
+    ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
+    ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
+    ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
+    ("System.IO", include_str!("../lib/System/IO.hs")),
+    ("System.IO.Unsafe", include_str!("../lib/System/IO/Unsafe.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
 
@@ -151,7 +190,8 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
     for src in files {
-        let root = parse_module(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
+        let root = parse_module_with_path(&src.text, Some(&src.path))
+            .map_err(|e| with_source_path(&src.path, &e))?;
         crate::lower::check_reserved_names(&root)
             .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src

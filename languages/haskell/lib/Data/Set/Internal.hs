@@ -7,15 +7,24 @@ module Data.Set.Internal
   , singleton
   , insert
   , member
+  , notMember
   , delete
   , null
   , union
+  , unions
+  , intersection
+  , difference
+  , map
+  , filter
   , toAscList
+  , toList
+  , elems
   , fromList
   , foldl'
   ) where
 
-import Prelude hiding (null, foldl')
+import Prelude hiding (null, foldl', map, filter)
+import qualified Prelude as P
 
 data Set a = Tip | Bin Int a (Set a) (Set a)
 
@@ -57,6 +66,30 @@ delete x (Bin _ y l r) = case compare x y of
 -- Left-biased: the element of the left set is kept for an element in both.
 union :: Ord a => Set a -> Set a -> Set a
 union l r = foldl' (\s x -> if member x s then s else insert x s) l r
+
+notMember :: Ord a => a -> Set a -> Bool
+notMember x s = not (member x s)
+
+unions :: Ord a => [Set a] -> Set a
+unions = P.foldl' union empty
+
+intersection :: Ord a => Set a -> Set a -> Set a
+intersection a b = fromList (P.filter (\x -> member x b) (toAscList a))
+
+difference :: Ord a => Set a -> Set a -> Set a
+difference a b = fromList (P.filter (\x -> notMember x b) (toAscList a))
+
+map :: Ord b => (a -> b) -> Set a -> Set b
+map f s = fromList (P.map f (toAscList s))
+
+filter :: Ord a => (a -> Bool) -> Set a -> Set a
+filter p s = fromList (P.filter p (toAscList s))
+
+toList :: Set a -> [a]
+toList = toAscList
+
+elems :: Set a -> [a]
+elems = toAscList
 
 toAscList :: Set a -> [a]
 toAscList s = go s []

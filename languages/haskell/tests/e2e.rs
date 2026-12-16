@@ -1281,3 +1281,259 @@ fn adr0060_i2_haskell_module_reexport_alias_types_and_lib_symbols() {
         .expect("compile alias and lib module re-export");
     assert_e2e_wasm_and_native(&mods, "42\n");
 }
+
+#[test]
+fn adr0068_i1_cpp_conditionals_macros_and_error() {
+    let src = r#"{-# LANGUAGE CPP #-}
+module Main where
+#include "MachDeps.h"
+#define ADD_ONE(x) ((x) + 1)
+#if __GLASGOW_HASKELL__ >= 900 && defined(WORD_SIZE_IN_BITS)
+#if MIN_VERSION_base(4,10,0)
+ans :: Int
+ans = ADD_ONE(40) + (if WORD_SIZE_IN_BITS == 64 then 1 else 0)
+#else
+#error unexpected base version
+#endif
+#else
+#error unexpected ghc version
+#endif
+
+main :: IO ()
+main = print ans
+"#;
+    assert_hs_runs("Adr0068Cpp.hs", src, "42\n");
+
+    let bad = "{-# LANGUAGE CPP #-}\nmodule Main where\n#if 1\n#error boom\n#endif\nmain = return ()\n";
+    let err = compile_err("Adr0068CppErr.hs", bad);
+    assert!(err.contains("boom"), "expected #error message, got: {err}");
+}
+
+#[test]
+fn adr0068_i2_block_comment_quote_and_unicode_space() {
+    let src = concat!(
+        "{- comment with \" unmatched quote\n",
+        "   and \\\" escaped quote -}\n",
+        "module Main where\n",
+        "f :: Int -> Int -> Int\n",
+        "f x y = x\u{00A0}+ y\n",
+        "main :: IO ()\n",
+        "main = print (f 40 2)\n",
+    );
+    assert_hs_runs("Adr0068Lex.hs", src, "42\n");
+}
+
+#[test]
+fn adr0068_i3_empty_export_sublist_tuple_con_and_sections() {
+    let m_src = "module M (Box(), mkBox, unBox) where\ndata Box a = Box a\nmkBox :: a -> Box a\nmkBox = Box\nunBox :: Box a -> a\nunBox (Box x) = x\n";
+    let main_src = concat!(
+        "module Main where\n",
+        "import M (Box(), mkBox, unBox)\n",
+        "main :: IO ()\n",
+        "main = do\n",
+        "  print (unBox (mkBox (10 :: Int)))\n",
+        "  print (zipWith (,) [1 :: Int, 2] [3 :: Int, 4])\n",
+        "  print ((1 :: Int, ) 2)\n",
+        "  print ((, 2 :: Int) 1)\n",
+        "  print ((1 :: Int, , 3 :: Int) 2)\n",
+    );
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src)])
+        .expect("compile empty sublist and tuple sections");
+    assert_e2e_wasm_and_native(&mods, "10\n[(1,3),(2,4)]\n(1,2)\n(1,2)\n(1,2,3)\n");
+}
+
+#[test]
+fn adr0068_i3_i4_bang_patterns_strictness_and_infix_bang() {
+    let src = r#"{-# LANGUAGE BangPatterns #-}
+module Main where
+import Control.Exception (catch, evaluate, SomeException)
+
+strictF :: Int -> Int
+strictF !x = 1
+
+lazyF :: Int -> Int
+lazyF x = 1
+
+(!) :: [Int] -> Int -> Int
+xs ! i = xs !! i
+
+main :: IO ()
+main = do
+  r1 <- catch (evaluate (strictF (error "bang"))) (\(_ :: SomeException) -> pure 10)
+  let r2 = lazyF (error "lazy")
+  r3 <- catch (let !z = error "letbang" in pure (1 :: Int)) (\(_ :: SomeException) -> pure 20)
+  let xs = [5, 6, 7 :: Int]
+  print (r1, r2, r3)
+  print (xs ! 1, xs!2)
+"#;
+    assert_hs_runs("Adr0068Bang.hs", src, "(10,1,20)\n(6,7)\n");
+}
+
+#[test]
+fn adr0068_i3_record_wildcards_and_puns() {
+    let src = r#"{-# LANGUAGE RecordWildCards, NamedFieldPuns #-}
+module Main where
+
+data R = R { a :: Int, b :: Int } deriving Show
+
+mkR :: Int -> Int -> R
+mkR a b = R {..}
+
+mkRPun :: Int -> R
+mkRPun a = R { a, b = 5 }
+
+sumR :: R -> Int
+sumR R {..} = a + b
+
+sumRPun :: R -> Int
+sumRPun R { a, b = x } = a + x
+
+main :: IO ()
+main = do
+  let r1 = mkR 10 32
+      r2 = mkRPun 7
+  print (sumR r1, sumRPun r2, r2)
+"#;
+    assert_hs_runs("Adr0068RecWild.hs", src, "(42,12,R {a = 7, b = 5})\n");
+}
+
+#[test]
+fn adr0068_i3_deriving_strategies_multiple_and_role_annotations() {
+    let src = r#"{-# LANGUAGE DerivingStrategies, RoleAnnotations #-}
+module Main where
+
+data Box a = Box a
+  deriving stock (Eq)
+  deriving stock (Show)
+
+type role Box representational
+
+main :: IO ()
+main = print (Box (42 :: Int) == Box 42, Box (1 :: Int))
+"#;
+    assert_hs_runs("Adr0068DerivingRole.hs", src, "(True,Box 1)\n");
+}
+
+#[test]
+fn adr0069_i1_base_library_modules_compile() {
+    let src = r#"module Main where
+import Control.Applicative
+import Data.Semigroup
+import Data.Monoid
+import Data.Functor
+import Data.Functor.Identity
+import Data.Foldable (Foldable, toList)
+import Data.Traversable (Traversable, for)
+import Data.Bifunctor
+import Data.Either
+import Data.Tuple
+import Data.Function
+import Data.Ord
+import Data.Void
+import Data.Proxy
+import Data.Int
+import Data.Ix
+import Control.Arrow
+import Control.Monad.Fail
+import Control.Monad.IO.Class
+import Data.Coerce
+import System.IO
+import System.IO.Unsafe
+import Data.Kind
+import GHC.Stack
+
+newtype Age = Age Int deriving Show
+
+mkAge :: HasCallStack => Int -> Age
+mkAge = coerce
+
+main :: IO ()
+main = do
+  let x :: Identity Int8
+      x = Identity 3
+      _ = Proxy :: Proxy Type
+      _ = swap (1 :: Int, 2 :: Int)
+      _ = bimap (+ 1) (+ 2) (Left 1 :: Either Int Int)
+      _ = (absurd :: Void -> Int)
+      _ = on (+) length "a" "bc"
+      _ = Down (1 :: Int)
+      _ = runIdentity x
+      _ = mkAge 5
+  liftIO (putStrLn (show (toList (Just (1 :: Int)))))
+"#;
+    check(&[("Main.hs", src)]).unwrap();
+}
+
+#[test]
+fn adr0069_i2_floating_ix_char_bits_exception_and_unsafe_io() {
+    let src = r#"{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import Control.Exception (ErrorCall(..), SomeException, catch, toException, displayException)
+import Data.Bits (unsafeShiftR, complement)
+import Data.Char (isPrint, generalCategory, GeneralCategory(..))
+import qualified Data.IntSet as IS
+import qualified Data.Ix as Ix
+import Data.List (intercalate, sortBy)
+import Data.IORef (newIORef, atomicModifyIORef')
+import qualified Data.Set as S
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import Data.Word (byteSwap16)
+import GHC.Exts (IsList(..))
+import System.IO.Unsafe (unsafePerformIO)
+
+main :: IO ()
+main = do
+  print (round (sqrt 2.0 * 1000.0) :: Int, 2.0 ** 3.0 :: Double, sin 0.0 :: Double)
+  print (cos 0.0 :: Double, exp 0.0 :: Double, log 1.0 :: Double)
+  print (realToFrac (3 :: Int) :: Double)
+  print (Ix.range ((0 :: Int, 0 :: Int), (1, 1)))
+  print (Ix.index ((0 :: Int, 0 :: Int), (1, 1)) (1, 0))
+  print (isPrint 'a', isPrint '\n')
+  print (generalCategory 'a' == LowercaseLetter, generalCategory ':' == OtherPunctuation)
+  print (intercalate ("," :: String) ["a", "b", "c"], sortBy (\a b -> compare b a) [1 :: Int, 3, 2])
+  print (unsafeShiftR (32 :: Int) 2, complement (0 :: Int), byteSwap16 0x1234)
+  print (displayException (ErrorCall "boom"))
+  r <- catch (do _ <- return (toException (ErrorCall "x")); error "x") (\(_ :: SomeException) -> pure (42 :: Int))
+  print (r, unsafePerformIO (pure (42 :: Int)))
+  ref <- newIORef (10 :: Int)
+  old <- atomicModifyIORef' ref (\n -> (n + 5, n))
+  print (old, unsafePerformIO (pure (1 :: Int)))
+  print (S.toAscList (S.unions [S.singleton (2 :: Int), S.singleton 1]), IS.member 7 (IS.insert 7 IS.empty))
+  print (T.isInfixOf "bc" "abcd", TL.unpack (TL.cons 'x' (TL.pack "yz")))
+  print (toList (fromList [1 :: Int, 2, 3] :: [Int]) :: [Int])
+"#;
+    assert_hs_runs(
+        "Adr0069Lib.hs",
+        src,
+        "(1414,8.0,0.0)\n(1.0,1.0,0.0)\n3.0\n[(0,0),(0,1),(1,0),(1,1)]\n2\n(True,False)\n(True,True)\n(\"a,b,c\",[3,2,1])\n(8,-1,13330)\n\"boom\"\n(42,42)\n(10,1)\n([1,2],True)\n(True,\"xyz\")\n[1,2,3]\n",
+    );
+}
+
+#[test]
+fn adr0069_i3_deriving_enum_and_bounded() {
+    let src = r#"module Main where
+
+data Color = Red | Green | Blue deriving (Eq, Show, Enum, Bounded)
+
+main :: IO ()
+main = do
+  print ([minBound .. maxBound] :: [Color])
+  print (map fromEnum [Red, Blue])
+  print (toEnum 1 :: Color)
+"#;
+    assert_hs_runs(
+        "Adr0069Enum.hs",
+        src,
+        "[Red,Green,Blue]\n[0,2]\nGreen\n",
+    );
+
+    assert_type_error(
+        "module Main where\ndata Bad = Bad Int deriving Enum\nmain = return ()\n",
+        "Enum",
+    );
+    assert_type_error(
+        "module Main where\ndata Bad = Bad Int deriving Bounded\nmain = return ()\n",
+        "Bounded",
+    );
+}

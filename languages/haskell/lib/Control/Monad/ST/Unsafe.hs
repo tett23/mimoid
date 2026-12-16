@@ -1,9 +1,11 @@
--- The state thread monad and its conversions from and to IO (ADR 0049).
---
--- `ST s a` is an IO action that is run where its value is needed: `runST` calls the
--- action, and the references of Data.STRef are those of IO. The type parameter `s`
--- is not checked to keep the threads apart.
-module Control.Monad.ST.Unsafe (ST, runST, unsafeIOToST, unsafeSTToIO) where
+-- The state thread monad and its conversions from and to IO (ADR 0049, ADR 0069).
+module Control.Monad.ST.Unsafe
+  ( ST
+  , runST
+  , unsafeIOToST
+  , unsafeSTToIO
+  , unsafeInterleaveST
+  ) where
 
 newtype ST s a = ST (IO a)
 
@@ -17,6 +19,9 @@ unsafeIOToST m = ST m
 
 unsafeSTToIO :: ST s a -> IO a
 unsafeSTToIO (ST m) = m
+
+unsafeInterleaveST :: ST s a -> ST s a
+unsafeInterleaveST st = return (runST st)
 
 instance Functor (ST s) where
   fmap f (ST m) = ST (fmap f m)

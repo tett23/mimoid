@@ -28,7 +28,7 @@ prim'addInt, prim'subInt, prim'mulInt, prim'quotInt, prim'remInt :: Int -> Int -
 prim'negInt :: Int -> Int
 prim'eqInt, prim'neInt, prim'ltInt, prim'leInt, prim'gtInt, prim'geInt :: Int -> Int -> Bool
 prim'addDouble, prim'subDouble, prim'mulDouble, prim'divDouble :: Double -> Double -> Double
-prim'negDouble, prim'absDouble :: Double -> Double
+prim'negDouble, prim'absDouble, prim'sqrtDouble :: Double -> Double
 prim'eqDouble, prim'neDouble, prim'ltDouble, prim'leDouble, prim'gtDouble, prim'geDouble :: Double -> Double -> Bool
 prim'intToDouble :: Int -> Double
 prim'truncDouble :: Double -> Int
@@ -221,12 +221,71 @@ class Num a => Fractional a where
 
 class (Num a, Ord a) => Integral a where
   quot, rem, div, mod :: a -> a -> a
+  quotRem, divMod :: a -> a -> (a, a)
   toInteger :: a -> Integer
+  quotRem x y = (quot x y, rem x y)
+  divMod x y = (div x y, mod x y)
+
+class (Num a, Ord a) => Real a where
+  toRational :: a -> Rational
+
+class Fractional a => Floating a where
+  pi :: a
+  exp, log, sqrt :: a -> a
+  (**), logBase :: a -> a -> a
+  sin, cos, tan :: a -> a
+  asin, acos, atan :: a -> a
+  sinh, cosh, tanh :: a -> a
+  asinh, acosh, atanh :: a -> a
+  x ** y = exp (log x * y)
+  logBase x y = log y / log x
+  sqrt x = x ** 0.5
+  tan x = sin x / cos x
+  sinh x = (exp x - exp (negate x)) / 2.0
+  cosh x = (exp x + exp (negate x)) / 2.0
+  tanh x = sinh x / cosh x
+  asinh x = log (x + sqrt (x * x + 1.0))
+  acosh x = log (x + sqrt (x * x - 1.0))
+  atanh x = 0.5 * log ((1.0 + x) / (1.0 - x))
 
 class Enum a where
   succ, pred :: a -> a
   toEnum :: Int -> a
   fromEnum :: a -> Int
+  succ x = toEnum (fromEnum x + 1)
+  pred x = toEnum (fromEnum x - 1)
+
+class Bounded a where
+  minBound, maxBound :: a
+
+class Read a where
+  readsPrec :: Int -> String -> [(a, String)]
+  readList :: String -> [([a], String)]
+  readList s = readListDefault reads s
+
+reads :: Read a => String -> [(a, String)]
+reads = readsPrec 0
+
+read :: Read a => String -> a
+read s = case [x | (x, rest) <- reads s, all isSpaceChar rest] of
+  (x:_) -> x
+  [] -> error "Prelude.read: no parse"
+
+readListDefault :: (String -> [(a, String)]) -> String -> [([a], String)]
+readListDefault r s = case dropWhile isSpaceChar s of
+  ('[':rest) -> readElems r (dropWhile isSpaceChar rest)
+  _ -> []
+  where
+    readElems _ (']':rs) = [([], rs)]
+    readElems rd str =
+      [ (x : xs, rs2)
+      | (x, rs1) <- rd str
+      , let rs1' = dropWhile isSpaceChar rs1
+      , (xs, rs2) <- case rs1' of
+          (',':more) -> readElems rd (dropWhile isSpaceChar more)
+          (']':more) -> [([], more)]
+          _ -> []
+      ]
 
 class Functor f where
   fmap :: (a -> b) -> f a -> f b
@@ -254,6 +313,10 @@ class Semigroup a where
 
 class Semigroup a => Monoid a where
   mempty :: a
+  mappend :: a -> a -> a
+  mconcat :: [a] -> a
+  mappend = (<>)
+  mconcat xs = foldr mappend mempty xs
 
 -- Instances of the builtin types -------------------------------------------------
 
@@ -285,7 +348,28 @@ instance Integral Int where
             in if r /= 0 && (r < 0) /= (b < 0) then q - 1 else q
   mod a b = let r = prim'remInt a b
             in if r /= 0 && (r < 0) /= (b < 0) then r + b else r
+  quotRem a b = (prim'quotInt a b, prim'remInt a b)
+  divMod a b = (div a b, mod a b)
   toInteger x = x
+
+instance Real Int where
+  toRational = prim'intToDouble
+
+instance Bounded Int where
+  minBound = (-9223372036854775807) - 1
+  maxBound = 9223372036854775807
+
+instance Read Int where
+  readsPrec _ s = readSignedInt (dropWhile isSpaceChar s)
+
+readSignedInt :: String -> [(Int, String)]
+readSignedInt ('-':cs) = [ (negate n, rest) | (n, rest) <- readNat cs ]
+readSignedInt cs = readNat cs
+
+readNat :: String -> [(Int, String)]
+readNat s = case span (\c -> c >= '0' && c <= '9') s of
+  ("", _) -> []
+  (ds, rest) -> [(foldl (\acc d -> acc * 10 + (prim'ord d - 48)) 0 ds, rest)]
 
 instance Enum Int where
   succ x = x + 1
@@ -321,6 +405,151 @@ instance Fractional Double where
   (/) = prim'divDouble
   fromRational x = x
 
+instance Real Double where
+  toRational x = x
+
+instance Floating Double where
+  pi = 3.141592653589793
+  sqrt = prim'sqrtDouble
+  exp = expDouble
+  log = logDouble
+  x ** y
+    | y == 0.0 = 1.0
+    | x == 0.0 = if y > 0.0 then 0.0 else 1.0 / 0.0
+    | otherwise = expDouble (y * logDouble x)
+  sin = sinDouble
+  cos = cosDouble
+  atan = atanDouble
+  asin x = atanDouble (x / prim'sqrtDouble (1.0 - x * x))
+  acos x = pi / 2.0 - asin x
+
+instance Read Double where
+  readsPrec _ s = readSignedDouble (dropWhile isSpaceChar s)
+
+readSignedDouble :: String -> [(Double, String)]
+readSignedDouble ('-':cs) = [ (negate x, rest) | (x, rest) <- readUnsignedDouble cs ]
+readSignedDouble cs = readUnsignedDouble cs
+
+readUnsignedDouble :: String -> [(Double, String)]
+readUnsignedDouble s = case span (\c -> c >= '0' && c <= '9') s of
+  ("", _) -> []
+  (intPart, rest) ->
+    let whole = foldl (\acc d -> acc * 10.0 + prim'intToDouble (prim'ord d - 48)) 0.0 intPart
+    in case rest of
+      ('.':more) -> case span (\c -> c >= '0' && c <= '9') more of
+        ("", _) -> [(whole, rest)]
+        (fracPart, rest2) ->
+          let frac = fst (foldl (\(acc, w) d -> (acc + prim'intToDouble (prim'ord d - 48) * w, w * 0.1)) (0.0, 0.1) fracPart)
+          in [(whole + frac, rest2)]
+      _ -> [(whole, rest)]
+
+ln2 :: Double
+ln2 = 0.6931471805599453
+
+expDouble :: Double -> Double
+expDouble x
+  | x == 0.0 = 1.0
+  | x > 709.78 = 1.0 / 0.0
+  | x < (-745.0) = 0.0
+  | otherwise =
+      let k = round (x / ln2)
+          r = x - prim'intToDouble k * ln2
+          t = expSeries 1 1.0 1.0 r
+      in scalePow2 k t
+
+expSeries :: Int -> Double -> Double -> Double -> Double
+expSeries n term acc r
+  | n > 20 = acc
+  | otherwise =
+      let term' = term * r / prim'intToDouble n
+      in expSeries (n + 1) term' (acc + term') r
+
+scalePow2 :: Int -> Double -> Double
+scalePow2 k x
+  | k == 0 = x
+  | k > 0 = scalePow2 (k - 1) (x * 2.0)
+  | otherwise = scalePow2 (k + 1) (x * 0.5)
+
+logDouble :: Double -> Double
+logDouble x
+  | x < 0.0 = 0.0 / 0.0
+  | x == 0.0 = (-1.0) / 0.0
+  | x == 1.0 = 0.0
+  | otherwise =
+      let (m, k) = normLog x 0
+          y = (m - 1.0) / (m + 1.0)
+          y2 = y * y
+          s = 2.0 * y * logSeries 1 1.0 1.0 y2
+      in s + prim'intToDouble k * ln2
+
+normLog :: Double -> Int -> (Double, Int)
+normLog m k
+  | m >= 1.4142135623730951 = normLog (m * 0.5) (k + 1)
+  | m < 0.7071067811865476 = normLog (m * 2.0) (k - 1)
+  | otherwise = (m, k)
+
+logSeries :: Int -> Double -> Double -> Double -> Double
+logSeries n term acc y2
+  | n > 25 = acc
+  | otherwise =
+      let term' = term * y2
+          d = prim'intToDouble (2 * n + 1)
+      in logSeries (n + 1) term' (acc + term' / d) y2
+
+wrapPi :: Double -> Double
+wrapPi x =
+  let twoPi = 6.283185307179586
+      k = round (x / twoPi)
+  in x - prim'intToDouble k * twoPi
+
+sinDouble :: Double -> Double
+sinDouble x
+  | x == 0.0 = 0.0
+  | otherwise =
+      let r = wrapPi x
+      in sinSeries 1 r r (r * r)
+
+sinSeries :: Int -> Double -> Double -> Double -> Double
+sinSeries n term acc r2
+  | n > 14 = acc
+  | otherwise =
+      let d = prim'intToDouble (2 * n * (2 * n + 1))
+          term' = negate term * r2 / d
+      in sinSeries (n + 1) term' (acc + term') r2
+
+cosDouble :: Double -> Double
+cosDouble x
+  | x == 0.0 = 1.0
+  | otherwise =
+      let r = wrapPi x
+      in cosSeries 1 1.0 1.0 (r * r)
+
+cosSeries :: Int -> Double -> Double -> Double -> Double
+cosSeries n term acc r2
+  | n > 14 = acc
+  | otherwise =
+      let d = prim'intToDouble ((2 * n - 1) * (2 * n))
+          term' = negate term * r2 / d
+      in cosSeries (n + 1) term' (acc + term') r2
+
+atanDouble :: Double -> Double
+atanDouble x
+  | x < 0.0 = negate (atanDouble (negate x))
+  | x > 1.0 = (pi / 2.0) - atanDouble (1.0 / x)
+  | x > 0.41421356237309503 = (pi / 4.0) + atanSmall ((x - 1.0) / (x + 1.0))
+  | otherwise = atanSmall x
+
+atanSmall :: Double -> Double
+atanSmall x = atanSeries 1 x x (x * x)
+
+atanSeries :: Int -> Double -> Double -> Double -> Double
+atanSeries n term acc x2
+  | n > 18 = acc
+  | otherwise =
+      let term' = negate term * x2
+          d = prim'intToDouble (2 * n + 1)
+      in atanSeries (n + 1) term' (acc + term' / d) x2
+
 instance Show Double where
   showsPrec d x
     | x < 0.0 || isNegativeZero x = showParen (d > 6) (showString (prim'showDouble x))
@@ -343,6 +572,17 @@ instance Enum Char where
   toEnum = prim'chr
   fromEnum = prim'ord
 
+instance Bounded Char where
+  minBound = prim'chr 0
+  maxBound = prim'chr 1114111
+
+instance Read Char where
+  readsPrec _ ('\'':'\\':c:'\'':rs) =
+    let ch = case c of { 'n' -> '\n'; 't' -> '\t'; 'r' -> '\r'; '\\' -> '\\'; '\'' -> '\''; _ -> c }
+    in [(ch, rs)]
+  readsPrec _ ('\'':c:'\'':rs) = [(c, rs)]
+  readsPrec _ _ = []
+
 instance Show Char where
   showsPrec _ c s = '\'' : showLitChar c ('\'' : s)
   showList cs s = '"' : showLitString cs ('"' : s)
@@ -355,6 +595,23 @@ instance Eq Bool where
 instance Ord Bool where
   compare x y = compare (boolIndex x) (boolIndex y)
 
+instance Enum Bool where
+  toEnum 0 = False
+  toEnum 1 = True
+  toEnum _ = error "Enum.Bool.toEnum: bad argument"
+  fromEnum False = 0
+  fromEnum True = 1
+
+instance Bounded Bool where
+  minBound = False
+  maxBound = True
+
+instance Read Bool where
+  readsPrec _ s = case dropWhile isSpaceChar s of
+    ('T':'r':'u':'e':rs) -> [(True, rs)]
+    ('F':'a':'l':'s':'e':rs) -> [(False, rs)]
+    _ -> []
+
 instance Show Bool where
   showsPrec _ True = showString "True"
   showsPrec _ False = showString "False"
@@ -364,6 +621,17 @@ instance Eq Ordering where
 
 instance Ord Ordering where
   compare x y = compare (orderingIndex x) (orderingIndex y)
+
+instance Enum Ordering where
+  toEnum 0 = LT
+  toEnum 1 = EQ
+  toEnum 2 = GT
+  toEnum _ = error "Enum.Ordering.toEnum: bad argument"
+  fromEnum = orderingIndex
+
+instance Bounded Ordering where
+  minBound = LT
+  maxBound = GT
 
 instance Show Ordering where
   showsPrec _ LT = showString "LT"
@@ -384,6 +652,15 @@ instance Eq () where
 instance Ord () where
   compare _ _ = EQ
 
+instance Enum () where
+  toEnum 0 = ()
+  toEnum _ = error "Enum.().toEnum: bad argument"
+  fromEnum () = 0
+
+instance Bounded () where
+  minBound = ()
+  maxBound = ()
+
 instance Show () where
   showsPrec _ _ = showString "()"
 
@@ -402,6 +679,9 @@ instance Ord a => Ord [a] where
 
 instance Show a => Show [a] where
   showsPrec _ xs = showList xs
+
+instance Read a => Read [a] where
+  readsPrec _ = readList
 
 instance Semigroup [a] where
   (<>) = (++)
@@ -595,12 +875,12 @@ x <$ m = fmap (const x) m
 (=<<) :: Monad m => (a -> m b) -> m a -> m b
 f =<< m = m >>= f
 
--- `foldMap` and `mconcat` on lists (the Foldable class is not provided).
+-- `foldMap` on lists (the Foldable class is in Data.Foldable).
 foldMap :: Monoid m => (a -> m) -> [a] -> m
 foldMap f xs = foldr (\x acc -> f x <> acc) mempty xs
 
-mconcat :: Monoid a => [a] -> a
-mconcat xs = foldr (<>) mempty xs
+realToFrac :: (Real a, Fractional b) => a -> b
+realToFrac x = fromRational (toRational x)
 
 mapM :: Monad m => (a -> m b) -> [a] -> m [b]
 mapM _ [] = return []

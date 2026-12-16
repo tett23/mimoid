@@ -159,6 +159,50 @@ fn derive_show(s: &DataShape) -> String {
     out
 }
 
+fn derive_enum(s: &DataShape) -> Result<String, String> {
+    if s.ctors.is_empty() || s.ctors.iter().any(|(_, n, _)| *n != 0) {
+        return Err(format!(
+            "deriving Enum for '{}' is not supported (ADR 0049)",
+            s.name
+        ));
+    }
+    let ty = if s.params.is_empty() {
+        s.name.clone()
+    } else {
+        format!("({} {})", s.name, s.params.join(" "))
+    };
+    let mut out = format!("instance Enum {ty} where\n");
+    for (i, (c, _, _)) in s.ctors.iter().enumerate() {
+        out.push_str(&format!("  fromEnum {c} = {i}\n"));
+    }
+    for (i, (c, _, _)) in s.ctors.iter().enumerate() {
+        out.push_str(&format!("  toEnum {i} = {c}\n"));
+    }
+    out.push_str(&format!(
+        "  toEnum _ = {P}error \"toEnum: argument out of range\"\n"
+    ));
+    Ok(out)
+}
+
+fn derive_bounded(s: &DataShape) -> Result<String, String> {
+    if s.ctors.is_empty() || s.ctors.iter().any(|(_, n, _)| *n != 0) {
+        return Err(format!(
+            "deriving Bounded for '{}' is not supported (ADR 0049)",
+            s.name
+        ));
+    }
+    let ty = if s.params.is_empty() {
+        s.name.clone()
+    } else {
+        format!("({} {})", s.name, s.params.join(" "))
+    };
+    let first = &s.ctors.first().unwrap().0;
+    let last = &s.ctors.last().unwrap().0;
+    Ok(format!(
+        "instance Bounded {ty} where\n  minBound = {first}\n  maxBound = {last}\n"
+    ))
+}
+
 fn shift(n: &mut CstNode, by: usize) {
     n.span.start.offset += by;
     n.span.end.offset += by;
@@ -178,25 +222,44 @@ pub fn derived_instances(root: &CstNode) -> Result<CstNode, String> {
         else {
             continue;
         };
-        let Some(dv) = dd.child_rule("Deriving") else {
+        let is_newtype = td.child_rule("NewtypeDecl").is_some();
+        let dvs = dd.child_rules("Deriving");
+        if dvs.is_empty() {
             continue;
-        };
+        }
         let s = shape(dd).ok_or("bad data declaration")?;
-        for c in dv.child_rules("QConId") {
-            let class = text(c);
-            let class = crate::types::base_of(&class).to_owned();
-            let code = match class.as_str() {
-                "Eq" => derive_eq(&s),
-                "Ord" => derive_ord(&s),
-                "Show" => derive_show(&s),
-                other => {
-                    return Err(format!(
-                        "deriving {other} for '{}' is not supported (ADR 0049)",
-                        s.name
-                    ));
-                }
-            };
-            src.push_str(&code);
+        for dv in dvs {
+            let strat = dv.child_rule("DerivingStrategy").map(text);
+            if strat.as_deref() == Some("anyclass") {
+                return Err(format!(
+                    "deriving anyclass for '{}' is not supported",
+                    s.name
+                ));
+            }
+            if strat.as_deref() == Some("newtype") && !is_newtype {
+                return Err(format!(
+                    "deriving newtype is only valid on newtype ('{}')",
+                    s.name
+                ));
+            }
+            for c in dv.child_rules("QConId") {
+                let class = text(c);
+                let class = crate::types::base_of(&class).to_owned();
+                let code = match class.as_str() {
+                    "Eq" => derive_eq(&s),
+                    "Ord" => derive_ord(&s),
+                    "Show" => derive_show(&s),
+                    "Enum" => derive_enum(&s)?,
+                    "Bounded" => derive_bounded(&s)?,
+                    other => {
+                        return Err(format!(
+                            "deriving {other} for '{}' is not supported (ADR 0049)",
+                            s.name
+                        ));
+                    }
+                };
+                src.push_str(&code);
+            }
         }
     }
     let mut out = root.clone();

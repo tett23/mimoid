@@ -1,6 +1,26 @@
--- Sets (ADR 0049): the functions that peg-runtime and the existing programs use, on
--- the weight-balanced trees of Data.Set.Internal.
-module Data.Set (Set, empty, singleton, union, toAscList, fromList, foldl') where
+-- Sets (ADR 0049, ADR 0069).
+module Data.Set
+  ( Set
+  , empty
+  , singleton
+  , insert
+  , member
+  , notMember
+  , delete
+  , null
+  , size
+  , union
+  , unions
+  , intersection
+  , difference
+  , map
+  , filter
+  , toAscList
+  , toList
+  , elems
+  , fromList
+  , foldl'
+  ) where
 
-import Prelude hiding (foldl')
+import Prelude hiding (null, foldl', map, filter)
 import Data.Set.Internal
