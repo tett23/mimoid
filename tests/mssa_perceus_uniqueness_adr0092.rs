@@ -1,0 +1,831 @@
+use mimoid::builtins::{CtorInfo, ValType};
+use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
+use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
+use mimoid::native::NativeOsKind;
+use mimoid::native::aarch64::emit_aarch64_program;
+use mimoid::native::x86_64::emit_x86_64_program;
+use mimoid::wasm::emit_wasm;
+use mimoid::{CompileOptions, EmitKind, TailCallMode, TargetTriple, compile_ast_json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+fn run_node_script(wasm_bytes: &[u8], script_body: &str, tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("mimoid_adr0092_{tag}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let wasm_path = dir.join("mod.wasm");
+    let js_path = dir.join("run.mjs");
+    fs::write(&wasm_path, wasm_bytes).expect("write wasm");
+    let js = format!(
+        "import fs from 'node:fs';\nconst wasmBytes = fs.readFileSync({});\n{}\n",
+        serde_json_string(&wasm_path.to_string_lossy()),
+        script_body
+    );
+    fs::write(&js_path, js).expect("write js");
+    let out = Command::new("node")
+        .arg(&js_path)
+        .output()
+        .expect("run node");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        out.status.success(),
+        "node failed ({tag}): stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+fn serde_json_string(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+#[cfg(target_arch = "aarch64")]
+fn run_native_c_harness(obj_bytes: &[u8], c_main: &str, tag: &str) -> String {
+    let dir = std::env::temp_dir().join(format!("mimoid_adr0092_{tag}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let obj_path = dir.join("prog.o");
+    let c_path = dir.join("driver.c");
+    let exe_path = dir.join("runner");
+    fs::write(&obj_path, obj_bytes).expect("write obj");
+    fs::write(&c_path, c_main).expect("write c");
+
+    let cc_out = Command::new("cc")
+        .arg("-O2")
+        .arg(&c_path)
+        .arg(&obj_path)
+        .arg("-o")
+        .arg(&exe_path)
+        .output()
+        .expect("invoke cc");
+    assert!(
+        cc_out.status.success(),
+        "cc failed ({tag}): {}",
+        String::from_utf8_lossy(&cc_out.stderr)
+    );
+    let run_out = Command::new(&exe_path).output().expect("run native");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run_out.status.success(),
+        "native failed ({tag}): status={:?}, stderr={}",
+        run_out.status.code(),
+        String::from_utf8_lossy(&run_out.stderr)
+    );
+    String::from_utf8_lossy(&run_out.stdout).into_owned()
+}
+
+#[cfg(target_arch = "aarch64")]
+fn native_runtime_preamble() -> &'static str {
+    r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define ARENA_BYTES (16u * 1024u * 1024u)
+static uint8_t arena[ARENA_BYTES];
+static size_t arena_off = 0;
+static uint64_t alloc_count = 0;
+
+int64_t __mimoid_alloc(int64_t bytes) {
+    size_t sz = (size_t)((bytes + 7) & ~7);
+    if (sz < 16) sz = 16;
+    if (arena_off + sz > ARENA_BYTES) abort();
+    uint8_t *p = &arena[arena_off];
+    arena_off += sz;
+    alloc_count++;
+    memset(p, 0, sz);
+    return (int64_t)(uintptr_t)p;
+}
+void __mimoid_consume_fuel(int64_t n) { (void)n; }
+void __mimoid_enter_frame(void) {}
+void __mimoid_leave_frame(void) {}
+void __mimoid_trap(int64_t code) { (void)code; abort(); }
+"#
+}
+
+fn ilist_ctors() -> BTreeMap<String, CtorInfo> {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "INil".to_owned(),
+        CtorInfo {
+            tag: 0,
+            arity: 0,
+            field_names: vec![],
+            field_types: vec![],
+        },
+    );
+    ctors.insert(
+        "ICons".to_owned(),
+        CtorInfo {
+            tag: 1,
+            arity: 2,
+            field_names: vec!["head".to_owned(), "tail".to_owned()],
+            field_types: vec![ValType::Scalar, ValType::HeapPtr],
+        },
+    );
+    ctors
+}
+
+fn build_map_program() -> CoreProgram {
+    let ctors = ilist_ctors();
+    let map_body = |fn_name: &str| CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+        alts: vec![
+            CoreAlt {
+                ctor_name: "INil".to_owned(),
+                tag: 0,
+                bindings: vec![],
+                body: CoreExpr::MakeCon {
+                    tag: 0,
+                    ctor_name: "INil".to_owned(),
+                    fields: vec![],
+                },
+            },
+            CoreAlt {
+                ctor_name: "ICons".to_owned(),
+                tag: 1,
+                bindings: vec!["h".to_owned(), "t".to_owned()],
+                body: CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "ICons".to_owned(),
+                    fields: vec![
+                        CoreExpr::Prim {
+                            op: PrimOp::Add,
+                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                        },
+                        CoreExpr::App {
+                            func: fn_name.to_owned(),
+                            args: vec![CoreExpr::Var("t".to_owned())],
+                            is_tail: false,
+                        },
+                    ],
+                },
+            },
+        ],
+        default: None,
+    };
+
+    let sum_body = CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+        alts: vec![
+            CoreAlt {
+                ctor_name: "INil".to_owned(),
+                tag: 0,
+                bindings: vec![],
+                body: CoreExpr::IntLit(0),
+            },
+            CoreAlt {
+                ctor_name: "ICons".to_owned(),
+                tag: 1,
+                bindings: vec!["h".to_owned(), "t".to_owned()],
+                body: CoreExpr::Prim {
+                    op: PrimOp::Add,
+                    args: vec![
+                        CoreExpr::Var("h".to_owned()),
+                        CoreExpr::App {
+                            func: "sum_list".to_owned(),
+                            args: vec![CoreExpr::Var("t".to_owned())],
+                            is_tail: false,
+                        },
+                    ],
+                },
+            },
+        ],
+        default: None,
+    };
+
+    let mk_list = CoreFunc {
+        name: "mk_pair_list".to_owned(),
+        is_pub: true,
+        params: vec!["a".to_owned(), "b".to_owned()],
+        param_types: vec![ValType::Scalar, ValType::Scalar],
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: CoreExpr::MakeCon {
+            tag: 1,
+            ctor_name: "ICons".to_owned(),
+            fields: vec![
+                CoreExpr::Var("a".to_owned()),
+                CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "ICons".to_owned(),
+                    fields: vec![
+                        CoreExpr::Var("b".to_owned()),
+                        CoreExpr::MakeCon {
+                            tag: 0,
+                            ctor_name: "INil".to_owned(),
+                            fields: vec![],
+                        },
+                    ],
+                },
+            ],
+        },
+    };
+
+    let map_unique = CoreFunc {
+        name: "map_unique".to_owned(),
+        is_pub: true,
+        params: vec!["xs".to_owned()],
+        param_types: vec![ValType::HeapPtr],
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: [0usize].into_iter().collect(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: map_body("map_unique"),
+    };
+
+    let map_shared = CoreFunc {
+        name: "map_shared".to_owned(),
+        is_pub: true,
+        params: vec!["xs".to_owned()],
+        param_types: vec![ValType::HeapPtr],
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: map_body("map_shared"),
+    };
+
+    let sum_list = CoreFunc {
+        name: "sum_list".to_owned(),
+        is_pub: true,
+        params: vec!["xs".to_owned()],
+        param_types: vec![ValType::HeapPtr],
+        ret_type: ValType::Scalar,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: sum_body,
+    };
+
+    let test_shared_preserve = CoreFunc {
+        name: "test_shared_preserve".to_owned(),
+        is_pub: true,
+        params: vec!["a".to_owned(), "b".to_owned()],
+        param_types: vec![ValType::Scalar, ValType::Scalar],
+        ret_type: ValType::Scalar,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: CoreExpr::Let {
+            name: "xs".to_owned(),
+            purity: Purity::TotalPure,
+            value: Box::new(CoreExpr::App {
+                func: "mk_pair_list".to_owned(),
+                args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+                is_tail: false,
+            }),
+            body: Box::new(CoreExpr::Let {
+                name: "ys".to_owned(),
+                purity: Purity::TotalPure,
+                value: Box::new(CoreExpr::App {
+                    func: "map_shared".to_owned(),
+                    args: vec![CoreExpr::Var("xs".to_owned())],
+                    is_tail: false,
+                }),
+                body: Box::new(CoreExpr::Prim {
+                    op: PrimOp::Add,
+                    args: vec![
+                        CoreExpr::Prim {
+                            op: PrimOp::Mul,
+                            args: vec![
+                                CoreExpr::App {
+                                    func: "sum_list".to_owned(),
+                                    args: vec![CoreExpr::Var("xs".to_owned())],
+                                    is_tail: false,
+                                },
+                                CoreExpr::IntLit(100),
+                            ],
+                        },
+                        CoreExpr::App {
+                            func: "sum_list".to_owned(),
+                            args: vec![CoreExpr::Var("ys".to_owned())],
+                            is_tail: false,
+                        },
+                    ],
+                }),
+            }),
+        },
+    };
+
+    CoreProgram {
+        funcs: vec![
+            mk_list,
+            map_unique,
+            map_shared,
+            sum_list,
+            test_shared_preserve,
+        ],
+        ctors,
+        host_effects: Vec::new(),
+    }
+}
+
+#[test]
+fn adr0092_i1_unique_param_branchless_reuse_and_shared_non_destructive() {
+    let core = build_map_program();
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+
+    let map_u = ssa.funcs.iter().find(|f| f.name == "map_unique").unwrap();
+    let map_s = ssa.funcs.iter().find(|f| f.name == "map_shared").unwrap();
+
+    let u_has_guaranteed = map_u.blocks.iter().any(|b| {
+        b.insts.iter().any(|i| {
+            matches!(
+                i,
+                SsaInst::AllocReuse {
+                    guaranteed_unique: true,
+                    ..
+                }
+            )
+        })
+    });
+    let u_has_drop_reuse = map_u.blocks.iter().any(|b| {
+        b.insts
+            .iter()
+            .any(|i| matches!(i, SsaInst::DropReuse { .. }))
+    });
+    assert!(
+        u_has_guaranteed && !u_has_drop_reuse,
+        "map_unique must emit guaranteed_unique: true AllocReuse without DropReuse"
+    );
+    assert!(
+        stats.branchless_reuse_allocs >= 1,
+        "stats.branchless_reuse_allocs must be >= 1"
+    );
+
+    let s_has_guaranteed = map_s.blocks.iter().any(|b| {
+        b.insts.iter().any(|i| {
+            matches!(
+                i,
+                SsaInst::AllocReuse {
+                    guaranteed_unique: true,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(
+        !s_has_guaranteed,
+        "map_shared without unique_params must not emit guaranteed_unique: true"
+    );
+
+    let wasm_bytes = emit_wasm(&ssa, TailCallMode::ReturnCall).expect("emit_wasm");
+    let out = run_node_script(
+        &wasm_bytes,
+        r#"
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+const e = instance.exports;
+const xs = e.mk_pair_list(10n, 20n);
+const ys = e.map_unique(xs);
+if (ys !== xs) throw new Error('map_unique did not reuse head cell in-place');
+if (e.sum_list(ys) !== 32n) throw new Error('map_unique sum mismatch');
+const sharedRes = e.test_shared_preserve(10n, 20n);
+if (sharedRes !== 3032n) throw new Error('shared preserve mismatch: ' + sharedRes);
+console.log('I1_WASM_OK');
+"#,
+        "i1_wasm",
+    );
+    assert!(out.contains("I1_WASM_OK"));
+
+    let _x64_obj = emit_x86_64_program(&ssa, NativeOsKind::LinuxGnu, false).expect("x86_64");
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let arm_obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64");
+        let macho = mimoid::native::macho::emit_macho_obj(&arm_obj);
+        let c_main = format!(
+            r#"
+{}
+extern int64_t mk_pair_list(int64_t a, int64_t b);
+extern int64_t map_unique(int64_t xs);
+extern int64_t sum_list(int64_t xs);
+extern int64_t test_shared_preserve(int64_t a, int64_t b);
+int main(void) {{
+    int64_t xs = mk_pair_list(10, 20);
+    int64_t ys = map_unique(xs);
+    if (ys != xs) return 1;
+    if (sum_list(ys) != 32) return 2;
+    if (test_shared_preserve(10, 20) != 3032) return 3;
+    printf("I1_NATIVE_OK\n");
+    return 0;
+}}
+"#,
+            native_runtime_preamble()
+        );
+        let native_out = run_native_c_harness(&macho, &c_main, "i1_native");
+        assert!(native_out.contains("I1_NATIVE_OK"));
+    }
+}
+
+fn build_local_pair_program() -> CoreProgram {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Pair".to_owned(),
+        CtorInfo {
+            tag: 0,
+            arity: 2,
+            field_names: vec!["fst".to_owned(), "snd".to_owned()],
+            field_types: vec![ValType::Scalar, ValType::Scalar],
+        },
+    );
+
+    let sum_local_pairs = CoreFunc {
+        name: "sum_local_pairs".to_owned(),
+        is_pub: true,
+        params: vec!["n".to_owned(), "acc".to_owned()],
+        param_types: vec![ValType::Scalar, ValType::Scalar],
+        ret_type: ValType::Scalar,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: CoreExpr::If {
+            cond: Box::new(CoreExpr::Prim {
+                op: PrimOp::Eq,
+                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+            }),
+            then_br: Box::new(CoreExpr::Var("acc".to_owned())),
+            else_br: Box::new(CoreExpr::Let {
+                name: "p".to_owned(),
+                purity: Purity::TotalPure,
+                value: Box::new(CoreExpr::MakeCon {
+                    tag: 0,
+                    ctor_name: "Pair".to_owned(),
+                    fields: vec![
+                        CoreExpr::Var("n".to_owned()),
+                        CoreExpr::Prim {
+                            op: PrimOp::Add,
+                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                        },
+                    ],
+                }),
+                body: Box::new(CoreExpr::Case {
+                    scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                    alts: vec![CoreAlt {
+                        ctor_name: "Pair".to_owned(),
+                        tag: 0,
+                        bindings: vec!["a".to_owned(), "b".to_owned()],
+                        body: CoreExpr::App {
+                            func: "sum_local_pairs".to_owned(),
+                            args: vec![
+                                CoreExpr::Prim {
+                                    op: PrimOp::Sub,
+                                    args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                                },
+                                CoreExpr::Prim {
+                                    op: PrimOp::Add,
+                                    args: vec![
+                                        CoreExpr::Var("acc".to_owned()),
+                                        CoreExpr::Prim {
+                                            op: PrimOp::Add,
+                                            args: vec![
+                                                CoreExpr::Var("a".to_owned()),
+                                                CoreExpr::Var("b".to_owned()),
+                                            ],
+                                        },
+                                    ],
+                                },
+                            ],
+                            is_tail: true,
+                        },
+                    }],
+                    default: None,
+                }),
+            }),
+        },
+    };
+
+    let make_escaping_pair = CoreFunc {
+        name: "make_escaping_pair".to_owned(),
+        is_pub: true,
+        params: vec!["a".to_owned(), "b".to_owned()],
+        param_types: vec![ValType::Scalar, ValType::Scalar],
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity: Purity::TotalPure,
+        body: CoreExpr::MakeCon {
+            tag: 0,
+            ctor_name: "Pair".to_owned(),
+            fields: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+        },
+    };
+
+    CoreProgram {
+        funcs: vec![sum_local_pairs, make_escaping_pair],
+        ctors,
+        host_effects: Vec::new(),
+    }
+}
+
+#[test]
+fn adr0092_i2_local_alloc_non_escaping_vs_escaping() {
+    let core = build_local_pair_program();
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+
+    let local_fn = ssa
+        .funcs
+        .iter()
+        .find(|f| f.name == "sum_local_pairs")
+        .unwrap();
+    let esc_fn = ssa
+        .funcs
+        .iter()
+        .find(|f| f.name == "make_escaping_pair")
+        .unwrap();
+
+    let mut local_dsts = BTreeSet::new();
+    for bb in &local_fn.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                is_local: true,
+                ..
+            } = inst
+            {
+                local_dsts.insert(*dst);
+            }
+        }
+    }
+    assert!(
+        !local_dsts.is_empty(),
+        "sum_local_pairs must mark Pair as is_local: true"
+    );
+    assert!(stats.local_allocs >= 1);
+
+    let has_rc_on_local = local_fn.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| match inst {
+            SsaInst::Dup { src } | SsaInst::Drop { src } => local_dsts.contains(src),
+            _ => false,
+        })
+    });
+    assert!(!has_rc_on_local, "local AllocCon must not emit Dup or Drop");
+
+    let esc_is_heap = esc_fn.blocks.iter().any(|bb| {
+        bb.insts.iter().any(|inst| {
+            matches!(
+                inst,
+                SsaInst::AllocCon {
+                    is_local: false,
+                    ..
+                }
+            )
+        })
+    });
+    assert!(
+        esc_is_heap,
+        "make_escaping_pair must keep Pair as is_local: false"
+    );
+
+    let wasm_bytes = emit_wasm(&ssa, TailCallMode::ReturnCall).expect("emit_wasm");
+    let out = run_node_script(
+        &wasm_bytes,
+        r#"
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+const e = instance.exports;
+const beforePages = e.memory.buffer.byteLength;
+const sum = e.sum_local_pairs(1000n, 0n);
+const afterPages = e.memory.buffer.byteLength;
+// sum_{n=1..1000} (2n + 1) = 1000 * 1001 + 1000 = 1002000
+if (sum !== 1002000n) throw new Error('sum mismatch: ' + sum);
+if (afterPages !== beforePages) throw new Error('heap grew for local alloc');
+console.log('I2_WASM_OK');
+"#,
+        "i2_wasm",
+    );
+    assert!(out.contains("I2_WASM_OK"));
+
+    let _x64_obj = emit_x86_64_program(&ssa, NativeOsKind::LinuxGnu, false).expect("x86_64");
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let arm_obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64");
+        let macho = mimoid::native::macho::emit_macho_obj(&arm_obj);
+        let c_main = format!(
+            r#"
+{}
+extern int64_t sum_local_pairs(int64_t n, int64_t acc);
+int main(void) {{
+    alloc_count = 0;
+    int64_t res = sum_local_pairs(1000, 0);
+    if (res != 1002000) return 1;
+    if (alloc_count != 0) {{
+        fprintf(stderr, "expected 0 heap allocs, got %llu\n", (unsigned long long)alloc_count);
+        return 2;
+    }}
+    printf("I2_NATIVE_OK\n");
+    return 0;
+}}
+"#,
+            native_runtime_preamble()
+        );
+        let native_out = run_native_c_harness(&macho, &c_main, "i2_native");
+        assert!(native_out.contains("I2_NATIVE_OK"));
+    }
+}
+
+#[test]
+fn adr0092_i3_wasm_drop_reuse_and_freelist_reclaim() {
+    use mimoid::mssa::{SsaBlock, SsaFunc, SsaTerm};
+    let prog = SsaProgram {
+        funcs: vec![
+            SsaFunc {
+                name: "mk_pair".to_owned(),
+                is_pub: true,
+                params: vec![0, 1],
+                borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::AllocCon {
+                        dst: 2,
+                        tag: 1,
+                        fields: vec![0, 1],
+                        is_local: false,
+                    }],
+                    term: SsaTerm::Return { val: 2 },
+                }],
+                num_vregs: 3,
+                vreg_types: vec![ValType::SmallInt, ValType::SmallInt, ValType::HeapPtr],
+                ret_type: ValType::HeapPtr,
+                purity: Purity::TotalPure,
+            },
+            SsaFunc {
+                name: "do_drop_reuse".to_owned(),
+                is_pub: true,
+                params: vec![0],
+                borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::DropReuse {
+                        dst_token: 1,
+                        src: 0,
+                        arity: 2,
+                    }],
+                    term: SsaTerm::Return { val: 1 },
+                }],
+                num_vregs: 2,
+                vreg_types: vec![ValType::HeapPtr, ValType::HeapPtr],
+                ret_type: ValType::HeapPtr,
+                purity: Purity::TotalPure,
+            },
+            SsaFunc {
+                name: "do_drop".to_owned(),
+                is_pub: true,
+                params: vec![0],
+                borrowed_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![
+                        SsaInst::Drop { src: 0 },
+                        SsaInst::ConstInt { dst: 1, val: 0 },
+                    ],
+                    term: SsaTerm::Return { val: 1 },
+                }],
+                num_vregs: 2,
+                vreg_types: vec![ValType::HeapPtr, ValType::SmallInt],
+                ret_type: ValType::SmallInt,
+                purity: Purity::TotalPure,
+            },
+        ],
+        ctors: BTreeMap::new(),
+        host_effects: Vec::new(),
+        reachable_ctors: None,
+    };
+
+    let wasm_bytes = emit_wasm(&prog, TailCallMode::ReturnCall).expect("emit_wasm");
+    let out = run_node_script(
+        &wasm_bytes,
+        r#"
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+const e = instance.exports;
+const dv = new DataView(e.memory.buffer);
+const p = e.mk_pair(11n, 22n);
+dv.setInt32(Number(p), 2, true);
+const tok1 = e.do_drop_reuse(p);
+const rcAfterReuse = dv.getInt32(Number(p), true);
+if (tok1 !== 0n || rcAfterReuse !== 1) {
+    throw new Error('expected tok=0, rc=1, got tok=' + tok1 + ' rc=' + rcAfterReuse);
+}
+e.do_drop(p);
+const q = e.mk_pair(33n, 44n);
+if (q !== p) {
+    throw new Error('expected freelist reuse q === p, got p=' + p + ' q=' + q);
+}
+console.log('I3_WASM_OK');
+"#,
+        "i3_wasm",
+    );
+    assert!(out.contains("I3_WASM_OK"));
+}
+
+#[test]
+fn adr0092_i4_workloads_list_and_tree_fbip_regression_and_stats() {
+    let json = fs::read_to_string(repo_root().join("benchmarks/workloads.json"))
+        .expect("read benchmarks/workloads.json");
+
+    let wasm_out = compile_ast_json(
+        &json,
+        &CompileOptions {
+            target: TargetTriple::Wasm32UnknownUnknown,
+            emit: EmitKind::Auto,
+            optimize: true,
+            ..CompileOptions::default()
+        },
+    )
+    .expect("compile workloads wasm");
+
+    let js_out = run_node_script(
+        &wasm_out.wasm,
+        r#"
+const { instance } = await WebAssembly.instantiate(wasmBytes);
+const e = instance.exports;
+const rList = e.run_list_fbip(200n);
+const rTree = e.run_tree_fbip(50n);
+console.log(rList.toString() + ',' + rTree.toString());
+"#,
+        "i4_wasm",
+    );
+    let parts: Vec<&str> = js_out.trim().split(',').collect();
+    assert_eq!(parts.len(), 2);
+    let r_list: i64 = parts[0].parse().unwrap();
+    let r_tree: i64 = parts[1].parse().unwrap();
+    assert_eq!(r_list, 700500);
+    assert_eq!(r_tree, 67584);
+
+    #[cfg(target_arch = "aarch64")]
+    {
+        let native_out = compile_ast_json(
+            &json,
+            &CompileOptions {
+                target: TargetTriple::Aarch64AppleDarwin,
+                emit: EmitKind::Obj,
+                optimize: true,
+                ..CompileOptions::default()
+            },
+        )
+        .expect("compile workloads aarch64");
+
+        let c_main = format!(
+            r#"
+{}
+extern int64_t run_list_fbip(int64_t iters);
+extern int64_t run_tree_fbip(int64_t iters);
+int main(void) {{
+    int64_t rl = run_list_fbip(200);
+    int64_t rt = run_tree_fbip(50);
+    printf("%lld,%lld\n", (long long)rl, (long long)rt);
+    return 0;
+}}
+"#,
+            native_runtime_preamble()
+        );
+        let out = run_native_c_harness(&native_out.artifact, &c_main, "i4_native");
+        assert_eq!(out.trim(), "700500,67584");
+    }
+}

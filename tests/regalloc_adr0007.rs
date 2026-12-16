@@ -32,6 +32,7 @@ fn make_ssa_func(
         is_pub: true,
         params,
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks,
@@ -177,6 +178,7 @@ fn adr0007_i2_call_crossing_and_post_uses_separation() {
                     dst: 6,
                     tag: 1,
                     fields: vec![0],
+                    is_local: false,
                 },
                 SsaInst::ConstInt { dst: 1, val: 0 },
                 SsaInst::ConstInt { dst: 2, val: 20 },
@@ -185,6 +187,7 @@ fn adr0007_i2_call_crossing_and_post_uses_separation() {
                     token: 1,
                     tag: 1,
                     fields: vec![2],
+                    guaranteed_unique: false,
                 },
                 SsaInst::ConstInt { dst: 3, val: 30 },
                 SsaInst::MakeClosure {
@@ -556,6 +559,7 @@ fn build_stress_ssa_program() -> SsaProgram {
                     dst: 3,
                     tag: 1,
                     fields: vec![0, 1],
+                    is_local: false,
                 },
                 SsaInst::DropReuse {
                     dst_token: 4,
@@ -567,6 +571,7 @@ fn build_stress_ssa_program() -> SsaProgram {
                     token: 4,
                     tag: 2,
                     fields: vec![1, 2],
+                    guaranteed_unique: false,
                 },
                 SsaInst::LoadField {
                     dst: 6,
@@ -794,6 +799,7 @@ fn adr0007_i3_x86_64_rex_sib_callee_save_and_tailcall_encoding() {
                     dst: 6,
                     tag: 3,
                     fields: vec![1, 2],
+                    is_local: false,
                 },
                 SsaInst::Call {
                     dst: 7,

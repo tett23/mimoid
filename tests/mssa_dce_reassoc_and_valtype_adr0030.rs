@@ -435,6 +435,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
             is_pub: true,
             params: vec![0],
             borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             returns_bounce: false,
             step_func: None,
             blocks: vec![SsaBlock {
@@ -501,6 +502,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
         is_pub: true,
         params: vec![0],
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks: vec![SsaBlock {
@@ -544,6 +546,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
                     dst: 10,
                     tag: 0,
                     fields: vec![0],
+                    is_local: false,
                 },
                 SsaInst::Dup { src: 10 },
                 SsaInst::Drop { src: 10 },

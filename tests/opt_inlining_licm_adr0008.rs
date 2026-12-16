@@ -83,6 +83,7 @@ fn make_ssa_func(
         is_pub: true,
         params,
         borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
         blocks,
@@ -1056,6 +1057,7 @@ fn adr0008_i3_speculative_licm_cse_folding_and_purity_propagation() {
                         dst: 8,
                         tag: 0,
                         fields: vec![2],
+                        is_local: false,
                     },
                     SsaInst::MakeClosure {
                         dst: 9,

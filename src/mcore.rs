@@ -283,6 +283,8 @@ pub struct OptimizationStats {
     pub unknown_vregs: usize,
     pub rc_drops_emitted: usize,
     pub rc_scalar_skipped: usize,
+    pub branchless_reuse_allocs: usize,
+    pub local_allocs: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

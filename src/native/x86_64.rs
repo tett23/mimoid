@@ -3412,7 +3412,29 @@ where
     let save_base = (plan.spill_count + 1) * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
     let tmp_count = max_bargs.max(max_host).max(4);
-    let total_slots = plan.spill_count + plan.used_callee.len() + tmp_count + outgoing_extra;
+    let mut local_alloc_disps = BTreeMap::new();
+    let mut local_bytes = 0usize;
+    let mut local_slots = 0usize;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                fields,
+                is_local: true,
+                ..
+            } = inst
+            {
+                let cell_slots = 2 + fields.len();
+                let sz = cell_slots * 8;
+                local_bytes += sz;
+                local_slots += cell_slots;
+                let disp = -((tmp_base + (tmp_count - 1) * 8 + local_bytes) as i32);
+                local_alloc_disps.insert(*dst, disp);
+            }
+        }
+    }
+    let total_slots =
+        plan.spill_count + plan.used_callee.len() + tmp_count + local_slots + outgoing_extra;
     let frame_size = (((total_slots * 8) + 15) & !15) as u32;
 
     let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
@@ -3460,7 +3482,16 @@ where
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
             emit_ssa_inst(
-                asm, func, inst, &loc_of, &slot_disp, &tmp_disp, tmp_count, env, bail_label,
+                asm,
+                func,
+                inst,
+                &loc_of,
+                &slot_disp,
+                &tmp_disp,
+                tmp_count,
+                &local_alloc_disps,
+                env,
+                bail_label,
             )?;
         }
         emit_ssa_term(
@@ -3499,6 +3530,7 @@ fn emit_ssa_inst<F, L>(
     slot_disp: &impl Fn(usize) -> i32,
     tmp_disp: &impl Fn(usize) -> i32,
     tmp_count: usize,
+    local_alloc_disps: &BTreeMap<VReg, i32>,
     env: &X64EmitEnv<'_, F>,
     bail_label: Option<usize>,
 ) -> Result<(), LowerError>
@@ -4107,12 +4139,21 @@ where
             asm.cmovne_rr(work, src_then);
             store_loc(asm, dl, work, slot_disp);
         }
-        SsaInst::AllocCon { dst, tag, fields } => {
-            asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
-            asm.call_sym("__mimoid_alloc");
-            if let Some(bail) = bail_label {
-                asm.test_rr(RAX, RAX);
-                asm.jcc_label(Cc::E, bail);
+        SsaInst::AllocCon {
+            dst,
+            tag,
+            fields,
+            is_local,
+        } => {
+            if *is_local && let Some(&disp) = local_alloc_disps.get(dst) {
+                asm.lea_m64(RAX, RBP, disp);
+            } else {
+                asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
+                asm.call_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.test_rr(RAX, RAX);
+                    asm.jcc_label(Cc::E, bail);
+                }
             }
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_disp);
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
@@ -4141,21 +4182,24 @@ where
             token,
             tag,
             fields,
+            guaranteed_unique,
         } => {
             let rt = load_loc(asm, loc_of(*token), RAX, slot_disp);
             if rt != RAX {
                 asm.mov_rr(RAX, rt);
             }
-            let have_tok = asm.new_label();
-            asm.test_rr(RAX, RAX);
-            asm.jcc_label(Cc::Ne, have_tok);
-            asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
-            asm.call_sym("__mimoid_alloc");
-            if let Some(bail) = bail_label {
+            if !*guaranteed_unique {
+                let have_tok = asm.new_label();
                 asm.test_rr(RAX, RAX);
-                asm.jcc_label(Cc::E, bail);
+                asm.jcc_label(Cc::Ne, have_tok);
+                asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
+                asm.call_sym("__mimoid_alloc");
+                if let Some(bail) = bail_label {
+                    asm.test_rr(RAX, RAX);
+                    asm.jcc_label(Cc::E, bail);
+                }
+                asm.bind(have_tok);
             }
-            asm.bind(have_tok);
             emit_init_con_fields(asm, func, *tag, fields, loc_of, slot_disp);
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
