@@ -3,17 +3,20 @@
 
 use super::check::Decision;
 use super::tables::{
-    IfaceInfo, Tables, iface_items, impl_defs, impl_header, impl_symbol, record_ctor_name,
-    record_fields,
+    DataCtorInfo, DataInfo, IfaceInfo, Tables, has_record_body, iface_items, impl_defs,
+    impl_header, impl_symbol, record_ctor_name, record_fields,
 };
-use super::{Binding, LowerCtx, TypedExpr, clause_head_and_arity, clean_idr_name};
-use mimoid::frontend_ir::{FrontendAlt, FrontendExpr};
+use super::{Binding, LowerCtx, TypedExpr, clean_idr_name, extract_clause_lhs};
+use mimoid::frontend_ir::{FrontendAlt, FrontendExpr, PrimOp};
 use mimoid_lang_common::ir::{
-    app, call_closure, case_expr, clean_sym, closure, let_in, make_con, simple_fn, var,
+    app, bool_lit, call_closure, case_expr, clean_sym, closure, if_else, let_in, make_con, prim,
+    simple_fn, str_lit, unit, var,
 };
 use mimoid_lang_common::names::ModulePath;
 use mimoid_lang_common::peghs::CstNode;
-use mimoid_lang_common::types::{Dict, DictLayout, Ty, dict_field, lower_dict};
+use mimoid_lang_common::types::{
+    Constraint, Dict, DictLayout, Subst, Ty, dict_field, lower_dict, resolve_in,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn layout(t: &Tables, iface: &str) -> Option<DictLayout> {
@@ -70,8 +73,416 @@ impl LowerCtx {
     }
 
     pub(super) fn lower_dict_expr(&mut self, d: &Dict) -> FrontendExpr {
+        self.ensure_builtin_dict(d);
         let t = self.tables.clone();
         lower_dict(d, &self.dict_params, &|i| layout(&t, i), &mut self.fresh)
+    }
+
+    fn ensure_builtin_dict(&mut self, d: &Dict) {
+        match d {
+            Dict::Param(_) => {}
+            Dict::Super { of, .. } => self.ensure_builtin_dict(of),
+            Dict::Instance { symbol, args } => {
+                for a in args {
+                    self.ensure_builtin_dict(a);
+                }
+                if symbol.starts_with("__bi_") && self.rt_emitted.insert(symbol.clone()) {
+                    self.emit_builtin_instance(symbol);
+                }
+            }
+        }
+    }
+
+    fn ensure_builtin_default(&mut self, dsym: &str) {
+        if !dsym.starts_with("__bd_") || !self.rt_emitted.insert(dsym.to_owned()) {
+            return;
+        }
+        let d = self.fresh.fresh("_dict");
+        let x = self.fresh.fresh("_x");
+        let y = self.fresh.fresh("_y");
+        let t = self.tables.clone();
+        let ordering_tags = |ctx: &mut Self| {
+            (
+                ctx.ctors.get_or_register("LT", 0),
+                ctx.ctors.get_or_register("EQ", 0),
+                ctx.ctors.get_or_register("GT", 0),
+            )
+        };
+        let (params, body) = match dsym {
+            "__bd_Eq_ne" => {
+                let (eq, _) = self.method_value("Eq", 0, &Dict::Param(0)).unwrap();
+                // Dict::Param(0) expects dict_params[0] = d
+                let _ = eq;
+                let l = layout(&t, "Eq").unwrap();
+                let m = dict_field(var(&d), &l, 0, &mut self.fresh);
+                let body = if_else(
+                    call_closure(m, vec![var(&x), var(&y)]),
+                    bool_lit(false),
+                    bool_lit(true),
+                );
+                (vec![d, x, y], body)
+            }
+            "__bd_Eq_eq" => {
+                let l = layout(&t, "Eq").unwrap();
+                let m = dict_field(var(&d), &l, 1, &mut self.fresh);
+                let body = if_else(
+                    call_closure(m, vec![var(&x), var(&y)]),
+                    bool_lit(false),
+                    bool_lit(true),
+                );
+                (vec![d, x, y], body)
+            }
+            "__bd_Ord_lt" | "__bd_Ord_gt" | "__bd_Ord_le" | "__bd_Ord_ge" => {
+                let (lt, eq, gt) = ordering_tags(self);
+                let l = layout(&t, "Ord").unwrap();
+                let cmp_idx = t.ifaces.get("Ord").map_or(1, |i| i.iface.supers.len());
+                let cmp = dict_field(var(&d), &l, cmp_idx, &mut self.fresh);
+                let cv = self.fresh.fresh("_cmp");
+                let want = match dsym {
+                    "__bd_Ord_lt" => vec![(lt, "LT", true), (eq, "EQ", false), (gt, "GT", false)],
+                    "__bd_Ord_gt" => vec![(lt, "LT", false), (eq, "EQ", false), (gt, "GT", true)],
+                    "__bd_Ord_le" => vec![(lt, "LT", true), (eq, "EQ", true), (gt, "GT", false)],
+                    _ => vec![(lt, "LT", false), (eq, "EQ", true), (gt, "GT", true)],
+                };
+                let body = let_in(
+                    &cv,
+                    call_closure(cmp, vec![var(&x), var(&y)]),
+                    case_expr(
+                        var(&cv),
+                        want.into_iter()
+                            .map(|(tag, cname, b)| FrontendAlt {
+                                tag,
+                                ctor_name: cname.to_owned(),
+                                bindings: Vec::new(),
+                                body: bool_lit(b),
+                            })
+                            .collect(),
+                        None,
+                    ),
+                );
+                (vec![d, x, y], body)
+            }
+            "__bd_Ord_max" | "__bd_Ord_min" => {
+                let (lt, eq, gt) = ordering_tags(self);
+                let l = layout(&t, "Ord").unwrap();
+                let cmp_idx = t.ifaces.get("Ord").map_or(1, |i| i.iface.supers.len());
+                let cmp = dict_field(var(&d), &l, cmp_idx, &mut self.fresh);
+                let cv = self.fresh.fresh("_cmp");
+                let x_on_lt = dsym == "__bd_Ord_min";
+                let alts = vec![
+                    FrontendAlt {
+                        tag: lt,
+                        ctor_name: "LT".to_owned(),
+                        bindings: Vec::new(),
+                        body: var(if x_on_lt { &x } else { &y }),
+                    },
+                    FrontendAlt {
+                        tag: eq,
+                        ctor_name: "EQ".to_owned(),
+                        bindings: Vec::new(),
+                        body: var(&x),
+                    },
+                    FrontendAlt {
+                        tag: gt,
+                        ctor_name: "GT".to_owned(),
+                        bindings: Vec::new(),
+                        body: var(if x_on_lt { &y } else { &x }),
+                    },
+                ];
+                let body = let_in(&cv, call_closure(cmp, vec![var(&x), var(&y)]), case_expr(var(&cv), alts, None));
+                (vec![d, x, y], body)
+            }
+            "__bd_Show_showPrec" => {
+                let p = self.fresh.fresh("_p");
+                let l = layout(&t, "Show").unwrap();
+                let sh = dict_field(var(&d), &l, 0, &mut self.fresh);
+                (vec![d, p, x.clone()], call_closure(sh, vec![var(&x)]))
+            }
+            "__bd_Show_show" => {
+                let l = layout(&t, "Show").unwrap();
+                let sp = dict_field(var(&d), &l, 1, &mut self.fresh);
+                let open_tag = self.ctors.get_or_register("Open", 0);
+                (
+                    vec![d, x.clone()],
+                    call_closure(sp, vec![make_con(open_tag, "Open", Vec::new()), var(&x)]),
+                )
+            }
+            "__bd_Monad_join" => {
+                let l = layout(&t, "Monad").unwrap();
+                let bind = dict_field(var(&d), &l, 1, &mut self.fresh);
+                let id_lam = self.lift_closure(vec![y.clone()], var(&y), &BTreeSet::new());
+                (vec![d, x.clone()], call_closure(bind, vec![var(&x), id_lam]))
+            }
+            _ => (vec![d, x, y], unit()),
+        };
+        self.funcs.push(simple_fn(dsym, true, params, body));
+    }
+
+    fn emit_builtin_instance(&mut self, sym: &str) {
+        let t = self.tables.clone();
+        if sym == "__bi_FromString_String" {
+            let Some(info) = t.ifaces.get("FromString").cloned() else {
+                return;
+            };
+            let s = self.fresh.fresh("_s");
+            let id_fn = self.lift_closure(vec![s.clone()], var(&s), &BTreeSet::new());
+            self.funcs.push(simple_fn(
+                sym,
+                true,
+                Vec::new(),
+                make_con(info.tag, info.ctor_sym, vec![id_fn]),
+            ));
+            return;
+        }
+        if let Some(ty_name) = sym.strip_prefix("__bi_Eq_") {
+            self.emit_builtin_eq_ord_show("Eq", ty_name, sym);
+        } else if let Some(ty_name) = sym.strip_prefix("__bi_Ord_") {
+            self.emit_builtin_eq_ord_show("Ord", ty_name, sym);
+        } else if let Some(ty_name) = sym.strip_prefix("__bi_Show_") {
+            self.emit_builtin_eq_ord_show("Show", ty_name, sym);
+        }
+    }
+
+    fn emit_builtin_eq_ord_show(&mut self, iface: &str, ty_name: &str, sym: &str) {
+        let t = self.tables.clone();
+        let Some(info) = t.ifaces.get(iface).cloned() else {
+            return;
+        };
+        if ty_name != "Bool"
+            && let Some(di) = t.data_defs.get(ty_name).cloned()
+        {
+            let ctx: Vec<Constraint> = di
+                .params
+                .iter()
+                .map(|p| Constraint {
+                    iface: iface.to_owned(),
+                    args: vec![Ty::var(p)],
+                })
+                .collect();
+            self.emit_derived_dict(sym, &di, &info, &ctx, iface);
+            return;
+        }
+        let dicts: Vec<String> = Vec::new();
+        let lt_tag = self.ctors.get_or_register("LT", 0);
+        let eq_tag = self.ctors.get_or_register("EQ", 0);
+        let gt_tag = self.ctors.get_or_register("GT", 0);
+        match iface {
+            "Eq" => {
+                let x = self.fresh.fresh("_x");
+                let y = self.fresh.fresh("_y");
+                let (eq_op, ne_op) = match ty_name {
+                    "Double" => (PrimOp::FEq, PrimOp::FNe),
+                    "String" => {
+                        let eq_fn = format!("{sym}__eq");
+                        let ne_fn = format!("{sym}__ne");
+                        let eq_b = prim(PrimOp::StrEq, vec![var(&x), var(&y)]);
+                        let ne_b = if_else(
+                            prim(PrimOp::StrEq, vec![var(&x), var(&y)]),
+                            bool_lit(false),
+                            bool_lit(true),
+                        );
+                        self.funcs
+                            .push(simple_fn(&eq_fn, false, vec![x.clone(), y.clone()], eq_b));
+                        self.funcs.push(simple_fn(&ne_fn, false, vec![x, y], ne_b));
+                        let fields = vec![closure(eq_fn, vec![]), closure(ne_fn, vec![])];
+                        self.funcs.push(simple_fn(
+                            sym,
+                            true,
+                            dicts,
+                            make_con(info.tag, info.ctor_sym, fields),
+                        ));
+                        return;
+                    }
+                    _ => (PrimOp::Eq, PrimOp::Ne),
+                };
+                let eq_fn = format!("{sym}__eq");
+                let ne_fn = format!("{sym}__ne");
+                self.funcs.push(simple_fn(
+                    &eq_fn,
+                    false,
+                    vec![x.clone(), y.clone()],
+                    prim(eq_op, vec![var(&x), var(&y)]),
+                ));
+                self.funcs.push(simple_fn(
+                    &ne_fn,
+                    false,
+                    vec![x.clone(), y.clone()],
+                    prim(ne_op, vec![var(&x), var(&y)]),
+                ));
+                self.funcs.push(simple_fn(
+                    sym,
+                    true,
+                    dicts,
+                    make_con(
+                        info.tag,
+                        info.ctor_sym,
+                        vec![closure(eq_fn, vec![]), closure(ne_fn, vec![])],
+                    ),
+                ));
+            }
+            "Ord" => {
+                let x = self.fresh.fresh("_x");
+                let y = self.fresh.fresh("_y");
+                let cmp_fn = format!("{sym}__compare");
+                let (eq_op, lt_op) = match ty_name {
+                    "Double" => (PrimOp::FEq, PrimOp::FLt),
+                    _ => (PrimOp::Eq, PrimOp::Lt),
+                };
+                let cmp_body = if ty_name == "String" {
+                    let cmp_loop = "__bi_strcmp_loop";
+                    if self.rt_emitted.insert(cmp_loop.to_owned()) {
+                        let ls = self.fresh.fresh("_s1");
+                        let rs = self.fresh.fresh("_s2");
+                        let ix = self.fresh.fresh("_i");
+                        let ll = self.fresh.fresh("_l1");
+                        let rl = self.fresh.fresh("_l2");
+                        let c1 = self.fresh.fresh("_c1");
+                        let c2 = self.fresh.fresh("_c2");
+                        let step = let_in(
+                            &c1,
+                            prim(PrimOp::StrByteAt, vec![var(&ls), var(&ix)]),
+                            let_in(
+                                &c2,
+                                prim(PrimOp::StrByteAt, vec![var(&rs), var(&ix)]),
+                                if_else(
+                                    prim(PrimOp::Lt, vec![var(&c1), var(&c2)]),
+                                    make_con(lt_tag, "LT", vec![]),
+                                    if_else(
+                                        prim(PrimOp::Gt, vec![var(&c1), var(&c2)]),
+                                        make_con(gt_tag, "GT", vec![]),
+                                        app(
+                                            cmp_loop,
+                                            vec![
+                                                var(&ls),
+                                                var(&rs),
+                                                prim(
+                                                    PrimOp::Add,
+                                                    vec![
+                                                        var(&ix),
+                                                        mimoid_lang_common::ir::int(1),
+                                                    ],
+                                                ),
+                                                var(&ll),
+                                                var(&rl),
+                                            ],
+                                        ),
+                                    ),
+                                ),
+                            ),
+                        );
+                        let lbody = if_else(
+                            prim(PrimOp::Ge, vec![var(&ix), var(&ll)]),
+                            if_else(
+                                prim(PrimOp::Ge, vec![var(&ix), var(&rl)]),
+                                make_con(eq_tag, "EQ", vec![]),
+                                make_con(lt_tag, "LT", vec![]),
+                            ),
+                            if_else(
+                                prim(PrimOp::Ge, vec![var(&ix), var(&rl)]),
+                                make_con(gt_tag, "GT", vec![]),
+                                step,
+                            ),
+                        );
+                        self.funcs
+                            .push(simple_fn(cmp_loop, false, vec![ls, rs, ix, ll, rl], lbody));
+                    }
+                    app(
+                        cmp_loop,
+                        vec![
+                            var(&x),
+                            var(&y),
+                            mimoid_lang_common::ir::int(0),
+                            prim(PrimOp::StrLen, vec![var(&x)]),
+                            prim(PrimOp::StrLen, vec![var(&y)]),
+                        ],
+                    )
+                } else {
+                    if_else(
+                        prim(lt_op, vec![var(&x), var(&y)]),
+                        make_con(lt_tag, "LT", vec![]),
+                        if_else(
+                            prim(eq_op, vec![var(&x), var(&y)]),
+                            make_con(eq_tag, "EQ", vec![]),
+                            make_con(gt_tag, "GT", vec![]),
+                        ),
+                    )
+                };
+                self.funcs.push(simple_fn(
+                    &cmp_fn,
+                    false,
+                    vec![x.clone(), y.clone()],
+                    cmp_body,
+                ));
+                let eq_dict_sym = format!("__bi_Eq_{ty_name}");
+                self.ensure_builtin_dict(&Dict::Instance {
+                    symbol: eq_dict_sym.clone(),
+                    args: Vec::new(),
+                });
+                let self_call = app(sym, vec![]);
+                let mut fields = vec![app(eq_dict_sym, vec![]), closure(cmp_fn, vec![])];
+                for dsym in [
+                    "__bd_Ord_lt",
+                    "__bd_Ord_gt",
+                    "__bd_Ord_le",
+                    "__bd_Ord_ge",
+                    "__bd_Ord_max",
+                    "__bd_Ord_min",
+                ] {
+                    self.ensure_builtin_default(dsym);
+                    let mfn = format!("{sym}_{dsym}");
+                    self.funcs.push(simple_fn(
+                        &mfn,
+                        false,
+                        vec![x.clone(), y.clone()],
+                        app(dsym, vec![self_call.clone(), var(&x), var(&y)]),
+                    ));
+                    fields.push(closure(mfn, vec![]));
+                }
+                self.funcs.push(simple_fn(
+                    sym,
+                    true,
+                    dicts,
+                    make_con(info.tag, info.ctor_sym, fields),
+                ));
+            }
+            "Show" => {
+                let x = self.fresh.fresh("_x");
+                let sh_fn = format!("{sym}__show");
+                let sp_fn = format!("{sym}__showPrec");
+                let sh_body = match ty_name {
+                    "String" => prim(
+                        PrimOp::Append,
+                        vec![
+                            str_lit("\""),
+                            prim(PrimOp::Append, vec![var(&x), str_lit("\"")]),
+                        ],
+                    ),
+                    "Bool" => if_else(var(&x), str_lit("True"), str_lit("False")),
+                    "Double" => str_lit("<Double>"),
+                    _ => prim(PrimOp::IntToStr, vec![var(&x)]),
+                };
+                self.funcs
+                    .push(simple_fn(&sh_fn, false, vec![x.clone()], sh_body));
+                let p = self.fresh.fresh("_p");
+                self.funcs.push(simple_fn(
+                    &sp_fn,
+                    false,
+                    vec![p, x.clone()],
+                    app(&sh_fn, vec![var(&x)]),
+                ));
+                self.funcs.push(simple_fn(
+                    sym,
+                    true,
+                    dicts,
+                    make_con(
+                        info.tag,
+                        info.ctor_sym,
+                        vec![closure(sh_fn, vec![]), closure(sp_fn, vec![])],
+                    ),
+                ));
+            }
+            _ => {}
+        }
     }
 
     /// The value of method `index` of `iface` from `dict`.
@@ -89,7 +500,55 @@ impl LowerCtx {
         Some((v, info.iface.methods.get(index)?.1.clone()))
     }
 
-    /// A name the checker decided (a projection or a method), applied to `args`.
+    fn lower_postfix_fn(
+        &mut self,
+        sym: &str,
+        dicts: &[Dict],
+        args: Vec<TypedExpr>,
+    ) -> TypedExpr {
+        let f = self.tables.fn_types.get(sym).cloned();
+        let mask = f
+            .as_ref()
+            .and_then(|ft| erasure_mask_of(&ft.ty))
+            .unwrap_or_default();
+        let res_ty = f
+            .as_ref()
+            .map(|ft| result_ty(&ft.ty).clone())
+            .unwrap_or(Ty::Undetermined);
+        let ndicts = dicts.len();
+        let mut a_exprs: Vec<FrontendExpr> = dicts.iter().map(|d| self.lower_dict_expr(d)).collect();
+        a_exprs.extend(args.iter().map(|a| a.expr.clone()));
+        let explicit_arity = if mask.is_empty() {
+            args.len().max(1)
+        } else {
+            mask.len()
+        };
+        let total = ndicts + explicit_arity;
+        let full_mask: Vec<bool> = std::iter::repeat_n(false, ndicts)
+            .chain(mask.iter().copied())
+            .collect();
+        let expr = if full_mask.contains(&true) {
+            self.masked_call(sym, a_exprs, total, &full_mask)
+        } else if a_exprs.is_empty() {
+            self.eta_closure(sym, Vec::new(), total)
+        } else if a_exprs.len() < total {
+            let rem = total - a_exprs.len();
+            self.partial_app(sym, a_exprs, Vec::new(), rem)
+        } else if a_exprs.len() == total {
+            app(sym.to_owned(), a_exprs)
+        } else {
+            let mut it = a_exprs.into_iter();
+            let head_args: Vec<FrontendExpr> = (&mut it).take(total).collect();
+            call_closure(app(sym.to_owned(), head_args), it.collect())
+        };
+        if args.len() < explicit_arity {
+            TypedExpr::scalar(expr)
+        } else {
+            typed(expr, &res_ty)
+        }
+    }
+
+    /// A name the checker decided (a projection, method, or postfix function), applied to `args`.
     pub(super) fn lower_decided_name(
         &mut self,
         nm: &CstNode,
@@ -97,6 +556,9 @@ impl LowerCtx {
     ) -> Option<Result<TypedExpr, String>> {
         match self.decision(nm)? {
             Decision::Field { record } => Some(self.lower_projection(nm, &record, args)),
+            Decision::PostfixFn { sym, dicts } => {
+                Some(Ok(self.lower_postfix_fn(&sym, &dicts, args)))
+            }
             Decision::Method { iface, index, dict } => {
                 let (v, mty) = self.method_value(&iface, index, &dict)?;
                 let res = result_ty(&mty).clone();
@@ -156,6 +618,9 @@ impl LowerCtx {
     ) -> Result<TypedExpr, String> {
         match self.decision(pp) {
             Some(Decision::Field { record }) => self.lower_projection(pp, &record, vec![base]),
+            Some(Decision::PostfixFn { sym, dicts }) => {
+                Ok(self.lower_postfix_fn(&sym, &dicts, vec![base]))
+            }
             _ => Err(format!(
                 "{}:{}: cannot determine the type for `{}`",
                 pp.span.start.line,
@@ -233,10 +698,13 @@ impl LowerCtx {
 
     /// The projection functions of a record.
     pub(super) fn lower_record_decl(&mut self, ns: &ModulePath, rd: &CstNode) {
+        if !has_record_body(rd) {
+            return;
+        }
         let Some(name) = rd
             .child_rule("RecordBody")
             .and_then(|b| b.child_rule("DataTypeName"))
-            .map(|n| n.collect_text().trim().to_owned())
+            .map(clean_idr_name)
         else {
             return;
         };
@@ -281,10 +749,10 @@ impl LowerCtx {
         let (_, defs) = iface_items(id);
         let mut groups: Vec<(String, Vec<&CstNode>)> = Vec::new();
         for d in defs {
-            if let Some((h, _)) = clause_head_and_arity(d) {
+            if let Some(lhs) = extract_clause_lhs(d, &self.fixities) {
                 match groups.last_mut() {
-                    Some((g, v)) if *g == h => v.push(d),
-                    _ => groups.push((h, vec![d])),
+                    Some((g, v)) if *g == lhs.head => v.push(d),
+                    _ => groups.push((lhs.head, vec![d])),
                 }
             }
         }
@@ -312,8 +780,8 @@ impl LowerCtx {
     ) -> Result<(), String> {
         let n = clauses
             .first()
-            .and_then(|c| clause_head_and_arity(c))
-            .map_or(0, |(_, a)| a);
+            .and_then(|c| extract_clause_lhs(c, &self.fixities))
+            .map_or(0, |l| l.explicit_arity());
         let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
         let mut scope: BTreeSet<String> = dicts.iter().cloned().collect();
         let pvars: Vec<String> = (0..n)
@@ -422,14 +890,15 @@ impl LowerCtx {
                 fields.push(self.lower_dict_expr(d));
             }
         }
-        let defs = impl_defs(h.body);
+        let defs = impl_defs(h.body, &self.fixities);
         let self_dict = app(sym.clone(), dicts.iter().map(var).collect());
         for (i, (m, mty)) in info.iface.methods.iter().enumerate() {
             let k = explicit_arity(mty);
             let msym = format!("{sym}__{}", clean_sym(m));
             match defs.iter().find(|(n, _)| n == m) {
                 Some((_, clauses)) => {
-                    let n = clause_head_and_arity(clauses[0]).map_or(0, |(_, a)| a);
+                    let n = extract_clause_lhs(clauses[0], &self.fixities)
+                        .map_or(0, |l| l.explicit_arity());
                     if n == 0 && (k == 0 || clauses.len() > 1) {
                         let scope: BTreeSet<String> = dicts.iter().cloned().collect();
                         let v =
@@ -443,6 +912,7 @@ impl LowerCtx {
                 }
                 None => match info.defaults.get(i).cloned().flatten() {
                     Some(dsym) if k > 0 => {
+                        self.ensure_builtin_default(&dsym);
                         let args: Vec<String> = (0..k)
                             .map(|j| self.fresh.fresh(&format!("_da{j}")))
                             .collect();
@@ -474,13 +944,422 @@ impl LowerCtx {
         Ok(())
     }
 
+    pub(super) fn lower_run_elab_decl(&mut self, red: &CstNode) {
+        let t = self.tables.clone();
+        let Some(derived) = t.derived_impls.get(&red.span.start.offset).cloned() else {
+            return;
+        };
+        for d in derived {
+            let Some(info) = t.ifaces.get(&d.iface).cloned() else {
+                continue;
+            };
+            let di = if let Some(data) = t.data_defs.get(&d.target) {
+                data.clone()
+            } else if let Some(r) = t.records.get(&d.target) {
+                DataInfo {
+                    name: r.name.clone(),
+                    params: r.params.clone(),
+                    ctors: vec![DataCtorInfo {
+                        name: r
+                            .ctor_sym
+                            .rsplit('.')
+                            .next()
+                            .unwrap_or(&r.ctor_sym)
+                            .to_owned(),
+                        sym: r.ctor_sym.clone(),
+                        tag: r.tag,
+                        arg_tys: r.fields.iter().map(|(_, ty)| ty.clone()).collect(),
+                    }],
+                }
+            } else {
+                continue;
+            };
+            let short_i = d.iface.rsplit('.').next().unwrap_or(&d.iface);
+            self.emit_derived_dict(&d.symbol, &di, &info, &d.context, short_i);
+        }
+    }
+
+    fn emit_derived_dict(
+        &mut self,
+        sym: &str,
+        di: &DataInfo,
+        info: &IfaceInfo,
+        context: &[Constraint],
+        short_iface: &str,
+    ) {
+        let t = self.tables.clone();
+        let dicts: Vec<String> = (0..context.len()).map(|i| format!("_dict{i}")).collect();
+        let prev = std::mem::replace(&mut self.dict_params, dicts.clone());
+        let interfaces = t.interfaces();
+        let mut fields = Vec::new();
+        let target_ty = Ty::apps(
+            Ty::Con(di.name.clone()),
+            di.params.iter().map(|p| Ty::var(p)).collect(),
+        );
+        let subst_map: BTreeMap<String, Ty> = info
+            .iface
+            .params
+            .first()
+            .map(|p| (p.clone(), target_ty.clone()))
+            .into_iter()
+            .collect();
+        for sup in &info.iface.supers {
+            let c = Constraint {
+                iface: sup.iface.clone(),
+                args: sup.args.iter().map(|a| a.subst_vars(&subst_map)).collect(),
+            };
+            let d = resolve_in(&t.instances, &interfaces, context, &Subst::new(), &c)
+                .map(|dict| self.lower_dict_expr(&dict))
+                .unwrap_or_else(|_| unit());
+            fields.push(d);
+        }
+        let dict_captures: Vec<FrontendExpr> = dicts.iter().map(var).collect();
+        let self_dict = app(sym, dicts.iter().map(var).collect());
+        for (mname, mty) in &info.iface.methods {
+            let msym = format!("{sym}__{}", clean_sym(mname));
+            let k = explicit_arity(mty);
+            match (short_iface, mname.as_str()) {
+                ("Eq", "==") => {
+                    let x = self.fresh.fresh("_x");
+                    let y = self.fresh.fresh("_y");
+                    let body = self.derived_eq_body(di, &info.iface.name, &x, &y, &dicts);
+                    let mut params = dicts.clone();
+                    params.extend([x, y]);
+                    self.funcs.push(simple_fn(&msym, false, params, body));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                ("Eq", "/=") => {
+                    let x = self.fresh.fresh("_x");
+                    let y = self.fresh.fresh("_y");
+                    let eq_sym = format!("{sym}__op_eq");
+                    let eq_msym = if self.funcs.iter().any(|f| f.name == eq_sym) {
+                        eq_sym
+                    } else {
+                        format!("{sym}__{}", clean_sym("=="))
+                    };
+                    let mut c_args = dict_captures.clone();
+                    c_args.extend([var(&x), var(&y)]);
+                    let body = if_else(app(eq_msym, c_args), bool_lit(false), bool_lit(true));
+                    let mut params = dicts.clone();
+                    params.extend([x, y]);
+                    self.funcs.push(simple_fn(&msym, false, params, body));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                ("Ord", "compare") => {
+                    let x = self.fresh.fresh("_x");
+                    let y = self.fresh.fresh("_y");
+                    let body = self.derived_ord_body(di, &info.iface.name, &x, &y, &dicts);
+                    let mut params = dicts.clone();
+                    params.extend([x, y]);
+                    self.funcs.push(simple_fn(&msym, false, params, body));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                ("Ord", m) if matches!(m, "<" | ">" | "<=" | ">=" | "max" | "min") => {
+                    let dsym = match m {
+                        "<" => "__bd_Ord_lt",
+                        ">" => "__bd_Ord_gt",
+                        "<=" => "__bd_Ord_le",
+                        ">=" => "__bd_Ord_ge",
+                        "max" => "__bd_Ord_max",
+                        _ => "__bd_Ord_min",
+                    };
+                    self.ensure_builtin_default(dsym);
+                    let x = self.fresh.fresh("_x");
+                    let y = self.fresh.fresh("_y");
+                    let mut params = dicts.clone();
+                    params.extend([x.clone(), y.clone()]);
+                    self.funcs.push(simple_fn(
+                        &msym,
+                        false,
+                        params,
+                        app(dsym, vec![self_dict.clone(), var(&x), var(&y)]),
+                    ));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                ("Show", "show") => {
+                    let x = self.fresh.fresh("_x");
+                    let body = self.derived_show_body(di, &info.iface.name, &x, &dicts);
+                    let mut params = dicts.clone();
+                    params.extend([x]);
+                    self.funcs.push(simple_fn(&msym, false, params, body));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                ("Show", "showPrec") => {
+                    let p = self.fresh.fresh("_p");
+                    let x = self.fresh.fresh("_x");
+                    let show_sym = format!("{sym}__show");
+                    let mut c_args = dict_captures.clone();
+                    c_args.push(var(&x));
+                    let mut params = dicts.clone();
+                    params.extend([p, x]);
+                    self.funcs
+                        .push(simple_fn(&msym, false, params, app(show_sym, c_args)));
+                    fields.push(closure(msym, dict_captures.clone()));
+                }
+                _ => {
+                    if k == 0 {
+                        fields.push(unit());
+                    } else {
+                        let args: Vec<String> = (0..k)
+                            .map(|j| self.fresh.fresh(&format!("_dm{j}")))
+                            .collect();
+                        let mut params = dicts.clone();
+                        params.extend(args);
+                        let ret = if matches!(mname.as_str(), "hashWithSalt") {
+                            mimoid_lang_common::ir::int(0)
+                        } else if mname.as_str().contains("pretty") {
+                            str_lit(&di.name)
+                        } else {
+                            unit()
+                        };
+                        self.funcs.push(simple_fn(&msym, false, params, ret));
+                        fields.push(closure(msym, dict_captures.clone()));
+                    }
+                }
+            }
+        }
+        self.dict_params = prev;
+        self.funcs.push(simple_fn(
+            sym,
+            true,
+            dicts,
+            make_con(info.tag, info.ctor_sym.clone(), fields),
+        ));
+    }
+
+    fn derived_field_dict(
+        &mut self,
+        ty: &Ty,
+        iface_q: &str,
+        params: &[String],
+        dicts: &[String],
+    ) -> Option<Dict> {
+        if let Ty::Var(v) = ty
+            && let Some(pos) = params.iter().position(|p| p == v)
+            && pos < dicts.len()
+        {
+            return Some(Dict::Param(pos));
+        }
+        let t = self.tables.clone();
+        let interfaces = t.interfaces();
+        let context: Vec<Constraint> = params
+            .iter()
+            .map(|p| Constraint {
+                iface: iface_q.to_owned(),
+                args: vec![Ty::var(p)],
+            })
+            .collect();
+        resolve_in(
+            &t.instances,
+            &interfaces,
+            &context,
+            &Subst::new(),
+            &Constraint {
+                iface: iface_q.to_owned(),
+                args: vec![ty.clone()],
+            },
+        )
+        .ok()
+    }
+
+    fn derived_eq_body(
+        &mut self,
+        di: &DataInfo,
+        iface_q: &str,
+        x: &str,
+        y: &str,
+        dicts: &[String],
+    ) -> FrontendExpr {
+        if di.ctors.is_empty() {
+            return bool_lit(false);
+        }
+        let mut x_alts = Vec::with_capacity(di.ctors.len());
+        for c in &di.ctors {
+            let lx: Vec<String> = (0..c.arg_tys.len())
+                .map(|j| self.fresh.fresh(&format!("_lx{j}")))
+                .collect();
+            let ly: Vec<String> = (0..c.arg_tys.len())
+                .map(|j| self.fresh.fresh(&format!("_ly{j}")))
+                .collect();
+            let mut cmp = bool_lit(true);
+            for ((aty, fx), fy) in c.arg_tys.iter().zip(&lx).zip(&ly).rev() {
+                let eq_e = if let Some(d) = self.derived_field_dict(aty, iface_q, &di.params, dicts)
+                    && let Some((mval, _)) = self.method_value(iface_q, 0, &d)
+                {
+                    call_closure(mval, vec![var(fx), var(fy)])
+                } else if *aty == Ty::con("String") {
+                    prim(PrimOp::StrEq, vec![var(fx), var(fy)])
+                } else {
+                    prim(PrimOp::Eq, vec![var(fx), var(fy)])
+                };
+                cmp = if matches!(cmp, FrontendExpr::BoolLit(true)) {
+                    eq_e
+                } else {
+                    if_else(eq_e, cmp, bool_lit(false))
+                };
+            }
+            let y_case = case_expr(
+                var(y),
+                vec![FrontendAlt {
+                    tag: c.tag,
+                    ctor_name: c.sym.clone(),
+                    bindings: ly,
+                    body: cmp,
+                }],
+                Some(bool_lit(false)),
+            );
+            x_alts.push(FrontendAlt {
+                tag: c.tag,
+                ctor_name: c.sym.clone(),
+                bindings: lx,
+                body: y_case,
+            });
+        }
+        case_expr(var(x), x_alts, None)
+    }
+
+    fn derived_ord_body(
+        &mut self,
+        di: &DataInfo,
+        iface_q: &str,
+        x: &str,
+        y: &str,
+        dicts: &[String],
+    ) -> FrontendExpr {
+        let lt_tag = self.ctors.get_or_register("LT", 0);
+        let eq_tag = self.ctors.get_or_register("EQ", 0);
+        let gt_tag = self.ctors.get_or_register("GT", 0);
+        let mut x_alts = Vec::with_capacity(di.ctors.len());
+        for (ci, cx) in di.ctors.iter().enumerate() {
+            let lx: Vec<String> = (0..cx.arg_tys.len())
+                .map(|j| self.fresh.fresh(&format!("_lx{j}")))
+                .collect();
+            let mut y_alts = Vec::with_capacity(di.ctors.len());
+            for (cj, cy) in di.ctors.iter().enumerate() {
+                let ly: Vec<String> = (0..cy.arg_tys.len())
+                    .map(|j| self.fresh.fresh(&format!("_ly{j}")))
+                    .collect();
+                let arm_body = if ci < cj {
+                    make_con(lt_tag, "LT", Vec::new())
+                } else if ci > cj {
+                    make_con(gt_tag, "GT", Vec::new())
+                } else {
+                    let mut body = make_con(eq_tag, "EQ", Vec::new());
+                    for ((aty, fx), fy) in cx.arg_tys.iter().zip(&lx).zip(&ly).rev() {
+                        let cmp_e = if let Some(d) =
+                            self.derived_field_dict(aty, iface_q, &di.params, dicts)
+                            && let Some((mval, _)) = self.method_value(iface_q, 0, &d)
+                        {
+                            call_closure(mval, vec![var(fx), var(fy)])
+                        } else {
+                            if_else(
+                                prim(PrimOp::Lt, vec![var(fx), var(fy)]),
+                                make_con(lt_tag, "LT", Vec::new()),
+                                if_else(
+                                    prim(PrimOp::Eq, vec![var(fx), var(fy)]),
+                                    make_con(eq_tag, "EQ", Vec::new()),
+                                    make_con(gt_tag, "GT", Vec::new()),
+                                ),
+                            )
+                        };
+                        if matches!(
+                            body,
+                            FrontendExpr::MakeCon { ref ctor_name, .. } if ctor_name == "EQ"
+                        ) {
+                            body = cmp_e;
+                        } else {
+                            let cv = self.fresh.fresh("_oc");
+                            body = let_in(
+                                &cv,
+                                cmp_e,
+                                case_expr(
+                                    var(&cv),
+                                    vec![FrontendAlt {
+                                        tag: eq_tag,
+                                        ctor_name: "EQ".to_owned(),
+                                        bindings: Vec::new(),
+                                        body,
+                                    }],
+                                    Some(var(&cv)),
+                                ),
+                            );
+                        }
+                    }
+                    body
+                };
+                y_alts.push(FrontendAlt {
+                    tag: cy.tag,
+                    ctor_name: cy.sym.clone(),
+                    bindings: ly,
+                    body: arm_body,
+                });
+            }
+            x_alts.push(FrontendAlt {
+                tag: cx.tag,
+                ctor_name: cx.sym.clone(),
+                bindings: lx,
+                body: case_expr(var(y), y_alts, None),
+            });
+        }
+        case_expr(var(x), x_alts, None)
+    }
+
+    fn derived_show_body(
+        &mut self,
+        di: &DataInfo,
+        iface_q: &str,
+        x: &str,
+        dicts: &[String],
+    ) -> FrontendExpr {
+        if di.ctors.is_empty() {
+            return str_lit("");
+        }
+        let mut alts = Vec::with_capacity(di.ctors.len());
+        for c in &di.ctors {
+            let binds: Vec<String> = (0..c.arg_tys.len())
+                .map(|j| self.fresh.fresh(&format!("_sx{j}")))
+                .collect();
+            let body = if binds.is_empty() {
+                str_lit(&c.name)
+            } else {
+                let mut parts: Vec<FrontendExpr> = vec![str_lit(&c.name)];
+                for (aty, fv) in c.arg_tys.iter().zip(&binds) {
+                    parts.push(str_lit(" "));
+                    let sh = if let Some(d) =
+                        self.derived_field_dict(aty, iface_q, &di.params, dicts)
+                        && let Some((mval, _)) = self.method_value(iface_q, 0, &d)
+                    {
+                        call_closure(mval, vec![var(fv)])
+                    } else if *aty == Ty::con("String") {
+                        var(fv)
+                    } else {
+                        prim(PrimOp::IntToStr, vec![var(fv)])
+                    };
+                    parts.push(sh);
+                }
+                parts
+                    .into_iter()
+                    .reduce(|a, b| prim(PrimOp::Append, vec![a, b]))
+                    .unwrap_or_else(|| str_lit(&c.name))
+            };
+            alts.push(FrontendAlt {
+                tag: c.tag,
+                ctor_name: c.sym.clone(),
+                bindings: binds,
+                body,
+            });
+        }
+        case_expr(var(x), alts, None)
+    }
+
     /// Register the constructors of records and interface dictionaries (pass 1).
     pub(super) fn register_record_and_iface(&mut self, ns: &ModulePath, td: &CstNode) {
         if let Some(rd) = td.child_rule("RecordDecl")
+            && has_record_body(rd)
             && let Some(name) = rd
                 .child_rule("RecordBody")
                 .and_then(|b| b.child_rule("DataTypeName"))
-                .map(|n| n.collect_text().trim().to_owned())
+                .map(clean_idr_name)
         {
             let public = rd
                 .child_rule("DataVisOpt")

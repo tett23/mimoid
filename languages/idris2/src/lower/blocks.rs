@@ -7,8 +7,8 @@
 //! inside `using (C a, x : T)` gets the constraints and implicit arguments whose variables
 //! occur in its declared type.
 
-use super::tables::{FnType, Tables};
-use super::{Binding, LowerCtx, TypedExpr, clause_head_and_arity, clean_idr_name};
+use super::tables::{FixityMap, FnType, Tables};
+use super::{Binding, LowerCtx, TypedExpr, clean_idr_name, extract_clause_lhs};
 use mimoid_lang_common::ir::unit;
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -118,7 +118,7 @@ fn using_items(body: &CstNode) -> Vec<(Option<String>, &CstNode)> {
 
 /// The names a top-level declaration defines: the names of a type claim, or the head of a
 /// clause.
-fn decl_names(td: &CstNode) -> Vec<String> {
+fn decl_names(td: &CstNode, fixities: &FixityMap) -> Vec<String> {
     if let Some(tyd) = td
         .child_rule("LocalClaim")
         .and_then(|lc| lc.child_rule("TyDecls"))
@@ -130,8 +130,8 @@ fn decl_names(td: &CstNode) -> Vec<String> {
             .collect();
     }
     td.child_rule("Definition")
-        .and_then(clause_head_and_arity)
-        .map(|(h, _)| vec![h])
+        .and_then(|d| extract_clause_lhs(d, fixities))
+        .map(|l| vec![l.head])
         .unwrap_or_default()
 }
 
@@ -139,9 +139,10 @@ fn decl_names(td: &CstNode) -> Vec<String> {
 /// claims and definitions, and declarations without code (ADR 0051).
 pub(super) fn allowed_in_block(decl: &CstNode) -> bool {
     match decl.kind.as_str() {
-        "Definition" => clause_head_and_arity(decl).is_some(),
+        "Definition" => extract_clause_lhs(decl, &FixityMap::new()).is_some(),
         "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
-        | "CgDirectiveDecl" => true,
+        | "CgDirectiveDecl" | "TransformDecl" => true,
+        "RunElabDecl" => super::tables::parse_run_elab_derive(decl).is_some(),
         _ => false,
     }
 }
@@ -165,7 +166,7 @@ impl LowerCtx {
                 self.block_params.insert(block_id(b), explicit_names(b));
             }
             let nparams: usize = bodies.iter().map(|b| explicit_names(b).len()).sum();
-            for raw in decl_names(td) {
+            for raw in decl_names(td, &self.fixities) {
                 let sym = qualified_symbol(ns, &raw);
                 self.fn_blocks.insert(sym, ids.clone());
                 let key = (ns.clone(), raw);
