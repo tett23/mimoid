@@ -189,6 +189,7 @@ CLI は、構文エラーなど `compile_source` が返す他のエラーにも 
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、全ての記号をモジュールの完全な名前で修飾し、名前を全ての入力ファイルの公開の名前の表から解決する（[ADR 0052](adr/0052-module-qualified-symbols-and-import-resolution.md)）。
 モジュールの名前は、Scala 3 では `package` の句と囲む `object`、F# では `namespace` と `module`、Idris 2 と Koka では `module` の見出し（無ければファイルの名前）、OCaml ではファイルの名前の頭を大文字にしたものである。
+Koka では標準ライブラリを除き、親ディレクトリを持つファイルで宣言した名前がファイルパスの末尾と一致してそれより短いとき、パス成分列を正規モジュールパスとして衝突を防ぎ、`import` と `pub import` の末尾一致では共通ディレクトリが最長の最寄り候補を選ぶ（[ADR 0075](adr/0075-koka-short-module-headers-and-path-resolution.md)）。
 関数と構築子の記号はモジュールの名前で修飾し、ラムダなど下ろしが作る名前は `<モジュール>__f<入力の番号>__<名前>` の形にする。
 構築子のタグは修飾した名前から作り、組み込みの構築子（`None`、`Some`、`Just`、`Nil` など）のタグは変えない。
 CLI は、全ての入力を構文解析し、各ファイルの公開の名前を集めて表を作ってから、各ファイルを下ろす。

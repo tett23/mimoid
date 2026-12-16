@@ -100,10 +100,13 @@ pub fn parse(source: &str) -> Result<CstNode, String> {
     Ok(grammar()?.parse_cst(source, KOKA_TRIVIA)?.cst)
 }
 
-/// The full module name (ADR 0052): the `module` header (`std/core/list` is
-/// `std.core.list`), or the file stem when the file has no header.
+/// The full module name (ADR 0052, ADR 0075): when an input has directories and its declared
+/// header (or file stem) is a strict suffix of its file path, use the path components so
+/// package-relative imports and identically named short headers in separate directories never
+/// collide; standard-library modules and header overrides without matching dirs stay unchanged.
 fn module_path(path: &Path, root: &CstNode) -> ModulePath {
-    root.child_rule("ModuleHead")
+    let declared = root
+        .child_rule("ModuleHead")
         .and_then(|mh| mh.child_rule("ModulePathTok"))
         .map(|mp| ModulePath::from_dotted(mp.collect_text().trim()))
         .unwrap_or_else(|| {
@@ -113,7 +116,32 @@ fn module_path(path: &Path, root: &CstNode) -> ModulePath {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default(),
             )
+        });
+    if is_stdlib_module(&declared) {
+        return declared;
+    }
+    let parts = file_module_parts(path);
+    if parts.len() > 1 && parts.len() > declared.0.len() && parts.ends_with(&declared.0) {
+        ModulePath(parts)
+    } else {
+        declared
+    }
+}
+
+fn file_module_parts(path: &Path) -> Vec<String> {
+    let mut parts: Vec<String> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+            _ => None,
         })
+        .collect();
+    if let Some(last) = parts.last_mut()
+        && let Some(stem) = Path::new(last.as_str()).file_stem()
+    {
+        *last = stem.to_string_lossy().into_owned();
+    }
+    parts.into_iter().filter(|p| !p.is_empty()).collect()
 }
 
 /// `pub` and `public` export a declaration; no visibility and `private` do not.
@@ -236,6 +264,7 @@ pub fn collect_interface(
         }
     }
     let mut entry = ModuleEntry::new(module, names);
+    entry.suffix_includes = true;
     // `pub import m` re-exports the public names of `m` (`std/core`, ADR 0058).
     entry.includes = cst
         .find_all("ImportDecl")
@@ -386,7 +415,8 @@ fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Ve
         } else {
             alias_text.clone()
         };
-        let module = ModulePath::from_dotted(&module_text);
+        let requested = ModulePath::from_dotted(&module_text);
+        let module = env.resolve_suffix(module, &requested).unwrap_or(requested);
         let skipped = !env.has_module(&module);
         if skipped && !is_stdlib_module(&module) {
             return Err(unknown_module(idecl, &module_text));

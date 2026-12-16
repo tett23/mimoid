@@ -1,6 +1,6 @@
 # ADR 0075: Koka の短縮 `module` ヘッダとパッケージ相対の `import` 解決
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
