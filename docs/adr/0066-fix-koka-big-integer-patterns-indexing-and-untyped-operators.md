@@ -1,6 +1,6 @@
 # ADR 0066: Koka の大きな整数のパターン、添字、型の決まらない演算子の下ろしの不具合を直す
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

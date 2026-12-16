@@ -1857,7 +1857,7 @@ impl LowerCtx {
                 }
                 out
             };
-            return self.lower_assign(pres[0], is_ntl, rhs, env, scope);
+            return self.lower_assign(pres[0], ops[0], is_ntl, rhs, env, scope);
         }
         let first = self.lower_prefix_expr(pres[0], is_ntl, env, scope)?;
         if ops.is_empty() {
@@ -1889,7 +1889,7 @@ impl LowerCtx {
     /// operation of mimoid on `float64`, `bool`, `char` and `string`, or otherwise the exact
     /// operation on `int` of `std/core/int` (ADR 0065).
     fn combine_op(
-        &self,
+        &mut self,
         node: &CstNode,
         op: &str,
         l: TypedExpr,
@@ -1897,18 +1897,14 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         err: &mut Option<String>,
     ) -> TypedExpr {
-        match self.plans.get(&typeck::key(node)) {
-            Some(Plan::Call { sym, ret, .. }) => {
-                if let Err(e) = self.check_extern(node, sym) {
-                    err.get_or_insert(e);
-                }
-                typed_by(app(sym.clone(), vec![l.expr, r.expr]), ret, false)
-            }
-            Some(Plan::Value(ImplicitVal::Local(name))) => {
-                if let Some(b) = env.get(name) {
-                    TypedExpr::scalar(call_clo(self.eval_binding(b).expr, vec![l.expr, r.expr]))
-                } else {
-                    combine_koka_op(l, op, r)
+        match self.plans.get(&typeck::key(node)).cloned() {
+            Some(Plan::Call { .. }) | Some(Plan::Value(ImplicitVal::Local(_))) => {
+                match self.lower_koka_call(node, &format!("({op})"), vec![l.clone(), r], env) {
+                    Ok(t) => t,
+                    Err(e) => {
+                        err.get_or_insert(e);
+                        l
+                    }
                 }
             }
             Some(Plan::RawOp) => combine_koka_op(l, op, r),
@@ -1934,6 +1930,7 @@ impl LowerCtx {
     fn lower_assign(
         &mut self,
         lhs_pre: &CstNode,
+        op_node: &CstNode,
         is_ntl: bool,
         rhs: TypedExpr,
         env: &BTreeMap<String, Binding>,
@@ -1965,13 +1962,31 @@ impl LowerCtx {
             if indexers.len() == 1
                 && let Some(idx_e) = indexers[0].child_rule("Expr")
             {
-                let arr_t = self.lower_atom(atom, env, scope)?;
-                let idx = self.lower_expr(idx_e, env, scope)?.expr;
-                // The index is an `int`: an exact integer (ADR 0065).
-                let idx = exact::untag(&mut self.fresh, idx);
+                let recv = if let Some(ic) = atom.child_rule("IdCon")
+                    && ae.child_rules("DotSuffix").is_empty()
+                    && let Some(b) = env.get(ic.collect_text().trim())
+                {
+                    match b {
+                        Binding::MutCell { cell, .. } => TypedExpr::scalar(var(cell)),
+                        Binding::Val { var: v, .. } => TypedExpr::scalar(var(v)),
+                        _ => self.lower_atom(atom, env, scope)?,
+                    }
+                } else {
+                    self.lower_atom(atom, env, scope)?
+                };
+                let idx = self.lower_expr(idx_e, env, scope)?;
+                if matches!(self.plans.get(&typeck::key(op_node)), Some(Plan::Call { .. })) {
+                    return self.lower_koka_call(
+                        op_node,
+                        "assign/@index",
+                        vec![recv, idx, rhs],
+                        env,
+                    );
+                }
+                let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
                 return Ok(TypedExpr::scalar(prim(
                     PrimOp::ArraySet,
-                    vec![arr_t.expr, idx, rhs.expr],
+                    vec![recv.expr, idx_untagged, rhs.expr],
                 )));
             }
         }
@@ -2057,9 +2072,13 @@ impl LowerCtx {
                 }
                 "Indexer" => {
                     if let Some(e) = s.child_rule("Expr") {
-                        let idx = self.lower_expr(e, env, scope)?.expr;
+                        let idx = self.lower_expr(e, env, scope)?;
+                        if matches!(self.plans.get(&typeck::key(s)), Some(Plan::Call { .. })) {
+                            cur = self.lower_koka_call(s, "@index", vec![cur, idx], env)?;
+                            continue;
+                        }
                         // The index is an `int`: an exact integer (ADR 0065).
-                        let idx = exact::untag(&mut self.fresh, idx);
+                        let idx_untagged = exact::untag(&mut self.fresh, idx.expr);
                         let is_arr = cur.is_array;
                         let elem_flt = cur.elem_float;
                         cur = TypedExpr {
@@ -2069,7 +2088,7 @@ impl LowerCtx {
                                 } else {
                                     PrimOp::StrByteAt
                                 },
-                                vec![cur.expr, idx],
+                                vec![cur.expr, idx_untagged],
                             ),
                             is_float: elem_flt,
                             is_array: false,
@@ -2399,7 +2418,18 @@ impl LowerCtx {
                     return Ok(TypedExpr::scalar(self.lower_implicit(ic, &v, env)?));
                 }
                 Some(Plan::Call { .. }) => return self.lower_koka_call(ic, &raw, Vec::new(), env),
-                Some(Plan::Deref | Plan::RawOp) | None => {}
+                Some(Plan::Deref) => {
+                    if let Resolved::Local(b) = self.resolve(ic, &raw, env)? {
+                        let te = self.eval_binding(&b);
+                        return Ok(match b {
+                            Binding::Val { .. } => {
+                                TypedExpr::scalar(prim(PrimOp::RefGet, vec![te.expr]))
+                            }
+                            _ => te,
+                        });
+                    }
+                }
+                Some(Plan::RawOp) | None => {}
             }
             return match self.resolve(ic, &raw, env)? {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
@@ -2511,6 +2541,21 @@ impl LowerCtx {
         })
     }
 
+fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> ArmFn {
+    Box::new(move |p_env, p_scope, fr| {
+        let mut cond = match extra {
+            Some(f) => f(p_env, p_scope, fr),
+            None => bool_lit(true),
+        };
+        for (tmp, lit_expr) in checks.into_iter().rev() {
+            let bound = p_env.get(&tmp).cloned().unwrap_or(tmp);
+            let eq = exact::cmp(fr, PrimOp::Eq, var(&bound), lit_expr);
+            cond = if_else(eq, cond, bool_lit(false));
+        }
+        cond
+    })
+}
+
     fn lower_match_rules(
         &mut self,
         sv: &str,
@@ -2522,7 +2567,8 @@ impl LowerCtx {
         let err_slot: ErrSlot = Rc::new(RefCell::new(None));
         let mut arms: Vec<PatArm<'static>> = Vec::new();
         for mr in rules {
-            let pat = self.lower_pattern(mr.child_rule("Pattern").unwrap())?;
+            let mut big_guards = Vec::new();
+            let pat = self.lower_pattern_with(mr.child_rule("Pattern").unwrap(), &mut big_guards)?;
             let guards = mr.child_rule("Guards").unwrap();
             let bars = guards.child_rules("GuardBar");
             if bars.is_empty() {
@@ -2535,7 +2581,8 @@ impl LowerCtx {
                         |_: &BTreeMap<String, String>, _: &BTreeSet<String>, _: &mut Fresh| unit(),
                     ),
                 };
-                arms.push((pat, None, f));
+                let g = (!big_guards.is_empty()).then(|| Self::big_guard_fn(big_guards, None));
+                arms.push((pat, g, f));
                 continue;
             }
             // `P | g1 -> e1 | g2 -> e2`: one arm per guard (ADR 0058).
@@ -2544,6 +2591,11 @@ impl LowerCtx {
                     continue;
                 };
                 let guard = self.arm_fn(g.clone(), env, &arm_funcs, &err_slot);
+                let guard = if big_guards.is_empty() {
+                    guard
+                } else {
+                    Self::big_guard_fn(big_guards.clone(), Some(guard))
+                };
                 let body = self.arm_fn(b.clone(), env, &arm_funcs, &err_slot);
                 arms.push((pat.clone(), Some(guard), body));
             }
@@ -2556,10 +2608,26 @@ impl LowerCtx {
     }
 
     fn lower_pattern(&mut self, pn: &CstNode) -> Result<Pat, String> {
-        self.lower_pat_atom(pn.child_rule("PatAtom").unwrap())
+        self.lower_pattern_with(pn, &mut Vec::new())
+    }
+
+    fn lower_pattern_with(
+        &mut self,
+        pn: &CstNode,
+        big_guards: &mut Vec<(String, FrontendExpr)>,
+    ) -> Result<Pat, String> {
+        self.lower_pat_atom_with(pn.child_rule("PatAtom").unwrap(), big_guards)
     }
 
     fn lower_pat_atom(&mut self, pa: &CstNode) -> Result<Pat, String> {
+        self.lower_pat_atom_with(pa, &mut Vec::new())
+    }
+
+    fn lower_pat_atom_with(
+        &mut self,
+        pa: &CstNode,
+        big_guards: &mut Vec<(String, FrontendExpr)>,
+    ) -> Result<Pat, String> {
         if let Some(tok) = pa
             .children
             .iter()
@@ -2570,7 +2638,8 @@ impl LowerCtx {
             let no_args = nps.is_empty();
             let mut arg_pats = Vec::with_capacity(nps.len());
             for np in nps {
-                arg_pats.push(self.lower_pattern(np.child_rule("Pattern").unwrap())?);
+                arg_pats
+                    .push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
             if (cname == "True" || cname == "False") && no_args {
                 return Ok(Pat::Bool(cname == "True"));
@@ -2605,13 +2674,21 @@ impl LowerCtx {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
+                FrontendExpr::BigIntLit { .. } => {
+                    let tmp = self.fresh.fresh("_pat");
+                    big_guards.push((tmp.clone(), te.expr.clone()));
+                    Pat::Var(tmp)
+                }
                 _ => Pat::Wild,
             });
         }
         if let Some(qi) = pa.child_rule("QIdentifier") {
             let v = qi.collect_text().trim().to_owned();
             if let Some(inner_p) = pa.child_rule("Pattern") {
-                return Ok(Pat::As(v, Box::new(self.lower_pattern(inner_p)?)));
+                return Ok(Pat::As(
+                    v,
+                    Box::new(self.lower_pattern_with(inner_p, big_guards)?),
+                ));
             }
             return Ok(Pat::Var(v));
         }
@@ -2621,11 +2698,11 @@ impl LowerCtx {
                 return Ok(Pat::Wild);
             }
             if nps.len() == 1 {
-                return self.lower_pattern(nps[0].child_rule("Pattern").unwrap());
+                return self.lower_pattern_with(nps[0].child_rule("Pattern").unwrap(), big_guards);
             }
             let mut args = Vec::with_capacity(nps.len());
             for np in nps {
-                args.push(self.lower_pattern(np.child_rule("Pattern").unwrap())?);
+                args.push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
             let (tag, cname) = match args.len() {
                 2 => (TAG_TUPLE2, "_Tuple2".to_owned()),

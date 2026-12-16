@@ -212,6 +212,9 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 既定の値を持つ引数（`precision : int = -21`）を呼び出しが与えなければ、定義したモジュールが作る既定の値の関数を呼んで渡す。
 関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
 `int`、`float64`、`bool`、`char` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
+型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
+`e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。
 
 Koka のフロントエンドは、標準のライブラリを、実行ファイルに埋め込んだ koka-lang/koka `6ae3355` の `lib/std` のソース（`languages/koka/lib/`、Apache License 2.0、`NOTICE`）から下ろす（[ADR 0058](adr/0058-koka-standard-library-from-source-and-top-level-values.md)）。
 埋め込むのは `std/core`、`std/num`、`std/os`、`std/data`、`std/time`（構文解析できない `timezone` と `ut1` を除く）と `std/text/parse` である。

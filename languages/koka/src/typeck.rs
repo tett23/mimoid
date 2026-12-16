@@ -1649,7 +1649,8 @@ impl<'a> Checker<'a> {
                     .and_then(|b| b.child_rule("QIdentifier"))
                     .map(|q| q.collect_text().trim().to_owned())
                 {
-                    env2.insert(raw, rhs);
+                    let lv = Ty::apps(Ty::con("local-var"), vec![self.s.fresh(), rhs]);
+                    env2.insert(raw, lv);
                 }
                 return self.stmts(rest, &env2, exp);
             }
@@ -1870,37 +1871,36 @@ impl<'a> Checker<'a> {
                 None => Ty::Undetermined,
             };
         }
+        if let Some(op0) = ops.first()
+            && op0.collect_text().trim() == ":="
+        {
+            let rhs = self.op_rhs_type(&pres[1..], &ops[1..], is_ntl, env);
+            if let Some(ae) = pres[0].child_rule(if is_ntl { "NtlAppExpr" } else { "AppExpr" })
+                && let Some(idx_node) = ae.child_rules("Indexer").pop()
+                && let Some(idx_e) = idx_node.child_rule("Expr")
+            {
+                let recv = if let Some(atom) = ae.child_rule("Atom")
+                    && ae.child_rules("DotSuffix").is_empty()
+                    && ae.child_rules("Indexer").len() == 1
+                    && let Some(ic) = atom.child_rule("IdCon")
+                    && let Found::Local(t) = self.resolve(ic.collect_text().trim(), env)
+                {
+                    t
+                } else {
+                    self.app_prefix_until_last_indexer(ae, env)
+                };
+                let idx = self.expr(idx_e, env, None);
+                self.check_index_assign(op0, recv, idx, rhs, env);
+                return unit_ty();
+            }
+            let lhs = self.prefix(pres[0], is_ntl, env, None);
+            let _ = self.try_unify(&lhs, &rhs);
+            return unit_ty();
+        }
         let tys: Vec<Ty> = pres
             .iter()
             .map(|p| self.prefix(p, is_ntl, env, None))
             .collect();
-        if ops[0].collect_text().trim() == ":=" {
-            // The operators of the right-hand side get their plans too (ADR 0065).
-            if ops.len() > 1 {
-                let mut it = tys.into_iter().skip(1);
-                if let Some(first) = it.next() {
-                    let pairs: Vec<(String, Ty)> = ops[1..]
-                        .iter()
-                        .enumerate()
-                        .map(|(i, o)| op_key(o.collect_text().trim(), i + 1))
-                        .zip(it)
-                        .collect();
-                    let mut pos = 0;
-                    fold_infix(
-                        first,
-                        &pairs,
-                        1,
-                        &mut pos,
-                        &|op| op_prec(op_of_key(op).0),
-                        &mut |l, op, r| {
-                            let (o, i) = op_of_key(op);
-                            self.binary(ops[i], o, l, r, env)
-                        },
-                    );
-                }
-            }
-            return unit_ty();
-        }
         let mut it = tys.into_iter();
         let Some(first) = it.next() else {
             return Ty::Undetermined;
@@ -1925,16 +1925,74 @@ impl<'a> Checker<'a> {
         )
     }
 
+    fn op_rhs_type(&mut self, pres: &[&CstNode], ops: &[&CstNode], is_ntl: bool, env: &Env) -> Ty {
+        let tys: Vec<Ty> = pres
+            .iter()
+            .map(|p| self.prefix(p, is_ntl, env, None))
+            .collect();
+        let mut it = tys.into_iter();
+        let Some(first) = it.next() else {
+            return unit_ty();
+        };
+        if ops.is_empty() {
+            return first;
+        }
+        let pairs: Vec<(String, Ty)> = ops
+            .iter()
+            .enumerate()
+            .map(|(i, o)| op_key(o.collect_text().trim(), i))
+            .zip(it)
+            .collect();
+        let mut pos = 0;
+        fold_infix(
+            first,
+            &pairs,
+            1,
+            &mut pos,
+            &|op| op_prec(op_of_key(op).0),
+            &mut |l, op, r| {
+                let (o, i) = op_of_key(op);
+                self.binary(ops[i], o, l, r, env)
+            },
+        )
+    }
+
+    fn app_prefix_until_last_indexer(&mut self, ae: &CstNode, env: &Env) -> Ty {
+        let Some(atom) = ae.child_rule("Atom") else {
+            return Ty::Undetermined;
+        };
+        self.atom(atom, env, None)
+    }
+
+    fn check_index_assign(&mut self, op_node: &CstNode, recv: Ty, idx: Ty, rhs: Ty, env: &Env) {
+        let args = [(None, recv), (None, idx), (None, rhs)];
+        if self.scope.module == ModulePath::from_dotted("std/core/vector")
+            && let Found::Funcs(unsafe_cands) = self.resolve("unsafe-assign/@index", env)
+        {
+            let saved_q = std::mem::replace(&mut self.quiet, true);
+            let saved_plans = self.plans.clone();
+            let saved_s = self.s.clone();
+            self.select_call((op_node, "unsafe-assign/@index"), &unsafe_cands, &args, None, env, &[]);
+            self.quiet = saved_q;
+            if self.plans.contains_key(&key(op_node)) {
+                return;
+            }
+            self.plans = saved_plans;
+            self.s = saved_s;
+        }
+        self.call(op_node, "assign/@index", args.to_vec(), None, env, &mut Vec::new());
+    }
+
     /// A binary operator: the builtin operation on `int`, `float64`, `bool` and `char` (and
     /// `++` on strings), and otherwise the overload of `(op)` that the operand types select
-    /// (`int64`, ADR 0058).
+    /// (`int64`, `ADR 0058`, `ADR 0066`).
     fn binary(&mut self, node: &CstNode, op: &str, l: Ty, r: Ty, env: &Env) -> Ty {
         let builtin = |t: &Ty| match t {
             Ty::Con(c) => {
                 matches!(c.as_str(), "int" | "float64" | "bool" | "char")
                     || (c == "string" && op == "++")
             }
-            _ => true,
+            _ => false,
         };
         let (la, ra) = (self.s.apply(&l), self.s.apply(&r));
         let overloadable = !matches!(op, "&&" | "||" | ":=");
@@ -1949,15 +2007,18 @@ impl<'a> Checker<'a> {
                         .insert(key(node), Plan::Value(ImplicitVal::Local(name)));
                     return ret;
                 }
-                Found::Funcs(cands)
-                    if !(builtin(la.spine().0) && builtin(ra.spine().0))
-                        || cands.iter().any(|c| c.in_env) =>
-                {
-                    let pool: Vec<Cand> = if builtin(la.spine().0) && builtin(ra.spine().0) {
-                        cands.into_iter().filter(|c| c.in_env).collect()
-                    } else {
-                        cands
-                    };
+                Found::Funcs(cands) if !(builtin(la.spine().0) && builtin(ra.spine().0)) => {
+                    return self.select_call(
+                        (node, &name),
+                        &cands,
+                        &[(None, l), (None, r)],
+                        None,
+                        env,
+                        &[],
+                    );
+                }
+                Found::Funcs(cands) if cands.iter().any(|c| c.in_env) => {
+                    let pool: Vec<Cand> = cands.into_iter().filter(|c| c.in_env).collect();
                     let quiet = std::mem::replace(&mut self.quiet, true);
                     let t = self.select_call(
                         (node, &name),
@@ -2181,10 +2242,19 @@ impl<'a> Checker<'a> {
                     );
                 }
                 "Indexer" => {
-                    if let Some(e) = st.node.child_rule("Expr") {
-                        self.expr(e, env, None);
-                    }
-                    cur = Ty::Undetermined;
+                    let idx_ty = st
+                        .node
+                        .child_rule("Expr")
+                        .map(|e| self.expr(e, env, None))
+                        .unwrap_or(Ty::Undetermined);
+                    cur = self.call(
+                        st.node,
+                        "@index",
+                        vec![(None, cur), (None, idx_ty)],
+                        if last { exp } else { None },
+                        env,
+                        &mut Vec::new(),
+                    );
                 }
                 "Applier" => {
                     let mut pending = Vec::new();
@@ -2289,7 +2359,18 @@ impl<'a> Checker<'a> {
                 return Ty::con("bool");
             }
             return match self.resolve(&raw, env) {
-                Found::Local(t) => t,
+                Found::Local(t) => {
+                    let ta = self.s.apply(&t);
+                    if let (Ty::Con(c), args) = ta.spine()
+                        && c == "local-var"
+                        && args.len() == 2
+                    {
+                        self.plans.insert(key(ic), Plan::Deref);
+                        args[1].clone()
+                    } else {
+                        t
+                    }
+                }
                 Found::Ctor(t) => instantiate(&t, &mut self.s),
                 Found::Other => Ty::Undetermined,
                 Found::Funcs(cands) => {
