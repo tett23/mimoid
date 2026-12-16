@@ -966,13 +966,9 @@ impl LowerCtx {
                     .and_then(|f| f.child_rule("Parameters"))
                     .map(|p| p.child_rules("Parameter"))
                     .unwrap_or_default();
-                for (p, par) in params.iter().enumerate() {
-                    if default_symbol(&d.sym, p) == sym
-                        && let Some(de) = par.find_first("DefaultExpr")
-                        && let Some(e) = de.child_rule("Expr")
-                    {
-                        let body = self.lower_expr(e, &BTreeMap::new(), &BTreeSet::new())?;
-                        self.funcs.push(simple_fn(sym, true, Vec::new(), body.expr));
+                for p in 0..params.len() {
+                    if default_symbol(&d.sym, p) == sym {
+                        self.lower_fun_default(&params, p, &d.sym)?;
                     }
                 }
                 Ok(())
@@ -1088,7 +1084,53 @@ impl LowerCtx {
             .and_then(|f| f.child_rule("Parameters"))
             .map(|p| p.child_rules("Parameter"))
             .unwrap_or_default();
-        self.lower_field_defaults(&params, sym)
+        for p in 0..params.len() {
+            self.lower_fun_default(&params, p, sym)?;
+        }
+        Ok(())
+    }
+
+    /// Lower the `DefaultExpr` of function parameter `p` with preceding parameters `0..p` in
+    /// scope so dependent defaults (such as `rows = mslice.rows - top`) work cleanly.
+    fn lower_fun_default(
+        &mut self,
+        params: &[&CstNode],
+        p: usize,
+        sym: &str,
+    ) -> Result<(), String> {
+        let Some(de) = params[p].find_first("DefaultExpr") else {
+            return Ok(());
+        };
+        let Some(e) = de.child_rule("Expr") else {
+            return Ok(());
+        };
+        let mut def_env = BTreeMap::new();
+        let mut def_scope = BTreeSet::new();
+        let mut pvars = Vec::with_capacity(p);
+        for par in &params[..p] {
+            let (pname, is_flt, is_arr, implicit) = extract_koka_param(par);
+            let pv = self.fresh.fresh(&format!("_{}", clean_sym(&pname)));
+            bind_param(
+                &mut def_env,
+                pname,
+                implicit,
+                Binding::Val {
+                    var: pv.clone(),
+                    is_float: is_flt,
+                    is_array: is_arr,
+                },
+            );
+            def_scope.insert(pv.clone());
+            pvars.push(pv);
+        }
+        let body = self.lower_expr(e, &def_env, &def_scope)?;
+        self.funcs.push(simple_fn(
+            default_symbol(sym, p),
+            true,
+            pvars,
+            body.expr,
+        ));
+        Ok(())
     }
 
     /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076).
@@ -2207,20 +2249,52 @@ impl LowerCtx {
         plan_args: &[Arg],
         args: Vec<TypedExpr>,
         env: &BTreeMap<String, Binding>,
-    ) -> Result<Vec<FrontendExpr>, String> {
+        pass_prev: bool,
+    ) -> Result<BuiltCallArgs, String> {
         let mut given: Vec<Option<FrontendExpr>> = args.into_iter().map(|a| Some(a.expr)).collect();
         let mut out = Vec::with_capacity(plan_args.len());
+        let mut lets = Vec::new();
         for a in plan_args {
-            out.push(match a {
+            let expr = match a {
                 Arg::Given(i) => given
                     .get_mut(*i)
                     .and_then(Option::take)
                     .unwrap_or_else(unit),
                 Arg::Implicit(v) => self.lower_implicit(node, v, env)?,
-                Arg::Default(p) => app(default_symbol(sym, *p), Vec::new()),
-            });
+                Arg::Default(p) => {
+                    let prev = if pass_prev {
+                        let mut prev_args = Vec::with_capacity(*p);
+                        for slot in &mut out {
+                            if !matches!(
+                                slot,
+                                FrontendExpr::Var(_)
+                                    | FrontendExpr::IntLit(_)
+                                    | FrontendExpr::BoolLit(_)
+                                    | FrontendExpr::UnitLit
+                            ) {
+                                let tmp = self.fresh.fresh("_da");
+                                let rhs = std::mem::replace(slot, var(&tmp));
+                                lets.push((tmp, rhs));
+                            }
+                            prev_args.push(slot.clone());
+                        }
+                        prev_args
+                    } else {
+                        Vec::new()
+                    };
+                    app(default_symbol(sym, *p), prev)
+                }
+            };
+            out.push(expr);
         }
-        Ok(out)
+        Ok(BuiltCallArgs { lets, out })
+    }
+
+    fn wrap_lets(lets: Vec<(String, FrontendExpr)>, mut body: FrontendExpr) -> FrontendExpr {
+        for (tmp, rhs) in lets.into_iter().rev() {
+            body = let_in(tmp, rhs, body);
+        }
+        body
     }
 
     fn lower_koka_call(
@@ -2241,13 +2315,22 @@ impl LowerCtx {
                 sym: ctor_sym, tag, ..
             }) = self.resolve(node, raw, env)
             {
-                let out = self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env)?;
-                return Ok(TypedExpr::scalar(make_con(tag, ctor_sym, out)));
+                let built =
+                    self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env, false)?;
+                return Ok(TypedExpr::scalar(Self::wrap_lets(
+                    built.lets,
+                    make_con(tag, ctor_sym, built.out),
+                )));
             }
             self.check_extern(node, &sym)?;
-            let out = self.build_plan_call_args(node, &sym, &plan_args, args, env)?;
+            let built =
+                self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
-            return Ok(typed_by(app(sym, out), &ret, fallback_float));
+            return Ok(typed_by(
+                Self::wrap_lets(built.lets, app(sym, built.out)),
+                &ret,
+                fallback_float,
+            ));
         }
         if let Some(Plan::Value(ImplicitVal::Local(name))) =
             self.plans.get(&typeck::key(node)).cloned()
@@ -2355,7 +2438,7 @@ impl LowerCtx {
                             Arg::Given(_) => eval_args.push(unit()),
                             Arg::Implicit(iv) => eval_args.push(self.lower_implicit(node, iv, env)?),
                             Arg::Default(p) => {
-                                eval_args.push(app(default_symbol(sym, *p), Vec::new()))
+                                eval_args.push(app(default_symbol(sym, *p), eval_args.clone()))
                             }
                         }
                     }
@@ -2381,7 +2464,13 @@ impl LowerCtx {
                             call_args.push(var(&c));
                             caps.push(c);
                         }
-                        Arg::Default(p) => call_args.push(app(default_symbol(sym, *p), Vec::new())),
+                        Arg::Default(_) => call_args.push(app(
+                            default_symbol(
+                                sym,
+                                call_args.len(),
+                            ),
+                            call_args.clone(),
+                        )),
                     }
                 }
                 let wrapper = self.fresh.fresh("_imp");
@@ -2958,28 +3047,38 @@ pub(crate) fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode
 
 /// The parameters of a definition: name, whether declared `float64`, whether declared a
 /// `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
+fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
+    let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
+        let name = pn
+            .child_rule("PatAtom")
+            .map(|pa| pa.collect_text().trim().to_owned())
+            .unwrap_or_else(|| "_".to_owned());
+        (name, false, pn.child_rule("TypeAnnotPar"))
+    } else if let Some(pi) = p.child_rule("ParImplicit") {
+        let name = pi
+            .child_rule("ImplicitName")
+            .map(|n| n.collect_text().trim().trim_start_matches('?').to_owned())
+            .unwrap_or_else(|| "_".to_owned());
+        (name, true, pi.child_rule("TypeAnnotPar"))
+    } else {
+        ("_".to_owned(), false, None)
+    };
+    let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
+    (name, ty.contains("float"), ty.contains("vector"), implicit)
+}
+
 fn extract_koka_params(params: &CstNode) -> Vec<(String, bool, bool, bool)> {
-    let mut out = Vec::new();
-    for p in params.child_rules("Parameter") {
-        let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
-            let name = pn
-                .child_rule("PatAtom")
-                .map(|pa| pa.collect_text().trim().to_owned())
-                .unwrap_or_else(|| "_".to_owned());
-            (name, false, pn.child_rule("TypeAnnotPar"))
-        } else if let Some(pi) = p.child_rule("ParImplicit") {
-            let name = pi
-                .child_rule("ImplicitName")
-                .map(|n| n.collect_text().trim().trim_start_matches('?').to_owned())
-                .unwrap_or_else(|| "_".to_owned());
-            (name, true, pi.child_rule("TypeAnnotPar"))
-        } else {
-            continue;
-        };
-        let ty = annot.map(|t| t.collect_text()).unwrap_or_default();
-        out.push((name, ty.contains("float"), ty.contains("vector"), implicit));
-    }
-    out
+    params
+        .child_rules("Parameter")
+        .into_iter()
+        .filter(|p| p.child_rule("ParNormal").is_some() || p.child_rule("ParImplicit").is_some())
+        .map(extract_koka_param)
+        .collect()
+}
+
+struct BuiltCallArgs {
+    lets: Vec<(String, FrontendExpr)>,
+    out: Vec<FrontendExpr>,
 }
 
 struct PreparedParams {

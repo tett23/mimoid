@@ -1416,13 +1416,15 @@ impl<'a> Checker<'a> {
             Some((ps, ret)) if ps.len() == params.len() => {
                 let tys: Vec<Ty> = ps.into_iter().map(|(_, pt)| pt).collect();
                 if let Some(ps_node) = params_node {
-                    for (par, pt) in ps_node.child_rules("Parameter").into_iter().zip(&tys) {
+                    let mut def_env = Env::new();
+                    for ((par, p), pt) in ps_node.child_rules("Parameter").into_iter().zip(&params).zip(&tys) {
                         if let Some(de) = par.find_first("DefaultExpr")
                             && let Some(e) = de.child_rule("Expr")
                         {
-                            let dt = self.expr(e, &Env::new(), Some(pt));
+                            let dt = self.expr(e, &def_env, Some(pt));
                             let _ = self.try_unify(&dt, pt);
                         }
+                        bind_param(&mut def_env, p, pt.clone());
                     }
                 }
                 self.bind_params_in(params_node, &params, &tys, &mut env);

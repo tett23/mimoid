@@ -91,3 +91,14 @@ fn adr0076_i5_unknown_or_duplicate_named_argument_fails() {
         "expected no overload error, got: {err2}"
     );
 }
+
+#[test]
+fn adr0076_i2_dependent_default_reads_earlier_parameter() {
+    let main = r#"fun slice-len(xs : list<int>, off : int = 1, count : int = xs.length - off) : int
+  count
+
+fun main()
+  println(slice-len([10, 20, 30, 40], off = 2))
+"#;
+    assert_prints(&[("main.kk", main)], "2\n");
+}
