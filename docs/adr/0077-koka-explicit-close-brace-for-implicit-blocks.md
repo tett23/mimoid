@@ -1,6 +1,6 @@
 # ADR 0077: Koka の暗黙ブロックを明示の `}` で閉じる構文規則
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

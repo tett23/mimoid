@@ -307,7 +307,7 @@ BlockE(m :: Int) :: ()
 BlockE <- Statements(m) RBrace
 
 BlockI(m :: Int) :: ()
-BlockI <- Statements(m) ImplEnd(m)
+BlockI <- Statements(m) (ImplEnd(m) / !(NLWs &{ _col == m } '}' H) RBrace)
 
 Statements(m :: Int) :: ()
 Statements <- Semis(m)? StatementSeq(m)?
