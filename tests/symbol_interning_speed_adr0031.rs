@@ -135,6 +135,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Mul,
@@ -149,6 +150,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("p".to_owned())),
@@ -181,6 +183,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Let {
                     name: "f".to_owned(),
@@ -223,6 +226,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
@@ -234,6 +238,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
@@ -255,6 +260,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::App {
@@ -279,6 +285,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
@@ -300,6 +307,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::App {
@@ -540,6 +548,7 @@ fn adr0044_i2_i3_modes_and_abi() {
         ret_type: FrontendValType::Scalar,
         constraints: vec![],
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: vec![],
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
@@ -963,6 +972,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
@@ -982,6 +992,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
@@ -999,6 +1010,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
@@ -1017,6 +1029,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
         ret_type: FrontendValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,

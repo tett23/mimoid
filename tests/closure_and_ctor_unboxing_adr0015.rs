@@ -139,6 +139,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         ret_type: ValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }
@@ -158,6 +159,7 @@ fn fn_val(
         ret_type,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }
@@ -206,6 +208,7 @@ fn fn_private_val(
         ret_type,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }

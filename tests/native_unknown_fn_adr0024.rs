@@ -20,6 +20,7 @@ fn make_module(fn_name: &str, body: FrontendExpr) -> FrontendCoreModule {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body,
         }],

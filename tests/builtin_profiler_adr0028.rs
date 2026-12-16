@@ -41,6 +41,7 @@ fn minimal_frontend_module() -> FrontendCoreModule {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
@@ -82,6 +83,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::If {
                 cond: Box::new(cond),

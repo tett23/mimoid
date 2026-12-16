@@ -26,6 +26,7 @@ fn choose_module() -> FrontendCoreModule {
             ret_type: FrontendValType::Scalar,
             constraints: vec![],
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             assumes: vec![],
             body: prim(
                 PrimOp::Add,

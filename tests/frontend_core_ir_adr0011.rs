@@ -79,6 +79,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: vec![ConstraintPred::GtZero("a".to_owned())],
                 body: FrontendExpr::Assume {
                     pred: ConstraintPred::GtZero("a".to_owned()),
@@ -99,6 +100,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
@@ -116,6 +118,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Let {
                     name: "ignored".to_owned(),

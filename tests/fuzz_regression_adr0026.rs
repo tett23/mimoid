@@ -32,6 +32,7 @@ fn simple_func(name: &str, is_pub: bool, body: FrontendExpr) -> FrontendFunc {
         ret_type: FrontendValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }

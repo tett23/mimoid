@@ -108,6 +108,7 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::MakeCon {
                     tag: 0,
@@ -123,6 +124,7 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("v".to_owned())),
@@ -247,6 +249,7 @@ fn adr0029_i2_unused_emet_builtin_ctors_pruned_from_abi_and_shrinks_wasm() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
@@ -371,6 +374,7 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
@@ -443,6 +447,7 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
         ret_type: FrontendValType::HeapPtr,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: FrontendExpr::MakeCon {
             tag: 7,
@@ -480,6 +485,7 @@ fn adr0029_i4_existing_workloads_and_host_roundtrip_preserve_behavior() {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
@@ -495,6 +501,7 @@ fn adr0029_i4_existing_workloads_and_host_roundtrip_preserve_behavior() {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::MakeCon {
                     tag: 0,
