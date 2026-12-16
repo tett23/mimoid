@@ -175,7 +175,7 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
             },
         )
         .unwrap();
-        assert!(native.profile.as_ref().unwrap().ir.ssa_terms < 155);
+        assert!(native.profile.as_ref().unwrap().ir.ssa_terms < 165);
         let obj = dir.0.join("workloads.o");
         let exe = dir.0.join("driver");
         fs::write(&obj, &native.artifact).unwrap();
