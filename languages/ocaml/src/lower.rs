@@ -525,7 +525,84 @@ pub fn compile_library(
             mods.push(make_module("ocaml", lc.ctx.ctors, lc.ctx.funcs));
         }
     }
+    let needs_format_handler = mods.iter().any(|m| {
+        m.funcs.iter().any(|f| {
+            f.name == "Format___pp_str"
+                || f.name == "Format__flush_str_formatter"
+                || f.name == "Format__pp_print_string"
+        })
+    });
+    if needs_format_handler && let Some(entry_mod) = mods.first_mut() {
+        wrap_entry_module_format_handler(entry_mod);
+    }
     Ok(mods)
+}
+
+fn wrap_entry_module_format_handler(entry_mod: &mut FrontendCoreModule) {
+    let Some(pos) = entry_mod
+        .funcs
+        .iter()
+        .position(|f| f.name.ends_with("__main_entry"))
+    else {
+        return;
+    };
+    let mut fresh = Fresh::with_prefix("_fmt");
+    let body = std::mem::replace(&mut entry_mod.funcs[pos].body, unit());
+    let buf_v = fresh.fresh("buf");
+    let thunk_sym = fresh.fresh("entry_thunk");
+    entry_mod
+        .funcs
+        .insert(pos, simple_fn(thunk_sym.clone(), false, Vec::new(), body));
+    let comp = app(thunk_sym, Vec::new());
+
+    let s_param = fresh.fresh("s");
+    let set_var = fresh.fresh("set");
+    let append_body = let_in(
+        set_var,
+        prim(
+            PrimOp::RefSet,
+            vec![
+                var(&buf_v),
+                prim(
+                    PrimOp::Append,
+                    vec![prim(PrimOp::RefGet, vec![var(&buf_v)]), var(&s_param)],
+                ),
+            ],
+        ),
+        resume_expr(unit()),
+    );
+
+    let r_var = fresh.fresh("res");
+    let clr_var = fresh.fresh("clr");
+    let flush_body = let_in(
+        r_var.clone(),
+        prim(PrimOp::RefGet, vec![var(&buf_v)]),
+        let_in(
+            clr_var,
+            prim(PrimOp::RefSet, vec![var(&buf_v), str_lit("")]),
+            resume_expr(var(&r_var)),
+        ),
+    );
+
+    let handlers = vec![
+        FrontendHandler {
+            op: "Format__Fmt_append".to_owned(),
+            params: vec![s_param],
+            kind: HandlerKind::GeneralCont,
+            body: append_body,
+        },
+        FrontendHandler {
+            op: "Format__Fmt_flush".to_owned(),
+            params: Vec::new(),
+            kind: HandlerKind::GeneralCont,
+            body: flush_body,
+        },
+    ];
+    entry_mod.funcs[pos + 1].body = let_in(
+        buf_v,
+        prim(PrimOp::RefNew, vec![str_lit("")]),
+        handle_expr(comp, handlers, None),
+    );
 }
 
 /// The modules and names one file defines (ADR 0052): the file module, then each nested
@@ -621,7 +698,7 @@ pub fn collect_interface(
     let module = module_path_from_path(path);
     let st = cst.child_rule("Structure");
     let mut nested = BTreeSet::new();
-    nested_module_paths(&module, st, &mut nested);
+    nested_module_paths(&module, st, &mut nested)?;
     let mut modules = Vec::new();
     collect_module(
         &module,
@@ -630,7 +707,7 @@ pub fn collect_interface(
         &nested,
         &BTreeMap::new(),
         &mut modules,
-    );
+    )?;
     Ok(ModuleInterface {
         input_index,
         modules,
@@ -645,9 +722,9 @@ fn collect_module(
     nested: &BTreeSet<ModulePath>,
     outer_aliases: &BTreeMap<String, ModulePath>,
     out: &mut Vec<ModuleEntry>,
-) {
+) -> Result<(), String> {
     let mut ctx = LowerCtx::new(module.clone(), input_index, Rc::new(NameEnv::default()));
-    let items = flat_items(st);
+    let items = try_flat_items(st)?;
     ctx.register_items(&items);
     let mut fn_exports: Vec<ExportedName> = ctx
         .module_fns
@@ -726,7 +803,7 @@ fn collect_module(
                         nested,
                         &local_aliases,
                         out,
-                    );
+                    )?;
                     exported_aliases.push(ExportedName {
                         name,
                         symbol: target.dotted(),
@@ -758,7 +835,7 @@ fn collect_module(
                         nested,
                         &local_aliases,
                         &mut extra,
-                    );
+                    )?;
                     for ent in extra {
                         if ent.path == *module {
                             for n in ent.names {
@@ -796,8 +873,9 @@ fn collect_module(
             nested,
             &local_aliases,
             out,
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -810,7 +888,7 @@ fn collect_functor_inst(
     nested: &BTreeSet<ModulePath>,
     caller_aliases: &BTreeMap<String, ModulePath>,
     out: &mut Vec<ModuleEntry>,
-) {
+) -> Result<(), String> {
     let mut inst_aliases = def.owner_aliases.clone();
     for (idx, (pname, arg)) in def.params.iter().zip(args).enumerate() {
         match arg {
@@ -823,7 +901,7 @@ fn collect_functor_inst(
                 } else if let Some(body) = struct_of(me) {
                     let arg_mod = target.child(&format!("__arg_{idx}"));
                     let mut arg_nested = BTreeSet::new();
-                    nested_module_paths(&arg_mod, body, &mut arg_nested);
+                    nested_module_paths(&arg_mod, body, &mut arg_nested)?;
                     collect_module(
                         &arg_mod,
                         body,
@@ -831,7 +909,7 @@ fn collect_functor_inst(
                         &arg_nested,
                         caller_aliases,
                         out,
-                    );
+                    )?;
                     inst_aliases.insert(pname.clone(), arg_mod);
                 } else if let Some((sub_c, sub_a)) = parse_functor_app(me) {
                     let sub_path =
@@ -849,7 +927,7 @@ fn collect_functor_inst(
                             nested,
                             caller_aliases,
                             out,
-                        );
+                        )?;
                         inst_aliases.insert(pname.clone(), arg_mod);
                     }
                 }
@@ -858,8 +936,8 @@ fn collect_functor_inst(
     }
     if let Some(body) = struct_of(&def.body) {
         let mut inst_nested = BTreeSet::new();
-        nested_module_paths(target, body, &mut inst_nested);
-        collect_module(target, body, input_index, &inst_nested, &inst_aliases, out);
+        nested_module_paths(target, body, &mut inst_nested)?;
+        collect_module(target, body, input_index, &inst_nested, &inst_aliases, out)?;
     } else if let Some((sub_c, sub_a)) = parse_functor_app(&def.body) {
         let sub_path = resolve_interface_module(&def.owner_module, &sub_c, nested, &inst_aliases);
         if let Some(sub_def) = find_functor_def(&sub_path)
@@ -874,18 +952,24 @@ fn collect_functor_inst(
                 nested,
                 &inst_aliases,
                 out,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 /// Every nested module path under `module` whose body is `st` (ADR 0056).
-fn nested_module_paths(module: &ModulePath, st: Option<&CstNode>, out: &mut BTreeSet<ModulePath>) {
-    for (name, body) in nested_structs(&flat_items(st)) {
+fn nested_module_paths(
+    module: &ModulePath,
+    st: Option<&CstNode>,
+    out: &mut BTreeSet<ModulePath>,
+) -> Result<(), String> {
+    for (name, body) in nested_structs(&try_flat_items(st)?) {
         let path = module.child(&name);
-        nested_module_paths(&path, body, out);
+        nested_module_paths(&path, body, out)?;
         out.insert(path);
     }
+    Ok(())
 }
 
 /// The module that `qual` inside `from` names during interface collection: a nested module of
@@ -964,29 +1048,260 @@ fn module_path_from_path(path: &Path) -> ModulePath {
     ModulePath(vec![name])
 }
 
-/// The `StructureItem`s of a `Structure` (none for an empty one).
-fn items_of(st: Option<&CstNode>) -> Vec<&CstNode> {
-    st.map(|st| {
-        st.child_rules("StructureElement")
-            .into_iter()
-            .filter_map(|se| se.child_rule("StructureItem"))
-            .collect()
-    })
-    .unwrap_or_default()
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum OptcompVal {
+    Bool(bool),
+    Int(i64),
+    Tuple(Vec<OptcompVal>),
 }
 
-/// Like [`items_of`], with the items of `include struct .. end` in place of the include
-/// (ADR 0056).
+/// Find the `PostAttrs` attached directly to a `StructureItem`'s declaration.
+fn item_post_attrs(si: &CstNode) -> Option<&CstNode> {
+    if let Some(lb) = si.child_rule("LetBindings") {
+        return lb
+            .child_rule("LetBindingsNoExt")
+            .unwrap_or(lb)
+            .child_rule("PostAttrs");
+    }
+    if let Some(lsi) = si.child_rule("LocalStructureItem")
+        && let Some(decl) = lsi.children.iter().find(|c| !c.is_token)
+    {
+        return decl.child_rule("PostAttrs");
+    }
+    if let Some(inc) = si.child_rule("IncludeStmt") {
+        return inc.child_rule("PostAttrs");
+    }
+    None
+}
+
+fn optcomp_err(node: &CstNode) -> String {
+    format!(
+        "{}:{}: unsupported `[@@if ...]` attribute expression",
+        node.span.start.line, node.span.start.column
+    )
+}
+
+fn eval_optcomp_expr(node: &CstNode) -> Result<OptcompVal, String> {
+    match node.kind.as_str() {
+        "SeqExpr" | "Expr" | "TupleElem" | "ConcatExpr" | "ConsExpr" | "AddExpr" | "MulExpr"
+        | "PowExpr" | "AppExpr" | "SimpleExpr" | "SimpleDot" => {
+            if let Some(ch) = node.children.iter().find(|c| !c.is_token) {
+                eval_optcomp_expr(ch)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "TupleExpr" => {
+            let elems = node.child_rules("TupleElem");
+            if elems.len() > 1 {
+                let vals = elems
+                    .into_iter()
+                    .map(eval_optcomp_expr)
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(OptcompVal::Tuple(vals))
+            } else if let Some(ch) = node.children.iter().find(|c| !c.is_token) {
+                eval_optcomp_expr(ch)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "OrExpr" => {
+            if let (Some(lhs), Some(rhs)) = (node.child_rule("AndExpr"), node.child_rule("OrExpr"))
+            {
+                let OptcompVal::Bool(a) = eval_optcomp_expr(lhs)? else {
+                    return Err(optcomp_err(lhs));
+                };
+                if a {
+                    return Ok(OptcompVal::Bool(true));
+                }
+                let OptcompVal::Bool(b) = eval_optcomp_expr(rhs)? else {
+                    return Err(optcomp_err(rhs));
+                };
+                Ok(OptcompVal::Bool(b))
+            } else if let Some(lhs) = node.child_rule("AndExpr") {
+                eval_optcomp_expr(lhs)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "AndExpr" => {
+            if let (Some(lhs), Some(rhs)) = (node.child_rule("CmpExpr"), node.child_rule("AndExpr"))
+            {
+                let OptcompVal::Bool(a) = eval_optcomp_expr(lhs)? else {
+                    return Err(optcomp_err(lhs));
+                };
+                if !a {
+                    return Ok(OptcompVal::Bool(false));
+                }
+                let OptcompVal::Bool(b) = eval_optcomp_expr(rhs)? else {
+                    return Err(optcomp_err(rhs));
+                };
+                Ok(OptcompVal::Bool(b))
+            } else if let Some(lhs) = node.child_rule("CmpExpr") {
+                eval_optcomp_expr(lhs)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "CmpExpr" => {
+            if let (Some(lhs), Some(op), Some(rhs)) = (
+                node.child_rule("CmpExpr"),
+                node.child_rule("Op0"),
+                node.child_rule("ConcatExpr"),
+            ) {
+                let a = eval_optcomp_expr(lhs)?;
+                let b = eval_optcomp_expr(rhs)?;
+                let res = match op.collect_text().trim() {
+                    "<" => a < b,
+                    "<=" => a <= b,
+                    ">" => a > b,
+                    ">=" => a >= b,
+                    "=" => a == b,
+                    "<>" => a != b,
+                    _ => return Err(optcomp_err(op)),
+                };
+                Ok(OptcompVal::Bool(res))
+            } else if let Some(ch) = node.child_rule("ConcatExpr") {
+                eval_optcomp_expr(ch)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "UnaryExpr" => {
+            if node.has_token("-")
+                && let Some(inner) = node.child_rule("UnaryExpr")
+            {
+                let OptcompVal::Int(n) = eval_optcomp_expr(inner)? else {
+                    return Err(optcomp_err(inner));
+                };
+                Ok(OptcompVal::Int(-n))
+            } else if let Some(ch) = node.child_rule("AppExpr") {
+                eval_optcomp_expr(ch)
+            } else {
+                Err(optcomp_err(node))
+            }
+        }
+        "AppCore" => {
+            let las = node.child_rules("LabeledArg");
+            if las.is_empty() {
+                if let Some(se) = node.child_rule("SimpleExpr") {
+                    return eval_optcomp_expr(se);
+                }
+                return Err(optcomp_err(node));
+            }
+            if las.len() == 1
+                && let Some(fn_se) = node.child_rule("SimpleExpr")
+                && fn_se.collect_text().trim() == "not"
+                && let Some(arg_se) = las[0].child_rule("SimpleExpr")
+            {
+                let OptcompVal::Bool(b) = eval_optcomp_expr(arg_se)? else {
+                    return Err(optcomp_err(arg_se));
+                };
+                return Ok(OptcompVal::Bool(!b));
+            }
+            Err(optcomp_err(node))
+        }
+        "SimpleAtom" => {
+            if let Some(seq) = node.child_rule("SeqExpr") {
+                return eval_optcomp_expr(seq);
+            }
+            if let Some(c) = node.child_rule("Constant") {
+                if let Some(tok) = find_first_token_kind(c, "IntLit") {
+                    let n = parse_ocaml_int_lit(&tok.text)?;
+                    return Ok(OptcompVal::Int(n));
+                }
+                return Err(optcomp_err(c));
+            }
+            if let Some(cl) = node.child_rule("ConstrLongident") {
+                return match cl.collect_text().trim() {
+                    "true" => Ok(OptcompVal::Bool(true)),
+                    "false" => Ok(OptcompVal::Bool(false)),
+                    _ => Err(optcomp_err(cl)),
+                };
+            }
+            if let Some(vl) = node.child_rule("ValLongident") {
+                if vl.collect_text().trim() == "ocaml_version" {
+                    return Ok(OptcompVal::Tuple(vec![
+                        OptcompVal::Int(5),
+                        OptcompVal::Int(5),
+                        OptcompVal::Int(2),
+                    ]));
+                }
+                return Err(optcomp_err(vl));
+            }
+            Err(optcomp_err(node))
+        }
+        _ => Err(optcomp_err(node)),
+    }
+}
+
+/// Evaluate `ppx_optcomp` `[@@if ...]` attributes on a `StructureItem` (ADR 0089).
+fn item_optcomp_active(si: &CstNode) -> Result<bool, String> {
+    let Some(post) = item_post_attrs(si) else {
+        return Ok(true);
+    };
+    for attr in post.child_rules("PostItemAttribute") {
+        let Some(aid) = attr.child_rule("AttrId") else {
+            continue;
+        };
+        let id = aid.collect_text();
+        let id = id.trim();
+        if id != "if" && id != "optcomp.if" {
+            continue;
+        }
+        let Some(payload) = attr.child_rule("Payload") else {
+            return Err(optcomp_err(attr));
+        };
+        let Some(expr) = payload
+            .child_rule("Structure")
+            .and_then(|st| st.child_rule("StrExp"))
+            .and_then(|sx| sx.child_rule("SeqExpr"))
+        else {
+            return Err(optcomp_err(attr));
+        };
+        let OptcompVal::Bool(active) = eval_optcomp_expr(expr)? else {
+            return Err(optcomp_err(expr));
+        };
+        if !active {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The active `StructureItem`s of a `Structure` (filtering out false `[@@if ...]`).
+fn try_items_of(st: Option<&CstNode>) -> Result<Vec<&CstNode>, String> {
+    let Some(st) = st else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for se in st.child_rules("StructureElement") {
+        if let Some(si) = se.child_rule("StructureItem")
+            && item_optcomp_active(si)?
+        {
+            out.push(si);
+        }
+    }
+    Ok(out)
+}
+
+/// Like [`try_items_of`], with the items of `include struct .. end` in place of the include
+/// (ADR 0056, ADR 0089).
+fn try_flat_items(st: Option<&CstNode>) -> Result<Vec<&CstNode>, String> {
+    let mut out = Vec::new();
+    for si in try_items_of(st)? {
+        if let Some(body) = si.child_rule("IncludeStmt").and_then(struct_of) {
+            out.extend(try_flat_items(body)?);
+        } else {
+            out.push(si);
+        }
+    }
+    Ok(out)
+}
+
+/// Non-failing variant of [`try_flat_items`] for embedded standard-library pre-scans.
 fn flat_items(st: Option<&CstNode>) -> Vec<&CstNode> {
-    items_of(st)
-        .into_iter()
-        .flat_map(
-            |si| match si.child_rule("IncludeStmt").and_then(struct_of) {
-                Some(body) => flat_items(body),
-                None => vec![si],
-            },
-        )
-        .collect()
+    try_flat_items(st).unwrap_or_default()
 }
 
 type PatParamBindings = (Vec<String>, Vec<(String, Pat)>);
@@ -1482,7 +1797,7 @@ impl LowerCtx {
         let Some(st) = root.child_rule("Structure") else {
             return Ok(());
         };
-        self.register_items(&flat_items(Some(st)));
+        self.register_items(&try_flat_items(Some(st))?);
         self.lower_structure(Some(st), is_entry)?;
         if is_entry
             && let Some(ref target) = self.entry_target
@@ -1506,7 +1821,9 @@ impl LowerCtx {
                     if let Some(e) = ch.child_rule("StrExp") {
                         return Err(unsupported_declaration(e));
                     }
-                    if let Some(si) = ch.child_rule("StructureItem") {
+                    if let Some(si) = ch.child_rule("StructureItem")
+                        && item_optcomp_active(si)?
+                    {
                         self.lower_structure_item(si, is_entry)?;
                     }
                 }
@@ -1528,7 +1845,7 @@ impl LowerCtx {
         let saved_opens = self.opens.len();
         let saved_aliases = self.aliases.clone();
         let saved_records = self.records.len();
-        self.register_items(&flat_items(body));
+        self.register_items(&try_flat_items(body)?);
         let res = self.lower_structure(body, false);
         self.module_path = saved_path;
         self.module_fns = saved_fns;
@@ -1691,7 +2008,7 @@ impl LowerCtx {
                 self.opens.push(o.clone());
             }
         }
-        let items = flat_items(body);
+        let items = try_flat_items(body)?;
         self.register_items(&items);
         let res = self.lower_structure(body, is_entry);
         let mut entry = self.export_current_module_entry(&items, Vec::new());
@@ -1782,7 +2099,7 @@ impl LowerCtx {
             self.opens.push(def.owner_module.clone());
         }
         self.aliases.extend(arg_aliases);
-        let items = flat_items(body);
+        let items = try_flat_items(body)?;
         self.register_items(&items);
         let res = self.lower_structure(body, is_entry);
         let entry = self.export_current_module_entry(&items, Vec::new());
@@ -2168,8 +2485,10 @@ impl LowerCtx {
             {
                 let mut next = target.0.clone();
                 next.extend(cur[1..].iter().cloned());
-                cur = next;
-                continue;
+                if next != cur {
+                    cur = next;
+                    continue;
+                }
             }
             if let Some(p) = self.env.find_nested_module(&self.module_path, &cur) {
                 return classify(p);
@@ -2233,7 +2552,7 @@ impl LowerCtx {
     }
 
     /// The qualifier of a builtin path with aliases expanded (`module P = Printf` makes
-    /// `P.printf` the builtin `Printf.printf`).
+    /// `P.printf` the builtin `Printf.printf`), or an opened `Format` function.
     fn builtin_path(&self, path: &[String]) -> String {
         match path.split_first() {
             Some((first, rest)) if !rest.is_empty() => match self.aliases.get(first) {
@@ -2244,6 +2563,25 @@ impl LowerCtx {
                 }
                 _ => path.join("."),
             },
+            Some((first, _))
+                if matches!(
+                    first.as_str(),
+                    "fprintf"
+                        | "printf"
+                        | "eprintf"
+                        | "sprintf"
+                        | "asprintf"
+                        | "ksprintf"
+                        | "kasprintf"
+                        | "pp_print_list"
+                ) && self
+                    .opens
+                    .iter()
+                    .rev()
+                    .any(|m| m.0.as_slice() == ["Format"]) =>
+            {
+                format!("Format.{first}")
+            }
             _ => path.join("."),
         }
     }
@@ -2997,6 +3335,29 @@ impl LowerCtx {
             }
         }
 
+        let joined = self.builtin_path(path);
+        if joined == "Format.pp_print_float" && args.len() == 2 {
+            let s = prim(
+                PrimOp::IntToStr,
+                vec![prim(PrimOp::FloatToInt, vec![args[1].expr.clone()])],
+            );
+            if let Some((sym, 2)) =
+                self.resolve_value(&["Format".to_owned(), "pp_print_string".to_owned()])
+            {
+                return Ok(TypedExpr::scalar(app(sym, vec![args[0].expr.clone(), s])));
+            }
+        }
+        if joined == "Format.pp_print_list"
+            && args.len() == 4
+            && let Some((sym, 4)) =
+                self.resolve_value(&["Format".to_owned(), "_pp_print_list_sep".to_owned()])
+        {
+            return Ok(TypedExpr::scalar(app(
+                sym,
+                args.into_iter().map(|a| a.expr).collect(),
+            )));
+        }
+
         if let Some((sym, arity)) = self.resolve_value(path) {
             let ret_f = self.check_extern(&sym, fn_node)?;
             let mut arg_exprs: Vec<FrontendExpr> = args.into_iter().map(|a| a.expr).collect();
@@ -3019,7 +3380,6 @@ impl LowerCtx {
             });
         }
 
-        let joined = self.builtin_path(path);
         if let Some(res) = self.lower_builtin_call(&joined, arg_nodes, &args, env, scope)? {
             return Ok(res);
         }
@@ -3148,20 +3508,68 @@ impl LowerCtx {
                     unit(),
                 ))));
             }
-            "Printf.printf" | "Printf.eprintf" if !args.is_empty() => {
-                if let FrontendExpr::StrLit(ref fmt) = args[0].expr {
-                    let s = lower_ocaml_printf_fmt(fmt, &args[1..]);
-                    let pv = self.fresh.fresh("_pf");
-                    return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
+            "Printf.printf" | "Printf.eprintf" | "Format.printf" | "Format.eprintf"
+                if !args.is_empty() =>
+            {
+                let FrontendExpr::StrLit(ref fmt) = args[0].expr else {
+                    return Err(format!(
+                        "{}:{}: unsupported dynamic format string in `{joined}`",
+                        arg_nodes[0].span.start.line, arg_nodes[0].span.start.column
+                    ));
+                };
+                let s = lower_ocaml_printf_fmt(fmt, &args[1..]);
+                if joined.starts_with("Format.")
+                    && let Some((sym, 1)) =
+                        self.resolve_value(&["Stdlib".to_owned(), "print_string".to_owned()])
+                {
+                    return Ok(Some(TypedExpr::scalar(app(sym, vec![s]))));
                 }
+                let pv = self.fresh.fresh("_pf");
+                return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
             }
-            "Printf.sprintf" if !args.is_empty() => {
-                if let FrontendExpr::StrLit(ref fmt) = args[0].expr {
-                    return Ok(Some(TypedExpr::scalar(lower_ocaml_printf_fmt(
-                        fmt,
-                        &args[1..],
+            "Printf.sprintf" | "Format.sprintf" | "Format.asprintf" if !args.is_empty() => {
+                let FrontendExpr::StrLit(ref fmt) = args[0].expr else {
+                    return Err(format!(
+                        "{}:{}: unsupported dynamic format string in `{joined}`",
+                        arg_nodes[0].span.start.line, arg_nodes[0].span.start.column
+                    ));
+                };
+                return Ok(Some(TypedExpr::scalar(lower_ocaml_printf_fmt(
+                    fmt,
+                    &args[1..],
+                ))));
+            }
+            "Format.ksprintf" | "Format.kasprintf" if args.len() >= 2 => {
+                let FrontendExpr::StrLit(ref fmt) = args[1].expr else {
+                    return Err(format!(
+                        "{}:{}: unsupported dynamic format string in `{joined}`",
+                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
+                    ));
+                };
+                let s = lower_ocaml_printf_fmt(fmt, &args[2..]);
+                return Ok(Some(TypedExpr::scalar(call_closure(
+                    args[0].expr.clone(),
+                    vec![s],
+                ))));
+            }
+            "Format.fprintf" if args.len() >= 2 => {
+                let FrontendExpr::StrLit(ref fmt) = args[1].expr else {
+                    return Err(format!(
+                        "{}:{}: unsupported dynamic format string in `{joined}`",
+                        arg_nodes[1].span.start.line, arg_nodes[1].span.start.column
+                    ));
+                };
+                let s = lower_ocaml_printf_fmt(fmt, &args[2..]);
+                if let Some((sym, 2)) =
+                    self.resolve_value(&["Format".to_owned(), "pp_print_string".to_owned()])
+                {
+                    return Ok(Some(TypedExpr::scalar(app(
+                        sym,
+                        vec![args[0].expr.clone(), s],
                     ))));
                 }
+                let pv = self.fresh.fresh("_pf");
+                return Ok(Some(TypedExpr::scalar(let_in(pv, rt_putstr(s), unit()))));
             }
             "raise" if args.len() == 1 => {
                 return Ok(Some(TypedExpr::scalar(throw_expr(args[0].expr.clone()))));
