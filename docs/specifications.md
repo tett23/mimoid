@@ -154,9 +154,68 @@ Emet 外の 6 言語（Haskell、Scala 3、OCaml 5、F# 8、Koka 3、Idris 2）�
 `languages/common/src/peghs.rs` の `parse_cst` は `PEGHS_JSON_CST` を用いて AST 解析を省略しつつ CST と構文エラーを取得する（[ADR 0086](adr/0086-integrate-peg-hs-head.md)）。
 また Koka（`languages/koka/lib/std/`）および OCaml（`languages/ocaml/lib/stdlib/`）の外部標準ライブラリソースはリポジトリへ追跡せず `.gitignore` で除外し、`sh scripts/fetch-lang-libs.sh`（CI では `actions/cache@v4` でキャッシュ）によりピン留めされた上流コミットから取得して配置する（[ADR 0087](adr/0087-fetch-language-stdlibs-and-cache-in-ci.md)）。
 
+Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入力の全てのモジュールと、それらが取り込む標準のライブラリのモジュールを、取り込みの順にまとめて型検査する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+推論は Haskell 98 の Hindley-Milner と単一引数の型クラスで、型の不一致、インスタンスの欠落、シグネチャより一般でない定義、数のクラスの既定（`Int`、次に `Double`）で決まらない曖昧な型変数、無限の型をエラーにする。
+型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
+入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
+明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
+`deriving` の `Eq`、`Ord`、`Show` は、インスタンスの宣言を生成して検査する。ほかのクラスの `deriving` はエラーになる。
+入れ子の `forall` で量化した型変数は、どの型とも一致するものとして扱う。
+
+名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+名前は、局所の束縛、そのモジュールの最上位の定義、取り込んだモジュールの公開の名前の順に探す。
+どれにも見つからない名前は、関数の呼び出し、値としての参照、演算子、バッククォートの中置のいずれで使っても `unknown function '<名前>'` のエラーになる。
+`M.noSuchFn` のような修飾した名前も同じ扱いで、別名 `M` が指すモジュールに公開の名前が無ければエラーになる。
+エラーのとき、`mimoid-hs` は 1 で終わり、実行ファイルも MCOR も書かない。
+
+利用者のモジュールから取り込んだ名前は、`import` の形に応じて解決する。
+`import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の名前として扱う。
+`import qualified M as L` や `import M qualified as L` の後の `L.f` は、修飾を外した `f` の公開の名前を指す。
+
+`prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
+
+標準のライブラリは Haskell のソースで書いて `languages/haskell/lib/` に置き、バイナリに埋め込む。
+下ろしは、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、一つのモジュールにまとめて下ろす。
+定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、`rt_putstr`）で実装する。
+`prim'` で始まらない名前に定義が無いと、標準のライブラリの中でもエラーになる。
+`Double` の `show` は GHC と同じ形にする。元の数に読み戻せる最短の桁を、`0.1` 以上 `10^7` 未満では小数で、ほかでは指数で書く。
+
+標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+`Prelude` の `foldMap` と `mconcat` はリストだけに定義し、`Foldable` のクラスは持たない。
+
+| モジュール | 作り |
+| --- | --- |
+| `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。 |
+| `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
+| `Data.Map.Strict`、`Data.IntMap.Strict`、`Data.Set`、`Data.IntSet` | `Data.Map.Internal` と `Data.Set.Internal` の重み平衡木（containers と同じく delta = 3、ratio = 2）で作る。`IntMap` と `IntSet` は、`Int` を鍵にした木の `newtype` である。`Data.Map.Strict` と `Data.IntMap.Strict` は値を評価してから入れる。`union` は、両方にある鍵では左の値を残す。 |
+| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。遅延の `ByteString` は正格のものの `newtype`、`Builder` はバイトの差分リストである。 |
+| `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
+| `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
+| `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
+| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。 |
+| `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。 |
+| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
+
+下ろしは推論の結果に従う（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+型クラスは辞書で渡す。
+インスタンスごとに辞書を作る関数とメソッドの関数を置き、クラスの制約を持つ最上位の関数は辞書を引数に取る。
+名前の各出現には、推論した型に合う辞書を渡す。辞書のインスタンスが決まっていれば、そのインスタンスのメソッドの関数を直接呼ぶ。
+`pure` と `return` は、推論した型の `Monad` のインスタンスのものを使う。
+`do` は、そのブロックの型の `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
+`do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
+文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
+値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
+`Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
+引数の無い最上位の定義は共有せず、参照するたびに評価する。
+構築子で作った値は、バックエンドの欄の再利用（`DropReuse`）の対象から外す。バックエンドの参照の数は、サンクと変数で共有した値を数えないため、再利用すると共有した値を書き換える。
+捕まえられなかった例外は、プログラムを実行時のトラップで止め、0 でない状態で終わらせる。ネイティブのバックエンドは捕まえられなかった例外から 0 で戻るため、下ろしは入口の関数で例外を捕まえて、自身を参照するサンクを評価する。
+
 Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパーサーと peg-runtime が使う次の構文を読む（[ADR 0048](adr/0048-haskell-syntax-for-peg-hs-generated-parsers.md)）。
 
 - 構築子の引数は、`data` と `newtype` の宣言の行より深く字下げした位置だけで読む。宣言の行と同じか浅い字下げの次の行は、次の宣言である。
+- `data`、`newtype`、`type`、`class` の型の引数と `instance` の型も、宣言の行より深く字下げした位置だけで読む。このため、構築子の無い `data T a` の次の行の型の宣言は、次の宣言として読む（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+- 型の位置の `[]` は、リストの型構築子である（`instance Functor []`）。
 - `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
 - 構築子の引数とレコードのフィールドの型は、正格の印 `!` を付けてよい。構築子の引数は構築の前に評価されるので、下ろしは印を捨てる。
@@ -164,31 +223,16 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
 - as パターン `v@p` を読む。
 - `case` の選択肢より浅く字下げした `where` は、`case` を含む関数の `where` として読む。
+- 関数の定義と `case` の選択肢の `where` は、その定義か選択肢の行の字下げより深い位置だけで読む。このため、`where` を持つ選択肢の後の、選択肢より浅い `where` は、`case` を含む関数の `where` として読む。
 
 これらの構文は次のように下ろす。
 
-- 修飾した名前と演算子は、`import` が持ち込んだ修飾（モジュールの名前と `as` の名前）を外した名前に解決する。ただし、下ろしが修飾した名前で照合する `Data.Map`、`Data.Map.Strict`、`Data.Set` の修飾は外さない。
+- 修飾した名前と演算子は、`import` が持ち込んだ修飾（モジュールの名前と `as` の名前）を外した名前に解決する。構築子とレコードのフィールドは、修飾を外した名前で探す。変数と演算子は、修飾が標準のライブラリのモジュールのものなら修飾を外した名前で組み込みの照合を探し、利用者のモジュールのものなら修飾を外した名前の公開の関数を呼ぶ。標準のライブラリの修飾で組み込みの照合に無い名前は、上に書いたとおり `unknown function` のエラーになる。また、下ろしが修飾した名前で照合する `Data.Map`、`Data.Map.Strict`、`Data.Set` の修飾は外さない。
 - レコードの構築は、フィールドを宣言の順に並べた構築子の適用になる。指定しなかったフィールドがあると、構築子の引数は構築の前に評価されるので、構築のときに `ErrorCall` を投げる。更新は、指定したフィールドを全て持つ構築子ごとに値を分解し、そのフィールドだけを差し替えて組み直す。パターンは、指定したフィールドの位置にそのパターンを、他の位置に `_` を置いた構築子のパターンになる。レコードの構文で宣言しなかった構築子には、`C {}` だけを使える。
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
-
-Haskell のフロントエンド（`mimoid-hs`）は、下ろしで解決できない名前をコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
-名前は、局所の束縛、そのモジュールの最上位の定義、値の構築子、組み込みの照合、利用者のモジュールの `import` の順に探す。
-どれにも見つからない名前は、関数の呼び出し、値としての参照、演算子、バッククォートの中置のいずれで使っても `unknown function '<名前>'` のエラーになる。
-`M.noSuchFn` のような修飾した名前も同じ扱いで、`M` が標準のライブラリのモジュール（`Prelude`、`Numeric`、`Data.`、`Control.`、`System.`、`GHC.`、`Text.`、`Unsafe.`、`Debug.`、`Foreign.` で始まるもの）の別名なら、組み込みの照合に無い名前はエラーになる。
-エラーのとき、`mimoid-hs` は 1 で終わり、実行ファイルも MCOR も書かない。
-
-利用者のモジュールから取り込んだ名前は、`import` の形に応じて解決する。
-`import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の関数として扱う。
-`import qualified M as L` の後の `L.f` は、修飾を外した `f` の公開の関数を呼ぶ。
-取り込んだ名前が実際に公開されているかは、各ファイルを別々に下ろすため検査しない。
-
-組み込みの関数のうち、下ろしが引数の形から誤った値になると分かるものも、コンパイルのエラー（`unsupported argument for '<名前>': String (ADR 0049)` など）にする。
-対象は、リストの関数（`length`、`sum`、`head`、`tail`、`null`、`reverse`、`take`、`drop`、`map`、`filter`、`foldr`、`foldl`、`foldl'`、`zip`、`zipWith`）のリストの位置に文字列か浮動小数点数を渡すことと、`show` と `print` に文字列か浮動小数点数を渡すことである。
-下ろしは型を推論しないため、文字列のリテラルや型の宣言で文字列と分かる値だけを検出する。
-
-`prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
+同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 
 Scala 3、F#、OCaml、Idris 2、Koka のフロントエンドは、下ろし方を持たない宣言を捨てずに、コンパイルのエラーにする（[ADR 0051](adr/0051-report-unsupported-declarations-in-language-frontends.md)）。
 宣言の並びを走査する箇所は、届いた宣言を、下ろす宣言、コードを出さない宣言（型の別名、型の宣言、`import`、`open`、結合の宣言、処理系への指示、`data` のように構築子を登録するだけの宣言、本体の定義を持たない `class` など、Idris 2 の `failing` の塊）、下ろせない宣言に分け、ソースで最初の下ろせない宣言を `` <ファイル>:<行>:<列>: unsupported declaration `<規則の名前>` `` の形で報告する。

@@ -34,10 +34,16 @@ fn read_tuple_and_drop(tup: u64) -> (i64, Vec<u8>) {
     // SAFETY: `tup` is a valid `_Tuple2` object returned by `echoBytes`.
     unsafe {
         let th = tup as usize as *const u32;
-        assert_eq!(th.add(1).read(), 1, "expected _Tuple2 tag 1");
+        let tag = th.add(1).read();
+        assert!(tag == 1 || tag == 105, "expected _Tuple2 tag 1 or 105, got {tag}");
         assert_eq!(th.add(2).read(), 2, "expected _Tuple2 arity 2");
         let fields = tup as usize as *const u64;
-        let len = fields.add(2).read() as i64;
+        let raw_len = fields.add(2).read();
+        let len = if (raw_len & 1) == 1 {
+            (raw_len as i64) >> 1
+        } else {
+            raw_len as i64
+        };
         let bp = fields.add(3).read();
         assert!(bp != 0 && (bp & 7) == 0, "unaligned ByteString {bp:#x}");
         let bh = bp as usize as *const u32;

@@ -261,7 +261,7 @@ const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
 
 /// Run `f` on a thread with a [`COMPILE_STACK_BYTES`] stack. `libpeghs` parses, and the
 /// compiler lowers, on the stack of the calling thread, so the CLI runs on such a thread too.
-fn with_compile_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+pub fn with_compile_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("mimoid-frontend".to_owned())
@@ -294,6 +294,20 @@ where
     exit_with(
         lang,
         with_compile_stack(|| run_inner(lang, compile_all, &dump_cst_fn)),
+    )
+}
+
+/// Execute the compiler CLI for a language that compiles all its sources together.
+/// `compile_all(sources)` gets every input in order (the first is the entry) and returns
+/// the modules to link. Parsing and lowering run on a thread with a large stack (ADR 0059).
+pub fn run_program_compiler_cli<G, D>(lang: &str, compile_all: G, dump_cst_fn: D) -> !
+where
+    G: Fn(&[SourceText]) -> Result<Vec<FrontendCoreModule>, String> + Sync,
+    D: Fn(&str) -> Result<String, String> + Sync,
+{
+    exit_with(
+        lang,
+        with_compile_stack(|| run_inner(lang, &compile_all, &dump_cst_fn)),
     )
 }
 

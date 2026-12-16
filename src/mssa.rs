@@ -5359,13 +5359,12 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
                     }
                     SsaInst::Force { dst, src } => {
-                        let sty = types.get(*src).copied().flatten();
-                        let next_ty = if sty == Some(ValType::Scalar) {
-                            ValType::Scalar
-                        } else {
-                            ValType::Unknown
+                        let incoming = match types.get(*src).copied().flatten() {
+                            Some(ty) if is_raw_val_type(ty) => Some(ty),
+                            Some(_) => Some(ValType::Unknown),
+                            None => None,
                         };
-                        changed |= update_vreg_type(&mut types, *dst, Some(next_ty));
+                        changed |= update_vreg_type(&mut types, *dst, incoming);
                     }
                     SsaInst::Builtin { dst, name, .. } => {
                         let ty = match name.as_str() {

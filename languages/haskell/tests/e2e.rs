@@ -163,11 +163,13 @@ fn haskell_official_e2e() {
 
 #[test]
 fn haskell_multi_module_e2e() {
-    let m_main = compile_source(Path::new("HsMain.hs"), HS_MAIN, true).expect("compile main");
-    let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
-    let m_parser =
-        compile_source(Path::new("HsParser.hs"), HS_PARSER, false).expect("compile parser");
-    assert_e2e_wasm_and_native(&[m_main, m_lib, m_parser], "575 99\n");
+    let mods = compile_files(&[
+        ("HsMain.hs", HS_MAIN),
+        ("HsLib.hs", HS_LIB),
+        ("HsParser.hs", HS_PARSER),
+    ])
+    .expect("compile program");
+    assert_e2e_wasm_and_native(&mods, "575 99\n");
 }
 
 #[test]
@@ -225,6 +227,321 @@ main = do
     assert_e2e_wasm_and_native(&[m], "24 111 20 9 20\n");
 }
 
+fn compile_err(name: &str, src: &str) -> String {
+    match compile_source(Path::new(name), src, true) {
+        Ok(_) => panic!("{name}: expected a compile error, but it compiled"),
+        Err(e) => e,
+    }
+}
+
+fn assert_unknown(name: &str, src: &str, ident: &str) {
+    let err = compile_err(name, src);
+    let want = format!("unknown function '{ident}'");
+    assert!(err.contains(&want), "{name}: want `{want}`, got: {err}");
+}
+
+#[test]
+fn adr0049_i2_qualified_unknown_function_is_error() {
+    let src = r#"module Main where
+import qualified Data.Map.Strict as M
+
+main :: IO ()
+main = print (M.noSuchFn 1)
+"#;
+    assert_unknown("QualUnknown.hs", src, "M.noSuchFn");
+}
+
+/// ADR 0048 drops import qualifiers; a library qualifier must not fall back to an open
+/// user-module import, so an unknown library-qualified name stays an error.
+#[test]
+fn adr0049_i2_library_qualified_unknown_beside_open_user_import_is_error() {
+    let src = r#"module Main where
+import qualified Prelude as P
+import Helper
+
+main :: P.IO ()
+main = P.print (P.noSuchFn 1)
+"#;
+    let helper = "module Helper where\n\nnoSuchFn :: Int -> Int\nnoSuchFn x = x\n";
+    let err = compile_files(&[("QualLibUnknown.hs", src), ("Helper.hs", helper)])
+        .expect_err("expected a compile error");
+    assert!(
+        err.contains("unknown function 'P.noSuchFn'"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn adr0049_i2_unqualified_unknown_function_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (noSuchFn 1 2)
+"#;
+    assert_unknown("Unknown.hs", src, "noSuchFn");
+}
+
+#[test]
+fn adr0049_i2_unknown_bare_name_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print noSuchValue
+"#;
+    assert_unknown("UnknownVal.hs", src, "noSuchValue");
+}
+
+#[test]
+fn adr0049_i2_unknown_operator_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (1 <+> 2)
+"#;
+    assert_unknown("UnknownOp.hs", src, "<+>");
+}
+
+#[test]
+fn adr0049_i2_unknown_backtick_function_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (1 `noSuchOp` 2)
+"#;
+    assert_unknown("UnknownTick.hs", src, "noSuchOp");
+}
+
+#[test]
+fn adr0049_i2_map_size_from_list_is_error() {
+    // ADR 0049 A1: `size` and `fromList` of Data.Map are not in the name table.
+    let src = r#"module Main where
+import qualified Data.Map.Strict as M
+
+main :: IO ()
+main = print (M.size (M.fromList [(1, 2)]))
+"#;
+    let err = compile_err("MapSize.hs", src);
+    assert!(
+        err.contains("unknown function 'M."),
+        "unexpected error: {err}"
+    );
+}
+
+// ADR 0049 boundary table. Expected values are the output of GHC 9.10.3 on the same
+// programs (`ghc-9.10.3 -O0`).
+
+const HS_ST: &str = r#"module Main where
+
+newtype St a = St (Int -> (a, Int))
+
+runSt :: St a -> Int -> (a, Int)
+runSt (St f) s = f s
+
+instance Functor St where
+  fmap f (St g) = St (\s -> let (a, s') = g s in (f a, s'))
+
+instance Applicative St where
+  pure x = St (\s -> (x, s))
+  St f <*> St g = St (\s -> let (h, s1) = f s
+                                (a, s2) = g s1
+                            in (h a, s2))
+
+instance Monad St where
+  St g >>= k = St (\s -> let (a, s') = g s in runSt (k a) s')
+
+instance MonadFail St where
+  fail msg = St (\_ -> error msg)
+
+getSt :: St Int
+getSt = St (\s -> (s, s))
+"#;
+
+/// I1, I6: `do` on a user-defined `Monad` instance; `return` is the instance's.
+#[test]
+fn adr0049_i1_i6_user_monad_do() {
+    let src = format!(
+        "{HS_ST}\nviaDo :: St Int\nviaDo = do\n  x <- getSt\n  return (x * 10)\n\nmain :: IO ()\nmain = print (fst (runSt viaDo 4))\n"
+    );
+    assert_hs_runs("Adr0049StDo.hs", &src, "40\n");
+}
+
+/// I1: the same computation written with the instance's `>>=` and `pure`.
+#[test]
+fn adr0049_i1_user_monad_explicit_bind() {
+    let src = format!(
+        "{HS_ST}\nviaBind :: St Int\nviaBind = getSt >>= \\x -> pure (x * 10)\n\nmain :: IO ()\nmain = print (fst (runSt viaBind 4))\n"
+    );
+    assert_hs_runs("Adr0049StBind.hs", &src, "40\n");
+}
+
+/// I1: a tuple pattern bound in `do` on a user-defined monad.
+#[test]
+fn adr0049_i1_user_monad_do_tuple_pattern() {
+    let src = format!(
+        "{HS_ST}\ntuplePat :: St Int\ntuplePat = do\n  (a, b) <- St (\\s -> ((s, s + 1), s))\n  pure (a + b)\n\nmain :: IO ()\nmain = print (fst (runSt tuplePat 4))\n"
+    );
+    assert_hs_runs("Adr0049StTuple.hs", &src, "9\n");
+}
+
+/// I1: a failed constructor pattern in `do` stops the program with a runtime error
+/// (GHC 9.10.3 exits with 1 through the `MonadFail` instance).
+#[test]
+fn adr0049_i1_user_monad_do_pattern_failure_is_runtime_error() {
+    let src = format!(
+        "{HS_ST}\nfailing :: St Int\nfailing = do\n  Just n <- St (\\s -> (Nothing, s))\n  pure n\n\nmain :: IO ()\nmain = print (fst (runSt failing 4))\n"
+    );
+    let dir = std::env::temp_dir().join(format!("mimoid-hs-adr0049-i1-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("Main.hs");
+    std::fs::write(&src_path, src).expect("write source");
+    let exe = dir.join("main.exe");
+    let built = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+        .arg(&src_path)
+        .arg("-o")
+        .arg(&exe)
+        .args(["--emit", "exe"])
+        .output()
+        .expect("run mimoid-hs");
+    assert!(
+        built.status.success(),
+        "compile failed: {}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().expect("run exe");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!run.status.success(), "expected a runtime error");
+    assert!(
+        run.stdout.is_empty(),
+        "unexpected output: {}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+}
+
+/// I2, I3: `length` of a string (it gave 0 before the base library).
+#[test]
+fn adr0049_i2_i3_length_of_string() {
+    let src = "module Main where\n\nmain :: IO ()\nmain = putStrLn (show (length \"abc\"))\n";
+    assert_hs_runs("Adr0049LenStr.hs", src, "3\n");
+}
+
+/// I3: `fmap` on `Maybe` (it was an unknown function before the base library).
+#[test]
+fn adr0049_i3_fmap_on_maybe() {
+    let src = "module Main where\n\nmain :: IO ()\nmain = do\n  print (fmap (+ 1) (Just 3))\n  print (fmap (\\r -> r + 1) (Just 3))\n";
+    assert_hs_runs("Adr0049FmapMaybe.hs", src, "Just 4\nJust 4\n");
+}
+
+/// I3: `show` of a Double has GHC's format.
+#[test]
+fn adr0049_i3_show_double() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = do
+  print (1.5 :: Double)
+  print (0.1 :: Double)
+  print (1.0e-2 :: Double)
+  print (1.0e7 :: Double)
+  print (9999999.0 :: Double)
+  print (123456.789 :: Double)
+  print (-2.5 :: Double)
+  print (Just (-2.5 :: Double))
+  print (1 / 3 :: Double)
+  print (2 / 0 :: Double)
+  print (0 :: Double)
+  print (5.0e-324 :: Double)
+  print (1.7976931348623157e308 :: Double)
+  print (fromIntegral (3 :: Int) * 0.1 :: Double)
+  print (100 :: Double)
+"#;
+    let want = "1.5\n0.1\n1.0e-2\n1.0e7\n9999999.0\n123456.789\n-2.5\nJust (-2.5)\n0.3333333333333333\nInfinity\n0.0\n5.0e-324\n1.7976931348623157e308\n0.30000000000000004\n100.0\n";
+    assert_hs_runs("Adr0049ShowDouble.hs", src, want);
+}
+
+#[test]
+fn adr0049_i2_user_module_imports_resolve() {
+    // One test, run in sequence: the harness keys its native link directory by
+    // process id and artifact size, so parallel tests with equal artifacts collide.
+    let qualified = r#"module Main where
+import qualified HsLib as L
+
+main :: IO ()
+main = print (L.runContainersMtl 15)
+"#;
+    let open = r#"module Main where
+import HsLib
+
+main :: IO ()
+main = print (runContainersMtl 15)
+"#;
+    for (name, main) in [("QMain.hs", qualified), ("OMain.hs", open)] {
+        let mods = compile_files(&[(name, main), ("HsLib.hs", HS_LIB)]).expect("compile program");
+        assert_e2e_wasm_and_native(&mods, "575\n");
+    }
+}
+
+#[test]
+fn adr0049_i2_unknown_name_writes_no_output() {
+    let dir = std::env::temp_dir().join(format!("mimoid-hs-adr0049-i2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let src_path = dir.join("Main.hs");
+    std::fs::write(
+        &src_path,
+        "module Main where\nimport qualified Data.Map.Strict as M\n\nmain :: IO ()\nmain = print (M.noSuchFn 1)\n",
+    )
+    .expect("write source");
+    for (out_name, emit) in [("out.mcor", "mcor"), ("out.exe", "exe")] {
+        let out = dir.join(out_name);
+        let res = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+            .arg(&src_path)
+            .arg("-o")
+            .arg(&out)
+            .args(["--emit", emit])
+            .output()
+            .expect("run mimoid-hs");
+        let stderr = String::from_utf8_lossy(&res.stderr);
+        assert!(!res.status.success(), "--emit {emit}: expected failure");
+        assert!(
+            stderr.contains("unknown function 'M.noSuchFn'"),
+            "--emit {emit}: unexpected stderr: {stderr}"
+        );
+        assert!(!out.exists(), "--emit {emit}: output was written");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn adr0049_i4_reserved_prim_prefix_is_error() {
+    let src = r#"module Main where
+
+prim'refNew :: Int
+prim'refNew = 1
+
+main :: IO ()
+main = print prim'refNew
+"#;
+    let err = compile_err("Reserved.hs", src);
+    assert!(
+        err.contains("reserved name 'prim'refNew'"),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn adr0049_i4_reserved_prim_prefix_in_local_binding_is_error() {
+    let src = r#"module Main where
+
+main :: IO ()
+main = print (f 1)
+  where
+    f prim'x = prim'x + 1
+"#;
+    let err = compile_err("ReservedLocal.hs", src);
+    assert!(
+        err.contains("reserved name 'prim'x'"),
+        "unexpected error: {err}"
+    );
+}
 // ADR 0048: syntax used by peg-hs generated parsers and peg-runtime.
 
 fn assert_hs_runs(name: &str, src: &str, expected: &str) {
@@ -258,6 +575,7 @@ main = print (second (S 1 2))
 fn adr0048_i1_deriving_qualified_class() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (Int, print)
 newtype T = T Int deriving (P.Eq)
 main = print 1
 "#;
@@ -268,6 +586,7 @@ main = print 1
 fn adr0048_i1_qualified_operator_section() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (print)
 f = (P.negate P.. P.negate)
 main = print (f 1)
 "#;
@@ -278,6 +597,7 @@ main = print (f 1)
 fn adr0048_i1_qualified_operator_infix_and_section() {
     let src = r#"module Main where
 import qualified Prelude as P
+import Prelude (print)
 g = (P.+ 2)
 main = do
   print (1 P.+ 2)
@@ -416,7 +736,7 @@ import Control.Exception (catch, SomeException)
 
 main :: IO ()
 main = do
-  r <- catch (do { Just n <- return Nothing; print n; return 0 }) (\(_ :: SomeException) -> return 77)
+  r <- catch (do { Just n <- return (Nothing :: Maybe Int); print n; return 0 }) (\(_ :: SomeException) -> return 77)
   print r
 "#;
     assert_hs_runs("Adr0048DoFail.hs", src, "77\n");
@@ -451,6 +771,28 @@ main = do
     assert_hs_runs("Adr0048CaseWhere.hs", src, "11\n10\n");
 }
 
+// A2: peg-runtime's Syntax.hs (lines 371 to 403) gives a case alternative its own
+// `where`, and the function a `where` of its own below the `case`.
+#[test]
+fn adr0048_a2_where_of_case_alternative_then_where_of_function() {
+    let src = r#"module Main where
+f :: Int -> Int
+f c = case c of
+  0 -> k
+  n -> go n
+    where
+      go x = x + k
+  where
+    k = 2
+
+main :: IO ()
+main = do
+  print (f 0)
+  print (f 3)
+"#;
+    assert_hs_runs("Adr0048AltWhere.hs", src, "2\n5\n");
+}
+
 #[test]
 fn adr0048_i3_empty_record_pattern_matches_positional_constructor() {
     let src = r#"module Main where
@@ -468,191 +810,731 @@ main = do
     assert_hs_runs("Adr0048RecEmpty.hs", src, "1\n0\n");
 }
 
-fn compile_err(name: &str, src: &str) -> String {
-    match compile_source(Path::new(name), src, true) {
-        Ok(_) => panic!("{name}: expected a compile error, but it compiled"),
-        Err(e) => e,
-    }
+// ---------------------------------------------------------------------------
+// ADR 0049 I1: type inference over user modules and the base library.
+// ---------------------------------------------------------------------------
+
+fn check(files: &[(&str, &str)]) -> Result<(), String> {
+    let fs: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(n, s)| (std::path::PathBuf::from(n), (*s).to_owned()))
+        .collect();
+    mimoid_hs::program::check_program(&fs).map(|_| ())
 }
 
-fn assert_unknown(name: &str, src: &str, ident: &str) {
-    let err = compile_err(name, src);
-    let want = format!("unknown function '{ident}'");
-    assert!(err.contains(&want), "{name}: want `{want}`, got: {err}");
+fn assert_type_error(src: &str, needle: &str) {
+    let err = check(&[("Main.hs", src)]).expect_err("expected a type error");
+    assert!(err.contains(needle), "error {err:?} lacks {needle:?}");
 }
 
 #[test]
-fn adr0049_i2_qualified_unknown_function_is_error() {
+fn adr0049_i1_base_library_type_checks() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nimport Data.IORef\nimport Data.Char\nimport Data.Bits\nimport Control.Monad\nimport Control.Exception\nimport Control.Monad.State.Strict\nimport qualified Data.Map.Strict as M\nimport qualified Data.Set as S\nmain :: IO ()\nmain = return ()\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_existing_programs_type_check() {
+    check(&[("Main.hs", HS_OFFICIAL)]).unwrap();
+    check(&[
+        ("Main.hs", HS_MAIN),
+        ("HsLib.hs", HS_LIB),
+        ("HsParser.hs", HS_PARSER),
+    ])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_pure_is_chosen_by_result_type() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nf :: Int -> Maybe Int\nf x = pure (x + 1)\ng :: Int -> [Int]\ng x = return x\nmain :: IO ()\nmain = do\n  r <- pure (f 1)\n  print (r, g 2)\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_user_class_with_superclass_and_default() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nclass Show a => Pretty a where\n  pretty :: a -> String\n  pretty x = \"<\" ++ show x ++ \">\"\ninstance Pretty Int\ninstance Pretty a => Pretty [a] where\n  pretty xs = concatMap pretty xs\nmain :: IO ()\nmain = putStrLn (pretty [1, 2 :: Int])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_polymorphic_recursion_through_signature() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nlen :: [a] -> Int\nlen [] = 0\nlen (_:xs) = 1 + len xs\nmain :: IO ()\nmain = print (len \"abc\" + len [True])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_mismatch_is_error() {
+    assert_type_error(
+        "module Main where\nmain :: IO ()\nmain = print (1 + True)\n",
+        "Bool",
+    );
+}
+
+#[test]
+fn adr0049_i1_missing_instance_is_error() {
+    assert_type_error(
+        "module Main where\ndata T = T\nmain :: IO ()\nmain = print T\n",
+        "Show",
+    );
+}
+
+#[test]
+fn adr0049_i1_signature_too_general_is_error() {
+    assert_type_error(
+        "module Main where\nf :: a -> a\nf x = x + 1\nmain :: IO ()\nmain = print (f (1 :: Int))\n",
+        "Num",
+    );
+}
+
+#[test]
+fn adr0049_i1_ambiguous_type_is_error() {
+    assert_type_error(
+        "module Main where\nmain :: IO ()\nmain = print []\n",
+        "ambiguous type variable",
+    );
+}
+
+#[test]
+fn adr0049_i1_occurs_check_is_error() {
+    assert_type_error(
+        "module Main where\nf x = x x\nmain :: IO ()\nmain = return ()\n",
+        "infinite",
+    );
+}
+
+#[test]
+fn adr0049_i1_numeric_defaulting_int_then_double() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nmain :: IO ()\nmain = print (2 ^ 10, 1.5 * 2, length [1, 2, 3])\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_let_bound_function_is_polymorphic() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nmain :: IO ()\nmain = let ident x = x in print (ident (1 :: Int), ident True)\n",
+    )])
+    .unwrap();
+}
+
+/// Compiles several modules together (ADR 0049: the type check needs every module).
+fn compile_files(
+    files: &[(&str, &str)],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let fs: Vec<(std::path::PathBuf, String)> = files
+        .iter()
+        .map(|(n, s)| (std::path::PathBuf::from(n), (*s).to_owned()))
+        .collect();
+    mimoid_hs::program::compile_program(&fs)
+}
+
+#[test]
+fn adr0049_i1_derived_instances_type_check() {
+    check(&[(
+        "Main.hs",
+        "module Main where\nimport qualified Prelude as P\nimport Prelude (IO, Int, print, (==), compare)\ndata Shape a = Circle a | Rect { w :: a, h :: a } | Empty deriving (P.Eq, P.Ord, P.Show)\nmain :: IO ()\nmain = print (Circle (1 :: Int) == Empty, compare (Rect 1 2) (Rect 1 (3 :: Int)), Rect 1 (2 :: Int))\n",
+    )])
+    .unwrap();
+}
+
+#[test]
+fn adr0049_i1_derived_show_needs_field_instance() {
+    assert_type_error(
+        "module Main where\ndata Opaque = Opaque\ndata Box = Box Opaque deriving Show\nmain :: IO ()\nmain = print (Box Opaque)\n",
+        "Show",
+    );
+}
+
+#[test]
+fn adr0049_i1_unsupported_deriving_is_error() {
+    assert_type_error(
+        "module Main where\ndata Box a = Box a deriving Functor\nmain :: IO ()\nmain = return ()\n",
+        "deriving Functor",
+    );
+}
+
+// ADR 0049 I3: the functions of the base library give GHC's values. The expected
+// outputs are those of GHC 9.10.3 on the same programs (`ghc-9.10.3 -e main`).
+
+#[test]
+fn adr0049_i3_runst_and_stref() {
+    let src = r#"module Main where
+import Control.Monad.ST (runST)
+import Data.STRef (newSTRef, modifySTRef', readSTRef, writeSTRef)
+
+main :: IO ()
+main = do
+  print (runST (do { r <- newSTRef 1; modifySTRef' r (+ 1); readSTRef r }))
+  print (runST (do { r <- newSTRef (10 :: Int); writeSTRef r 3; modifySTRef' r (* 7); readSTRef r }))
+"#;
+    assert_hs_runs("Adr0049I3St.hs", src, "2\n21\n");
+}
+
+#[test]
+fn adr0049_i3_intmap() {
+    let src = r#"module Main where
+import qualified Data.IntMap.Strict as IM
+
+main :: IO ()
+main = do
+  print (IM.lookup 1 (IM.insertWith (+) 1 2 (IM.insert 1 3 IM.empty)))
+  print (IM.lookup 2 (IM.adjust (* 10) 2 (IM.insert 2 4 IM.empty)))
+  print (IM.lookup 2 (IM.delete 2 (IM.insert 2 4 IM.empty)))
+"#;
+    assert_hs_runs("Adr0049I3IntMap.hs", src, "Just 5\nJust 40\nNothing\n");
+}
+
+#[test]
+fn adr0049_i3_map() {
     let src = r#"module Main where
 import qualified Data.Map.Strict as M
 
 main :: IO ()
-main = print (M.noSuchFn 1)
+main = do
+  print (M.lookup 2 (M.union (M.singleton 1 "a") (M.singleton 2 "b")))
+  print (M.lookup 1 (M.union (M.singleton 1 "left") (M.singleton 1 "right")))
+  print (M.lookup 'k' (M.insertWith (++) 'k' "new" (M.singleton 'k' "old")))
+  print (M.lookup 3 (M.delete 3 (M.singleton 3 True)))
+  print (M.lookup (5 :: Int) (foldr (\k m -> M.insertWith (+) k 1 m) M.empty [5, 1, 5, 9, 5 :: Int]))
 "#;
-    assert_unknown("QualUnknown.hs", src, "M.noSuchFn");
+    assert_hs_runs(
+        "Adr0049I3Map.hs",
+        src,
+        "Just \"b\"\nJust \"left\"\nJust \"newold\"\nNothing\nJust 3\n",
+    );
 }
 
 #[test]
-fn adr0049_i2_unqualified_unknown_function_is_error() {
+fn adr0049_i3_set_and_intset() {
     let src = r#"module Main where
+import qualified Data.Set as S
+import qualified Data.IntSet as IS
 
 main :: IO ()
-main = print (noSuchFn 1 2)
+main = do
+  print (S.toAscList (S.union (S.singleton 3) (S.singleton 1)))
+  print (S.toAscList (foldr (\x s -> S.union (S.singleton x) s) S.empty [5, 2, 8, 2, 1 :: Int]))
+  print (IS.member 2 (IS.delete 2 (IS.singleton 2)))
+  print (IS.member 4 (IS.union (IS.singleton 3) (IS.singleton 4)))
+  print (IS.null IS.empty, IS.null (IS.singleton 0))
 "#;
-    assert_unknown("Unknown.hs", src, "noSuchFn");
+    assert_hs_runs(
+        "Adr0049I3Set.hs",
+        src,
+        "[1,3]\n[1,2,5,8]\nFalse\nTrue\n(True,False)\n",
+    );
 }
 
 #[test]
-fn adr0049_i2_unknown_bare_name_is_error() {
+fn adr0049_i3_text_and_unsafe() {
     let src = r#"module Main where
+import qualified Data.Text as T
+import qualified Data.Text.Unsafe as TU
 
 main :: IO ()
-main = print noSuchValue
+main = do
+  print (T.length (T.pack "あa"))
+  print (TU.lengthWord8 (T.pack "あa"))
+  print (T.uncons (T.pack "あa"))
+  print (T.break (== 'a') (T.pack "xyab"))
+  print (T.concat [T.pack "ab", T.pack "", T.pack "c"])
+  print (T.intercalate (T.pack ", ") [T.pack "x", T.pack "y", T.pack "z"])
+  print (T.replicate 3 (T.pack "ab"))
+  print (T.unlines [T.pack "a", T.pack "b"])
+  print (T.foldl' (\n c -> n * 10 + fromEnum c - 48) 0 (T.pack "123"))
+  print (TU.takeWord8 3 (TU.dropWord8 1 (T.pack "aあb")))
+  print (case TU.iter (T.pack "aあb") 1 of TU.Iter c d -> (c, d))
 "#;
-    assert_unknown("UnknownVal.hs", src, "noSuchValue");
+    assert_hs_runs(
+        "Adr0049I3Text.hs",
+        src,
+        "2\n4\nJust ('\\12354',\"a\")\n(\"xy\",\"ab\")\n\"abc\"\n\"x, y, z\"\n\"ababab\"\n\"a\\nb\\n\"\n123\n\"\\12354\"\n('\\12354',3)\n",
+    );
 }
 
 #[test]
-fn adr0049_i2_unknown_operator_is_error() {
+fn adr0049_i3_bytestring_encoding_and_builder() {
     let src = r#"module Main where
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Builder as B
+import qualified Data.ByteString.Lazy as BL
+import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
 
 main :: IO ()
-main = print (1 <+> 2)
+main = do
+  print (BS.length (TE.encodeUtf8 (T.pack "あ")))
+  print (BS.length (BL.toStrict (B.toLazyByteString (B.word16BE 258))))
+  print (BS.unpack (BL.toStrict (B.toLazyByteString (B.word8 1 <> B.word16BE 258 <> B.word32BE 16909060 <> B.word64BE 1))))
+  print (BS.unpack (BL.toStrict (B.toLazyByteString (B.byteString (BS.pack [7, 8])))))
+  print (BS.unpack (BS.take 2 (BS.pack [1, 2, 3])))
+  print (fmap BS.unpack (BS.stripPrefix (BS.pack [1, 2]) (BS.pack [1, 2, 3])))
+  print (fmap BS.unpack (BS.stripPrefix (BS.pack [2]) (BS.pack [1, 2, 3])))
+  print (TE.decodeUtf8' (BS.pack [0xE3, 0x81, 0x82, 0x61]))
+  print (either (const "error") T.unpack (TE.decodeUtf8' (BS.pack [0x61, 0xFF])))
+  print (TE.decodeUtf8Lenient (BS.pack [0x61, 0xFF, 0x62]))
+  print (fst (TE.validateUtf8Chunk (BS.pack [0x61, 0x62, 0xC3])))
+  print (fst (TE.validateUtf8Chunk (BS.pack [0x61, 0xFF, 0x62])))
 "#;
-    assert_unknown("UnknownOp.hs", src, "<+>");
+    assert_hs_runs(
+        "Adr0049I3Bytes.hs",
+        src,
+        "3\n2\n[1,1,2,1,2,3,4,0,0,0,0,0,0,0,1]\n[7,8]\n[1,2]\nJust [3]\nNothing\nRight \"\\12354a\"\n\"error\"\n\"a\\65533b\"\n2\n1\n",
+    );
 }
 
 #[test]
-fn adr0049_i2_unknown_backtick_function_is_error() {
+fn adr0049_i3_list_maybe_numeric_bits() {
     let src = r#"module Main where
+import Data.List (partition, sortOn)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Bits (shiftL, (.|.))
+import Numeric (showHex)
 
 main :: IO ()
-main = print (1 `noSuchOp` 2)
+main = do
+  print (sortOn negate [1, 3, 2])
+  print (partition even [1, 2, 3])
+  print (showHex 255 "")
+  print (shiftL 1 4 .|. 1 :: Int)
+  print (sortOn snd [(1, 'c'), (2, 'a'), (3, 'b'), (4, 'a')])
+  print (fromMaybe 0 Nothing, fromMaybe 0 (Just 5))
+  print (listToMaybe [7, 8], listToMaybe ([] :: [Int]))
+  print (showHex 0 "", showHex 4096 "!")
 "#;
-    assert_unknown("UnknownTick.hs", src, "noSuchOp");
+    assert_hs_runs(
+        "Adr0049I3Lists.hs",
+        src,
+        "[3,2,1]\n([2],[1,3])\n\"ff\"\n17\n[(2,'a'),(4,'a'),(3,'b'),(1,'c')]\n(0,5)\n(Just 7,Nothing)\n(\"0\",\"1000!\")\n",
+    );
 }
 
 #[test]
-fn adr0049_i2_map_size_from_list_is_error() {
-    // ADR 0049 A1: `size` and `fromList` of Data.Map are not in the name table.
+fn adr0049_i3_lazy_text_builder_and_uarray() {
     let src = r#"module Main where
-import qualified Data.Map.Strict as M
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Builder as B
+import Data.Array.Unboxed (UArray, listArray, bounds, (!))
+
+arr :: UArray Int Int
+arr = listArray (0, 3) [10, 20, 30, 40]
 
 main :: IO ()
-main = print (M.size (M.fromList [(1, 2)]))
+main = do
+  print (TL.toStrict (B.toLazyText (B.fromText (T.pack "ab") <> B.fromString "cd" <> B.singleton 'e')))
+  print (arr ! 2, bounds arr)
 "#;
-    let err = compile_err("MapSize.hs", src);
+    assert_hs_runs("Adr0049I3TextLazy.hs", src, "\"abcde\"\n(30,(0,3))\n");
+}
+
+#[test]
+fn adr0049_i3_overloaded_strings_and_coerce() {
+    let src = r#"{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import Data.Text (Text)
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import qualified Data.Text.Lazy.Builder as B
+import GHC.Exts (Any)
+import Unsafe.Coerce (unsafeCoerce)
+
+greeting :: Text
+greeting = "hello, " <> "world"
+
+built :: B.Builder
+built = "[" <> B.fromText greeting <> "]"
+
+toAny :: Maybe Int -> Any
+toAny = unsafeCoerce
+
+fromAny :: Any -> Maybe Int
+fromAny = unsafeCoerce
+
+main :: IO ()
+main = do
+  print greeting
+  print (T.length greeting, greeting == "hello, world", compare greeting "help")
+  print (TL.toStrict (B.toLazyText built))
+  print (fromAny (toAny (Just 7)))
+  putStrLn (T.unpack "plain")
+"#;
+    assert_hs_runs(
+        "Adr0049I3Overloaded.hs",
+        src,
+        "\"hello, world\"\n(12,True,LT)\n\"[hello, world]\"\nJust 7\nplain\n",
+    );
+}
+
+#[test]
+fn adr0049_a1_remaining_survey_programs() {
+    let src = r#"module Main where
+import Data.IORef (newIORef, readIORef)
+
+newtype St a = St (Int -> (a, Int))
+
+runSt :: St a -> Int -> (a, Int)
+runSt (St f) s = f s
+
+instance Functor St where
+  fmap f (St g) = St (\s -> let (a, s') = g s in (f a, s'))
+
+main :: IO ()
+main = do
+  print (fst (runSt (fmap (+ 1) (St (\s -> (s, s)))) 4))
+  print (length [1, 2, 3 :: Int])
+  r <- newIORef (1 :: Int)
+  v <- readIORef r
+  print v
+"#;
+    assert_hs_runs("Adr0049A1Survey.hs", src, "5\n3\n1\n");
+}
+
+#[test]
+fn adr0049_a2_emet_parser_helpers_and_post_qualified() {
+    let src = r#"module Main where
+import Data.Char (isHexDigit)
+import Data.Text qualified as T
+import Numeric (readHex)
+
+main :: IO ()
+main = do
+  print (T.singleton 'あ', T.concatMap (\c -> if c == 'a' then T.pack "AA" else T.singleton c) (T.pack "ab"))
+  print (isHexDigit 'a', isHexDigit 'F', isHexDigit 'g')
+  print (readHex "1f" :: [(Int, String)], readHex "7Z" :: [(Int, String)], readHex "xyz" :: [(Int, String)])
+"#;
+    assert_hs_runs(
+        "Adr0049A2EmetHelpers.hs",
+        src,
+        "(\"\\12354\",\"AAb\")\n(True,True,False)\n([(31,\"\")],[(7,\"Z\")],[])\n",
+    );
+}
+
+#[test]
+fn adr0060_i1_haskell_module_reexport_parses() {
+    let m_src = "module M (f, module N) where\nimport N\nf :: Int\nf = 1\n";
+    mimoid_hs::lower::dump_cst(m_src).expect("module re-export should parse");
+    let qualified_src =
+        "module Data.Array (module Data.Ix, Arr) where\nimport Data.Ix\ndata Arr = Arr\n";
+    mimoid_hs::lower::dump_cst(qualified_src).expect("qualified module re-export should parse");
+}
+
+#[test]
+fn adr0060_i1_i2_haskell_module_reexport_runs() {
+    let main_src = "module Main where\nimport M\nmain :: IO ()\nmain = print g\n";
+    let m_src = "module M (f, module N) where\nimport N\nf :: Int\nf = 0\n";
+    let n_src = "module N (g) where\ng :: Int\ng = 41 + 1\nsecret :: Int\nsecret = 99\n";
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect("compile module re-export");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+
+    let m_plain = "module M (f, g) where\nimport N\nf :: Int\nf = 0\n";
+    let mods_plain = compile_files(&[("Main.hs", main_src), ("M.hs", m_plain), ("N.hs", n_src)])
+        .expect("compile explicit export");
+    assert_e2e_wasm_and_native(&mods_plain, "42\n");
+
+    // Non-exported items of N must not be re-exported by M.
+    let bad_main = "module Main where\nimport M\nmain :: IO ()\nmain = print secret\n";
+    let err = compile_files(&[("Main.hs", bad_main), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect_err("secret should not be exported");
     assert!(
-        err.contains("unknown function 'M."),
+        err.contains("unknown function 'secret'"),
         "unexpected error: {err}"
     );
 }
 
 #[test]
-fn adr0049_i2_fmap_on_maybe_is_error() {
+fn adr0060_i2_haskell_module_reexport_alias_types_and_lib_symbols() {
+    let main_src = concat!(
+        "module Main where\n",
+        "import M (Box(..), fromMaybe, g)\n",
+        "main :: IO ()\n",
+        "main = print (fromMaybe 0 (Just (unbox (Box g))))\n",
+    );
+    let m_src = concat!(
+        "module M (module X, module D) where\n",
+        "import N as X\n",
+        "import Data.Maybe as D\n",
+    );
+    let n_src = concat!(
+        "module N (Box(..), g) where\n",
+        "data Box a = Box { unbox :: a }\n",
+        "g :: Int\n",
+        "g = 42\n",
+    );
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src), ("N.hs", n_src)])
+        .expect("compile alias and lib module re-export");
+    assert_e2e_wasm_and_native(&mods, "42\n");
+}
+
+#[test]
+fn adr0068_i1_cpp_conditionals_macros_and_error() {
+    let src = r#"{-# LANGUAGE CPP #-}
+module Main where
+#include "MachDeps.h"
+#define ADD_ONE(x) ((x) + 1)
+#if __GLASGOW_HASKELL__ >= 900 && defined(WORD_SIZE_IN_BITS)
+#if MIN_VERSION_base(4,10,0)
+ans :: Int
+ans = ADD_ONE(40) + (if WORD_SIZE_IN_BITS == 64 then 1 else 0)
+#else
+#error unexpected base version
+#endif
+#else
+#error unexpected ghc version
+#endif
+
+main :: IO ()
+main = print ans
+"#;
+    assert_hs_runs("Adr0068Cpp.hs", src, "42\n");
+
+    let bad = "{-# LANGUAGE CPP #-}\nmodule Main where\n#if 1\n#error boom\n#endif\nmain = return ()\n";
+    let err = compile_err("Adr0068CppErr.hs", bad);
+    assert!(err.contains("boom"), "expected #error message, got: {err}");
+}
+
+#[test]
+fn adr0068_i2_block_comment_quote_and_unicode_space() {
+    let src = concat!(
+        "{- comment with \" unmatched quote\n",
+        "   and \\\" escaped quote -}\n",
+        "module Main where\n",
+        "f :: Int -> Int -> Int\n",
+        "f x y = x\u{00A0}+ y\n",
+        "main :: IO ()\n",
+        "main = print (f 40 2)\n",
+    );
+    assert_hs_runs("Adr0068Lex.hs", src, "42\n");
+}
+
+#[test]
+fn adr0068_i3_empty_export_sublist_tuple_con_and_sections() {
+    let m_src = "module M (Box(), mkBox, unBox) where\ndata Box a = Box a\nmkBox :: a -> Box a\nmkBox = Box\nunBox :: Box a -> a\nunBox (Box x) = x\n";
+    let main_src = concat!(
+        "module Main where\n",
+        "import M (Box(), mkBox, unBox)\n",
+        "main :: IO ()\n",
+        "main = do\n",
+        "  print (unBox (mkBox (10 :: Int)))\n",
+        "  print (zipWith (,) [1 :: Int, 2] [3 :: Int, 4])\n",
+        "  print ((1 :: Int, ) 2)\n",
+        "  print ((, 2 :: Int) 1)\n",
+        "  print ((1 :: Int, , 3 :: Int) 2)\n",
+    );
+    let mods = compile_files(&[("Main.hs", main_src), ("M.hs", m_src)])
+        .expect("compile empty sublist and tuple sections");
+    assert_e2e_wasm_and_native(&mods, "10\n[(1,3),(2,4)]\n(1,2)\n(1,2)\n(1,2,3)\n");
+}
+
+#[test]
+fn adr0068_i3_i4_bang_patterns_strictness_and_infix_bang() {
+    let src = r#"{-# LANGUAGE BangPatterns #-}
+module Main where
+import Control.Exception (catch, evaluate, SomeException)
+
+strictF :: Int -> Int
+strictF !x = 1
+
+lazyF :: Int -> Int
+lazyF x = 1
+
+(!) :: [Int] -> Int -> Int
+xs ! i = xs !! i
+
+main :: IO ()
+main = do
+  r1 <- catch (evaluate (strictF (error "bang"))) (\(_ :: SomeException) -> pure 10)
+  let r2 = lazyF (error "lazy")
+  r3 <- catch (let !z = error "letbang" in pure (1 :: Int)) (\(_ :: SomeException) -> pure 20)
+  let xs = [5, 6, 7 :: Int]
+  print (r1, r2, r3)
+  print (xs ! 1, xs!2)
+"#;
+    assert_hs_runs("Adr0068Bang.hs", src, "(10,1,20)\n(6,7)\n");
+}
+
+#[test]
+fn adr0068_i3_record_wildcards_and_puns() {
+    let src = r#"{-# LANGUAGE RecordWildCards, NamedFieldPuns #-}
+module Main where
+
+data R = R { a :: Int, b :: Int } deriving Show
+
+mkR :: Int -> Int -> R
+mkR a b = R {..}
+
+mkRPun :: Int -> R
+mkRPun a = R { a, b = 5 }
+
+sumR :: R -> Int
+sumR R {..} = a + b
+
+sumRPun :: R -> Int
+sumRPun R { a, b = x } = a + x
+
+main :: IO ()
+main = do
+  let r1 = mkR 10 32
+      r2 = mkRPun 7
+  print (sumR r1, sumRPun r2, r2)
+"#;
+    assert_hs_runs("Adr0068RecWild.hs", src, "(42,12,R {a = 7, b = 5})\n");
+}
+
+#[test]
+fn adr0068_i3_deriving_strategies_multiple_and_role_annotations() {
+    let src = r#"{-# LANGUAGE DerivingStrategies, RoleAnnotations #-}
+module Main where
+
+data Box a = Box a
+  deriving stock (Eq)
+  deriving stock (Show)
+
+type role Box representational
+
+main :: IO ()
+main = print (Box (42 :: Int) == Box 42, Box (1 :: Int))
+"#;
+    assert_hs_runs("Adr0068DerivingRole.hs", src, "(True,Box 1)\n");
+}
+
+#[test]
+fn adr0069_i1_base_library_modules_compile() {
     let src = r#"module Main where
+import Control.Applicative
+import Data.Semigroup
+import Data.Monoid
+import Data.Functor
+import Data.Functor.Identity
+import Data.Foldable (Foldable, toList)
+import Data.Traversable (Traversable, for)
+import Data.Bifunctor
+import Data.Either
+import Data.Tuple
+import Data.Function
+import Data.Ord
+import Data.Void
+import Data.Proxy
+import Data.Int
+import Data.Ix
+import Control.Arrow
+import Control.Monad.Fail
+import Control.Monad.IO.Class
+import Data.Coerce
+import System.IO
+import System.IO.Unsafe
+import Data.Kind
+import GHC.Stack
+
+newtype Age = Age Int deriving Show
+
+mkAge :: HasCallStack => Int -> Age
+mkAge = coerce
 
 main :: IO ()
-main = print (fmap (\r -> r + 1) (Just 3))
+main = do
+  let x :: Identity Int8
+      x = Identity 3
+      _ = Proxy :: Proxy Type
+      _ = swap (1 :: Int, 2 :: Int)
+      _ = bimap (+ 1) (+ 2) (Left 1 :: Either Int Int)
+      _ = (absurd :: Void -> Int)
+      _ = on (+) length "a" "bc"
+      _ = Down (1 :: Int)
+      _ = runIdentity x
+      _ = mkAge 5
+  liftIO (putStrLn (show (toList (Just (1 :: Int)))))
 "#;
-    assert_unknown("FmapMaybe.hs", src, "fmap");
+    check(&[("Main.hs", src)]).unwrap();
 }
 
 #[test]
-fn adr0049_i2_length_of_string_is_not_silently_zero() {
-    // `length "abc"` gave 0. Until the source base library lands, the lowering rejects it.
-    let src = r#"module Main where
+fn adr0069_i2_floating_ix_char_bits_exception_and_unsafe_io() {
+    let src = r#"{-# LANGUAGE OverloadedStrings #-}
+module Main where
+import Control.Exception (ErrorCall(..), SomeException, catch, toException, displayException)
+import Data.Bits (unsafeShiftR, complement)
+import Data.Char (isPrint, generalCategory, GeneralCategory(..))
+import qualified Data.IntSet as IS
+import qualified Data.Ix as Ix
+import Data.List (intercalate, sortBy)
+import Data.IORef (newIORef, atomicModifyIORef')
+import qualified Data.Set as S
+import qualified Data.Text as T
+import qualified Data.Text.Lazy as TL
+import Data.Word (byteSwap16)
+import GHC.Exts (IsList(..))
+import System.IO.Unsafe (unsafePerformIO)
 
 main :: IO ()
-main = putStrLn (show (length "abc"))
+main = do
+  print (round (sqrt 2.0 * 1000.0) :: Int, 2.0 ** 3.0 :: Double, sin 0.0 :: Double)
+  print (cos 0.0 :: Double, exp 0.0 :: Double, log 1.0 :: Double)
+  print (realToFrac (3 :: Int) :: Double)
+  print (Ix.range ((0 :: Int, 0 :: Int), (1, 1)))
+  print (Ix.index ((0 :: Int, 0 :: Int), (1, 1)) (1, 0))
+  print (isPrint 'a', isPrint '\n')
+  print (generalCategory 'a' == LowercaseLetter, generalCategory ':' == OtherPunctuation)
+  print (intercalate ("," :: String) ["a", "b", "c"], sortBy (\a b -> compare b a) [1 :: Int, 3, 2])
+  print (unsafeShiftR (32 :: Int) 2, complement (0 :: Int), byteSwap16 0x1234)
+  print (displayException (ErrorCall "boom"))
+  r <- catch (do _ <- return (toException (ErrorCall "x")); error "x") (\(_ :: SomeException) -> pure (42 :: Int))
+  print (r, unsafePerformIO (pure (42 :: Int)))
+  ref <- newIORef (10 :: Int)
+  old <- atomicModifyIORef' ref (\n -> (n + 5, n))
+  print (old, unsafePerformIO (pure (1 :: Int)))
+  print (S.toAscList (S.unions [S.singleton (2 :: Int), S.singleton 1]), IS.member 7 (IS.insert 7 IS.empty))
+  print (T.isInfixOf "bc" "abcd", TL.unpack (TL.cons 'x' (TL.pack "yz")))
+  print (toList (fromList [1 :: Int, 2, 3] :: [Int]) :: [Int])
 "#;
-    let err = compile_err("LenStr.hs", src);
-    assert!(err.contains("'length'"), "unexpected error: {err}");
-}
-
-#[test]
-fn adr0049_i2_user_module_imports_resolve() {
-    // One test, run in sequence: the harness keys its native link directory by
-    // process id and artifact size, so parallel tests with equal artifacts collide.
-    let qualified = r#"module Main where
-import qualified HsLib as L
-
-main :: IO ()
-main = print (L.runContainersMtl 15)
-"#;
-    let open = r#"module Main where
-import HsLib
-
-main :: IO ()
-main = print (runContainersMtl 15)
-"#;
-    for (name, main) in [("QMain.hs", qualified), ("OMain.hs", open)] {
-        let m_main = compile_source(Path::new(name), main, true).expect("compile main");
-        let m_lib = compile_source(Path::new("HsLib.hs"), HS_LIB, false).expect("compile lib");
-        assert_e2e_wasm_and_native(&[m_main, m_lib], "575\n");
-    }
-}
-
-#[test]
-fn adr0049_i2_unknown_name_writes_no_output() {
-    let dir = std::env::temp_dir().join(format!("mimoid-hs-adr0049-i2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("mkdir");
-    let src_path = dir.join("Main.hs");
-    std::fs::write(
-        &src_path,
-        "module Main where\nimport qualified Data.Map.Strict as M\n\nmain :: IO ()\nmain = print (M.noSuchFn 1)\n",
-    )
-    .expect("write source");
-    for (out_name, emit) in [("out.mcor", "mcor"), ("out.exe", "exe")] {
-        let out = dir.join(out_name);
-        let res = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
-            .arg(&src_path)
-            .arg("-o")
-            .arg(&out)
-            .args(["--emit", emit])
-            .output()
-            .expect("run mimoid-hs");
-        let stderr = String::from_utf8_lossy(&res.stderr);
-        assert!(!res.status.success(), "--emit {emit}: expected failure");
-        assert!(
-            stderr.contains("unknown function 'M.noSuchFn'"),
-            "--emit {emit}: unexpected stderr: {stderr}"
-        );
-        assert!(!out.exists(), "--emit {emit}: output was written");
-    }
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn adr0049_i4_reserved_prim_prefix_is_error() {
-    let src = r#"module Main where
-
-prim'refNew :: Int
-prim'refNew = 1
-
-main :: IO ()
-main = print prim'refNew
-"#;
-    let err = compile_err("Reserved.hs", src);
-    assert!(
-        err.contains("reserved name 'prim'refNew'"),
-        "unexpected error: {err}"
+    assert_hs_runs(
+        "Adr0069Lib.hs",
+        src,
+        "(1414,8.0,0.0)\n(1.0,1.0,0.0)\n3.0\n[(0,0),(0,1),(1,0),(1,1)]\n2\n(True,False)\n(True,True)\n(\"a,b,c\",[3,2,1])\n(8,-1,13330)\n\"boom\"\n(42,42)\n(10,1)\n([1,2],True)\n(True,\"xyz\")\n[1,2,3]\n",
     );
 }
 
 #[test]
-fn adr0049_i4_reserved_prim_prefix_in_local_binding_is_error() {
+fn adr0069_i3_deriving_enum_and_bounded() {
     let src = r#"module Main where
 
+data Color = Red | Green | Blue deriving (Eq, Show, Enum, Bounded)
+
 main :: IO ()
-main = print (f 1)
-  where
-    f prim'x = prim'x + 1
+main = do
+  print ([minBound .. maxBound] :: [Color])
+  print (map fromEnum [Red, Blue])
+  print (toEnum 1 :: Color)
 "#;
-    let err = compile_err("ReservedLocal.hs", src);
-    assert!(
-        err.contains("reserved name 'prim'x'"),
-        "unexpected error: {err}"
+    assert_hs_runs(
+        "Adr0069Enum.hs",
+        src,
+        "[Red,Green,Blue]\n[0,2]\nGreen\n",
+    );
+
+    assert_type_error(
+        "module Main where\ndata Bad = Bad Int deriving Enum\nmain = return ()\n",
+        "Enum",
+    );
+    assert_type_error(
+        "module Main where\ndata Bad = Bad Int deriving Bounded\nmain = return ()\n",
+        "Bounded",
     );
 }
 

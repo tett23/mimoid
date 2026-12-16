@@ -1,0 +1,22 @@
+-- Data.Ord (ADR 0069).
+module Data.Ord
+  ( Ordering (..)
+  , Ord (..)
+  , comparing
+  , Down (..)
+  ) where
+
+import Prelude (Ordering (..), Ord (..), Eq (..), Show (..), Bounded (..), Read (..))
+
+comparing :: Ord a => (b -> a) -> b -> b -> Ordering
+comparing p x y = compare (p x) (p y)
+
+newtype Down a = Down { getDown :: a }
+  deriving (Eq, Show)
+
+instance Ord a => Ord (Down a) where
+  compare (Down x) (Down y) = compare y x
+
+instance Bounded a => Bounded (Down a) where
+  minBound = Down maxBound
+  maxBound = Down minBound
