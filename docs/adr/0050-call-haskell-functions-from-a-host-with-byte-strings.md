@@ -1,6 +1,6 @@
 # ADR 0050: ホストから、バイト列を受け取りバイト列を返す Haskell の関数を呼ぶ
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
