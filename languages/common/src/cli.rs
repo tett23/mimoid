@@ -261,7 +261,9 @@ const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
 
 /// Run `f` on a thread with a [`COMPILE_STACK_BYTES`] stack. `libpeghs` parses, and the
 /// compiler lowers, on the stack of the calling thread, so the CLI runs on such a thread too.
-pub fn with_compile_stack<T: Send>(f: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
+pub fn with_compile_stack<T: Send>(
+    f: impl FnOnce() -> Result<T, String> + Send,
+) -> Result<T, String> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("mimoid-frontend".to_owned())

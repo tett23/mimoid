@@ -5,7 +5,9 @@ use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use std::path::Path;
 
-fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+fn compile_all(
+    inputs: &[(&str, &str)],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
     let paths: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
     compile_program(&FRONTEND, &paths)
 }

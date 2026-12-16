@@ -5,12 +5,22 @@ use std::path::Path;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--dump-cst") && args.iter().all(|a| a == "--dump-cst" || !a.starts_with('-')) {
-        let paths: Vec<&str> = args.iter().filter(|a| *a != "--dump-cst").map(String::as_str).collect();
+    if args.iter().any(|a| a == "--dump-cst")
+        && args
+            .iter()
+            .all(|a| a == "--dump-cst" || !a.starts_with('-'))
+    {
+        let paths: Vec<&str> = args
+            .iter()
+            .filter(|a| *a != "--dump-cst")
+            .map(String::as_str)
+            .collect();
         if !paths.is_empty() {
             for p in paths {
                 let path = Path::new(p);
-                match SourceText::read(path).and_then(|src| dump_cst_with_path(&src.text, Some(&src.path))) {
+                match SourceText::read(path)
+                    .and_then(|src| dump_cst_with_path(&src.text, Some(&src.path)))
+                {
                     Ok(cst) => {
                         println!("=== CST {p} ===");
                         print!("{cst}");

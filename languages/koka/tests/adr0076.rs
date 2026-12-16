@@ -72,18 +72,15 @@ fn adr0076_i5_unknown_or_duplicate_named_argument_fails() {
     let base = r#"fun render(a : string, b : () -> string, c : string = "def") : string
   a ++ ":" ++ c ++ ":" ++ b()
 "#;
-    let unknown = format!(
-        "{base}\nfun main()\n  println(render(\"hi\", unknown = \"x\") {{ \"a\" }})\n"
-    );
+    let unknown =
+        format!("{base}\nfun main()\n  println(render(\"hi\", unknown = \"x\") {{ \"a\" }})\n");
     let err1 = compile_program(&FRONTEND, &[(Path::new("main.kk"), &unknown)])
         .expect_err("unknown named argument must fail");
     assert!(
         err1.contains("no overload of `render`"),
         "expected no overload error, got: {err1}"
     );
-    let dup = format!(
-        "{base}\nfun main()\n  println(render(\"a\", a = \"b\") {{ \"c\" }})\n"
-    );
+    let dup = format!("{base}\nfun main()\n  println(render(\"a\", a = \"b\") {{ \"c\" }})\n");
     let err2 = compile_program(&FRONTEND, &[(Path::new("main.kk"), &dup)])
         .expect_err("duplicate/mismatched named argument must fail");
     assert!(

@@ -5,7 +5,9 @@ use mimoid_lang_common::cli::compile_program;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use std::path::Path;
 
-fn compile_all(inputs: &[(&str, &str)]) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+fn compile_all(
+    inputs: &[(&str, &str)],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
     let paths: Vec<(&Path, &str)> = inputs.iter().map(|(p, s)| (Path::new(*p), *s)).collect();
     compile_program(&FRONTEND, &paths)
 }
@@ -230,18 +232,12 @@ fn adr0080_i7_post_adr0060_grammar_gaps_parse() {
             "extern_access",
             "module M\nextern int private fcntl(int fd, int cmd, int arg)\n",
         ),
-        (
-            "nullable_type",
-            "module M\nlet f (x: 'T | null) = x\n",
-        ),
+        ("nullable_type", "module M\nlet f (x: 'T | null) = x\n"),
         (
             "typar_member_and_il_inline",
             "module M\nlet inline retype (x: 'T) : 'U = (# \"\" x: 'U #)\nlet f () = 'T.TryParse(\"1\")\n",
         ),
-        (
-            "dynamic_op_paren",
-            "module M\nlet f x k = x?(k)\n",
-        ),
+        ("dynamic_op_paren", "module M\nlet f x k = x?(k)\n"),
         (
             "inherit_with",
             "module M\ntype S() =\n    inherit Base() with\n        let mutable v = 0\n",

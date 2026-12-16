@@ -8,8 +8,7 @@ use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
 use std::path::Path;
 
 fn assert_prints(src: &str, expected: &str) {
-    let mods =
-        compile_program(&FRONTEND, &[(Path::new("main.kk"), src)]).expect("compile program");
+    let mods = compile_program(&FRONTEND, &[(Path::new("main.kk"), src)]).expect("compile program");
     assert_e2e_wasm_and_native(&mods, expected);
 }
 

@@ -114,7 +114,10 @@ fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
                 && !mname.is_empty()
             {
                 if let Some(prev) = cur_name.take() {
-                    chunks.push((prev, format!("namespace global\n{}\n", cur_lines.join("\n"))));
+                    chunks.push((
+                        prev,
+                        format!("namespace global\n{}\n", cur_lines.join("\n")),
+                    ));
                     cur_lines.clear();
                 }
                 cur_name = Some(mname.to_owned());
@@ -132,7 +135,10 @@ fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
             }
         }
         if let Some(prev) = cur_name.take() {
-            chunks.push((prev, format!("namespace global\n{}\n", cur_lines.join("\n"))));
+            chunks.push((
+                prev,
+                format!("namespace global\n{}\n", cur_lines.join("\n")),
+            ));
         }
         chunks
     })
@@ -140,7 +146,9 @@ fn fsharp_core_chunk_sources() -> &'static Vec<(String, String)> {
 
 type ParsedCoreChunk = Result<(CstNode, ModuleInterface), String>;
 
-fn parse_fsharp_core_chunk(name: &str) -> Result<Option<&'static (CstNode, ModuleInterface)>, String> {
+fn parse_fsharp_core_chunk(
+    name: &str,
+) -> Result<Option<&'static (CstNode, ModuleInterface)>, String> {
     static CACHE: OnceLock<BTreeMap<String, OnceLock<ParsedCoreChunk>>> = OnceLock::new();
     let map = CACHE.get_or_init(|| {
         fsharp_core_chunk_sources()
@@ -174,8 +182,8 @@ fn contains_ident(haystack: &str, word: &str) -> bool {
         let idx = start + pos;
         let end = idx + word.len();
         let before_ok = idx == 0 || !(hb[idx - 1].is_ascii_alphanumeric() || hb[idx - 1] == b'_');
-        let after_ok =
-            end == hb.len() || !(hb[end].is_ascii_alphanumeric() || hb[end] == b'_' || hb[end] == b'\'');
+        let after_ok = end == hb.len()
+            || !(hb[end].is_ascii_alphanumeric() || hb[end] == b'_' || hb[end] == b'\'');
         if before_ok && after_ok {
             return true;
         }
@@ -259,8 +267,7 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             | FrontendExpr::FloatLit(_)
             | FrontendExpr::UnitLit
             | FrontendExpr::Erased => {}
-            FrontendExpr::Let { value, body, .. }
-            | FrontendExpr::LetThunk { value, body, .. } => {
+            FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
                 stack.push(value);
                 stack.push(body);
             }
@@ -283,7 +290,11 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             | FrontendExpr::MakeCon { fields: args, .. }
             | FrontendExpr::BuiltinCall { args, .. }
             | FrontendExpr::Perform { args, .. } => stack.extend(args.iter()),
-            FrontendExpr::App { func, args, .. } | FrontendExpr::Closure { func, captures: args } => {
+            FrontendExpr::App { func, args, .. }
+            | FrontendExpr::Closure {
+                func,
+                captures: args,
+            } => {
                 out.push(func.clone());
                 stack.extend(args.iter());
             }
@@ -313,7 +324,11 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
                 stack.push(then_br);
                 stack.push(else_br);
             }
-            FrontendExpr::Handle { body, handlers, ret } => {
+            FrontendExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
                 stack.push(body);
                 for h in handlers {
                     stack.push(&h.body);
@@ -1250,8 +1265,8 @@ impl LowerCtx {
         }
         let type_private = is_private(td);
         let rhs = td.child_rule("TypeDefnRhs");
-        let is_extension = rhs
-            .is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
+        let is_extension =
+            rhs.is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
 
         let mut is_enum_or_union_or_record = false;
         if let Some(rhs) = rhs
@@ -1393,7 +1408,9 @@ impl LowerCtx {
             info.vtable_sym = Some(vsym);
             info.vtable_tag = Some(vtag);
             info.vtable_slots = slots;
-        } else if !is_extension && !is_enum_or_union_or_record && (has_primary_ctor || has_concrete_body)
+        } else if !is_extension
+            && !is_enum_or_union_or_record
+            && (has_primary_ctor || has_concrete_body)
         {
             let ctor_params = td
                 .child_rule("PrimaryCtor")
@@ -1478,9 +1495,10 @@ impl LowerCtx {
                     let qual_fn = format!("{tname}.{}", parsed.mname);
                     self.module_fns.insert(qual_fn);
                 }
-                if let Some(rty) = parsed.ret_type_name.or_else(|| {
-                    mb.child_rule("Block").and_then(infer_block_ret_type)
-                }) {
+                if let Some(rty) = parsed
+                    .ret_type_name
+                    .or_else(|| mb.child_rule("Block").and_then(infer_block_ret_type))
+                {
                     self.fn_ret_type.insert(fn_sym, rty);
                 }
             }
@@ -1583,8 +1601,8 @@ impl LowerCtx {
             return Ok(());
         };
         let rhs = td.child_rule("TypeDefnRhs");
-        let is_extension = rhs
-            .is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
+        let is_extension =
+            rhs.is_some_and(|r| r.child_rule("TypeBodyAt").is_none() && r.has_token("with"));
         let is_record = self.records.iter().any(|r| r.name == tname);
         let member_defns = collect_type_member_defns(td);
 
@@ -1904,7 +1922,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
         tail_fn: Box<
-            dyn FnOnce(&mut Self, &BTreeMap<String, Binding>, &BTreeSet<String>) -> Result<TypedExpr, String>
+            dyn FnOnce(
+                    &mut Self,
+                    &BTreeMap<String, Binding>,
+                    &BTreeSet<String>,
+                ) -> Result<TypedExpr, String>
                 + 'a,
         >,
     ) -> Result<TypedExpr, String> {
@@ -2332,10 +2354,7 @@ impl LowerCtx {
             let tail = self.lower_seq_items(rest, env, scope)?;
             let e = let_in(tmp, head.expr, tail.expr.clone());
             let _ = &tail;
-            return Ok(TypedExpr {
-                expr: e,
-                ..tail
-            });
+            return Ok(TypedExpr { expr: e, ..tail });
         }
 
         self.lower_seq_items(rest, env, scope)
@@ -2348,7 +2367,11 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         scope: &BTreeSet<String>,
         tail_fn: Box<
-            dyn FnOnce(&mut Self, &BTreeMap<String, Binding>, &BTreeSet<String>) -> Result<TypedExpr, String>
+            dyn FnOnce(
+                    &mut Self,
+                    &BTreeMap<String, Binding>,
+                    &BTreeSet<String>,
+                ) -> Result<TypedExpr, String>
                 + 'a,
         >,
     ) -> Result<TypedExpr, String> {
@@ -2442,7 +2465,11 @@ impl LowerCtx {
         mut env_after: BTreeMap<String, Binding>,
         mut scope_after: BTreeSet<String>,
         tail_fn: Box<
-            dyn FnOnce(&mut Self, &BTreeMap<String, Binding>, &BTreeSet<String>) -> Result<TypedExpr, String>
+            dyn FnOnce(
+                    &mut Self,
+                    &BTreeMap<String, Binding>,
+                    &BTreeSet<String>,
+                ) -> Result<TypedExpr, String>
                 + 'a,
         >,
     ) -> Result<TypedExpr, String> {
@@ -2541,7 +2568,8 @@ impl LowerCtx {
                             ..base
                         };
                         for (k, v) in p_env {
-                            env_after.insert(k.clone(), Binding::val(v.clone(), false, false, false));
+                            env_after
+                                .insert(k.clone(), Binding::val(v.clone(), false, false, false));
                         }
                         scope_after.extend(p_scope.iter().cloned());
                         let rest_refs: Vec<&CstNode> = rest_owned.iter().collect();
@@ -2780,8 +2808,7 @@ impl LowerCtx {
             _ => {
                 let zero_cmp = matches!(l.expr, FrontendExpr::IntLit(0))
                     || matches!(r.expr, FrontendExpr::IntLit(0));
-                if (l.is_string || r.is_string) && !zero_cmp && matches!(op, "=" | "<>" | "!=")
-                {
+                if (l.is_string || r.is_string) && !zero_cmp && matches!(op, "=" | "<>" | "!=") {
                     let eq_e = prim(PrimOp::StrEq, vec![l.expr, r.expr]);
                     return TypedExpr::scalar(if op == "=" {
                         eq_e
@@ -3137,8 +3164,12 @@ impl LowerCtx {
                     }
                     other_pat => {
                         let pv = self.fresh.fresh("_it");
-                        let body_e =
-                            self.lower_lambda_with_pats(&[(pv.clone(), other_pat)], body_ba, env, scope)?;
+                        let body_e = self.lower_lambda_with_pats(
+                            &[(pv.clone(), other_pat)],
+                            body_ba,
+                            env,
+                            scope,
+                        )?;
                         (pv, body_e)
                     }
                 };
@@ -3359,8 +3390,7 @@ impl LowerCtx {
             .child_rule("BlockAt")
             .map(|ba| ba.child_rules("SeqItem"))
             .unwrap_or_default();
-        let mut body =
-            self.lower_ce_items(&b_var, b_type.as_deref(), &items, &env2, &scope2)?;
+        let mut body = self.lower_ce_items(&b_var, b_type.as_deref(), &items, &env2, &scope2)?;
         if self.has_builder_member(b_type.as_deref(), "Delay") {
             let u = self.fresh.fresh("__unit");
             let clo = self.lift_closure(vec![u], body, &scope2);
@@ -3681,9 +3711,8 @@ impl LowerCtx {
                 let pv = self.fresh.fresh("_");
                 let mut scope2 = scope.clone();
                 scope2.insert(pv.clone());
-                let cont = self.lower_ce_bang_bindings(
-                    b_var, b_type, rest_bs, rest, in_block, env, &scope2,
-                )?;
+                let cont = self
+                    .lower_ce_bang_bindings(b_var, b_type, rest_bs, rest, in_block, env, &scope2)?;
                 self.lift_closure(vec![pv], cont, scope)
             }
             other => {
@@ -3896,7 +3925,10 @@ impl LowerCtx {
             return TypedExpr::string(if a.is_string {
                 a.expr
             } else if a.is_float {
-                prim(PrimOp::IntToStr, vec![prim(PrimOp::FloatToInt, vec![a.expr])])
+                prim(
+                    PrimOp::IntToStr,
+                    vec![prim(PrimOp::FloatToInt, vec![a.expr])],
+                )
             } else {
                 prim(PrimOp::IntToStr, vec![a.expr])
             });
@@ -5143,7 +5175,9 @@ impl LowerCtx {
             ("__mimoid_str_len", 1) => TypedExpr::scalar(prim(PrimOp::StrLen, vec![a(0)])),
             ("__mimoid_str_at", 2) => TypedExpr::scalar(prim(PrimOp::StrByteAt, vec![a(0), a(1)])),
             ("__mimoid_str_concat", 2) => TypedExpr::string(prim(PrimOp::Append, vec![a(0), a(1)])),
-            ("__mimoid_str_sub", 3) => TypedExpr::string(prim(PrimOp::StrSlice, vec![a(0), a(1), a(2)])),
+            ("__mimoid_str_sub", 3) => {
+                TypedExpr::string(prim(PrimOp::StrSlice, vec![a(0), a(1), a(2)]))
+            }
             ("__mimoid_str_eq", 2) => TypedExpr::scalar(prim(PrimOp::StrEq, vec![a(0), a(1)])),
             ("__mimoid_int_to_str", 1) => TypedExpr::string(prim(PrimOp::IntToStr, vec![a(0)])),
             ("__mimoid_char_to_int", 1) => TypedExpr::scalar(a(0)),
@@ -5186,7 +5220,8 @@ fn format_printf_args(args: &[TypedExpr]) -> FrontendExpr {
                 continue;
             }
             while i < bytes.len()
-                && (bytes[i].is_ascii_digit() || matches!(bytes[i], b'.' | b'-' | b'+' | b' ' | b'#'))
+                && (bytes[i].is_ascii_digit()
+                    || matches!(bytes[i], b'.' | b'-' | b'+' | b' ' | b'#'))
             {
                 i += 1;
             }
@@ -5205,7 +5240,10 @@ fn format_printf_args(args: &[TypedExpr]) -> FrontendExpr {
                         if arg.is_string {
                             arg.expr.clone()
                         } else if arg.is_float {
-                            prim(PrimOp::IntToStr, vec![prim(PrimOp::FloatToInt, vec![arg.expr.clone()])])
+                            prim(
+                                PrimOp::IntToStr,
+                                vec![prim(PrimOp::FloatToInt, vec![arg.expr.clone()])],
+                            )
                         } else {
                             prim(PrimOp::IntToStr, vec![arg.expr.clone()])
                         }
@@ -5293,7 +5331,10 @@ fn lower_const_text(raw: &str) -> Result<TypedExpr, String> {
         return Ok(TypedExpr::scalar(int(0)));
     }
     let neg = t.starts_with('-');
-    let body = t.strip_prefix('-').or_else(|| t.strip_prefix('+')).unwrap_or(t);
+    let body = t
+        .strip_prefix('-')
+        .or_else(|| t.strip_prefix('+'))
+        .unwrap_or(t);
     let clean: String = body
         .chars()
         .filter(|c| {
@@ -5468,10 +5509,7 @@ struct ParsedMemberHead<'a> {
     ret_type_name: Option<String>,
 }
 
-fn parse_member_binding_head<'a>(
-    mb: &'a CstNode,
-    is_static: bool,
-) -> Option<ParsedMemberHead<'a>> {
+fn parse_member_binding_head<'a>(mb: &'a CstNode, is_static: bool) -> Option<ParsedMemberHead<'a>> {
     let hp = mb.child_rule("HeadPattern")?;
     let p_typed = hp.find_first("PatternTyped")?;
     let ret_type_name = p_typed
@@ -5479,7 +5517,10 @@ fn parse_member_binding_head<'a>(
         .and_then(|twc| extract_named_type(&twc.collect_text()));
     let p_app = hp.find_first("PatternApp")?;
     let (raw_head, param_aps) = if let Some(ph) = p_app.child_rule("PatternHead") {
-        (ph.collect_text().trim().to_owned(), p_app.child_rules("AtomicPattern"))
+        (
+            ph.collect_text().trim().to_owned(),
+            p_app.child_rules("AtomicPattern"),
+        )
     } else {
         let ap = p_app.child_rule("AtomicPattern")?;
         (ap.collect_text().trim().to_owned(), Vec::new())
@@ -5558,8 +5599,20 @@ fn extract_named_type(raw: &str) -> Option<String> {
         || tr.contains("[]")
         || matches!(
             tr,
-            "int" | "float" | "double" | "float32" | "single" | "bool" | "string" | "char"
-                | "byte" | "int64" | "unit" | "obj" | "exn" | "array"
+            "int"
+                | "float"
+                | "double"
+                | "float32"
+                | "single"
+                | "bool"
+                | "string"
+                | "char"
+                | "byte"
+                | "int64"
+                | "unit"
+                | "obj"
+                | "exn"
+                | "array"
         )
         || tr.starts_with('\'')
     {
@@ -5638,7 +5691,9 @@ fn collect_fsi_public_names(decls: &[&CstNode]) -> BTreeSet<String> {
         {
             out.insert(tok.text.clone());
         } else if let Some(ext) = core.child_rule("ExternDecl")
-            && let Some(tok) = ext.child_rule("IdentTok").and_then(|n| find_first_token_kind(n, "IdentText"))
+            && let Some(tok) = ext
+                .child_rule("IdentTok")
+                .and_then(|n| find_first_token_kind(n, "IdentText"))
         {
             out.insert(tok.text.clone());
         } else if let Some((name, _, _)) = nested_module(d) {
@@ -5648,9 +5703,7 @@ fn collect_fsi_public_names(decls: &[&CstNode]) -> BTreeSet<String> {
     out
 }
 
-fn single_typed_param_pattern(
-    ap: &CstNode,
-) -> Option<(String, bool, bool, bool, Option<String>)> {
+fn single_typed_param_pattern(ap: &CstNode) -> Option<(String, bool, bool, bool, Option<String>)> {
     let p = ap.child_rule("Pattern")?;
     let ptup = p.find_first("PatternTuple")?;
     let ptyped = only_child_rule(ptup, "PatternTyped")?;

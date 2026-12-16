@@ -12,8 +12,8 @@ use super::tables::{
     tuple_ty, ty_to_constraint,
 };
 use super::{
-    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs,
-    split_op_expr_base, split_qualified,
+    ClauseArg, LowerCtx, OpTree, Resolved, clean_idr_name, extract_clause_lhs, split_op_expr_base,
+    split_qualified,
 };
 use mimoid_lang_common::names::{ModulePath, qualified_symbol};
 use mimoid_lang_common::peghs::CstNode;
@@ -94,7 +94,12 @@ enum Pending {
     },
 }
 
-type StrLitMeta = (usize, (usize, usize), u32, Vec<(Constraint, Option<String>)>);
+type StrLitMeta = (
+    usize,
+    (usize, usize),
+    u32,
+    Vec<(Constraint, Option<String>)>,
+);
 
 /// The state of checking one definition.
 struct Tc {
@@ -991,7 +996,10 @@ impl LowerCtx {
             for n in names.iter().filter(|n| {
                 n.public
                     && n.name == dot_name
-                    && !matches!(n.kind, mimoid_lang_common::names::NameKind::Constructor { .. })
+                    && !matches!(
+                        n.kind,
+                        mimoid_lang_common::names::NameKind::Constructor { .. }
+                    )
             }) {
                 if seen.insert(n.symbol.clone())
                     && let Some(fty) = t.fn_types.get(&n.symbol)
@@ -1018,7 +1026,10 @@ impl LowerCtx {
         let cands = self.postfix_fn_candidates(&tc.t, field);
         if cands.is_empty() {
             if last {
-                return Err(format!("{}:{}: cannot determine the type for `{field}`", pos.0, pos.1));
+                return Err(format!(
+                    "{}:{}: cannot determine the type for `{field}`",
+                    pos.0, pos.1
+                ));
             }
             return Ok(false);
         }
@@ -1081,21 +1092,16 @@ impl LowerCtx {
             let interfaces = tc.t.interfaces();
             let mut dicts = Vec::with_capacity(cs.len());
             for c in &cs {
-                dicts.push(self.tc_resolve(
-                    tc,
-                    &interfaces,
-                    c,
-                    None,
-                    pos,
-                    field,
-                    extra_givens,
-                )?);
+                dicts.push(self.tc_resolve(tc, &interfaces, c, None, pos, field, extra_givens)?);
             }
             tc.decided.push((key, Decision::PostfixFn { sym, dicts }));
             return Ok(true);
         }
         if last {
-            return Err(format!("{}:{}: cannot determine the type for `{field}`", pos.0, pos.1));
+            return Err(format!(
+                "{}:{}: cannot determine the type for `{field}`",
+                pos.0, pos.1
+            ));
         }
         Ok(false)
     }
@@ -1263,9 +1269,9 @@ impl LowerCtx {
                     Ty::Pi { name, dom, cod, .. } => {
                         let pn_opt = match arg {
                             ClauseArg::Node(n) if n.kind == "SimpleExpr" => simple_name(n),
-                            ClauseArg::Node(n) if n.kind == "SimplerExpr" => n
-                                .child_rule("Atom")
-                                .and_then(|a| a.child_rule("Name")),
+                            ClauseArg::Node(n) if n.kind == "SimplerExpr" => {
+                                n.child_rule("Atom").and_then(|a| a.child_rule("Name"))
+                            }
                             _ => None,
                         };
                         let cod = match (&name, pn_opt) {
@@ -1406,13 +1412,7 @@ impl LowerCtx {
         }
     }
 
-    fn tc_pat_op_tree(
-        &mut self,
-        tc: &mut Tc,
-        tree: &OpTree<'_>,
-        expected: &Ty,
-        env: &mut Env,
-    ) {
+    fn tc_pat_op_tree(&mut self, tc: &mut Tc, tree: &OpTree<'_>, expected: &Ty, env: &mut Env) {
         match tree {
             OpTree::Atom(n) => self.tc_pat(tc, n, expected, env),
             OpTree::BinOp {
@@ -2016,8 +2016,7 @@ impl LowerCtx {
                     self.tc_check(tc, vals[1], &ty, env)?;
                     return self.tc_apply_rest(tc, ty, &vals[2..], env);
                 }
-                if let Ok(Resolved::Ctor { sym, .. }) =
-                    self.resolve(nm, &raw, &BTreeMap::new())
+                if let Ok(Resolved::Ctor { sym, .. }) = self.resolve(nm, &raw, &BTreeMap::new())
                     && let Some(rname) = tc.t.record_ctors.get(&sym).cloned()
                     && let Some(r) = tc.t.records.get(&rname).cloned()
                 {
@@ -2457,9 +2456,7 @@ impl LowerCtx {
             && (tc.s.apply(l) == string()
                 || tc.s.apply(r) == string()
                 || (tc.is_str_meta(l) && tc.is_str_meta(r)));
-        if !is_str_append
-            && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new())
-        {
+        if !is_str_append && let Ok(resolved) = self.resolve(op_node, op, &BTreeMap::new()) {
             match resolved {
                 Resolved::Ctor { sym, .. } => {
                     if let Some(f) = tc.t.ctor_types.get(&sym).cloned() {
@@ -2728,9 +2725,7 @@ fn has_unevaluated_type(ty: &Ty) -> bool {
     match ty {
         Ty::Con(c) => c.starts_with("%fn:") || is_type_op(c),
         Ty::App(f, a) => {
-            matches!(f.spine().0, Ty::Var(_))
-                || has_unevaluated_type(f)
-                || has_unevaluated_type(a)
+            matches!(f.spine().0, Ty::Var(_)) || has_unevaluated_type(f) || has_unevaluated_type(a)
         }
         Ty::Pi { dom, cod, .. } => has_unevaluated_type(dom) || has_unevaluated_type(cod),
         _ => false,

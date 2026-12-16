@@ -1063,7 +1063,10 @@ fn adr0061_i3_implicit_selection_stops_at_the_depth_limit() {
 #[test]
 fn adr0061_i1_overloaded_function_value_argument_is_deferred() {
     assert_program_prints(
-        &[("main.kk", "fun main()\n  ['a', 'b'].map(string).join.println\n")],
+        &[(
+            "main.kk",
+            "fun main()\n  ['a', 'b'].map(string).join.println\n",
+        )],
         "ab\n",
     );
 }

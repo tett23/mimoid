@@ -1304,7 +1304,8 @@ main = print ans
 "#;
     assert_hs_runs("Adr0068Cpp.hs", src, "42\n");
 
-    let bad = "{-# LANGUAGE CPP #-}\nmodule Main where\n#if 1\n#error boom\n#endif\nmain = return ()\n";
+    let bad =
+        "{-# LANGUAGE CPP #-}\nmodule Main where\n#if 1\n#error boom\n#endif\nmain = return ()\n";
     let err = compile_err("Adr0068CppErr.hs", bad);
     assert!(err.contains("boom"), "expected #error message, got: {err}");
 }
@@ -1522,11 +1523,7 @@ main = do
   print (map fromEnum [Red, Blue])
   print (toEnum 1 :: Color)
 "#;
-    assert_hs_runs(
-        "Adr0069Enum.hs",
-        src,
-        "[Red,Green,Blue]\n[0,2]\nGreen\n",
-    );
+    assert_hs_runs("Adr0069Enum.hs", src, "[Red,Green,Blue]\n[0,2]\nGreen\n");
 
     assert_type_error(
         "module Main where\ndata Bad = Bad Int deriving Enum\nmain = return ()\n",

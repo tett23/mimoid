@@ -1286,7 +1286,10 @@ impl Lw<'_> {
 
     fn simple_atom(&mut self, se: &CstNode) -> R<E> {
         if se.child_rule("BangPat").is_some() {
-            return Err(format!("unexpected bang pattern in expression: '{}'", text(se)));
+            return Err(format!(
+                "unexpected bang pattern in expression: '{}'",
+                text(se)
+            ));
         }
         if let Some(lit) = se.child_rule("Literal") {
             return self.literal(lit);
@@ -1570,8 +1573,7 @@ impl Lw<'_> {
                     };
                     fields[idx] = Some(val);
                 }
-                if has_dots
-                    && let Some(wilds) = self.info.wild_records.get(&key(recs[0])).cloned()
+                if has_dots && let Some(wilds) = self.info.wild_records.get(&key(recs[0])).cloned()
                 {
                     for (f, occ) in wilds {
                         if let Some(idx) = ci.fields.iter().position(|x| *x == f) {

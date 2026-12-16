@@ -354,7 +354,11 @@ impl NameEnv {
     }
 
     #[must_use]
-    pub fn lookup_type_info(&self, path: &ModulePath, type_name: &str) -> Option<&TypeMemberExport> {
+    pub fn lookup_type_info(
+        &self,
+        path: &ModulePath,
+        type_name: &str,
+    ) -> Option<&TypeMemberExport> {
         self.modules.get(path)?.type_infos.get(type_name)
     }
 

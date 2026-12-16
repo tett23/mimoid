@@ -810,7 +810,14 @@ fn collect_functor_inst(
                     let arg_mod = target.child(&format!("__arg_{idx}"));
                     let mut arg_nested = BTreeSet::new();
                     nested_module_paths(&arg_mod, body, &mut arg_nested);
-                    collect_module(&arg_mod, body, input_index, &arg_nested, caller_aliases, out);
+                    collect_module(
+                        &arg_mod,
+                        body,
+                        input_index,
+                        &arg_nested,
+                        caller_aliases,
+                        out,
+                    );
                     inst_aliases.insert(pname.clone(), arg_mod);
                 } else if let Some((sub_c, sub_a)) = parse_functor_app(me) {
                     let sub_path =
@@ -840,8 +847,7 @@ fn collect_functor_inst(
         nested_module_paths(target, body, &mut inst_nested);
         collect_module(target, body, input_index, &inst_nested, &inst_aliases, out);
     } else if let Some((sub_c, sub_a)) = parse_functor_app(&def.body) {
-        let sub_path =
-            resolve_interface_module(&def.owner_module, &sub_c, nested, &inst_aliases);
+        let sub_path = resolve_interface_module(&def.owner_module, &sub_c, nested, &inst_aliases);
         if let Some(sub_def) = find_functor_def(&sub_path)
             && sub_a.len() >= sub_def.params.len()
         {
@@ -1577,11 +1583,7 @@ impl LowerCtx {
         }
     }
 
-    fn resolve_functor_ref(
-        &self,
-        decl: &CstNode,
-        callee: &[String],
-    ) -> Result<FunctorDef, String> {
+    fn resolve_functor_ref(&self, decl: &CstNode, callee: &[String]) -> Result<FunctorDef, String> {
         let mut cands = Vec::new();
         if let Some(ModRef::Input(p)) = self.resolve_module_ref(callee) {
             cands.push(p);
@@ -1632,7 +1634,13 @@ impl LowerCtx {
                     } else if let Some(body) = struct_of(me) {
                         let arg_name = format!("__arg_{idx}_{}", self.fresh.fresh(""));
                         let arg_path = target.child(&arg_name);
-                        self.lower_module_body_at(&arg_path, body, self.aliases.clone(), &[], false)?;
+                        self.lower_module_body_at(
+                            &arg_path,
+                            body,
+                            self.aliases.clone(),
+                            &[],
+                            false,
+                        )?;
                         arg_aliases.insert(pname.clone(), arg_path);
                     } else if let Some((sub_c, sub_a)) = parse_functor_app(me) {
                         let sub_def = self.resolve_functor_ref(node, &sub_c)?;
@@ -2164,9 +2172,10 @@ impl LowerCtx {
                     .env
                     .find_nested_module(&self.module_path, prefix)
                     .unwrap_or_else(|| ModulePath(prefix.to_vec()));
-                if let Some(alias) = self.env.lookup_public_kind(&prefix_mod, alias_name, |k| {
-                    matches!(k, NameKind::Module)
-                }) {
+                if let Some(alias) = self
+                    .env
+                    .lookup_public_kind(&prefix_mod, alias_name, |k| matches!(k, NameKind::Module))
+                {
                     let mut next = ModulePath::from_dotted(&alias.symbol).0;
                     next.extend(more.iter().cloned());
                     if next != cur {
@@ -2396,9 +2405,11 @@ impl LowerCtx {
                         let arg_v = self.fresh.fresh("_farg");
                         scope.insert(arg_v.clone());
                         pnames.push(arg_v.clone());
-                        let body_e = self.wrap_param_patterns(&pat_params, &env, &scope, |s, e2, s2| {
-                            s.lower_match_cases(&arg_v, mc, e2, s2).map(TypedExpr::scalar)
-                        })?;
+                        let body_e =
+                            self.wrap_param_patterns(&pat_params, &env, &scope, |s, e2, s2| {
+                                s.lower_match_cases(&arg_v, mc, e2, s2)
+                                    .map(TypedExpr::scalar)
+                            })?;
                         self.funcs.push(simple_fn(sym, true, pnames, body_e.expr));
                         continue;
                     }
@@ -2409,9 +2420,10 @@ impl LowerCtx {
                     let Some(se) = body_se else {
                         return Err(unsupported_declaration(b));
                     };
-                    let res = self.wrap_param_patterns(&pat_params, &env, &scope, |s, e2, s2| {
-                        s.lower_seq_expr(se, e2, s2)
-                    })?;
+                    let res =
+                        self.wrap_param_patterns(&pat_params, &env, &scope, |s, e2, s2| {
+                            s.lower_seq_expr(se, e2, s2)
+                        })?;
                     self.fn_ret_float.insert(sym.clone(), res.is_float);
                     self.funcs.push(simple_fn(sym, true, pnames, res.expr));
                 } else if let Some(se) = b.child_rule("SeqExpr") {
@@ -3773,13 +3785,7 @@ impl LowerCtx {
             } else {
                 let (b0, rhs0) = extra_pat_defs.remove(0);
                 if let Some(pat_n) = b0.child_rule("Pattern") {
-                    self.lower_pat_let_binding(
-                        pat_n,
-                        rhs0,
-                        body_seq,
-                        &env_after,
-                        &scope_after,
-                    )?
+                    self.lower_pat_let_binding(pat_n, rhs0, body_seq, &env_after, &scope_after)?
                 } else {
                     self.lower_seq_expr(body_seq, &env_after, &scope_after)?
                 }
@@ -3812,12 +3818,8 @@ impl LowerCtx {
                     simple_wraps.push((vn, rhs.expr));
                 }
             }
-            let tail = self.lower_pat_let_chain(
-                &pat_bindings,
-                body_seq,
-                &env_after,
-                &scope_after,
-            )?;
+            let tail =
+                self.lower_pat_let_chain(&pat_bindings, body_seq, &env_after, &scope_after)?;
             let wrapped = simple_wraps
                 .into_iter()
                 .rev()
@@ -3921,11 +3923,9 @@ impl LowerCtx {
             if let Some(idx_seq) = sd.child_rule("SeqExpr") {
                 if sd.child_rule("LC").is_some() {
                     let idxs = self.lower_bigarray_indices(idx_seq, env, scope)?;
-                    return Ok(TypedExpr::scalar(self.lower_bigarray_access(
-                        base.expr,
-                        idxs,
-                        None,
-                    )));
+                    return Ok(TypedExpr::scalar(
+                        self.lower_bigarray_access(base.expr, idxs, None),
+                    ));
                 }
                 let idx = self.lower_seq_expr(idx_seq, env, scope)?.expr;
                 return Ok(TypedExpr::scalar(prim(
@@ -4012,7 +4012,10 @@ impl LowerCtx {
                 let s = self.fresh.fresh("_as");
                 cur = let_in(
                     s,
-                    prim(PrimOp::ArraySet, vec![var(&arr_v), int(k as i64), ex.clone()]),
+                    prim(
+                        PrimOp::ArraySet,
+                        vec![var(&arr_v), int(k as i64), ex.clone()],
+                    ),
                     cur,
                 );
             }
@@ -4026,10 +4029,7 @@ impl LowerCtx {
         if let Some(val) = rhs {
             args.push(val);
         }
-        externs::lookup(prim_name).expect("bigarray access primitive")(
-            &mut self.fresh,
-            &args,
-        )
+        externs::lookup(prim_name).expect("bigarray access primitive")(&mut self.fresh, &args)
     }
 
     /// A simple expression, with `M.( e )`, `M.[ e ]`, `M.[| e |]` and `M.{ e }` lowered
@@ -4605,8 +4605,7 @@ impl LowerCtx {
                 .iter()
                 .rev()
                 .find(|rec| {
-                    rec.fields.len() == fpats.len()
-                        && fpats.keys().all(|k| rec.fields.contains(k))
+                    rec.fields.len() == fpats.len() && fpats.keys().all(|k| rec.fields.contains(k))
                 })
                 .or_else(|| {
                     self.records
@@ -4733,7 +4732,11 @@ impl LowerCtx {
         build: F,
     ) -> Result<TypedExpr, String>
     where
-        F: FnOnce(&mut Self, &BTreeMap<String, Binding>, &BTreeSet<String>) -> Result<TypedExpr, String>,
+        F: FnOnce(
+            &mut Self,
+            &BTreeMap<String, Binding>,
+            &BTreeSet<String>,
+        ) -> Result<TypedExpr, String>,
     {
         if pats.is_empty() {
             return build(self, env, scope);
@@ -5024,16 +5027,26 @@ fn parse_ocaml_int_lit(raw: &str) -> Result<i64, String> {
         }
         _ => (clean.as_str(), None),
     };
-    let (radix, body) = if let Some(rest) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+    let (radix, body) = if let Some(rest) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
         (16, rest)
-    } else if let Some(rest) = digits.strip_prefix("0o").or_else(|| digits.strip_prefix("0O")) {
+    } else if let Some(rest) = digits
+        .strip_prefix("0o")
+        .or_else(|| digits.strip_prefix("0O"))
+    {
         (8, rest)
-    } else if let Some(rest) = digits.strip_prefix("0b").or_else(|| digits.strip_prefix("0B")) {
+    } else if let Some(rest) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
         (2, rest)
     } else {
         (10, digits)
     };
-    let mag = u64::from_str_radix(body, radix).map_err(|e| format!("bad OCaml int '{raw}': {e}"))?;
+    let mag =
+        u64::from_str_radix(body, radix).map_err(|e| format!("bad OCaml int '{raw}': {e}"))?;
     let signed = if neg { mag.wrapping_neg() } else { mag } as i64;
     let val = if suffix == Some('l') {
         (signed as i32) as i64

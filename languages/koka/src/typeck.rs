@@ -387,8 +387,7 @@ fn param_ty(p: &ParamInfo, t: Ty) -> Ty {
 
 /// Whether a parameter of a function type is implicit (named, not optional or plain named).
 pub(crate) fn is_implicit(name: &Option<String>) -> bool {
-    name.as_deref()
-        .is_some_and(|n| !n.starts_with(['=', ':']))
+    name.as_deref().is_some_and(|n| !n.starts_with(['=', ':']))
 }
 
 /// Whether a parameter of a function type has a default value.
@@ -671,7 +670,10 @@ fn fun_type_params(fd: &CstNode) -> Vec<String> {
         .child_rule("SQuantifier")
         .map(tbinder_names)
         .unwrap_or_default();
-    if let Some(tp) = fd.child_rule("FunDef").and_then(|d| d.child_rule("TypeParams")) {
+    if let Some(tp) = fd
+        .child_rule("FunDef")
+        .and_then(|d| d.child_rule("TypeParams"))
+    {
         out.extend(tbinder_names(tp));
     }
     out
@@ -1211,15 +1213,13 @@ impl<'a> Checker<'a> {
                     let next = Ty::apps(instantiated, rest);
                     return self.expand_type_at(&next, depth + 1, normalize_unexpanded);
                 }
-                let head_ty = if normalize_unexpanded
-                    && !raw.starts_with('?')
-                    && !raw.starts_with("->")
-                {
-                    let base = raw.rsplit('/').next().unwrap_or(raw);
-                    Ty::Con(norm_type_con(base).to_owned())
-                } else {
-                    Ty::Con(raw.clone())
-                };
+                let head_ty =
+                    if normalize_unexpanded && !raw.starts_with('?') && !raw.starts_with("->") {
+                        let base = raw.rsplit('/').next().unwrap_or(raw);
+                        Ty::Con(norm_type_con(base).to_owned())
+                    } else {
+                        Ty::Con(raw.clone())
+                    };
                 let mut exp_args = Vec::with_capacity(args.len());
                 for &a in &args {
                     exp_args.push(self.expand_type_at(a, depth, normalize_unexpanded)?);
@@ -1418,7 +1418,12 @@ impl<'a> Checker<'a> {
                 let tys: Vec<Ty> = ps.into_iter().map(|(_, pt)| pt).collect();
                 if let Some(ps_node) = params_node {
                     let mut def_env = Env::new();
-                    for ((par, p), pt) in ps_node.child_rules("Parameter").into_iter().zip(&params).zip(&tys) {
+                    for ((par, p), pt) in ps_node
+                        .child_rules("Parameter")
+                        .into_iter()
+                        .zip(&params)
+                        .zip(&tys)
+                    {
                         if let Some(de) = par.find_first("DefaultExpr")
                             && let Some(e) = de.child_rule("Expr")
                         {
@@ -1747,9 +1752,13 @@ impl<'a> Checker<'a> {
                 self.unify_or_fail(&target, &ft);
                 r
             }
-            Found::Ctor(sym, t) => self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending),
+            Found::Ctor(sym, t) => {
+                self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
+            }
             Found::Other => Ty::Undetermined,
-            Found::Funcs(cands) => self.select_call((node, raw), &cands, &args, expected, env, pending),
+            Found::Funcs(cands) => {
+                self.select_call((node, raw), &cands, &args, expected, env, pending)
+            }
         }
     }
 
@@ -2046,9 +2055,7 @@ impl<'a> Checker<'a> {
                     };
                     if unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
                         fits.push((c, s, params, false));
-                    } else if params
-                        .iter()
-                        .all(|(n, _)| is_implicit(n) || is_optional(n))
+                    } else if params.iter().all(|(n, _)| is_implicit(n) || is_optional(n))
                         && unify(&mut s, &ret, want).is_ok()
                     {
                         fits.push((c, s, params, true));
@@ -2566,7 +2573,14 @@ impl<'a> Checker<'a> {
             let saved_q = std::mem::replace(&mut self.quiet, true);
             let saved_plans = self.plans.clone();
             let saved_s = self.s.clone();
-            self.select_call((op_node, "unsafe-assign/@index"), &unsafe_cands, &args, None, env, &mut Vec::new());
+            self.select_call(
+                (op_node, "unsafe-assign/@index"),
+                &unsafe_cands,
+                &args,
+                None,
+                env,
+                &mut Vec::new(),
+            );
             self.quiet = saved_q;
             if self.plans.contains_key(&key(op_node)) {
                 return;
@@ -2574,7 +2588,14 @@ impl<'a> Checker<'a> {
             self.plans = saved_plans;
             self.s = saved_s;
         }
-        self.call(op_node, "assign/@index", args.to_vec(), None, env, &mut Vec::new());
+        self.call(
+            op_node,
+            "assign/@index",
+            args.to_vec(),
+            None,
+            env,
+            &mut Vec::new(),
+        );
     }
 
     /// A binary operator: the builtin operation on `int`, `float64`, `bool` and `char` (and
@@ -3007,7 +3028,14 @@ impl<'a> Checker<'a> {
                     // A name whose every definition takes arguments is a function value;
                     // otherwise the lowering calls it with no arguments.
                     if !cands.iter().all(|c| takes_args(c) || c.in_env) {
-                        return self.select_call((ic, &raw), &cands, &[], exp, env, &mut Vec::new());
+                        return self.select_call(
+                            (ic, &raw),
+                            &cands,
+                            &[],
+                            exp,
+                            env,
+                            &mut Vec::new(),
+                        );
                     }
                     let want = exp.cloned().unwrap_or_else(|| self.s.fresh());
                     match self.function_value(ic, &raw, &want, env, 1) {

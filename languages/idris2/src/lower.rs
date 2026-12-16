@@ -643,10 +643,7 @@ impl LowerCtx {
 
     fn is_builtin_bool_ctor(&self, raw: &str) -> bool {
         matches!(raw, "True" | "False")
-            && !self
-                .known_ctors
-                .keys()
-                .any(|(_, cname)| cname == raw)
+            && !self.known_ctors.keys().any(|(_, cname)| cname == raw)
             && !self
                 .imports
                 .unqualified
@@ -4010,11 +4007,7 @@ fn unwrap_bracketed_infix<'n>(
             let OpTree::BinOp { op, lhs, rhs, .. } = split_op_expr_base(oeb, fixities)? else {
                 return None;
             };
-            return Some((
-                op,
-                op_tree_to_clause_arg(*lhs),
-                op_tree_to_clause_arg(*rhs),
-            ));
+            return Some((op, op_tree_to_clause_arg(*lhs), op_tree_to_clause_arg(*rhs)));
         }
         let ae = oeb.child_rule("AppExpr")?;
         if !ae.child_rules("ArgExpr").is_empty() {
@@ -4156,17 +4149,25 @@ fn clean_idr_name(nm: &CstNode) -> String {
 
 pub(super) fn parse_idr_int(s: &str) -> Result<i64, String> {
     let clean: String = s.trim().chars().filter(|ch| *ch != '_').collect();
-    let (radix, digits) = if let Some(d) = clean.strip_prefix("0x").or_else(|| clean.strip_prefix("0X")) {
+    let (radix, digits) = if let Some(d) = clean
+        .strip_prefix("0x")
+        .or_else(|| clean.strip_prefix("0X"))
+    {
         (16, d)
-    } else if let Some(d) = clean.strip_prefix("0o").or_else(|| clean.strip_prefix("0O")) {
+    } else if let Some(d) = clean
+        .strip_prefix("0o")
+        .or_else(|| clean.strip_prefix("0O"))
+    {
         (8, d)
-    } else if let Some(d) = clean.strip_prefix("0b").or_else(|| clean.strip_prefix("0B")) {
+    } else if let Some(d) = clean
+        .strip_prefix("0b")
+        .or_else(|| clean.strip_prefix("0B"))
+    {
         (2, d)
     } else {
         (10, clean.as_str())
     };
-    let v = u64::from_str_radix(digits, radix)
-        .map_err(|e| format!("bad Idris int '{s}': {e}"))?;
+    let v = u64::from_str_radix(digits, radix).map_err(|e| format!("bad Idris int '{s}': {e}"))?;
     Ok(v as i64)
 }
 

@@ -136,7 +136,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
-    ("System.IO.Unsafe", include_str!("../lib/System/IO/Unsafe.hs")),
+    (
+        "System.IO.Unsafe",
+        include_str!("../lib/System/IO/Unsafe.hs"),
+    ),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
 
@@ -192,8 +195,7 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
     for src in files {
         let root = parse_module_with_path(&src.text, Some(&src.path))
             .map_err(|e| with_source_path(&src.path, &e))?;
-        crate::lower::check_reserved_names(&root)
-            .map_err(|e| with_source_path(&src.path, &e))?;
+        crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()

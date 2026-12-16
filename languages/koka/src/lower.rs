@@ -1192,12 +1192,8 @@ impl LowerCtx {
             pvars.push(pv);
         }
         let body = self.lower_expr(e, &def_env, &def_scope)?;
-        self.funcs.push(simple_fn(
-            default_symbol(sym, p),
-            true,
-            pvars,
-            body.expr,
-        ));
+        self.funcs
+            .push(simple_fn(default_symbol(sym, p), true, pvars, body.expr));
         Ok(())
     }
 
@@ -1472,12 +1468,8 @@ impl LowerCtx {
                     let prep = self.prepare_koka_params(fd, &mut inner_env, &mut inner_scope)?;
                     let raw_pvars = prep.pvars;
                     let matches = prep.matches;
-                    let tmp_body = self.lower_body_with_params(
-                        fd,
-                        &matches,
-                        &inner_env,
-                        &inner_scope,
-                    )?;
+                    let tmp_body =
+                        self.lower_body_with_params(fd, &matches, &inner_env, &inner_scope)?;
                     let bound: BTreeSet<String> = raw_pvars.iter().cloned().collect();
                     let mut fvs = BTreeSet::new();
                     collect_free_vars(&tmp_body, &bound, &mut fvs);
@@ -1879,7 +1871,9 @@ impl LowerCtx {
         let mut scope2 = scope.clone();
         let prep = self.prepare_koka_params(lam, &mut env2, &mut scope2)?;
         let body = self.lower_body_with_params(lam, &prep.matches, &env2, &scope2)?;
-        Ok(TypedExpr::scalar(self.lift_closure(prep.pvars, body, scope)))
+        Ok(TypedExpr::scalar(
+            self.lift_closure(prep.pvars, body, scope),
+        ))
     }
 
     fn lower_basic_expr(
@@ -2137,7 +2131,10 @@ impl LowerCtx {
                     self.lower_atom(atom, env, scope)?
                 };
                 let idx = self.lower_expr(idx_e, env, scope)?;
-                if matches!(self.plans.get(&typeck::key(op_node)), Some(Plan::Call { .. })) {
+                if matches!(
+                    self.plans.get(&typeck::key(op_node)),
+                    Some(Plan::Call { .. })
+                ) {
                     return self.lower_koka_call(
                         op_node,
                         "assign/@index",
@@ -2392,8 +2389,7 @@ impl LowerCtx {
             }
             self.check_extern(node, &sym)?;
             let sym = self.maybe_tester_sym(&sym);
-            let built =
-                self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
+            let built = self.build_plan_call_args(node, &sym, &plan_args, args, env, true)?;
             let fallback_float = self.mod_fns.values().any(|(s, f)| *s == sym && *f);
             return Ok(typed_by(
                 Self::wrap_lets(built.lets, app(sym, built.out)),
@@ -2508,7 +2504,9 @@ impl LowerCtx {
                     for a in args {
                         match a {
                             Arg::Given(_) => eval_args.push(unit()),
-                            Arg::Implicit(iv) => eval_args.push(self.lower_implicit(node, iv, env)?),
+                            Arg::Implicit(iv) => {
+                                eval_args.push(self.lower_implicit(node, iv, env)?)
+                            }
                             Arg::Default(p) => {
                                 eval_args.push(app(default_symbol(sym, *p), eval_args.clone()))
                             }
@@ -2536,13 +2534,8 @@ impl LowerCtx {
                             call_args.push(var(&c));
                             caps.push(c);
                         }
-                        Arg::Default(_) => call_args.push(app(
-                            default_symbol(
-                                sym,
-                                call_args.len(),
-                            ),
-                            call_args.clone(),
-                        )),
+                        Arg::Default(_) => call_args
+                            .push(app(default_symbol(sym, call_args.len()), call_args.clone())),
                     }
                 }
                 let wrapper = self.fresh.fresh("_imp");
@@ -2773,20 +2766,20 @@ impl LowerCtx {
         })
     }
 
-fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> ArmFn {
-    Box::new(move |p_env, p_scope, fr| {
-        let mut cond = match extra {
-            Some(f) => f(p_env, p_scope, fr),
-            None => bool_lit(true),
-        };
-        for (tmp, lit_expr) in checks.into_iter().rev() {
-            let bound = p_env.get(&tmp).cloned().unwrap_or(tmp);
-            let eq = exact::cmp(fr, PrimOp::Eq, var(&bound), lit_expr);
-            cond = if_else(eq, cond, bool_lit(false));
-        }
-        cond
-    })
-}
+    fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> ArmFn {
+        Box::new(move |p_env, p_scope, fr| {
+            let mut cond = match extra {
+                Some(f) => f(p_env, p_scope, fr),
+                None => bool_lit(true),
+            };
+            for (tmp, lit_expr) in checks.into_iter().rev() {
+                let bound = p_env.get(&tmp).cloned().unwrap_or(tmp);
+                let eq = exact::cmp(fr, PrimOp::Eq, var(&bound), lit_expr);
+                cond = if_else(eq, cond, bool_lit(false));
+            }
+            cond
+        })
+    }
 
     fn lower_match_rules(
         &mut self,
@@ -2800,7 +2793,8 @@ fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> Ar
         let mut arms: Vec<PatArm<'static>> = Vec::new();
         for mr in rules {
             let mut big_guards = Vec::new();
-            let pat = self.lower_pattern_with(mr.child_rule("Pattern").unwrap(), &mut big_guards)?;
+            let pat =
+                self.lower_pattern_with(mr.child_rule("Pattern").unwrap(), &mut big_guards)?;
             let guards = mr.child_rule("Guards").unwrap();
             let bars = guards.child_rules("GuardBar");
             if bars.is_empty() {

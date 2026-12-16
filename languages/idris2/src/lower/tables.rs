@@ -234,7 +234,11 @@ pub(super) fn parse_run_elab_derive(red: &CstNode) -> Option<DeriveSpec> {
     }
     let mut ifaces = Vec::new();
     if args.len() >= 2
-        && let Some(last_list) = args.iter().skip(1).filter_map(|a| a.find_first("ListExpr")).next_back()
+        && let Some(last_list) = args
+            .iter()
+            .skip(1)
+            .filter_map(|a| a.find_first("ListExpr"))
+            .next_back()
     {
         for e in last_list.child_rules("Expr") {
             if let Some(nm) = e.find_first("Name") {
@@ -464,7 +468,10 @@ fn dec_typedef(s: &str) -> Option<TypeDef> {
         ModulePath(ns_s.split('.').map(ToOwned::to_owned).collect())
     };
     Some(TypeDef {
-        params: dec_list(params_s).into_iter().map(ToOwned::to_owned).collect(),
+        params: dec_list(params_s)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
         body: None,
         body_ty: Some(Ty::decode(ty_s)?),
         ns,
@@ -516,7 +523,10 @@ fn dec_record(s: &str) -> Option<RecordInfo> {
         fs.push(((*n).to_owned(), Ty::decode(t)?));
         ps.push((*sym).to_owned());
     }
-    let param_list: Vec<String> = dec_list(params).into_iter().map(ToOwned::to_owned).collect();
+    let param_list: Vec<String> = dec_list(params)
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
     let param_implicits: Vec<bool> = dec_list(imps).into_iter().map(|b| b == "1").collect();
     let field_metas: Vec<RecordFieldMeta> = dec_list(metas)
         .into_iter()
@@ -535,7 +545,10 @@ fn dec_record(s: &str) -> Option<RecordInfo> {
             },
         })
         .collect();
-    let erased_fields: Vec<String> = dec_list(erased).into_iter().map(ToOwned::to_owned).collect();
+    let erased_fields: Vec<String> = dec_list(erased)
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
     Some(RecordInfo {
         name: (*name).to_owned(),
         param_implicits,
@@ -647,7 +660,10 @@ fn dec_data(s: &str) -> Option<DataInfo> {
     }
     Some(DataInfo {
         name: (*name).to_owned(),
-        params: dec_list(params).into_iter().map(ToOwned::to_owned).collect(),
+        params: dec_list(params)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect(),
         ctors: cs,
     })
 }
@@ -1109,7 +1125,8 @@ impl LowerCtx {
                         .insert((m.clone(), name.to_owned()), sym.to_owned());
                 } else if let Some(name) = n.name.strip_prefix(TYPEDEF_PREFIX) {
                     if let Some(def) = dec_typedef(sym) {
-                        t.imported_type_defs.insert((m.clone(), name.to_owned()), def);
+                        t.imported_type_defs
+                            .insert((m.clone(), name.to_owned()), def);
                     }
                 } else if let Some(name) = n.name.strip_prefix(IFACE_PREFIX) {
                     if let Some(info) = dec_iface(sym) {
@@ -1299,7 +1316,11 @@ impl LowerCtx {
                     if let Some(inst) = t.instances.iter().find(|i| i.symbol == d.symbol) {
                         out.push((
                             ns.clone(),
-                            hidden(format!("{IMPL_PREFIX}{}", d.symbol), enc_instance(inst), true),
+                            hidden(
+                                format!("{IMPL_PREFIX}{}", d.symbol),
+                                enc_instance(inst),
+                                true,
+                            ),
                         ));
                     }
                 }
@@ -1312,10 +1333,7 @@ impl LowerCtx {
         let Some(body) = dd.child_rule("DataDeclBody") else {
             return;
         };
-        let Some(name) = body
-            .child_rule("DataTypeName")
-            .map(clean_idr_name)
-        else {
+        let Some(name) = body.child_rule("DataTypeName").map(clean_idr_name) else {
             return;
         };
         let qname = qualified_name(ns, &name);
@@ -1343,8 +1361,10 @@ impl LowerCtx {
                 if let Some((sym, tag, _)) = self.known_ctors.get(&(ns.clone(), cname.clone())) {
                     let sym = sym.clone();
                     let tag = *tag;
-                    t.ctor_types
-                        .insert(sym.clone(), FnType::plain(Ty::arrows(args.clone(), result.clone())));
+                    t.ctor_types.insert(
+                        sym.clone(),
+                        FnType::plain(Ty::arrows(args.clone(), result.clone())),
+                    );
                     ctors.push(DataCtorInfo {
                         name: cname,
                         sym,
@@ -1381,7 +1401,8 @@ impl LowerCtx {
                 }
                 for dcn in cd.child_rules("DataConstructorName") {
                     let cname = clean_idr_name(dcn);
-                    if let Some((sym, tag, _)) = self.known_ctors.get(&(ns.clone(), cname.clone())) {
+                    if let Some((sym, tag, _)) = self.known_ctors.get(&(ns.clone(), cname.clone()))
+                    {
                         let sym = sym.clone();
                         let tag = *tag;
                         t.ctor_types.insert(sym.clone(), fty.clone());
@@ -1437,13 +1458,7 @@ impl LowerCtx {
         for f in raw_fields {
             let fty = self.read_node_bound(f.te, t, 0, &bound);
             bound.insert(f.name.clone());
-            all_typed.push((
-                f.name.clone(),
-                f.implicit,
-                f.auto,
-                f.erased,
-                fty.clone(),
-            ));
+            all_typed.push((f.name.clone(), f.implicit, f.auto, f.erased, fty.clone()));
             if f.erased {
                 erased_fields.push(f.name);
             } else {
@@ -1476,7 +1491,8 @@ impl LowerCtx {
         let mut ctor_constraints = Vec::new();
         let mut ctor_ty = info.ty();
         for (fname, implicit, auto, erased, fty) in all_typed.into_iter().rev() {
-            if !erased && auto
+            if !erased
+                && auto
                 && let Some(c) = ty_to_constraint(&fty, t)
             {
                 ctor_constraints.push(c);
@@ -1667,10 +1683,11 @@ impl LowerCtx {
         let mut derived = Vec::new();
         for (ti, target_raw) in spec.targets.iter().enumerate() {
             let short = target_raw.rsplit('.').next().unwrap_or(target_raw);
-            let Some(qname) = self
-                .lookup_type(target_raw, t)
-                .or_else(|| (target_raw != short).then(|| self.lookup_type(short, t)).flatten())
-            else {
+            let Some(qname) = self.lookup_type(target_raw, t).or_else(|| {
+                (target_raw != short)
+                    .then(|| self.lookup_type(short, t))
+                    .flatten()
+            }) else {
                 return false;
             };
             let params: Vec<String> = if let Some(di) = t.data_defs.get(&qname) {
@@ -1706,8 +1723,14 @@ impl LowerCtx {
                 };
                 let context: Vec<Constraint> = if matches!(
                     short_i,
-                    "Eq" | "Ord" | "Show" | "Hashable" | "Pretty" | "PrettyVal" | "DecEq"
-                        | "Semigroup" | "Monoid"
+                    "Eq" | "Ord"
+                        | "Show"
+                        | "Hashable"
+                        | "Pretty"
+                        | "PrettyVal"
+                        | "DecEq"
+                        | "Semigroup"
+                        | "Monoid"
                 ) {
                     params
                         .iter()
@@ -1749,7 +1772,8 @@ impl LowerCtx {
         let f = || Ty::var("f");
         let m = || Ty::var("m");
         let has_ty = |t: &Tables, name: &str| {
-            t.types.keys().any(|(_, n)| n == name) || t.imported_types.keys().any(|(_, n)| n == name)
+            t.types.keys().any(|(_, n)| n == name)
+                || t.imported_types.keys().any(|(_, n)| n == name)
         };
         let has_iface = |t: &Tables, name: &str| {
             t.iface_names.keys().any(|(_, n)| n == name)
@@ -1758,7 +1782,11 @@ impl LowerCtx {
 
         type BuiltinTypeDef<'a> = (&'a str, Vec<&'a str>, Vec<(&'a str, Vec<Ty>)>);
         let builtin_types: Vec<BuiltinTypeDef<'_>> = vec![
-            ("Nat", vec![], vec![("Z", vec![]), ("S", vec![Ty::con("Nat")])]),
+            (
+                "Nat",
+                vec![],
+                vec![("Z", vec![]), ("S", vec![Ty::con("Nat")])],
+            ),
             ("Bool", vec![], vec![("False", vec![]), ("True", vec![])]),
             (
                 "Ordering",
@@ -1816,10 +1844,7 @@ impl LowerCtx {
             }
             t.types
                 .insert((ModulePath(Vec::new()), name.to_owned()), name.to_owned());
-            let res_ty = Ty::apps(
-                Ty::con(name),
-                params.iter().map(|p| Ty::var(p)).collect(),
-            );
+            let res_ty = Ty::apps(Ty::con(name), params.iter().map(|p| Ty::var(p)).collect());
             let mut c_infos = Vec::with_capacity(ctors.len());
             for (cname, arg_tys) in ctors {
                 let tag = self.ctors.get_or_register(cname, arg_tys.len());
@@ -1867,8 +1892,16 @@ impl LowerCtx {
                 vec![],
                 vec![],
                 vec![
-                    ("==", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Eq_eq")),
-                    ("/=", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Eq_ne")),
+                    (
+                        "==",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Eq_eq"),
+                    ),
+                    (
+                        "/=",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Eq_ne"),
+                    ),
                 ],
             ),
             (
@@ -1881,12 +1914,36 @@ impl LowerCtx {
                 }],
                 vec![
                     ("compare", Ty::arrows(vec![ty(), ty()], ord_t()), None),
-                    ("<", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Ord_lt")),
-                    (">", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Ord_gt")),
-                    ("<=", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Ord_le")),
-                    (">=", Ty::arrows(vec![ty(), ty()], bool_t()), Some("__bd_Ord_ge")),
-                    ("max", Ty::arrows(vec![ty(), ty()], ty()), Some("__bd_Ord_max")),
-                    ("min", Ty::arrows(vec![ty(), ty()], ty()), Some("__bd_Ord_min")),
+                    (
+                        "<",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Ord_lt"),
+                    ),
+                    (
+                        ">",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Ord_gt"),
+                    ),
+                    (
+                        "<=",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Ord_le"),
+                    ),
+                    (
+                        ">=",
+                        Ty::arrows(vec![ty(), ty()], bool_t()),
+                        Some("__bd_Ord_ge"),
+                    ),
+                    (
+                        "max",
+                        Ty::arrows(vec![ty(), ty()], ty()),
+                        Some("__bd_Ord_max"),
+                    ),
+                    (
+                        "min",
+                        Ty::arrows(vec![ty(), ty()], ty()),
+                        Some("__bd_Ord_min"),
+                    ),
                 ],
             ),
             (
@@ -2207,7 +2264,10 @@ impl LowerCtx {
             return Vec::new();
         };
         if ae.child_rule("ArgExpr").is_some() {
-            return self.read_constraint_bound(ae, t, bound).into_iter().collect();
+            return self
+                .read_constraint_bound(ae, t, bound)
+                .into_iter()
+                .collect();
         }
         if let Some(be) = ae
             .child_rule("SimpleExpr")
@@ -2516,13 +2576,7 @@ impl LowerCtx {
         )
     }
 
-    fn read_atom(
-        &mut self,
-        a: &CstNode,
-        t: &Tables,
-        depth: usize,
-        bound: &BTreeSet<String>,
-    ) -> Ty {
+    fn read_atom(&mut self, a: &CstNode, t: &Tables, depth: usize, bound: &BTreeSet<String>) -> Ty {
         if a.has_token("Type") {
             return Ty::con("Type");
         }
@@ -2549,7 +2603,10 @@ impl LowerCtx {
         if last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_') && !raw.contains('.') {
             return Ty::Var(raw);
         }
-        match self.lookup_type(&raw, t).or_else(|| self.lookup_iface(&raw, t)) {
+        match self
+            .lookup_type(&raw, t)
+            .or_else(|| self.lookup_iface(&raw, t))
+        {
             Some(q) => Ty::Con(q),
             None => Ty::Con(builtin_type_name(last)),
         }

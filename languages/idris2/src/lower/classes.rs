@@ -189,7 +189,11 @@ impl LowerCtx {
                         body: var(if x_on_lt { &y } else { &x }),
                     },
                 ];
-                let body = let_in(&cv, call_closure(cmp, vec![var(&x), var(&y)]), case_expr(var(&cv), alts, None));
+                let body = let_in(
+                    &cv,
+                    call_closure(cmp, vec![var(&x), var(&y)]),
+                    case_expr(var(&cv), alts, None),
+                );
                 (vec![d, x, y], body)
             }
             "__bd_Show_showPrec" => {
@@ -211,7 +215,10 @@ impl LowerCtx {
                 let l = layout(&t, "Monad").unwrap();
                 let bind = dict_field(var(&d), &l, 1, &mut self.fresh);
                 let id_lam = self.lift_closure(vec![y.clone()], var(&y), &BTreeSet::new());
-                (vec![d, x.clone()], call_closure(bind, vec![var(&x), id_lam]))
+                (
+                    vec![d, x.clone()],
+                    call_closure(bind, vec![var(&x), id_lam]),
+                )
             }
             _ => (vec![d, x, y], unit()),
         };
@@ -357,10 +364,7 @@ impl LowerCtx {
                                                 var(&rs),
                                                 prim(
                                                     PrimOp::Add,
-                                                    vec![
-                                                        var(&ix),
-                                                        mimoid_lang_common::ir::int(1),
-                                                    ],
+                                                    vec![var(&ix), mimoid_lang_common::ir::int(1)],
                                                 ),
                                                 var(&ll),
                                                 var(&rl),
@@ -383,8 +387,12 @@ impl LowerCtx {
                                 step,
                             ),
                         );
-                        self.funcs
-                            .push(simple_fn(cmp_loop, false, vec![ls, rs, ix, ll, rl], lbody));
+                        self.funcs.push(simple_fn(
+                            cmp_loop,
+                            false,
+                            vec![ls, rs, ix, ll, rl],
+                            lbody,
+                        ));
                     }
                     app(
                         cmp_loop,
@@ -500,12 +508,7 @@ impl LowerCtx {
         Some((v, info.iface.methods.get(index)?.1.clone()))
     }
 
-    fn lower_postfix_fn(
-        &mut self,
-        sym: &str,
-        dicts: &[Dict],
-        args: Vec<TypedExpr>,
-    ) -> TypedExpr {
+    fn lower_postfix_fn(&mut self, sym: &str, dicts: &[Dict], args: Vec<TypedExpr>) -> TypedExpr {
         let f = self.tables.fn_types.get(sym).cloned();
         let mask = f
             .as_ref()
@@ -516,7 +519,8 @@ impl LowerCtx {
             .map(|ft| result_ty(&ft.ty).clone())
             .unwrap_or(Ty::Undetermined);
         let ndicts = dicts.len();
-        let mut a_exprs: Vec<FrontendExpr> = dicts.iter().map(|d| self.lower_dict_expr(d)).collect();
+        let mut a_exprs: Vec<FrontendExpr> =
+            dicts.iter().map(|d| self.lower_dict_expr(d)).collect();
         a_exprs.extend(args.iter().map(|a| a.expr.clone()));
         let explicit_arity = if mask.is_empty() {
             args.len().max(1)

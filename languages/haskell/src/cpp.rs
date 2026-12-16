@@ -460,11 +460,7 @@ fn is_ident_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn expand_line_with_comments(
-    line: &str,
-    env: &CppEnv,
-    mut depth: usize,
-) -> (String, usize) {
+fn expand_line_with_comments(line: &str, env: &CppEnv, mut depth: usize) -> (String, usize) {
     let mut out = String::with_capacity(line.len());
     let mut i = 0;
     let bytes = line.as_bytes();
@@ -555,12 +551,7 @@ fn expand_line(s: &str, env: &CppEnv, in_if: bool) -> String {
     expand_tokens(s, env, in_if, &mut expanding)
 }
 
-fn expand_tokens(
-    s: &str,
-    env: &CppEnv,
-    in_if: bool,
-    expanding: &mut BTreeSet<String>,
-) -> String {
+fn expand_tokens(s: &str, env: &CppEnv, in_if: bool, expanding: &mut BTreeSet<String>) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
@@ -825,9 +816,7 @@ fn lex_if_tokens(s: &str) -> Result<Vec<IfTok>, String> {
                     i += 1;
                 }
                 out.push(IfTok::Int(val));
-            } else if bytes[i] == b'0'
-                && i + 1 < bytes.len()
-                && matches!(bytes[i + 1], b'0'..=b'7')
+            } else if bytes[i] == b'0' && i + 1 < bytes.len() && matches!(bytes[i + 1], b'0'..=b'7')
             {
                 while i < bytes.len() && matches!(bytes[i], b'0'..=b'7') {
                     i += 1;
@@ -1092,7 +1081,8 @@ mod tests {
 
     #[test]
     fn adr0068_i1_cpp_ignores_hash_inside_block_comment_and_string() {
-        let src = "{-# LANGUAGE CPP #-}\n{- comment\n#error ignored\n-}\ns = \"#if ignored\"\nx = 1\n";
+        let src =
+            "{-# LANGUAGE CPP #-}\n{- comment\n#error ignored\n-}\ns = \"#if ignored\"\nx = 1\n";
         let out = preprocess(src, None).unwrap();
         assert!(out.contains("x = 1"));
     }

@@ -1289,7 +1289,10 @@ impl Infer<'_> {
 
     fn simple_atom(&mut self, se: &CstNode) -> R<Ty> {
         if se.child_rule("BangPat").is_some() {
-            return Err(format!("unexpected bang pattern in expression: '{}'", text(se)));
+            return Err(format!(
+                "unexpected bang pattern in expression: '{}'",
+                text(se)
+            ));
         }
         if let Some(lit) = se.child_rule("Literal") {
             return self.literal(lit);
@@ -3611,10 +3614,10 @@ impl<'p> Infer<'p> {
             let Some(ucs) = self.scope.ctors.get(unq) else {
                 continue;
             };
-            if let Some(c) = qcs
-                .iter()
-                .find(|qc| ucs.iter().any(|uc| qc.name == uc.name && qc.module == uc.module))
-            {
+            if let Some(c) = qcs.iter().find(|qc| {
+                ucs.iter()
+                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
+            }) {
                 iface.ctors.insert(unq.to_owned(), c.clone());
             }
         }
@@ -3628,10 +3631,10 @@ impl<'p> Infer<'p> {
             let Some(uts) = self.scope.types.get(unq) else {
                 continue;
             };
-            let Some(t) = qts
-                .iter()
-                .find(|qt| uts.iter().any(|ut| type_entity_id(qt) == type_entity_id(ut)))
-            else {
+            let Some(t) = qts.iter().find(|qt| {
+                uts.iter()
+                    .any(|ut| type_entity_id(qt) == type_entity_id(ut))
+            }) else {
                 continue;
             };
             let all_subs = self.type_all_subs(t);
@@ -3732,7 +3735,9 @@ impl<'p> Infer<'p> {
                 for item in items {
                     let (n, subs) = match item {
                         ExportItemSpec::Module(target) => {
-                            self.reexport_module(&target, &own_types, &own_ctors, &subs_of, &mut iface)?;
+                            self.reexport_module(
+                                &target, &own_types, &own_ctors, &subs_of, &mut iface,
+                            )?;
                             continue;
                         }
                         ExportItemSpec::Entity(n, subs) => (n, subs),
