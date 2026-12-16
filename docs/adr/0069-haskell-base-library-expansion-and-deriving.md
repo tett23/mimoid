@@ -1,6 +1,6 @@
 # ADR 0069: Haskell ベースライブラリの拡充と Enum と Bounded の導出
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

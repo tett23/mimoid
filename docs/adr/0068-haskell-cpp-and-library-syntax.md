@@ -1,6 +1,6 @@
 # ADR 0068: Haskell の CPP 前処理とライブラリ構文の拡張
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
