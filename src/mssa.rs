@@ -1695,12 +1695,8 @@ fn insert_shared_dups(program: &mut SsaProgram) {
     loop {
         let mut changed = false;
         for f in &program.funcs {
-            let param_idx: BTreeMap<VReg, usize> = f
-                .params
-                .iter()
-                .enumerate()
-                .map(|(i, &r)| (r, i))
-                .collect();
+            let param_idx: BTreeMap<VReg, usize> =
+                f.params.iter().enumerate().map(|(i, &r)| (r, i)).collect();
             let cur = consumed.get(&f.name).cloned().unwrap_or_default();
             let mut next = cur.clone();
             for bb in &f.blocks {
@@ -6387,7 +6383,9 @@ pub fn insert_uniform_boxing(
             }
             match ty {
                 ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
-                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => stats.heap_ptr_vregs += 1,
+                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
+                    stats.heap_ptr_vregs += 1
+                }
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
