@@ -1,6 +1,6 @@
 # ADR 0088: F# の他言語依存ライブラリの差し替え基準と全言語共通の並列構文解析
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
