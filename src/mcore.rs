@@ -90,6 +90,9 @@ pub enum PrimOp {
     BytesLen,
     BytesGet,
     BytesSet,
+    ExactIsSmall,
+    ExactSmallVal,
+    ExactFromSmall,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

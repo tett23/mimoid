@@ -533,7 +533,7 @@ const xs = inst.exports.cons_99(nil);
 const dv = new DataView(inst.exports.memory.buffer);
 const tag = dv.getUint32(Number(xs) + 4, true);
 const head = dv.getBigInt64(Number(xs) + 16, true);
-if (tag !== 1 || head !== 99n) {{
+if (tag !== 1 || head !== 199n) {{
   throw new Error(`unexpected tag=${{tag}} head=${{head}}`);
 }}
 inst.exports.__mimoid_drop(xs);

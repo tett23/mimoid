@@ -1,6 +1,6 @@
 # ADR 0053: 型の分からない位置の値を一様な表現にして、整数をポインタと取り違えない
 
-Status: accepted-pending
+Status: superseded [{"part":"比較演算での箱出し、ExactInt の表現操作とリテラル表現、およびテスト設計の実装前調査による差し戻し条件","by":["docs/adr/0067-uniform-value-comparisons-and-exactint-ops.md"],"kind":"replace"}]
 
 ## 文脈
 

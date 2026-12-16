@@ -2895,6 +2895,10 @@ fn big_guard_fn(checks: Vec<(String, FrontendExpr)>, extra: Option<ArmFn>) -> Ar
             let te = lower_koka_literal(lit)?;
             return Ok(match &te.expr {
                 FrontendExpr::IntLit(n) => Pat::Int(*n),
+                FrontendExpr::BigIntLit { neg, words } => Pat::BigInt {
+                    neg: *neg,
+                    words: words.clone(),
+                },
                 FrontendExpr::BoolLit(b) => Pat::Bool(*b),
                 FrontendExpr::StrLit(s) => Pat::Str(s.clone()),
                 FrontendExpr::BigIntLit { .. } => {

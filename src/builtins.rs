@@ -23,7 +23,10 @@ impl ValType {
     /// Returns `true` if a constructor field of this type should be traced in `ptr_mask`.
     #[must_use]
     pub const fn trace_in_ptr_mask(self) -> bool {
-        matches!(self, Self::HeapPtr | Self::SmallInt | Self::HostOpaque)
+        matches!(
+            self,
+            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Unknown
+        )
     }
 }
 

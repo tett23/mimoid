@@ -1250,3 +1250,32 @@ fn adr0056_i7_permuting_non_entry_inputs_keeps_the_output() {
         assert_program_prints(&inputs, "13\n");
     }
 }
+
+#[test]
+fn adr0053_a2_long_list_and_map() {
+    assert_program_prints(
+        &[(
+            "Main.scala",
+            r#"object Main:
+  def assocFind[K, V](k: K, xs: List[(K, V)]): Option[V] = xs match
+    case Nil => None
+    case (k0, v) :: rest => if k == k0 then Some(v) else assocFind(k, rest)
+
+  def main(args: Array[String]): Unit =
+    val a: Long = 9223372036854775807L
+    val b: Long = (-9223372036854775807L) - 1L
+    val c: Long = (1L << 35) + 8L
+    val xs = a :: b :: c :: Nil
+    val m = ("a", a) :: ("b", b) :: ("c", c) :: Nil
+    xs match
+      case x0 :: x1 :: x2 :: _ =>
+        (assocFind("a", m), assocFind("b", m), assocFind("c", m)) match
+          case (Some(va), Some(vb), Some(vc)) =>
+            println(x0.toString + " " + x1.toString + " " + x2.toString + " " + va.toString + " " + vb.toString + " " + vc.toString)
+          case _ => println("bad")
+      case _ => println("bad")
+"#,
+        )],
+        "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
+    );
+}

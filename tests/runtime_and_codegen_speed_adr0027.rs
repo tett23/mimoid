@@ -1511,11 +1511,11 @@ const f3 = e.__mimoid_remaining_fuel();
 if (a2 !== a1) throw new Error('expected metered freelist reuse');
 if ((f0 - f1) !== (f2 - f3)) throw new Error('fuel mismatch between cold and reuse');
 
-// alloc_cookie rejects forged pointer without cookie
-const fake = a1 + 8;
-dv.setInt32(fake, 1, true);
-e.__mimoid_dup(BigInt(fake));
-if (dv.getInt32(fake, true) !== 1) throw new Error('forged pointer without cookie should be ignored');
+// Tagged immediate (even within heap address range) is ignored by __mimoid_dup
+const tagged = (BigInt(a1) << 1n) | 1n;
+dv.setInt32(a1, 1, true);
+e.__mimoid_dup(tagged);
+if (dv.getInt32(a1, true) !== 1) throw new Error('tagged immediate should be ignored by __mimoid_dup');
 
 // Exceeding heap_limit without dropping triggers ERR_HEAP_LIMIT (4)
 e.__mimoid_reset_heap();

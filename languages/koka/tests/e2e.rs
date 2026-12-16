@@ -1347,3 +1347,74 @@ fun main()
 "#;
     assert_program_prints(&[("main.kk", main)], "a=1,b=2\n");
 }
+
+#[test]
+fn adr0053_a2_int64_list_and_map() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            r#"import std/num/int64
+
+fun assoc-find(xs : list<(string, int64)>, k : string) : maybe<int64>
+  match xs
+    Nil -> Nothing
+    Cons((k0, v), rest) -> if k0 == k then Just(v) else assoc-find(rest, k)
+
+fun main()
+  val a = 9223372036854775807.int64
+  val b = (-9223372036854775807.int64) - 1.int64
+  val c = 34359738376.int64
+  val xs = [a, b, c]
+  val m = [("a", a), ("b", b), ("c", c)]
+  match xs
+    Cons(x0, Cons(x1, Cons(x2, Nil))) ->
+      println(x0.show ++ " " ++ x1.show ++ " " ++ x2.show)
+    _ -> println("bad")
+  match (assoc-find(m, "a"), assoc-find(m, "b"), assoc-find(m, "c"))
+    (Just(va), Just(vb), Just(vc)) ->
+      println(va.show ++ " " ++ vb.show ++ " " ++ vc.show)
+    _ -> println("bad")
+"#,
+        )],
+        "9223372036854775807 -9223372036854775808 34359738376\n9223372036854775807 -9223372036854775808 34359738376\n",
+    );
+}
+
+#[test]
+fn adr0067_i5_unknown_exact_int_ops() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            r#"type box<a>
+  Box(v : a)
+
+fun poly-id(x)
+  x
+
+fun check-val(x : int) : string
+  val y = match Box(poly-id(x))
+    Box(v) -> v
+  val m = match y
+    0 -> "z"
+    1 -> "one"
+    2 -> "two"
+    _ -> "other"
+  (y + 1).show ++ ":" ++ y.is-zero.show ++ ":" ++ y.is-odd.show ++ ":" ++ m
+
+fun main()
+  println(check-val(0))
+  println(check-val(1))
+  println(check-val(2))
+  println(check-val(-4611686018427387904))
+  println(check-val(4611686018427387904))
+  println(check-val(18446744073709551616))
+"#,
+        )],
+        "1:True:False:z\n\
+         2:False:True:one\n\
+         3:False:False:two\n\
+         -4611686018427387903:False:False:other\n\
+         4611686018427387905:False:False:other\n\
+         18446744073709551617:False:False:other\n",
+    );
+}
