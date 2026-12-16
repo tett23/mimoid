@@ -182,6 +182,7 @@ fn adr0053_i1_integers_across_uniform_positions() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
@@ -193,6 +194,7 @@ fn adr0053_i1_integers_across_uniform_positions() {
                 ret_type: FrontendValType::Unknown,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
@@ -204,6 +206,7 @@ fn adr0053_i1_integers_across_uniform_positions() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: fe_let(
                     "b",
@@ -312,6 +315,7 @@ fn adr0053_i1_integers_across_uniform_positions() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Var("c".to_owned())),
@@ -405,6 +409,7 @@ fn adr0053_i2_floats_across_uniform_positions() {
             ret_type: FrontendValType::Float64,
             constraints: Vec::new(),
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
             body: fe_let(
                 "b",
@@ -502,6 +507,7 @@ fn adr0053_i4_pure_scalar_float_has_no_boxing() {
             ],
             ret_type: mimoid::builtins::ValType::Scalar,
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: Purity::TotalPure,
@@ -560,6 +566,7 @@ fn adr0067_i1_comparisons_between_uniform_and_raw() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: fe_prim(
                     PrimOp::Eq,
@@ -577,6 +584,7 @@ fn adr0067_i1_comparisons_between_uniform_and_raw() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: fe_let(
                     "ux",
@@ -610,6 +618,7 @@ fn adr0067_i1_comparisons_between_uniform_and_raw() {
                 ret_type: FrontendValType::Unknown,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
@@ -621,6 +630,7 @@ fn adr0067_i1_comparisons_between_uniform_and_raw() {
                 ret_type: FrontendValType::Unknown,
                 constraints: Vec::new(),
                 erased_params: Default::default(),
+                unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
@@ -682,6 +692,7 @@ fn adr0067_i2_zero_field_ctor_eq_no_oob() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
             body: fe_let(
                 "a",
@@ -763,6 +774,7 @@ fn adr0067_i7_v1_v2_binary_compat() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
             body: fe_prim(
                 PrimOp::Add,
@@ -792,6 +804,7 @@ fn adr0067_i7_v1_v2_binary_compat() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: Default::default(),
+            unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
             body: fe_prim(
                 PrimOp::BitXor,

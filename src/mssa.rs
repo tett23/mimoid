@@ -1322,6 +1322,7 @@ fn outline_blackhole_closure(
         param_types,
         ret_type: expr_result_val_type(value),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: crate::mcore::infer_expr_purity(value),
@@ -2419,6 +2420,11 @@ fn lower_val_expr(
 
             b.cur_bb = join_bb;
             Ok(res_reg)
+        }
+        CoreExpr::RecordMake { .. } | CoreExpr::RecordGet { .. } | CoreExpr::RecordSet { .. } => {
+            Err(LowerError::new(
+                "unlowered record expression reached mSSA lowering",
+            ))
         }
     }
 }

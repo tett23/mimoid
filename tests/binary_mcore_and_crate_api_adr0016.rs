@@ -324,6 +324,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: vec!["Eq".to_owned()],
                 erased_params: erased,
+                unique_params: BTreeSet::new(),
                 assumes: vec![
                     ConstraintPred::GtZero("a".to_owned()),
                     ConstraintPred::GeZero("a".to_owned()),
@@ -339,6 +340,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: vec![],
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: vec![],
                 body,
             },
@@ -372,6 +374,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: vec![],
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: vec![],
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
@@ -389,6 +392,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: vec![],
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: vec![ConstraintPred::GtZero("a".to_owned())],
                 body: FrontendExpr::Assume {
                     pred: ConstraintPred::GtZero("a".to_owned()),
@@ -409,6 +413,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 ret_type: FrontendValType::Scalar,
                 constraints: vec![],
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: vec![],
                 body: FrontendExpr::Let {
                     name: "ignored".to_owned(),
@@ -589,6 +594,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
             ret_type: FrontendValType::Scalar,
             constraints: vec![],
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: vec![],
             body: FrontendExpr::Let {
                 name: "b".to_owned(),
@@ -842,6 +848,7 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
             ret_type: FrontendValType::Scalar,
             constraints: vec![],
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: vec![],
             body: build_force_chain_expr(4096),
         }],

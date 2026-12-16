@@ -120,6 +120,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
@@ -141,6 +142,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 ret_type: bytes_ty,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Var("b".to_owned()),
             },
@@ -162,6 +164,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 ret_type: bytes_ty,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
@@ -216,6 +219,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Let {
                     name: "n".to_owned(),

@@ -126,6 +126,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         ret_type: ValType::Unknown,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }
@@ -257,6 +258,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::If {
@@ -288,6 +290,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Handle {
                     body: Box::new(let_in(
@@ -332,6 +335,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 ret_type: ValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: prim(
                     PrimOp::Add,

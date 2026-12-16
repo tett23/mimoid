@@ -157,6 +157,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
         ret_type: FrontendValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
@@ -195,6 +196,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
             ret_type: FrontendValType::SmallInt,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Let {
                 name: "big".to_owned(),
@@ -248,6 +250,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
             ret_type: FrontendValType::SmallInt,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::BigIntLit {
                 neg: false,
@@ -326,6 +329,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::Prim {
@@ -356,6 +360,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Let {
                     name: "a".to_owned(),
@@ -397,6 +402,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Perform {
                     eff: Some("Host".to_owned()),
@@ -490,6 +496,7 @@ if (!trappedNegCost || inst.exports.__mimoid_last_error() !== 5) throw new Error
         ret_type: FrontendValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: FrontendExpr::Perform {
             eff: Some("Bad".to_owned()),
@@ -540,6 +547,7 @@ fn adr0018_i3_host_opaque_perceus_safety_and_roundtrip() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Let {
                 name: "h".to_owned(),
@@ -619,6 +627,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
@@ -644,6 +653,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
@@ -678,6 +688,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             ret_type: FrontendValType::HeapPtr,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::BuiltinCall {
                 name: "List.range".to_owned(),
@@ -754,6 +765,7 @@ fn adr0018_i5_library_modes_abi_and_value_exchange() {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Append,
@@ -771,6 +783,7 @@ fn adr0018_i5_library_modes_abi_and_value_exchange() {
                 ret_type: FrontendValType::HeapPtr,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
@@ -909,6 +922,7 @@ inst.exports.__mimoid_drop(xsOut);
             ret_type: FrontendValType::Scalar,
             constraints: Vec::new(),
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             assumes: Vec::new(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Mul,
@@ -985,6 +999,7 @@ int main(void) {{
                     ret_type: ValType::Scalar,
                     constraints: Vec::new(),
                     erased_params: BTreeSet::new(),
+                    unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
                     body: FrontendExpr::App {
                         func: "spin".to_owned(),
@@ -1003,6 +1018,7 @@ int main(void) {{
                     ret_type: FrontendValType::HostOpaque,
                     constraints: Vec::new(),
                     erased_params: BTreeSet::new(),
+                    unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
                     body: FrontendExpr::Perform {
                         eff: Some("Kv".to_owned()),
@@ -1021,6 +1037,7 @@ int main(void) {{
                     ret_type: FrontendValType::SmallInt,
                     constraints: Vec::new(),
                     erased_params: BTreeSet::new(),
+                    unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
                     body: FrontendExpr::Prim {
                         op: PrimOp::Add,
@@ -1148,6 +1165,7 @@ fn adr0018_i6_crate_api_zero_deps_and_embedding_options() {
         ret_type: ValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body: FrontendExpr::Var("x".to_owned()),
     }]);
@@ -1234,6 +1252,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                 ret_type: FrontendValType::SmallInt,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
@@ -1257,6 +1276,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                 ret_type: FrontendValType::Scalar,
                 constraints: Vec::new(),
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
                 body: FrontendExpr::Let {
                     name: "xs".to_owned(),

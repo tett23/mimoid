@@ -208,6 +208,18 @@ pub enum CoreExpr {
         catch_var: String,
         handler: Box<CoreExpr>,
     },
+    RecordMake {
+        fields: Vec<(String, CoreExpr)>,
+    },
+    RecordGet {
+        record: Box<CoreExpr>,
+        label: String,
+    },
+    RecordSet {
+        record: Box<CoreExpr>,
+        label: String,
+        value: Box<CoreExpr>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +253,7 @@ pub struct CoreFunc {
     pub param_types: Vec<ValType>,
     pub ret_type: ValType,
     pub erased_params: BTreeSet<usize>,
+    pub unique_params: BTreeSet<usize>,
     pub constraints: Vec<String>,
     pub assumes: Vec<ConstraintPred>,
     pub purity: Purity,
@@ -360,6 +373,7 @@ pub fn optimize_core_program_profiled(
             || lower_algebraic_effects(&mut program, &mut fresh, &mut stats),
         );
     }
+    lower_records(&mut program, &mut fresh);
     measure_slot_us(
         timings
             .as_deref_mut()
@@ -446,6 +460,16 @@ fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet<String>) {
             CoreExpr::TryCatch { body, handler, .. } => {
                 stack.push(body);
                 stack.push(handler);
+            }
+            CoreExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            CoreExpr::RecordGet { record, .. } => stack.push(record),
+            CoreExpr::RecordSet { record, value, .. } => {
+                stack.push(record);
+                stack.push(value);
             }
             CoreExpr::Prim { args, .. }
             | CoreExpr::App { args, .. }
@@ -602,6 +626,16 @@ fn collect_func_refs_iter<'a>(
             CoreExpr::TryCatch { body, handler, .. } => {
                 stack.push(body);
                 stack.push(handler);
+            }
+            CoreExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            CoreExpr::RecordGet { record, .. } => stack.push(record),
+            CoreExpr::RecordSet { record, value, .. } => {
+                stack.push(record);
+                stack.push(value);
             }
             CoreExpr::Prim { args, .. }
             | CoreExpr::BuiltinCall { args, .. }
@@ -796,6 +830,13 @@ fn infer_expr_purity_with_funcs(
                 acc.max(infer_expr_purity_with_funcs(f, ctx))
             })
         }
+        CoreExpr::RecordMake { fields } => fields.iter().fold(Purity::TotalPure, |acc, (_, f)| {
+            acc.max(infer_expr_purity_with_funcs(f, ctx))
+        }),
+        CoreExpr::RecordGet { record, .. } => infer_expr_purity_with_funcs(record, ctx),
+        CoreExpr::RecordSet { record, value, .. } => {
+            infer_expr_purity_with_funcs(record, ctx).max(infer_expr_purity_with_funcs(value, ctx))
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
@@ -989,26 +1030,53 @@ fn run_phase1_passes(
                 .as_deref_mut()
                 .map(|t| &mut t.erase_dependent_args_us),
             || {
+                let orig_sigs: BTreeMap<String, (Vec<String>, Vec<ValType>, ValType)> = program
+                    .funcs
+                    .iter()
+                    .filter(|f| erased_map.contains_key(&f.name))
+                    .map(|f| {
+                        (
+                            f.name.clone(),
+                            (f.params.clone(), f.param_types.clone(), f.ret_type),
+                        )
+                    })
+                    .collect();
+                let mut closure_wrappers: Vec<CoreFunc> = Vec::new();
                 for func in &mut program.funcs {
                     if let Some(erased) = erased_map.get(&func.name) {
                         let mut new_params = Vec::new();
                         let mut new_param_types = Vec::new();
+                        let mut old_to_new: Vec<Option<usize>> =
+                            Vec::with_capacity(func.params.len());
                         for (i, p) in func.params.iter().enumerate() {
                             if !erased.contains(&i) {
+                                old_to_new.push(Some(new_params.len()));
                                 new_params.push(p.clone());
                                 new_param_types.push(
                                     func.param_types.get(i).copied().unwrap_or(ValType::Unknown),
                                 );
+                            } else {
+                                old_to_new.push(None);
                             }
                         }
                         func.params = new_params;
                         func.param_types = new_param_types;
+                        func.unique_params = func
+                            .unique_params
+                            .iter()
+                            .filter_map(|&idx| old_to_new.get(idx).and_then(|m| *m))
+                            .collect();
+                        func.erased_params.clear();
                     }
                     func.body = strip_erased_call_args(
                         std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                         &erased_map,
+                        &orig_sigs,
+                        fresh,
+                        &mut closure_wrappers,
                     );
                 }
+                program.funcs.extend(closure_wrappers);
             },
         );
     }
@@ -1044,6 +1112,9 @@ fn run_phase1_passes(
 fn strip_erased_call_args(
     expr: CoreExpr,
     erased_map: &BTreeMap<String, BTreeSet<usize>>,
+    orig_sigs: &BTreeMap<String, (Vec<String>, Vec<ValType>, ValType)>,
+    fresh: &mut usize,
+    wrappers: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::App {
@@ -1068,6 +1139,74 @@ fn strip_erased_call_args(
                     args,
                     is_tail,
                 }
+            }
+        }
+        CoreExpr::Closure { func, captures } => {
+            if let Some(erased) = erased_map.get(&func) {
+                let cap_len = captures.len();
+                let filtered_captures: Vec<CoreExpr> = captures
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, c)| if erased.contains(&i) { None } else { Some(c) })
+                    .collect();
+                let has_uncaptured_erased = erased.iter().any(|&i| i >= cap_len);
+                if has_uncaptured_erased
+                    && let Some((orig_params, orig_ptypes, ret_type)) = orig_sigs.get(&func)
+                {
+                    let id = *fresh;
+                    *fresh += 1;
+                    let wrap_name = format!("__erased_clo_wrap_{func}_{id}");
+                    let mut wrap_params = Vec::new();
+                    let mut wrap_ptypes = Vec::new();
+                    let mut call_args = Vec::new();
+                    for (i, p) in orig_params.iter().enumerate() {
+                        let pty = orig_ptypes.get(i).copied().unwrap_or(ValType::Unknown);
+                        if i < cap_len {
+                            if !erased.contains(&i) {
+                                let wp = format!("__ewc_{id}_{i}_{p}");
+                                wrap_params.push(wp.clone());
+                                wrap_ptypes.push(pty);
+                                call_args.push(CoreExpr::Var(wp));
+                            }
+                        } else {
+                            let wp = format!("__ewa_{id}_{i}_{p}");
+                            wrap_params.push(wp.clone());
+                            wrap_ptypes.push(pty);
+                            if !erased.contains(&i) {
+                                call_args.push(CoreExpr::Var(wp));
+                            }
+                        }
+                    }
+                    let body = CoreExpr::App {
+                        func: func.clone(),
+                        args: call_args,
+                        is_tail: true,
+                    };
+                    let purity = infer_expr_purity(&body);
+                    wrappers.push(CoreFunc {
+                        name: wrap_name.clone(),
+                        is_pub: false,
+                        params: wrap_params,
+                        param_types: wrap_ptypes,
+                        ret_type: *ret_type,
+                        erased_params: BTreeSet::new(),
+                        unique_params: BTreeSet::new(),
+                        constraints: Vec::new(),
+                        assumes: Vec::new(),
+                        purity,
+                        body,
+                    });
+                    return CoreExpr::Closure {
+                        func: wrap_name,
+                        captures: filtered_captures,
+                    };
+                }
+                CoreExpr::Closure {
+                    func,
+                    captures: filtered_captures,
+                }
+            } else {
+                CoreExpr::Closure { func, captures }
             }
         }
         other => other,
@@ -1233,6 +1372,16 @@ fn program_has_effects(program: &CoreProgram) -> bool {
                 CoreExpr::TryCatch { body, handler, .. } => {
                     stack.push(body);
                     stack.push(handler);
+                }
+                CoreExpr::RecordMake { fields } => {
+                    for (_, v) in fields {
+                        stack.push(v);
+                    }
+                }
+                CoreExpr::RecordGet { record, .. } => stack.push(record),
+                CoreExpr::RecordSet { record, value, .. } => {
+                    stack.push(record);
+                    stack.push(value);
                 }
                 CoreExpr::Prim { args, .. }
                 | CoreExpr::App { args, .. }
@@ -3055,6 +3204,9 @@ fn lower_tail_resumptive_cross_fn(
         if !func.erased_params.is_empty() {
             func.erased_params = func.erased_params.iter().map(|i| i + ev_count).collect();
         }
+        if !func.unique_params.is_empty() {
+            func.unique_params = func.unique_params.iter().map(|i| i + ev_count).collect();
+        }
     }
 
     for func in &mut program.funcs {
@@ -3340,6 +3492,7 @@ fn lift_tr_evidence_closure(
         param_types,
         ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: infer_expr_purity(&body),
@@ -4333,6 +4486,7 @@ fn prepare_for_branch_dist(
                 param_types,
                 ret_type: ValType::Unknown,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&rbody),
@@ -4379,6 +4533,7 @@ fn prepare_for_branch_dist(
                 param_types,
                 ret_type: ValType::Unknown,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&h.body),
@@ -4437,6 +4592,7 @@ fn push_let_into_branch_expr(
             param_types,
             ret_type: ValType::Unknown,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: infer_expr_purity(&inner),
@@ -4848,6 +5004,7 @@ fn lower_general_handle_split(
         param_types: cont_param_types,
         ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: infer_expr_purity(&cont_final),
@@ -5295,6 +5452,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             param_types: vec![ValType::Unknown],
             ret_type: ValType::HeapPtr,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: Purity::TotalPure,
@@ -5354,6 +5512,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             param_types: vec![ValType::HeapPtr, ValType::HeapPtr],
             ret_type: ValType::HeapPtr,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: Purity::PartialPure,
@@ -5390,6 +5549,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             param_types: vec![ValType::HeapPtr, ValType::HeapPtr, ValType::Unknown],
             ret_type: ValType::HeapPtr,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: Purity::PartialPure,
@@ -5875,6 +6035,7 @@ fn bounce_transform_expr(
                 param_types,
                 ret_type: ValType::HeapPtr,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&loop_bounce),
@@ -5965,6 +6126,7 @@ fn bounce_transform_expr(
                 param_types: guard_param_types,
                 ret_type: ValType::HeapPtr,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&guard_body),
@@ -5997,6 +6159,7 @@ fn bounce_transform_expr(
                 param_types: cont_param_types,
                 ret_type: ValType::HeapPtr,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&cont_body),
@@ -6162,6 +6325,7 @@ fn bind_bounce(
         param_types,
         ret_type: ValType::HeapPtr,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: infer_expr_purity(&rhs_bounce),
@@ -6270,6 +6434,7 @@ fn lower_handle_on_bounce(
             param_types: rparam_types,
             ret_type: ValType::HeapPtr,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: Purity::PartialPure,
@@ -6397,6 +6562,7 @@ fn lower_handle_on_bounce(
             ValType::Unknown
         },
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: infer_expr_purity(&handle_body),
@@ -6648,6 +6814,18 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
             collect_free_vars(e, out);
         }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_free_vars(v, out);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            collect_free_vars(record, out);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            collect_free_vars(record, out);
+            collect_free_vars(value, out);
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
@@ -6803,6 +6981,18 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
             collect_app_targets(body, calls);
             collect_app_targets(handler, calls);
         }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_app_targets(v, calls);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            collect_app_targets(record, calls);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            collect_app_targets(record, calls);
+            collect_app_targets(value, calls);
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
@@ -6915,6 +7105,16 @@ fn collect_app_target_ids(
             CoreExpr::TryCatch { body, handler, .. } => {
                 stack.push(body);
                 stack.push(handler);
+            }
+            CoreExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            CoreExpr::RecordGet { record, .. } => stack.push(record),
+            CoreExpr::RecordSet { record, value, .. } => {
+                stack.push(record);
+                stack.push(value);
             }
             CoreExpr::Case {
                 scrutinee,
@@ -7039,6 +7239,16 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
         CoreExpr::Handle { .. } => 100,
         CoreExpr::While { cond, body } => 1 + expr_node_count(cond) + expr_node_count(body),
         CoreExpr::Throw(e) => 1 + expr_node_count(e),
+        CoreExpr::RecordMake { fields } => {
+            1 + fields
+                .iter()
+                .map(|(_, v)| expr_node_count(v))
+                .sum::<usize>()
+        }
+        CoreExpr::RecordGet { record, .. } => 1 + expr_node_count(record),
+        CoreExpr::RecordSet { record, value, .. } => {
+            1 + expr_node_count(record) + expr_node_count(value)
+        }
         CoreExpr::TryCatch { body, handler, .. } => {
             1 + expr_node_count(body) + expr_node_count(handler)
         }
@@ -7406,6 +7616,11 @@ fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
         | CoreExpr::Throw(e) => occurs_in_expr(target, e),
         CoreExpr::While { cond, body } => {
             occurs_in_expr(target, cond) || occurs_in_expr(target, body)
+        }
+        CoreExpr::RecordMake { fields } => fields.iter().any(|(_, v)| occurs_in_expr(target, v)),
+        CoreExpr::RecordGet { record, .. } => occurs_in_expr(target, record),
+        CoreExpr::RecordSet { record, value, .. } => {
+            occurs_in_expr(target, record) || occurs_in_expr(target, value)
         }
         CoreExpr::TryCatch {
             body,
@@ -7929,6 +8144,11 @@ fn contains_builtin_call(expr: &CoreExpr) -> bool {
         CoreExpr::TryCatch { body, handler, .. } => {
             contains_builtin_call(body) || contains_builtin_call(handler)
         }
+        CoreExpr::RecordMake { fields } => fields.iter().any(|(_, v)| contains_builtin_call(v)),
+        CoreExpr::RecordGet { record, .. } => contains_builtin_call(record),
+        CoreExpr::RecordSet { record, value, .. } => {
+            contains_builtin_call(record) || contains_builtin_call(value)
+        }
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             contains_builtin_call(value) || contains_builtin_call(body)
         }
@@ -8023,6 +8243,13 @@ fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
         CoreExpr::Throw(e) => count_var_uses(target, e),
         CoreExpr::While { cond, body } => {
             count_var_uses(target, cond) + count_var_uses(target, body)
+        }
+        CoreExpr::RecordMake { fields } => {
+            fields.iter().map(|(_, v)| count_var_uses(target, v)).sum()
+        }
+        CoreExpr::RecordGet { record, .. } => count_var_uses(target, record),
+        CoreExpr::RecordSet { record, value, .. } => {
+            count_var_uses(target, record) + count_var_uses(target, value)
         }
         CoreExpr::TryCatch {
             body,
@@ -9264,6 +9491,22 @@ where
             catch_var,
             handler: Box::new(f(*handler)),
         },
+        CoreExpr::RecordMake { fields } => CoreExpr::RecordMake {
+            fields: fields.into_iter().map(|(l, v)| (l, f(v))).collect(),
+        },
+        CoreExpr::RecordGet { record, label } => CoreExpr::RecordGet {
+            record: Box::new(f(*record)),
+            label,
+        },
+        CoreExpr::RecordSet {
+            record,
+            label,
+            value,
+        } => CoreExpr::RecordSet {
+            record: Box::new(f(*record)),
+            label,
+            value: Box::new(f(*value)),
+        },
         leaf => leaf,
     }
 }
@@ -9370,6 +9613,7 @@ fn rewrite_non_tail_recursion(
             param_types: cps_param_types,
             ret_type: func.ret_type,
             erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
             purity: func.purity,
@@ -9421,6 +9665,7 @@ fn rewrite_non_tail_recursion(
                 param_types: direct_param_types,
                 ret_type: func.ret_type,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: func.purity,
@@ -9492,6 +9737,7 @@ fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
         param_types: Vec::new(),
         ret_type: ValType::HeapPtr,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: Purity::TotalPure,
@@ -9513,6 +9759,7 @@ fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
         param_types: vec![ValType::Unknown],
         ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: Purity::TotalPure,
@@ -9660,6 +9907,18 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
             for a in args {
                 collect_referenced_funcs(a, out);
             }
+        }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_referenced_funcs(v, out);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            collect_referenced_funcs(record, out);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            collect_referenced_funcs(record, out);
+            collect_referenced_funcs(value, out);
         }
         CoreExpr::If {
             cond,
@@ -9971,6 +10230,7 @@ fn lift_joins_for_cps(
                 param_types: fn_param_types,
                 ret_type: ValType::Unknown,
                 erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
                 purity: infer_expr_purity(&lifted_body),
@@ -10546,6 +10806,7 @@ fn make_cps_cont(
         param_types,
         ret_type: ValType::Unknown,
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
         purity: infer_expr_purity(&cont_body),
@@ -10682,4 +10943,780 @@ fn split_first_cps_expr(
         }
         other => Err(other),
     }
+}
+
+fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
+    let mut labels = BTreeSet::new();
+    let mut needs_get = false;
+    let mut needs_set = false;
+    for func in &program.funcs {
+        collect_record_labels(&func.body, &mut labels, &mut needs_get, &mut needs_set);
+    }
+    if labels.is_empty() && !needs_get && !needs_set {
+        return;
+    }
+
+    let label_ids: BTreeMap<String, i64> = labels
+        .into_iter()
+        .enumerate()
+        .map(|(idx, lbl)| (lbl, idx as i64))
+        .collect();
+
+    for func in &mut program.funcs {
+        func.body = rewrite_bottom_up(
+            std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+            &mut |expr| match expr {
+                CoreExpr::RecordMake { fields } => {
+                    let mut dedup: BTreeMap<i64, CoreExpr> = BTreeMap::new();
+                    for (lbl, val) in fields {
+                        let lid = label_ids[&lbl];
+                        dedup.insert(lid, val);
+                    }
+                    let id = *fresh;
+                    *fresh += 1;
+                    let n = dedup.len();
+                    let arr_name = format!("__rec_arr_{id}");
+                    let mut bound_vals = Vec::with_capacity(n);
+                    for (slot, (lid, val)) in dedup.into_iter().enumerate() {
+                        let vname = format!("__rec_v_{id}_{slot}");
+                        bound_vals.push((lid, vname, val));
+                    }
+
+                    let mut body = CoreExpr::Var(arr_name.clone());
+                    for (slot, (lid, vname, _)) in bound_vals.iter().enumerate().rev() {
+                        let val_idx = (slot * 2 + 1) as i64;
+                        let key_idx = (slot * 2) as i64;
+                        body = CoreExpr::Let {
+                            name: "_".to_owned(),
+                            value: Box::new(CoreExpr::Prim {
+                                op: PrimOp::ArraySet,
+                                args: vec![
+                                    CoreExpr::Var(arr_name.clone()),
+                                    CoreExpr::IntLit(val_idx),
+                                    CoreExpr::Var(vname.clone()),
+                                ],
+                            }),
+                            body: Box::new(body),
+                            purity: Purity::MutOrHostEffect,
+                        };
+                        body = CoreExpr::Let {
+                            name: "_".to_owned(),
+                            value: Box::new(CoreExpr::Prim {
+                                op: PrimOp::ArraySet,
+                                args: vec![
+                                    CoreExpr::Var(arr_name.clone()),
+                                    CoreExpr::IntLit(key_idx),
+                                    CoreExpr::IntLit(*lid),
+                                ],
+                            }),
+                            body: Box::new(body),
+                            purity: Purity::MutOrHostEffect,
+                        };
+                    }
+                    body = CoreExpr::Let {
+                        name: arr_name,
+                        value: Box::new(CoreExpr::Prim {
+                            op: PrimOp::ArrayNew,
+                            args: vec![CoreExpr::IntLit((n * 2) as i64), CoreExpr::UnitLit],
+                        }),
+                        body: Box::new(body),
+                        purity: Purity::MutOrHostEffect,
+                    };
+                    for (_, vname, val) in bound_vals.into_iter().rev() {
+                        let purity = infer_expr_purity(&val);
+                        body = CoreExpr::Let {
+                            name: vname,
+                            value: Box::new(val),
+                            body: Box::new(body),
+                            purity,
+                        };
+                    }
+                    body
+                }
+                CoreExpr::RecordGet { record, label } => {
+                    let lid = label_ids[&label];
+                    CoreExpr::App {
+                        func: "__mimoid_record_get".to_owned(),
+                        args: vec![*record, CoreExpr::IntLit(lid)],
+                        is_tail: false,
+                    }
+                }
+                CoreExpr::RecordSet {
+                    record,
+                    label,
+                    value,
+                } => {
+                    let lid = label_ids[&label];
+                    CoreExpr::App {
+                        func: "__mimoid_record_set".to_owned(),
+                        args: vec![*record, CoreExpr::IntLit(lid), *value],
+                        is_tail: false,
+                    }
+                }
+                other => other,
+            },
+        );
+    }
+
+    if needs_get || needs_set {
+        let mut helpers = Vec::new();
+        if needs_get {
+            helpers.push(make_record_bsearch_fn());
+            helpers.push(make_record_get_fn());
+        }
+        if needs_set {
+            helpers.push(make_record_lower_bound_fn());
+            helpers.push(make_record_copy_fn());
+            helpers.push(make_record_set_fn());
+        }
+        program.funcs.extend(helpers);
+    }
+}
+
+fn collect_record_labels(
+    root: &CoreExpr,
+    labels: &mut BTreeSet<String>,
+    needs_get: &mut bool,
+    needs_set: &mut bool,
+) {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        match expr {
+            CoreExpr::RecordMake { fields } => {
+                for (l, v) in fields {
+                    labels.insert(l.clone());
+                    stack.push(v);
+                }
+            }
+            CoreExpr::RecordGet { record, label } => {
+                *needs_get = true;
+                labels.insert(label.clone());
+                stack.push(record);
+            }
+            CoreExpr::RecordSet {
+                record,
+                label,
+                value,
+            } => {
+                *needs_set = true;
+                labels.insert(label.clone());
+                stack.push(value);
+                stack.push(record);
+            }
+            CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+                stack.push(body);
+                stack.push(value);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                stack.push(body);
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Throw(e)
+            | CoreExpr::Assume { body: e, .. } => stack.push(e),
+            CoreExpr::Join { body, cont, .. }
+            | CoreExpr::While {
+                cond: body,
+                body: cont,
+            } => {
+                stack.push(cont);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(handler);
+                stack.push(body);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::App { args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::Jump { args, .. }
+            | CoreExpr::Perform { args, .. }
+            | CoreExpr::MakeCon { fields: args, .. }
+            | CoreExpr::Closure { captures: args, .. } => stack.extend(args),
+            CoreExpr::CallClosure { closure, args, .. } => {
+                stack.extend(args);
+                stack.push(closure);
+            }
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(else_br);
+                stack.push(then_br);
+                stack.push(cond);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+                for a in alts {
+                    stack.push(&a.body);
+                }
+                stack.push(scrutinee);
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                if let Some((_, rb)) = ret {
+                    stack.push(rb);
+                }
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased => {}
+        }
+    }
+}
+
+fn prim2(op: PrimOp, a: CoreExpr, b: CoreExpr) -> CoreExpr {
+    CoreExpr::Prim {
+        op,
+        args: vec![a, b],
+    }
+}
+
+fn prim3(op: PrimOp, a: CoreExpr, b: CoreExpr, c: CoreExpr) -> CoreExpr {
+    CoreExpr::Prim {
+        op,
+        args: vec![a, b, c],
+    }
+}
+
+fn make_record_helper(
+    name: &str,
+    params: Vec<&str>,
+    param_types: Vec<ValType>,
+    ret_type: ValType,
+    body: CoreExpr,
+) -> CoreFunc {
+    let purity = infer_expr_purity(&body);
+    CoreFunc {
+        name: name.to_owned(),
+        is_pub: false,
+        params: params.into_iter().map(str::to_owned).collect(),
+        param_types,
+        ret_type,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        purity,
+        body,
+    }
+}
+
+fn make_record_get_fn() -> CoreFunc {
+    let body = CoreExpr::App {
+        func: "__mimoid_record_bsearch".to_owned(),
+        args: vec![
+            CoreExpr::Var("rec".to_owned()),
+            CoreExpr::Var("label_id".to_owned()),
+            CoreExpr::IntLit(0),
+            prim2(
+                PrimOp::AShr,
+                CoreExpr::Prim {
+                    op: PrimOp::ArrayLen,
+                    args: vec![CoreExpr::Var("rec".to_owned())],
+                },
+                CoreExpr::IntLit(1),
+            ),
+        ],
+        is_tail: true,
+    };
+    make_record_helper(
+        "__mimoid_record_get",
+        vec!["rec", "label_id"],
+        vec![ValType::HeapPtr, ValType::Scalar],
+        ValType::Unknown,
+        body,
+    )
+}
+
+fn make_record_bsearch_fn() -> CoreFunc {
+    let mid_expr = prim2(
+        PrimOp::AShr,
+        prim2(
+            PrimOp::Add,
+            CoreExpr::Var("lo".to_owned()),
+            CoreExpr::Var("hi".to_owned()),
+        ),
+        CoreExpr::IntLit(1),
+    );
+    let k_expr = prim2(
+        PrimOp::ArrayGet,
+        CoreExpr::Var("rec".to_owned()),
+        prim2(
+            PrimOp::Mul,
+            CoreExpr::Var("mid".to_owned()),
+            CoreExpr::IntLit(2),
+        ),
+    );
+    let found_val = prim2(
+        PrimOp::ArrayGet,
+        CoreExpr::Var("rec".to_owned()),
+        prim2(
+            PrimOp::Add,
+            prim2(
+                PrimOp::Mul,
+                CoreExpr::Var("mid".to_owned()),
+                CoreExpr::IntLit(2),
+            ),
+            CoreExpr::IntLit(1),
+        ),
+    );
+    let search_branch = CoreExpr::If {
+        cond: Box::new(prim2(
+            PrimOp::Eq,
+            CoreExpr::Var("k".to_owned()),
+            CoreExpr::Var("label_id".to_owned()),
+        )),
+        then_br: Box::new(found_val),
+        else_br: Box::new(CoreExpr::If {
+            cond: Box::new(prim2(
+                PrimOp::Lt,
+                CoreExpr::Var("k".to_owned()),
+                CoreExpr::Var("label_id".to_owned()),
+            )),
+            then_br: Box::new(CoreExpr::App {
+                func: "__mimoid_record_bsearch".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var("label_id".to_owned()),
+                    prim2(
+                        PrimOp::Add,
+                        CoreExpr::Var("mid".to_owned()),
+                        CoreExpr::IntLit(1),
+                    ),
+                    CoreExpr::Var("hi".to_owned()),
+                ],
+                is_tail: true,
+            }),
+            else_br: Box::new(CoreExpr::App {
+                func: "__mimoid_record_bsearch".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var("label_id".to_owned()),
+                    CoreExpr::Var("lo".to_owned()),
+                    CoreExpr::Var("mid".to_owned()),
+                ],
+                is_tail: true,
+            }),
+        }),
+    };
+    let body = CoreExpr::If {
+        cond: Box::new(prim2(
+            PrimOp::Ge,
+            CoreExpr::Var("lo".to_owned()),
+            CoreExpr::Var("hi".to_owned()),
+        )),
+        then_br: Box::new(CoreExpr::Throw(Box::new(CoreExpr::StrLit(
+            "missing record field".to_owned(),
+        )))),
+        else_br: Box::new(CoreExpr::Let {
+            name: "mid".to_owned(),
+            value: Box::new(mid_expr),
+            purity: Purity::TotalPure,
+            body: Box::new(CoreExpr::Let {
+                name: "k".to_owned(),
+                value: Box::new(k_expr),
+                purity: Purity::TotalPure,
+                body: Box::new(search_branch),
+            }),
+        }),
+    };
+    make_record_helper(
+        "__mimoid_record_bsearch",
+        vec!["rec", "label_id", "lo", "hi"],
+        vec![
+            ValType::HeapPtr,
+            ValType::Scalar,
+            ValType::Scalar,
+            ValType::Scalar,
+        ],
+        ValType::Unknown,
+        body,
+    )
+}
+
+fn make_record_lower_bound_fn() -> CoreFunc {
+    let mid_expr = prim2(
+        PrimOp::AShr,
+        prim2(
+            PrimOp::Add,
+            CoreExpr::Var("lo".to_owned()),
+            CoreExpr::Var("hi".to_owned()),
+        ),
+        CoreExpr::IntLit(1),
+    );
+    let k_expr = prim2(
+        PrimOp::ArrayGet,
+        CoreExpr::Var("rec".to_owned()),
+        prim2(
+            PrimOp::Mul,
+            CoreExpr::Var("mid".to_owned()),
+            CoreExpr::IntLit(2),
+        ),
+    );
+    let body = CoreExpr::If {
+        cond: Box::new(prim2(
+            PrimOp::Ge,
+            CoreExpr::Var("lo".to_owned()),
+            CoreExpr::Var("hi".to_owned()),
+        )),
+        then_br: Box::new(CoreExpr::Var("lo".to_owned())),
+        else_br: Box::new(CoreExpr::Let {
+            name: "mid".to_owned(),
+            value: Box::new(mid_expr),
+            purity: Purity::TotalPure,
+            body: Box::new(CoreExpr::Let {
+                name: "k".to_owned(),
+                value: Box::new(k_expr),
+                purity: Purity::TotalPure,
+                body: Box::new(CoreExpr::If {
+                    cond: Box::new(prim2(
+                        PrimOp::Lt,
+                        CoreExpr::Var("k".to_owned()),
+                        CoreExpr::Var("label_id".to_owned()),
+                    )),
+                    then_br: Box::new(CoreExpr::App {
+                        func: "__mimoid_record_lower_bound".to_owned(),
+                        args: vec![
+                            CoreExpr::Var("rec".to_owned()),
+                            CoreExpr::Var("label_id".to_owned()),
+                            prim2(
+                                PrimOp::Add,
+                                CoreExpr::Var("mid".to_owned()),
+                                CoreExpr::IntLit(1),
+                            ),
+                            CoreExpr::Var("hi".to_owned()),
+                        ],
+                        is_tail: true,
+                    }),
+                    else_br: Box::new(CoreExpr::App {
+                        func: "__mimoid_record_lower_bound".to_owned(),
+                        args: vec![
+                            CoreExpr::Var("rec".to_owned()),
+                            CoreExpr::Var("label_id".to_owned()),
+                            CoreExpr::Var("lo".to_owned()),
+                            CoreExpr::Var("mid".to_owned()),
+                        ],
+                        is_tail: true,
+                    }),
+                }),
+            }),
+        }),
+    };
+    make_record_helper(
+        "__mimoid_record_lower_bound",
+        vec!["rec", "label_id", "lo", "hi"],
+        vec![
+            ValType::HeapPtr,
+            ValType::Scalar,
+            ValType::Scalar,
+            ValType::Scalar,
+        ],
+        ValType::Scalar,
+        body,
+    )
+}
+
+fn make_record_copy_fn() -> CoreFunc {
+    let body = CoreExpr::If {
+        cond: Box::new(prim2(
+            PrimOp::Le,
+            CoreExpr::Var("count".to_owned()),
+            CoreExpr::IntLit(0),
+        )),
+        then_br: Box::new(CoreExpr::UnitLit),
+        else_br: Box::new(CoreExpr::Let {
+            name: "_".to_owned(),
+            value: Box::new(prim3(
+                PrimOp::ArraySet,
+                CoreExpr::Var("dst".to_owned()),
+                CoreExpr::Var("dst_off".to_owned()),
+                prim2(
+                    PrimOp::ArrayGet,
+                    CoreExpr::Var("src".to_owned()),
+                    CoreExpr::Var("src_off".to_owned()),
+                ),
+            )),
+            purity: Purity::MutOrHostEffect,
+            body: Box::new(CoreExpr::App {
+                func: "__mimoid_record_copy".to_owned(),
+                args: vec![
+                    CoreExpr::Var("src".to_owned()),
+                    prim2(
+                        PrimOp::Add,
+                        CoreExpr::Var("src_off".to_owned()),
+                        CoreExpr::IntLit(1),
+                    ),
+                    CoreExpr::Var("dst".to_owned()),
+                    prim2(
+                        PrimOp::Add,
+                        CoreExpr::Var("dst_off".to_owned()),
+                        CoreExpr::IntLit(1),
+                    ),
+                    prim2(
+                        PrimOp::Sub,
+                        CoreExpr::Var("count".to_owned()),
+                        CoreExpr::IntLit(1),
+                    ),
+                ],
+                is_tail: true,
+            }),
+        }),
+    };
+    make_record_helper(
+        "__mimoid_record_copy",
+        vec!["src", "src_off", "dst", "dst_off", "count"],
+        vec![
+            ValType::HeapPtr,
+            ValType::Scalar,
+            ValType::HeapPtr,
+            ValType::Scalar,
+            ValType::Scalar,
+        ],
+        ValType::Unknown,
+        body,
+    )
+}
+
+fn make_record_set_fn() -> CoreFunc {
+    let pos2 = prim2(
+        PrimOp::Mul,
+        CoreExpr::Var("pos".to_owned()),
+        CoreExpr::IntLit(2),
+    );
+    let n2 = prim2(
+        PrimOp::Mul,
+        CoreExpr::Var("n".to_owned()),
+        CoreExpr::IntLit(2),
+    );
+    let n1_2 = prim2(
+        PrimOp::Mul,
+        prim2(
+            PrimOp::Add,
+            CoreExpr::Var("n".to_owned()),
+            CoreExpr::IntLit(1),
+        ),
+        CoreExpr::IntLit(2),
+    );
+
+    let update_branch = CoreExpr::Let {
+        name: "dst".to_owned(),
+        value: Box::new(prim2(PrimOp::ArrayNew, n2.clone(), CoreExpr::UnitLit)),
+        purity: Purity::MutOrHostEffect,
+        body: Box::new(CoreExpr::Let {
+            name: "_".to_owned(),
+            value: Box::new(CoreExpr::App {
+                func: "__mimoid_record_copy".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::IntLit(0),
+                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::IntLit(0),
+                    n2.clone(),
+                ],
+                is_tail: false,
+            }),
+            purity: Purity::MutOrHostEffect,
+            body: Box::new(CoreExpr::Let {
+                name: "_".to_owned(),
+                value: Box::new(prim3(
+                    PrimOp::ArraySet,
+                    CoreExpr::Var("dst".to_owned()),
+                    prim2(PrimOp::Add, pos2.clone(), CoreExpr::IntLit(1)),
+                    CoreExpr::Var("val".to_owned()),
+                )),
+                purity: Purity::MutOrHostEffect,
+                body: Box::new(CoreExpr::Var("dst".to_owned())),
+            }),
+        }),
+    };
+
+    let insert_mid_branch = CoreExpr::Let {
+        name: "dst".to_owned(),
+        value: Box::new(prim2(PrimOp::ArrayNew, n1_2.clone(), CoreExpr::UnitLit)),
+        purity: Purity::MutOrHostEffect,
+        body: Box::new(CoreExpr::Let {
+            name: "_".to_owned(),
+            value: Box::new(CoreExpr::App {
+                func: "__mimoid_record_copy".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::IntLit(0),
+                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::IntLit(0),
+                    pos2.clone(),
+                ],
+                is_tail: false,
+            }),
+            purity: Purity::MutOrHostEffect,
+            body: Box::new(CoreExpr::Let {
+                name: "_".to_owned(),
+                value: Box::new(prim3(
+                    PrimOp::ArraySet,
+                    CoreExpr::Var("dst".to_owned()),
+                    pos2.clone(),
+                    CoreExpr::Var("label_id".to_owned()),
+                )),
+                purity: Purity::MutOrHostEffect,
+                body: Box::new(CoreExpr::Let {
+                    name: "_".to_owned(),
+                    value: Box::new(prim3(
+                        PrimOp::ArraySet,
+                        CoreExpr::Var("dst".to_owned()),
+                        prim2(PrimOp::Add, pos2.clone(), CoreExpr::IntLit(1)),
+                        CoreExpr::Var("val".to_owned()),
+                    )),
+                    purity: Purity::MutOrHostEffect,
+                    body: Box::new(CoreExpr::Let {
+                        name: "_".to_owned(),
+                        value: Box::new(CoreExpr::App {
+                            func: "__mimoid_record_copy".to_owned(),
+                            args: vec![
+                                CoreExpr::Var("rec".to_owned()),
+                                pos2.clone(),
+                                CoreExpr::Var("dst".to_owned()),
+                                prim2(
+                                    PrimOp::Mul,
+                                    prim2(
+                                        PrimOp::Add,
+                                        CoreExpr::Var("pos".to_owned()),
+                                        CoreExpr::IntLit(1),
+                                    ),
+                                    CoreExpr::IntLit(2),
+                                ),
+                                prim2(
+                                    PrimOp::Mul,
+                                    prim2(
+                                        PrimOp::Sub,
+                                        CoreExpr::Var("n".to_owned()),
+                                        CoreExpr::Var("pos".to_owned()),
+                                    ),
+                                    CoreExpr::IntLit(2),
+                                ),
+                            ],
+                            is_tail: false,
+                        }),
+                        purity: Purity::MutOrHostEffect,
+                        body: Box::new(CoreExpr::Var("dst".to_owned())),
+                    }),
+                }),
+            }),
+        }),
+    };
+
+    let insert_end_branch = CoreExpr::Let {
+        name: "dst".to_owned(),
+        value: Box::new(prim2(PrimOp::ArrayNew, n1_2, CoreExpr::UnitLit)),
+        purity: Purity::MutOrHostEffect,
+        body: Box::new(CoreExpr::Let {
+            name: "_".to_owned(),
+            value: Box::new(CoreExpr::App {
+                func: "__mimoid_record_copy".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::IntLit(0),
+                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::IntLit(0),
+                    n2.clone(),
+                ],
+                is_tail: false,
+            }),
+            purity: Purity::MutOrHostEffect,
+            body: Box::new(CoreExpr::Let {
+                name: "_".to_owned(),
+                value: Box::new(prim3(
+                    PrimOp::ArraySet,
+                    CoreExpr::Var("dst".to_owned()),
+                    n2.clone(),
+                    CoreExpr::Var("label_id".to_owned()),
+                )),
+                purity: Purity::MutOrHostEffect,
+                body: Box::new(CoreExpr::Let {
+                    name: "_".to_owned(),
+                    value: Box::new(prim3(
+                        PrimOp::ArraySet,
+                        CoreExpr::Var("dst".to_owned()),
+                        prim2(PrimOp::Add, n2, CoreExpr::IntLit(1)),
+                        CoreExpr::Var("val".to_owned()),
+                    )),
+                    purity: Purity::MutOrHostEffect,
+                    body: Box::new(CoreExpr::Var("dst".to_owned())),
+                }),
+            }),
+        }),
+    };
+
+    let body = CoreExpr::Let {
+        name: "n".to_owned(),
+        value: Box::new(prim2(
+            PrimOp::AShr,
+            CoreExpr::Prim {
+                op: PrimOp::ArrayLen,
+                args: vec![CoreExpr::Var("rec".to_owned())],
+            },
+            CoreExpr::IntLit(1),
+        )),
+        purity: Purity::TotalPure,
+        body: Box::new(CoreExpr::Let {
+            name: "pos".to_owned(),
+            value: Box::new(CoreExpr::App {
+                func: "__mimoid_record_lower_bound".to_owned(),
+                args: vec![
+                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var("label_id".to_owned()),
+                    CoreExpr::IntLit(0),
+                    CoreExpr::Var("n".to_owned()),
+                ],
+                is_tail: false,
+            }),
+            purity: Purity::TotalPure,
+            body: Box::new(CoreExpr::If {
+                cond: Box::new(prim2(
+                    PrimOp::Lt,
+                    CoreExpr::Var("pos".to_owned()),
+                    CoreExpr::Var("n".to_owned()),
+                )),
+                then_br: Box::new(CoreExpr::If {
+                    cond: Box::new(prim2(
+                        PrimOp::Eq,
+                        prim2(PrimOp::ArrayGet, CoreExpr::Var("rec".to_owned()), pos2),
+                        CoreExpr::Var("label_id".to_owned()),
+                    )),
+                    then_br: Box::new(update_branch),
+                    else_br: Box::new(insert_mid_branch),
+                }),
+                else_br: Box::new(insert_end_branch),
+            }),
+        }),
+    };
+    make_record_helper(
+        "__mimoid_record_set",
+        vec!["rec", "label_id", "val"],
+        vec![ValType::HeapPtr, ValType::Scalar, ValType::Unknown],
+        ValType::HeapPtr,
+        body,
+    )
 }

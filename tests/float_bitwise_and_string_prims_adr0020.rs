@@ -165,6 +165,7 @@ fn fn_stub(
         ret_type,
         constraints: Vec::new(),
         erased_params: Default::default(),
+        unique_params: std::collections::BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }

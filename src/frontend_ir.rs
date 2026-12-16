@@ -1,6 +1,7 @@
 use crate::builtins::{BuiltinFnInfo, CtorInfo, ValType, default_builtins, default_ctors};
 use crate::mcore::{
-    CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, infer_expr_purity,
+    CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, collect_free_vars,
+    infer_expr_purity,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -16,11 +17,13 @@ pub const MCORE_BIN_FLAG_BIGINT_LITS: u16 = 0x0002;
 pub const MCORE_BIN_FLAG_LETREC: u16 = 0x0004;
 pub const MCORE_BIN_FLAG_EXT_V2: u16 = 0x0008;
 pub const MCORE_BIN_FLAG_MUT_EXC_V2: u16 = 0x0010;
+pub const MCORE_BIN_FLAG_UNIQUE_V2: u16 = 0x0020;
 pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS
     | MCORE_BIN_FLAG_BIGINT_LITS
     | MCORE_BIN_FLAG_LETREC
     | MCORE_BIN_FLAG_EXT_V2
-    | MCORE_BIN_FLAG_MUT_EXC_V2;
+    | MCORE_BIN_FLAG_MUT_EXC_V2
+    | MCORE_BIN_FLAG_UNIQUE_V2;
 pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
 pub const MAX_EXACT_INT_WORDS: usize = 64;
 
@@ -73,6 +76,7 @@ pub struct FrontendFunc {
     pub ret_type: FrontendValType,
     pub constraints: Vec<String>,
     pub erased_params: BTreeSet<usize>,
+    pub unique_params: BTreeSet<usize>,
     pub assumes: Vec<ConstraintPred>,
     pub body: FrontendExpr,
 }
@@ -206,6 +210,18 @@ pub enum FrontendExpr {
         catch_var: String,
         handler: Box<FrontendExpr>,
     },
+    RecordMake {
+        fields: Vec<(String, FrontendExpr)>,
+    },
+    RecordGet {
+        record: Box<FrontendExpr>,
+        label: String,
+    },
+    RecordSet {
+        record: Box<FrontendExpr>,
+        label: String,
+        value: Box<FrontendExpr>,
+    },
 }
 
 impl PartialEq for FrontendExpr {
@@ -321,6 +337,50 @@ impl PartialEq for FrontendExpr {
                     }
                     stack.push((h1, h2));
                     stack.push((b1, b2));
+                }
+                (Self::RecordMake { fields: f1 }, Self::RecordMake { fields: f2 }) => {
+                    if f1.len() != f2.len() {
+                        return false;
+                    }
+                    for ((l1, v1), (l2, v2)) in f1.iter().zip(f2.iter()).rev() {
+                        if l1 != l2 {
+                            return false;
+                        }
+                        stack.push((v1, v2));
+                    }
+                }
+                (
+                    Self::RecordGet {
+                        record: r1,
+                        label: l1,
+                    },
+                    Self::RecordGet {
+                        record: r2,
+                        label: l2,
+                    },
+                ) => {
+                    if l1 != l2 {
+                        return false;
+                    }
+                    stack.push((r1, r2));
+                }
+                (
+                    Self::RecordSet {
+                        record: r1,
+                        label: l1,
+                        value: v1,
+                    },
+                    Self::RecordSet {
+                        record: r2,
+                        label: l2,
+                        value: v2,
+                    },
+                ) => {
+                    if l1 != l2 {
+                        return false;
+                    }
+                    stack.push((v1, v2));
+                    stack.push((r1, r2));
                 }
                 (
                     Self::Join {
@@ -602,7 +662,8 @@ impl Drop for FrontendExpr {
                 FrontendExpr::Force(e)
                 | FrontendExpr::Resume(e)
                 | FrontendExpr::Throw(e)
-                | FrontendExpr::Assume { body: e, .. } => {
+                | FrontendExpr::Assume { body: e, .. }
+                | FrontendExpr::RecordGet { record: e, .. } => {
                     push_box(e, work);
                 }
                 FrontendExpr::While { cond: value, body }
@@ -610,9 +671,19 @@ impl Drop for FrontendExpr {
                     body: value,
                     handler: body,
                     ..
+                }
+                | FrontendExpr::RecordSet {
+                    record: value,
+                    value: body,
+                    ..
                 } => {
                     push_box(value, work);
                     push_box(body, work);
+                }
+                FrontendExpr::RecordMake { fields } => {
+                    for (_, v) in std::mem::take(fields) {
+                        work.push(v);
+                    }
                 }
                 FrontendExpr::Join { body, cont, .. } => {
                     push_box(body, work);
@@ -868,6 +939,25 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             catch_var: catch_var.clone(),
             handler: Box::new(core_expr_to_frontend(handler)),
         },
+        CoreExpr::RecordMake { fields } => FrontendExpr::RecordMake {
+            fields: fields
+                .iter()
+                .map(|(l, v)| (l.clone(), core_expr_to_frontend(v)))
+                .collect(),
+        },
+        CoreExpr::RecordGet { record, label } => FrontendExpr::RecordGet {
+            record: Box::new(core_expr_to_frontend(record)),
+            label: label.clone(),
+        },
+        CoreExpr::RecordSet {
+            record,
+            label,
+            value,
+        } => FrontendExpr::RecordSet {
+            record: Box::new(core_expr_to_frontend(record)),
+            label: label.clone(),
+            value: Box::new(core_expr_to_frontend(value)),
+        },
     }
 }
 
@@ -880,6 +970,7 @@ pub fn core_func_to_frontend(func: &CoreFunc) -> FrontendFunc {
         ret_type: func.ret_type,
         constraints: func.constraints.clone(),
         erased_params: func.erased_params.clone(),
+        unique_params: func.unique_params.clone(),
         assumes: func.assumes.clone(),
         body: core_expr_to_frontend(&func.body),
     }
@@ -930,6 +1021,20 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
     let mut funcs = Vec::with_capacity(module.funcs.len());
     for f in &module.funcs {
         let body = lower_frontend_expr(&f.body, &builtins)?;
+        if !f.erased_params.is_empty() {
+            let mut fv = BTreeSet::new();
+            collect_free_vars(&body, &mut fv);
+            for &idx in &f.erased_params {
+                if let Some(param_name) = f.params.get(idx)
+                    && fv.contains(param_name)
+                {
+                    return Err(LowerError::new(format!(
+                        "func '{}' erased parameter '{}' (index {}) is referenced in body",
+                        f.name, param_name, idx
+                    )));
+                }
+            }
+        }
         let purity = infer_expr_purity(&body);
         funcs.push(CoreFunc {
             name: f.name.clone(),
@@ -938,6 +1043,7 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
             param_types: f.param_types.clone(),
             ret_type: f.ret_type,
             erased_params: f.erased_params.clone(),
+            unique_params: f.unique_params.clone(),
             constraints: f.constraints.clone(),
             assumes: f.assumes.clone(),
             purity,
@@ -1180,6 +1286,26 @@ fn lower_frontend_expr(
             catch_var: catch_var.clone(),
             handler: Box::new(lower_frontend_expr(handler, builtins)?),
         }),
+        FrontendExpr::RecordMake { fields } => {
+            let mut out_fields = Vec::with_capacity(fields.len());
+            for (l, v) in fields {
+                out_fields.push((l.clone(), lower_frontend_expr(v, builtins)?));
+            }
+            Ok(CoreExpr::RecordMake { fields: out_fields })
+        }
+        FrontendExpr::RecordGet { record, label } => Ok(CoreExpr::RecordGet {
+            record: Box::new(lower_frontend_expr(record, builtins)?),
+            label: label.clone(),
+        }),
+        FrontendExpr::RecordSet {
+            record,
+            label,
+            value,
+        } => Ok(CoreExpr::RecordSet {
+            record: Box::new(lower_frontend_expr(record, builtins)?),
+            label: label.clone(),
+            value: Box::new(lower_frontend_expr(value, builtins)?),
+        }),
     }
 }
 
@@ -1256,6 +1382,16 @@ impl FrontendCoreModule {
                     ));
                 }
             }
+            for &idx in &f.unique_params {
+                if idx >= f.params.len() {
+                    return Err(format!(
+                        "func '{}' unique_params index {} out of bounds for {} params",
+                        f.name,
+                        idx,
+                        f.params.len()
+                    ));
+                }
+            }
             check_expr_depth(&f.body, MCORE_MAX_EXPR_DEPTH)?;
             check_expr_bigint_bounds(&f.body)?;
         }
@@ -1277,11 +1413,15 @@ impl FrontendCoreModule {
                     || expr_has_ext_v2(&f.body)
             });
         let has_mut_exc_v2 = self.funcs.iter().any(|f| expr_has_mut_exc_v2(&f.body));
+        let has_unique_v2 = self.funcs.iter().any(|f| !f.unique_params.is_empty());
+        let has_record_v2 = self.funcs.iter().any(|f| expr_has_record_v2(&f.body));
         let has_v2_only = has_host_effects
             || has_bigint_lits
             || has_letrec
             || has_ext_v2
             || has_mut_exc_v2
+            || has_unique_v2
+            || has_record_v2
             || self.ctors.iter().any(|c| {
                 c.field_types.contains(&FrontendValType::HostOpaque)
                     || c.field_types.contains(&FrontendValType::Bytes)
@@ -1309,6 +1449,9 @@ impl FrontendCoreModule {
             }
             if has_mut_exc_v2 {
                 flags |= MCORE_BIN_FLAG_MUT_EXC_V2;
+            }
+            if has_unique_v2 {
+                flags |= MCORE_BIN_FLAG_UNIQUE_V2;
             }
             let ver = if has_v2_only {
                 MCORE_IR_SCHEMA_VERSION_V2 as u16
@@ -1451,6 +1594,12 @@ impl FrontendCoreModule {
             encode_uleb128(f.erased_params.len() as u64, &mut out);
             for &idx in &f.erased_params {
                 encode_uleb128(idx as u64, &mut out);
+            }
+            if ver == MCORE_IR_SCHEMA_VERSION_V2 as u16 && (flags & MCORE_BIN_FLAG_UNIQUE_V2) != 0 {
+                encode_uleb128(f.unique_params.len() as u64, &mut out);
+                for &idx in &f.unique_params {
+                    encode_uleb128(idx as u64, &mut out);
+                }
             }
             encode_uleb128(f.assumes.len() as u64, &mut out);
             for pred in &f.assumes {
@@ -1611,6 +1760,15 @@ pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, St
         for _ in 0..erased_len {
             erased_params.insert(cursor.read_usize()?);
         }
+        let mut unique_params = BTreeSet::new();
+        if u32::from(version) == MCORE_IR_SCHEMA_VERSION_V2
+            && (flags & MCORE_BIN_FLAG_UNIQUE_V2) != 0
+        {
+            let unique_len = cursor.read_count()?;
+            for _ in 0..unique_len {
+                unique_params.insert(cursor.read_usize()?);
+            }
+        }
         let assumes_len = cursor.read_count()?;
         let mut assumes = Vec::with_capacity(assumes_len);
         for _ in 0..assumes_len {
@@ -1625,6 +1783,7 @@ pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, St
             ret_type,
             constraints,
             erased_params,
+            unique_params,
             assumes,
             body,
         });
@@ -1745,6 +1904,18 @@ fn check_expr_depth(root: &FrontendExpr, max_depth: usize) -> Result<(), String>
                     stack.push((f, next));
                 }
             }
+            FrontendExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push((v, next));
+                }
+            }
+            FrontendExpr::RecordGet { record, .. } => {
+                stack.push((record, next));
+            }
+            FrontendExpr::RecordSet { record, value, .. } => {
+                stack.push((value, next));
+                stack.push((record, next));
+            }
             FrontendExpr::Case {
                 scrutinee,
                 alts,
@@ -1844,6 +2015,25 @@ fn collect_expr_strings<'a>(root: &'a FrontendExpr, strings: &mut StringInterner
                 strings.intern(catch_var);
                 stack.push(handler);
                 stack.push(body);
+            }
+            FrontendExpr::RecordMake { fields } => {
+                for (label, val) in fields.iter().rev() {
+                    strings.intern(label);
+                    stack.push(val);
+                }
+            }
+            FrontendExpr::RecordGet { record, label } => {
+                strings.intern(label);
+                stack.push(record);
+            }
+            FrontendExpr::RecordSet {
+                record,
+                label,
+                value,
+            } => {
+                strings.intern(label);
+                stack.push(value);
+                stack.push(record);
             }
             FrontendExpr::Join {
                 name,
@@ -2072,6 +2262,18 @@ fn check_expr_bigint_bounds(root: &FrontendExpr) -> Result<(), String> {
             | FrontendExpr::BuiltinCall { args, .. }
             | FrontendExpr::Perform { args, .. } => stack.extend(args),
             FrontendExpr::MakeCon { fields, .. } => stack.extend(fields),
+            FrontendExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            FrontendExpr::RecordGet { record, .. } => {
+                stack.push(record);
+            }
+            FrontendExpr::RecordSet { record, value, .. } => {
+                stack.push(value);
+                stack.push(record);
+            }
             FrontendExpr::Case {
                 scrutinee,
                 alts,
@@ -2154,6 +2356,17 @@ fn expr_has_mut_exc_v2(root: &FrontendExpr) -> bool {
     })
 }
 
+fn expr_has_record_v2(root: &FrontendExpr) -> bool {
+    expr_any(root, &|e| {
+        matches!(
+            e,
+            FrontendExpr::RecordMake { .. }
+                | FrontendExpr::RecordGet { .. }
+                | FrontendExpr::RecordSet { .. }
+        )
+    })
+}
+
 fn expr_any(root: &FrontendExpr, pred: &dyn Fn(&FrontendExpr) -> bool) -> bool {
     let mut stack = vec![root];
     while let Some(expr) = stack.pop() {
@@ -2205,6 +2418,18 @@ fn expr_any(root: &FrontendExpr, pred: &dyn Fn(&FrontendExpr) -> bool) -> bool {
             | FrontendExpr::BuiltinCall { args, .. }
             | FrontendExpr::Perform { args, .. } => stack.extend(args),
             FrontendExpr::MakeCon { fields, .. } => stack.extend(fields),
+            FrontendExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            FrontendExpr::RecordGet { record, .. } => {
+                stack.push(record);
+            }
+            FrontendExpr::RecordSet { record, value, .. } => {
+                stack.push(value);
+                stack.push(record);
+            }
             FrontendExpr::Case {
                 scrutinee,
                 alts,
@@ -2781,6 +3006,29 @@ fn encode_expr(root: &FrontendExpr, strings: &StringInterner<'_>, out: &mut Vec<
                     stack.push(EncodeWork::Expr(handler));
                     stack.push(EncodeWork::Expr(body));
                 }
+                FrontendExpr::RecordMake { fields } => {
+                    out.push(30);
+                    encode_uleb128(fields.len() as u64, out);
+                    for (label, val) in fields.iter().rev() {
+                        stack.push(EncodeWork::Expr(val));
+                        stack.push(EncodeWork::Str(label));
+                    }
+                }
+                FrontendExpr::RecordGet { record, label } => {
+                    out.push(31);
+                    encode_uleb128(strings.id(label) as u64, out);
+                    stack.push(EncodeWork::Expr(record));
+                }
+                FrontendExpr::RecordSet {
+                    record,
+                    label,
+                    value,
+                } => {
+                    out.push(32);
+                    encode_uleb128(strings.id(label) as u64, out);
+                    stack.push(EncodeWork::Expr(value));
+                    stack.push(EncodeWork::Expr(record));
+                }
             },
         }
     }
@@ -3023,6 +3271,20 @@ enum DecodeFrame {
         depth: usize,
         catch_var: String,
         body: Option<FrontendExpr>,
+    },
+    RecordMake {
+        depth: usize,
+        total: usize,
+        fields: Vec<(String, FrontendExpr)>,
+        pending_label: String,
+    },
+    RecordGet {
+        label: String,
+    },
+    RecordSet {
+        depth: usize,
+        label: String,
+        record: Option<FrontendExpr>,
     },
 }
 
@@ -3340,6 +3602,35 @@ fn decode_expr(
                     depth: next_depth,
                     catch_var,
                     body: None,
+                });
+                next_depth += 1;
+            }
+            30 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let count = cursor.read_count()?;
+                if count == 0 {
+                    completed = Some(FrontendExpr::RecordMake { fields: Vec::new() });
+                } else {
+                    let first_label = cursor.read_str(strings)?;
+                    frames.push(DecodeFrame::RecordMake {
+                        depth: next_depth,
+                        total: count,
+                        fields: Vec::with_capacity(count),
+                        pending_label: first_label,
+                    });
+                    next_depth += 1;
+                }
+            }
+            31 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let label = cursor.read_str(strings)?;
+                frames.push(DecodeFrame::RecordGet { label });
+                next_depth += 1;
+            }
+            32 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => {
+                let label = cursor.read_str(strings)?;
+                frames.push(DecodeFrame::RecordSet {
+                    depth: next_depth,
+                    label,
+                    record: None,
                 });
                 next_depth += 1;
             }
@@ -3939,6 +4230,56 @@ fn decode_expr(
                         body: Box::new(body),
                         catch_var,
                         handler: Box::new(expr),
+                    };
+                }
+                DecodeFrame::RecordMake {
+                    depth,
+                    total,
+                    mut fields,
+                    pending_label,
+                } => {
+                    fields.push((pending_label, expr));
+                    if fields.len() < total {
+                        let next_label = cursor.read_str(strings)?;
+                        frames.push(DecodeFrame::RecordMake {
+                            depth,
+                            total,
+                            fields,
+                            pending_label: next_label,
+                        });
+                        next_depth = depth + 1;
+                        continue 'outer;
+                    }
+                    expr = FrontendExpr::RecordMake { fields };
+                }
+                DecodeFrame::RecordGet { label } => {
+                    expr = FrontendExpr::RecordGet {
+                        record: Box::new(expr),
+                        label,
+                    };
+                }
+                DecodeFrame::RecordSet {
+                    depth,
+                    label,
+                    record: None,
+                } => {
+                    frames.push(DecodeFrame::RecordSet {
+                        depth,
+                        label,
+                        record: Some(expr),
+                    });
+                    next_depth = depth + 1;
+                    continue 'outer;
+                }
+                DecodeFrame::RecordSet {
+                    label,
+                    record: Some(record),
+                    ..
+                } => {
+                    expr = FrontendExpr::RecordSet {
+                        record: Box::new(record),
+                        label,
+                        value: Box::new(expr),
                     };
                 }
             }

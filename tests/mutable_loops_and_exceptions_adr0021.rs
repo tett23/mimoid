@@ -185,6 +185,7 @@ fn fn_def(
         ret_type,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
         assumes: Vec::new(),
         body,
     }
