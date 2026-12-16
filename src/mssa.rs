@@ -482,6 +482,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
         infer_vreg_types(&mut program, stats);
         insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
     });
+    insert_pub_bytes_param_rc(&mut program, stats);
     debug_assert!(
         verify_uniform_representation(&program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
@@ -1217,8 +1218,8 @@ fn expr_result_val_type(expr: &CoreExpr) -> ValType {
             | crate::mcore::PrimOp::IntToStr
             | crate::mcore::PrimOp::StrSlice
             | crate::mcore::PrimOp::RefNew
-            | crate::mcore::PrimOp::ArrayNew
-            | crate::mcore::PrimOp::BytesNew => ValType::HeapPtr,
+            | crate::mcore::PrimOp::ArrayNew => ValType::HeapPtr,
+            crate::mcore::PrimOp::BytesNew => ValType::Bytes,
             crate::mcore::PrimOp::RefGet | crate::mcore::PrimOp::ArrayGet => ValType::Unknown,
             crate::mcore::PrimOp::FAdd
             | crate::mcore::PrimOp::FSub
@@ -5176,7 +5177,9 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
             }
             match ty {
                 ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
-                ValType::HeapPtr | ValType::HostOpaque => stats.heap_ptr_vregs += 1,
+                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
+                    stats.heap_ptr_vregs += 1
+                }
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
@@ -5241,10 +5244,10 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                     SsaInst::UnOp { dst, op, arg } => {
                         let a_ty = types.get(*arg).copied().flatten();
                         let ty = match op {
-                            PrimOp::CharToStr
-                            | PrimOp::IntToStr
-                            | PrimOp::RefNew
-                            | PrimOp::BytesNew => ValType::HeapPtr,
+                            PrimOp::CharToStr | PrimOp::IntToStr | PrimOp::RefNew => {
+                                ValType::HeapPtr
+                            }
+                            PrimOp::BytesNew => ValType::Bytes,
                             PrimOp::RefGet => ValType::Unknown,
                             PrimOp::FNeg
                             | PrimOp::FSqrt
@@ -6385,7 +6388,7 @@ pub fn insert_uniform_boxing(
             }
             match ty {
                 ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
-                ValType::HeapPtr | ValType::HostOpaque => stats.heap_ptr_vregs += 1,
+                ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => stats.heap_ptr_vregs += 1,
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
@@ -6576,4 +6579,336 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+fn collect_vreg_aliases(func: &SsaFunc, root: VReg) -> BTreeSet<VReg> {
+    let mut set = BTreeSet::new();
+    set.insert(root);
+    loop {
+        let mut changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::Copy { dst, src } if set.contains(src) => {
+                        changed |= set.insert(*dst);
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } if set.contains(then_val) || set.contains(else_val) => {
+                        changed |= set.insert(*dst);
+                    }
+                    _ => {}
+                }
+            }
+            let mut mark_edge = |target: BlockId, args: &[VReg]| {
+                if let Some(tbb) = func.blocks.get(target) {
+                    for (&p, &a) in tbb.params.iter().zip(args.iter()) {
+                        if set.contains(&a) {
+                            changed |= set.insert(p);
+                        }
+                    }
+                }
+            };
+            match &bb.term {
+                SsaTerm::Br { target, args } => mark_edge(*target, args),
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    mark_edge(*then_target, then_args);
+                    mark_edge(*else_target, else_args);
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    set
+}
+
+fn inst_escaping_regs(inst: &SsaInst, escapes_map: &BTreeMap<String, Vec<bool>>) -> Vec<VReg> {
+    let mut out = Vec::new();
+    match inst {
+        SsaInst::AllocCon { fields, .. } | SsaInst::AllocReuse { fields, .. } => {
+            out.extend_from_slice(fields);
+        }
+        SsaInst::MakeClosure { captures, .. } | SsaInst::MakeBounceClosure { captures, .. } => {
+            out.extend_from_slice(captures);
+        }
+        SsaInst::StoreField { val, .. } => {
+            out.push(*val);
+        }
+        SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
+            out.push(*arg);
+        }
+        SsaInst::BinOp { op, lhs, rhs, .. } => match op {
+            PrimOp::RefSet => out.push(*rhs),
+            PrimOp::ArrayNew => out.push(*rhs),
+            PrimOp::Append => {
+                out.push(*lhs);
+                out.push(*rhs);
+            }
+            _ => {}
+        },
+        SsaInst::TriOp { op, arg2, .. } if *op == PrimOp::ArraySet => {
+            out.push(*arg2);
+        }
+        SsaInst::HostCall { args, .. } | SsaInst::Builtin { args, .. } => {
+            out.extend_from_slice(args);
+        }
+        SsaInst::ApplyClosure { closure, args, .. }
+        | SsaInst::ApplyClosureStep { closure, args, .. } => {
+            out.push(*closure);
+            out.extend_from_slice(args);
+        }
+        SsaInst::ApplyBounce { bounce, .. } => out.push(*bounce),
+        SsaInst::AllocThunk { closure, .. } => out.push(*closure),
+        SsaInst::ExcThrow { val } => out.push(*val),
+        SsaInst::Call {
+            func: callee, args, ..
+        } => {
+            if let Some(callee_esc) = escapes_map.get(callee) {
+                for (idx, &a) in args.iter().enumerate() {
+                    if callee_esc.get(idx).copied().unwrap_or(true) {
+                        out.push(a);
+                    }
+                }
+            } else {
+                out.extend_from_slice(args);
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+fn compute_param_escapes(program: &SsaProgram) -> BTreeMap<String, Vec<bool>> {
+    let mut escapes: BTreeMap<String, Vec<bool>> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), vec![false; f.params.len()]))
+        .collect();
+    let aliases: Vec<Vec<BTreeSet<VReg>>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            f.params
+                .iter()
+                .map(|&p| collect_vreg_aliases(f, p))
+                .collect()
+        })
+        .collect();
+
+    loop {
+        let mut changed = false;
+        for (fi, func) in program.funcs.iter().enumerate() {
+            for (pi, set) in aliases[fi].iter().enumerate() {
+                if escapes[&func.name][pi] {
+                    continue;
+                }
+                let mut esc = false;
+                'search: for bb in &func.blocks {
+                    for inst in &bb.insts {
+                        for r in inst_escaping_regs(inst, &escapes) {
+                            if set.contains(&r) {
+                                esc = true;
+                                break 'search;
+                            }
+                        }
+                    }
+                    match &bb.term {
+                        SsaTerm::Return { val } if set.contains(val) => {
+                            esc = true;
+                            break 'search;
+                        }
+                        SsaTerm::TailCall { func: callee, args } => {
+                            if callee == &func.name {
+                                for (idx, &a) in args.iter().enumerate() {
+                                    if idx != pi && set.contains(&a) {
+                                        esc = true;
+                                        break 'search;
+                                    }
+                                }
+                            } else if let Some(ce) = escapes.get(callee) {
+                                for (idx, &a) in args.iter().enumerate() {
+                                    if set.contains(&a) && ce.get(idx).copied().unwrap_or(true) {
+                                        esc = true;
+                                        break 'search;
+                                    }
+                                }
+                            } else if args.iter().any(|a| set.contains(a)) {
+                                esc = true;
+                                break 'search;
+                            }
+                        }
+                        SsaTerm::TailApplyClosure { closure, args }
+                            if set.contains(closure) || args.iter().any(|a| set.contains(a)) =>
+                        {
+                            esc = true;
+                            break 'search;
+                        }
+                        _ => {}
+                    }
+                }
+                if esc {
+                    escapes.get_mut(&func.name).unwrap()[pi] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    escapes
+}
+
+fn insert_pub_bytes_param_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
+    let escapes_map = compute_param_escapes(program);
+    let pub_fns: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| f.is_pub && f.name != "main")
+        .map(|f| f.name.clone())
+        .collect();
+
+    for func in &mut program.funcs {
+        if !func.is_pub || func.name == "main" {
+            continue;
+        }
+        let target_params: Vec<(usize, VReg)> = func
+            .params
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|&(_, p)| {
+                func.vreg_types.get(p) == Some(&ValType::Bytes) && !is_vreg_reused(&func.blocks, p)
+            })
+            .collect();
+        if target_params.is_empty() {
+            continue;
+        }
+
+        for (pi, p) in target_params {
+            let alias_set = collect_vreg_aliases(func, p);
+            // Skip if another value can flow into `p`'s alias_set on a loop backedge.
+            let mut loop_reassigned = false;
+            for (bi, bb) in func.blocks.iter().enumerate() {
+                if bi == 0 {
+                    continue;
+                }
+                let mut check_edge = |target: BlockId, args: &[VReg]| {
+                    if let Some(tbb) = func.blocks.get(target) {
+                        for (&bp, &arg) in tbb.params.iter().zip(args.iter()) {
+                            if alias_set.contains(&bp) && !alias_set.contains(&arg) {
+                                loop_reassigned = true;
+                            }
+                        }
+                    }
+                };
+                match &bb.term {
+                    SsaTerm::Br { target, args } => check_edge(*target, args),
+                    SsaTerm::CondBr {
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                        ..
+                    } => {
+                        check_edge(*then_target, then_args);
+                        check_edge(*else_target, else_args);
+                    }
+                    _ => {}
+                }
+            }
+            if loop_reassigned {
+                continue;
+            }
+            func.borrowed_params.remove(&pi);
+
+            let mut next_vreg = func.num_vregs;
+            let mut new_vreg_types = std::mem::take(&mut func.vreg_types);
+            for bb in &mut func.blocks {
+                let mut new_insts = Vec::with_capacity(bb.insts.len());
+                for inst in std::mem::take(&mut bb.insts) {
+                    for r in inst_escaping_regs(&inst, &escapes_map) {
+                        if alias_set.contains(&r) {
+                            new_insts.push(SsaInst::Dup { src: r });
+                        }
+                    }
+                    new_insts.push(inst);
+                }
+                match &mut bb.term {
+                    SsaTerm::Return { val } => {
+                        if !alias_set.contains(val) {
+                            new_insts.push(SsaInst::Drop { src: p });
+                            stats.rc_drops_emitted += 1;
+                        }
+                    }
+                    SsaTerm::TailCall { func: callee, args } => {
+                        let callee_pub = pub_fns.contains(callee.as_str());
+                        let esc_vec = escapes_map.get(callee);
+                        let escaping_hits: usize = args
+                            .iter()
+                            .enumerate()
+                            .filter(|&(idx, a)| {
+                                alias_set.contains(a)
+                                    && (callee_pub
+                                        || esc_vec
+                                            .and_then(|v| v.get(idx))
+                                            .copied()
+                                            .unwrap_or(true))
+                            })
+                            .count();
+                        let any_hits = args.iter().filter(|a| alias_set.contains(a)).count();
+                        if !callee_pub && any_hits > 0 && escaping_hits == 0 {
+                            // Non-pub callee only borrows `p`: convert tail call into Call + Drop(p) + Return.
+                            let dst = next_vreg;
+                            next_vreg += 1;
+                            new_vreg_types.push(func.ret_type);
+                            new_insts.push(SsaInst::Call {
+                                dst,
+                                func: callee.clone(),
+                                args: args.clone(),
+                            });
+                            new_insts.push(SsaInst::Drop { src: p });
+                            stats.rc_drops_emitted += 1;
+                            bb.term = SsaTerm::Return { val: dst };
+                        } else if escaping_hits == 0 {
+                            new_insts.push(SsaInst::Drop { src: p });
+                            stats.rc_drops_emitted += 1;
+                        } else {
+                            for _ in 1..escaping_hits {
+                                new_insts.push(SsaInst::Dup { src: p });
+                            }
+                        }
+                    }
+                    SsaTerm::TailApplyClosure { closure, args } => {
+                        let hits = usize::from(alias_set.contains(closure))
+                            + args.iter().filter(|a| alias_set.contains(a)).count();
+                        if hits == 0 {
+                            new_insts.push(SsaInst::Drop { src: p });
+                            stats.rc_drops_emitted += 1;
+                        } else {
+                            for _ in 1..hits {
+                                new_insts.push(SsaInst::Dup { src: p });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                bb.insts = new_insts;
+            }
+            func.num_vregs = next_vreg;
+            func.vreg_types = new_vreg_types;
+        }
+    }
 }

@@ -2,12 +2,13 @@ use super::{
     CopyOp, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FUEL,
     DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_MAX,
     DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
-    NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
-    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeFuncLookup,
-    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc,
-    RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
-    collect_host_indices, host_opaque_type_id, plan_parallel_copies, program_has_exact_ops,
-    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    NATIVE_ALLOC_COOKIE, NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT,
+    NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW,
+    NATIVE_ERR_STEP_LIMIT, NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol,
+    RegAllocConfig, RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE,
+    TAG_STRING, allocate_linear_scan_excluding, collect_host_indices, host_opaque_type_id,
+    plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
+    program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
@@ -798,19 +799,47 @@ where
             asm.ret();
         }
         asm.bind(within_limit);
-        asm.str_base(T3, T0, DATA_OFF_HEAP_USED);
+        if !is_library {
+            asm.str_base(T3, T0, DATA_OFF_HEAP_USED);
+        }
         asm.bind(no_limit);
     }
     if !as_exe {
-        if has_thunks || has_mut_ops {
+        let calloc_sym = match os {
+            NativeOsKind::Darwin => "_calloc",
+            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "calloc",
+        };
+        if is_library {
+            // Library mode tracks live allocated bytes in a 16-byte prefix [size, cookie] before ptr.
+            asm.stp_fp_lr_pre();
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(19, 0);
+            asm.mov_reg(19, 0);
+            asm.add_imm12(1, 19, 16);
+            asm.mov_imm64(0, 1);
+            asm.bl_sym(calloc_sym);
+            let alloc_null = asm.new_label();
+            asm.cbz_label(0, alloc_null);
+            asm.str_base(19, 0, 0);
+            asm.mov_imm64(T0, NATIVE_ALLOC_COOKIE);
+            asm.str_base(T0, 0, 8);
+            asm.adrp_add(T0, RelocTarget::Data(0));
+            asm.ldr_base(T1, T0, DATA_OFF_HEAP_USED);
+            asm.add_reg(T1, T1, 19);
+            asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
+            asm.add_imm12(0, 0, 16);
+            if has_thunks || has_mut_ops {
+                emit_update_heap_bounds_arm(asm);
+            }
+            asm.bind(alloc_null);
+            asm.ldr_sp_off(19, 0);
+            asm.ldp_fp_lr_post();
+            asm.ret();
+        } else if has_thunks || has_mut_ops {
             // Object mode with thunks/mut: calloc(1, size) and record [HEAP_MIN, HEAP_MAX]
             asm.stp_fp_lr_pre();
             asm.mov_reg(1, 0);
             asm.mov_imm64(0, 1);
-            let calloc_sym = match os {
-                NativeOsKind::Darwin => "_calloc",
-                NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "calloc",
-            };
             asm.bl_sym(calloc_sym);
             emit_update_heap_bounds_arm(asm);
             asm.ldp_fp_lr_post();
@@ -818,10 +847,6 @@ where
         } else {
             asm.mov_reg(1, 0);
             asm.mov_imm64(0, 1);
-            let calloc_sym = match os {
-                NativeOsKind::Darwin => "_calloc",
-                NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "calloc",
-            };
             asm.b_sym(calloc_sym);
         }
     } else {
@@ -838,6 +863,11 @@ where
         asm.b_cond_label(Cond::Gt, slow);
         // Fast path: bump and return heap_cur
         asm.str_base(T3, T0, 8);
+        if is_library {
+            asm.ldr_base(T4, T0, DATA_OFF_HEAP_USED);
+            asm.add_reg(T4, T4, 0);
+            asm.str_base(T4, T0, DATA_OFF_HEAP_USED);
+        }
         asm.mov_reg(0, T1);
         if has_thunks || has_mut_ops {
             emit_update_heap_bounds_arm(asm);
@@ -885,6 +915,11 @@ where
         asm.add_reg(T5, 0, T3); // ptr + chunk
         asm.str_base(T4, T0, 8);
         asm.str_base(T5, T0, 16);
+        if is_library {
+            asm.ldr_base(T4, T0, DATA_OFF_HEAP_USED);
+            asm.add_reg(T4, T4, T2);
+            asm.str_base(T4, T0, DATA_OFF_HEAP_USED);
+        }
         if has_thunks || has_mut_ops {
             emit_update_heap_bounds_arm(asm);
         }
@@ -1085,6 +1120,29 @@ where
             NativeOsKind::Darwin => "_free",
             NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "free",
         };
+        if is_library {
+            asm.sub_imm12(T0, 0, 16);
+            asm.ldr_base(T1, T0, 8);
+            asm.mov_imm64(T2, NATIVE_ALLOC_COOKIE);
+            asm.cmp_reg(T1, T2);
+            let plain_free = asm.new_label();
+            asm.b_cond_label(Cond::Ne, plain_free);
+            asm.ldr_base(T1, T0, 0);
+            asm.adrp_add(T2, RelocTarget::Data(0));
+            asm.ldr_base(T3, T2, DATA_OFF_HEAP_USED);
+            asm.cmp_reg(T3, T1);
+            let zero_used = asm.new_label();
+            let store_used = asm.new_label();
+            asm.b_cond_label(Cond::Cc, zero_used);
+            asm.sub_reg(T3, T3, T1);
+            asm.b_label(store_used);
+            asm.bind(zero_used);
+            asm.mov_imm64(T3, 0);
+            asm.bind(store_used);
+            asm.str_base(T3, T2, DATA_OFF_HEAP_USED);
+            asm.mov_reg(0, T0);
+            asm.bind(plain_free);
+        }
         asm.b_sym(free_sym);
     }
     asm.bind(drop_done);
@@ -1751,6 +1809,11 @@ where
         push_rt(symbols, "__mimoid_last_error", asm.pos());
         asm.adrp_add(T0, RelocTarget::Data(0));
         asm.ldr_base(0, T0, DATA_OFF_ERR);
+        asm.ret();
+
+        push_rt(symbols, "__mimoid_heap_in_use", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.ldr_base(0, T0, DATA_OFF_HEAP_USED);
         asm.ret();
     }
 

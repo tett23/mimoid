@@ -7,6 +7,7 @@ pub enum ValType {
     SmallInt,
     HostOpaque,
     Float64,
+    Bytes,
     Unknown,
 }
 
@@ -16,7 +17,7 @@ impl ValType {
     pub const fn may_be_heap_ptr(self) -> bool {
         matches!(
             self,
-            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Unknown
+            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Bytes | Self::Unknown
         )
     }
 
@@ -25,7 +26,7 @@ impl ValType {
     pub const fn trace_in_ptr_mask(self) -> bool {
         matches!(
             self,
-            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Unknown
+            Self::HeapPtr | Self::SmallInt | Self::HostOpaque | Self::Bytes | Self::Unknown
         )
     }
 }

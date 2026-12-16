@@ -2,12 +2,13 @@ use super::{
     CopyOp, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FUEL,
     DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_MAX,
     DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
-    NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT,
-    NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NativeFuncLookup,
-    NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig, RegAllocPlan, RegLoc,
-    RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan,
-    collect_host_indices, host_opaque_type_id, plan_parallel_copies, program_has_exact_ops,
-    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    NATIVE_ALLOC_COOKIE, NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT,
+    NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT, NATIVE_ERR_NUMERIC_OVERFLOW,
+    NATIVE_ERR_STEP_LIMIT, NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol,
+    RegAllocConfig, RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE,
+    TAG_STRING, allocate_linear_scan, collect_host_indices, host_opaque_type_id,
+    plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
+    program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
@@ -768,11 +769,39 @@ fn emit_rt_helpers(
             asm.ret();
         }
         asm.bind(within_limit);
-        asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R10);
+        if !is_library {
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R10);
+        }
         asm.bind(no_limit);
     }
     if !as_exe {
-        if has_thunks || has_mut_ops {
+        if is_library {
+            asm.prologue(16);
+            asm.store_m64(RBP, -8, RBX);
+            asm.mov_rr(RBX, RDI);
+            asm.mov_rr(RSI, RDI);
+            asm.add_ri32(RSI, 16);
+            asm.mov_ri64(RDI, 1);
+            asm.call_sym("calloc");
+            let alloc_null = asm.new_label();
+            asm.test_rr(RAX, RAX);
+            asm.jcc_label(Cc::E, alloc_null);
+            asm.store_m64(RAX, 0, RBX);
+            asm.mov_ri64(RCX, NATIVE_ALLOC_COOKIE as i64);
+            asm.store_m64(RAX, 8, RCX);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(R9, R8, DATA_OFF_HEAP_USED as i32);
+            asm.add_rr(R9, RBX);
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
+            asm.add_ri32(RAX, 16);
+            if has_thunks || has_mut_ops {
+                emit_update_heap_bounds_x64(asm);
+            }
+            asm.bind(alloc_null);
+            asm.load_m64(RBX, RBP, -8);
+            asm.epilogue();
+            asm.ret();
+        } else if has_thunks || has_mut_ops {
             asm.prologue(16);
             asm.mov_rr(RSI, RDI);
             asm.mov_ri64(RDI, 1);
@@ -799,6 +828,11 @@ fn emit_rt_helpers(
         asm.cmp_rr(RDX, RCX);
         asm.jcc_label(Cc::G, slow);
         asm.store_m64(R8, 8, RDX);
+        if is_library {
+            asm.load_m64(R9, R8, DATA_OFF_HEAP_USED as i32);
+            asm.add_rr(R9, RDI);
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
+        }
         if has_thunks || has_mut_ops {
             emit_update_heap_bounds_x64(asm);
         }
@@ -838,6 +872,11 @@ fn emit_rt_helpers(
         asm.mov_rr(R9, RAX);
         asm.add_rr(R9, RDX);
         asm.store_m64(R8, 16, R9);
+        if is_library {
+            asm.load_m64(R9, R8, DATA_OFF_HEAP_USED as i32);
+            asm.add_rr(R9, RCX);
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
+        }
         if has_thunks || has_mut_ops {
             emit_update_heap_bounds_x64(asm);
         }
@@ -1002,7 +1041,7 @@ fn emit_rt_helpers(
             asm.load_m64(R12, RBP, -16);
             asm.load_m64(R13, RBP, -24);
             asm.epilogue();
-            asm.jmp_sym("free");
+            asm.jmp_label(do_free);
             asm.bind(not_mutarr);
         }
         asm.load_m32z_to_64(RAX, RDI, 12); // ptr_mask
@@ -1039,6 +1078,30 @@ fn emit_rt_helpers(
         asm.epilogue();
 
         asm.bind(do_free);
+        if is_library {
+            asm.mov_rr(RCX, RDI);
+            asm.sub_ri32(RCX, 16);
+            asm.load_m64(RAX, RCX, 8);
+            asm.mov_ri64(RDX, NATIVE_ALLOC_COOKIE as i64);
+            asm.cmp_rr(RAX, RDX);
+            let plain_free = asm.new_label();
+            asm.jcc_label(Cc::Ne, plain_free);
+            asm.load_m64(RAX, RCX, 0);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(RDX, R8, DATA_OFF_HEAP_USED as i32);
+            asm.cmp_rr(RDX, RAX);
+            let zero_used = asm.new_label();
+            let store_used = asm.new_label();
+            asm.jcc_label(Cc::B, zero_used);
+            asm.sub_rr(RDX, RAX);
+            asm.jmp_label(store_used);
+            asm.bind(zero_used);
+            asm.mov_ri64(RDX, 0);
+            asm.bind(store_used);
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, RDX);
+            asm.mov_rr(RDI, RCX);
+            asm.bind(plain_free);
+        }
         asm.jmp_sym("free");
     }
     asm.bind(drop_done);
@@ -1729,6 +1792,11 @@ fn emit_rt_helpers(
         push_rt(symbols, "__mimoid_last_error", asm.pos());
         asm.lea_rip(R8, RelocTarget::Data(0));
         asm.load_m64(RAX, R8, DATA_OFF_ERR as i32);
+        asm.ret();
+
+        push_rt(symbols, "__mimoid_heap_in_use", asm.pos());
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RAX, R8, DATA_OFF_HEAP_USED as i32);
         asm.ret();
     }
 

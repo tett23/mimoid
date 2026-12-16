@@ -1007,6 +1007,7 @@ const fn abi_val_tag(vt: ValType) -> u8 {
         ValType::Unknown => 3,
         ValType::HostOpaque => 4,
         ValType::Float64 => 5,
+        ValType::Bytes => 6,
     }
 }
 
@@ -1018,6 +1019,7 @@ fn abi_decode_val(tag: u8) -> Result<ValType, String> {
         3 => Ok(ValType::Unknown),
         4 => Ok(ValType::HostOpaque),
         5 => Ok(ValType::Float64),
+        6 => Ok(ValType::Bytes),
         other => Err(format!("invalid abi ValType tag {other}")),
     }
 }
