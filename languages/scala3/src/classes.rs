@@ -865,6 +865,16 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
                 collect_expr_refs(rb, out);
             }
         }
+        FrontendExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_expr_refs(v, out);
+            }
+        }
+        FrontendExpr::RecordGet { record, .. } => collect_expr_refs(record, out),
+        FrontendExpr::RecordSet { record, value, .. } => {
+            collect_expr_refs(record, out);
+            collect_expr_refs(value, out);
+        }
         FrontendExpr::IntLit(_)
         | FrontendExpr::FloatLit(_)
         | FrontendExpr::BoolLit(_)

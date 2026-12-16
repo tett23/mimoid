@@ -353,6 +353,14 @@ fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             collect_refs(body, out);
             collect_refs(handler, out);
         }
+        E::RecordMake { fields } => {
+            fields.iter().for_each(|(_, v)| collect_refs(v, out));
+        }
+        E::RecordGet { record, .. } => collect_refs(record, out),
+        E::RecordSet { record, value, .. } => {
+            collect_refs(record, out);
+            collect_refs(value, out);
+        }
     }
 }
 

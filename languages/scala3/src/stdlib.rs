@@ -321,6 +321,16 @@ fn collect_expr_refs(e: &FrontendExpr, fn_refs: &mut Vec<String>, ctor_refs: &mu
                 stack.push(body);
                 stack.push(handler);
             }
+            FrontendExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            FrontendExpr::RecordGet { record, .. } => stack.push(record),
+            FrontendExpr::RecordSet { record, value, .. } => {
+                stack.push(record);
+                stack.push(value);
+            }
         }
     }
 }
