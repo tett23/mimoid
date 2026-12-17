@@ -36,7 +36,7 @@ use mimoid_lang_common::ast_kit::collect_free_vars;
 use mimoid_lang_common::ir::{
     CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, if_else,
     int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, prim,
-    rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var,
+    rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
 };
 use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
 use std::collections::{BTreeMap, BTreeSet};
@@ -330,13 +330,13 @@ fn parse_float_lit(s: &str) -> R<f64> {
         .map_err(|e| format!("bad floating literal '{s}': {e}"))
 }
 
-fn str_lit_text(lit: &CstNode) -> String {
+fn str_lit_text(lit: &CstNode) -> R<String> {
     let raw = text(lit);
     let inner = raw
         .strip_prefix('"')
         .and_then(|x| x.strip_suffix('"'))
         .unwrap_or("");
-    unescape_string(inner)
+    unescape_haskell_string(inner)
 }
 
 // ---------------------------------------------------------------------------
@@ -1329,10 +1329,10 @@ impl Lw<'_> {
             };
         }
         if let Some(c) = lit.child_rule("CharLit") {
-            return Ok(int(parse_hs_char(&text(c))));
+            return Ok(int(parse_hs_char(&text(c))?));
         }
         if let Some(s) = lit.child_rule("StrLit") {
-            let chars = str_list(&str_lit_text(s));
+            let chars = str_list(&str_lit_text(s)?);
             return match self.info.lits.get(&key(lit)).cloned() {
                 Some(LitTy::Dict(d)) => self.method("IsString", "fromString", &d, vec![chars]),
                 Some(_) => Err("internal: a string literal of a numeric type".to_owned()),
@@ -1955,10 +1955,10 @@ impl Lw<'_> {
             ));
         }
         if let Some(c) = lit.child_rule("CharLit") {
-            return Ok(Pat::Char(parse_hs_char(&text(c))));
+            return Ok(Pat::Char(parse_hs_char(&text(c))?));
         }
         if let Some(s) = lit.child_rule("StrLit") {
-            return Ok(str_pat(&str_lit_text(s)));
+            return Ok(str_pat(&str_lit_text(s)?));
         }
         Err(format!("unsupported literal pattern '{}'", text(lit)))
     }
@@ -2567,13 +2567,15 @@ fn clean_hs_name(qn: &CstNode) -> String {
     raw
 }
 
-fn parse_hs_char(raw: &str) -> i64 {
+fn parse_hs_char(raw: &str) -> R<i64> {
     let inner = raw
         .strip_prefix('\'')
         .and_then(|s| s.strip_suffix('\''))
-        .unwrap_or(" ");
-    unescape_string(inner)
-        .chars()
-        .next()
-        .map_or(0, |ch| ch as i64)
+        .ok_or_else(|| format!("invalid Haskell character literal '{raw}'"))?;
+    let decoded = unescape_haskell_string(inner)?;
+    let mut chars = decoded.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) => Ok(i64::from(u32::from(ch))),
+        _ => Err(format!("invalid Haskell character literal '{raw}'")),
+    }
 }

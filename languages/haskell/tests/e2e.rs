@@ -1564,3 +1564,106 @@ main = do
         "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
     );
 }
+
+#[test]
+fn adr0100_i1_a2_haskell_unicode_decimal_literal_roundtrip() {
+    let src = r#"module Main where
+import Data.Char (ord)
+
+lit :: String -> String -> String -> Maybe (String, String)
+lit [] _ inp = Just ("", inp)
+lit _ _ [] = Nothing
+lit (p:ps) msg (c:cs)
+  | p == c = case lit ps msg cs of
+      Just (matched, rest) -> Just (c : matched, rest)
+      Nothing -> Nothing
+  | otherwise = Nothing
+
+isMultChar :: Char -> Bool
+isMultChar '\969' = True
+isMultChar _ = False
+
+isMultStr :: String -> Bool
+isMultStr "\969" = True
+isMultStr _ = False
+
+main :: IO ()
+main = do
+  print (ord '\969')
+  print (map ord "\969")
+  print (map ord "\1114111")
+  print (map ord "\969\&1")
+  print ('\969' == 'ω', "\969" == "ω")
+  print (isMultChar 'ω', isMultChar 'x')
+  print (isMultStr "ω", isMultStr "x")
+  print (case lit "\969" "'\969'" "ω" of
+    Just (m, r) -> map ord m == [969] && null r
+    Nothing -> False)
+  print (case lit "\969" "'\969'" "x" of
+    Nothing -> True
+    Just _ -> False)
+"#;
+    assert_hs_runs(
+        "Adr0100UnicodeEscape.hs",
+        src,
+        "969\n[969]\n[1114111]\n[969,49]\n(True,True)\n(True,False)\n(True,False)\nTrue\nTrue\n",
+    );
+}
+
+#[test]
+fn adr0100_i2_haskell_invalid_unicode_escape_rejected() {
+    let err_over = compile_source(
+        Path::new("Adr0100OverMax.hs"),
+        "module Main where\nmain :: IO ()\nmain = putStrLn \"\\1114112\"\n",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err_over.contains("invalid Unicode code point in Haskell escape"),
+        "unexpected error: {err_over}"
+    );
+
+    let err_surrogate = compile_source(
+        Path::new("Adr0100Surrogate.hs"),
+        "module Main where\nmain :: IO ()\nmain = putStrLn \"\\55296\"\n",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err_surrogate.contains("invalid Unicode code point in Haskell escape"),
+        "unexpected error: {err_surrogate}"
+    );
+
+    let err_empty_char = compile_source(
+        Path::new("Adr0100EmptyChar.hs"),
+        "module Main where\nmain :: IO ()\nmain = print '\\&'\n",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err_empty_char.contains("invalid Haskell character literal"),
+        "unexpected error: {err_empty_char}"
+    );
+
+    let err_char_pat = compile_source(
+        Path::new("Adr0100CharPat.hs"),
+        "module Main where\nf :: Char -> Bool\nf '\\&' = True\nf _ = False\nmain :: IO ()\nmain = print (f 'a')\n",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err_char_pat.contains("invalid Haskell character literal"),
+        "unexpected error: {err_char_pat}"
+    );
+
+    let err_str_pat = compile_source(
+        Path::new("Adr0100StrPat.hs"),
+        "module Main where\nf :: String -> Bool\nf \"\\1114112\" = True\nf _ = False\nmain :: IO ()\nmain = print (f \"a\")\n",
+        true,
+    )
+    .unwrap_err();
+    assert!(
+        err_str_pat.contains("invalid Unicode code point in Haskell escape"),
+        "unexpected error: {err_str_pat}"
+    );
+}
