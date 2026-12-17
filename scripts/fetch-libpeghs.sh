@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build and cache libpeghs pinned to tett23/peg-hs cd37a7c (ADR 0023, ADR 0086).
+# Build and cache libpeghs pinned to tett23/peg-hs 5c9e704 (ADR 0023, ADR 0086, ADR 0094).
 set -eu
 
-PEG_HS_REV="cd37a7cb4eae498d3a05cc8a9c91c4b210ad9582"
-VERSION="cd37a7c"
+PEG_HS_REV="5c9e7040092eca6a0a7844a957aa81eaf4e2c44d"
+VERSION="5c9e704"
 REPO="tett23/peg-hs"
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

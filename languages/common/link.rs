@@ -14,8 +14,8 @@ fn find_libpeghs_dir(manifest_dir: &Path) -> Option<PathBuf> {
     }
 
     let candidates = [
-        manifest_dir.join("../.libpeghs/cd37a7c"),
-        manifest_dir.join("../../languages/.libpeghs/cd37a7c"),
+        manifest_dir.join("../.libpeghs/5c9e704"),
+        manifest_dir.join("../../languages/.libpeghs/5c9e704"),
     ];
     for cand in candidates {
         if cand.join("include/peghs.h").is_file() {
@@ -24,7 +24,7 @@ fn find_libpeghs_dir(manifest_dir: &Path) -> Option<PathBuf> {
     }
 
     if let Ok(home) = env::var("HOME") {
-        let cand = PathBuf::from(home).join(".local/share/libpeghs/cd37a7c");
+        let cand = PathBuf::from(home).join(".local/share/libpeghs/5c9e704");
         if cand.join("include/peghs.h").is_file() {
             return Some(cand);
         }
@@ -41,7 +41,7 @@ pub fn emit_libpeghs_link_flags() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let libpeghs = find_libpeghs_dir(&manifest_dir).unwrap_or_else(|| {
         panic!(
-            "libpeghs cd37a7c not found. Run 'sh scripts/fetch-libpeghs.sh' from the repository root or set LIBPEGHS_DIR."
+            "libpeghs 5c9e704 not found. Run 'sh scripts/fetch-libpeghs.sh' from the repository root or set LIBPEGHS_DIR."
         )
     });
 

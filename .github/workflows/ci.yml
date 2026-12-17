@@ -166,8 +166,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/cd37a7c
-          key: ${{ runner.os }}-libpeghs-cd37a7c
+          path: languages/.libpeghs/5c9e704
+          key: ${{ runner.os }}-libpeghs-5c9e704
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -213,12 +213,12 @@ jobs:
         shell: bash
         run: |
           cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/cd37a7c" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/5c9e704" CARGO_INCREMENTAL=0 \
             cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
       - name: Build and test independent language crate
         shell: bash
         run: |
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/cd37a7c" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/5c9e704" CARGO_INCREMENTAL=0 \
             cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
       - name: Check out budget checker
         id: budget_tool

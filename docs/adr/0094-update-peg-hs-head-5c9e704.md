@@ -1,6 +1,6 @@
 # ADR 0094: tett23/peg-hs HEAD (5c9e704) への更新と emet HEAD ビルド互換確認
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
