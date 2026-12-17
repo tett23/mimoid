@@ -80,7 +80,7 @@ while IFS= read -r path || [ -n "$path" ]; do
     languages/idris2/?*)
       need_idris2=true
       ;;
-    scripts/fetch-libpeghs.sh | scripts/build-languages.sh)
+    scripts/fetch-libpeghs.sh | scripts/build-languages.sh | scripts/fetch-lang-tests.sh | scripts/run-official-tests.sh)
       mark_all_languages
       ;;
     */*)

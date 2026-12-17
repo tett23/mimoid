@@ -35,6 +35,7 @@ jobs:
           sh scripts/ci/test.sh
           sh scripts/test-ci-docs-only.sh
           sh scripts/test-ci-budget.sh
+          sh scripts/test-official-tests.sh
       - name: Determine whether Rust build and tests are needed
         id: decide
         shell: bash
@@ -220,6 +221,31 @@ jobs:
         run: |
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/5c9e704" CARGO_INCREMENTAL=0 \
             cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
+      - name: Resolve pinned official test revision
+        id: official-tests-rev
+        if: matrix.lang != 'common'
+        shell: bash
+        run: |
+          upper=$(printf '%s' "${{ matrix.lang }}" | tr '[:lower:]' '[:upper:]')
+          rev=$(grep -E "^${upper}_REV=" scripts/fetch-lang-tests.sh | cut -d'"' -f2)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      - name: Cache official test suite
+        id: cache-official-tests
+        if: matrix.lang != 'common'
+        uses: actions/cache@v4
+        with:
+          path: languages/${{ matrix.lang }}/.official-tests
+          key: ${{ runner.os }}-${{ matrix.lang }}-official-tests-${{ steps.official-tests-rev.outputs.rev }}
+      - name: Fetch official test suite
+        if: matrix.lang != 'common' && steps.cache-official-tests.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-lang-tests.sh "${{ matrix.lang }}"
+      - name: Run official smoke tests
+        if: matrix.lang != 'common'
+        shell: bash
+        run: |
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/5c9e704" CARGO_INCREMENTAL=0 \
+            cargo +stable build --manifest-path "languages/${{ matrix.lang }}/Cargo.toml"
+          sh scripts/run-official-tests.sh --mode smoke --lang "${{ matrix.lang }}" --timeout 60
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}

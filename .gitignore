@@ -8,6 +8,7 @@ languages/koka/lib/.fetched-rev
 languages/ocaml/lib/stdlib/
 languages/ocaml/lib/LICENSE
 languages/ocaml/lib/.fetched-rev
+languages/*/.official-tests/
 fuzz/target/
 fuzz/artifacts/
 fuzz/corpus/

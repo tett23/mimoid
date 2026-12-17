@@ -1,0 +1,108 @@
+name: Official Tests (Full)
+
+on:
+  workflow_dispatch:
+    inputs:
+      lang:
+        description: Language to run (all or single language)
+        required: false
+        default: all
+        type: choice
+        options:
+          - all
+          - haskell
+          - scala3
+          - ocaml
+          - fsharp
+          - koka
+          - idris2
+  schedule:
+    - cron: '0 3 * * 0'
+
+permissions:
+  contents: read
+
+jobs:
+  official-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: ${{ (github.event_name == 'workflow_dispatch' && inputs.lang != 'all') && fromJSON(format('["{0}"]', inputs.lang)) || fromJSON('["haskell","scala3","ocaml","fsharp","koka","idris2"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/5c9e704
+          key: ${{ runner.os }}-libpeghs-5c9e704
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Cache Koka stdlib
+        id: cache-koka-lib
+        if: matrix.lang == 'koka'
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/koka/lib/std
+            languages/koka/lib/LICENSE
+            languages/koka/lib/.fetched-rev
+          key: ${{ runner.os }}-koka-lib-6ae3355
+      - name: Cache OCaml stdlib
+        id: cache-ocaml-lib
+        if: matrix.lang == 'ocaml'
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/ocaml/lib/stdlib
+            languages/ocaml/lib/LICENSE
+            languages/ocaml/lib/.fetched-rev
+          key: ${{ runner.os }}-ocaml-lib-5.5.2
+      - name: Fetch language stdlib
+        if: (matrix.lang == 'koka' && steps.cache-koka-lib.outputs.cache-hit != 'true') || (matrix.lang == 'ocaml' && steps.cache-ocaml-lib.outputs.cache-hit != 'true')
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Resolve pinned official test revision
+        id: official-tests-rev
+        shell: bash
+        run: |
+          upper=$(printf '%s' "${{ matrix.lang }}" | tr '[:lower:]' '[:upper:]')
+          rev=$(grep -E "^${upper}_REV=" scripts/fetch-lang-tests.sh | cut -d'"' -f2)
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+      - name: Cache official test suite
+        id: cache-official-tests
+        uses: actions/cache@v4
+        with:
+          path: languages/${{ matrix.lang }}/.official-tests
+          key: ${{ runner.os }}-${{ matrix.lang }}-official-tests-${{ steps.official-tests-rev.outputs.rev }}
+      - name: Fetch official test suite
+        if: steps.cache-official-tests.outputs.cache-hit != 'true'
+        run: sh scripts/fetch-lang-tests.sh "${{ matrix.lang }}"
+      - name: Build language compiler
+        run: sh scripts/build-languages.sh "${{ matrix.lang }}"
+      - name: Run official tests (full)
+        env:
+          MIMOID_PARSE_THREADS: 4
+        run: |
+          mkdir -p /tmp/official-tests-summary
+          sh scripts/run-official-tests.sh --mode full --lang "${{ matrix.lang }}" --timeout 10 --summary "/tmp/official-tests-summary/${{ matrix.lang }}.txt"
