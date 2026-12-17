@@ -1,6 +1,6 @@
 # ADR 0112: languages/emet 独立クレートによる Emet 標準ライブラリ取得・ビルド統合
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
