@@ -867,13 +867,20 @@ fn iface_params(id: &CstNode) -> Vec<String> {
     out
 }
 
-/// The parts of an implementation header: `[name]`, context, interface name node, heads.
+/// The parts of an implementation header: `[name]`, context, interface name node, heads, `using` names.
 pub(super) struct ImplHeader<'a> {
     pub named: Option<String>,
     pub context: Vec<&'a CstNode>,
     pub iface: &'a CstNode,
     pub heads: Vec<&'a CstNode>,
+    pub using_names: Vec<String>,
     pub body: Option<&'a CstNode>,
+}
+
+pub(super) enum ReadImpl {
+    Instance(Instance),
+    Skipped,
+    Malformed,
 }
 
 pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
@@ -892,11 +899,27 @@ pub(super) fn impl_header(idecl: &CstNode) -> Option<ImplHeader<'_>> {
         }
         cur = c.child_rule("Constraints");
     }
+    let mut in_using = false;
+    let mut using_names = Vec::new();
+    for c in &body.children {
+        let is_kw = |kw: &str| {
+            (c.is_token && c.text == kw)
+                || (!c.is_token && c.kind == "Kw" && c.collect_text().trim() == kw)
+        };
+        if is_kw("using") {
+            in_using = true;
+        } else if is_kw("where") {
+            break;
+        } else if in_using && !c.is_token && c.kind == "Name" {
+            using_names.push(clean_idr_name(c));
+        }
+    }
     Some(ImplHeader {
         named,
         context,
         iface,
         heads: body.child_rules("SimpleExpr"),
+        using_names,
         body: body.child_rule("BlockAfter"),
     })
 }
@@ -1009,9 +1032,10 @@ impl LowerCtx {
                 let index = impl_index;
                 impl_index += 1;
                 match self.read_impl_decl(ns, idecl, index, &t) {
-                    Some(inst) => t.instances.push(inst),
-                    None if strict => return Err(unsupported_declaration(idecl)),
-                    None => {}
+                    ReadImpl::Instance(inst) => t.instances.push(inst),
+                    ReadImpl::Skipped => {}
+                    ReadImpl::Malformed if strict => return Err(unsupported_declaration(idecl)),
+                    ReadImpl::Malformed => {}
                 }
             } else if let Some(red) = td.child_rule("RunElabDecl") {
                 let idx = elab_idx;
@@ -1591,19 +1615,21 @@ impl LowerCtx {
         idecl: &CstNode,
         index: usize,
         t: &Tables,
-    ) -> Option<Instance> {
-        let h = impl_header(idecl)?;
-        if idecl.find_first("ImplBody")?.has_token("using") {
-            return None;
-        }
-        let iface = self.lookup_iface(&clean_idr_name(h.iface), t)?;
+    ) -> ReadImpl {
+        let Some(h) = impl_header(idecl) else {
+            return ReadImpl::Malformed;
+        };
+        let Some(iface) = self.lookup_iface(&clean_idr_name(h.iface), t) else {
+            return ReadImpl::Skipped;
+        };
         let head: Vec<Ty> = h.heads.iter().map(|n| self.read_ty(n, t)).collect();
+        let bound = BTreeSet::new();
         let context = h
             .context
             .iter()
-            .map(|c| self.read_constraint(c, t))
-            .collect::<Option<Vec<_>>>()?;
-        Some(Instance {
+            .flat_map(|c| self.read_constraints_app_expr_bound(c, t, &bound))
+            .collect();
+        ReadImpl::Instance(Instance {
             iface,
             head,
             context,
@@ -2263,6 +2289,15 @@ impl LowerCtx {
         let Some(ae) = single_app_expr(e) else {
             return Vec::new();
         };
+        self.read_constraints_app_expr_bound(ae, t, bound)
+    }
+
+    fn read_constraints_app_expr_bound(
+        &mut self,
+        ae: &CstNode,
+        t: &Tables,
+        bound: &BTreeSet<String>,
+    ) -> Vec<Constraint> {
         if ae.child_rule("ArgExpr").is_some() {
             return self
                 .read_constraint_bound(ae, t, bound)
