@@ -830,7 +830,7 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
     out
 }
 
-fn build_exports_trie(syms: &[(&str, u64)]) -> Vec<u8> {
+pub(super) fn build_exports_trie(syms: &[(&str, u64)]) -> Vec<u8> {
     #[derive(Default)]
     struct Node {
         export_off: Option<u64>,
@@ -987,7 +987,7 @@ fn build_chained_fixups(
     b
 }
 
-fn build_adhoc_codesig(
+pub(super) fn build_adhoc_codesig(
     image: &[u8],
     ident: &[u8],
     exec_seg_limit: u64,

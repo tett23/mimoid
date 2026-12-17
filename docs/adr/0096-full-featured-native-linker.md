@@ -1,6 +1,6 @@
 # ADR 0096: フル機能ネイティブリンカの拡張と純粋 Rust 結合パイプライン
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
