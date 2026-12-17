@@ -1496,7 +1496,14 @@ fn build_rt_drop_reuse(
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 0);
 
-    emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use, None);
+    emit_rc_zero_reclaim(
+        &mut b,
+        None,
+        freelist_base,
+        drop_fn_idx,
+        gl_heap_in_use,
+        None,
+    );
     b.push(0x0B);
 
     b.push(0x42);
@@ -1516,11 +1523,29 @@ fn build_rt_rc_adjust(
 ) -> Vec<u8> {
     // param 0: src (i64) -> ()
     // local 1: ptr (i32), local 2: rc (i32), local 3: bin_tag/slot_addr (i32)
-    // drop-only locals: 4: tag (i32), 5: mask/len/state (i32), 6: idx (i32), 7: block_sz (i32)
+    // drop-only locals: 4: tag (i32), 5: mask/len/state (i32), 6: idx (i32), 7: block_sz (i32),
+    // 8: tail_child (i64), 9: cand_child (i64), 10: non_ptr_mask (i32)
     let mut b = Vec::new();
-    write_u32_leb(&mut b, 1);
-    write_u32_leb(&mut b, if is_dup { 3 } else { 7 });
-    b.push(VALTYPE_I32);
+    if is_dup {
+        write_u32_leb(&mut b, 1);
+        write_u32_leb(&mut b, 3);
+        b.push(VALTYPE_I32);
+    } else {
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 7);
+        b.push(VALTYPE_I32);
+        write_u32_leb(&mut b, 2);
+        b.push(VALTYPE_I64);
+        write_u32_leb(&mut b, 1);
+        b.push(VALTYPE_I32);
+        // Outer tail-recursion loop for O(1)-stack drop of deep chains.
+        b.push(0x03);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x21);
+        write_u32_leb(&mut b, 8);
+    }
 
     // Reject negative / >32-bit integer or Float64 bitpatterns before wrapping to i32.
     b.push(0x20);
@@ -1615,12 +1640,30 @@ fn build_rt_rc_adjust(
             write_u32_leb(&mut b, 2); // local 2 = 0 for emit_rc_zero_reclaim
             emit_rc_zero_reclaim(
                 &mut b,
+                if is_dup { None } else { Some(heap_init) },
                 freelist_base,
                 drop_fn_idx,
                 gl_heap_in_use,
                 mt_meta_base,
             );
             b.push(0x0B);
+        }
+        if !is_dup {
+            b.push(0x20);
+            write_u32_leb(&mut b, 8);
+            b.push(0x42);
+            write_i64_leb(&mut b, 0);
+            b.push(0x52); // i64.ne
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(&mut b, 8);
+            b.push(0x21);
+            write_u32_leb(&mut b, 0);
+            b.push(0x0C);
+            write_u32_leb(&mut b, 1); // branch to outer tail loop
+            b.push(0x0B);
+            b.push(0x0B); // end outer tail loop
         }
         b.push(0x0B);
         return b;
@@ -1677,16 +1720,62 @@ fn build_rt_rc_adjust(
         write_u32_leb(&mut b, 0);
 
         // If rc dropped to 0: resolve block_sz, drop traced children, account heap_in_use, and push onto freelist.
-        emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use, None);
+        emit_rc_zero_reclaim(
+            &mut b,
+            Some(heap_init),
+            freelist_base,
+            drop_fn_idx,
+            gl_heap_in_use,
+            mt_meta_base,
+        );
+        b.push(0x20);
+        write_u32_leb(&mut b, 8);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x52); // i64.ne
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 8);
+        b.push(0x21);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1); // branch to outer tail loop
+        b.push(0x0B);
+        b.push(0x0B); // end outer tail loop
     }
     b.push(0x0B);
     b
+}
+
+/// Schedules a candidate child value (top of stack: `i64`) for recursive drop,
+/// deferring the last valid heap pointer into `local 8` for tail-loop reclamation.
+fn emit_schedule_drop_child(b: &mut Vec<u8>, _heap_init: i32, drop_fn_idx: u32) {
+    b.push(0x21); // local.set 9 (cand)
+    write_u32_leb(b, 9);
+    b.push(0x20);
+    write_u32_leb(b, 8);
+    b.push(0x42);
+    write_i64_leb(b, 0);
+    b.push(0x52); // i64.ne
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 8);
+    b.push(0x10);
+    write_u32_leb(b, drop_fn_idx);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(b, 9);
+    b.push(0x21);
+    write_u32_leb(b, 8);
 }
 
 /// Emits Wasm instructions to reclaim a cell whose `rc` (local 2) just dropped to 0,
 /// recursively dropping traced children, updating `gl_heap_in_use`, and pushing onto `freelist_base`.
 fn emit_rc_zero_reclaim(
     b: &mut Vec<u8>,
+    tail_loop_heap_init: Option<i32>,
     freelist_base: i32,
     drop_fn_idx: u32,
     gl_heap_in_use: Option<u32>,
@@ -1784,7 +1873,7 @@ fn emit_rc_zero_reclaim(
     }
     b.push(0x0B);
 
-    // Recursively drop traced child fields (skipping TAG_CLOSURE and TAG_TRAMP_MORE).
+    // Recursively drop traced child fields (including TAG_CLOSURE and TAG_TRAMP_MORE captures).
     b.push(0x20);
     write_u32_leb(b, 1);
     b.push(0x28);
@@ -1792,32 +1881,68 @@ fn emit_rc_zero_reclaim(
     write_u32_leb(b, 4);
     b.push(0x22);
     write_u32_leb(b, 4); // tag
+    // if tag == TAG_CLOSURE || tag == TAG_TRAMP_MORE || tag == TAG_MUTARRAY
     b.push(0x41);
     write_i32_leb(b, TAG_CLOSURE);
-    b.push(0x47);
+    b.push(0x46);
     b.push(0x20);
     write_u32_leb(b, 4);
     b.push(0x41);
     write_i32_leb(b, TAG_TRAMP_MORE as i32);
-    b.push(0x47);
-    b.push(0x71);
+    b.push(0x46);
+    b.push(0x72);
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x41);
+    write_i32_leb(b, TAG_MUTARRAY);
+    b.push(0x46);
+    b.push(0x72);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    // if tag == TAG_MUTARRAY
+    // local 10 = non_ptr_mask ([ptr + 12] for TAG_TRAMP_MORE, 0 otherwise)
+    if tail_loop_heap_init.is_some() {
+        b.push(0x20);
+        write_u32_leb(b, 4);
+        b.push(0x41);
+        write_i32_leb(b, TAG_TRAMP_MORE as i32);
+        b.push(0x46);
+        b.push(0x04);
+        b.push(0x7F); // i32
+        b.push(0x20);
+        write_u32_leb(b, 1);
+        b.push(0x28);
+        write_u32_leb(b, 2);
+        write_u32_leb(b, 12);
+        b.push(0x05);
+        b.push(0x41);
+        write_i32_leb(b, 0);
+        b.push(0x0B);
+        b.push(0x21);
+        write_u32_leb(b, 10);
+    }
+    // local 4 = elem_base (16 for TAG_MUTARRAY, 24 for TAG_CLOSURE / TAG_TRAMP_MORE)
     b.push(0x20);
     write_u32_leb(b, 4);
     b.push(0x41);
     write_i32_leb(b, TAG_MUTARRAY);
     b.push(0x46);
     b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x7F); // i32
+    b.push(0x41);
+    write_i32_leb(b, 16);
+    b.push(0x05);
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x0B);
+    b.push(0x21);
+    write_u32_leb(b, 4);
     b.push(0x20);
     write_u32_leb(b, 1);
     b.push(0x28);
     write_u32_leb(b, 2);
     write_u32_leb(b, 8);
     b.push(0x21);
-    write_u32_leb(b, 5); // len
+    write_u32_leb(b, 5); // cap_count / len
     b.push(0x41);
     write_i32_leb(b, 0);
     b.push(0x21);
@@ -1826,7 +1951,7 @@ fn emit_rc_zero_reclaim(
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x03);
     b.push(BLOCKTYPE_EMPTY);
-    // break if idx >=u len
+    // break if idx >=u count
     b.push(0x20);
     write_u32_leb(b, 6);
     b.push(0x20);
@@ -1834,7 +1959,7 @@ fn emit_rc_zero_reclaim(
     b.push(0x4F);
     b.push(0x0D);
     write_u32_leb(b, 1);
-    // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
+    // break if block_sz != 0 && ((idx << 3) + elem_base + 8) >u block_sz
     b.push(0x20);
     write_u32_leb(b, 7);
     b.push(0x41);
@@ -1845,8 +1970,11 @@ fn emit_rc_zero_reclaim(
     b.push(0x41);
     write_i32_leb(b, 3);
     b.push(0x74);
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x6A);
     b.push(0x41);
-    write_i32_leb(b, 24);
+    write_i32_leb(b, 8);
     b.push(0x6A);
     b.push(0x20);
     write_u32_leb(b, 7);
@@ -1854,20 +1982,58 @@ fn emit_rc_zero_reclaim(
     b.push(0x71);
     b.push(0x0D);
     write_u32_leb(b, 1);
-    // rt.drop([ptr + 16 + (idx << 3)])
-    b.push(0x20);
-    write_u32_leb(b, 1);
-    b.push(0x20);
-    write_u32_leb(b, 6);
-    b.push(0x41);
-    write_i32_leb(b, 3);
-    b.push(0x74);
-    b.push(0x6A);
-    b.push(0x29);
-    write_u32_leb(b, 3);
-    write_u32_leb(b, 16);
-    b.push(0x10);
-    write_u32_leb(b, drop_fn_idx);
+    // skip if (non_ptr_mask & 1) != 0, and shift non_ptr_mask >>= 1
+    if let Some(heap_init) = tail_loop_heap_init {
+        b.push(0x20);
+        write_u32_leb(b, 10);
+        b.push(0x41);
+        write_i32_leb(b, 1);
+        b.push(0x71);
+        b.push(0x20);
+        write_u32_leb(b, 10);
+        b.push(0x41);
+        write_i32_leb(b, 1);
+        b.push(0x76);
+        b.push(0x21);
+        write_u32_leb(b, 10);
+        b.push(0x45); // i32.eqz -> if (bit == 0) drop child
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        // rt.drop([ptr + elem_base + (idx << 3)])
+        b.push(0x20);
+        write_u32_leb(b, 1);
+        b.push(0x20);
+        write_u32_leb(b, 4);
+        b.push(0x6A);
+        b.push(0x20);
+        write_u32_leb(b, 6);
+        b.push(0x41);
+        write_i32_leb(b, 3);
+        b.push(0x74);
+        b.push(0x6A);
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 0);
+        emit_schedule_drop_child(b, heap_init, drop_fn_idx);
+        b.push(0x0B);
+    } else {
+        b.push(0x20);
+        write_u32_leb(b, 1);
+        b.push(0x20);
+        write_u32_leb(b, 4);
+        b.push(0x6A);
+        b.push(0x20);
+        write_u32_leb(b, 6);
+        b.push(0x41);
+        write_i32_leb(b, 3);
+        b.push(0x74);
+        b.push(0x6A);
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 0);
+        b.push(0x10);
+        write_u32_leb(b, drop_fn_idx);
+    }
     b.push(0x20);
     write_u32_leb(b, 6);
     b.push(0x41);
@@ -1922,8 +2088,12 @@ fn emit_rc_zero_reclaim(
     b.push(0x29);
     write_u32_leb(b, 3);
     write_u32_leb(b, 24);
-    b.push(0x10);
-    write_u32_leb(b, drop_fn_idx);
+    if let Some(heap_init) = tail_loop_heap_init {
+        emit_schedule_drop_child(b, heap_init, drop_fn_idx);
+    } else {
+        b.push(0x10);
+        write_u32_leb(b, drop_fn_idx);
+    }
     b.push(0x0B);
     b.push(0x05);
     b.push(0x20);
@@ -1948,8 +2118,12 @@ fn emit_rc_zero_reclaim(
     b.push(0x29);
     write_u32_leb(b, 3);
     write_u32_leb(b, 16);
-    b.push(0x10);
-    write_u32_leb(b, drop_fn_idx);
+    if let Some(heap_init) = tail_loop_heap_init {
+        emit_schedule_drop_child(b, heap_init, drop_fn_idx);
+    } else {
+        b.push(0x10);
+        write_u32_leb(b, drop_fn_idx);
+    }
     b.push(0x0B);
     b.push(0x0B);
     b.push(0x05);
@@ -2016,8 +2190,12 @@ fn emit_rc_zero_reclaim(
     b.push(0x29);
     write_u32_leb(b, 3);
     write_u32_leb(b, 16);
-    b.push(0x10);
-    write_u32_leb(b, drop_fn_idx);
+    if let Some(heap_init) = tail_loop_heap_init {
+        emit_schedule_drop_child(b, heap_init, drop_fn_idx);
+    } else {
+        b.push(0x10);
+        write_u32_leb(b, drop_fn_idx);
+    }
     b.push(0x0B);
     // mask >>= 1 (unsigned); idx += 1
     b.push(0x20);
@@ -2036,7 +2214,6 @@ fn emit_rc_zero_reclaim(
     write_u32_leb(b, 6);
     b.push(0x0C);
     write_u32_leb(b, 0);
-    b.push(0x0B);
     b.push(0x0B);
     b.push(0x0B);
     b.push(0x0B);
@@ -2207,6 +2384,10 @@ fn build_rt_force(
     b.push(0x47); // i32.ne
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
     b.push(0x20);
     write_u32_leb(&mut b, 0);
     b.push(0x0F);
@@ -4595,6 +4776,20 @@ fn build_rt_apply1_impl(
     b.push(0x37);
     write_u32_leb(&mut b, 3);
     write_u32_leb(&mut b, 24);
+    // dup copied capture: rt.dup([new_ptr + 24 + i*8])
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x41);
+    write_i32_leb(&mut b, 8);
+    b.push(0x6C);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
     b.push(0x20);
     write_u32_leb(&mut b, 6);
     b.push(0x41);
@@ -4621,6 +4816,10 @@ fn build_rt_apply1_impl(
     b.push(0x37);
     write_u32_leb(&mut b, 3);
     write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
 
     b.push(0x20);
     write_u32_leb(&mut b, 5);
@@ -5470,6 +5669,10 @@ fn emit_apply_closure_seq(
     write_u32_leb(b, ctx.local_of(closure));
     let last = args.len() - 1;
     for (idx, a) in args.iter().enumerate() {
+        if idx > 0 {
+            b.push(0x22); // local.tee dst (save prev closure)
+            write_u32_leb(b, ctx.local_of(dst));
+        }
         b.push(0x20);
         write_u32_leb(b, ctx.local_of(*a));
         b.push(0x10);
@@ -5481,6 +5684,12 @@ fn emit_apply_closure_seq(
                 ctx.rt.apply1
             },
         );
+        if idx > 0 {
+            b.push(0x20); // local.get dst (prev closure)
+            write_u32_leb(b, ctx.local_of(dst));
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.drop);
+        }
     }
     b.push(0x21);
     write_u32_leb(b, ctx.local_of(dst));
@@ -6365,7 +6574,19 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             let bounce_id = meta
                 .bounce_adapter_idx
                 .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
-            let total_arity = meta.arity as i32;
+            let mut non_ptr_mask: i32 = 0;
+            for (i, c) in captures.iter().enumerate() {
+                if i < 32
+                    && ctx
+                        .vreg_types
+                        .get(*c)
+                        .copied()
+                        .is_some_and(|t| !t.may_be_heap_ptr())
+                {
+                    non_ptr_mask |= 1 << i;
+                }
+            }
+            let total_arity = non_ptr_mask;
             let byte_size = 24 + (captures.len() as i32) * 8;
             b.push(0x41);
             write_i32_leb(b, byte_size);
