@@ -1,6 +1,6 @@
 # ADR 0105: コンパイル速度改善、クレート分割、および Haskell テスト並列制御
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
