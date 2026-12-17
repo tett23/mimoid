@@ -263,13 +263,9 @@ fn adr0051_i1_using_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_implementation_is_reported() {
-    adr0051_assert_unsupported(
-        "data D = A | B\n\nimplementation Show D using foo where\n  show A = \"A\"\n  show B = \"B\"\n",
-        3,
-        1,
-        "ImplDecl",
-    );
+fn adr0108_i1_implementation_using_is_lowered() {
+    let src = "data D = A | B\n\nimplementation Show D using foo where\n  show A = \"A\"\n  show B = \"B\"\n";
+    compile_one("Main.idr", src, false).expect("ImplDecl with using clause should lower");
 }
 
 #[test]

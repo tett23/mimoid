@@ -91,6 +91,7 @@ enum Pending {
         key: usize,
         pos: (usize, usize),
         constraints: Vec<Constraint>,
+        using_names: Vec<String>,
     },
 }
 
@@ -648,6 +649,7 @@ impl LowerCtx {
                     args: c.args.iter().map(|a| a.subst_vars(&binds)).collect(),
                 })
                 .collect(),
+            using_names: h.using_names.clone(),
         });
         self.tc_finish(&mut tc, decisions)?;
         for (m, clauses) in impl_defs(h.body, &self.fixities) {
@@ -907,10 +909,21 @@ impl LowerCtx {
                     key,
                     pos,
                     constraints,
+                    using_names,
                 } => {
                     let mut ds = Vec::new();
                     for c in &constraints {
-                        ds.push(self.tc_resolve(tc, &interfaces, c, None, pos, &c.iface, &[])?);
+                        let resolved = using_names.iter().find_map(|n| {
+                            self.tc_resolve(tc, &interfaces, c, Some(n), pos, &c.iface, &[])
+                                .ok()
+                        });
+                        let d = match resolved {
+                            Some(d) => d,
+                            None => {
+                                self.tc_resolve(tc, &interfaces, c, None, pos, &c.iface, &[])?
+                            }
+                        };
+                        ds.push(d);
                     }
                     decisions.insert(key, Decision::Dicts(ds));
                 }
