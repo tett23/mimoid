@@ -103,6 +103,7 @@ pub(crate) fn inst_defs_uses(
         | SsaInst::UnboxF64 { dst, src: arg }
         | SsaInst::DecodeBits { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
         SsaInst::SimdSplat { scalar, .. } => (None, vec![*scalar], Vec::new(), false),
+        SsaInst::SimdIota { .. } => (None, Vec::new(), Vec::new(), false),
         SsaInst::SimdLoad {
             base_ptr, index, ..
         }

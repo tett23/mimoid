@@ -299,7 +299,7 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
         );
     }
 
-    // 3. Darwin Obj & StaticLib must preserve _calloc and _free
+    // 3. Per ADR 0106, Darwin Obj & StaticLib also omit _calloc/_free and import _mmap/_munmap
     for emit in [EmitKind::Obj, EmitKind::StaticLib] {
         let opts = CompileOptions {
             target: TargetTriple::Aarch64AppleDarwin,
@@ -309,9 +309,17 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
         let darwin =
             emit_aarch64_program_with_options(&prog, NativeOsKind::Darwin, &opts, false).unwrap();
         assert!(
-            darwin.extern_imports.iter().any(|s| s == "_calloc")
-                && darwin.extern_imports.iter().any(|s| s == "_free"),
-            "Darwin {emit:?} must preserve _calloc/_free: {:?}",
+            !darwin
+                .extern_imports
+                .iter()
+                .any(|s| s == "_calloc" || s == "_free"),
+            "Darwin {emit:?} must not import _calloc/_free: {:?}",
+            darwin.extern_imports
+        );
+        assert!(
+            darwin.extern_imports.iter().any(|s| s == "_mmap")
+                && darwin.extern_imports.iter().any(|s| s == "_munmap"),
+            "Darwin {emit:?} must import _mmap/_munmap: {:?}",
             darwin.extern_imports
         );
     }

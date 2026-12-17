@@ -5573,6 +5573,23 @@ where
                 SimdElem::F64 => asm.vbroadcastsd(yd, 6),
             }
         }
+        SsaInst::SimdIota { dst, elem, .. } => {
+            let yd = simd_vreg_of(*dst);
+            match elem {
+                SimdElem::I64 => {
+                    for lane in 0..4i32 {
+                        asm.mov_ri64(RAX, i64::from(lane));
+                        asm.store_m64(RSP, -32 + lane * 8, RAX);
+                    }
+                    asm.vmovdqu_ymm_load(yd, RSP, -32);
+                }
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported x86_64 SimdIota {elem:?}"
+                    )));
+                }
+            }
+        }
         SsaInst::SimdLoad {
             dst,
             elem,
@@ -6020,7 +6037,8 @@ fn simd_block_lane_cost(bb: &SsaBlock) -> i64 {
             SsaInst::SimdLoad { width, elem, .. }
             | SsaInst::SimdStore { width, elem, .. }
             | SsaInst::SimdBinOp { width, elem, .. }
-            | SsaInst::SimdSplat { width, elem, .. } => {
+            | SsaInst::SimdSplat { width, elem, .. }
+            | SsaInst::SimdIota { width, elem, .. } => {
                 return match (width, elem) {
                     (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
                     (SimdWidth::W128, SimdElem::I32) => 4,
