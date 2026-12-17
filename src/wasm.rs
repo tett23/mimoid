@@ -7125,11 +7125,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, ctx.local_of(*dst));
         }
         SsaInst::SimdReduce {
-            dst,
-            elem,
-            op,
-            vec,
-            ..
+            dst, elem, op, vec, ..
         } => {
             let vloc = ctx.local_of(*vec);
             match elem {

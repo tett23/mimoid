@@ -382,7 +382,10 @@ fn vector_test_module() -> FrontendCoreModule {
     let test_map_and_sum = fn_def(
         "test_map_and_sum",
         true,
-        vec![("n", FrontendValType::Scalar), ("k", FrontendValType::Scalar)],
+        vec![
+            ("n", FrontendValType::Scalar),
+            ("k", FrontendValType::Scalar),
+        ],
         FrontendValType::Scalar,
         let_(
             "src",
@@ -395,7 +398,10 @@ fn vector_test_module() -> FrontendCoreModule {
                     app("init_seq", vec![var("src"), lit_i(0), var("n")]),
                     let_(
                         "_m",
-                        app("map_add", vec![var("dst"), var("src"), lit_i(0), var("n"), var("k")]),
+                        app(
+                            "map_add",
+                            vec![var("dst"), var("src"), lit_i(0), var("n"), var("k")],
+                        ),
                         app("sum_array", vec![var("dst"), lit_i(0), var("n"), lit_i(0)]),
                     ),
                 ),
@@ -406,7 +412,10 @@ fn vector_test_module() -> FrontendCoreModule {
     let test_map_xor_and_sum = fn_def(
         "test_map_xor_and_sum",
         true,
-        vec![("n", FrontendValType::Scalar), ("k", FrontendValType::Scalar)],
+        vec![
+            ("n", FrontendValType::Scalar),
+            ("k", FrontendValType::Scalar),
+        ],
         FrontendValType::Scalar,
         let_(
             "src",
@@ -419,7 +428,10 @@ fn vector_test_module() -> FrontendCoreModule {
                     app("init_seq", vec![var("src"), lit_i(0), var("n")]),
                     let_(
                         "_m",
-                        app("map_xor", vec![var("dst"), var("src"), lit_i(0), var("n"), var("k")]),
+                        app(
+                            "map_xor",
+                            vec![var("dst"), var("src"), lit_i(0), var("n"), var("k")],
+                        ),
                         app("sum_array", vec![var("dst"), lit_i(0), var("n"), lit_i(0)]),
                     ),
                 ),
@@ -430,7 +442,10 @@ fn vector_test_module() -> FrontendCoreModule {
     let test_inplace_overlap = fn_def(
         "test_inplace_overlap",
         true,
-        vec![("n", FrontendValType::Scalar), ("k", FrontendValType::Scalar)],
+        vec![
+            ("n", FrontendValType::Scalar),
+            ("k", FrontendValType::Scalar),
+        ],
         FrontendValType::Scalar,
         let_(
             "arr",
@@ -440,7 +455,10 @@ fn vector_test_module() -> FrontendCoreModule {
                 app("init_seq", vec![var("arr"), lit_i(0), var("n")]),
                 let_(
                     "_m",
-                    app("map_add", vec![var("arr"), var("arr"), lit_i(0), var("n"), var("k")]),
+                    app(
+                        "map_add",
+                        vec![var("arr"), var("arr"), lit_i(0), var("n"), var("k")],
+                    ),
                     app("sum_array", vec![var("arr"), lit_i(0), var("n"), lit_i(0)]),
                 ),
             ),
@@ -764,7 +782,10 @@ fn adr0098_a3_benchmark_map_and_reduce_100k() {
             prim(PrimOp::Gt, vec![var("reps"), lit_i(0)]),
             let_(
                 "_m",
-                app("map_add", vec![var("dst"), var("src"), lit_i(0), var("n"), lit_i(3)]),
+                app(
+                    "map_add",
+                    vec![var("dst"), var("src"), lit_i(0), var("n"), lit_i(3)],
+                ),
                 let_(
                     "s",
                     app("sum_array", vec![var("dst"), lit_i(0), var("n"), lit_i(0)]),
@@ -786,7 +807,10 @@ fn adr0098_a3_benchmark_map_and_reduce_100k() {
     let bench_entry = fn_def(
         "bench_entry",
         true,
-        vec![("n", FrontendValType::Scalar), ("reps", FrontendValType::Scalar)],
+        vec![
+            ("n", FrontendValType::Scalar),
+            ("reps", FrontendValType::Scalar),
+        ],
         FrontendValType::Scalar,
         let_(
             "src",
@@ -794,7 +818,10 @@ fn adr0098_a3_benchmark_map_and_reduce_100k() {
             let_(
                 "dst",
                 prim(PrimOp::ArrayNew, vec![var("n"), lit_i(0)]),
-                app("bench_rep", vec![var("dst"), var("src"), var("n"), var("reps"), lit_i(0)]),
+                app(
+                    "bench_rep",
+                    vec![var("dst"), var("src"), var("n"), var("reps"), lit_i(0)],
+                ),
             ),
         ),
     );
@@ -853,6 +880,9 @@ int main(void) {
             "BENCH aarch64 (N=100_000, reps=1000): simd={ms_simd:.2}ms scalar={ms_scalar:.2}ms speedup={:.2}x",
             ms_scalar / ms_simd
         );
-        assert!(ms_simd < ms_scalar, "expected AArch64 NEON faster than scalar");
+        assert!(
+            ms_simd < ms_scalar,
+            "expected AArch64 NEON faster than scalar"
+        );
     }
 }
