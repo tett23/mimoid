@@ -12,17 +12,17 @@ use super::{
     pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
     program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
-use crate::builtins::ValType;
-use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{
+use mimoid_ir::builtins::ValType;
+use mimoid_ir::mcore::{LowerError, PrimOp};
+use mimoid_ir::mssa::{
     BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock,
     SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY,
     TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
     THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
     VReg,
 };
-use crate::sym::SymTable;
-use crate::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
+use mimoid_ir::sym::SymTable;
+use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
 use std::collections::BTreeMap;
 
 const REG_FRAME: u8 = 29;
@@ -6257,8 +6257,8 @@ fn max_host_call_slots(func: &SsaFunc) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mcore::CoreProgram;
-    use crate::mssa::SsaBlock;
+    use mimoid_ir::mcore::CoreProgram;
+    use mimoid_ir::mssa::SsaBlock;
 
     #[test]
     fn adrp_and_call26_patching_ranges() {
@@ -6279,9 +6279,9 @@ mod tests {
                     term: SsaTerm::Return { val: 0 },
                 }],
                 num_vregs: 1,
-                vreg_types: vec![crate::builtins::ValType::Scalar],
-                ret_type: crate::builtins::ValType::Scalar,
-                purity: crate::mcore::Purity::TotalPure,
+                vreg_types: vec![mimoid_ir::builtins::ValType::Scalar],
+                ret_type: mimoid_ir::builtins::ValType::Scalar,
+                purity: mimoid_ir::mcore::Purity::TotalPure,
             }],
             ctors: Default::default(),
             host_effects: vec![],

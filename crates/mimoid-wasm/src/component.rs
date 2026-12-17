@@ -1,8 +1,8 @@
-use crate::mcore::LowerError;
-use crate::mssa::SsaProgram;
 use crate::wasm::{
     self, TailCallMode, WasmHostImportCollection, emit_section, write_str, write_u32_leb,
 };
+use mimoid_ir::mcore::LowerError;
+use mimoid_ir::mssa::SsaProgram;
 
 /// Emits a WebAssembly Component Model binary (`wasm32-wasip2`) implementing `wasi:cli/run@0.2.0`.
 pub fn emit_component(
@@ -12,7 +12,7 @@ pub fn emit_component(
     emit_component_with_imports(program, tail_mode, None)
 }
 
-pub(crate) fn emit_component_with_imports(
+pub fn emit_component_with_imports(
     program: &SsaProgram,
     tail_mode: TailCallMode,
     host_imports: Option<WasmHostImportCollection>,

@@ -912,7 +912,11 @@ fn adr0095_i5_cargo_dependencies_remain_empty() {
             in_deps = trimmed == "[dependencies]";
             continue;
         }
-        if in_deps && !trimmed.is_empty() && !trimmed.starts_with('#') {
+        if in_deps
+            && !trimmed.is_empty()
+            && !trimmed.starts_with('#')
+            && !trimmed.contains("path = \"crates/")
+        {
             deps.push(trimmed.to_owned());
         }
     }

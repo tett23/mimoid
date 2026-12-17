@@ -1,13 +1,3 @@
-use crate::builtins::ValType;
-use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{
-    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_THUNK, TAG_TRAMP_DONE,
-    TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING,
-    THUNK_STATE_UNFORCED, VReg,
-};
-use crate::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
-use crate::sym::{RefSymTable, SymMap};
 use crate::wasm_embed::{
     ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
     build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque,
@@ -19,15 +9,19 @@ use crate::wasm_embed::{
     push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
     push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32,
 };
-use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
+pub use mimoid_ir::TailCallMode;
+use mimoid_ir::builtins::ValType;
+use mimoid_ir::mcore::{LowerError, PrimOp};
+use mimoid_ir::mssa::{
+    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaFunc, SsaInst,
+    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_THUNK, TAG_TRAMP_DONE,
+    TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING,
+    THUNK_STATE_UNFORCED, VReg, program_has_exceptions, program_has_mut_ops,
+};
+use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
+use mimoid_ir::sym::{RefSymTable, SymMap};
+use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
 use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum TailCallMode {
-    #[default]
-    ReturnCall,
-    PlainCall,
-}
 
 pub(crate) const VALTYPE_I32: u8 = 0x7F;
 pub(crate) const VALTYPE_I64: u8 = 0x7E;
@@ -152,7 +146,7 @@ pub fn emit_wasm_with_shared_memory_import(
     emit_wasm_with_flavor(program, opts, Some(abi), WasmFlavor::SharedImport, None).map(|(b, _)| b)
 }
 
-pub(crate) fn emit_wasm_with_imports(
+pub fn emit_wasm_with_imports(
     program: &SsaProgram,
     opts: &CompileOptions,
     abi: &AbiManifest,
@@ -161,7 +155,7 @@ pub(crate) fn emit_wasm_with_imports(
     let flavor = match opts.target {
         TargetTriple::Wasm32UnknownUnknown => WasmFlavor::UnknownUnknown,
         TargetTriple::Wasm32Wasip1
-            if opts.emit.is_library() || opts.emit == crate::EmitKind::Obj =>
+            if opts.emit.is_library() || opts.emit == mimoid_ir::EmitKind::Obj =>
         {
             WasmFlavor::UnknownUnknown
         }
@@ -198,13 +192,13 @@ pub(crate) fn emit_component_core_with_imports(
     )
 }
 
-pub(crate) struct WasmHostImportCollection {
+pub struct WasmHostImportCollection {
     imports: Vec<HostImportSpec>,
     relative_indices: BTreeMap<(String, String), u32>,
     opaque_type_ids: BTreeMap<String, u32>,
 }
 
-pub(crate) fn collect_wasm_host_imports(
+pub fn collect_wasm_host_imports(
     program: &SsaProgram,
     default_module: &str,
 ) -> WasmHostImportCollection {
@@ -347,8 +341,8 @@ fn emit_wasm_with_flavor(
             })
         })
     });
-    let has_mut_ops = crate::native::program_has_mut_ops(program);
-    let has_exceptions = crate::native::program_has_exceptions(program);
+    let has_mut_ops = program_has_mut_ops(program);
+    let has_exceptions = program_has_exceptions(program);
     let base_after_heap = if needs_heap_check { 7 } else { 1 };
     let (exc_active_gl, exc_val_gl) = if has_exceptions {
         (Some(base_after_heap), Some(base_after_heap + 1))
@@ -7264,7 +7258,7 @@ fn emit_simd_elem_addr(
     b.push(0x6A); // i32.add
 }
 
-fn simd_block_lane_cost(bb: &crate::mssa::SsaBlock) -> i64 {
+fn simd_block_lane_cost(bb: &mimoid_ir::mssa::SsaBlock) -> i64 {
     for inst in &bb.insts {
         match inst {
             SsaInst::SimdLoad { width, elem, .. }

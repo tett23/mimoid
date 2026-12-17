@@ -1,5 +1,5 @@
 use super::{NativeObject, NativeOsKind, RelocKind, RelocTarget};
-use crate::sym::SymMap;
+use mimoid_ir::sym::SymMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfMachine {

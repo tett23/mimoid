@@ -1,7 +1,8 @@
 mod cfg;
 mod dce;
-pub(crate) use cfg::compact_cfg;
+pub use cfg::compact_cfg;
 
+use crate::TailCallMode;
 use crate::TargetTriple;
 use crate::builtins::{CtorInfo, ValType};
 use crate::mcore::{
@@ -9,7 +10,6 @@ use crate::mcore::{
 };
 use crate::profiler::{PassTimingUs, measure_slot_us};
 use crate::sym::{BitSet, SymTable};
-use crate::wasm::TailCallMode;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -488,7 +488,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
     lower_to_ssa_profiled_with_worklist_and_simd(core, optimize, stats, timings, worklist_dce, None)
 }
 
-pub(crate) fn lower_to_ssa_profiled_with_worklist_and_simd(
+pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     core: &CoreProgram,
     optimize: bool,
     stats: &mut OptimizationStats,
@@ -584,9 +584,15 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist_and_simd(
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
-    insert_shared_dups(&mut program);
+    measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
+        || insert_shared_dups(&mut program),
+    );
     if optimize {
-        analyze_uniqueness_and_branchless_reuse(&mut program, stats);
+        measure_slot_us(
+            timings.as_deref_mut().map(|t| &mut t.analyze_uniqueness_us),
+            || analyze_uniqueness_and_branchless_reuse(&mut program, stats),
+        );
     }
     measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
         infer_vreg_types(&mut program, stats);
@@ -619,16 +625,23 @@ fn optimize_ssa_func(
     measure_slot_us(timings.as_deref_mut().map(|t| &mut t.licm_ssa_us), || {
         licm_ssa(ssa, stats);
     });
-    measure_slot_us(timings.map(|t| &mut t.cse_ssa_us), || {
+    measure_slot_us(timings.as_deref_mut().map(|t| &mut t.cse_ssa_us), || {
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
-        if let Some(width) = simd_width {
-            vectorize_loops_ssa(ssa, width, stats);
-            prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
-        }
     });
+    if let Some(width) = simd_width {
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.vectorize_loops_ssa_us),
+            || vectorize_loops_ssa(ssa, width, stats),
+        );
+        measure_slot_us(timings.map(|t| &mut t.cse_ssa_us), || {
+            prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
+        });
+    }
 }
 
 struct FuncBuilder<'a> {
@@ -1893,7 +1906,9 @@ fn insert_shared_dups(program: &mut SsaProgram) {
                     if let Some(d) = inst_dst(inst) {
                         li.remove(&d);
                     }
-                    li.extend(inst_inputs(inst));
+                    for_each_inst_input(inst, |r| {
+                        li.insert(r);
+                    });
                 }
                 for &p in &f.blocks[bi].params {
                     li.remove(&p);
@@ -1929,7 +1944,9 @@ fn insert_shared_dups(program: &mut SsaProgram) {
                 if let Some(d) = inst_dst(inst) {
                     after.remove(&d);
                 }
-                after.extend(inst_inputs(inst));
+                for_each_inst_input(inst, |r| {
+                    after.insert(r);
+                });
             }
             inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (pos, src) in inserts {
@@ -2810,7 +2827,7 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
     }
 }
 
-fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
+pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
     match inst {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
@@ -2819,10 +2836,14 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::BigIntLit { .. }
         | SsaInst::ConstFloat { .. }
         | SsaInst::ExcCheck { .. }
-        | SsaInst::ExcTake { .. } => Vec::new(),
+        | SsaInst::ExcTake { .. } => {}
         SsaInst::TriOp {
             arg0, arg1, arg2, ..
-        } => vec![*arg0, *arg1, *arg2],
+        } => {
+            f(*arg0);
+            f(*arg1);
+            f(*arg2);
+        }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
         | SsaInst::Dup { src: arg }
@@ -2842,25 +2863,42 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::DecodeBits { src: arg, .. }
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
-        | SsaInst::SimdExtractLane { vec: arg, .. } => vec![*arg],
-        SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+        | SsaInst::SimdExtractLane { vec: arg, .. } => f(*arg),
+        SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => {
+            f(*lhs);
+            f(*rhs);
+        }
         SsaInst::SimdLoad {
             base_ptr, index, ..
-        } => vec![*base_ptr, *index],
+        } => {
+            f(*base_ptr);
+            f(*index);
+        }
         SsaInst::SimdStore {
             base_ptr,
             index,
             val,
             ..
-        } => vec![*base_ptr, *index, *val],
-        SsaInst::StoreField { obj, val, .. } => vec![*obj, *val],
-        SsaInst::MakeImmortal { obj } => vec![*obj],
+        } => {
+            f(*base_ptr);
+            f(*index);
+            f(*val);
+        }
+        SsaInst::StoreField { obj, val, .. } => {
+            f(*obj);
+            f(*val);
+        }
+        SsaInst::MakeImmortal { obj } => f(*obj),
         SsaInst::Select {
             cond,
             then_val,
             else_val,
             ..
-        } => vec![*cond, *then_val, *else_val],
+        } => {
+            f(*cond);
+            f(*then_val);
+            f(*else_val);
+        }
         SsaInst::AllocCon { fields, .. }
         | SsaInst::Call { args: fields, .. }
         | SsaInst::MakeClosure {
@@ -2870,17 +2908,23 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
             captures: fields, ..
         }
         | SsaInst::Builtin { args: fields, .. }
-        | SsaInst::HostCall { args: fields, .. } => fields.clone(),
+        | SsaInst::HostCall { args: fields, .. } => {
+            for &v in fields {
+                f(v);
+            }
+        }
         SsaInst::AllocReuse { token, fields, .. } => {
-            let mut u = vec![*token];
-            u.extend_from_slice(fields);
-            u
+            f(*token);
+            for &v in fields {
+                f(v);
+            }
         }
         SsaInst::ApplyClosure { closure, args, .. }
         | SsaInst::ApplyClosureStep { closure, args, .. } => {
-            let mut u = vec![*closure];
-            u.extend_from_slice(args);
-            u
+            f(*closure);
+            for &v in args {
+                f(v);
+            }
         }
     }
 }
@@ -3111,10 +3155,14 @@ pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
             let mut hoisted = Vec::new();
             let mut remaining = Vec::with_capacity(func.blocks[bb_idx].insts.len());
             for inst in std::mem::take(&mut func.blocks[bb_idx].insts) {
-                let all_inv = is_pure_hoistable_inst(&inst)
-                    && inst_inputs(&inst)
-                        .iter()
-                        .all(|r| inv_vregs.contains(subst.get(r).unwrap_or(r)));
+                let mut all_inv = is_pure_hoistable_inst(&inst);
+                if all_inv {
+                    for_each_inst_input(&inst, |r| {
+                        if !inv_vregs.contains(subst.get(&r).unwrap_or(&r)) {
+                            all_inv = false;
+                        }
+                    });
+                }
                 if all_inv {
                     let mut h = inst;
                     rewrite_inst_uses(&mut h, &subst);
@@ -3829,11 +3877,11 @@ fn prune_loop_block_args(func: &mut SsaFunc) -> bool {
         let mut used = vec![false; func.num_vregs];
         for bb in &func.blocks {
             for inst in &bb.insts {
-                for u in inst_inputs(inst) {
+                for_each_inst_input(inst, |u| {
                     if u < used.len() {
                         used[u] = true;
                     }
-                }
+                });
             }
             let mark_edge = |target: BlockId, args: &[VReg], used: &mut [bool]| {
                 for (i, &a) in args.iter().enumerate() {
@@ -4180,11 +4228,11 @@ fn reassociate_int_ops_impl(
             {
                 def_counts[d] += 1;
             }
-            for u in inst_inputs(inst) {
+            for_each_inst_input(inst, |u| {
                 if u < n {
                     use_counts[u] += 1;
                 }
-            }
+            });
         }
         for u in term_inputs(&bb.term) {
             if u < n {
@@ -5148,9 +5196,9 @@ fn collect_live_vregs(func: &SsaFunc) -> Vec<bool> {
             if let Some(d) = inst_dst(inst) {
                 mark(&mut live, d);
             }
-            for u in inst_inputs(inst) {
+            for_each_inst_input(inst, |u| {
                 mark(&mut live, u);
-            }
+            });
         }
         for u in term_inputs(&bb.term) {
             mark(&mut live, u);
@@ -7147,9 +7195,9 @@ fn compute_liveness(func: &SsaFunc) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>>
                 if let Some(dst) = inst_dst(inst) {
                     cur.remove(&dst);
                 }
-                for &r in &inst_inputs(inst) {
+                for_each_inst_input(inst, |r| {
                     cur.insert(r);
-                }
+                });
             }
             for &p in &bb.params {
                 cur.remove(&p);
@@ -7164,53 +7212,53 @@ fn compute_liveness(func: &SsaFunc) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>>
     (live_in, live_out)
 }
 
-fn step_uniqueness_inst(inst: &SsaInst, unique: &mut BTreeSet<VReg>, immortal: &BTreeSet<VReg>) {
+fn step_uniqueness_inst(inst: &SsaInst, unique: &mut BitSet, immortal: &BitSet) {
     match inst {
         SsaInst::AllocCon { dst, fields, .. } => {
-            for r in fields {
+            for &r in fields {
                 unique.remove(r);
             }
-            if !immortal.contains(dst) {
+            if !immortal.contains(*dst) {
                 unique.insert(*dst);
             }
         }
         SsaInst::AllocReuse {
             dst, token, fields, ..
         } => {
-            unique.remove(token);
-            for r in fields {
+            unique.remove(*token);
+            for &r in fields {
                 unique.remove(r);
             }
-            if !immortal.contains(dst) {
+            if !immortal.contains(*dst) {
                 unique.insert(*dst);
             }
         }
         SsaInst::LoadTag { dst, .. } => {
-            unique.remove(dst);
+            unique.remove(*dst);
         }
         SsaInst::LoadField { dst, .. } => {
-            unique.remove(dst);
+            unique.remove(*dst);
         }
         SsaInst::Dup { src } | SsaInst::MakeImmortal { obj: src } => {
-            unique.remove(src);
+            unique.remove(*src);
         }
         SsaInst::Drop { src } | SsaInst::DropReuse { src, .. } => {
-            unique.remove(src);
+            unique.remove(*src);
         }
         SsaInst::Copy { dst, src } => {
-            let was_unique = unique.remove(src);
+            let was_unique = unique.remove(*src);
             if was_unique {
                 unique.insert(*dst);
             } else {
-                unique.remove(dst);
+                unique.remove(*dst);
             }
         }
         other => {
-            for r in inst_inputs(other) {
-                unique.remove(&r);
-            }
+            for_each_inst_input(other, |r| {
+                unique.remove(r);
+            });
             if let Some(dst) = inst_dst(other) {
-                unique.remove(&dst);
+                unique.remove(dst);
             }
         }
     }
@@ -7226,7 +7274,8 @@ pub fn analyze_uniqueness_and_branchless_reuse(
         if n == 0 {
             continue;
         }
-        let mut immortal = BTreeSet::new();
+        let nbits = func.num_vregs;
+        let mut immortal = BitSet::with_bits(nbits);
         for bb in &func.blocks {
             for inst in &bb.insts {
                 if let SsaInst::MakeImmortal { obj } = inst {
@@ -7262,58 +7311,69 @@ pub fn analyze_uniqueness_and_branchless_reuse(
             }
         }
 
-        let mut unique_in: Vec<Option<BTreeSet<VReg>>> = vec![None; n];
-        let mut unique_out: Vec<Option<BTreeSet<VReg>>> = vec![None; n];
-        let mut entry_set = BTreeSet::new();
+        let mut unique_in: Vec<Option<BitSet>> = vec![None; n];
+        let mut unique_out: Vec<Option<BitSet>> = vec![None; n];
+        let mut entry_set = BitSet::with_bits(nbits);
         for &idx in &func.unique_params {
             if let Some(&r) = func.params.get(idx)
-                && !immortal.contains(&r)
+                && !immortal.contains(r)
             {
                 entry_set.insert(r);
             }
         }
         unique_in[0] = Some(entry_set);
 
+        let mut meet = BitSet::with_bits(nbits);
+        let mut edge_set = BitSet::with_bits(nbits);
+        let mut cur = BitSet::with_bits(nbits);
+
         let mut changed = true;
         while changed {
             changed = false;
             for bb_idx in 0..n {
                 if bb_idx > 0 {
-                    let mut meet: Option<BTreeSet<VReg>> = None;
+                    let mut has_meet = false;
                     for (pred_id, args) in &preds[bb_idx] {
                         let Some(pred_out) = &unique_out[*pred_id] else {
                             continue;
                         };
-                        let mut edge_set: BTreeSet<VReg> = pred_out.clone();
+                        edge_set.copy_from(pred_out);
                         for (pi, &param) in func.blocks[bb_idx].params.iter().enumerate() {
-                            edge_set.remove(&param);
+                            edge_set.remove(param);
                             if let Some(&arg) = args.get(pi)
-                                && pred_out.contains(&arg)
+                                && pred_out.contains(arg)
                                 && args.iter().filter(|&&a| a == arg).count() == 1
                             {
                                 edge_set.insert(param);
                             }
                         }
-                        meet = Some(match meet {
-                            None => edge_set,
-                            Some(cur) => cur.intersection(&edge_set).copied().collect(),
-                        });
+                        if !has_meet {
+                            meet.copy_from(&edge_set);
+                            has_meet = true;
+                        } else {
+                            meet.intersect_with(&edge_set);
+                        }
                     }
-                    if let Some(m) = meet
-                        && unique_in[bb_idx].as_ref() != Some(&m)
-                    {
-                        unique_in[bb_idx] = Some(m);
+                    if has_meet && unique_in[bb_idx].as_ref() != Some(&meet) {
+                        match &mut unique_in[bb_idx] {
+                            Some(slot) => slot.copy_from(&meet),
+                            slot @ None => *slot = Some(meet.clone()),
+                        }
                         changed = true;
                     }
                 }
-                let Some(mut cur) = unique_in[bb_idx].clone() else {
+                let Some(in_set) = &unique_in[bb_idx] else {
                     continue;
                 };
+                cur.copy_from(in_set);
                 for inst in &func.blocks[bb_idx].insts {
                     step_uniqueness_inst(inst, &mut cur, &immortal);
                 }
                 if unique_out[bb_idx].as_ref() != Some(&cur) {
-                    unique_out[bb_idx] = Some(cur);
+                    match &mut unique_out[bb_idx] {
+                        Some(slot) => slot.copy_from(&cur),
+                        slot @ None => *slot = Some(cur.clone()),
+                    }
                     changed = true;
                 }
             }
@@ -7326,9 +7386,10 @@ pub fn analyze_uniqueness_and_branchless_reuse(
         let mut bypass_cond_blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
 
         for bb_idx in 0..n {
-            let Some(mut cur) = unique_in[bb_idx].clone() else {
+            let Some(in_set) = &unique_in[bb_idx] else {
                 continue;
             };
+            cur.copy_from(in_set);
             let bb = &func.blocks[bb_idx];
             // Backward liveness within bb starting from live_out[bb_idx].
             let mut live_after_inst = vec![BTreeSet::new(); bb.insts.len()];
@@ -7341,15 +7402,15 @@ pub fn analyze_uniqueness_and_branchless_reuse(
                 if let Some(dst) = inst_dst(&bb.insts[i]) {
                     live.remove(&dst);
                 }
-                for &r in &inst_inputs(&bb.insts[i]) {
+                for_each_inst_input(&bb.insts[i], |r| {
                     live.insert(r);
-                }
+                });
             }
 
             let mut eq_zero_tokens: BTreeMap<VReg, VReg> = BTreeMap::new();
             for (i, inst) in bb.insts.iter().enumerate() {
                 if let SsaInst::DropReuse { dst_token, src, .. } = inst
-                    && cur.contains(src)
+                    && cur.contains(*src)
                     && !live_after_inst[i].contains(src)
                 {
                     token_to_scrut.insert(*dst_token, *src);
@@ -7417,28 +7478,37 @@ pub fn analyze_uniqueness_and_branchless_reuse(
     }
 }
 
-fn compute_escaped_vregs(
+fn compute_escaped_vregs_into(
     func: &SsaFunc,
-    non_escaping_map: &BTreeMap<String, BTreeSet<usize>>,
-) -> BTreeSet<VReg> {
-    let mut escaped: BTreeSet<VReg> = BTreeSet::new();
+    func_index_by_name: &SymTable,
+    non_escaping_params: &[BitSet],
+    escaped_out: &mut BitSet,
+) {
+    escaped_out.clear();
+    escaped_out.ensure_bits(func.num_vregs);
 
     // Seed escaping uses from terminators and non-propagating instructions.
     for bb in &func.blocks {
         match &bb.term {
             SsaTerm::Return { val } => {
-                escaped.insert(*val);
+                escaped_out.insert(*val);
             }
             SsaTerm::TailCall { args, .. } => {
-                escaped.extend(args.iter().copied());
+                for &a in args {
+                    escaped_out.insert(a);
+                }
             }
             SsaTerm::TailApplyClosure { closure, args } => {
-                escaped.insert(*closure);
-                escaped.extend(args.iter().copied());
+                escaped_out.insert(*closure);
+                for &a in args {
+                    escaped_out.insert(a);
+                }
             }
             SsaTerm::Br { target, args } => {
                 if *target <= bb.id {
-                    escaped.extend(args.iter().copied());
+                    for &a in args {
+                        escaped_out.insert(a);
+                    }
                 }
             }
             SsaTerm::CondBr {
@@ -7449,10 +7519,14 @@ fn compute_escaped_vregs(
                 ..
             } => {
                 if *then_target <= bb.id {
-                    escaped.extend(then_args.iter().copied());
+                    for &a in then_args {
+                        escaped_out.insert(a);
+                    }
                 }
                 if *else_target <= bb.id {
-                    escaped.extend(else_args.iter().copied());
+                    for &a in else_args {
+                        escaped_out.insert(a);
+                    }
                 }
             }
             SsaTerm::Trap => {}
@@ -7461,56 +7535,62 @@ fn compute_escaped_vregs(
         for inst in &bb.insts {
             match inst {
                 SsaInst::StoreField { val, .. } => {
-                    escaped.insert(*val);
+                    escaped_out.insert(*val);
                 }
                 SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
-                    escaped.insert(*arg);
+                    escaped_out.insert(*arg);
                 }
                 SsaInst::BinOp { op, lhs, rhs, .. } => match op {
                     PrimOp::RefSet | PrimOp::ArrayNew => {
-                        escaped.insert(*rhs);
+                        escaped_out.insert(*rhs);
                     }
                     PrimOp::Append => {
-                        escaped.insert(*lhs);
-                        escaped.insert(*rhs);
+                        escaped_out.insert(*lhs);
+                        escaped_out.insert(*rhs);
                     }
                     _ => {}
                 },
                 SsaInst::TriOp { op, arg2, .. } if *op == PrimOp::ArraySet => {
-                    escaped.insert(*arg2);
+                    escaped_out.insert(*arg2);
                 }
                 SsaInst::Call {
                     func: callee, args, ..
                 } => {
-                    let non_esc = non_escaping_map.get(callee);
+                    let non_esc = func_index_by_name
+                        .get(callee)
+                        .and_then(|id| non_escaping_params.get(id.0 as usize));
                     for (idx, &a) in args.iter().enumerate() {
-                        if !non_esc.is_some_and(|s| s.contains(&idx)) {
-                            escaped.insert(a);
+                        if !non_esc.is_some_and(|s| s.contains(idx)) {
+                            escaped_out.insert(a);
                         }
                     }
                 }
                 SsaInst::ApplyClosure { closure, args, .. }
                 | SsaInst::ApplyClosureStep { closure, args, .. } => {
-                    escaped.insert(*closure);
-                    escaped.extend(args.iter().copied());
+                    escaped_out.insert(*closure);
+                    for &a in args {
+                        escaped_out.insert(a);
+                    }
                 }
                 SsaInst::ApplyBounce { bounce, .. } => {
-                    escaped.insert(*bounce);
+                    escaped_out.insert(*bounce);
                 }
                 SsaInst::Builtin { args, .. } | SsaInst::HostCall { args, .. } => {
-                    escaped.extend(args.iter().copied());
+                    for &a in args {
+                        escaped_out.insert(a);
+                    }
                 }
                 SsaInst::ExcThrow { val } => {
-                    escaped.insert(*val);
+                    escaped_out.insert(*val);
                 }
                 SsaInst::AllocThunk { closure, .. } => {
-                    escaped.insert(*closure);
+                    escaped_out.insert(*closure);
                 }
                 SsaInst::MakeImmortal { obj } => {
-                    escaped.insert(*obj);
+                    escaped_out.insert(*obj);
                 }
                 SsaInst::DropReuse { src, .. } => {
-                    escaped.insert(*src);
+                    escaped_out.insert(*src);
                 }
                 _ => {}
             }
@@ -7526,9 +7606,9 @@ fn compute_escaped_vregs(
                 SsaTerm::Br { target, args } => {
                     if let Some(t_bb) = func.blocks.get(*target) {
                         for (pi, &p) in t_bb.params.iter().enumerate() {
-                            if escaped.contains(&p)
+                            if escaped_out.contains(p)
                                 && let Some(&a) = args.get(pi)
-                                && escaped.insert(a)
+                                && escaped_out.insert(a)
                             {
                                 changed = true;
                             }
@@ -7545,9 +7625,9 @@ fn compute_escaped_vregs(
                     for (target, args) in [(then_target, then_args), (else_target, else_args)] {
                         if let Some(t_bb) = func.blocks.get(*target) {
                             for (pi, &p) in t_bb.params.iter().enumerate() {
-                                if escaped.contains(&p)
+                                if escaped_out.contains(p)
                                     && let Some(&a) = args.get(pi)
-                                    && escaped.insert(a)
+                                    && escaped_out.insert(a)
                                 {
                                     changed = true;
                                 }
@@ -7562,9 +7642,9 @@ fn compute_escaped_vregs(
                 match inst {
                     SsaInst::AllocCon { dst, fields, .. }
                     | SsaInst::AllocReuse { dst, fields, .. } => {
-                        if escaped.contains(dst) {
+                        if escaped_out.contains(*dst) {
                             for &f in fields {
-                                if escaped.insert(f) {
+                                if escaped_out.insert(f) {
                                     changed = true;
                                 }
                             }
@@ -7572,16 +7652,16 @@ fn compute_escaped_vregs(
                     }
                     SsaInst::MakeClosure { dst, captures, .. }
                     | SsaInst::MakeBounceClosure { dst, captures, .. } => {
-                        if escaped.contains(dst) {
+                        if escaped_out.contains(*dst) {
                             for &c in captures {
-                                if escaped.insert(c) {
+                                if escaped_out.insert(c) {
                                     changed = true;
                                 }
                             }
                         }
                     }
                     SsaInst::Copy { dst, src } | SsaInst::Force { dst, src } => {
-                        if escaped.contains(dst) && escaped.insert(*src) {
+                        if escaped_out.contains(*dst) && escaped_out.insert(*src) {
                             changed = true;
                         }
                     }
@@ -7591,7 +7671,7 @@ fn compute_escaped_vregs(
                             .get(*dst)
                             .is_none_or(|t| t.may_be_heap_ptr()) =>
                     {
-                        if escaped.contains(dst) && escaped.insert(*src) {
+                        if escaped_out.contains(*dst) && escaped_out.insert(*src) {
                             changed = true;
                         }
                     }
@@ -7600,11 +7680,11 @@ fn compute_escaped_vregs(
                         then_val,
                         else_val,
                         ..
-                    } if escaped.contains(dst) => {
-                        if escaped.insert(*then_val) {
+                    } if escaped_out.contains(*dst) => {
+                        if escaped_out.insert(*then_val) {
                             changed = true;
                         }
-                        if escaped.insert(*else_val) {
+                        if escaped_out.insert(*else_val) {
                             changed = true;
                         }
                     }
@@ -7613,26 +7693,48 @@ fn compute_escaped_vregs(
             }
         }
     }
-
-    escaped
 }
 
 /// Conservative inter-procedural non-escape summary + intra-procedural stack/local `AllocCon` (ADR 0092).
 pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    let mut non_escaping_map: BTreeMap<String, BTreeSet<usize>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), (0..f.params.len()).collect()))
-        .collect();
+    let mut func_index_by_name = SymTable::with_capacity(program.funcs.len());
+    let mut non_escaping_params: Vec<BitSet> = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let id = func_index_by_name.intern(&f.name).0 as usize;
+        if id == non_escaping_params.len() {
+            let mut bs = BitSet::with_bits(f.params.len());
+            for idx in 0..f.params.len() {
+                bs.insert(idx);
+            }
+            non_escaping_params.push(bs);
+        } else {
+            let bs = &mut non_escaping_params[id];
+            bs.clear();
+            bs.ensure_bits(f.params.len());
+            for idx in 0..f.params.len() {
+                bs.insert(idx);
+            }
+        }
+    }
+
+    let mut escaped = BitSet::new();
     loop {
         let mut shrunk = false;
         for func in &program.funcs {
-            let escaped = compute_escaped_vregs(func, &non_escaping_map);
-            if let Some(set) = non_escaping_map.get_mut(&func.name) {
-                let before = set.len();
-                set.retain(|&idx| func.params.get(idx).is_some_and(|p| !escaped.contains(p)));
-                if set.len() != before {
-                    shrunk = true;
+            compute_escaped_vregs_into(
+                func,
+                &func_index_by_name,
+                &non_escaping_params,
+                &mut escaped,
+            );
+            if let Some(id) = func_index_by_name.get(&func.name)
+                && let Some(set) = non_escaping_params.get_mut(id.0 as usize)
+            {
+                for (idx, &p) in func.params.iter().enumerate() {
+                    if set.contains(idx) && escaped.contains(p) {
+                        set.remove(idx);
+                        shrunk = true;
+                    }
                 }
             }
         }
@@ -7641,14 +7743,21 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
         }
     }
 
+    let mut local_regs = BitSet::new();
     for func in &mut program.funcs {
-        let escaped = compute_escaped_vregs(func, &non_escaping_map);
+        compute_escaped_vregs_into(
+            func,
+            &func_index_by_name,
+            &non_escaping_params,
+            &mut escaped,
+        );
 
-        let mut local_regs = BTreeSet::new();
+        local_regs.clear();
+        local_regs.ensure_bits(func.num_vregs);
         for bb in &mut func.blocks {
             for inst in &mut bb.insts {
                 if let SsaInst::AllocCon { dst, is_local, .. } = inst
-                    && !escaped.contains(dst)
+                    && !escaped.contains(*dst)
                 {
                     *is_local = true;
                     local_regs.insert(*dst);
@@ -7664,7 +7773,7 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                 for bb in &func.blocks {
                     for inst in &bb.insts {
                         if let SsaInst::Copy { dst, src } = inst
-                            && local_regs.contains(src)
+                            && local_regs.contains(*src)
                             && local_regs.insert(*dst)
                         {
                             cp_changed = true;
@@ -7674,7 +7783,7 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             }
             for bb in &mut func.blocks {
                 bb.insts.retain(|inst| match inst {
-                    SsaInst::Dup { src } | SsaInst::Drop { src } => !local_regs.contains(src),
+                    SsaInst::Dup { src } | SsaInst::Drop { src } => !local_regs.contains(*src),
                     _ => true,
                 });
             }
@@ -7952,19 +8061,27 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         .map(|&(idx, ..)| hdr_params[idx])
         .collect();
     for inst in &func.blocks[1].insts {
-        for u in inst_inputs(inst) {
+        let mut uses_red = false;
+        for_each_inst_input(inst, |u| {
             if red_hp_set.contains(&u) {
-                return;
+                uses_red = true;
             }
+        });
+        if uses_red {
+            return;
         }
     }
     for inst in &func.blocks[body_bb].insts {
         let is_red_update = inst_dst(inst).is_some_and(|d| red_dsts.contains(&d));
         if !is_red_update {
-            for u in inst_inputs(inst) {
+            let mut uses_red = false;
+            for_each_inst_input(inst, |u| {
                 if red_hp_set.contains(&u) {
-                    return;
+                    uses_red = true;
                 }
+            });
+            if uses_red {
+                return;
             }
         }
     }
@@ -8316,4 +8433,130 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
     func.blocks.push(bb_vec_body);
     func.blocks.push(bb_vec_exit);
     func.num_vregs = next_vreg;
+}
+
+/// Returns `true` if `program` contains any mutable reference, array, or byte-array ops.
+#[must_use]
+pub fn program_has_mut_ops(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::UnOp {
+                        op: PrimOp::RefNew
+                            | PrimOp::RefGet
+                            | PrimOp::ArrayLen
+                            | PrimOp::BytesNew
+                            | PrimOp::BytesLen,
+                        ..
+                    } | SsaInst::BinOp {
+                        op: PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet | PrimOp::BytesGet,
+                        ..
+                    } | SsaInst::TriOp {
+                        op: PrimOp::ArraySet | PrimOp::BytesSet,
+                        ..
+                    }
+                )
+            })
+        })
+    })
+}
+
+/// Returns `true` if `program` contains any exception instructions.
+#[must_use]
+pub fn program_has_exceptions(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::ExcThrow { .. } | SsaInst::ExcCheck { .. } | SsaInst::ExcTake { .. }
+                )
+            })
+        })
+    })
+}
+
+#[cfg(test)]
+mod adr0105_tests {
+    use super::*;
+
+    fn collect_inputs(inst: &SsaInst) -> Vec<VReg> {
+        let mut out = Vec::new();
+        for_each_inst_input(inst, |r| out.push(r));
+        out
+    }
+
+    #[test]
+    fn adr0105_i2_for_each_inst_input_matches_legacy_order() {
+        assert_eq!(
+            collect_inputs(&SsaInst::ConstInt { dst: 0, val: 42 }),
+            Vec::<VReg>::new()
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::UnOp {
+                dst: 1,
+                op: PrimOp::Neg,
+                arg: 7,
+            }),
+            vec![7]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::BinOp {
+                dst: 2,
+                op: PrimOp::Add,
+                lhs: 3,
+                rhs: 4,
+            }),
+            vec![3, 4]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::TriOp {
+                dst: 5,
+                op: PrimOp::ArraySet,
+                arg0: 10,
+                arg1: 11,
+                arg2: 12,
+            }),
+            vec![10, 11, 12]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::Select {
+                dst: 6,
+                cond: 1,
+                then_val: 2,
+                else_val: 3,
+            }),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::AllocReuse {
+                dst: 8,
+                token: 99,
+                tag: 1,
+                fields: vec![],
+                guaranteed_unique: false,
+            }),
+            vec![99]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::AllocReuse {
+                dst: 8,
+                token: 99,
+                tag: 1,
+                fields: vec![10, 20, 30, 40, 50],
+                guaranteed_unique: true,
+            }),
+            vec![99, 10, 20, 30, 40, 50]
+        );
+        assert_eq!(
+            collect_inputs(&SsaInst::ApplyClosure {
+                dst: 9,
+                closure: 55,
+                args: vec![1, 2, 3],
+            }),
+            vec![55, 1, 2, 3]
+        );
+    }
 }

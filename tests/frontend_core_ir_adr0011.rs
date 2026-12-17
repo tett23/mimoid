@@ -220,20 +220,26 @@ fn adr0011_i1_cargo_and_core_boundary_without_emet_dependency() {
         "[features] must appear before [dependencies]"
     );
     let deps_after = cargo_toml.split("[dependencies]").nth(1).unwrap_or("");
+    let ext_deps: Vec<&str> = deps_after
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
+        .collect();
     assert!(
-        deps_after.trim().is_empty(),
-        "[dependencies] must remain empty: {deps_after}"
+        ext_deps.is_empty(),
+        "[dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
     for rel in [
-        "src/mcore.rs",
-        "src/mssa.rs",
-        "src/wasm.rs",
-        "src/component.rs",
-        "src/frontend_ir.rs",
-        "src/native/mod.rs",
-        "src/native/aarch64.rs",
-        "src/native/x86_64.rs",
+        "crates/mimoid-ir/src/mcore.rs",
+        "crates/mimoid-ir/src/mssa.rs",
+        "crates/mimoid-wasm/src/wasm.rs",
+        "crates/mimoid-wasm/src/component.rs",
+        "crates/mimoid-ir/src/frontend_ir.rs",
+        "crates/mimoid-native/src/lib.rs",
+        "crates/mimoid-native/src/aarch64.rs",
+        "crates/mimoid-native/src/x86_64.rs",
     ] {
         let content = fs::read_to_string(root.join(rel)).expect(rel);
         assert!(
@@ -242,7 +248,8 @@ fn adr0011_i1_cargo_and_core_boundary_without_emet_dependency() {
         );
     }
 
-    let builtins_rs = fs::read_to_string(root.join("src/builtins.rs")).expect("src/builtins.rs");
+    let builtins_rs = fs::read_to_string(root.join("crates/mimoid-ir/src/builtins.rs"))
+        .expect("crates/mimoid-ir/src/builtins.rs");
     assert!(
         !builtins_rs.contains("Golem.Emet.Builtins")
             && !builtins_rs.contains("List.length")

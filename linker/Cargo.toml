@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "mimoid-link"
 version = "0.1.0"

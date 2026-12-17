@@ -1,5 +1,5 @@
 use super::{NativeObject, RelocKind, RelocTarget, sha256};
-use crate::sym::SymMap;
+use mimoid_ir::sym::SymMap;
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const CPU_TYPE_ARM64: u32 = 0x0100_000C;

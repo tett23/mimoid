@@ -189,3 +189,149 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
         run(Command::new(exe).arg("--quick"));
     }
 }
+
+#[test]
+fn adr0034_i5_preserve_abi_and_wasm_host_imports() {
+    use mimoid::builtins::ValType;
+    use mimoid::mcore::Purity;
+    use mimoid::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, VReg};
+    use mimoid::{AbiManifest, CompileOptions, TargetTriple, component, prepare_codegen_ir, wasm};
+
+    let block = |id, params: &[VReg], insts: Vec<SsaInst>, term| SsaBlock {
+        id,
+        params: params.to_vec(),
+        insts,
+        term,
+    };
+    let host = |op: &str, dst, args: Vec<VReg>| SsaInst::HostCall {
+        dst,
+        eff: None,
+        op: op.into(),
+        import_module: None,
+        import_name: Some(op.into()),
+        arg_types: vec![ValType::Scalar; args.len()],
+        args,
+        ret_type: ValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        metered: false,
+    };
+    let func = SsaFunc {
+        name: "f".into(),
+        is_pub: true,
+        params: vec![0, 1, 2],
+        borrowed_params: Default::default(),
+        unique_params: Default::default(),
+        returns_bounce: false,
+        step_func: None,
+        blocks: vec![
+            block(
+                0,
+                &[],
+                vec![host("first", 3, vec![0, 1])],
+                SsaTerm::Br {
+                    target: 2,
+                    args: vec![],
+                },
+            ),
+            block(
+                1,
+                &[],
+                vec![
+                    SsaInst::HostOpaqueLit {
+                        dst: 4,
+                        type_tag: "dead_token".into(),
+                        handle: 0,
+                    },
+                    host("second", 5, vec![2]),
+                ],
+                SsaTerm::Return { val: 5 },
+            ),
+            block(
+                2,
+                &[],
+                vec![host("third", 6, vec![])],
+                SsaTerm::Return { val: 6 },
+            ),
+        ],
+        num_vregs: 7,
+        vreg_types: vec![ValType::Scalar; 7],
+        ret_type: ValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+    };
+    let baseline = SsaProgram {
+        funcs: vec![func],
+        ctors: Default::default(),
+        host_effects: vec![],
+        reachable_ctors: None,
+    };
+
+    for target in [
+        TargetTriple::Wasm32UnknownUnknown,
+        TargetTriple::Wasm32Wasip1,
+        TargetTriple::Wasm32Wasip2,
+    ] {
+        let opts = CompileOptions {
+            target,
+            host_import_module: "test_host".into(),
+            ..CompileOptions::default()
+        };
+        let before_abi = AbiManifest::from_ssa(&baseline);
+        let mut program = baseline.clone();
+        let (abi, imports) = prepare_codegen_ir(&mut program, &opts, None);
+        assert_eq!(program.funcs[0].blocks.len(), 1);
+        assert_eq!(before_abi, abi);
+        assert_eq!(abi.host_opaque_types, ["dead_token"]);
+
+        let (before, after) = if target == TargetTriple::Wasm32Wasip2 {
+            let before = component::emit_component(&baseline, opts.tail_call_mode).unwrap();
+            let after =
+                component::emit_component_with_imports(&program, opts.tail_call_mode, imports)
+                    .unwrap();
+            (
+                component_core(&before).to_vec(),
+                component_core(&after).to_vec(),
+            )
+        } else {
+            (
+                wasm::emit_wasm_with_options(&baseline, &opts, &before_abi).unwrap(),
+                wasm::emit_wasm_with_imports(&program, &opts, &abi, imports).unwrap(),
+            )
+        };
+        assert_eq!(section(&before, 1, 0), section(&after, 1, 0));
+        assert_eq!(section(&before, 2, 0), section(&after, 2, 0));
+        assert!(
+            section(&after, 2, 0)
+                .windows(6)
+                .any(|name| name == b"second")
+        );
+    }
+}
+
+fn component_core(bytes: &[u8]) -> &[u8] {
+    section(bytes, 1, 1)
+}
+
+fn section(bytes: &[u8], want: u8, mut skip: usize) -> &[u8] {
+    let mut pos = 8;
+    while pos < bytes.len() {
+        let id = bytes[pos];
+        pos += 1;
+        let mut size = 0;
+        for shift in (0..35).step_by(7) {
+            let byte = bytes[pos];
+            pos += 1;
+            size |= usize::from(byte & 0x7f) << shift;
+            if byte < 0x80 {
+                break;
+            }
+        }
+        if id == want {
+            if skip == 0 {
+                return &bytes[pos..pos + size];
+            }
+            skip -= 1;
+        }
+        pos += size;
+    }
+    panic!("missing section {want}");
+}
