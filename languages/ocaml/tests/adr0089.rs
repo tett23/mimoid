@@ -184,20 +184,24 @@ fn adr0089_i3_optcomp_unknown_condition_errors() {
 }
 
 #[test]
-fn adr0089_i4_c_stub_primitive_decl_reports_unsupported_declaration() {
-    assert_ocaml_error(
-        &[(
-            "main.ml",
-            "external c_fn : int -> int = \"my_c_stub\"\nlet () = print_int (c_fn 1)\n",
-        )],
-        "unsupported declaration `PrimitiveDecl`",
+fn adr0089_i4_c_stub_primitive_decl_lowers_to_lazy_stub() {
+    let mods = compile_ocaml_sources(&[(
+        "main.ml",
+        "external c_fn : int -> int = \"my_c_stub\"\nlet () = print_int (c_fn 1)\n",
+    )])
+    .expect("ADR 0107: C stub compiles to lazy-error stub");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods,
+        "unsupported external `my_c_stub`",
     );
-    assert_ocaml_error(
-        &[(
-            "main.ml",
-            "module M = struct\n  external c_fn : int -> int = \"my_c_stub\"\nend\nlet () = print_int (M.c_fn 1)\n",
-        )],
-        "unsupported declaration `PrimitiveDecl`",
+    let mods = compile_ocaml_sources(&[(
+        "main.ml",
+        "module M = struct\n  external c_fn : int -> int = \"my_c_stub\"\nend\nlet () = print_int (M.c_fn 1)\n",
+    )])
+    .expect("ADR 0107: module C stub compiles to lazy-error stub");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods,
+        "unsupported external `my_c_stub`",
     );
     run_ocaml_sources(
         &[(

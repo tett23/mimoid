@@ -60,11 +60,6 @@ fn failure(msg: &str) -> FrontendExpr {
     raise_predef("Failure", vec![str_lit(msg)])
 }
 
-/// Whether the primitive `name` has an entry.
-pub(crate) fn is_tabled(name: &str) -> bool {
-    lookup(name).is_some()
-}
-
 fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
     args.get(i).cloned().unwrap_or_else(unit)
 }

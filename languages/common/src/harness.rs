@@ -31,9 +31,64 @@ pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_st
     assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
 }
 
+/// Compile `mods` (linked in order with `mods[0]` holding `mimoid_entry`) to both
+/// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
+/// and assert both exit non-zero and include `expected_msg_substr` in stderr/stdout.
+pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_msg_substr: &str) {
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, false);
+    assert!(
+        !wasm_res.status.success(),
+        "expected Wasm32 to trap, but it succeeded with stdout={}",
+        String::from_utf8_lossy(&wasm_res.stdout)
+    );
+    let wasm_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&wasm_res.stdout),
+        String::from_utf8_lossy(&wasm_res.stderr)
+    );
+    assert!(
+        wasm_combined.contains(expected_msg_substr),
+        "Wasm32 trap output missing `{expected_msg_substr}`: {wasm_combined}"
+    );
+    assert!(
+        !native_res.status.success(),
+        "expected Native to trap, but it succeeded with stdout={}",
+        String::from_utf8_lossy(&native_res.stdout)
+    );
+    let native_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&native_res.stdout),
+        String::from_utf8_lossy(&native_res.stderr)
+    );
+    assert!(
+        native_combined.contains(expected_msg_substr),
+        "Native trap output missing `{expected_msg_substr}`: {native_combined}"
+    );
+}
+
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
 fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes);
+    assert!(
+        wasm_res.status.success(),
+        "node wasm execution failed: stderr={}",
+        String::from_utf8_lossy(&wasm_res.stderr)
+    );
+    assert!(
+        native_res.status.success(),
+        "native execution failed: status={}, stdout={}, stderr={}",
+        native_res.status,
+        String::from_utf8_lossy(&native_res.stdout),
+        String::from_utf8_lossy(&native_res.stderr)
+    );
+    (wasm_res.stdout, native_res.stdout)
+}
+
+fn run_wasm_and_native_outputs(
+    mods: &[FrontendCoreModule],
+    raw_bytes: bool,
+) -> (std::process::Output, std::process::Output) {
     // The compiler recurses on deep expressions; give it the stack the CLI gives it.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -45,7 +100,10 @@ fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>
     })
 }
 
-fn compile_and_run(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
+fn compile_and_run(
+    mods: &[FrontendCoreModule],
+    raw_bytes: bool,
+) -> (std::process::Output, std::process::Output) {
     let linked = if mods.len() == 1 {
         mods[0].clone()
     } else {
@@ -99,7 +157,10 @@ const imports = {{
 }};
 const {{ instance }} = await WebAssembly.instantiate(bytes, imports);
 mem = instance.exports.memory;
-instance.exports['mimoid_entry']();
+const rc = instance.exports['mimoid_entry']();
+if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0)) {{
+  process.exit(Number(rc));
+}}
 "#
     );
     fs::write(&js_path, js_src).expect("write run.mjs");
@@ -107,12 +168,6 @@ instance.exports['mimoid_entry']();
         .arg(&js_path)
         .output()
         .expect("spawn node for wasm verification");
-    assert!(
-        wasm_res.status.success(),
-        "node wasm execution failed: stderr={}",
-        String::from_utf8_lossy(&wasm_res.stderr)
-    );
-    let wasm_stdout = wasm_res.stdout;
 
     let native_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         TargetTriple::Aarch64AppleDarwin
@@ -125,13 +180,8 @@ instance.exports['mimoid_entry']();
     compile_to_host_native_exe(&linked, native_target, true, &native_exe)
         .expect("compile host native exe");
     let native_res = Command::new(&native_exe).output().expect("run native exe");
-    assert!(
-        native_res.status.success(),
-        "native execution failed: stderr={}",
-        String::from_utf8_lossy(&native_res.stderr)
-    );
     let _ = fs::remove_dir_all(&tmp);
-    (wasm_stdout, native_res.stdout)
+    (wasm_res, native_res)
 }
 
 /// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.

@@ -9,7 +9,8 @@ use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
-    simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var, while_loop,
+    simple_fn, str_lit, stub_extern_func, throw_expr, try_catch, unescape_string, unit, var,
+    while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -318,9 +319,6 @@ pub(crate) struct Scope {
     pub(crate) module: ModulePath,
     pub(crate) env: Rc<NameEnv>,
     pub(crate) imports: Vec<Import>,
-    /// The `extern`s of the library modules of the program: symbol to the qualified Koka name
-    /// and the name (ADR 0058).
-    pub(crate) externs: Rc<BTreeMap<String, (String, String)>>,
     /// The `val`s whose right-hand side may have effects: symbol to name (ADR 0058).
     pub(crate) impure: Rc<BTreeMap<String, String>>,
     /// Whether the entry input defines `main` without parameters (ADR 0058).
@@ -386,36 +384,6 @@ fn library_roots(root: &CstNode) -> Vec<ModulePath> {
     out
 }
 
-/// The `extern`s of library modules, by symbol.
-fn extern_map(mods: &[&'static LibModule]) -> BTreeMap<String, (String, String)> {
-    let mut out = BTreeMap::new();
-    for m in mods {
-        let mut syms = SymGen::default();
-        for td in top_decls(&m.cst) {
-            if let Some(pd) = td.child_rule("PureDecl") {
-                if let Some(qi) = pd
-                    .child_rule("FunDecl")
-                    .and_then(|fd| fd.child_rule("QIdentifier"))
-                    .or_else(|| {
-                        pd.child_rule("ValDecl")
-                            .and_then(|vd| vd.child_rule("Binder"))
-                            .and_then(|b| b.child_rule("QIdentifier"))
-                    })
-                {
-                    syms.sym(&m.path, qi.collect_text().trim());
-                }
-            } else if let Some(ed) = td.child_rule("ExternDecl")
-                && let Some(qi) = ed.child_rule("QIdentifier")
-            {
-                let raw = qi.collect_text().trim().to_owned();
-                let (key, sym) = syms.sym(&m.path, &raw);
-                out.insert(sym, (format!("{}/{key}", m.path.0.join("/")), raw));
-            }
-        }
-    }
-    out
-}
-
 fn read_imports(root: &CstNode, env: &NameEnv, module: &ModulePath) -> Result<Vec<Import>, String> {
     let mut out = Vec::new();
     // Every module outside `std/core` imports `std/core` (ADR 0058).
@@ -467,7 +435,7 @@ pub fn compile_source(
     env: &NameEnv,
 ) -> Result<FrontendCoreModule, String> {
     let module = module_path(path, cst);
-    let (env, lib) = stdlib::with_library(env, &library_roots(cst))?;
+    let (env, _lib) = stdlib::with_library(env, &library_roots(cst))?;
     let imports = read_imports(cst, &env, &module)?;
     let fresh = Fresh::with_prefix(generated_symbol(&module, input_index, ""));
     let impure = Rc::new(impure_vals(&env));
@@ -476,7 +444,6 @@ pub fn compile_source(
         module,
         env: Rc::new(env),
         imports,
-        externs: Rc::new(extern_map(&lib)),
         impure,
         has_main,
     });
@@ -993,7 +960,7 @@ impl LowerCtx {
                 continue;
             };
             match decl.kind.as_str() {
-                "PureDecl" | "AliasDecl" | "TypeDecl" | "EffectDecl" => {}
+                "PureDecl" | "AliasDecl" | "TypeDecl" | "EffectDecl" | "ExternDecl" => {}
                 _ => return Err(unsupported_declaration(decl)),
             }
         }
@@ -1004,7 +971,8 @@ impl LowerCtx {
                     self.lower_defaults(fd, &d.sym)?;
                 }
                 DefKind::Val(vd) => self.lower_top_val(vd, &d.sym)?,
-                DefKind::Accessor { .. } | DefKind::Tester { .. } | DefKind::Extern(_) => {}
+                DefKind::Extern(ed) => self.lower_extern_def(&d.key, &d.sym, ed)?,
+                DefKind::Accessor { .. } | DefKind::Tester { .. } => {}
             }
         }
         for d in top_defs(root, &module) {
@@ -1085,50 +1053,7 @@ impl LowerCtx {
                 }
                 Ok(())
             }
-            DefKind::Extern(ed) => {
-                let full = format!("{}/{}", self.scope.module.0.join("/"), d.key);
-                let Some(build) = externs::lookup(&full) else {
-                    return Err(unsupported_extern(ed, &d.raw));
-                };
-                if full.starts_with("std/core/types/")
-                    && full.contains("cctx")
-                    && !self.cctx_emitted
-                {
-                    self.cctx_emitted = true;
-                    self.funcs.extend(externs::cctx_helpers());
-                }
-                let params: Vec<String> = (0..extern_arity(ed))
-                    .map(|i| self.fresh.fresh(&format!("_e{i}")))
-                    .collect();
-                // An entry on 64-bit integers gets the `int` parameters as 64-bit integers, and
-                // its `int` result is made exact (ADR 0065).
-                let (ptys, rty) = typeck::extern_signature(ed);
-                let exact_ints = externs::takes_exact_ints(&full);
-                let is_int = |t: &Ty| matches!(t, Ty::Con(c) if c == "int");
-                let mut raws = Vec::new();
-                let args: Vec<FrontendExpr> = params
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| {
-                        if !exact_ints && ptys.get(i).is_some_and(is_int) {
-                            let u = self.fresh.fresh("_u");
-                            raws.push((u.clone(), exact::untag(&mut self.fresh, var(p))));
-                            var(u)
-                        } else {
-                            var(p)
-                        }
-                    })
-                    .collect();
-                let mut body = build(&mut self.fresh, &args);
-                if !exact_ints && is_int(&rty) {
-                    body = exact::tag(&mut self.fresh, body);
-                }
-                for (u, e) in raws.into_iter().rev() {
-                    body = let_in(u, e, body);
-                }
-                self.funcs.push(simple_fn(sym, true, params, body));
-                Ok(())
-            }
+            DefKind::Extern(ed) => self.lower_extern_def(&d.key, sym, ed),
             DefKind::Accessor { ctor, field } => {
                 let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
                     return Ok(());
@@ -1265,9 +1190,8 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// An `unsupported extern` error when `sym` is an `extern` without an entry (`I3`).
-    /// Also an `unsupported expression` error when `sym` reads a `val` with effects that the
-    /// program cannot evaluate once at its start, because it has no `main` (ADR 0058 `I5`).
+    /// Check that `sym` is not an effectful top-level `val` read in a program without `main`
+    /// (ADR 0058 `I5`). Untabled `extern`s are lowered as lazy-error stubs (ADR 0107).
     fn check_extern(&self, node: &CstNode, sym: &str) -> Result<(), String> {
         if !self.scope.has_main
             && let Some(name) = self.scope.impure.get(sym)
@@ -1277,10 +1201,64 @@ impl LowerCtx {
                 node.span.start.line, node.span.start.column
             ));
         }
-        match self.scope.externs.get(sym) {
-            Some((full, raw)) if !externs::is_tabled(full) => Err(unsupported_extern(node, raw)),
-            _ => Ok(()),
+        Ok(())
+    }
+
+    /// Lower an `extern` declaration (ADR 0107): map via `externs::lookup`, or emit a lazy-error
+    /// stub that throws at call time when unimplemented.
+    fn lower_extern_def(&mut self, key: &str, sym: &str, ed: &CstNode) -> Result<(), String> {
+        let full = format!("{}/{}", self.scope.module.0.join("/"), key);
+        let Some(build) = externs::lookup(&full) else {
+            let mut f = stub_extern_func(
+                &mut self.fresh,
+                sym,
+                extern_arity(ed),
+                &format!("unsupported extern `{full}`"),
+            );
+            let (_, rty) = typeck::extern_signature(ed);
+            if matches!(&rty, Ty::Con(c) if c == "int") {
+                f.ret_type = mimoid::frontend_ir::FrontendValType::SmallInt;
+            } else if matches!(&rty, Ty::Con(c) if c == "float64") {
+                f.ret_type = mimoid::frontend_ir::FrontendValType::Float64;
+            }
+            self.funcs.push(f);
+            return Ok(());
+        };
+        if full.starts_with("std/core/types/") && full.contains("cctx") && !self.cctx_emitted {
+            self.cctx_emitted = true;
+            self.funcs.extend(externs::cctx_helpers());
         }
+        let params: Vec<String> = (0..extern_arity(ed))
+            .map(|i| self.fresh.fresh(&format!("_e{i}")))
+            .collect();
+        // An entry on 64-bit integers gets the `int` parameters as 64-bit integers, and
+        // its `int` result is made exact (ADR 0065).
+        let (ptys, rty) = typeck::extern_signature(ed);
+        let exact_ints = externs::takes_exact_ints(&full);
+        let is_int = |t: &Ty| matches!(t, Ty::Con(c) if c == "int");
+        let mut raws = Vec::new();
+        let args: Vec<FrontendExpr> = params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                if !exact_ints && ptys.get(i).is_some_and(is_int) {
+                    let u = self.fresh.fresh("_u");
+                    raws.push((u.clone(), exact::untag(&mut self.fresh, var(p))));
+                    var(u)
+                } else {
+                    var(p)
+                }
+            })
+            .collect();
+        let mut body = build(&mut self.fresh, &args);
+        if !exact_ints && is_int(&rty) {
+            body = exact::tag(&mut self.fresh, body);
+        }
+        for (u, e) in raws.into_iter().rev() {
+            body = let_in(u, e, body);
+        }
+        self.funcs.push(simple_fn(sym, true, params, body));
+        Ok(())
     }
 
     fn lower_top_fun(&mut self, fd: &CstNode, sym: &str, is_entry: bool) -> Result<(), String> {
@@ -3663,13 +3641,6 @@ fn tester_name(ctor_name: &str) -> String {
     out
 }
 
-pub(crate) fn unsupported_extern(node: &CstNode, name: &str) -> String {
-    format!(
-        "{}:{}: unsupported extern `{name}`",
-        node.span.start.line, node.span.start.column
-    )
-}
-
 /// The little-endian 64-bit words of a non-negative integer literal.
 fn big_words(digits: &str, radix: u32) -> Option<Vec<u64>> {
     let mut words: Vec<u64> = vec![0];
@@ -3865,7 +3836,6 @@ pub fn compile_library(
     }
     let (full_env, lib) = stdlib::with_library(env, &roots)?;
     let full_env = Rc::new(full_env);
-    let externs = Rc::new(extern_map(&lib));
     let impure = Rc::new(impure_vals(&full_env));
     let has_main = program_has_main(&full_env);
 
@@ -3918,7 +3888,6 @@ pub fn compile_library(
                     module: m.path.clone(),
                     env: full_env.clone(),
                     imports,
-                    externs: externs.clone(),
                     impure: impure.clone(),
                     has_main,
                 });
@@ -4132,7 +4101,6 @@ mod tests {
             module: ModulePath::from_dotted("main"),
             env: Default::default(),
             imports: Vec::new(),
-            externs: Rc::new(BTreeMap::new()),
             impure: Rc::new(BTreeMap::new()),
             has_main: false,
         });
