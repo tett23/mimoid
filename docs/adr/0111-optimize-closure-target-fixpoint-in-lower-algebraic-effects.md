@@ -1,6 +1,6 @@
 # ADR 0111: `lower_algebraic_effects` のクロージャ捕捉解析をワークリスト化し固定点計算を高速化する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
