@@ -80,8 +80,7 @@ fn parse_elf64_symbols(elf: &[u8]) -> (BTreeSet<String>, BTreeSet<String>) {
             let sh_offset = u64::from_le_bytes(elf[sh + 24..sh + 32].try_into().unwrap()) as usize;
             let sh_size = u64::from_le_bytes(elf[sh + 32..sh + 40].try_into().unwrap()) as usize;
             let sh_link = u32::from_le_bytes(elf[sh + 40..sh + 44].try_into().unwrap()) as usize;
-            let sh_entsize =
-                u64::from_le_bytes(elf[sh + 56..sh + 64].try_into().unwrap()) as usize;
+            let sh_entsize = u64::from_le_bytes(elf[sh + 56..sh + 64].try_into().unwrap()) as usize;
 
             let str_sh = e_shoff + sh_link * e_shentsize;
             let str_off =
@@ -239,7 +238,9 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
             };
             let x64 = emit_x86_64_program_with_options(&prog, os, &opts, false).unwrap();
             assert!(
-                !x64.extern_imports.iter().any(|s| s == "calloc" || s == "free"),
+                !x64.extern_imports
+                    .iter()
+                    .any(|s| s == "calloc" || s == "free"),
                 "x86_64 {os:?} {emit:?} must not import calloc/free: {:?}",
                 x64.extern_imports
             );
@@ -252,7 +253,9 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
 
             let arm = emit_aarch64_program_with_options(&prog, os, &opts, false).unwrap();
             assert!(
-                !arm.extern_imports.iter().any(|s| s == "calloc" || s == "free"),
+                !arm.extern_imports
+                    .iter()
+                    .any(|s| s == "calloc" || s == "free"),
                 "aarch64 {os:?} {emit:?} must not import calloc/free: {:?}",
                 arm.extern_imports
             );
@@ -276,8 +279,7 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
             emit: EmitKind::Obj,
             ..CompileOptions::default()
         };
-        let obj_out =
-            compile_frontend_core(&module, &obj_opts).expect("compile obj");
+        let obj_out = compile_frontend_core(&module, &obj_opts).expect("compile obj");
         let (_, obj_undef) = parse_elf64_symbols(&obj_out.artifact);
         assert!(
             !obj_undef.contains("calloc") && !obj_undef.contains("free"),
@@ -289,8 +291,7 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
             emit: EmitKind::StaticLib,
             ..CompileOptions::default()
         };
-        let lib_out = compile_frontend_core(&module, &lib_opts)
-            .expect("compile staticlib");
+        let lib_out = compile_frontend_core(&module, &lib_opts).expect("compile staticlib");
         let (_, lib_undef) = parse_ar_elf_symbols(&lib_out.artifact);
         assert!(
             !lib_undef.contains("calloc") && !lib_undef.contains("free"),
@@ -332,8 +333,7 @@ fn adr0099_i1_linux_obj_and_staticlib_omit_calloc_and_free_imports() {
             emit: EmitKind::Obj,
             ..CompileOptions::default()
         };
-        let obj_out =
-            compile_frontend_core(&module, &obj_opts).expect("compile obj");
+        let obj_out = compile_frontend_core(&module, &obj_opts).expect("compile obj");
         let obj_path = temp_file(&format!("i1_{target_str}.o"));
         let elf_path = temp_file(&format!("i1_{target_str}.elf"));
         fs::write(&obj_path, &obj_out.artifact).expect("write obj");
@@ -377,17 +377,25 @@ fn adr0099_i2_linux_self_contained_alloc_and_drop_boundaries() {
         x64.text.windows(2).any(|w| w == [0x0F, 0x05]),
         "x86_64 Linux StaticLib must emit syscall instruction for __NR_mmap/__NR_munmap"
     );
-    assert!(!x64.extern_imports.iter().any(|s| s == "calloc" || s == "free"));
+    assert!(
+        !x64.extern_imports
+            .iter()
+            .any(|s| s == "calloc" || s == "free")
+    );
 
     // Verify aarch64 Linux StaticLib emits svc #0 (0xD400_0001u32 LE) and no calloc/free
     let arm = emit_aarch64_program_with_options(&prog, NativeOsKind::LinuxGnu, &opts, false)
         .expect("emit aarch64 staticlib");
     let svc_le = 0xD400_0001u32.to_le_bytes();
     assert!(
-        arm.text.chunks_exact(4).any(|c| c == svc_le),
+        arm.text.as_chunks::<4>().0.contains(&svc_le),
         "aarch64 Linux StaticLib must emit svc #0 for __NR_mmap/__NR_munmap"
     );
-    assert!(!arm.extern_imports.iter().any(|s| s == "calloc" || s == "free"));
+    assert!(
+        !arm.extern_imports
+            .iter()
+            .any(|s| s == "calloc" || s == "free")
+    );
 
     #[cfg(target_os = "linux")]
     {
@@ -403,8 +411,7 @@ fn adr0099_i3_linux_staticlib_ten_thousand_calls_heap_bounded() {
         emit: EmitKind::StaticLib,
         ..CompileOptions::default()
     };
-    let out = compile_frontend_core(&module, &opts)
-        .expect("compile x86_64 linux staticlib");
+    let out = compile_frontend_core(&module, &opts).expect("compile x86_64 linux staticlib");
     let (defined, undefined) = parse_ar_elf_symbols(&out.artifact);
     assert!(!undefined.contains("calloc") && !undefined.contains("free"));
     assert!(defined.contains("__mimoid_alloc"));
@@ -441,8 +448,7 @@ fn adr0099_a1_a2_no_libc_static_link_and_roundtrip() {
             emit: EmitKind::Obj,
             ..CompileOptions::default()
         };
-        let obj_out =
-            compile_frontend_core(&module, &obj_opts).expect("compile obj");
+        let obj_out = compile_frontend_core(&module, &obj_opts).expect("compile obj");
         let (_, undef) = parse_elf64_symbols(&obj_out.artifact);
         assert!(
             !undef.contains("calloc") && !undef.contains("free"),
@@ -541,8 +547,7 @@ fn linux_exec_alloc_drop_boundaries() {
         emit: EmitKind::StaticLib,
         ..CompileOptions::default()
     };
-    let out = compile_frontend_core(&module, &opts)
-        .expect("compile host linux staticlib");
+    let out = compile_frontend_core(&module, &opts).expect("compile host linux staticlib");
     let c_src = r#"
 #include <stdint.h>
 #include <stdio.h>
@@ -623,8 +628,7 @@ fn linux_exec_ten_thousand_calls_heap_bounded() {
         emit: EmitKind::StaticLib,
         ..CompileOptions::default()
     };
-    let out = compile_frontend_core(&module, &opts)
-        .expect("compile host linux staticlib");
+    let out = compile_frontend_core(&module, &opts).expect("compile host linux staticlib");
     let c_src = r#"
 #include <stdint.h>
 #include <stdio.h>

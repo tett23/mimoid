@@ -2843,8 +2843,7 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => vec![*arg],
-        SsaInst::BinOp { lhs, rhs, .. }
-        | SsaInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+        SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
         SsaInst::SimdLoad {
             base_ptr, index, ..
         } => vec![*base_ptr, *index],
@@ -2923,8 +2922,7 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => sub(arg),
-        SsaInst::BinOp { lhs, rhs, .. }
-        | SsaInst::SimdBinOp { lhs, rhs, .. } => {
+        SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => {
             sub(lhs);
             sub(rhs);
         }
@@ -6657,14 +6655,20 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                     SsaInst::SimdReduce { dst, elem, vec, .. }
                     | SsaInst::SimdExtractLane { dst, elem, vec, .. } => {
                         if !matches!(ty_of(*vec), ValType::Simd128 | ValType::Simd256) {
-                            return Err(format!("{}: SimdReduce/ExtractLane requires Simd vec", f.name));
+                            return Err(format!(
+                                "{}: SimdReduce/ExtractLane requires Simd vec",
+                                f.name
+                            ));
                         }
                         let expected_dst = match elem {
                             SimdElem::F64 => ValType::Float64,
                             _ => ValType::Scalar,
                         };
                         if ty_of(*dst) != expected_dst {
-                            return Err(format!("{}: invalid SimdReduce/ExtractLane dst type", f.name));
+                            return Err(format!(
+                                "{}: invalid SimdReduce/ExtractLane dst type",
+                                f.name
+                            ));
                         }
                     }
                     SsaInst::UnOp { dst, op, arg } => {
@@ -7705,7 +7709,7 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
     if func.blocks.len() < 3 || func.ret_type == ValType::SmallInt {
         return;
     }
-    if func.vreg_types.iter().any(|t| *t == ValType::SmallInt) {
+    if func.vreg_types.contains(&ValType::SmallInt) {
         return;
     }
     let SsaTerm::Br {
@@ -7891,7 +7895,11 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
                             return;
                         }
                         let is_bytes = *op == PrimOp::BytesGet;
-                        let e = if is_bytes { SimdElem::I8 } else { SimdElem::I64 };
+                        let e = if is_bytes {
+                            SimdElem::I8
+                        } else {
+                            SimdElem::I64
+                        };
                         if let Some(prev) = elem_kind
                             && prev != e
                         {
@@ -7920,17 +7928,18 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
                     PrimOp::Lt if bb_idx == 1 => {}
                     _ => return,
                 },
-                SsaInst::TriOp {
-                    op,
-                    arg0,
-                    arg1,
-                    ..
-                } if matches!(op, PrimOp::ArraySet | PrimOp::BytesSet) => {
+                SsaInst::TriOp { op, arg0, arg1, .. }
+                    if matches!(op, PrimOp::ArraySet | PrimOp::BytesSet) =>
+                {
                     if !inv_vregs.contains(arg0) || *arg1 != iv {
                         return;
                     }
                     let is_bytes = *op == PrimOp::BytesSet;
-                    let e = if is_bytes { SimdElem::I8 } else { SimdElem::I64 };
+                    let e = if is_bytes {
+                        SimdElem::I8
+                    } else {
+                        SimdElem::I64
+                    };
                     if let Some(prev) = elem_kind
                         && prev != e
                     {
@@ -7960,7 +7969,10 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
 
     // Ensure reduction accumulators are only used in their own update and not read/written elsewhere.
     let red_dsts: BTreeSet<VReg> = red_params.iter().map(|&(idx, ..)| back_args[idx]).collect();
-    let red_hp_set: BTreeSet<VReg> = red_params.iter().map(|&(idx, ..)| hdr_params[idx]).collect();
+    let red_hp_set: BTreeSet<VReg> = red_params
+        .iter()
+        .map(|&(idx, ..)| hdr_params[idx])
+        .collect();
     for inst in &func.blocks[1].insts {
         for u in inst_inputs(inst) {
             if red_hp_set.contains(&u) {
@@ -8273,7 +8285,10 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
 
     let mut back_vec_args = vec![iv_plus_w];
     for &(param_idx, ..) in &red_params {
-        let next_v = s2v.get(&back_args[param_idx]).copied().unwrap_or(vec_acc_params[0]);
+        let next_v = s2v
+            .get(&back_args[param_idx])
+            .copied()
+            .unwrap_or(vec_acc_params[0]);
         back_vec_args.push(next_v);
     }
     let bb_vec_body = SsaBlock {
