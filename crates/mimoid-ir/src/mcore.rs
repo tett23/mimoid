@@ -1,7 +1,7 @@
 use crate::builtins::{CtorInfo, ValType};
 use crate::profiler::{PassTimingUs, measure_slot_us};
 use crate::sym::{BitSet, RefSymTable, SymId, SymMap, SymTable};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 
@@ -1842,15 +1842,32 @@ fn collect_call_edges_for_closures(
     }
 }
 
+#[derive(Debug, Clone)]
+struct ClosureCallEdge {
+    cid: usize,
+    direct_clos: Vec<usize>,
+    has_opaque_arg: bool,
+}
+
 fn compute_fn_closure_targets(program: &CoreProgram, fn_syms: &SymTable) -> Vec<BitSet> {
+    compute_fn_closure_targets_with_metrics(program, fn_syms).0
+}
+
+fn compute_fn_closure_targets_with_metrics(
+    program: &CoreProgram,
+    fn_syms: &SymTable,
+) -> (Vec<BitSet>, usize, usize) {
     let n = fn_syms.len();
     let mut env_closures = vec![BitSet::with_bits(n); n];
     let mut flow_closures = vec![BitSet::with_bits(n); n];
     let mut ret_closures = vec![BitSet::with_bits(n); n];
-    let mut fn_calls: Vec<Vec<(SymId, Vec<CoreExpr>)>> = vec![Vec::new(); n];
+    let mut fn_calls: Vec<Vec<ClosureCallEdge>> = vec![Vec::new(); n];
+    let mut body_can_return_closure = vec![false; n];
 
     for f in &program.funcs {
         let fid = fn_syms.get(&f.name).expect("interned").as_usize();
+        body_can_return_closure[fid] = !is_scalar_non_closure_expr(&f.body);
+
         let mut var_clo = BTreeMap::new();
         let mut non_callee_vars = BTreeSet::new();
         let mut bare_escaping = BTreeSet::new();
@@ -1884,22 +1901,11 @@ fn compute_fn_closure_targets(program: &CoreProgram, fn_syms: &SymTable) -> Vec<
         collect_call_edges_for_closures(&f.body, &mut raw_calls);
         fn_calls[fid] = raw_calls
             .into_iter()
-            .filter_map(|(callee, args)| fn_syms.get(&callee).map(|cid| (cid, args)))
-            .collect();
-    }
-
-    let mut direct_clos: Vec<usize> = Vec::new();
-    let mut tmp_set = BitSet::with_bits(n);
-    loop {
-        let mut changed = false;
-        for f in &program.funcs {
-            let fid = fn_syms.get(&f.name).expect("interned").as_usize();
-            let caller_flow_nonempty = !flow_closures[fid].is_empty();
-            for (cid_sym, args) in &fn_calls[fid] {
-                let cid = cid_sym.as_usize();
+            .filter_map(|(callee, args)| {
+                let cid = fn_syms.get(&callee)?.as_usize();
+                let mut direct_clos = Vec::new();
                 let mut has_opaque_arg = false;
-                direct_clos.clear();
-                for a in args {
+                for a in &args {
                     if let CoreExpr::Closure { func, .. } = a {
                         if let Some(tid) = fn_syms.get(func) {
                             direct_clos.push(tid.as_usize());
@@ -1908,45 +1914,114 @@ fn compute_fn_closure_targets(program: &CoreProgram, fn_syms: &SymTable) -> Vec<
                         has_opaque_arg = true;
                     }
                 }
-                for &tid in &direct_clos {
-                    changed |= env_closures[cid].insert(tid);
-                    changed |= flow_closures[cid].insert(tid);
-                }
-                if has_opaque_arg && caller_flow_nonempty {
-                    tmp_set.clear();
-                    tmp_set.union_with(&flow_closures[fid]);
-                    changed |= env_closures[cid].union_with(&tmp_set);
-                    changed |= flow_closures[cid].union_with(&tmp_set);
-                }
-                if !ret_closures[cid].is_empty() {
-                    tmp_set.clear();
-                    tmp_set.union_with(&ret_closures[cid]);
-                    changed |= env_closures[fid].union_with(&tmp_set);
-                    changed |= flow_closures[fid].union_with(&tmp_set);
-                    if !is_scalar_non_closure_expr(&f.body) {
-                        changed |= ret_closures[fid].union_with(&tmp_set);
-                    }
-                }
+                Some(ClosureCallEdge {
+                    cid,
+                    direct_clos,
+                    has_opaque_arg,
+                })
+            })
+            .collect();
+    }
+
+    let mut callers_of: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (fid, calls) in fn_calls.iter().enumerate() {
+        for edge in calls {
+            if callers_of[edge.cid].last() != Some(&fid) {
+                callers_of[edge.cid].push(fid);
             }
-            if !env_closures[fid].is_empty() {
-                let mut t_ret_union = BitSet::with_bits(n);
-                for tid in env_closures[fid].iter() {
-                    if !ret_closures[tid].is_empty() {
-                        t_ret_union.union_with(&ret_closures[tid]);
-                    }
-                }
-                if !t_ret_union.is_empty() {
-                    changed |= env_closures[fid].union_with(&t_ret_union);
-                    changed |= flow_closures[fid].union_with(&t_ret_union);
-                }
-            }
-        }
-        if !changed {
-            break;
         }
     }
 
-    env_closures
+    let mut ret_dependents: Vec<BitSet> = vec![BitSet::new(); n];
+    let mut queue = VecDeque::new();
+    let mut in_queue = BitSet::with_bits(n);
+    let enqueue = |node: usize, queue: &mut VecDeque<usize>, in_queue: &mut BitSet| {
+        if in_queue.insert(node) {
+            queue.push_back(node);
+        }
+    };
+
+    for fid in 0..n {
+        if !fn_calls[fid].is_empty()
+            || !env_closures[fid].is_empty()
+            || !flow_closures[fid].is_empty()
+            || !ret_closures[fid].is_empty()
+        {
+            enqueue(fid, &mut queue, &mut in_queue);
+        }
+    }
+
+    let mut tmp_set = BitSet::with_bits(n);
+    let mut t_ret_union = BitSet::with_bits(n);
+    let mut pops = 0usize;
+    let mut t_ret_union_merges = 0usize;
+
+    while let Some(fid) = queue.pop_front() {
+        in_queue.remove(fid);
+        pops += 1;
+
+        let mut fid_env_or_flow_changed = false;
+        let mut fid_ret_changed = false;
+        let caller_flow_nonempty = !flow_closures[fid].is_empty();
+
+        for edge in &fn_calls[fid] {
+            let cid = edge.cid;
+            let mut cid_changed = false;
+            for &tid in &edge.direct_clos {
+                cid_changed |= env_closures[cid].insert(tid);
+                cid_changed |= flow_closures[cid].insert(tid);
+            }
+            if edge.has_opaque_arg && caller_flow_nonempty {
+                tmp_set.copy_from(&flow_closures[fid]);
+                cid_changed |= env_closures[cid].union_with(&tmp_set);
+                cid_changed |= flow_closures[cid].union_with(&tmp_set);
+            }
+            if cid_changed {
+                enqueue(cid, &mut queue, &mut in_queue);
+            }
+            if !ret_closures[cid].is_empty() {
+                tmp_set.copy_from(&ret_closures[cid]);
+                fid_env_or_flow_changed |= env_closures[fid].union_with(&tmp_set);
+                fid_env_or_flow_changed |= flow_closures[fid].union_with(&tmp_set);
+                if body_can_return_closure[fid] {
+                    fid_ret_changed |= ret_closures[fid].union_with(&tmp_set);
+                }
+            }
+        }
+
+        if !env_closures[fid].is_empty() {
+            let mut has_non_empty_ret = false;
+            for tid in env_closures[fid].iter() {
+                ret_dependents[tid].insert(fid);
+                if !ret_closures[tid].is_empty() {
+                    if !has_non_empty_ret {
+                        t_ret_union.clear();
+                        has_non_empty_ret = true;
+                    }
+                    t_ret_union.union_with(&ret_closures[tid]);
+                }
+            }
+            if has_non_empty_ret {
+                t_ret_union_merges += 1;
+                fid_env_or_flow_changed |= env_closures[fid].union_with(&t_ret_union);
+                fid_env_or_flow_changed |= flow_closures[fid].union_with(&t_ret_union);
+            }
+        }
+
+        if fid_env_or_flow_changed || fid_ret_changed {
+            enqueue(fid, &mut queue, &mut in_queue);
+        }
+        if fid_ret_changed {
+            for &caller in &callers_of[fid] {
+                enqueue(caller, &mut queue, &mut in_queue);
+            }
+            for dep in ret_dependents[fid].iter() {
+                enqueue(dep, &mut queue, &mut in_queue);
+            }
+        }
+    }
+
+    (env_closures, pops, t_ret_union_merges)
 }
 
 fn closure_ops_for_targets(targets: &BitSet, can_perform: &[BTreeSet<String>]) -> BTreeSet<String> {
@@ -12038,4 +12113,526 @@ fn make_record_set_fn() -> CoreFunc {
         ValType::HeapPtr,
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_test_func(name: &str, params: Vec<&str>, body: CoreExpr) -> CoreFunc {
+        let param_types = vec![ValType::Unknown; params.len()];
+        CoreFunc {
+            name: name.to_owned(),
+            is_pub: true,
+            params: params.into_iter().map(str::to_owned).collect(),
+            param_types,
+            ret_type: ValType::Unknown,
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            constraints: Vec::new(),
+            assumes: Vec::new(),
+            purity: Purity::TotalPure,
+            body,
+        }
+    }
+
+    fn intern_program_funcs(program: &CoreProgram) -> SymTable {
+        let mut fn_syms = SymTable::with_capacity(program.funcs.len());
+        for f in &program.funcs {
+            fn_syms.intern(&f.name);
+        }
+        fn_syms
+    }
+
+    fn compute_fn_closure_targets_exhaustive_ref(
+        program: &CoreProgram,
+        fn_syms: &SymTable,
+    ) -> Vec<BitSet> {
+        let n = fn_syms.len();
+        let mut env_closures = vec![BitSet::with_bits(n); n];
+        let mut flow_closures = vec![BitSet::with_bits(n); n];
+        let mut ret_closures = vec![BitSet::with_bits(n); n];
+        let mut fn_calls: Vec<Vec<(SymId, Vec<CoreExpr>)>> = vec![Vec::new(); n];
+
+        for f in &program.funcs {
+            let fid = fn_syms.get(&f.name).expect("interned").as_usize();
+            let mut var_clo = BTreeMap::new();
+            let mut non_callee_vars = BTreeSet::new();
+            let mut bare_escaping = BTreeSet::new();
+            let mut all_local = BTreeSet::new();
+            collect_local_closure_flow(
+                &f.body,
+                &mut var_clo,
+                &mut non_callee_vars,
+                &mut bare_escaping,
+                &mut all_local,
+            );
+            let mut escaping = bare_escaping;
+            for (v, t) in var_clo {
+                if non_callee_vars.contains(&v) {
+                    escaping.insert(t);
+                }
+            }
+            for t in &all_local {
+                if let Some(tid) = fn_syms.get(t) {
+                    env_closures[fid].insert(tid.as_usize());
+                }
+            }
+            for t in &escaping {
+                if let Some(tid) = fn_syms.get(t) {
+                    flow_closures[fid].insert(tid.as_usize());
+                    ret_closures[fid].insert(tid.as_usize());
+                }
+            }
+
+            let mut raw_calls = Vec::new();
+            collect_call_edges_for_closures(&f.body, &mut raw_calls);
+            fn_calls[fid] = raw_calls
+                .into_iter()
+                .filter_map(|(callee, args)| fn_syms.get(&callee).map(|cid| (cid, args)))
+                .collect();
+        }
+
+        let mut direct_clos: Vec<usize> = Vec::new();
+        let mut tmp_set = BitSet::with_bits(n);
+        loop {
+            let mut changed = false;
+            for f in &program.funcs {
+                let fid = fn_syms.get(&f.name).expect("interned").as_usize();
+                let caller_flow_nonempty = !flow_closures[fid].is_empty();
+                for (cid_sym, args) in &fn_calls[fid] {
+                    let cid = cid_sym.as_usize();
+                    let mut has_opaque_arg = false;
+                    direct_clos.clear();
+                    for a in args {
+                        if let CoreExpr::Closure { func, .. } = a {
+                            if let Some(tid) = fn_syms.get(func) {
+                                direct_clos.push(tid.as_usize());
+                            }
+                        } else if !is_scalar_non_closure_expr(a) {
+                            has_opaque_arg = true;
+                        }
+                    }
+                    for &tid in &direct_clos {
+                        changed |= env_closures[cid].insert(tid);
+                        changed |= flow_closures[cid].insert(tid);
+                    }
+                    if has_opaque_arg && caller_flow_nonempty {
+                        tmp_set.clear();
+                        tmp_set.union_with(&flow_closures[fid]);
+                        changed |= env_closures[cid].union_with(&tmp_set);
+                        changed |= flow_closures[cid].union_with(&tmp_set);
+                    }
+                    if !ret_closures[cid].is_empty() {
+                        tmp_set.clear();
+                        tmp_set.union_with(&ret_closures[cid]);
+                        changed |= env_closures[fid].union_with(&tmp_set);
+                        changed |= flow_closures[fid].union_with(&tmp_set);
+                        if !is_scalar_non_closure_expr(&f.body) {
+                            changed |= ret_closures[fid].union_with(&tmp_set);
+                        }
+                    }
+                }
+                if !env_closures[fid].is_empty() {
+                    let mut t_ret_union = BitSet::with_bits(n);
+                    for tid in env_closures[fid].iter() {
+                        if !ret_closures[tid].is_empty() {
+                            t_ret_union.union_with(&ret_closures[tid]);
+                        }
+                    }
+                    if !t_ret_union.is_empty() {
+                        changed |= env_closures[fid].union_with(&t_ret_union);
+                        changed |= flow_closures[fid].union_with(&t_ret_union);
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        env_closures
+    }
+
+    #[test]
+    fn adr0111_i1_worklist_matches_exhaustive_closure_targets() {
+        // Case 1: Single function creating and invoking a local closure.
+        let single_fn_program = CoreProgram {
+            funcs: vec![
+                make_test_func("clo_leaf", vec!["x"], CoreExpr::Var("x".to_owned())),
+                make_test_func(
+                    "single",
+                    vec!["n"],
+                    CoreExpr::Let {
+                        name: "c".to_owned(),
+                        value: Box::new(CoreExpr::Closure {
+                            func: "clo_leaf".to_owned(),
+                            captures: vec![CoreExpr::Var("n".to_owned())],
+                        }),
+                        purity: Purity::TotalPure,
+                        body: Box::new(CoreExpr::CallClosure {
+                            closure: Box::new(CoreExpr::Var("c".to_owned())),
+                            args: vec![CoreExpr::IntLit(1)],
+                            is_tail: true,
+                        }),
+                    },
+                ),
+            ],
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+
+        // Case 2: Mutual recursion A -> B -> C with direct closure args, opaque args,
+        // higher-order closure returns, and delayed ret_dependents back-propagation.
+        let complex_program = CoreProgram {
+            funcs: vec![
+                // Closure targets returned or passed around.
+                make_test_func("k_inner", vec!["z"], CoreExpr::Var("z".to_owned())),
+                make_test_func(
+                    "k_outer",
+                    vec!["x"],
+                    CoreExpr::App {
+                        func: "ret_factory".to_owned(),
+                        args: vec![CoreExpr::Var("x".to_owned())],
+                        is_tail: true,
+                    },
+                ),
+                make_test_func(
+                    "ret_factory",
+                    vec!["x"],
+                    CoreExpr::Closure {
+                        func: "k_inner".to_owned(),
+                        captures: vec![CoreExpr::Var("x".to_owned())],
+                    },
+                ),
+                // A calls B with a direct closure and an opaque arg; A also invokes local k_outer
+                // without escaping so k_outer's future ret_closures must propagate back via ret_dependents.
+                make_test_func(
+                    "fn_a",
+                    vec!["p"],
+                    CoreExpr::Let {
+                        name: "local_k".to_owned(),
+                        value: Box::new(CoreExpr::Closure {
+                            func: "k_outer".to_owned(),
+                            captures: vec![],
+                        }),
+                        purity: Purity::TotalPure,
+                        body: Box::new(CoreExpr::Let {
+                            name: "tmp".to_owned(),
+                            value: Box::new(CoreExpr::CallClosure {
+                                closure: Box::new(CoreExpr::Var("local_k".to_owned())),
+                                args: vec![CoreExpr::Var("p".to_owned())],
+                                is_tail: false,
+                            }),
+                            purity: Purity::TotalPure,
+                            body: Box::new(CoreExpr::App {
+                                func: "fn_b".to_owned(),
+                                args: vec![
+                                    CoreExpr::Closure {
+                                        func: "k_leaf_arg".to_owned(),
+                                        captures: vec![],
+                                    },
+                                    CoreExpr::Var("tmp".to_owned()),
+                                ],
+                                is_tail: true,
+                            }),
+                        }),
+                    },
+                ),
+                // Mutual recursion: fn_b -> fn_c -> fn_a, plus returning fn_c's return value.
+                make_test_func(
+                    "fn_b",
+                    vec!["cb", "arg"],
+                    CoreExpr::If {
+                        cond: Box::new(CoreExpr::BoolLit(true)),
+                        then_br: Box::new(CoreExpr::App {
+                            func: "fn_c".to_owned(),
+                            args: vec![CoreExpr::Var("cb".to_owned())],
+                            is_tail: false,
+                        }),
+                        else_br: Box::new(CoreExpr::Var("arg".to_owned())),
+                    },
+                ),
+                make_test_func(
+                    "fn_c",
+                    vec!["x"],
+                    CoreExpr::Let {
+                        name: "r".to_owned(),
+                        value: Box::new(CoreExpr::App {
+                            func: "fn_a".to_owned(),
+                            args: vec![CoreExpr::Var("x".to_owned())],
+                            is_tail: false,
+                        }),
+                        purity: Purity::TotalPure,
+                        body: Box::new(CoreExpr::If {
+                            cond: Box::new(CoreExpr::BoolLit(false)),
+                            then_br: Box::new(CoreExpr::Var("r".to_owned())),
+                            else_br: Box::new(CoreExpr::Closure {
+                                func: "k_from_c".to_owned(),
+                                captures: vec![],
+                            }),
+                        }),
+                    },
+                ),
+                // Scalar body function: calls ret_factory, must receive env/flow but NOT propagate ret_closures.
+                make_test_func("scalar_caller", vec!["v"], CoreExpr::IntLit(42)),
+                make_test_func(
+                    "scalar_with_call",
+                    vec!["v"],
+                    CoreExpr::Prim {
+                        op: PrimOp::Add,
+                        args: vec![
+                            CoreExpr::App {
+                                func: "ret_factory".to_owned(),
+                                args: vec![CoreExpr::Var("v".to_owned())],
+                                is_tail: false,
+                            },
+                            CoreExpr::IntLit(1),
+                        ],
+                    },
+                ),
+                make_test_func("k_leaf_arg", vec!["u"], CoreExpr::Var("u".to_owned())),
+                make_test_func("k_from_c", vec!["u"], CoreExpr::Var("u".to_owned())),
+            ],
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+
+        // Case 3: Self-recursive function with opaque argument and closure return.
+        let self_rec_program = CoreProgram {
+            funcs: vec![
+                make_test_func("k_self", vec!["x"], CoreExpr::Var("x".to_owned())),
+                make_test_func(
+                    "rec_fn",
+                    vec!["n", "f"],
+                    CoreExpr::If {
+                        cond: Box::new(CoreExpr::Prim {
+                            op: PrimOp::Eq,
+                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                        }),
+                        then_br: Box::new(CoreExpr::Closure {
+                            func: "k_self".to_owned(),
+                            captures: vec![],
+                        }),
+                        else_br: Box::new(CoreExpr::App {
+                            func: "rec_fn".to_owned(),
+                            args: vec![
+                                CoreExpr::Prim {
+                                    op: PrimOp::Sub,
+                                    args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                                },
+                                CoreExpr::Var("f".to_owned()),
+                            ],
+                            is_tail: true,
+                        }),
+                    },
+                ),
+            ],
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+
+        for (label, program) in [
+            ("single_fn", single_fn_program),
+            ("complex_mutual_rec", complex_program),
+            ("self_rec", self_rec_program),
+        ] {
+            let fn_syms = intern_program_funcs(&program);
+            let actual = compute_fn_closure_targets(&program, &fn_syms);
+            let expected = compute_fn_closure_targets_exhaustive_ref(&program, &fn_syms);
+            assert_eq!(
+                actual, expected,
+                "closure targets mismatch for case {label}"
+            );
+        }
+
+        // Case 4: Deterministic pseudo-random synthetic CorePrograms covering cycles,
+        // direct/opaque args, escaping vs non-escaping closures, and scalar bodies.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next_u64 = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed
+        };
+        for trial in 0..32 {
+            let num_funcs = 6 + (next_u64() % 10) as usize;
+            let mut funcs = Vec::with_capacity(num_funcs);
+            for i in 0..num_funcs {
+                let mut expr = match next_u64() % 4 {
+                    0 => CoreExpr::IntLit(i as i64),
+                    1 => CoreExpr::Closure {
+                        func: format!("g_{}", next_u64() as usize % num_funcs),
+                        captures: vec![CoreExpr::Var("x".to_owned())],
+                    },
+                    2 => CoreExpr::Var("x".to_owned()),
+                    _ => CoreExpr::Let {
+                        name: "lc".to_owned(),
+                        value: Box::new(CoreExpr::Closure {
+                            func: format!("g_{}", next_u64() as usize % num_funcs),
+                            captures: vec![],
+                        }),
+                        purity: Purity::TotalPure,
+                        body: Box::new(CoreExpr::CallClosure {
+                            closure: Box::new(CoreExpr::Var("lc".to_owned())),
+                            args: vec![CoreExpr::IntLit(0)],
+                            is_tail: false,
+                        }),
+                    },
+                };
+                let num_calls = (next_u64() % 4) as usize;
+                for c in 0..num_calls {
+                    let callee = format!("g_{}", next_u64() as usize % num_funcs);
+                    let arg = match next_u64() % 3 {
+                        0 => CoreExpr::IntLit(1),
+                        1 => CoreExpr::Closure {
+                            func: format!("g_{}", next_u64() as usize % num_funcs),
+                            captures: vec![],
+                        },
+                        _ => CoreExpr::Var("x".to_owned()),
+                    };
+                    let call_expr = CoreExpr::App {
+                        func: callee,
+                        args: vec![arg],
+                        is_tail: false,
+                    };
+                    expr = CoreExpr::Let {
+                        name: format!("r_{c}"),
+                        value: Box::new(call_expr),
+                        purity: Purity::TotalPure,
+                        body: Box::new(expr),
+                    };
+                }
+                if next_u64() % 5 == 0 {
+                    expr = CoreExpr::Prim {
+                        op: PrimOp::Add,
+                        args: vec![expr, CoreExpr::IntLit(1)],
+                    };
+                }
+                funcs.push(make_test_func(&format!("g_{i}"), vec!["x"], expr));
+            }
+            let program = CoreProgram {
+                funcs,
+                ctors: BTreeMap::new(),
+                host_effects: Vec::new(),
+            };
+            let fn_syms = intern_program_funcs(&program);
+            let actual = compute_fn_closure_targets(&program, &fn_syms);
+            let expected = compute_fn_closure_targets_exhaustive_ref(&program, &fn_syms);
+            assert_eq!(
+                actual, expected,
+                "closure targets mismatch on synthetic trial {trial}"
+            );
+        }
+    }
+
+    #[test]
+    fn adr0111_i2_empty_and_large_sparse_programs_terminate_quickly() {
+        // Empty program (0 functions).
+        let empty_program = CoreProgram {
+            funcs: Vec::new(),
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+        let empty_syms = intern_program_funcs(&empty_program);
+        let (empty_actual, empty_pops, empty_merges) =
+            compute_fn_closure_targets_with_metrics(&empty_program, &empty_syms);
+        assert!(empty_actual.is_empty());
+        assert_eq!(empty_pops, 0);
+        assert_eq!(empty_merges, 0);
+
+        // Program with calls but no closures (all ret_closures empty).
+        let no_closure_program = CoreProgram {
+            funcs: (0..64)
+                .map(|i| {
+                    let body = if i + 1 < 64 {
+                        CoreExpr::App {
+                            func: format!("f_{}", i + 1),
+                            args: vec![CoreExpr::IntLit(i as i64)],
+                            is_tail: true,
+                        }
+                    } else {
+                        CoreExpr::IntLit(0)
+                    };
+                    make_test_func(&format!("f_{i}"), vec!["x"], body)
+                })
+                .collect(),
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+        let no_clo_syms = intern_program_funcs(&no_closure_program);
+        let (no_clo_actual, no_clo_pops, no_clo_merges) =
+            compute_fn_closure_targets_with_metrics(&no_closure_program, &no_clo_syms);
+        let no_clo_expected =
+            compute_fn_closure_targets_exhaustive_ref(&no_closure_program, &no_clo_syms);
+        assert_eq!(no_clo_actual, no_clo_expected);
+        assert!(no_clo_actual.iter().all(|bs| bs.is_empty()));
+        assert!(no_clo_pops <= no_closure_program.funcs.len());
+        assert_eq!(no_clo_merges, 0);
+
+        // Large sparse program (>= 1,200 functions, few closure/effect functions).
+        let mut sparse_funcs = Vec::with_capacity(1205);
+        for i in 0..1200 {
+            let body = if i % 10 == 0 && i + 1 < 1200 {
+                CoreExpr::App {
+                    func: format!("plain_{}", i + 1),
+                    args: vec![CoreExpr::IntLit(i as i64)],
+                    is_tail: true,
+                }
+            } else {
+                CoreExpr::IntLit(i as i64)
+            };
+            sparse_funcs.push(make_test_func(&format!("plain_{i}"), vec!["x"], body));
+        }
+        sparse_funcs.push(make_test_func(
+            "eff_clo",
+            vec!["x"],
+            CoreExpr::Perform {
+                eff: Some("State".to_owned()),
+                op: "get".to_owned(),
+                args: vec![CoreExpr::Var("x".to_owned())],
+            },
+        ));
+        sparse_funcs.push(make_test_func(
+            "eff_maker",
+            vec!["x"],
+            CoreExpr::Closure {
+                func: "eff_clo".to_owned(),
+                captures: vec![CoreExpr::Var("x".to_owned())],
+            },
+        ));
+        sparse_funcs.push(make_test_func(
+            "eff_mid",
+            vec!["x"],
+            CoreExpr::App {
+                func: "eff_maker".to_owned(),
+                args: vec![CoreExpr::Var("x".to_owned())],
+                is_tail: false,
+            },
+        ));
+        sparse_funcs.push(make_test_func(
+            "eff_top",
+            vec!["x"],
+            CoreExpr::App {
+                func: "eff_mid".to_owned(),
+                args: vec![CoreExpr::Var("x".to_owned())],
+                is_tail: true,
+            },
+        ));
+
+        let sparse_program = CoreProgram {
+            funcs: sparse_funcs,
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+        let sparse_syms = intern_program_funcs(&sparse_program);
+        let (sparse_actual, sparse_pops, _sparse_merges) =
+            compute_fn_closure_targets_with_metrics(&sparse_program, &sparse_syms);
+        let sparse_expected =
+            compute_fn_closure_targets_exhaustive_ref(&sparse_program, &sparse_syms);
+        assert_eq!(sparse_actual, sparse_expected);
+        // Only the 120 plain callers + 4 effect functions should ever enter the worklist.
+        assert!(
+            sparse_pops <= 200,
+            "expected sparse worklist pops <= 200, got {sparse_pops}"
+        );
+    }
 }
