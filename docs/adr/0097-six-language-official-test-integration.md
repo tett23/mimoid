@@ -1,6 +1,6 @@
 # ADR 0097: 6 言語公式テストスイートの取得、分類、および継続的実行境界
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

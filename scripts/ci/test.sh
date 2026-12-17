@@ -188,3 +188,19 @@ src/json.rs
 check_needs_languages "ADR 0026 I5: mixed fuzz/ and src/json.rs yields empty languages" "[]" "fuzz/fuzz_targets/fuzz_json_and_emet_ast.rs
 src/json.rs
 "
+
+# ADR 0097 I4: official-tests CI filtering
+check_needs_build "ADR 0097 I4: official-tests.tsv skips root rust build" "false" "languages/ocaml/official-tests.tsv
+"
+check_needs_languages "ADR 0097 I4: official-tests.tsv selects only ocaml" '["ocaml"]' "languages/ocaml/official-tests.tsv
+"
+check_needs_build "ADR 0097 I4: fetch-lang-tests.sh skips root rust build" "false" "scripts/fetch-lang-tests.sh
+"
+check_needs_languages "ADR 0097 I4: fetch-lang-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/fetch-lang-tests.sh
+"
+check_needs_build "ADR 0097 I4: run-official-tests.sh skips root rust build" "false" "scripts/run-official-tests.sh
+"
+check_needs_languages "ADR 0097 I4: run-official-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/run-official-tests.sh
+"
+check_needs_languages "ADR 0097 I4: docs only yields empty languages" "[]" "docs/adr/0097-six-language-official-test-integration.md
+"
