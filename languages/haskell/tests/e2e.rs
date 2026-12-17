@@ -1564,3 +1564,60 @@ main = do
         "9223372036854775807 -9223372036854775808 34359738376 9223372036854775807 -9223372036854775808 34359738376\n",
     );
 }
+
+#[test]
+fn adr0101_i2_bytestring_builder_ten_thousand_chunks() {
+    let src = r#"module Main where
+
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Internal as BI
+import qualified Data.ByteString.Lazy as BL
+import Data.List (foldl')
+
+chunkAt :: Int -> BB.Builder
+chunkAt i =
+  case i `mod` 4 of
+    0 -> BB.word8 (0x10 + (i `mod` 16))
+    1 -> BB.word16BE 0x1234
+    2 -> BB.word32BE 0x9ABCDEF0
+    _ -> BB.byteString (B.pack [0xAA, 0xBB, 0xCC])
+
+buildLeft :: Int -> BB.Builder
+buildLeft n = foldl' (\acc i -> acc <> chunkAt i) mempty [0 .. n - 1]
+
+buildRight :: Int -> Int -> BB.Builder
+buildRight i n =
+  if i >= n
+    then mempty
+    else chunkAt i <> buildRight (i + 1) n
+
+summarize :: BL.ByteString -> (Int, Int, Int)
+summarize lbs =
+  let bs = BL.toStrict lbs
+      len = B.length bs
+      hd = if len == 0 then -1 else BI.unsafeIndex bs 0
+      tl = if len == 0 then -1 else BI.unsafeIndex bs (len - 1)
+  in (len, hd, tl)
+
+main :: IO ()
+main = do
+  let emptyBs = BL.toStrict (BB.toLazyByteString mempty)
+      oneBs = BL.toStrict (BB.toLazyByteString (mempty <> BB.word8 0x5A <> mempty))
+      w64Bs = BL.toStrict (BB.toLazyByteString (BB.word64BE 0x0102030405060708))
+      leftSummary = summarize (BB.toLazyByteString (buildLeft 10001))
+      rightSummary = summarize (BB.toLazyByteString (buildRight 0 10001))
+  putStrLn (show (B.length emptyBs, B.length oneBs, B.unpack oneBs) ++ " " ++ show (B.unpack w64Bs) ++ " " ++ show leftSummary ++ " " ++ show rightSummary)
+"#;
+    let m = compile_source(Path::new("Main.hs"), src, true).expect("compile");
+    // 10001 chunks: i = 0..10000:
+    // i % 4 == 0: 2501 * 1 = 2501
+    // i % 4 == 1: 2500 * 2 = 5000
+    // i % 4 == 2: 2500 * 4 = 10000
+    // i % 4 == 3: 2500 * 3 = 7500
+    // total = 25001 bytes; first (i=0) = 0x10 = 16; last (i=10000, 10000%4=0, 10000%16=0) = 0x10 = 16.
+    assert_e2e_wasm_and_native(
+        &[m],
+        "(0,1,[90]) [1,2,3,4,5,6,7,8] (25001,16,16) (25001,16,16)\n",
+    );
+}

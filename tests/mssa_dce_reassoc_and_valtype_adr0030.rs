@@ -1121,6 +1121,7 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
             &mut ssa,
             TargetTriple::Aarch64AppleDarwin,
             TailCallMode::ReturnCall,
+            false,
             &mut stats,
         );
         let obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("emit aarch64");

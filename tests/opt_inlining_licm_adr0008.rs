@@ -1195,6 +1195,7 @@ fn adr0008_i4_no_opt_isolation_and_valtype_invariants() {
         &mut ssa_no_opt,
         TargetTriple::Wasm32UnknownUnknown,
         TailCallMode::PlainCall,
+        false,
         &mut stats_no_opt,
     );
     for f in &ssa_no_opt.funcs {
@@ -1236,6 +1237,7 @@ fn adr0008_i4_no_opt_isolation_and_valtype_invariants() {
         &mut ssa_opt,
         TargetTriple::Wasm32UnknownUnknown,
         TailCallMode::PlainCall,
+        false,
         &mut stats_opt,
     );
     for f in &ssa_opt.funcs {

@@ -947,6 +947,7 @@ fn adr0007_i4_aarch64_workloads_mem_insns_at_most_1160() {
         &mut ssa,
         TargetTriple::Aarch64AppleDarwin,
         TailCallMode::ReturnCall,
+        false,
         &mut stats,
     );
     let obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64 obj");

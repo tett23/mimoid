@@ -895,6 +895,7 @@ fn adr0015_i4_existing_workloads_budget_and_lazy_unused_preserved() {
         &mut ssa,
         TargetTriple::Aarch64AppleDarwin,
         TailCallMode::ReturnCall,
+        false,
         &mut stats,
     );
     let obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64 obj");

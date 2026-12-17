@@ -9,8 +9,8 @@ use super::{
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
     allocate_linear_scan_excluding, collect_host_indices, host_opaque_type_id,
-    plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
-    program_has_str_ext_prims, small_int_imm_native,
+    pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
+    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
@@ -1867,27 +1867,23 @@ where
             asm.bind(force_loop);
             asm.add_imm12(T4, 0, 8);
             asm.ldarw(T1, T4); // state (Acquire)
-        } else {
-            asm.ldrw_base(T1, 0, 8); // state
-        }
-        asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
-        let check_bh = asm.new_label();
-        asm.b_cond_label(Cond::Ne, check_bh);
-        asm.ldrw_base(T2, 0, 12); // ptr_mask
-        asm.ldr_base(0, 0, 24); // cached_val
-        asm.cbz_label(T2, force_ret_orig);
-        asm.stp_fp_lr_pre();
-        asm.sub_sp_imm(16);
-        asm.str_sp_off(0, 0);
-        asm.bl_sym("__mimoid_dup");
-        asm.ldr_sp_off(0, 0);
-        asm.ldp_fp_lr_post();
-        asm.ret();
+            asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
+            let check_bh = asm.new_label();
+            asm.b_cond_label(Cond::Ne, check_bh);
+            asm.ldrw_base(T2, 0, 12); // ptr_mask
+            asm.ldr_base(0, 0, 24); // cached_val
+            asm.cbz_label(T2, force_ret_orig);
+            asm.stp_fp_lr_pre();
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(0, 0);
+            asm.bl_sym("__mimoid_dup");
+            asm.ldr_sp_off(0, 0);
+            asm.ldp_fp_lr_post();
+            asm.ret();
 
-        asm.bind(check_bh);
-        asm.cmp_imm12(T1, THUNK_STATE_EVALUATING);
-        asm.b_cond_label(Cond::Ne, do_eval);
-        if is_mt {
+            asm.bind(check_bh);
+            asm.cmp_imm12(T1, THUNK_STATE_EVALUATING);
+            asm.b_cond_label(Cond::Ne, do_eval);
             asm.emit_read_thread_id(T3, os);
             asm.add_imm12(T4, 0, 16);
             asm.ldar(T5, T4); // owner_tid (Acquire)
@@ -1897,19 +1893,17 @@ where
             asm.yield_insn();
             asm.b_label(force_loop);
             asm.bind(cyclic_hit);
-        }
-        asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
-        asm.str_base(T2, T0, DATA_OFF_ERR);
-        if opts.limits.trap_mode == TrapMode::WasmTrap {
-            asm.brk();
-        } else {
-            asm.mov_imm64(0, 0);
-            asm.ret();
-        }
+            asm.adrp_add(T0, RelocTarget::Data(0));
+            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
+            asm.str_base(T2, T0, DATA_OFF_ERR);
+            if opts.limits.trap_mode == TrapMode::WasmTrap {
+                asm.brk();
+            } else {
+                asm.mov_imm64(0, 0);
+                asm.ret();
+            }
 
-        asm.bind(do_eval);
-        if is_mt {
+            asm.bind(do_eval);
             asm.add_imm12(T4, 0, 8);
             asm.ldaxrw(T1, T4);
             asm.cmp_imm12(T1, THUNK_STATE_UNFORCED);
@@ -1917,139 +1911,299 @@ where
             asm.mov_imm64(T5, u64::from(THUNK_STATE_EVALUATING));
             asm.stlxrw(T6, T5, T4);
             asm.cbnz_label(T6, force_loop);
-        }
-        asm.stp_fp_lr_pre();
-        asm.sub_sp_imm(48);
-        asm.str_sp_off(19, 0);
-        asm.str_sp_off(20, 8);
-        asm.str_sp_off(21, 16);
-        asm.mov_reg(19, 0); // x19 = thunk_ptr
-        asm.ldr_base(20, 19, 16); // x20 = closure
-        asm.ldr_base(21, 19, 24); // x21 = eval_mask
-        asm.str_sp_off(20, 24); // save closure for drop
-        if is_mt {
+            asm.stp_fp_lr_pre();
+            asm.sub_sp_imm(48);
+            asm.str_sp_off(19, 0);
+            asm.str_sp_off(20, 8);
+            asm.str_sp_off(21, 16);
+            asm.mov_reg(19, 0); // x19 = thunk_ptr
+            asm.ldr_base(20, 19, 16); // x20 = closure
+            asm.ldr_base(21, 19, 24); // x21 = eval_mask
+            asm.str_sp_off(20, 24); // save closure for drop
             asm.emit_read_thread_id(T3, os);
             asm.add_imm12(T4, 19, 16);
             asm.stlr(T3, T4); // owner_tid (Release)
             asm.mov_imm64(T0, 0);
             asm.strw_base(T0, 19, 12);
-        } else {
-            asm.mov_imm64(T0, u64::from(THUNK_STATE_BLACKHOLE));
-            asm.strw_base(T0, 19, 8);
-            asm.mov_imm64(T0, 0);
-            asm.strw_base(T0, 19, 12);
-            asm.str_base(T0, 19, 16);
-        }
-        asm.mov_reg(0, 20);
-        asm.mov_imm64(1, 0);
-        asm.bl_sym("__mimoid_apply1");
-        asm.mov_reg(20, 0); // x20 = res
-        if has_exceptions {
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
-            let exc_ok = asm.new_label();
-            asm.cbz_label(T1, exc_ok);
-            asm.ldr_sp_off(T0, 24);
-            asm.str_base(T0, 19, 16);
-            asm.mov_imm64(T0, 1);
-            asm.strw_base(T0, 19, 12);
-            asm.mov_imm64(T0, u64::from(THUNK_STATE_UNFORCED));
-            asm.strw_base(T0, 19, 8);
-            asm.mov_imm64(0, 0);
-            asm.ldr_sp_off(19, 0);
-            asm.ldr_sp_off(20, 8);
-            asm.ldr_sp_off(21, 16);
-            asm.ldp_fp_lr_post();
-            asm.ret();
-            asm.bind(exc_ok);
-        }
-        if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.ldr_base(T1, T0, DATA_OFF_ERR);
-            let eval_ok = asm.new_label();
-            asm.cbz_label(T1, eval_ok);
-            asm.mov_imm64(0, 0);
-            asm.ldr_sp_off(19, 0);
-            asm.ldr_sp_off(20, 8);
-            asm.ldr_sp_off(21, 16);
-            asm.ldp_fp_lr_post();
-            asm.ret();
-            asm.bind(eval_ok);
-        }
-        // If evaluation returned another thunk, force it to WHNF before caching.
-        let cache_res = asm.new_label();
-        asm.cmp_imm12(20, 0xFFF);
-        asm.b_cond_label(Cond::Le, cache_res);
-        asm.mov_imm64(T0, 7);
-        asm.and_reg(T1, 20, T0);
-        asm.cbnz_label(T1, cache_res);
-        asm.ldrw_base(T1, 20, 4);
-        asm.mov_imm64(T2, u64::from(TAG_THUNK));
-        asm.cmp_reg(T1, T2);
-        asm.b_cond_label(Cond::Ne, cache_res);
-        asm.str_sp_off(20, 32);
-        asm.mov_reg(0, 20);
-        asm.bl_sym("__mimoid_force");
-        asm.mov_reg(20, 0);
-        asm.ldr_sp_off(0, 32);
-        asm.bl_sym("__mimoid_drop");
-        if has_exceptions {
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
-            let inner_exc_ok = asm.new_label();
-            asm.cbz_label(T1, inner_exc_ok);
-            asm.ldr_sp_off(T0, 24);
-            asm.str_base(T0, 19, 16);
-            asm.mov_imm64(T0, 1);
-            asm.strw_base(T0, 19, 12);
-            asm.mov_imm64(T0, u64::from(THUNK_STATE_UNFORCED));
-            asm.strw_base(T0, 19, 8);
-            asm.mov_imm64(0, 0);
-            asm.ldr_sp_off(19, 0);
-            asm.ldr_sp_off(20, 8);
-            asm.ldr_sp_off(21, 16);
-            asm.ldp_fp_lr_post();
-            asm.ret();
-            asm.bind(inner_exc_ok);
-        }
-        if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.ldr_base(T1, T0, DATA_OFF_ERR);
-            let inner_eval_ok = asm.new_label();
-            asm.cbz_label(T1, inner_eval_ok);
-            asm.mov_imm64(0, 0);
-            asm.ldr_sp_off(19, 0);
-            asm.ldr_sp_off(20, 8);
-            asm.ldr_sp_off(21, 16);
-            asm.ldp_fp_lr_post();
-            asm.ret();
-            asm.bind(inner_eval_ok);
-        }
-        asm.bind(cache_res);
-        asm.str_base(20, 19, 24); // [ptr+24] = res
-        asm.strw_base(21, 19, 12); // [ptr+12] = eval_mask
-        asm.mov_imm64(T0, u64::from(THUNK_STATE_EVALUATED));
-        if is_mt {
+            asm.mov_reg(0, 20);
+            asm.mov_imm64(1, 0);
+            asm.bl_sym("__mimoid_apply1");
+            asm.mov_reg(20, 0); // x20 = res
+            if has_exceptions {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+                let exc_ok = asm.new_label();
+                asm.cbz_label(T1, exc_ok);
+                asm.ldr_sp_off(T0, 24);
+                asm.str_base(T0, 19, 16);
+                asm.mov_imm64(T0, 1);
+                asm.strw_base(T0, 19, 12);
+                asm.mov_imm64(T0, u64::from(THUNK_STATE_UNFORCED));
+                asm.strw_base(T0, 19, 8);
+                asm.mov_imm64(0, 0);
+                asm.ldr_sp_off(19, 0);
+                asm.ldr_sp_off(20, 8);
+                asm.ldr_sp_off(21, 16);
+                asm.ldp_fp_lr_post();
+                asm.ret();
+                asm.bind(exc_ok);
+            }
+            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_ERR);
+                let eval_ok = asm.new_label();
+                asm.cbz_label(T1, eval_ok);
+                asm.mov_imm64(0, 0);
+                asm.ldr_sp_off(19, 0);
+                asm.ldr_sp_off(20, 8);
+                asm.ldr_sp_off(21, 16);
+                asm.ldp_fp_lr_post();
+                asm.ret();
+                asm.bind(eval_ok);
+            }
+            // If evaluation returned another thunk, force it to WHNF before caching.
+            let cache_res = asm.new_label();
+            asm.cmp_imm12(20, 0xFFF);
+            asm.b_cond_label(Cond::Le, cache_res);
+            asm.mov_imm64(T0, 7);
+            asm.and_reg(T1, 20, T0);
+            asm.cbnz_label(T1, cache_res);
+            asm.ldrw_base(T1, 20, 4);
+            asm.mov_imm64(T2, u64::from(TAG_THUNK));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Ne, cache_res);
+            asm.str_sp_off(20, 32);
+            asm.mov_reg(0, 20);
+            asm.bl_sym("__mimoid_force");
+            asm.mov_reg(20, 0);
+            asm.ldr_sp_off(0, 32);
+            asm.bl_sym("__mimoid_drop");
+            if has_exceptions {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+                let inner_exc_ok = asm.new_label();
+                asm.cbz_label(T1, inner_exc_ok);
+                asm.ldr_sp_off(T0, 24);
+                asm.str_base(T0, 19, 16);
+                asm.mov_imm64(T0, 1);
+                asm.strw_base(T0, 19, 12);
+                asm.mov_imm64(T0, u64::from(THUNK_STATE_UNFORCED));
+                asm.strw_base(T0, 19, 8);
+                asm.mov_imm64(0, 0);
+                asm.ldr_sp_off(19, 0);
+                asm.ldr_sp_off(20, 8);
+                asm.ldr_sp_off(21, 16);
+                asm.ldp_fp_lr_post();
+                asm.ret();
+                asm.bind(inner_exc_ok);
+            }
+            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_ERR);
+                let inner_eval_ok = asm.new_label();
+                asm.cbz_label(T1, inner_eval_ok);
+                asm.mov_imm64(0, 0);
+                asm.ldr_sp_off(19, 0);
+                asm.ldr_sp_off(20, 8);
+                asm.ldr_sp_off(21, 16);
+                asm.ldp_fp_lr_post();
+                asm.ret();
+                asm.bind(inner_eval_ok);
+            }
+            asm.bind(cache_res);
+            asm.str_base(20, 19, 24); // [ptr+24] = res
+            asm.strw_base(21, 19, 12); // [ptr+12] = eval_mask
+            asm.mov_imm64(T0, u64::from(THUNK_STATE_EVALUATED));
             asm.mov_imm64(T1, 0);
             asm.str_base(T1, 19, 16);
             asm.add_imm12(T4, 19, 8);
             asm.stlrw(T0, T4); // state = EVALUATED (Release)
+            asm.ldr_sp_off(0, 24); // drop clo
+            asm.bl_sym("__mimoid_drop");
+            let skip_dup_res = asm.new_label();
+            asm.cbz_label(21, skip_dup_res);
+            asm.mov_reg(0, 20);
+            asm.bl_sym("__mimoid_dup");
+            asm.bind(skip_dup_res);
+            asm.mov_reg(0, 20);
+            asm.ldr_sp_off(19, 0);
+            asm.ldr_sp_off(20, 8);
+            asm.ldr_sp_off(21, 16);
+            asm.ldp_fp_lr_post();
+            asm.ret();
         } else {
+            // Fast path when root thunk is already evaluated or blackholed.
+            asm.ldrw_base(T1, 0, 8); // state
+            asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
+            let root_not_eval = asm.new_label();
+            asm.b_cond_label(Cond::Ne, root_not_eval);
+            asm.ldrw_base(T2, 0, 12); // ptr_mask
+            asm.ldr_base(0, 0, 24); // cached_val
+            asm.cbz_label(T2, force_ret_orig);
+            asm.stp_fp_lr_pre();
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(0, 0);
+            asm.bl_sym("__mimoid_dup");
+            asm.ldr_sp_off(0, 0);
+            asm.ldp_fp_lr_post();
+            asm.ret();
+
+            asm.bind(root_not_eval);
+            asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
+            asm.b_cond_label(Cond::Ne, do_eval);
+            asm.adrp_add(T0, RelocTarget::Data(0));
+            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
+            asm.str_base(T2, T0, DATA_OFF_ERR);
+            if opts.limits.trap_mode == TrapMode::WasmTrap {
+                asm.brk();
+            } else {
+                asm.mov_imm64(0, 0);
+                asm.ret();
+            }
+
+            // Iterative pending_head loop: x19 = cur, x20 = res, x21 = cur_eval_mask, x22 = pending_head
+            asm.bind(do_eval);
+            asm.stp_fp_lr_pre();
+            asm.sub_sp_imm(32);
+            asm.str_sp_off(19, 0);
+            asm.str_sp_off(20, 8);
+            asm.str_sp_off(21, 16);
+            asm.str_sp_off(22, 24);
+            asm.mov_reg(19, 0); // cur = val
+            asm.mov_imm64(22, 0); // pending_head = 0
+
+            let check_bh = asm.new_label();
+            let eval_cur = asm.new_label();
+            let unwind_cache = asm.new_label();
+            let after_cur_evaluated = asm.new_label();
+            let unwind_error_cur = asm.new_label();
+            let unwind_error_pending = asm.new_label();
+            let err_ret_zero = asm.new_label();
+
+            asm.bind(force_loop);
+            asm.ldrw_base(T1, 19, 8); // state
+            asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
+            asm.b_cond_label(Cond::Ne, check_bh);
+            asm.ldrw_base(21, 19, 12); // cur_eval_mask
+            asm.ldr_base(20, 19, 24); // res = cached_val
+            asm.b_label(after_cur_evaluated);
+
+            asm.bind(check_bh);
+            asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
+            asm.b_cond_label(Cond::Ne, eval_cur);
+            asm.adrp_add(T0, RelocTarget::Data(0));
+            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
+            asm.str_base(T2, T0, DATA_OFF_ERR);
+            if opts.limits.trap_mode == TrapMode::WasmTrap {
+                asm.brk();
+            } else {
+                asm.b_label(unwind_error_pending);
+            }
+
+            asm.bind(eval_cur);
+            asm.ldr_base(21, 19, 24); // cur_eval_mask
+            asm.ldr_base(0, 19, 16); // closure (kept in [x19+16])
+            asm.mov_imm64(T0, u64::from(THUNK_STATE_BLACKHOLE));
             asm.strw_base(T0, 19, 8);
+            asm.mov_imm64(T0, 0);
+            asm.strw_base(T0, 19, 12); // ptr_mask = 0
+            asm.mov_imm64(1, 0);
+            asm.bl_sym("__mimoid_apply1");
+            asm.mov_reg(20, 0); // res
+
+            if has_exceptions {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+                asm.cbnz_label(T1, unwind_error_cur);
+            }
+            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.ldr_base(T1, T0, DATA_OFF_ERR);
+                asm.cbnz_label(T1, unwind_error_cur);
+            }
+
+            // If res is a TAG_THUNK, push cur onto pending_head and loop with cur = res.
+            asm.cmp_imm12(20, 0xFFF);
+            asm.b_cond_label(Cond::Le, unwind_cache);
+            asm.mov_imm64(T0, 7);
+            asm.and_reg(T1, 20, T0);
+            asm.cbnz_label(T1, unwind_cache);
+            asm.ldrw_base(T1, 20, 4);
+            asm.mov_imm64(T2, u64::from(TAG_THUNK));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Ne, unwind_cache);
+
+            asm.mov_imm64(T1, 2);
+            asm.and_reg(T0, 21, T1);
+            asm.orr_reg(T0, 22, T0); // pending_head | (eval_mask & 2)
+            asm.str_base(T0, 19, 24);
+            asm.mov_reg(22, 19); // pending_head = cur
+            asm.mov_reg(19, 20); // cur = res
+            asm.b_label(force_loop);
+
+            asm.bind(unwind_cache);
+            asm.str_base(20, 19, 24); // [cur+24] = res
+            asm.strw_base(21, 19, 12); // [cur+12] = eval_mask
+            asm.mov_imm64(T0, u64::from(THUNK_STATE_EVALUATED));
+            asm.strw_base(T0, 19, 8);
+            asm.ldr_base(0, 19, 16); // drop closure
+            asm.bl_sym("__mimoid_drop");
+
+            asm.bind(after_cur_evaluated);
+            let skip_dup_res = asm.new_label();
+            asm.cbz_label(21, skip_dup_res);
+            asm.mov_reg(0, 20);
+            asm.bl_sym("__mimoid_dup");
+            asm.bind(skip_dup_res);
+            let finish_ret = asm.new_label();
+            asm.cbz_label(22, finish_ret);
+            asm.mov_reg(0, 19); // drop intermediate returned thunk cur
+            asm.bl_sym("__mimoid_drop");
+            asm.mov_reg(19, 22);
+            asm.ldr_base(T0, 19, 24);
+            asm.mov_imm64(T1, 2);
+            asm.and_reg(21, T0, T1);
+            asm.mov_imm64(T1, !7u64);
+            asm.and_reg(22, T0, T1);
+            asm.b_label(unwind_cache);
+
+            asm.bind(finish_ret);
+            asm.mov_reg(0, 20);
+            asm.ldr_sp_off(19, 0);
+            asm.ldr_sp_off(20, 8);
+            asm.ldr_sp_off(21, 16);
+            asm.ldr_sp_off(22, 24);
+            asm.ldp_fp_lr_post();
+            asm.ret();
+
+            asm.bind(unwind_error_cur);
+            asm.str_base(21, 19, 24);
+            asm.mov_imm64(T0, 1);
+            asm.strw_base(T0, 19, 12);
+            asm.mov_imm64(T0, u64::from(THUNK_STATE_UNFORCED));
+            asm.strw_base(T0, 19, 8);
+            asm.cbz_label(22, err_ret_zero);
+            asm.mov_reg(0, 19);
+            asm.bl_sym("__mimoid_drop");
+            asm.bind(unwind_error_pending);
+            asm.cbz_label(22, err_ret_zero);
+            asm.mov_reg(19, 22);
+            asm.ldr_base(T0, 19, 24);
+            asm.mov_imm64(T1, 2);
+            asm.and_reg(21, T0, T1);
+            asm.mov_imm64(T1, !7u64);
+            asm.and_reg(22, T0, T1);
+            asm.b_label(unwind_error_cur);
+
+            asm.bind(err_ret_zero);
+            asm.mov_imm64(0, 0);
+            asm.ldr_sp_off(19, 0);
+            asm.ldr_sp_off(20, 8);
+            asm.ldr_sp_off(21, 16);
+            asm.ldr_sp_off(22, 24);
+            asm.ldp_fp_lr_post();
+            asm.ret();
         }
-        asm.ldr_sp_off(0, 24); // drop clo
-        asm.bl_sym("__mimoid_drop");
-        let skip_dup_res = asm.new_label();
-        asm.cbz_label(21, skip_dup_res);
-        asm.mov_reg(0, 20);
-        asm.bl_sym("__mimoid_dup");
-        asm.bind(skip_dup_res);
-        asm.mov_reg(0, 20);
-        asm.ldr_sp_off(19, 0);
-        asm.ldr_sp_off(20, 8);
-        asm.ldr_sp_off(21, 16);
-        asm.ldp_fp_lr_post();
-        asm.ret();
 
         asm.bind(force_ret_orig);
         asm.ret();
@@ -4158,22 +4312,11 @@ where
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
     let local_base = tmp_base + max_bargs.max(max_host).max(4) * 8;
-    let mut local_alloc_offs = BTreeMap::new();
-    let mut local_bytes = 0usize;
-    for bb in &func.blocks {
-        for inst in &bb.insts {
-            if let SsaInst::AllocCon {
-                dst,
-                fields,
-                is_local: true,
-                ..
-            } = inst
-            {
-                local_alloc_offs.insert(*dst, local_base + local_bytes);
-                local_bytes += 16 + fields.len() * 8;
-            }
-        }
-    }
+    let (rel_local_offs, local_bytes) = pack_local_alloc_slots(func, &plan);
+    let local_alloc_offs: BTreeMap<_, _> = rel_local_offs
+        .into_iter()
+        .map(|(dst, off)| (dst, local_base + off))
+        .collect();
     let raw_frame = local_base + local_bytes;
     let frame_size = (raw_frame + 15) & !15;
 
@@ -5866,16 +6009,26 @@ where
             if rc != 0 {
                 asm.mov_reg(0, rc);
             }
-            for a in args {
-                let ra = load_loc(asm, loc_of(*a), 1, slot_off);
-                if ra != 1 {
-                    asm.mov_reg(1, ra);
+            if let Some((&last_arg, prefix_args)) = args.split_last() {
+                for a in prefix_args {
+                    let ra = load_loc(asm, loc_of(*a), 1, slot_off);
+                    if ra != 1 {
+                        asm.mov_reg(1, ra);
+                    }
+                    asm.bl_sym("__mimoid_apply1");
                 }
-                asm.bl_sym("__mimoid_apply1");
+                let ra_last = load_loc(asm, loc_of(last_arg), 1, slot_off);
+                if ra_last != 1 {
+                    asm.mov_reg(1, ra_last);
+                }
+                emit_restore_callee(asm, plan, save_base);
+                asm.ldp_fp_lr_post();
+                asm.b_sym("__mimoid_apply1");
+            } else {
+                emit_restore_callee(asm, plan, save_base);
+                asm.ldp_fp_lr_post();
+                asm.ret();
             }
-            emit_restore_callee(asm, plan, save_base);
-            asm.ldp_fp_lr_post();
-            asm.ret();
         }
         SsaTerm::Br { target, args } => {
             emit_edge_fuel(asm, *target);

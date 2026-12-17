@@ -30,6 +30,7 @@ pub struct RegAllocPlan {
     pub locs: Vec<RegLoc>,
     pub used_callee: Vec<u8>,
     pub spill_count: usize,
+    pub intervals: Vec<(usize, usize)>,
 }
 
 pub(super) fn is_exact_binop(
@@ -233,6 +234,7 @@ pub(super) fn allocate_linear_scan_excluding(
             locs: Vec::new(),
             used_callee: Vec::new(),
             spill_count: 0,
+            intervals: Vec::new(),
         };
     }
 
@@ -377,14 +379,18 @@ pub(super) fn allocate_linear_scan_excluding(
         }
     }
 
+    for v in 0..n {
+        if start[v] == usize::MAX {
+            start[v] = 0;
+            end[v] = 0;
+        }
+    }
+    let vreg_intervals: Vec<(usize, usize)> = (0..n).map(|v| (start[v], end[v])).collect();
+
     let mut intervals: Vec<(usize, usize, VReg, bool)> = Vec::with_capacity(n);
     for v in 0..n {
         if skip_vregs.get(v).copied() == Some(true) {
             continue;
-        }
-        if start[v] == usize::MAX {
-            start[v] = 0;
-            end[v] = 0;
         }
         let crosses_call = call_positions
             .iter()
@@ -489,7 +495,153 @@ pub(super) fn allocate_linear_scan_excluding(
         locs,
         used_callee: used_callee_set.into_iter().collect(),
         spill_count: next_spill,
+        intervals: vreg_intervals,
     }
+}
+
+/// Packs non-overlapping `AllocCon { is_local: true }` stack regions using `plan.intervals`
+/// extended across `Copy`/`Force`/`Select`/block-param aliases and interior field uses.
+/// Returns `(relative_byte_offset_by_vreg, total_local_bytes)`.
+pub(super) fn pack_local_alloc_slots(
+    func: &SsaFunc,
+    plan: &RegAllocPlan,
+) -> (BTreeMap<VReg, usize>, usize) {
+    let n = func.num_vregs;
+    let mut eff = plan.intervals.clone();
+    if eff.len() < n {
+        eff.resize(n, (0, 0));
+    }
+    let extend_end = |eff: &mut Vec<(usize, usize)>, target: VReg, new_end: usize| -> bool {
+        if target < eff.len() && new_end > eff[target].1 {
+            eff[target].1 = new_end;
+            true
+        } else {
+            false
+        }
+    };
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::Copy { dst, src } | SsaInst::Force { dst, src } => {
+                        let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
+                        changed |= extend_end(&mut eff, *src, dst_end);
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } => {
+                        let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
+                        changed |= extend_end(&mut eff, *then_val, dst_end);
+                        changed |= extend_end(&mut eff, *else_val, dst_end);
+                    }
+                    SsaInst::AllocCon {
+                        dst,
+                        fields,
+                        is_local: true,
+                        ..
+                    } => {
+                        let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
+                        for &f in fields {
+                            changed |= extend_end(&mut eff, f, dst_end);
+                        }
+                    }
+                    SsaInst::LoadField { dst, src, .. }
+                        if func
+                            .vreg_types
+                            .get(*dst)
+                            .copied()
+                            .is_none_or(ValType::may_be_heap_ptr) =>
+                    {
+                        let dst_end = eff.get(*dst).map_or(0, |iv| iv.1);
+                        changed |= extend_end(&mut eff, *src, dst_end);
+                    }
+                    _ => {}
+                }
+            }
+            match &bb.term {
+                SsaTerm::Br { target, args } => {
+                    if let Some(tb) = func.blocks.get(*target) {
+                        for (pi, &arg) in args.iter().enumerate() {
+                            if let Some(&param) = tb.params.get(pi) {
+                                let p_end = eff.get(param).map_or(0, |iv| iv.1);
+                                changed |= extend_end(&mut eff, arg, p_end);
+                            }
+                        }
+                    }
+                }
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    for (target, args) in [(then_target, then_args), (else_target, else_args)] {
+                        if let Some(tb) = func.blocks.get(*target) {
+                            for (pi, &arg) in args.iter().enumerate() {
+                                if let Some(&param) = tb.params.get(pi) {
+                                    let p_end = eff.get(param).map_or(0, |iv| iv.1);
+                                    changed |= extend_end(&mut eff, arg, p_end);
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut local_allocs: Vec<(usize, usize, VReg, usize)> = Vec::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                fields,
+                is_local: true,
+                ..
+            } = inst
+            {
+                let sz = 16 + fields.len() * 8;
+                let (s, e) = eff.get(*dst).copied().unwrap_or((0, 0));
+                local_allocs.push((s, e.max(s), *dst, sz));
+            }
+        }
+    }
+    local_allocs.sort_by_key(|&(s, e, dst, _)| (s, e, dst));
+
+    // (offset_bytes, capacity_bytes, busy_until)
+    let mut slots: Vec<(usize, usize, usize)> = Vec::new();
+    let mut offsets = BTreeMap::new();
+    let mut total_bytes = 0usize;
+
+    for (s, e, dst, sz) in local_allocs {
+        let best = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, cap, busy_until))| *cap >= sz && *busy_until < s)
+            .min_by_key(|(_, (off, cap, _))| (*cap, *off))
+            .map(|(idx, _)| idx);
+
+        let off = if let Some(idx) = best {
+            slots[idx].2 = slots[idx].2.max(e);
+            slots[idx].0
+        } else {
+            let off = total_bytes;
+            total_bytes += sz;
+            slots.push((off, sz, e));
+            off
+        };
+        offsets.insert(dst, off);
+    }
+
+    (offsets, total_bytes)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

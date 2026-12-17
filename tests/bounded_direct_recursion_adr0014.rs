@@ -10,7 +10,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-const DIRECT_DEPTH_LIMIT: i64 = 512;
+const DIRECT_DEPTH_LIMIT: i64 = 64;
 
 fn temp_dir(tag: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -637,8 +637,8 @@ int main(void) {{
     uint64_t alloc_fib = allocs;
 
     allocs = 0; tramp_or_closure_frees = 0;
-    int64_t r_100 = sum_non_tail(100);
-    uint64_t alloc_100 = allocs;
+    int64_t r_50 = sum_non_tail(50);
+    uint64_t alloc_50 = allocs;
 
     allocs = 0; tramp_or_closure_frees = 0;
     int64_t r_limit = sum_non_tail({DIRECT_DEPTH_LIMIT});
@@ -657,7 +657,7 @@ int main(void) {{
     printf("%lld:%llu %lld:%llu %lld:%llu %lld:%llu %lld:%llu:%llu %lld:%llu:%llu\n",
         (long long)r_zero, (unsigned long long)alloc_zero,
         (long long)r_fib, (unsigned long long)alloc_fib,
-        (long long)r_100, (unsigned long long)alloc_100,
+        (long long)r_50, (unsigned long long)alloc_50,
         (long long)r_limit, (unsigned long long)alloc_limit,
         (long long)r_tree0, (unsigned long long)alloc_tree0, (unsigned long long)tramp_tree0,
         (long long)r_tree10, (unsigned long long)alloc_tree10, (unsigned long long)tramp_tree10);
@@ -670,7 +670,7 @@ int main(void) {{
         assert_eq!(parts.len(), 6, "unexpected stdout: {stdout}");
         assert_eq!(parts[0], "0:0", "sum_non_tail(0) must have 0 allocs");
         assert_eq!(parts[1], "6765:0", "fib(20) must have 0 allocs");
-        assert_eq!(parts[2], "5050:0", "sum_non_tail(100) must have 0 allocs");
+        assert_eq!(parts[2], "1275:0", "sum_non_tail(50) must have 0 allocs");
         let lim: Vec<u64> = parts[3]
             .split(':')
             .map(|s| s.parse().expect("parse limit"))

@@ -403,6 +403,7 @@ fn adr0009_i2_tramp_pack_tag_and_ptr_mask() {
         &mut ssa,
         TargetTriple::Wasm32UnknownUnknown,
         TailCallMode::PlainCall,
+        false,
         &mut stats,
     );
 
@@ -1101,6 +1102,7 @@ int main(void) {
         &mut clo_ssa,
         TargetTriple::Wasm32UnknownUnknown,
         TailCallMode::ReturnCall,
+        false,
         &mut cstats,
     );
     let clo_wasm = emit_wasm(&clo_ssa, TailCallMode::ReturnCall).expect("emit cyclic closure wasm");
@@ -1142,6 +1144,7 @@ WebAssembly.instantiate(bytes).then(({ instance }) => {
             &mut arm_clo_ssa,
             TargetTriple::Aarch64AppleDarwin,
             TailCallMode::ReturnCall,
+            false,
             &mut cstats,
         );
         let clo_obj =
