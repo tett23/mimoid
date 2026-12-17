@@ -1,6 +1,6 @@
 # ADR 0109: Emet 標準ライブラリ単体コンパイル時の組込再宣言境界と外部関数クロージャ解決
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

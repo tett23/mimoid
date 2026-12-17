@@ -1,6 +1,6 @@
 # ADR 0108: Idris 2 の `ImplDecl` ローワリング拡張と `strict` 失敗の解消
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
