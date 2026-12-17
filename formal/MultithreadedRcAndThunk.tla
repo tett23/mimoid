@@ -6,7 +6,8 @@ CONSTANTS
     Cells,        \* Set of heap cell IDs, e.g. {1}
     Thunks,       \* Set of thunk IDs, e.g. {1, 2}
     Tasks,        \* Set of parallel task IDs, e.g. {1, 2}
-    CyclicThunk   \* Distinguished thunk ID modeling a self-referential thunk
+    CyclicThunk,  \* Distinguished thunk ID modeling a self-referential thunk
+    MaxRc         \* Maximum reference count bound for finite-state TLC checking
 
 ASSUME
     /\ IsFiniteSet(Threads) /\ Cardinality(Threads) >= 2
@@ -14,6 +15,7 @@ ASSUME
     /\ IsFiniteSet(Thunks) /\ Cardinality(Thunks) >= 1
     /\ CyclicThunk \in Thunks
     /\ IsFiniteSet(Tasks) /\ Cardinality(Tasks) >= 1
+    /\ MaxRc \in Nat /\ MaxRc >= 2
 
 \* Constants matching src/mssa.rs:29-32
 UNFORCED   == 0
@@ -127,6 +129,7 @@ Init ==
 AtomicDup(t, c) ==
     /\ heldRefs[t, c] >= 1
     /\ reusedBy[c] # t
+    /\ rc[c] < MaxRc
     /\ IF ~alive[c] THEN
            /\ uafError' = TRUE
            /\ UNCHANGED <<rc, alive, isImmortal, heldRefs, pendingReclaim, reusedBy, freeCount, doubleFree>>
