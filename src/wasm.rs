@@ -1,9 +1,9 @@
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64,
-    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_UNFORCED, VReg,
+    BlockId, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaFunc, SsaInst, SsaProgram,
+    SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
+    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use crate::sym::{RefSymTable, SymMap};
@@ -27,6 +27,7 @@ pub enum TailCallMode {
 
 pub(crate) const VALTYPE_I32: u8 = 0x7F;
 pub(crate) const VALTYPE_I64: u8 = 0x7E;
+pub(crate) const VALTYPE_V128: u8 = 0x7B;
 pub(crate) const BLOCKTYPE_EMPTY: u8 = 0x40;
 const TAG_STRING: i32 = 0x5354_5200_u32 as i32; // "STR\0"
 const TAG_CLOSURE: i32 = 0x434C_4F53_u32 as i32; // "CLOS"
@@ -4735,6 +4736,7 @@ struct EmitCtx<'a> {
     pc_local: u32,
     tmp_i32_local: u32,
     tmp_i64_base: u32,
+    tmp_v128_base: u32,
     heap_init: i32,
 }
 
@@ -4756,10 +4758,19 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         next_local += 1;
     }
     let non_param_start = next_local;
-    for slot in vreg_to_local.iter_mut().take(func.num_vregs) {
+    let mut simd_vregs = Vec::new();
+    for (v, slot) in vreg_to_local.iter_mut().enumerate().take(func.num_vregs) {
         if *slot == u32::MAX {
-            *slot = next_local;
-            next_local += 1;
+            let is_simd = matches!(
+                func.vreg_types.get(v),
+                Some(ValType::Simd128 | ValType::Simd256)
+            );
+            if is_simd {
+                simd_vregs.push(v);
+            } else {
+                *slot = next_local;
+                next_local += 1;
+            }
         }
     }
     let extra_i64_temps = max_block_arg_count(func).max(2) as u32;
@@ -4793,6 +4804,17 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     } else {
         (None, None, 2u32)
     };
+    let v128_start = next_local + i32_locals_count;
+    for (idx, v) in simd_vregs.iter().enumerate() {
+        vreg_to_local[*v] = v128_start + idx as u32;
+    }
+    let extra_v128_temps = if simd_vregs.is_empty() {
+        0
+    } else {
+        max_block_arg_count(func).max(1) as u32
+    };
+    let tmp_v128_base = v128_start + simd_vregs.len() as u32;
+    let v128_locals_count = simd_vregs.len() as u32 + extra_v128_temps;
 
     let ctx = EmitCtx {
         fn_lookup: env.fn_lookup,
@@ -4818,15 +4840,20 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
         pc_local,
         tmp_i32_local,
         tmp_i64_base,
+        tmp_v128_base,
         heap_init: env.heap_init,
     };
 
     let mut b = Vec::new();
-    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, if v128_locals_count > 0 { 3 } else { 2 });
     write_u32_leb(&mut b, i64_locals_count);
     b.push(VALTYPE_I64);
     write_u32_leb(&mut b, i32_locals_count);
     b.push(VALTYPE_I32);
+    if v128_locals_count > 0 {
+        write_u32_leb(&mut b, v128_locals_count);
+        b.push(VALTYPE_V128);
+    }
 
     if let (Some(gl_sp), Some(sp_save), Some(lbase)) = (env.gl_local_sp, local_sp_save, local_base)
     {
@@ -6593,8 +6620,289 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
+        SsaInst::SimdSplat {
+            dst, elem, scalar, ..
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*scalar));
+            match elem {
+                SimdElem::I8 => {
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0xFD);
+                    write_u32_leb(b, 15); // i8x16.splat
+                }
+                SimdElem::I32 => {
+                    b.push(0xA7);
+                    b.push(0xFD);
+                    write_u32_leb(b, 17); // i32x4.splat
+                }
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 18); // i64x2.splat
+                }
+                SimdElem::F64 => {
+                    b.push(0xBF); // f64.reinterpret_i64
+                    b.push(0xFD);
+                    write_u32_leb(b, 20); // f64x2.splat
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdLoad {
+            dst,
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            ..
+        } => {
+            emit_simd_elem_addr(ctx, b, *base_ptr, *index, *elem);
+            b.push(0xFD);
+            write_u32_leb(b, 0); // v128.load
+            write_u32_leb(b, 0); // align=1
+            write_u32_leb(b, *header_bytes);
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                // Untag BoxInt elements: (lane >> 1)
+                b.push(0x41);
+                write_i32_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 204); // i64x2.shr_s
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdStore {
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            val,
+            ..
+        } => {
+            emit_simd_elem_addr(ctx, b, *base_ptr, *index, *elem);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                // Tag BoxInt elements: (lane << 1) | 1
+                b.push(0x41);
+                write_i32_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 203); // i64x2.shl
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 18); // i64x2.splat
+                b.push(0xFD);
+                write_u32_leb(b, 80); // v128.or
+            }
+            b.push(0xFD);
+            write_u32_leb(b, 11); // v128.store
+            write_u32_leb(b, 0); // align=1
+            write_u32_leb(b, *header_bytes);
+        }
+        SsaInst::SimdBinOp {
+            dst,
+            elem,
+            op,
+            lhs,
+            rhs,
+            ..
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*lhs));
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*rhs));
+            let opcode: u32 = match (elem, op) {
+                (_, SimdBinOpKind::BitAnd) => 78, // v128.and
+                (_, SimdBinOpKind::BitOr) => 80,  // v128.or
+                (_, SimdBinOpKind::BitXor) => 81, // v128.xor
+                (SimdElem::I8, SimdBinOpKind::Add) => 110,
+                (SimdElem::I8, SimdBinOpKind::Sub) => 113,
+                (SimdElem::I32, SimdBinOpKind::Add) => 174,
+                (SimdElem::I32, SimdBinOpKind::Sub) => 177,
+                (SimdElem::I32, SimdBinOpKind::Mul) => 181,
+                (SimdElem::I64, SimdBinOpKind::Add) => 206,
+                (SimdElem::I64, SimdBinOpKind::Sub) => 209,
+                (SimdElem::I64, SimdBinOpKind::Mul) => 213,
+                (SimdElem::F64, SimdBinOpKind::FAdd) => 240,
+                (SimdElem::F64, SimdBinOpKind::FSub) => 241,
+                (SimdElem::F64, SimdBinOpKind::FMul) => 242,
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported wasm SimdBinOp {elem:?} {op:?}"
+                    )));
+                }
+            };
+            b.push(0xFD);
+            write_u32_leb(b, opcode);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdReduce {
+            dst,
+            elem,
+            op,
+            vec,
+            ..
+        } => {
+            let vloc = ctx.local_of(*vec);
+            match elem {
+                SimdElem::I64 => {
+                    b.push(0x20);
+                    write_u32_leb(b, vloc);
+                    b.push(0xFD);
+                    write_u32_leb(b, 29); // i64x2.extract_lane
+                    b.push(0);
+                    b.push(0x20);
+                    write_u32_leb(b, vloc);
+                    b.push(0xFD);
+                    write_u32_leb(b, 29);
+                    b.push(1);
+                    b.push(match op {
+                        SimdReduceKind::Add => 0x7C,    // i64.add
+                        SimdReduceKind::BitAnd => 0x83, // i64.and
+                        SimdReduceKind::BitOr => 0x84,  // i64.or
+                        SimdReduceKind::BitXor => 0x85, // i64.xor
+                    });
+                }
+                SimdElem::I32 => {
+                    for lane in 0u8..4 {
+                        b.push(0x20);
+                        write_u32_leb(b, vloc);
+                        b.push(0xFD);
+                        write_u32_leb(b, 27); // i32x4.extract_lane
+                        b.push(lane);
+                        if lane > 0 {
+                            b.push(match op {
+                                SimdReduceKind::Add => 0x6A,
+                                SimdReduceKind::BitAnd => 0x71,
+                                SimdReduceKind::BitOr => 0x72,
+                                SimdReduceKind::BitXor => 0x73,
+                            });
+                        }
+                    }
+                    b.push(0xAC); // i64.extend_i32_s
+                }
+                SimdElem::I8 => {
+                    for lane in 0u8..16 {
+                        b.push(0x20);
+                        write_u32_leb(b, vloc);
+                        b.push(0xFD);
+                        write_u32_leb(b, 22); // i8x16.extract_lane_u
+                        b.push(lane);
+                        if lane > 0 {
+                            b.push(match op {
+                                SimdReduceKind::Add => 0x6A,
+                                SimdReduceKind::BitAnd => 0x71,
+                                SimdReduceKind::BitOr => 0x72,
+                                SimdReduceKind::BitXor => 0x73,
+                            });
+                        }
+                    }
+                    if *op == SimdReduceKind::Add {
+                        b.push(0x41);
+                        write_i32_leb(b, 0xFF);
+                        b.push(0x71);
+                    }
+                    b.push(0xAD); // i64.extend_i32_u
+                }
+                SimdElem::F64 => {
+                    return Err(LowerError::new("unsupported wasm SimdReduce for F64"));
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdExtractLane {
+            dst,
+            elem,
+            vec,
+            lane,
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*vec));
+            match elem {
+                SimdElem::I8 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 22);
+                    b.push(*lane);
+                    b.push(0xAD);
+                }
+                SimdElem::I32 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 27);
+                    b.push(*lane);
+                    b.push(0xAC);
+                }
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 29);
+                    b.push(*lane);
+                }
+                SimdElem::F64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 33);
+                    b.push(*lane);
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
     }
     Ok(())
+}
+
+fn emit_simd_elem_addr(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    base_ptr: VReg,
+    index: VReg,
+    elem: SimdElem,
+) {
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(base_ptr));
+    b.push(0xA7); // i32.wrap_i64
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(index));
+    b.push(0xA7);
+    match elem {
+        SimdElem::I64 | SimdElem::F64 => {
+            b.push(0x41);
+            write_i32_leb(b, 3);
+            b.push(0x74); // i32.shl
+        }
+        SimdElem::I32 => {
+            b.push(0x41);
+            write_i32_leb(b, 2);
+            b.push(0x74);
+        }
+        SimdElem::I8 => {}
+    }
+    b.push(0x6A); // i32.add
+}
+
+fn simd_block_lane_cost(bb: &crate::mssa::SsaBlock) -> i64 {
+    for inst in &bb.insts {
+        match inst {
+            SsaInst::SimdLoad { width, elem, .. }
+            | SsaInst::SimdStore { width, elem, .. }
+            | SsaInst::SimdBinOp { width, elem, .. }
+            | SsaInst::SimdSplat { width, elem, .. } => {
+                return match (width, elem) {
+                    (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
+                    (SimdWidth::W128, SimdElem::I32) => 4,
+                    (SimdWidth::W128, SimdElem::I8) => 16,
+                    (SimdWidth::W256, SimdElem::I64 | SimdElem::F64) => 4,
+                    (SimdWidth::W256, SimdElem::I32) => 8,
+                    (SimdWidth::W256, SimdElem::I8) => 32,
+                };
+            }
+            _ => {}
+        }
+    }
+    1
 }
 
 fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[VReg]) {
@@ -6733,8 +7041,9 @@ fn emit_term(
             if *target <= cur_bb
                 && let Some(consume_fn) = ctx.extra_rt.consume_fuel
             {
+                let cost = simd_block_lane_cost(&func.blocks[cur_bb]);
                 b.push(0x42);
-                write_i64_leb(b, 1);
+                write_i64_leb(b, cost);
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }
@@ -6810,14 +7119,32 @@ fn emit_edge_args(
 ) {
     let target_params = &func.blocks[target].params;
     for (i, a) in args.iter().enumerate() {
+        let is_simd = matches!(
+            func.vreg_types.get(target_params[i]),
+            Some(ValType::Simd128 | ValType::Simd256)
+        );
+        let tmp = if is_simd {
+            ctx.tmp_v128_base + i as u32
+        } else {
+            ctx.tmp_i64_base + i as u32
+        };
         b.push(0x20);
         write_u32_leb(b, ctx.local_of(*a));
         b.push(0x21);
-        write_u32_leb(b, ctx.tmp_i64_base + i as u32);
+        write_u32_leb(b, tmp);
     }
     for (i, param) in target_params.iter().enumerate() {
+        let is_simd = matches!(
+            func.vreg_types.get(*param),
+            Some(ValType::Simd128 | ValType::Simd256)
+        );
+        let tmp = if is_simd {
+            ctx.tmp_v128_base + i as u32
+        } else {
+            ctx.tmp_i64_base + i as u32
+        };
         b.push(0x20);
-        write_u32_leb(b, ctx.tmp_i64_base + i as u32);
+        write_u32_leb(b, tmp);
         b.push(0x21);
         write_u32_leb(b, ctx.local_of(*param));
     }

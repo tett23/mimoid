@@ -11,6 +11,7 @@ use super::{
     program_has_str_ext_prims, small_int_imm_native,
 };
 use crate::builtins::ValType;
+use crate::mssa::{SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock};
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
     BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64,
@@ -287,6 +288,132 @@ impl X64Asm {
 
     fn cvtss2sd(&mut self, xd: u8, xm: u8) {
         self.sse_sd(0xF3, 0x5A, 0, xd, xm);
+    }
+
+    // x86_64 AVX2 / VEX / CPUID encoders (ADR 0098)
+    fn cpuid(&mut self) {
+        self.code.extend_from_slice(&[0x0F, 0xA2]);
+    }
+
+    fn push_r(&mut self, r: u8) {
+        if r >= 8 {
+            self.code.push(0x41);
+        }
+        self.code.push(0x50 + (r & 7));
+    }
+
+    fn pop_r(&mut self, r: u8) {
+        if r >= 8 {
+            self.code.push(0x41);
+        }
+        self.code.push(0x58 + (r & 7));
+    }
+
+    fn test_ri32(&mut self, r: u8, imm: i32) {
+        if r >= 8 {
+            self.code.push(0x41);
+        }
+        self.code.push(0xF7);
+        self.code.push(0xC0 | (r & 7));
+        self.code.extend_from_slice(&imm.to_le_bytes());
+    }
+
+    fn vzeroupper(&mut self) {
+        self.code.extend_from_slice(&[0xC5, 0xF8, 0x77]);
+    }
+
+    fn vex2_256_66_0f(&mut self, op: u8, yd: u8, yn: u8, ym: u8) {
+        let b1 = 0x80 | ((!yn & 0xF) << 3) | 0x05;
+        self.code
+            .extend_from_slice(&[0xC5, b1, op, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+    }
+
+    fn vmovdqu_ymm_load(&mut self, yd: u8, base: u8, disp32: i32) {
+        let b1 = 0xC0 | (if base < 8 { 0x20 } else { 0 }) | 0x01;
+        self.code.extend_from_slice(&[0xC4, b1, 0x7E, 0x6F]);
+        let modrm = 0x80 | ((yd & 7) << 3) | (base & 7);
+        self.code.push(modrm);
+        if (base & 7) == 4 {
+            self.code.push(0x24);
+        }
+        self.code.extend_from_slice(&disp32.to_le_bytes());
+    }
+
+    fn vmovdqu_ymm_store(&mut self, base: u8, disp32: i32, ys: u8) {
+        let b1 = 0xC0 | (if base < 8 { 0x20 } else { 0 }) | 0x01;
+        self.code.extend_from_slice(&[0xC4, b1, 0x7E, 0x7F]);
+        let modrm = 0x80 | ((ys & 7) << 3) | (base & 7);
+        self.code.push(modrm);
+        if (base & 7) == 4 {
+            self.code.push(0x24);
+        }
+        self.code.extend_from_slice(&disp32.to_le_bytes());
+    }
+
+    fn vpbroadcastq(&mut self, yd: u8, xs: u8) {
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x59, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+    }
+
+    fn vpbroadcastd(&mut self, yd: u8, xs: u8) {
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x58, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+    }
+
+    fn vpbroadcastb(&mut self, yd: u8, xs: u8) {
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x78, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+    }
+
+    fn vbroadcastsd(&mut self, yd: u8, xs: u8) {
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x19, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+    }
+
+    fn vextracti128(&mut self, xd: u8, ys: u8, imm8: u8) {
+        self.code.extend_from_slice(&[
+            0xC4,
+            0xE3,
+            0x7D,
+            0x39,
+            0xC0 | ((ys & 7) << 3) | (xd & 7),
+            imm8,
+        ]);
+    }
+
+    fn vpsrldq_xmm(&mut self, xd: u8, xs: u8, imm8: u8) {
+        let b1 = 0x80 | ((!xd & 0xF) << 3) | 0x01;
+        self.code
+            .extend_from_slice(&[0xC5, b1, 0x73, 0xD8 | (xs & 7), imm8]);
+    }
+
+    fn vpsllq_ymm_imm(&mut self, yd: u8, ym: u8, imm8: u8) {
+        let b1 = 0x80 | ((!yd & 0xF) << 3) | 0x05;
+        self.code
+            .extend_from_slice(&[0xC5, b1, 0x73, 0xF0 | (ym & 7), imm8]);
+    }
+
+    fn vpsrlq_ymm_imm(&mut self, yd: u8, ym: u8, imm8: u8) {
+        let b1 = 0x80 | ((!yd & 0xF) << 3) | 0x05;
+        self.code
+            .extend_from_slice(&[0xC5, b1, 0x73, 0xD0 | (ym & 7), imm8]);
+    }
+
+    fn vpcmpgtq_ymm(&mut self, yd: u8, yn: u8, ym: u8) {
+        let b2 = ((!yn & 0xF) << 3) | 0x05;
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, b2, 0x37, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+    }
+
+    fn vpmulld_ymm(&mut self, yd: u8, yn: u8, ym: u8) {
+        let b2 = ((!yn & 0xF) << 3) | 0x05;
+        self.code
+            .extend_from_slice(&[0xC4, 0xE2, b2, 0x40, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+    }
+
+    fn vmovdqa_ymm(&mut self, yd: u8, ym: u8) {
+        self.code
+            .extend_from_slice(&[0xC5, 0xFD, 0x6F, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
     }
 
     fn shl_ri(&mut self, dst: u8, shift: u8) {
@@ -4873,6 +5000,229 @@ where
             asm.bind(done);
             store_loc(asm, dl, rd, slot_disp);
         }
+        SsaInst::SimdSplat {
+            dst, elem, scalar, ..
+        } => {
+            let yd = simd_vreg_of(*dst);
+            let rs = load_loc(asm, loc_of(*scalar), RAX, slot_disp);
+            asm.movq_xmm_r(6, rs);
+            match elem {
+                SimdElem::I8 => asm.vpbroadcastb(yd, 6),
+                SimdElem::I32 => asm.vpbroadcastd(yd, 6),
+                SimdElem::I64 => asm.vpbroadcastq(yd, 6),
+                SimdElem::F64 => asm.vbroadcastsd(yd, 6),
+            }
+        }
+        SsaInst::SimdLoad {
+            dst,
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            ..
+        } => {
+            let yd = simd_vreg_of(*dst);
+            let rb = load_loc(asm, loc_of(*base_ptr), RAX, slot_disp);
+            let ri = load_loc(asm, loc_of(*index), RCX, slot_disp);
+            if ri != RCX {
+                asm.mov_rr(RCX, ri);
+            }
+            match elem {
+                SimdElem::I64 | SimdElem::F64 => asm.shl_ri(RCX, 3),
+                SimdElem::I32 => asm.shl_ri(RCX, 2),
+                SimdElem::I8 => {}
+            }
+            asm.add_rr(RCX, rb);
+            asm.vmovdqu_ymm_load(yd, RCX, *header_bytes as i32);
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                asm.vex2_256_66_0f(0xEF, 6, 6, 6);
+                asm.vpcmpgtq_ymm(7, 6, yd);
+                asm.vpsllq_ymm_imm(7, 7, 63);
+                asm.vpsrlq_ymm_imm(yd, yd, 1);
+                asm.vex2_256_66_0f(0xEB, yd, yd, 7);
+            }
+        }
+        SsaInst::SimdStore {
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            val,
+            ..
+        } => {
+            let ys = simd_vreg_of(*val);
+            let rb = load_loc(asm, loc_of(*base_ptr), RAX, slot_disp);
+            let ri = load_loc(asm, loc_of(*index), RCX, slot_disp);
+            if ri != RCX {
+                asm.mov_rr(RCX, ri);
+            }
+            match elem {
+                SimdElem::I64 | SimdElem::F64 => asm.shl_ri(RCX, 3),
+                SimdElem::I32 => asm.shl_ri(RCX, 2),
+                SimdElem::I8 => {}
+            }
+            asm.add_rr(RCX, rb);
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                asm.vpsllq_ymm_imm(6, ys, 1);
+                asm.mov_ri64(RDX, 1);
+                asm.movq_xmm_r(7, RDX);
+                asm.vpbroadcastq(7, 7);
+                asm.vex2_256_66_0f(0xEB, 6, 6, 7);
+                asm.vmovdqu_ymm_store(RCX, *header_bytes as i32, 6);
+            } else {
+                asm.vmovdqu_ymm_store(RCX, *header_bytes as i32, ys);
+            }
+        }
+        SsaInst::SimdBinOp {
+            dst,
+            elem,
+            op,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let yd = simd_vreg_of(*dst);
+            let yn = simd_vreg_of(*lhs);
+            let ym = simd_vreg_of(*rhs);
+            match (elem, op) {
+                (_, SimdBinOpKind::BitAnd) => asm.vex2_256_66_0f(0xDB, yd, yn, ym),
+                (_, SimdBinOpKind::BitOr) => asm.vex2_256_66_0f(0xEB, yd, yn, ym),
+                (_, SimdBinOpKind::BitXor) => asm.vex2_256_66_0f(0xEF, yd, yn, ym),
+                (SimdElem::I8, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xFC, yd, yn, ym),
+                (SimdElem::I8, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xF8, yd, yn, ym),
+                (SimdElem::I32, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xFE, yd, yn, ym),
+                (SimdElem::I32, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xFA, yd, yn, ym),
+                (SimdElem::I32, SimdBinOpKind::Mul) => asm.vpmulld_ymm(yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xD4, yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xFB, yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::Mul) => {
+                    asm.vmovdqa_ymm(6, yn);
+                    asm.vmovdqa_ymm(7, ym);
+                    asm.movq_r_xmm(RAX, 6);
+                    asm.movq_r_xmm(RCX, 7);
+                    asm.imul_rr(RAX, RCX);
+                    asm.store_m64(RSP, -32, RAX);
+                    asm.vpsrldq_xmm(6, 6, 8);
+                    asm.vpsrldq_xmm(7, 7, 8);
+                    asm.movq_r_xmm(RAX, 6);
+                    asm.movq_r_xmm(RCX, 7);
+                    asm.imul_rr(RAX, RCX);
+                    asm.store_m64(RSP, -24, RAX);
+                    asm.vextracti128(6, yn, 1);
+                    asm.vextracti128(7, ym, 1);
+                    asm.movq_r_xmm(RAX, 6);
+                    asm.movq_r_xmm(RCX, 7);
+                    asm.imul_rr(RAX, RCX);
+                    asm.store_m64(RSP, -16, RAX);
+                    asm.vpsrldq_xmm(6, 6, 8);
+                    asm.vpsrldq_xmm(7, 7, 8);
+                    asm.movq_r_xmm(RAX, 6);
+                    asm.movq_r_xmm(RCX, 7);
+                    asm.imul_rr(RAX, RCX);
+                    asm.store_m64(RSP, -8, RAX);
+                    asm.vmovdqu_ymm_load(yd, RSP, -32);
+                }
+                (SimdElem::F64, SimdBinOpKind::FAdd) => asm.vex2_256_66_0f(0x58, yd, yn, ym),
+                (SimdElem::F64, SimdBinOpKind::FSub) => asm.vex2_256_66_0f(0x5C, yd, yn, ym),
+                (SimdElem::F64, SimdBinOpKind::FMul) => asm.vex2_256_66_0f(0x59, yd, yn, ym),
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported x86_64 SimdBinOp {elem:?} {op:?}"
+                    )));
+                }
+            }
+        }
+        SsaInst::SimdReduce {
+            dst,
+            elem,
+            op,
+            vec,
+            ..
+        } => {
+            let yn = simd_vreg_of(*vec);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            match elem {
+                SimdElem::I64 => {
+                    asm.vextracti128(6, yn, 1);
+                    let vex_op = match op {
+                        SimdReduceKind::Add => 0xD4,
+                        SimdReduceKind::BitAnd => 0xDB,
+                        SimdReduceKind::BitOr => 0xEB,
+                        SimdReduceKind::BitXor => 0xEF,
+                    };
+                    asm.vex2_256_66_0f(vex_op, 6, yn, 6);
+                    asm.movq_r_xmm(rd, 6);
+                    asm.vpsrldq_xmm(7, 6, 8);
+                    asm.movq_r_xmm(RCX, 7);
+                    match op {
+                        SimdReduceKind::Add => asm.add_rr(rd, RCX),
+                        SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
+                        SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
+                        SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                    }
+                }
+                _ => {
+                    asm.vmovdqu_ymm_store(RSP, -32, yn);
+                    match elem {
+                        SimdElem::I32 => {
+                            asm.load_m32z_to_64(rd, RSP, -32);
+                            for l in 1..8i32 {
+                                asm.load_m32z_to_64(RCX, RSP, -32 + l * 4);
+                                match op {
+                                    SimdReduceKind::Add => asm.add_rr(rd, RCX),
+                                    SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
+                                    SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
+                                    SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                                }
+                            }
+                        }
+                        SimdElem::I8 => {
+                            asm.mov_ri64(rd, 0);
+                            asm.load_m8z_disp(rd, RSP, -32);
+                            for l in 1..32i32 {
+                                asm.load_m8z_disp(RCX, RSP, -32 + l);
+                                match op {
+                                    SimdReduceKind::Add => asm.add_rr(rd, RCX),
+                                    SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
+                                    SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
+                                    SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                                }
+                            }
+                            if *op == SimdReduceKind::Add {
+                                asm.mov_ri64(RCX, 0xFF);
+                                asm.and_rr(rd, RCX);
+                            }
+                        }
+                        SimdElem::I64 | SimdElem::F64 => {
+                            return Err(LowerError::new("unsupported x86_64 SimdReduce"));
+                        }
+                    }
+                }
+            }
+            asm.vzeroupper();
+            store_loc(asm, dl, rd, slot_disp);
+        }
+        SsaInst::SimdExtractLane {
+            dst,
+            elem,
+            vec,
+            lane,
+        } => {
+            let yn = simd_vreg_of(*vec);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.vmovdqu_ymm_store(RSP, -32, yn);
+            match elem {
+                SimdElem::I8 => asm.load_m8z_disp(rd, RSP, -32 + i32::from(*lane)),
+                SimdElem::I32 => asm.load_m32z_to_64(rd, RSP, -32 + i32::from(*lane) * 4),
+                SimdElem::I64 | SimdElem::F64 => {
+                    asm.load_m64(rd, RSP, -32 + i32::from(*lane) * 8)
+                }
+            }
+            asm.vzeroupper();
+            store_loc(asm, dl, rd, slot_disp);
+        }
     }
     Ok(())
 }
@@ -4936,11 +5286,17 @@ where
         if env.metering_active
             && (target <= bb_idx || env.opts.limits.metering == MeteringMode::Exact)
         {
-            let cost = if env.opts.limits.metering == MeteringMode::Exact {
+            let base_cost = if env.opts.limits.metering == MeteringMode::Exact {
                 (bb_insts_len as i64).max(1)
             } else {
                 1
             };
+            let lane_mult = if target <= bb_idx {
+                simd_block_lane_cost(&func.blocks[bb_idx])
+            } else {
+                1
+            };
+            let cost = base_cost * lane_mult;
             asm.mov_ri64(RDI, cost);
             asm.call_sym("__mimoid_consume_fuel");
             if let Some(bail) = bail_label {
@@ -5009,6 +5365,20 @@ where
             asm.test_rr(rc, rc);
             let else_lbl = asm.new_label();
             asm.jcc_label(Cc::E, else_lbl);
+            if func.blocks[*then_target]
+                .insts
+                .iter()
+                .any(|inst| matches!(inst, SsaInst::SimdSplat { .. }))
+            {
+                // Runtime CPUID AVX2 check (EAX=7, ECX=0 -> EBX bit 5).
+                asm.push_r(RBX);
+                asm.mov_ri64(RAX, 7);
+                asm.xor_rr(RCX, RCX);
+                asm.cpuid();
+                asm.test_ri32(RBX, 1 << 5);
+                asm.pop_r(RBX);
+                asm.jcc_label(Cc::E, else_lbl);
+            }
             emit_edge_fuel(asm, *then_target);
             emit_branch_assign(
                 asm,
@@ -5074,6 +5444,33 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     store_loc(asm, loc_of(dst), RAX, slot_disp);
 }
 
+fn simd_vreg_of(v: VReg) -> u8 {
+    // Map SIMD virtual registers into AVX2 scratch bank ymm0..ymm5 (ymm6, ymm7 reserved).
+    (v % 6) as u8
+}
+
+fn simd_block_lane_cost(bb: &SsaBlock) -> i64 {
+    for inst in &bb.insts {
+        match inst {
+            SsaInst::SimdLoad { width, elem, .. }
+            | SsaInst::SimdStore { width, elem, .. }
+            | SsaInst::SimdBinOp { width, elem, .. }
+            | SsaInst::SimdSplat { width, elem, .. } => {
+                return match (width, elem) {
+                    (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
+                    (SimdWidth::W128, SimdElem::I32) => 4,
+                    (SimdWidth::W128, SimdElem::I8) => 16,
+                    (SimdWidth::W256, SimdElem::I64 | SimdElem::F64) => 4,
+                    (SimdWidth::W256, SimdElem::I32) => 8,
+                    (SimdWidth::W256, SimdElem::I8) => 32,
+                };
+            }
+            _ => {}
+        }
+    }
+    1
+}
+
 fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
     asm: &mut X64Asm,
     func: &SsaFunc,
@@ -5084,11 +5481,21 @@ fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
     tmp_disp: &impl Fn(usize) -> i32,
 ) {
     let params = &func.blocks[target].params;
-    let pairs: Vec<(RegLoc, RegLoc)> = args
-        .iter()
-        .enumerate()
-        .map(|(i, a)| (loc_of(params[i]), loc_of(*a)))
-        .collect();
+    let mut pairs: Vec<(RegLoc, RegLoc)> = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        if matches!(
+            func.vreg_types.get(params[i]),
+            Some(ValType::Simd128 | ValType::Simd256)
+        ) {
+            let yd = simd_vreg_of(params[i]);
+            let ys = simd_vreg_of(*a);
+            if yd != ys {
+                asm.vmovdqa_ymm(yd, ys);
+            }
+        } else {
+            pairs.push((loc_of(params[i]), loc_of(*a)));
+        }
+    }
     emit_parallel_copies(asm, &pairs, slot_disp, tmp_disp);
 }
 

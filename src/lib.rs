@@ -213,6 +213,7 @@ pub struct CompileOptions {
     pub symbol_prefix: Option<String>,
     pub emit_ir_dumps: bool,
     pub enable_profiling: bool,
+    pub enable_simd: bool,
 }
 
 impl Default for CompileOptions {
@@ -228,6 +229,7 @@ impl Default for CompileOptions {
             symbol_prefix: None,
             emit_ir_dumps: true,
             enable_profiling: false,
+            enable_simd: true,
         }
     }
 }
@@ -837,12 +839,23 @@ fn compile_core_program_with_profile(
     } else {
         String::new()
     };
-    let mut ssa = mssa::lower_to_ssa_profiled_with_worklist(
+    let simd_width = if effective_opt && opts.enable_simd {
+        Some(match opts.target {
+            TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => {
+                mssa::SimdWidth::W256
+            }
+            _ => mssa::SimdWidth::W128,
+        })
+    } else {
+        None
+    };
+    let mut ssa = mssa::lower_to_ssa_profiled_with_worklist_and_simd(
         &core,
         effective_opt,
         &mut stats,
         prof_ctx.as_mut().map(|(_, t)| t),
         opts.limits.metering == MeteringMode::Disabled,
+        simd_width,
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
     profiler::measure_slot_us(
@@ -1011,6 +1024,8 @@ const fn abi_val_tag(vt: ValType) -> u8 {
         ValType::HostOpaque => 4,
         ValType::Float64 => 5,
         ValType::Bytes => 6,
+        ValType::Simd128 => 7,
+        ValType::Simd256 => 8,
     }
 }
 
@@ -1023,6 +1038,8 @@ fn abi_decode_val(tag: u8) -> Result<ValType, String> {
         4 => Ok(ValType::HostOpaque),
         5 => Ok(ValType::Float64),
         6 => Ok(ValType::Bytes),
+        7 => Ok(ValType::Simd128),
+        8 => Ok(ValType::Simd256),
         other => Err(format!("invalid abi ValType tag {other}")),
     }
 }

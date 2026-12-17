@@ -8,6 +8,8 @@ pub enum ValType {
     HostOpaque,
     Float64,
     Bytes,
+    Simd128,
+    Simd256,
     Unknown,
 }
 

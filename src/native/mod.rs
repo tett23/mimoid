@@ -96,6 +96,17 @@ pub(super) fn inst_defs_uses(
         | SsaInst::UnboxInt { dst, src: arg }
         | SsaInst::UnboxF64 { dst, src: arg }
         | SsaInst::DecodeBits { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        SsaInst::SimdSplat { scalar, .. } => (None, vec![*scalar], Vec::new(), false),
+        SsaInst::SimdLoad {
+            base_ptr, index, ..
+        }
+        | SsaInst::SimdStore {
+            base_ptr, index, ..
+        } => (None, vec![*base_ptr, *index], Vec::new(), false),
+        SsaInst::SimdBinOp { .. } => (None, Vec::new(), Vec::new(), false),
+        SsaInst::SimdReduce { dst, .. } | SsaInst::SimdExtractLane { dst, .. } => {
+            (Some(*dst), Vec::new(), Vec::new(), false)
+        }
         SsaInst::BoxInt { dst, src: arg } | SsaInst::BoxF64 { dst, src: arg } => {
             (Some(*dst), vec![*arg], Vec::new(), true)
         }

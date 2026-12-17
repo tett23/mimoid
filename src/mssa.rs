@@ -62,6 +62,41 @@ pub struct SsaBlock {
     pub term: SsaTerm,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdWidth {
+    W128,
+    W256,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdElem {
+    I8,
+    I32,
+    I64,
+    F64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdBinOpKind {
+    Add,
+    Sub,
+    Mul,
+    BitAnd,
+    BitOr,
+    BitXor,
+    FAdd,
+    FSub,
+    FMul,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdReduceKind {
+    Add,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
 #[derive(Debug, Clone)]
 pub enum SsaInst {
     ConstInt {
@@ -247,6 +282,49 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
     },
+    SimdSplat {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        scalar: VReg,
+    },
+    SimdLoad {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+    },
+    SimdStore {
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+        val: VReg,
+    },
+    SimdBinOp {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdBinOpKind,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    SimdReduce {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdReduceKind,
+        vec: VReg,
+    },
+    SimdExtractLane {
+        dst: VReg,
+        elem: SimdElem,
+        vec: VReg,
+        lane: u8,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -395,8 +473,19 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
     core: &CoreProgram,
     optimize: bool,
     stats: &mut OptimizationStats,
+    timings: Option<&mut PassTimingUs>,
+    worklist_dce: bool,
+) -> Result<SsaProgram, LowerError> {
+    lower_to_ssa_profiled_with_worklist_and_simd(core, optimize, stats, timings, worklist_dce, None)
+}
+
+pub(crate) fn lower_to_ssa_profiled_with_worklist_and_simd(
+    core: &CoreProgram,
+    optimize: bool,
+    stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
+    simd_width: Option<SimdWidth>,
 ) -> Result<SsaProgram, LowerError> {
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
@@ -435,6 +524,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
                 stats,
                 timings.as_deref_mut(),
                 worklist_dce,
+                simd_width,
             );
         }
         for (v, fts) in ctor_fields {
@@ -471,6 +561,7 @@ pub(crate) fn lower_to_ssa_profiled_with_worklist(
                 stats,
                 timings.as_deref_mut(),
                 worklist_dce,
+                simd_width,
             );
         }
         for (v, fts) in ctor_fields {
@@ -508,6 +599,7 @@ fn optimize_ssa_func(
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
+    simd_width: Option<SimdWidth>,
 ) {
     measure_slot_us(
         timings
@@ -523,6 +615,10 @@ fn optimize_ssa_func(
         reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
+        if let Some(width) = simd_width {
+            vectorize_loops_ssa(ssa, width, stats);
+            prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
+        }
     });
 }
 
@@ -2639,12 +2735,18 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::UnboxInt { dst, .. }
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
+        | SsaInst::SimdSplat { dst, .. }
+        | SsaInst::SimdLoad { dst, .. }
+        | SsaInst::SimdBinOp { dst, .. }
+        | SsaInst::SimdReduce { dst, .. }
+        | SsaInst::SimdExtractLane { dst, .. }
         | SsaInst::ExcCheck { dst }
         | SsaInst::ExcTake { dst } => Some(dst),
         SsaInst::Dup { .. }
         | SsaInst::Drop { .. }
         | SsaInst::StoreField { .. }
         | SsaInst::MakeImmortal { .. }
+        | SsaInst::SimdStore { .. }
         | SsaInst::ExcThrow { .. } => None,
     }
 }
@@ -2683,12 +2785,18 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::UnboxInt { dst, .. }
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
+        | SsaInst::SimdSplat { dst, .. }
+        | SsaInst::SimdLoad { dst, .. }
+        | SsaInst::SimdBinOp { dst, .. }
+        | SsaInst::SimdReduce { dst, .. }
+        | SsaInst::SimdExtractLane { dst, .. }
         | SsaInst::ExcCheck { dst }
         | SsaInst::ExcTake { dst } => Some(*dst),
         SsaInst::Dup { .. }
         | SsaInst::Drop { .. }
         | SsaInst::StoreField { .. }
         | SsaInst::MakeImmortal { .. }
+        | SsaInst::SimdStore { .. }
         | SsaInst::ExcThrow { .. } => None,
     }
 }
@@ -2722,8 +2830,21 @@ fn inst_inputs(inst: &SsaInst) -> Vec<VReg> {
         | SsaInst::BoxF64 { src: arg, .. }
         | SsaInst::UnboxInt { src: arg, .. }
         | SsaInst::UnboxF64 { src: arg, .. }
-        | SsaInst::DecodeBits { src: arg, .. } => vec![*arg],
-        SsaInst::BinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+        | SsaInst::DecodeBits { src: arg, .. }
+        | SsaInst::SimdSplat { scalar: arg, .. }
+        | SsaInst::SimdReduce { vec: arg, .. }
+        | SsaInst::SimdExtractLane { vec: arg, .. } => vec![*arg],
+        SsaInst::BinOp { lhs, rhs, .. }
+        | SsaInst::SimdBinOp { lhs, rhs, .. } => vec![*lhs, *rhs],
+        SsaInst::SimdLoad {
+            base_ptr, index, ..
+        } => vec![*base_ptr, *index],
+        SsaInst::SimdStore {
+            base_ptr,
+            index,
+            val,
+            ..
+        } => vec![*base_ptr, *index, *val],
         SsaInst::StoreField { obj, val, .. } => vec![*obj, *val],
         SsaInst::MakeImmortal { obj } => vec![*obj],
         SsaInst::Select {
@@ -2789,10 +2910,30 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::BoxF64 { src: arg, .. }
         | SsaInst::UnboxInt { src: arg, .. }
         | SsaInst::UnboxF64 { src: arg, .. }
-        | SsaInst::DecodeBits { src: arg, .. } => sub(arg),
-        SsaInst::BinOp { lhs, rhs, .. } => {
+        | SsaInst::DecodeBits { src: arg, .. }
+        | SsaInst::SimdSplat { scalar: arg, .. }
+        | SsaInst::SimdReduce { vec: arg, .. }
+        | SsaInst::SimdExtractLane { vec: arg, .. } => sub(arg),
+        SsaInst::BinOp { lhs, rhs, .. }
+        | SsaInst::SimdBinOp { lhs, rhs, .. } => {
             sub(lhs);
             sub(rhs);
+        }
+        SsaInst::SimdLoad {
+            base_ptr, index, ..
+        } => {
+            sub(base_ptr);
+            sub(index);
+        }
+        SsaInst::SimdStore {
+            base_ptr,
+            index,
+            val,
+            ..
+        } => {
+            sub(base_ptr);
+            sub(index);
+            sub(val);
         }
         SsaInst::StoreField { obj, val, .. } => {
             sub(obj);
@@ -3492,6 +3633,11 @@ const fn is_pure_dce_inst(inst: &SsaInst) -> bool {
         | SsaInst::UnboxInt { .. }
         | SsaInst::UnboxF64 { .. }
         | SsaInst::DecodeBits { .. }
+        | SsaInst::SimdSplat { .. }
+        | SsaInst::SimdLoad { .. }
+        | SsaInst::SimdBinOp { .. }
+        | SsaInst::SimdReduce { .. }
+        | SsaInst::SimdExtractLane { .. }
         | SsaInst::Select { .. }
         | SsaInst::LoadTag { .. }
         | SsaInst::LoadField { .. }
@@ -5198,7 +5344,9 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                 continue;
             }
             match ty {
-                ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
+                ValType::Scalar | ValType::Float64 | ValType::Simd128 | ValType::Simd256 => {
+                    stats.scalar_vregs += 1
+                }
                 ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
                     stats.heap_ptr_vregs += 1
                 }
@@ -5416,6 +5564,24 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                     SsaInst::UnboxF64 { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Float64));
                     }
+                    SsaInst::SimdSplat { dst, width, .. }
+                    | SsaInst::SimdLoad { dst, width, .. }
+                    | SsaInst::SimdBinOp { dst, width, .. } => {
+                        let ty = match width {
+                            SimdWidth::W128 => ValType::Simd128,
+                            SimdWidth::W256 => ValType::Simd256,
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::SimdReduce { dst, elem, .. }
+                    | SsaInst::SimdExtractLane { dst, elem, .. } => {
+                        let ty = match elem {
+                            SimdElem::F64 => ValType::Float64,
+                            _ => ValType::Scalar,
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
+                    }
+                    SsaInst::SimdStore { .. } => {}
                     SsaInst::ApplyClosure { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }
@@ -5520,7 +5686,10 @@ fn is_unoptimizable_tail_call(
 }
 
 const fn is_raw_val_type(ty: ValType) -> bool {
-    matches!(ty, ValType::Scalar | ValType::Float64)
+    matches!(
+        ty,
+        ValType::Scalar | ValType::Float64 | ValType::Simd128 | ValType::Simd256
+    )
 }
 
 const fn is_int_cmp_prim(op: PrimOp) -> bool {
@@ -6409,7 +6578,9 @@ pub fn insert_uniform_boxing(
                 continue;
             }
             match ty {
-                ValType::Scalar | ValType::Float64 => stats.scalar_vregs += 1,
+                ValType::Scalar | ValType::Float64 | ValType::Simd128 | ValType::Simd256 => {
+                    stats.scalar_vregs += 1
+                }
                 ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
                     stats.heap_ptr_vregs += 1
                 }
@@ -6461,6 +6632,30 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                     SsaInst::UnboxF64 { dst, src } => {
                         if is_raw_val_type(ty_of(*src)) || ty_of(*dst) != ValType::Float64 {
                             return Err(format!("{}: invalid UnboxF64 types", f.name));
+                        }
+                    }
+                    SsaInst::SimdSplat { dst, width, .. }
+                    | SsaInst::SimdLoad { dst, width, .. }
+                    | SsaInst::SimdBinOp { dst, width, .. } => {
+                        let expected = match width {
+                            SimdWidth::W128 => ValType::Simd128,
+                            SimdWidth::W256 => ValType::Simd256,
+                        };
+                        if ty_of(*dst) != expected {
+                            return Err(format!("{}: invalid Simd dst type", f.name));
+                        }
+                    }
+                    SsaInst::SimdReduce { dst, elem, vec, .. }
+                    | SsaInst::SimdExtractLane { dst, elem, vec, .. } => {
+                        if !matches!(ty_of(*vec), ValType::Simd128 | ValType::Simd256) {
+                            return Err(format!("{}: SimdReduce/ExtractLane requires Simd vec", f.name));
+                        }
+                        let expected_dst = match elem {
+                            SimdElem::F64 => ValType::Float64,
+                            _ => ValType::Scalar,
+                        };
+                        if ty_of(*dst) != expected_dst {
+                            return Err(format!("{}: invalid SimdReduce/ExtractLane dst type", f.name));
                         }
                     }
                     SsaInst::UnOp { dst, op, arg } => {
@@ -7494,4 +7689,629 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             }
         }
     }
+}
+
+/// Vectorizes pure single-header `bb0 -> bb1 -> body -> bb1` array/bytes loops (ADR 0098).
+pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut OptimizationStats) {
+    if func.blocks.len() < 3 || func.ret_type == ValType::SmallInt {
+        return;
+    }
+    if func.vreg_types.iter().any(|t| *t == ValType::SmallInt) {
+        return;
+    }
+    let SsaTerm::Br {
+        target: 1,
+        args: entry_args,
+    } = func.blocks[0].term.clone()
+    else {
+        return;
+    };
+    let hdr_params = func.blocks[1].params.clone();
+    if entry_args.len() != hdr_params.len() || hdr_params.is_empty() {
+        return;
+    }
+    let SsaTerm::CondBr {
+        cond,
+        then_target,
+        then_args,
+        else_target,
+        else_args,
+    } = func.blocks[1].term.clone()
+    else {
+        return;
+    };
+    if !then_args.is_empty() || !else_args.is_empty() {
+        return;
+    }
+    let (body_bb, _exit_bb) = (then_target, else_target);
+    if body_bb <= 1 || body_bb >= func.blocks.len() || body_bb == else_target {
+        return;
+    }
+    let SsaTerm::Br {
+        target: 1,
+        args: back_args,
+    } = func.blocks[body_bb].term.clone()
+    else {
+        return;
+    };
+    if back_args.len() != hdr_params.len() {
+        return;
+    }
+    // Ensure single backedge to bb1.
+    for (idx, bb) in func.blocks.iter().enumerate().skip(1) {
+        if idx != body_bb && term_targets(&bb.term).contains(&1) {
+            return;
+        }
+    }
+
+    // Collect constants defined in bb0, bb1, body_bb.
+    let mut const_ints: BTreeMap<VReg, i64> = BTreeMap::new();
+    for bb_idx in [0, 1, body_bb] {
+        for inst in &func.blocks[bb_idx].insts {
+            if let SsaInst::ConstInt { dst, val } = inst {
+                const_ints.insert(*dst, *val);
+            }
+        }
+    }
+
+    // Identify induction condition `iv < limit` in bb1.
+    let Some((iv, limit)) = func.blocks[1].insts.iter().rev().find_map(|inst| {
+        if let SsaInst::BinOp {
+            dst,
+            op: PrimOp::Lt,
+            lhs,
+            rhs,
+        } = inst
+            && *dst == cond
+            && hdr_params.contains(lhs)
+        {
+            Some((*lhs, *rhs))
+        } else {
+            None
+        }
+    }) else {
+        return;
+    };
+
+    // Check loop-carried parameters: invariant, induction variable (+1), or reduction.
+    let mut iv_idx = None;
+    let mut is_inv_param = vec![false; hdr_params.len()];
+    let mut red_params: Vec<(usize, SimdReduceKind, PrimOp, VReg)> = Vec::new();
+    let mut iv_next_vreg = None;
+
+    for (i, &hp) in hdr_params.iter().enumerate() {
+        let ba = back_args[i];
+        if ba == hp {
+            is_inv_param[i] = true;
+            continue;
+        }
+        if hp == iv {
+            let found_step = func.blocks[body_bb].insts.iter().find_map(|inst| {
+                if let SsaInst::BinOp {
+                    dst,
+                    op: PrimOp::Add,
+                    lhs,
+                    rhs,
+                } = inst
+                    && *dst == ba
+                {
+                    if *lhs == iv && const_ints.get(rhs) == Some(&1) {
+                        return Some(*dst);
+                    }
+                    if *rhs == iv && const_ints.get(lhs) == Some(&1) {
+                        return Some(*dst);
+                    }
+                }
+                None
+            });
+            if let Some(next_v) = found_step {
+                iv_idx = Some(i);
+                iv_next_vreg = Some(next_v);
+                continue;
+            }
+            return;
+        }
+        // Check reduction accumulator: acc_next = op(acc, val) or op(val, acc).
+        let found_red = func.blocks[body_bb].insts.iter().find_map(|inst| {
+            if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
+                && *dst == ba
+            {
+                let rk = match op {
+                    PrimOp::Add => SimdReduceKind::Add,
+                    PrimOp::BitAnd => SimdReduceKind::BitAnd,
+                    PrimOp::BitOr => SimdReduceKind::BitOr,
+                    PrimOp::BitXor => SimdReduceKind::BitXor,
+                    _ => return None,
+                };
+                if *lhs == hp && *rhs != hp {
+                    return Some((rk, *op, *rhs));
+                }
+                if *rhs == hp && *lhs != hp {
+                    return Some((rk, *op, *lhs));
+                }
+            }
+            None
+        });
+        if let Some((rk, pop, rhs_val)) = found_red {
+            red_params.push((i, rk, pop, rhs_val));
+        } else {
+            return;
+        }
+    }
+
+    let (Some(iv_idx), Some(iv_next_vreg)) = (iv_idx, iv_next_vreg) else {
+        return;
+    };
+
+    // Check `limit` is loop-invariant.
+    let mut inv_vregs: BTreeSet<VReg> = BTreeSet::new();
+    for &p in &func.params {
+        inv_vregs.insert(p);
+    }
+    for inst in &func.blocks[0].insts {
+        if let Some(d) = inst_dst(inst) {
+            inv_vregs.insert(d);
+        }
+    }
+    for (i, &hp) in hdr_params.iter().enumerate() {
+        if is_inv_param[i] {
+            inv_vregs.insert(hp);
+        }
+    }
+    if !inv_vregs.contains(&limit) {
+        return;
+    }
+
+    // Check all instructions in bb1 and body_bb are safe and determine element type.
+    let mut has_mem_op = false;
+    let mut read_arrays: Vec<(VReg, bool)> = Vec::new(); // (arr, is_bytes)
+    let mut write_arrays: Vec<(VReg, bool)> = Vec::new();
+    let mut elem_kind: Option<SimdElem> = None;
+
+    for bb_idx in [1, body_bb] {
+        for inst in &func.blocks[bb_idx].insts {
+            match inst {
+                SsaInst::ConstInt { .. }
+                | SsaInst::ConstBool { .. }
+                | SsaInst::Copy { .. }
+                | SsaInst::Dup { .. }
+                | SsaInst::Drop { .. } => {}
+                SsaInst::BinOp { op, lhs, rhs, .. } => match op {
+                    PrimOp::ArrayGet | PrimOp::BytesGet => {
+                        if !inv_vregs.contains(lhs) || *rhs != iv {
+                            return;
+                        }
+                        let is_bytes = *op == PrimOp::BytesGet;
+                        let e = if is_bytes { SimdElem::I8 } else { SimdElem::I64 };
+                        if let Some(prev) = elem_kind
+                            && prev != e
+                        {
+                            return;
+                        }
+                        elem_kind = Some(e);
+                        has_mem_op = true;
+                        read_arrays.push((*lhs, is_bytes));
+                    }
+                    PrimOp::Add
+                    | PrimOp::Sub
+                    | PrimOp::Mul
+                    | PrimOp::BitAnd
+                    | PrimOp::BitOr
+                    | PrimOp::BitXor => {
+                        if elem_kind == Some(SimdElem::F64) {
+                            return;
+                        }
+                        if bb_idx == body_bb
+                            && inst_dst(inst) != Some(iv_next_vreg)
+                            && (*lhs == iv || *rhs == iv)
+                        {
+                            return;
+                        }
+                    }
+                    PrimOp::Lt if bb_idx == 1 => {}
+                    _ => return,
+                },
+                SsaInst::TriOp {
+                    op,
+                    arg0,
+                    arg1,
+                    ..
+                } if matches!(op, PrimOp::ArraySet | PrimOp::BytesSet) => {
+                    if !inv_vregs.contains(arg0) || *arg1 != iv {
+                        return;
+                    }
+                    let is_bytes = *op == PrimOp::BytesSet;
+                    let e = if is_bytes { SimdElem::I8 } else { SimdElem::I64 };
+                    if let Some(prev) = elem_kind
+                        && prev != e
+                    {
+                        return;
+                    }
+                    elem_kind = Some(e);
+                    has_mem_op = true;
+                    write_arrays.push((*arg0, is_bytes));
+                }
+                _ => return,
+            }
+        }
+    }
+
+    if !has_mem_op {
+        return;
+    }
+    let elem = elem_kind.unwrap_or(SimdElem::I64);
+    let lanes: i64 = match (width, elem) {
+        (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
+        (SimdWidth::W128, SimdElem::I32) => 4,
+        (SimdWidth::W128, SimdElem::I8) => 16,
+        (SimdWidth::W256, SimdElem::I64 | SimdElem::F64) => 4,
+        (SimdWidth::W256, SimdElem::I32) => 8,
+        (SimdWidth::W256, SimdElem::I8) => 32,
+    };
+
+    // Ensure reduction accumulators are only used in their own update and not read/written elsewhere.
+    let red_dsts: BTreeSet<VReg> = red_params.iter().map(|&(idx, ..)| back_args[idx]).collect();
+    let red_hp_set: BTreeSet<VReg> = red_params.iter().map(|&(idx, ..)| hdr_params[idx]).collect();
+    for inst in &func.blocks[1].insts {
+        for u in inst_inputs(inst) {
+            if red_hp_set.contains(&u) {
+                return;
+            }
+        }
+    }
+    for inst in &func.blocks[body_bb].insts {
+        let is_red_update = inst_dst(inst).is_some_and(|d| red_dsts.contains(&d));
+        if !is_red_update {
+            for u in inst_inputs(inst) {
+                if red_hp_set.contains(&u) {
+                    return;
+                }
+            }
+        }
+    }
+
+    // Allocate helper for fresh VRegs.
+    let mut next_vreg = func.num_vregs;
+    let mut fresh = || {
+        let v = next_vreg;
+        next_vreg += 1;
+        v
+    };
+
+    // 1. Preheader (bb0): bounds checks + non-overlap checks.
+    let mut cond_regs: Vec<VReg> = Vec::new();
+    let zero_v = fresh();
+    func.blocks[0].insts.push(SsaInst::ConstInt {
+        dst: zero_v,
+        val: 0,
+    });
+    let iv_nonneg = fresh();
+    func.blocks[0].insts.push(SsaInst::BinOp {
+        dst: iv_nonneg,
+        op: PrimOp::Ge,
+        lhs: entry_args[iv_idx],
+        rhs: zero_v,
+    });
+    cond_regs.push(iv_nonneg);
+
+    let mut seen_arrs: BTreeSet<(VReg, bool)> = BTreeSet::new();
+    for &(arr, is_bytes) in read_arrays.iter().chain(write_arrays.iter()) {
+        if !seen_arrs.insert((arr, is_bytes)) {
+            continue;
+        }
+        let len_v = fresh();
+        func.blocks[0].insts.push(SsaInst::UnOp {
+            dst: len_v,
+            op: if is_bytes {
+                PrimOp::BytesLen
+            } else {
+                PrimOp::ArrayLen
+            },
+            arg: arr,
+        });
+        let ok_v = fresh();
+        func.blocks[0].insts.push(SsaInst::BinOp {
+            dst: ok_v,
+            op: PrimOp::Le,
+            lhs: limit,
+            rhs: len_v,
+        });
+        cond_regs.push(ok_v);
+    }
+
+    for &(w_arr, _) in &write_arrays {
+        for &(r_arr, _) in &read_arrays {
+            let ne_v = fresh();
+            func.blocks[0].insts.push(SsaInst::BinOp {
+                dst: ne_v,
+                op: PrimOp::Ne,
+                lhs: w_arr,
+                rhs: r_arr,
+            });
+            cond_regs.push(ne_v);
+        }
+    }
+
+    let mut can_vec = cond_regs[0];
+    for &c in &cond_regs[1..] {
+        let combined = fresh();
+        func.blocks[0].insts.push(SsaInst::BinOp {
+            dst: combined,
+            op: PrimOp::BitAnd,
+            lhs: can_vec,
+            rhs: c,
+        });
+        can_vec = combined;
+    }
+
+    let bb_vec_pre_id = func.blocks.len();
+    let bb_vec_hdr_id = bb_vec_pre_id + 1;
+    let bb_vec_body_id = bb_vec_pre_id + 2;
+    let bb_vec_exit_id = bb_vec_pre_id + 3;
+
+    // Update bb0 terminator: if can_vec -> bb_vec_pre else -> bb1 (scalar fallback).
+    func.blocks[0].term = SsaTerm::CondBr {
+        cond: can_vec,
+        then_target: bb_vec_pre_id,
+        then_args: Vec::new(),
+        else_target: 1,
+        else_args: entry_args.clone(),
+    };
+
+    // 2. bb_vec_pre: initialize vector reduction accumulators.
+    let mut pre_insts = Vec::new();
+    let mut vec_acc_inits = Vec::new();
+    for &(_, rk, _, _) in &red_params {
+        let id_scalar = fresh();
+        pre_insts.push(SsaInst::ConstInt {
+            dst: id_scalar,
+            val: match rk {
+                SimdReduceKind::BitAnd => -1,
+                _ => 0,
+            },
+        });
+        let vec_init = fresh();
+        pre_insts.push(SsaInst::SimdSplat {
+            dst: vec_init,
+            width,
+            elem,
+            scalar: id_scalar,
+        });
+        vec_acc_inits.push(vec_init);
+    }
+    let mut pre_args = vec![entry_args[iv_idx]];
+    pre_args.extend(vec_acc_inits);
+    let bb_vec_pre = SsaBlock {
+        id: bb_vec_pre_id,
+        params: Vec::new(),
+        insts: pre_insts,
+        term: SsaTerm::Br {
+            target: bb_vec_hdr_id,
+            args: pre_args,
+        },
+    };
+
+    // 3. bb_vec_hdr(iv_vec, vec_acc...): check iv_vec + W <= limit.
+    let iv_vec = fresh();
+    let mut hdr_vec_params = vec![iv_vec];
+    let mut vec_acc_params = Vec::new();
+    for _ in &red_params {
+        let vp = fresh();
+        hdr_vec_params.push(vp);
+        vec_acc_params.push(vp);
+    }
+    let w_const = fresh();
+    let iv_plus_w = fresh();
+    let has_vec = fresh();
+    let vec_limit = if let Some(pos) = hdr_params.iter().position(|&h| h == limit) {
+        entry_args[pos]
+    } else {
+        limit
+    };
+    let bb_vec_hdr = SsaBlock {
+        id: bb_vec_hdr_id,
+        params: hdr_vec_params,
+        insts: vec![
+            SsaInst::ConstInt {
+                dst: w_const,
+                val: lanes,
+            },
+            SsaInst::BinOp {
+                dst: iv_plus_w,
+                op: PrimOp::Add,
+                lhs: iv_vec,
+                rhs: w_const,
+            },
+            SsaInst::BinOp {
+                dst: has_vec,
+                op: PrimOp::Le,
+                lhs: iv_plus_w,
+                rhs: vec_limit,
+            },
+        ],
+        term: SsaTerm::CondBr {
+            cond: has_vec,
+            then_target: bb_vec_body_id,
+            then_args: Vec::new(),
+            else_target: bb_vec_exit_id,
+            else_args: Vec::new(),
+        },
+    };
+
+    // 4. bb_vec_body: vectorize instructions of body_bb.
+    // Map scalar vregs to vector vregs inside bb_vec_body.
+    let mut vec_insts = Vec::new();
+    let mut s2v: BTreeMap<VReg, VReg> = BTreeMap::new();
+    let mut inv_scalar_map: BTreeMap<VReg, VReg> = BTreeMap::new();
+    for (i, &hp) in hdr_params.iter().enumerate() {
+        if is_inv_param[i] {
+            inv_scalar_map.insert(hp, entry_args[i]);
+        }
+    }
+    for (ri, &(param_idx, _, _, _)) in red_params.iter().enumerate() {
+        s2v.insert(hdr_params[param_idx], vec_acc_params[ri]);
+    }
+
+    let get_or_splat = |v: VReg,
+                        s2v: &mut BTreeMap<VReg, VReg>,
+                        vec_insts: &mut Vec<SsaInst>,
+                        fresh: &mut dyn FnMut() -> VReg|
+     -> VReg {
+        if let Some(&vv) = s2v.get(&v) {
+            return vv;
+        }
+        let sv = inv_scalar_map.get(&v).copied().unwrap_or(v);
+        let vv = fresh();
+        vec_insts.push(SsaInst::SimdSplat {
+            dst: vv,
+            width,
+            elem,
+            scalar: sv,
+        });
+        s2v.insert(v, vv);
+        vv
+    };
+
+    let body_insts = func.blocks[body_bb].insts.clone();
+    for inst in &body_insts {
+        match inst {
+            SsaInst::ConstInt { dst, val } => {
+                let sc = fresh();
+                vec_insts.push(SsaInst::ConstInt { dst: sc, val: *val });
+                let vv = fresh();
+                vec_insts.push(SsaInst::SimdSplat {
+                    dst: vv,
+                    width,
+                    elem,
+                    scalar: sc,
+                });
+                s2v.insert(*dst, vv);
+            }
+            SsaInst::Copy { dst, src } => {
+                let vv = get_or_splat(*src, &mut s2v, &mut vec_insts, &mut fresh);
+                s2v.insert(*dst, vv);
+            }
+            SsaInst::Dup { .. } | SsaInst::Drop { .. } => {}
+            SsaInst::BinOp { dst, op, lhs, rhs } => {
+                if *dst == iv_next_vreg {
+                    continue;
+                }
+                match op {
+                    PrimOp::ArrayGet | PrimOp::BytesGet => {
+                        let base = inv_scalar_map.get(lhs).copied().unwrap_or(*lhs);
+                        let vv = fresh();
+                        vec_insts.push(SsaInst::SimdLoad {
+                            dst: vv,
+                            width,
+                            elem,
+                            base_ptr: base,
+                            index: iv_vec,
+                            header_bytes: 16,
+                        });
+                        s2v.insert(*dst, vv);
+                    }
+                    PrimOp::Add
+                    | PrimOp::Sub
+                    | PrimOp::Mul
+                    | PrimOp::BitAnd
+                    | PrimOp::BitOr
+                    | PrimOp::BitXor => {
+                        let vl = get_or_splat(*lhs, &mut s2v, &mut vec_insts, &mut fresh);
+                        let vr = get_or_splat(*rhs, &mut s2v, &mut vec_insts, &mut fresh);
+                        let sop = match op {
+                            PrimOp::Add => SimdBinOpKind::Add,
+                            PrimOp::Sub => SimdBinOpKind::Sub,
+                            PrimOp::Mul => SimdBinOpKind::Mul,
+                            PrimOp::BitAnd => SimdBinOpKind::BitAnd,
+                            PrimOp::BitOr => SimdBinOpKind::BitOr,
+                            PrimOp::BitXor => SimdBinOpKind::BitXor,
+                            _ => unreachable!(),
+                        };
+                        let vv = fresh();
+                        vec_insts.push(SsaInst::SimdBinOp {
+                            dst: vv,
+                            width,
+                            elem,
+                            op: sop,
+                            lhs: vl,
+                            rhs: vr,
+                        });
+                        s2v.insert(*dst, vv);
+                    }
+                    _ => {}
+                }
+            }
+            SsaInst::TriOp {
+                op: PrimOp::ArraySet | PrimOp::BytesSet,
+                arg0,
+                arg2,
+                ..
+            } => {
+                let base = inv_scalar_map.get(arg0).copied().unwrap_or(*arg0);
+                let vv = get_or_splat(*arg2, &mut s2v, &mut vec_insts, &mut fresh);
+                vec_insts.push(SsaInst::SimdStore {
+                    width,
+                    elem,
+                    base_ptr: base,
+                    index: iv_vec,
+                    header_bytes: 16,
+                    val: vv,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let mut back_vec_args = vec![iv_plus_w];
+    for &(param_idx, ..) in &red_params {
+        let next_v = s2v.get(&back_args[param_idx]).copied().unwrap_or(vec_acc_params[0]);
+        back_vec_args.push(next_v);
+    }
+    let bb_vec_body = SsaBlock {
+        id: bb_vec_body_id,
+        params: Vec::new(),
+        insts: vec_insts,
+        term: SsaTerm::Br {
+            target: bb_vec_hdr_id,
+            args: back_vec_args,
+        },
+    };
+
+    // 5. bb_vec_exit: reduce vector accumulators and branch to scalar epilogue (bb1).
+    let mut exit_insts = Vec::new();
+    let mut epilogue_args = entry_args.clone();
+    epilogue_args[iv_idx] = iv_vec;
+    for (ri, &(param_idx, rk, pop, _)) in red_params.iter().enumerate() {
+        let reduced = fresh();
+        exit_insts.push(SsaInst::SimdReduce {
+            dst: reduced,
+            width,
+            elem,
+            op: rk,
+            vec: vec_acc_params[ri],
+        });
+        let merged = fresh();
+        exit_insts.push(SsaInst::BinOp {
+            dst: merged,
+            op: pop,
+            lhs: entry_args[param_idx],
+            rhs: reduced,
+        });
+        epilogue_args[param_idx] = merged;
+    }
+    let bb_vec_exit = SsaBlock {
+        id: bb_vec_exit_id,
+        params: Vec::new(),
+        insts: exit_insts,
+        term: SsaTerm::Br {
+            target: 1,
+            args: epilogue_args,
+        },
+    };
+
+    func.blocks.push(bb_vec_pre);
+    func.blocks.push(bb_vec_hdr);
+    func.blocks.push(bb_vec_body);
+    func.blocks.push(bb_vec_exit);
+    func.num_vregs = next_vreg;
 }

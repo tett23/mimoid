@@ -2182,6 +2182,8 @@ const fn val_type_tag(vt: FrontendValType) -> u8 {
         FrontendValType::HostOpaque => 4,
         FrontendValType::Float64 => 5,
         FrontendValType::Bytes => 6,
+        FrontendValType::Simd128 => 7,
+        FrontendValType::Simd256 => 8,
     }
 }
 
