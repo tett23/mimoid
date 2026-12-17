@@ -1,6 +1,6 @@
 # ADR 0098: 一般ループの自動 SIMD ベクトル化（Wasm SIMD、NEON、AVX2）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

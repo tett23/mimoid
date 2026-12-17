@@ -266,6 +266,12 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::UnboxInt { .. } => "UnboxInt",
         SsaInst::UnboxF64 { .. } => "UnboxF64",
         SsaInst::DecodeBits { .. } => "DecodeBits",
+        SsaInst::SimdSplat { .. } => "SimdSplat",
+        SsaInst::SimdLoad { .. } => "SimdLoad",
+        SsaInst::SimdStore { .. } => "SimdStore",
+        SsaInst::SimdBinOp { .. } => "SimdBinOp",
+        SsaInst::SimdReduce { .. } => "SimdReduce",
+        SsaInst::SimdExtractLane { .. } => "SimdExtractLane",
     }
 }
 
