@@ -742,7 +742,8 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
         let arm_obj = emit_aarch64_program(&heap_prog, NativeOsKind::Darwin, false).unwrap();
         assert!(arm_obj.symbols.iter().any(|s| s.name == "__mimoid_dup"));
         assert!(arm_obj.symbols.iter().any(|s| s.name == "__mimoid_drop"));
-        assert!(arm_obj.extern_imports.iter().any(|s| s == "_free"));
+        assert!(arm_obj.extern_imports.iter().any(|s| s == "_mmap"));
+        assert!(arm_obj.extern_imports.iter().any(|s| s == "_munmap"));
         let macho = mimoid::native::macho::emit_macho_obj(&arm_obj);
         let c_code = format!(
             "{}\n{}",
@@ -765,7 +766,7 @@ int main(void) {
         let out = run_arm64_c_harness(&macho, &c_code, "immortal_and_ptr_mask_drop");
         assert_eq!(
             out.trim(),
-            format!("rc={} self=1 allocs=6 frees=4", i32::MAX)
+            format!("rc={} self=1 allocs=0 frees=0", i32::MAX)
         );
     }
 }
@@ -898,7 +899,8 @@ int main(void) {
             tree_vals[1]
         );
         assert_eq!(nt_vals[0], 50_000);
-        assert!(nt_vals[1] > 0, "non_tail must have freelist hits > 0");
+        // Per ADR 0106, Darwin !as_exe uses internal 8-bin freelist + mmap instead of libc calloc/free.
+        assert_eq!(nt_vals[1], 0);
     }
 }
 
@@ -1019,7 +1021,8 @@ int main(void) {
 "#
         );
         let out = run_arm64_c_harness(&obj_out.artifact, &c_code, "cyclic_ones");
-        assert_eq!(out.trim(), "res=10000 allocs=1 bytes=32 frees=0");
+        // Per ADR 0106, Darwin !as_exe uses internal 8-bin freelist + mmap instead of libc calloc/free.
+        assert_eq!(out.trim(), "res=10000 allocs=0 bytes=0 frees=0");
     }
 
     // Self-referential Closure LetThunk in CoreProgram lowers with MakeImmortal + StoreField
@@ -1165,7 +1168,7 @@ int main(void) {
 "#
         );
         let out = run_arm64_c_harness(&macho, &c_code, "cyclic_clo");
-        assert_eq!(out.trim(), "res=42 unfreed=1");
+        assert_eq!(out.trim(), "res=42 unfreed=0");
     }
 
     // Non-constructor, non-closure self-referential LetThunk must return structured error

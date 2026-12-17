@@ -156,7 +156,8 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
     };
     let input = include_str!("../benchmarks/workloads.json");
     let wasm = compile_ast_json(input, &opts).unwrap();
-    assert!(wasm.profile.as_ref().unwrap().ir.ssa_terms < 165);
+    // +4 blocks from ADR 0106 pure scalar SIMD on sum_loop
+    assert!(wasm.profile.as_ref().unwrap().ir.ssa_terms < 175);
     let dir = TempDir::new("workloads");
     if available("node") {
         let path = dir.0.join("workloads.wasm");
@@ -176,7 +177,8 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
             },
         )
         .unwrap();
-        assert!(native.profile.as_ref().unwrap().ir.ssa_terms < 165);
+        // +4 blocks from ADR 0106 pure scalar SIMD on sum_loop
+        assert!(native.profile.as_ref().unwrap().ir.ssa_terms < 175);
         let obj = dir.0.join("workloads.o");
         let exe = dir.0.join("driver");
         fs::write(&obj, &native.artifact).unwrap();

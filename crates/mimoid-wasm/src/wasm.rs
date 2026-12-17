@@ -7028,6 +7028,23 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
+        SsaInst::SimdIota { dst, elem, .. } => {
+            match elem {
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 12); // v128.const
+                    b.extend_from_slice(&0i64.to_le_bytes());
+                    b.extend_from_slice(&1i64.to_le_bytes());
+                }
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported wasm SimdIota {elem:?}"
+                    )));
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
         SsaInst::SimdLoad {
             dst,
             elem,
@@ -7264,7 +7281,8 @@ fn simd_block_lane_cost(bb: &mimoid_ir::mssa::SsaBlock) -> i64 {
             SsaInst::SimdLoad { width, elem, .. }
             | SsaInst::SimdStore { width, elem, .. }
             | SsaInst::SimdBinOp { width, elem, .. }
-            | SsaInst::SimdSplat { width, elem, .. } => {
+            | SsaInst::SimdSplat { width, elem, .. }
+            | SsaInst::SimdIota { width, elem, .. } => {
                 return match (width, elem) {
                     (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
                     (SimdWidth::W128, SimdElem::I32) => 4,

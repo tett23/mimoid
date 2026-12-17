@@ -751,7 +751,10 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
     // Check IR: reassoc_loop bb3 must have only 2 BinOps (Sub for n-1, Add for acc+inv)
     let loop_ir = extract_mssa_fn_block(&out_opt.mssa_ir, "reassoc_loop");
     let bb3_start = loop_ir.find("  bb3():").expect("bb3 in reassoc_loop");
-    let bb3_text = &loop_ir[bb3_start..];
+    let bb3_end = loop_ir[bb3_start..]
+        .find("\n  bb4(")
+        .map_or(loop_ir.len(), |i| bb3_start + i);
+    let bb3_text = &loop_ir[bb3_start..bb3_end];
     let bb3_binops = bb3_text.matches("BinOp {").count();
     assert_eq!(
         bb3_binops, 2,

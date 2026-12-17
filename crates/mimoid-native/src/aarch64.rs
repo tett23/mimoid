@@ -829,8 +829,8 @@ pub fn emit_aarch64_program_with_options(
         None
     } else {
         if os == NativeOsKind::Darwin {
-            push_import("_calloc".to_owned());
-            push_import("_free".to_owned());
+            push_import("_mmap".to_owned());
+            push_import("_munmap".to_owned());
         }
         None
     };
@@ -885,6 +885,8 @@ where
 {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let is_linux_lib = !as_exe && matches!(os, NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl);
+    let is_darwin_lib = !as_exe && os == NativeOsKind::Darwin;
+    let is_freelist_lib = is_linux_lib || is_darwin_lib;
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
     let sym_name = |name: &str| -> String {
         match os {
@@ -927,7 +929,7 @@ where
     asm.add_imm12(0, 0, 7);
     asm.lsr_imm(0, 0, 3);
     asm.lsl_imm(0, 0, 3);
-    if is_linux_lib {
+    if is_freelist_lib {
         asm.cmp_imm12(0, 16);
         let size_ge_16 = asm.new_label();
         asm.b_cond_label(Cond::Cs, size_ge_16);
@@ -1038,19 +1040,29 @@ where
         asm.add_imm12(0, T1, 16);
         asm.b_label(finish_alloc);
 
-        // Allocate new 16 MiB arena via __NR_mmap
+        // Allocate new 16 MiB arena via mmap
         asm.bind(alloc_arena);
         asm.mov_imm64(0, 0);
         asm.mov_imm64(1, NATIVE_ARENA_BYTES);
         asm.mov_imm64(2, 3); // PROT_READ | PROT_WRITE
-        asm.mov_imm64(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
-        asm.mov_imm64(4, u64::MAX);
-        asm.mov_imm64(5, 0);
-        asm.mov_imm64(8, 222); // __NR_mmap
-        asm.svc(0);
-        asm.mov_imm64(T1, (-4095i64) as u64);
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Cs, mmap_fail);
+        if is_darwin_lib {
+            asm.mov_imm64(3, 0x1002); // MAP_PRIVATE | MAP_ANON
+            asm.mov_imm64(4, u64::MAX);
+            asm.mov_imm64(5, 0);
+            asm.bl_sym("_mmap");
+            asm.mov_imm64(T1, u64::MAX);
+            asm.cmp_reg(0, T1);
+            asm.b_cond_label(Cond::Eq, mmap_fail);
+        } else {
+            asm.mov_imm64(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+            asm.mov_imm64(4, u64::MAX);
+            asm.mov_imm64(5, 0);
+            asm.mov_imm64(8, 222); // __NR_mmap
+            asm.svc(0);
+            asm.mov_imm64(T1, (-4095i64) as u64);
+            asm.cmp_reg(0, T1);
+            asm.b_cond_label(Cond::Cs, mmap_fail);
+        }
 
         asm.adrp_add(T0, RelocTarget::Data(0));
         asm.ldr_base(T1, T0, DATA_OFF_ARENA_HEAD);
@@ -1076,19 +1088,29 @@ where
         asm.add_imm12(0, T1, 16);
         asm.b_label(finish_alloc);
 
-        // Large block (aligned > 256): dedicated __NR_mmap
+        // Large block (aligned > 256): dedicated mmap
         asm.bind(large_mmap);
         asm.mov_imm64(0, 0);
         asm.mov_reg(1, T5);
         asm.mov_imm64(2, 3); // PROT_READ | PROT_WRITE
-        asm.mov_imm64(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
-        asm.mov_imm64(4, u64::MAX);
-        asm.mov_imm64(5, 0);
-        asm.mov_imm64(8, 222); // __NR_mmap
-        asm.svc(0);
-        asm.mov_imm64(T1, (-4095i64) as u64);
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Cs, mmap_fail);
+        if is_darwin_lib {
+            asm.mov_imm64(3, 0x1002); // MAP_PRIVATE | MAP_ANON
+            asm.mov_imm64(4, u64::MAX);
+            asm.mov_imm64(5, 0);
+            asm.bl_sym("_mmap");
+            asm.mov_imm64(T1, u64::MAX);
+            asm.cmp_reg(0, T1);
+            asm.b_cond_label(Cond::Eq, mmap_fail);
+        } else {
+            asm.mov_imm64(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
+            asm.mov_imm64(4, u64::MAX);
+            asm.mov_imm64(5, 0);
+            asm.mov_imm64(8, 222); // __NR_mmap
+            asm.svc(0);
+            asm.mov_imm64(T1, (-4095i64) as u64);
+            asm.cmp_reg(0, T1);
+            asm.b_cond_label(Cond::Cs, mmap_fail);
+        }
         asm.ldr_sp_off(T5, 0); // mapped_bytes
         asm.str_base(T5, 0, 0);
         asm.mov_imm64(T1, NATIVE_ALLOC_COOKIE_MMAP);
@@ -1514,7 +1536,7 @@ where
         asm.ldp_fp_lr_post();
 
         asm.bind(do_free);
-        if is_linux_lib {
+        if is_freelist_lib {
             asm.sub_imm12(T0, 0, 16);
             asm.ldr_base(T1, T0, 8);
             asm.ldr_base(T3, T0, 0);
@@ -1578,9 +1600,13 @@ where
             asm.str_base(T4, T2, DATA_OFF_HEAP_USED);
             asm.mov_reg(0, T0);
             asm.mov_reg(1, T3);
-            asm.mov_imm64(8, 215); // __NR_munmap
-            asm.svc(0);
-            asm.ret();
+            if is_darwin_lib {
+                asm.b_sym("_munmap");
+            } else {
+                asm.mov_imm64(8, 215); // __NR_munmap
+                asm.svc(0);
+                asm.ret();
+            }
         } else {
             let free_sym = match os {
                 NativeOsKind::Darwin => "_free",
@@ -2440,7 +2466,7 @@ where
 
     if is_library || metering_active {
         push_rt(symbols, "__mimoid_reset_heap", asm.pos());
-        if is_linux_lib {
+        if is_freelist_lib {
             asm.stp_fp_lr_pre();
             asm.sub_sp_imm(16);
             asm.adrp_add(T0, RelocTarget::Data(0));
@@ -2453,8 +2479,12 @@ where
             asm.ldr_base(1, T1, 8); // arena_bytes
             asm.str_sp_off(T2, 0);
             asm.mov_reg(0, T1);
-            asm.mov_imm64(8, 215); // __NR_munmap
-            asm.svc(0);
+            if is_darwin_lib {
+                asm.bl_sym("_munmap");
+            } else {
+                asm.mov_imm64(8, 215); // __NR_munmap
+                asm.svc(0);
+            }
             asm.ldr_sp_off(T1, 0);
             asm.b_label(arena_loop);
             asm.bind(arena_done);
@@ -5650,6 +5680,22 @@ where
                 }
             }
         }
+        SsaInst::SimdIota { dst, elem, .. } => {
+            let vd = simd_vreg_of(*dst);
+            match elem {
+                SimdElem::I64 => {
+                    asm.mov_imm64(T0, 0);
+                    asm.ins_d_x(vd, 0, T0);
+                    asm.mov_imm64(T0, 1);
+                    asm.ins_d_x(vd, 1, T0);
+                }
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported aarch64 SimdIota {elem:?}"
+                    )));
+                }
+            }
+        }
         SsaInst::SimdLoad {
             dst,
             elem,
@@ -6175,7 +6221,8 @@ fn simd_block_lane_cost(bb: &SsaBlock) -> u64 {
             SsaInst::SimdLoad { width, elem, .. }
             | SsaInst::SimdStore { width, elem, .. }
             | SsaInst::SimdBinOp { width, elem, .. }
-            | SsaInst::SimdSplat { width, elem, .. } => {
+            | SsaInst::SimdSplat { width, elem, .. }
+            | SsaInst::SimdIota { width, elem, .. } => {
                 return match (width, elem) {
                     (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
                     (SimdWidth::W128, SimdElem::I32) => 4,

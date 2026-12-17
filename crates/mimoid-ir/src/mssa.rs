@@ -297,6 +297,11 @@ pub enum SsaInst {
         elem: SimdElem,
         scalar: VReg,
     },
+    SimdIota {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+    },
     SimdLoad {
         dst: VReg,
         width: SimdWidth,
@@ -2762,6 +2767,7 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
         | SsaInst::SimdSplat { dst, .. }
+        | SsaInst::SimdIota { dst, .. }
         | SsaInst::SimdLoad { dst, .. }
         | SsaInst::SimdBinOp { dst, .. }
         | SsaInst::SimdReduce { dst, .. }
@@ -2812,6 +2818,7 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
         | SsaInst::SimdSplat { dst, .. }
+        | SsaInst::SimdIota { dst, .. }
         | SsaInst::SimdLoad { dst, .. }
         | SsaInst::SimdBinOp { dst, .. }
         | SsaInst::SimdReduce { dst, .. }
@@ -2926,6 +2933,7 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
                 f(v);
             }
         }
+        SsaInst::SimdIota { .. } => {}
     }
 }
 
@@ -3020,6 +3028,7 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
             sub(closure);
             args.iter_mut().for_each(sub);
         }
+        SsaInst::SimdIota { .. } => {}
     }
 }
 
@@ -3689,6 +3698,7 @@ const fn is_pure_dce_inst(inst: &SsaInst) -> bool {
         | SsaInst::UnboxF64 { .. }
         | SsaInst::DecodeBits { .. }
         | SsaInst::SimdSplat { .. }
+        | SsaInst::SimdIota { .. }
         | SsaInst::SimdLoad { .. }
         | SsaInst::SimdBinOp { .. }
         | SsaInst::SimdReduce { .. }
@@ -5169,7 +5179,7 @@ pub fn lower_trampolines(
         });
     }
 
-    infer_vreg_types(program, stats);
+    infer_vreg_types_impl(program, stats, false);
     debug_assert!(
         verify_uniform_representation(program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after trampolines: {:?}",
@@ -5207,7 +5217,637 @@ fn collect_live_vregs(func: &SsaFunc) -> Vec<bool> {
     live
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClosedCtorFieldKind {
+    Uniform,
+    RawScalar,
+}
+
+/// Maps constructor `tag` to per-field representation kind.
+pub type CtorFieldLayoutMap = BTreeMap<u32, Vec<ClosedCtorFieldKind>>;
+
+fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
+    let mut types: Vec<ValType> = (0..func.num_vregs)
+        .map(|v| func.vreg_types.get(v).copied().unwrap_or(ValType::Unknown))
+        .collect();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            let inferred = match inst {
+                SsaInst::ConstInt { dst, .. }
+                | SsaInst::ConstBool { dst, .. }
+                | SsaInst::LoadTag { dst, .. }
+                | SsaInst::ClosureFlags { dst, .. }
+                | SsaInst::DropReuse { dst_token: dst, .. }
+                | SsaInst::ExcCheck { dst }
+                | SsaInst::UnboxInt { dst, .. }
+                | SsaInst::DecodeBits { dst, .. } => Some((*dst, ValType::Scalar)),
+                SsaInst::ConstFloat { dst, .. } | SsaInst::UnboxF64 { dst, .. } => {
+                    Some((*dst, ValType::Float64))
+                }
+                SsaInst::BigIntLit { dst, .. } => Some((*dst, ValType::SmallInt)),
+                SsaInst::AllocCon { dst, .. }
+                | SsaInst::AllocReuse { dst, .. }
+                | SsaInst::MakeClosure { dst, .. }
+                | SsaInst::MakeBounceClosure { dst, .. }
+                | SsaInst::AllocThunk { dst, .. }
+                | SsaInst::ConstStr { dst, .. } => Some((*dst, ValType::HeapPtr)),
+                SsaInst::Copy { dst, src } => {
+                    Some((*dst, types.get(*src).copied().unwrap_or(ValType::Unknown)))
+                }
+                SsaInst::UnOp { dst, op, arg } => {
+                    let aty = types.get(*arg).copied().unwrap_or(ValType::Unknown);
+                    let ty = match op {
+                        PrimOp::CharToStr | PrimOp::IntToStr | PrimOp::RefNew => ValType::HeapPtr,
+                        PrimOp::BytesNew => ValType::Bytes,
+                        PrimOp::RefGet => ValType::Unknown,
+                        PrimOp::FNeg
+                        | PrimOp::FSqrt
+                        | PrimOp::FAbs
+                        | PrimOp::IntToFloat
+                        | PrimOp::FRound32 => ValType::Float64,
+                        PrimOp::ExactFromSmall => ValType::SmallInt,
+                        PrimOp::BitNot
+                        | PrimOp::FloatToInt
+                        | PrimOp::StrLen
+                        | PrimOp::ArrayLen
+                        | PrimOp::BytesLen
+                        | PrimOp::ExactIsSmall
+                        | PrimOp::ExactSmallVal => ValType::Scalar,
+                        _ if aty == ValType::SmallInt || func.ret_type == ValType::SmallInt => {
+                            ValType::SmallInt
+                        }
+                        _ => ValType::Scalar,
+                    };
+                    Some((*dst, ty))
+                }
+                SsaInst::BinOp { dst, op, lhs, rhs } => {
+                    let lty = types.get(*lhs).copied().unwrap_or(ValType::Unknown);
+                    let rty = types.get(*rhs).copied().unwrap_or(ValType::Unknown);
+                    let ty = if matches!(op, PrimOp::Append | PrimOp::ArrayNew) {
+                        ValType::HeapPtr
+                    } else if *op == PrimOp::ArrayGet {
+                        ValType::Unknown
+                    } else if matches!(
+                        op,
+                        PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv
+                    ) {
+                        ValType::Float64
+                    } else if lty == ValType::SmallInt || rty == ValType::SmallInt {
+                        if matches!(
+                            op,
+                            PrimOp::Eq
+                                | PrimOp::Ne
+                                | PrimOp::Lt
+                                | PrimOp::Le
+                                | PrimOp::Gt
+                                | PrimOp::Ge
+                                | PrimOp::ULt
+                                | PrimOp::ULe
+                                | PrimOp::UGt
+                                | PrimOp::UGe
+                                | PrimOp::StrEq
+                                | PrimOp::BitAnd
+                                | PrimOp::BitOr
+                                | PrimOp::BitXor
+                                | PrimOp::Shl
+                                | PrimOp::AShr
+                                | PrimOp::LShr
+                                | PrimOp::UDiv
+                                | PrimOp::UMod
+                                | PrimOp::StrByteAt
+                                | PrimOp::RefSet
+                                | PrimOp::BytesGet
+                        ) {
+                            ValType::Scalar
+                        } else {
+                            ValType::SmallInt
+                        }
+                    } else {
+                        ValType::Scalar
+                    };
+                    Some((*dst, ty))
+                }
+                _ => None,
+            };
+            if let Some((dst, ty)) = inferred
+                && dst < types.len()
+                && types[dst] == ValType::Unknown
+                && ty != ValType::Unknown
+            {
+                types[dst] = ty;
+            }
+        }
+    }
+    types
+}
+
+/// Analyzes closed monomorphic constructors whose scalar fields never escape external boundaries.
+pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
+    let fn_count = program.funcs.len();
+    let mut fn_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+    for (fi, f) in program.funcs.iter().enumerate() {
+        fn_idx_by_name.insert(f.name.as_str(), fi);
+    }
+
+    // 1. Track which constructor tags may flow into each (func_idx, vreg), and which vregs
+    //    may originate from a public function's non-raw parameter.
+    let mut tags_of: Vec<Vec<BTreeSet<u32>>> = program
+        .funcs
+        .iter()
+        .map(|f| vec![BTreeSet::new(); f.num_vregs])
+        .collect();
+    let mut from_pub_param: Vec<Vec<bool>> = program
+        .funcs
+        .iter()
+        .map(|f| vec![false; f.num_vregs])
+        .collect();
+    let mut escaping_tags: BTreeSet<u32> = BTreeSet::new();
+
+    for (fi, f) in program.funcs.iter().enumerate() {
+        if f.is_pub {
+            for &p in &f.params {
+                let pty = f.vreg_types.get(p).copied().unwrap_or(ValType::Unknown);
+                if !is_raw_val_type(pty) && p < f.num_vregs {
+                    from_pub_param[fi][p] = true;
+                }
+            }
+        }
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::AllocCon { dst, tag, .. } | SsaInst::AllocReuse { dst, tag, .. } =
+                    inst
+                    && *dst < f.num_vregs
+                {
+                    tags_of[fi][*dst].insert(*tag);
+                }
+            }
+        }
+    }
+
+    // Precompute tag comparison checks: LoadTag { dst: tag_v, src } + BinOp(Eq, tag_v, const_tag)
+    let mut tag_checks_per_fn: Vec<Vec<(VReg, u32)>> = vec![Vec::new(); fn_count];
+    for (fi, f) in program.funcs.iter().enumerate() {
+        let mut load_tag_src: BTreeMap<VReg, VReg> = BTreeMap::new();
+        let mut const_ints: BTreeMap<VReg, i64> = BTreeMap::new();
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::LoadTag { dst, src } => {
+                        load_tag_src.insert(*dst, *src);
+                    }
+                    SsaInst::ConstInt { dst, val } => {
+                        const_ints.insert(*dst, *val);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::BinOp {
+                    op: PrimOp::Eq,
+                    lhs,
+                    rhs,
+                    ..
+                } = inst
+                {
+                    if let (Some(&src), Some(&tag_val)) =
+                        (load_tag_src.get(lhs), const_ints.get(rhs))
+                        && let Ok(tag_u32) = u32::try_from(tag_val)
+                    {
+                        tag_checks_per_fn[fi].push((src, tag_u32));
+                    } else if let (Some(&src), Some(&tag_val)) =
+                        (load_tag_src.get(rhs), const_ints.get(lhs))
+                        && let Ok(tag_u32) = u32::try_from(tag_val)
+                    {
+                        tag_checks_per_fn[fi].push((src, tag_u32));
+                    }
+                }
+            }
+        }
+    }
+
+    // Fixed-point propagation of tags_of and from_pub_param
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (fi, f) in program.funcs.iter().enumerate() {
+            let mut propagate_edge = |src_fi: usize, src_v: VReg, dst_fi: usize, dst_v: VReg| {
+                if src_v >= tags_of[src_fi].len() || dst_v >= tags_of[dst_fi].len() {
+                    return;
+                }
+                if src_fi == dst_fi && src_v == dst_v {
+                    return;
+                }
+                let src_tags = tags_of[src_fi][src_v].clone();
+                for t in src_tags {
+                    if tags_of[dst_fi][dst_v].insert(t) {
+                        changed = true;
+                    }
+                }
+                if from_pub_param[src_fi][src_v] && !from_pub_param[dst_fi][dst_v] {
+                    from_pub_param[dst_fi][dst_v] = true;
+                    changed = true;
+                }
+            };
+
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        SsaInst::Copy { dst, src } | SsaInst::Force { dst, src } => {
+                            propagate_edge(fi, *src, fi, *dst);
+                        }
+                        SsaInst::Select {
+                            dst,
+                            then_val,
+                            else_val,
+                            ..
+                        } => {
+                            propagate_edge(fi, *then_val, fi, *dst);
+                            propagate_edge(fi, *else_val, fi, *dst);
+                        }
+                        SsaInst::AllocCon { dst, fields, .. }
+                        | SsaInst::AllocReuse { dst, fields, .. } => {
+                            for &fv in fields {
+                                propagate_edge(fi, fv, fi, *dst);
+                            }
+                        }
+                        SsaInst::Call {
+                            dst,
+                            func: callee,
+                            args,
+                        } => {
+                            if let Some(&cfi) = fn_idx_by_name.get(callee.as_str()) {
+                                for (idx, &arg) in args.iter().enumerate() {
+                                    if let Some(&cp) = program.funcs[cfi].params.get(idx) {
+                                        propagate_edge(fi, arg, cfi, cp);
+                                    }
+                                }
+                                for cbb in &program.funcs[cfi].blocks {
+                                    if let SsaTerm::Return { val } = cbb.term {
+                                        propagate_edge(cfi, val, fi, *dst);
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match &bb.term {
+                    SsaTerm::Br { target, args } => {
+                        if let Some(tbb) = f.blocks.get(*target) {
+                            for (idx, &a) in args.iter().enumerate() {
+                                if let Some(&tp) = tbb.params.get(idx) {
+                                    propagate_edge(fi, a, fi, tp);
+                                }
+                            }
+                        }
+                    }
+                    SsaTerm::CondBr {
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                        ..
+                    } => {
+                        if let Some(tbb) = f.blocks.get(*then_target) {
+                            for (idx, &a) in then_args.iter().enumerate() {
+                                if let Some(&tp) = tbb.params.get(idx) {
+                                    propagate_edge(fi, a, fi, tp);
+                                }
+                            }
+                        }
+                        if let Some(ebb) = f.blocks.get(*else_target) {
+                            for (idx, &a) in else_args.iter().enumerate() {
+                                if let Some(&ep) = ebb.params.get(idx) {
+                                    propagate_edge(fi, a, fi, ep);
+                                }
+                            }
+                        }
+                    }
+                    SsaTerm::TailCall {
+                        func: callee, args, ..
+                    } => {
+                        if let Some(&cfi) = fn_idx_by_name.get(callee.as_str()) {
+                            for (idx, &arg) in args.iter().enumerate() {
+                                if let Some(&cp) = program.funcs[cfi].params.get(idx) {
+                                    propagate_edge(fi, arg, cfi, cp);
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // 2. Collect escaping constructor tags.
+    for (fi, f) in program.funcs.iter().enumerate() {
+        for &(src, tag) in &tag_checks_per_fn[fi] {
+            if src < from_pub_param[fi].len() && from_pub_param[fi][src] {
+                escaping_tags.insert(tag);
+            }
+        }
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::MakeClosure { captures, .. }
+                    | SsaInst::MakeBounceClosure { captures, .. } => {
+                        for &c in captures {
+                            if c < tags_of[fi].len() {
+                                escaping_tags.extend(tags_of[fi][c].iter().copied());
+                            }
+                        }
+                    }
+                    SsaInst::HostCall { args, .. } => {
+                        for &a in args {
+                            if a < tags_of[fi].len() {
+                                escaping_tags.extend(tags_of[fi][a].iter().copied());
+                            }
+                        }
+                    }
+                    SsaInst::MakeImmortal { obj } | SsaInst::ExcThrow { val: obj } => {
+                        if *obj < tags_of[fi].len() {
+                            escaping_tags.extend(tags_of[fi][*obj].iter().copied());
+                        }
+                    }
+                    SsaInst::StoreField { val, .. } => {
+                        if *val < tags_of[fi].len() {
+                            escaping_tags.extend(tags_of[fi][*val].iter().copied());
+                        }
+                    }
+                    SsaInst::BinOp {
+                        op: PrimOp::RefSet,
+                        rhs,
+                        ..
+                    } => {
+                        if *rhs < tags_of[fi].len() {
+                            escaping_tags.extend(tags_of[fi][*rhs].iter().copied());
+                        }
+                    }
+                    SsaInst::UnOp {
+                        op: PrimOp::RefNew,
+                        arg,
+                        ..
+                    } => {
+                        if *arg < tags_of[fi].len() {
+                            escaping_tags.extend(tags_of[fi][*arg].iter().copied());
+                        }
+                    }
+                    SsaInst::TriOp {
+                        op: PrimOp::ArraySet,
+                        arg2,
+                        ..
+                    } if *arg2 < tags_of[fi].len() => {
+                        escaping_tags.extend(tags_of[fi][*arg2].iter().copied());
+                    }
+                    _ => {}
+                }
+            }
+            if f.is_pub
+                && let SsaTerm::Return { val } = bb.term
+                && val < tags_of[fi].len()
+            {
+                escaping_tags.extend(tags_of[fi][val].iter().copied());
+            }
+        }
+    }
+
+    // 3. Aggregate field types across all AllocCon / AllocReuse sites per tag.
+    let mut ctor_info_by_tag: BTreeMap<u32, &CtorInfo> = BTreeMap::new();
+    for info in program.ctors.values() {
+        ctor_info_by_tag.insert(info.tag, info);
+    }
+
+    let mut field_all_scalar: BTreeMap<u32, Vec<bool>> = BTreeMap::new();
+    for f in &program.funcs {
+        let local_types = infer_local_vreg_scalar_map(f);
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::AllocCon { tag, fields, .. }
+                | SsaInst::AllocReuse { tag, fields, .. } = inst
+                {
+                    let entry = field_all_scalar
+                        .entry(*tag)
+                        .or_insert_with(|| vec![true; fields.len()]);
+                    if entry.len() < fields.len() {
+                        entry.resize(fields.len(), false);
+                    }
+                    for (idx, &fv) in fields.iter().enumerate() {
+                        let fty = local_types.get(fv).copied().unwrap_or(ValType::Unknown);
+                        let declared_scalar = ctor_info_by_tag
+                            .get(tag)
+                            .and_then(|c| c.field_types.get(idx))
+                            .is_none_or(|&t| t == ValType::Scalar);
+                        if fty != ValType::Scalar || !declared_scalar {
+                            entry[idx] = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut layout = CtorFieldLayoutMap::new();
+    for (tag, scalar_flags) in field_all_scalar {
+        let escaped = escaping_tags.contains(&tag);
+        let kinds = scalar_flags
+            .into_iter()
+            .map(|all_scalar| {
+                if !escaped && all_scalar {
+                    ClosedCtorFieldKind::RawScalar
+                } else {
+                    ClosedCtorFieldKind::Uniform
+                }
+            })
+            .collect();
+        layout.insert(tag, kinds);
+    }
+    layout
+}
+
+fn analyze_closed_ctor_fields_for_subset(
+    program: &SsaProgram,
+    func_indices: &[usize],
+) -> CtorFieldLayoutMap {
+    let subset_funcs: Vec<SsaFunc> = func_indices
+        .iter()
+        .map(|&fi| program.funcs[fi].clone())
+        .collect();
+    let sub_prog = SsaProgram {
+        funcs: subset_funcs,
+        ctors: BTreeMap::new(),
+        host_effects: program.host_effects.clone(),
+        reachable_ctors: None,
+    };
+    analyze_closed_ctor_fields(&sub_prog)
+}
+
+fn analyze_closed_ctor_fields_per_fn(program: &SsaProgram) -> Vec<CtorFieldLayoutMap> {
+    let global = analyze_closed_ctor_fields(program);
+    let mut tag_ctor_counts: BTreeMap<u32, usize> = BTreeMap::new();
+    for info in program.ctors.values() {
+        *tag_ctor_counts.entry(info.tag).or_insert(0) += 1;
+    }
+    let has_colliding_tags = tag_ctor_counts.values().any(|&c| c > 1);
+    if !has_colliding_tags || program.funcs.is_empty() {
+        return vec![global; program.funcs.len()];
+    }
+
+    let n = program.funcs.len();
+    let mut fn_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+    for (fi, f) in program.funcs.iter().enumerate() {
+        fn_idx_by_name.insert(f.name.as_str(), fi);
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (fi, f) in program.funcs.iter().enumerate() {
+        let mut add_edge = |callee: &str| {
+            if let Some(&cfi) = fn_idx_by_name.get(callee) {
+                adj[fi].push(cfi);
+                adj[cfi].push(fi);
+            }
+        };
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::Call { func: c, .. }
+                    | SsaInst::MakeClosure { func: c, .. }
+                    | SsaInst::MakeBounceClosure { func: c, .. } => add_edge(c),
+                    _ => {}
+                }
+            }
+            if let SsaTerm::TailCall { func: c, .. } = &bb.term {
+                add_edge(c);
+            }
+        }
+    }
+
+    let mut comp_id = vec![usize::MAX; n];
+    let mut comp_layouts: Vec<CtorFieldLayoutMap> = Vec::new();
+    for start in 0..n {
+        if comp_id[start] != usize::MAX {
+            continue;
+        }
+        let cid = comp_layouts.len();
+        let mut stack = vec![start];
+        let mut members = Vec::new();
+        comp_id[start] = cid;
+        while let Some(u) = stack.pop() {
+            members.push(u);
+            for &v in &adj[u] {
+                if comp_id[v] == usize::MAX {
+                    comp_id[v] = cid;
+                    stack.push(v);
+                }
+            }
+        }
+        let mut sub_layout = analyze_closed_ctor_fields_for_subset(program, &members);
+        for (tag, kinds) in &global {
+            if tag_ctor_counts.get(tag).copied().unwrap_or(0) <= 1 {
+                sub_layout.insert(*tag, kinds.clone());
+            }
+        }
+        comp_layouts.push(sub_layout);
+    }
+
+    (0..n).map(|fi| comp_layouts[comp_id[fi]].clone()).collect()
+}
+
+fn compute_known_tags_per_bb(func: &SsaFunc) -> Vec<BTreeMap<VReg, u32>> {
+    let num_bbs = func.blocks.len();
+    let mut known_tags: Vec<BTreeMap<VReg, u32>> = vec![BTreeMap::new(); num_bbs];
+    let mut load_tag_src: BTreeMap<VReg, VReg> = BTreeMap::new();
+    let mut const_ints: BTreeMap<VReg, i64> = BTreeMap::new();
+    let mut eq_tag_cond: BTreeMap<VReg, (VReg, u32)> = BTreeMap::new();
+
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::LoadTag { dst, src } => {
+                    load_tag_src.insert(*dst, *src);
+                }
+                SsaInst::ConstInt { dst, val } => {
+                    const_ints.insert(*dst, *val);
+                }
+                _ => {}
+            }
+        }
+    }
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::BinOp {
+                dst,
+                op: PrimOp::Eq,
+                lhs,
+                rhs,
+            } = inst
+            {
+                if let (Some(&src), Some(&tag_val)) = (load_tag_src.get(lhs), const_ints.get(rhs))
+                    && let Ok(tag_u32) = u32::try_from(tag_val)
+                {
+                    eq_tag_cond.insert(*dst, (src, tag_u32));
+                } else if let (Some(&src), Some(&tag_val)) =
+                    (load_tag_src.get(rhs), const_ints.get(lhs))
+                    && let Ok(tag_u32) = u32::try_from(tag_val)
+                {
+                    eq_tag_cond.insert(*dst, (src, tag_u32));
+                }
+            }
+        }
+    }
+
+    let mut pred_count = vec![0usize; num_bbs];
+    for bb in &func.blocks {
+        for target in term_targets(&bb.term) {
+            if target < num_bbs {
+                pred_count[target] += 1;
+            }
+        }
+    }
+
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::AllocCon { dst, tag, .. } | SsaInst::AllocReuse { dst, tag, .. } => {
+                    known_tags[bi].insert(*dst, *tag);
+                }
+                SsaInst::Copy { dst, src } => {
+                    if let Some(&tag) = known_tags[bi].get(src) {
+                        known_tags[bi].insert(*dst, tag);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let SsaTerm::CondBr {
+            cond, then_target, ..
+        } = bb.term
+            && let Some(&(src, tag)) = eq_tag_cond.get(&cond)
+            && then_target < num_bbs
+            && pred_count[then_target] == 1
+        {
+            known_tags[then_target].insert(src, tag);
+        }
+    }
+
+    known_tags
+}
+
 pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats) {
+    infer_vreg_types_impl(program, stats, true);
+}
+
+fn infer_vreg_types_impl(
+    program: &mut SsaProgram,
+    stats: &mut OptimizationStats,
+    use_ctor_layout: bool,
+) {
+    let ctor_layouts = if use_ctor_layout {
+        analyze_closed_ctor_fields_per_fn(program)
+    } else {
+        vec![CtorFieldLayoutMap::new(); program.funcs.len()]
+    };
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
     let mut func_ids = Vec::with_capacity(program.funcs.len());
     let mut func_ret_types = Vec::with_capacity(program.funcs.len());
@@ -5267,7 +5907,12 @@ pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats)
                     func.vreg_types[r] = pt;
                 }
             }
-            infer_func_vreg_types(func, &fn_syms, &func_ret_types);
+            infer_func_vreg_types(
+                func,
+                &fn_syms,
+                &func_ret_types,
+                use_ctor_layout.then_some(&ctor_layouts[fi]),
+            );
 
             if !func.is_pub && func.ret_type == ValType::Unknown {
                 let reachable = &reachable_per_func[fi];
@@ -5442,9 +6087,15 @@ fn update_vreg_type(types: &mut [Option<ValType>], reg: VReg, incoming: Option<V
     }
 }
 
-fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types: &[ValType]) {
+fn infer_func_vreg_types(
+    func: &mut SsaFunc,
+    fn_syms: &SymTable,
+    func_ret_types: &[ValType],
+    ctor_layout: Option<&CtorFieldLayoutMap>,
+) {
     let n = func.num_vregs;
     let mut types: Vec<Option<ValType>> = vec![None; n];
+    let known_tags = compute_known_tags_per_bb(func);
 
     for &r in &func.params {
         if r < n {
@@ -5455,7 +6106,8 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
 
     loop {
         let mut changed = false;
-        for bb in &func.blocks {
+        for (bi, bb) in func.blocks.iter().enumerate() {
+            let bb_tags = &known_tags[bi];
             for inst in &bb.insts {
                 match inst {
                     SsaInst::ConstInt { dst, .. }
@@ -5610,8 +6262,23 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                             .map_or(ValType::Unknown, |id| func_ret_types[id.as_usize()]);
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
-                    SsaInst::LoadField { dst, .. } => {
-                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    SsaInst::LoadField { dst, src, index } => {
+                        let ty = if let Some(layout) = ctor_layout {
+                            if let Some(&tag) = bb_tags.get(src)
+                                && layout.get(&tag).and_then(|kinds| kinds.get(*index))
+                                    == Some(&ClosedCtorFieldKind::RawScalar)
+                            {
+                                ValType::Scalar
+                            } else {
+                                ValType::Unknown
+                            }
+                        } else {
+                            func.vreg_types
+                                .get(*dst)
+                                .copied()
+                                .unwrap_or(ValType::Unknown)
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::BoxInt { dst, .. } | SsaInst::BoxF64 { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
@@ -5623,6 +6290,7 @@ fn infer_func_vreg_types(func: &mut SsaFunc, fn_syms: &SymTable, func_ret_types:
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Float64));
                     }
                     SsaInst::SimdSplat { dst, width, .. }
+                    | SsaInst::SimdIota { dst, width, .. }
                     | SsaInst::SimdLoad { dst, width, .. }
                     | SsaInst::SimdBinOp { dst, width, .. } => {
                         let ty = match width {
@@ -5961,6 +6629,7 @@ pub fn insert_uniform_boxing(
     _alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
     stats: &mut OptimizationStats,
 ) {
+    let ctor_layouts = analyze_closed_ctor_fields_per_fn(program);
     let mut fn_sigs: BTreeMap<String, (Vec<ValType>, ValType, Purity)> = BTreeMap::new();
     for f in &program.funcs {
         let ptypes: Vec<ValType> = f
@@ -5976,7 +6645,8 @@ pub fn insert_uniform_boxing(
     let mut wrapper_names: BTreeMap<String, String> = BTreeMap::new();
     let mut new_wrappers: Vec<SsaFunc> = Vec::new();
 
-    for f in &mut program.funcs {
+    for (fi, f) in program.funcs.iter_mut().enumerate() {
+        let ctor_layout = &ctor_layouts[fi];
         let fn_ret_type = f.ret_type;
         let mut vreg_types = f.vreg_types.clone();
         if vreg_types.len() < f.num_vregs {
@@ -6016,14 +6686,28 @@ pub fn insert_uniform_boxing(
                             continue;
                         }
                     }
-                    SsaInst::AllocCon { fields, .. } | SsaInst::AllocReuse { fields, .. } => {
-                        for field in fields.iter_mut() {
-                            *field = ensure_uniform_vreg(
-                                *field,
-                                &mut vreg_types,
-                                &mut num_vregs,
-                                &mut new_insts,
-                            );
+                    SsaInst::AllocCon { tag, fields, .. }
+                    | SsaInst::AllocReuse { tag, fields, .. } => {
+                        let field_kinds = ctor_layout.get(tag);
+                        for (idx, field) in fields.iter_mut().enumerate() {
+                            if field_kinds.and_then(|k| k.get(idx))
+                                == Some(&ClosedCtorFieldKind::RawScalar)
+                            {
+                                *field = ensure_raw_vreg(
+                                    *field,
+                                    ValType::Scalar,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            } else {
+                                *field = ensure_uniform_vreg(
+                                    *field,
+                                    &mut vreg_types,
+                                    &mut num_vregs,
+                                    &mut new_insts,
+                                );
+                            }
                         }
                     }
                     SsaInst::StoreField { val, .. } => {
@@ -6668,6 +7352,7 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                         }
                     }
                     SsaInst::SimdSplat { dst, width, .. }
+                    | SsaInst::SimdIota { dst, width, .. }
                     | SsaInst::SimdLoad { dst, width, .. }
                     | SsaInst::SimdBinOp { dst, width, .. } => {
                         let expected = match width {
@@ -7792,6 +8477,20 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
 }
 
 /// Vectorizes pure single-header `bb0 -> bb1 -> body -> bb1` array/bytes loops (ADR 0098).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IvDirection {
+    UpByOne,   // iv_next = iv + 1
+    DownByOne, // iv_next = iv - 1
+}
+
+#[derive(Debug, Clone)]
+struct ScalarLoopPlan {
+    iv_param_idx: usize,
+    iv_dir: IvDirection,
+    trip_count_vreg: VReg,
+    uses_iv_in_reduction: bool,
+}
+
 pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut OptimizationStats) {
     if func.blocks.len() < 3 || func.ret_type == ValType::SmallInt {
         return;
@@ -7823,8 +8522,20 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
     if !then_args.is_empty() || !else_args.is_empty() {
         return;
     }
-    let (body_bb, _exit_bb) = (then_target, else_target);
-    if body_bb <= 1 || body_bb >= func.blocks.len() || body_bb == else_target {
+    let (body_bb, exit_bb, continue_on_then) = if then_target > 1
+        && then_target < func.blocks.len()
+        && matches!(func.blocks[then_target].term, SsaTerm::Br { target: 1, .. })
+    {
+        (then_target, else_target, true)
+    } else if else_target > 1
+        && else_target < func.blocks.len()
+        && matches!(func.blocks[else_target].term, SsaTerm::Br { target: 1, .. })
+    {
+        (else_target, then_target, false)
+    } else {
+        return;
+    };
+    if body_bb == exit_bb {
         return;
     }
     let SsaTerm::Br {
@@ -7854,18 +8565,33 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         }
     }
 
-    // Identify induction condition `iv < limit` in bb1.
-    let Some((iv, limit)) = func.blocks[1].insts.iter().rev().find_map(|inst| {
-        if let SsaInst::BinOp {
-            dst,
-            op: PrimOp::Lt,
-            lhs,
-            rhs,
-        } = inst
+    // Identify induction condition in bb1:
+    // - UpByOne: `iv < limit` (continue_on_then == true)
+    // - DownByOne: `iv == 0` (continue_on_then == false) or `iv > 0` (continue_on_then == true)
+    let Some((iv, limit, iv_dir)) = func.blocks[1].insts.iter().rev().find_map(|inst| {
+        if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
             && *dst == cond
-            && hdr_params.contains(lhs)
         {
-            Some((*lhs, *rhs))
+            match (op, continue_on_then) {
+                (PrimOp::Lt, true) if hdr_params.contains(lhs) => {
+                    Some((*lhs, *rhs, IvDirection::UpByOne))
+                }
+                (PrimOp::Eq, false) => {
+                    if hdr_params.contains(lhs) && const_ints.get(rhs) == Some(&0) {
+                        Some((*lhs, *rhs, IvDirection::DownByOne))
+                    } else if hdr_params.contains(rhs) && const_ints.get(lhs) == Some(&0) {
+                        Some((*rhs, *lhs, IvDirection::DownByOne))
+                    } else {
+                        None
+                    }
+                }
+                (PrimOp::Gt, true)
+                    if hdr_params.contains(lhs) && const_ints.get(rhs) == Some(&0) =>
+                {
+                    Some((*lhs, *rhs, IvDirection::DownByOne))
+                }
+                _ => None,
+            }
         } else {
             None
         }
@@ -7873,7 +8599,7 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         return;
     };
 
-    // Check loop-carried parameters: invariant, induction variable (+1), or reduction.
+    // Check loop-carried parameters: invariant, induction variable (+1 / -1), or reduction.
     let mut iv_idx = None;
     let mut is_inv_param = vec![false; hdr_params.len()];
     let mut red_params: Vec<(usize, SimdReduceKind, PrimOp, VReg)> = Vec::new();
@@ -7887,19 +8613,24 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         }
         if hp == iv {
             let found_step = func.blocks[body_bb].insts.iter().find_map(|inst| {
-                if let SsaInst::BinOp {
-                    dst,
-                    op: PrimOp::Add,
-                    lhs,
-                    rhs,
-                } = inst
+                if let SsaInst::BinOp { dst, op, lhs, rhs } = inst
                     && *dst == ba
                 {
-                    if *lhs == iv && const_ints.get(rhs) == Some(&1) {
-                        return Some(*dst);
-                    }
-                    if *rhs == iv && const_ints.get(lhs) == Some(&1) {
-                        return Some(*dst);
+                    match (iv_dir, op) {
+                        (IvDirection::UpByOne, PrimOp::Add) => {
+                            if *lhs == iv && const_ints.get(rhs) == Some(&1) {
+                                return Some(*dst);
+                            }
+                            if *rhs == iv && const_ints.get(lhs) == Some(&1) {
+                                return Some(*dst);
+                            }
+                        }
+                        (IvDirection::DownByOne, PrimOp::Sub)
+                            if *lhs == iv && const_ints.get(rhs) == Some(&1) =>
+                        {
+                            return Some(*dst);
+                        }
+                        _ => {}
                     }
                 }
                 None
@@ -7943,7 +8674,7 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         return;
     };
 
-    // Check `limit` is loop-invariant.
+    // Check `limit` is loop-invariant (or constant 0 for DownByOne).
     let mut inv_vregs: BTreeSet<VReg> = BTreeSet::new();
     for &p in &func.params {
         inv_vregs.insert(p);
@@ -7958,12 +8689,13 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
             inv_vregs.insert(hp);
         }
     }
-    if !inv_vregs.contains(&limit) {
+    if iv_dir == IvDirection::UpByOne && !inv_vregs.contains(&limit) {
         return;
     }
 
     // Check all instructions in bb1 and body_bb are safe and determine element type.
     let mut has_mem_op = false;
+    let mut uses_iv_in_reduction = false;
     let mut read_arrays: Vec<(VReg, bool)> = Vec::new(); // (arr, is_bytes)
     let mut write_arrays: Vec<(VReg, bool)> = Vec::new();
     let mut elem_kind: Option<SimdElem> = None;
@@ -7978,7 +8710,8 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
                 | SsaInst::Drop { .. } => {}
                 SsaInst::BinOp { op, lhs, rhs, .. } => match op {
                     PrimOp::ArrayGet | PrimOp::BytesGet => {
-                        if !inv_vregs.contains(lhs) || *rhs != iv {
+                        if iv_dir != IvDirection::UpByOne || !inv_vregs.contains(lhs) || *rhs != iv
+                        {
                             return;
                         }
                         let is_bytes = *op == PrimOp::BytesGet;
@@ -8009,16 +8742,16 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
                             && inst_dst(inst) != Some(iv_next_vreg)
                             && (*lhs == iv || *rhs == iv)
                         {
-                            return;
+                            uses_iv_in_reduction = true;
                         }
                     }
-                    PrimOp::Lt if bb_idx == 1 => {}
+                    PrimOp::Lt | PrimOp::Eq | PrimOp::Gt if bb_idx == 1 => {}
                     _ => return,
                 },
                 SsaInst::TriOp { op, arg0, arg1, .. }
                     if matches!(op, PrimOp::ArraySet | PrimOp::BytesSet) =>
                 {
-                    if !inv_vregs.contains(arg0) || *arg1 != iv {
+                    if iv_dir != IvDirection::UpByOne || !inv_vregs.contains(arg0) || *arg1 != iv {
                         return;
                     }
                     let is_bytes = *op == PrimOp::BytesSet;
@@ -8041,7 +8774,10 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         }
     }
 
-    if !has_mem_op {
+    if has_mem_op && uses_iv_in_reduction {
+        return;
+    }
+    if !has_mem_op && red_params.is_empty() {
         return;
     }
     let elem = elem_kind.unwrap_or(SimdElem::I64);
@@ -8148,6 +8884,56 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         }
     }
 
+    let vec_limit = if let Some(pos) = hdr_params.iter().position(|&h| h == limit) {
+        entry_args[pos]
+    } else {
+        limit
+    };
+    let scalar_plan = if !has_mem_op {
+        let trip_count_vreg = match iv_dir {
+            IvDirection::UpByOne => {
+                let tc = fresh();
+                func.blocks[0].insts.push(SsaInst::BinOp {
+                    dst: tc,
+                    op: PrimOp::Sub,
+                    lhs: vec_limit,
+                    rhs: entry_args[iv_idx],
+                });
+                tc
+            }
+            IvDirection::DownByOne => entry_args[iv_idx],
+        };
+        let lanes_c = fresh();
+        func.blocks[0].insts.push(SsaInst::ConstInt {
+            dst: lanes_c,
+            val: lanes,
+        });
+        let enough_iters = fresh();
+        func.blocks[0].insts.push(SsaInst::BinOp {
+            dst: enough_iters,
+            op: PrimOp::Ge,
+            lhs: trip_count_vreg,
+            rhs: lanes_c,
+        });
+        cond_regs.push(enough_iters);
+        Some(ScalarLoopPlan {
+            iv_param_idx: iv_idx,
+            iv_dir,
+            trip_count_vreg,
+            uses_iv_in_reduction,
+        })
+    } else {
+        None
+    };
+    let _ = scalar_plan.as_ref().map(|p| {
+        (
+            p.iv_param_idx,
+            p.iv_dir,
+            p.trip_count_vreg,
+            p.uses_iv_in_reduction,
+        )
+    });
+
     let mut can_vec = cond_regs[0];
     for &c in &cond_regs[1..] {
         let combined = fresh();
@@ -8174,7 +8960,7 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         else_args: entry_args.clone(),
     };
 
-    // 2. bb_vec_pre: initialize vector reduction accumulators.
+    // 2. bb_vec_pre: initialize vector reduction accumulators (and vec_iv if used in reduction).
     let mut pre_insts = Vec::new();
     let mut vec_acc_inits = Vec::new();
     for &(_, rk, _, _) in &red_params {
@@ -8197,6 +8983,34 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
     }
     let mut pre_args = vec![entry_args[iv_idx]];
     pre_args.extend(vec_acc_inits);
+    if uses_iv_in_reduction {
+        let splat_iv0 = fresh();
+        pre_insts.push(SsaInst::SimdSplat {
+            dst: splat_iv0,
+            width,
+            elem,
+            scalar: entry_args[iv_idx],
+        });
+        let iota = fresh();
+        pre_insts.push(SsaInst::SimdIota {
+            dst: iota,
+            width,
+            elem,
+        });
+        let vec_iv_init = fresh();
+        pre_insts.push(SsaInst::SimdBinOp {
+            dst: vec_iv_init,
+            width,
+            elem,
+            op: match iv_dir {
+                IvDirection::UpByOne => SimdBinOpKind::Add,
+                IvDirection::DownByOne => SimdBinOpKind::Sub,
+            },
+            lhs: splat_iv0,
+            rhs: iota,
+        });
+        pre_args.push(vec_iv_init);
+    }
     let bb_vec_pre = SsaBlock {
         id: bb_vec_pre_id,
         params: Vec::new(),
@@ -8207,7 +9021,7 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         },
     };
 
-    // 3. bb_vec_hdr(iv_vec, vec_acc...): check iv_vec + W <= limit.
+    // 3. bb_vec_hdr(iv_vec, vec_acc..., [vec_iv]): check remaining >= W.
     let iv_vec = fresh();
     let mut hdr_vec_params = vec![iv_vec];
     let mut vec_acc_params = Vec::new();
@@ -8216,35 +9030,64 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         hdr_vec_params.push(vp);
         vec_acc_params.push(vp);
     }
-    let w_const = fresh();
-    let iv_plus_w = fresh();
-    let has_vec = fresh();
-    let vec_limit = if let Some(pos) = hdr_params.iter().position(|&h| h == limit) {
-        entry_args[pos]
+    let vec_iv_param = if uses_iv_in_reduction {
+        let viv = fresh();
+        hdr_vec_params.push(viv);
+        Some(viv)
     } else {
-        limit
+        None
+    };
+    let w_const = fresh();
+    let iv_step = fresh();
+    let has_vec = fresh();
+    let (hdr_insts, iv_next_hdr) = match iv_dir {
+        IvDirection::UpByOne => (
+            vec![
+                SsaInst::ConstInt {
+                    dst: w_const,
+                    val: lanes,
+                },
+                SsaInst::BinOp {
+                    dst: iv_step,
+                    op: PrimOp::Add,
+                    lhs: iv_vec,
+                    rhs: w_const,
+                },
+                SsaInst::BinOp {
+                    dst: has_vec,
+                    op: PrimOp::Le,
+                    lhs: iv_step,
+                    rhs: vec_limit,
+                },
+            ],
+            iv_step,
+        ),
+        IvDirection::DownByOne => (
+            vec![
+                SsaInst::ConstInt {
+                    dst: w_const,
+                    val: lanes,
+                },
+                SsaInst::BinOp {
+                    dst: iv_step,
+                    op: PrimOp::Sub,
+                    lhs: iv_vec,
+                    rhs: w_const,
+                },
+                SsaInst::BinOp {
+                    dst: has_vec,
+                    op: PrimOp::Ge,
+                    lhs: iv_vec,
+                    rhs: w_const,
+                },
+            ],
+            iv_step,
+        ),
     };
     let bb_vec_hdr = SsaBlock {
         id: bb_vec_hdr_id,
         params: hdr_vec_params,
-        insts: vec![
-            SsaInst::ConstInt {
-                dst: w_const,
-                val: lanes,
-            },
-            SsaInst::BinOp {
-                dst: iv_plus_w,
-                op: PrimOp::Add,
-                lhs: iv_vec,
-                rhs: w_const,
-            },
-            SsaInst::BinOp {
-                dst: has_vec,
-                op: PrimOp::Le,
-                lhs: iv_plus_w,
-                rhs: vec_limit,
-            },
-        ],
+        insts: hdr_insts,
         term: SsaTerm::CondBr {
             cond: has_vec,
             then_target: bb_vec_body_id,
@@ -8266,6 +9109,9 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
     }
     for (ri, &(param_idx, _, _, _)) in red_params.iter().enumerate() {
         s2v.insert(hdr_params[param_idx], vec_acc_params[ri]);
+    }
+    if let Some(viv) = vec_iv_param {
+        s2v.insert(iv, viv);
     }
 
     let get_or_splat = |v: VReg,
@@ -8378,13 +9224,35 @@ pub fn vectorize_loops_ssa(func: &mut SsaFunc, width: SimdWidth, _stats: &mut Op
         }
     }
 
-    let mut back_vec_args = vec![iv_plus_w];
+    let mut back_vec_args = vec![iv_next_hdr];
     for &(param_idx, ..) in &red_params {
         let next_v = s2v
             .get(&back_args[param_idx])
             .copied()
             .unwrap_or(vec_acc_params[0]);
         back_vec_args.push(next_v);
+    }
+    if let Some(viv) = vec_iv_param {
+        let w_splat = fresh();
+        vec_insts.push(SsaInst::SimdSplat {
+            dst: w_splat,
+            width,
+            elem,
+            scalar: w_const,
+        });
+        let vec_iv_next = fresh();
+        vec_insts.push(SsaInst::SimdBinOp {
+            dst: vec_iv_next,
+            width,
+            elem,
+            op: match iv_dir {
+                IvDirection::UpByOne => SimdBinOpKind::Add,
+                IvDirection::DownByOne => SimdBinOpKind::Sub,
+            },
+            lhs: viv,
+            rhs: w_splat,
+        });
+        back_vec_args.push(vec_iv_next);
     }
     let bb_vec_body = SsaBlock {
         id: bb_vec_body_id,
