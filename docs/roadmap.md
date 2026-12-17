@@ -24,8 +24,6 @@
 
 ### 言語機能、リンカ、および並行実行の拡張
 
-- **マルチスレッド並行ランタイムの実装**：上記のマルチスレッド動作保障の証明で検証された原子参照カウントおよびワークスティーリング相当のランタイムを、Wasm 共有メモリおよびネイティブターゲット向けに実装する。
-  安全性の証明が完了した不変条件に沿って実装するため、動作保障証明の後に位置づける。
 - **フル機能ネイティブリンカの拡張（`rui314/mold` 参照）**：[ADR 0003](adr/0003-tier1-build-targets.md) の単一オブジェクト向け直接バイナリ生成を拡張し、[rui314/mold](https://github.com/rui314/mold) の `elf/` および `macho/` チャンク構造（GOT、PLT、Chained Fixups、Code Signature、セクション GC、ICF）を参照しながら、複数オブジェクト結合や外部 C ライブラリ動的リンクを統合した純粋 Rust リンカを実装する。
 - **6 言語実コンパイラ統合とフル公式テスト網羅**：Haskell（GHC）、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2 に対するバックエンド機構・マルチモジュール結合・サンプル群 E2E 検証・`libpeghs` 組み込み独立プロジェクト化・言語別差分 CI 最適化は [ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)–[ADR 0025](adr/0025-per-language-independent-ci-filtering.md) および [6 言語 E2E 通過率報告](research/six-language-e2e-pass-rates.md) で完了済みであり、今後は各言語処理系の公式テスト全数実行と継続的組み込みを課題とする。
 - **多倍長有理数（`ExactRat`）の実装**：[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) で 63 ビット即値と最大 64 ワードの `TAG_BIGINT` による多倍長整数（`ExactInt`）を [仕様書](specifications.md) へ導入済みであり、残課題として任意精度の既約分数および有理数演算ランタイム（現在はホスト効果境界または非対応エラーでフォールバック）を実装する。

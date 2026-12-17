@@ -27,8 +27,17 @@ pub const TAG_MUTREF: u32 = 0x4D52_4546; // "MREF"
 pub const TAG_MUTARRAY: u32 = 0x4D41_5252; // "MARR"
 pub const TAG_BYTEARRAY: u32 = 0x4241_5252; // "BARR"
 pub const THUNK_STATE_UNFORCED: u32 = 0;
-pub const THUNK_STATE_BLACKHOLE: u32 = 1;
+pub const THUNK_STATE_EVALUATING: u32 = 1;
+pub const THUNK_STATE_BLACKHOLE: u32 = THUNK_STATE_EVALUATING;
 pub const THUNK_STATE_EVALUATED: u32 = 2;
+
+/// Compile-time and runtime concurrency mode (ADR 0095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConcurrencyMode {
+    #[default]
+    SingleThread,
+    MultiThread,
+}
 
 #[derive(Debug, Clone)]
 pub struct SsaProgram {

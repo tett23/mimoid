@@ -1,19 +1,22 @@
 use crate::builtins::ValType;
 use crate::mcore::{LowerError, PrimOp};
 use crate::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64,
-    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_UNFORCED, VReg,
+    BlockId, ConcurrencyMode, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
+    TAG_BOXED_I64, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE,
+    THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg,
 };
 use crate::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use crate::sym::{RefSymTable, SymMap};
 use crate::wasm_embed::{
     ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
-    build_rt_alloc_checked, build_rt_alloc_impl, build_rt_box_opaque, build_rt_cmp_mag,
-    build_rt_consume_fuel, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
-    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
-    build_rt_heap_in_use, build_rt_last_error, build_rt_list_range_precheck,
-    build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits,
+    build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque,
+    build_rt_cmp_mag, build_rt_consume_fuel, build_rt_enter_call, build_rt_exact_arith,
+    build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack,
+    build_rt_exit_call, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
+    build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
+    build_rt_set_limits, emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32,
+    push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
+    push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32,
 };
 use crate::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
 use std::collections::{BTreeMap, BTreeSet};
@@ -39,6 +42,7 @@ pub(crate) const DATA_BASE: i32 = 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WasmFlavor {
     UnknownUnknown,
+    SharedImport,
     WasiP1,
     ComponentCore,
 }
@@ -135,6 +139,15 @@ pub fn emit_wasm_with_options(
     abi: &AbiManifest,
 ) -> Result<Vec<u8>, LowerError> {
     emit_wasm_with_imports(program, opts, abi, None)
+}
+
+/// Emits a library-mode Wasm module importing `env.memory` as shared memory (ADR 0095).
+pub fn emit_wasm_with_shared_memory_import(
+    program: &SsaProgram,
+    opts: &CompileOptions,
+    abi: &AbiManifest,
+) -> Result<Vec<u8>, LowerError> {
+    emit_wasm_with_flavor(program, opts, Some(abi), WasmFlavor::SharedImport, None).map(|(b, _)| b)
 }
 
 pub(crate) fn emit_wasm_with_imports(
@@ -256,8 +269,12 @@ fn emit_wasm_with_flavor(
     host_imports: Option<WasmHostImportCollection>,
 ) -> Result<(Vec<u8>, u32), LowerError> {
     let tail_mode = opts.tail_call_mode;
+    let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;
-    let lib_mode = flavor == WasmFlavor::UnknownUnknown;
+    let lib_mode = matches!(
+        flavor,
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport
+    );
     let mut out = Vec::new();
     out.extend_from_slice(b"\0asm\x01\x00\x00\x00");
 
@@ -268,7 +285,7 @@ fn emit_wasm_with_flavor(
     } = host_imports
         .unwrap_or_else(|| collect_wasm_host_imports(program, &opts.host_import_module));
     let wasi_import_count: u32 = match flavor {
-        WasmFlavor::UnknownUnknown => 0,
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => 0,
         WasmFlavor::WasiP1 => 2,
         WasmFlavor::ComponentCore => 3,
     };
@@ -353,6 +370,16 @@ fn emit_wasm_with_flavor(
             base_after_heap
                 + if has_exceptions { 2 } else { 0 }
                 + u32::from(gl_heap_in_use.is_some()),
+        )
+    } else {
+        None
+    };
+    let gl_tid = if is_mt {
+        Some(
+            base_after_heap
+                + if has_exceptions { 2 } else { 0 }
+                + u32::from(gl_heap_in_use.is_some())
+                + u32::from(gl_local_sp.is_some()),
         )
     } else {
         None
@@ -588,9 +615,18 @@ fn emit_wasm_with_flavor(
         static_data.push(0);
     }
     let freelist_base = DATA_BASE + static_data.len() as i32;
-    static_data.extend_from_slice(&[0u8; 32]);
-    let heap_init = DATA_BASE + static_data.len() as i32;
+    if !is_mt {
+        static_data.extend_from_slice(&[0u8; 32]);
+    }
+    let mt_meta_base = freelist_base + 32;
+    let heap_init = mt_meta_base + if is_mt { 16 } else { 0 };
     let min_pages = (heap_init as u32).div_ceil(65536).max(1);
+    let max_pages = opts
+        .limits
+        .heap_limit_bytes
+        .map(|b| (b as u32).div_ceil(65536))
+        .unwrap_or(1024)
+        .max(min_pages.max(256));
 
     // Type table
     let mut types: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
@@ -747,7 +783,7 @@ fn emit_wasm_with_flavor(
                 .map(|id| fn_meta[id.as_usize()].wasm_idx)
         });
     match flavor {
-        WasmFlavor::UnknownUnknown => {}
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
         WasmFlavor::WasiP1 => func_type_indices.push(ty_void),
         WasmFlavor::ComponentCore => func_type_indices.push(ty_empty_to_i32),
     }
@@ -765,14 +801,14 @@ fn emit_wasm_with_flavor(
     emit_section(&mut out, 1, &sec_type);
 
     // Section 2: Import (WASI + declared host_effects)
-    let has_mem_import = flavor == WasmFlavor::ComponentCore;
+    let has_mem_import = matches!(flavor, WasmFlavor::ComponentCore | WasmFlavor::SharedImport);
     let total_imports =
         wasi_import_count as usize + host_imports.len() + usize::from(has_mem_import);
     if total_imports > 0 {
         let mut sec_imp = Vec::new();
         write_u32_leb(&mut sec_imp, total_imports as u32);
         match flavor {
-            WasmFlavor::UnknownUnknown => {}
+            WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
             WasmFlavor::WasiP1 => {
                 write_import_func(
                     &mut sec_imp,
@@ -800,8 +836,14 @@ fn emit_wasm_with_flavor(
             write_str(&mut sec_imp, "env");
             write_str(&mut sec_imp, "memory");
             sec_imp.push(0x02); // mem
-            sec_imp.push(0x00); // min only
-            write_u32_leb(&mut sec_imp, min_pages);
+            if is_mt {
+                sec_imp.push(0x03); // min + max + shared
+                write_u32_leb(&mut sec_imp, min_pages);
+                write_u32_leb(&mut sec_imp, max_pages);
+            } else {
+                sec_imp.push(0x00); // min only
+                write_u32_leb(&mut sec_imp, min_pages);
+            }
         }
         emit_section(&mut out, 2, &sec_imp);
     }
@@ -825,21 +867,28 @@ fn emit_wasm_with_flavor(
         emit_section(&mut out, 4, &sec_table);
     }
 
-    // Section 5: Memory (local memory unless imported by ComponentCore)
-    if flavor != WasmFlavor::ComponentCore {
+    // Section 5: Memory (local memory unless imported)
+    if !has_mem_import {
         let mut sec_mem = Vec::new();
         write_u32_leb(&mut sec_mem, 1);
-        sec_mem.push(0x00);
-        write_u32_leb(&mut sec_mem, min_pages);
+        if is_mt {
+            sec_mem.push(0x03); // min + max + shared
+            write_u32_leb(&mut sec_mem, min_pages);
+            write_u32_leb(&mut sec_mem, max_pages);
+        } else {
+            sec_mem.push(0x00);
+            write_u32_leb(&mut sec_mem, min_pages);
+        }
         emit_section(&mut out, 5, &sec_mem);
     }
 
-    // Section 6: Global ($heap_ptr + optional metering/exception/heap_in_use globals)
+    // Section 6: Global ($heap_ptr + optional metering/exception/heap_in_use/local_sp/tid globals)
     let mut sec_global = Vec::new();
     let global_count = (if needs_heap_check { 7 } else { 1 })
         + if has_exceptions { 2 } else { 0 }
         + u32::from(gl_heap_in_use.is_some())
-        + u32::from(gl_local_sp.is_some());
+        + u32::from(gl_local_sp.is_some())
+        + u32::from(gl_tid.is_some());
     if needs_heap_check {
         write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
@@ -925,15 +974,23 @@ fn emit_wasm_with_flavor(
         write_i32_leb(&mut sec_global, 16);
         sec_global.push(0x0B);
     }
+    if gl_tid.is_some() {
+        // $tid (mut i32), lazily initialized per thread/instance
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+    }
     emit_section(&mut out, 6, &sec_global);
 
     // Section 7: Export
     let mut exports: Vec<(String, u8, u32)> = Vec::new();
-    if flavor != WasmFlavor::ComponentCore {
+    if !has_mem_import {
         exports.push(("memory".to_owned(), 0x02, 0));
     }
     match flavor {
-        WasmFlavor::UnknownUnknown => {}
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
         WasmFlavor::WasiP1 => exports.push(("_start".to_owned(), 0x00, entry_fn_idx)),
         WasmFlavor::ComponentCore => {
             exports.push(("wasi:cli/run@0.2.0#run".to_owned(), 0x00, entry_fn_idx));
@@ -995,15 +1052,27 @@ fn emit_wasm_with_flavor(
     }
 
     // Section 10: Code
-    let has_entry = flavor != WasmFlavor::UnknownUnknown;
+    let has_entry = !matches!(
+        flavor,
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport
+    );
     let alloc_cookie = extra_rt.ref_new.is_some() || extra_rt.force.is_some() || lib_mode;
+    let mt_meta_opt = if is_mt { Some(mt_meta_base) } else { None };
     let mut helpers: Vec<Vec<u8>> = vec![
-        if needs_heap_check {
+        if is_mt {
+            build_rt_alloc_mt(
+                metering_active,
+                freelist_base,
+                mt_meta_base,
+                heap_init,
+                gl_heap_in_use.is_some(),
+            )
+        } else if needs_heap_check {
             build_rt_alloc_checked(metering_active, freelist_base, gl_heap_in_use)
         } else {
             build_rt_alloc(freelist_base, gl_heap_in_use)
         },
-        build_rt_drop_reuse(freelist_base, rt.drop, gl_heap_in_use),
+        build_rt_drop_reuse(freelist_base, rt.drop, gl_heap_in_use, mt_meta_opt),
         build_rt_append(rt),
         build_rt_str_eq(),
         build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
@@ -1028,6 +1097,7 @@ fn emit_wasm_with_flavor(
             alloc_cookie,
             rt.drop,
             gl_heap_in_use,
+            mt_meta_opt,
         ),
         build_rt_rc_adjust(
             false,
@@ -1036,6 +1106,7 @@ fn emit_wasm_with_flavor(
             alloc_cookie,
             rt.drop,
             gl_heap_in_use,
+            mt_meta_opt,
         ),
     ];
     if extra_rt.reset_heap.is_some() {
@@ -1049,7 +1120,11 @@ fn emit_wasm_with_flavor(
     if extra_rt.heap_in_use.is_some()
         && let Some(g) = gl_heap_in_use
     {
-        helpers.push(build_rt_heap_in_use(g));
+        if is_mt {
+            helpers.push(build_rt_heap_in_use_mt(mt_meta_base));
+        } else {
+            helpers.push(build_rt_heap_in_use(g));
+        }
     }
     if let Some(consume_fn) = extra_rt.consume_fuel {
         helpers.push(build_rt_set_limits());
@@ -1069,6 +1144,8 @@ fn emit_wasm_with_flavor(
             metering_active,
             !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap,
             exc_active_gl,
+            mt_meta_opt,
+            gl_tid,
         ));
     }
     if extra_rt.str_slice.is_some() {
@@ -1118,6 +1195,7 @@ fn emit_wasm_with_flavor(
 
     let mod_env = WasmEmitEnv {
         direct_control_flow: opts.optimize && !metering_active,
+        is_mt,
         fn_lookup: &fn_lookup,
         string_addrs: &string_addrs,
         bigint_addrs: &bigint_addrs,
@@ -1158,7 +1236,7 @@ fn emit_wasm_with_flavor(
         sec_code.extend_from_slice(&body);
     }
     match flavor {
-        WasmFlavor::UnknownUnknown => {}
+        WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
         WasmFlavor::WasiP1 => {
             let body = build_wasip1_start(main_zero_arg, exc_active_gl);
             write_u32_leb(&mut sec_code, body.len() as u32);
@@ -1293,6 +1371,7 @@ fn build_rt_drop_reuse(
     freelist_base: i32,
     drop_fn_idx: u32,
     gl_heap_in_use: Option<u32>,
+    mt_meta_base: Option<i32>,
 ) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
@@ -1312,6 +1391,69 @@ fn build_rt_drop_reuse(
     write_i64_leb(&mut b, 0);
     b.push(0x0F);
     b.push(0x0B);
+
+    if mt_meta_base.is_some() {
+        // Multi-threaded CAS loop for DropReuse
+        b.push(0x03); // loop
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        push_atomic_load_i32(&mut b, 0);
+        b.push(0x22); // local.tee 2 (rc)
+        write_u32_leb(&mut b, 2);
+
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x46); // rc == 1 -> unique, return src
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0F);
+        b.push(0x0B);
+
+        // if rc == i32::MAX || rc <= 0 -> return 0
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, i32::MAX);
+        b.push(0x46);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 0);
+        b.push(0x4C); // i32.le_s
+        b.push(0x72); // i32.or
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x0F);
+        b.push(0x0B);
+
+        // CAS(rc -> rc - 1)
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x6B);
+        push_atomic_rmw_cmpxchg_i32(&mut b, 0);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x47); // prev != rc
+        b.push(0x0D);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0B); // end loop
+
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x0B);
+        return b;
+    }
 
     b.push(0x20);
     write_u32_leb(&mut b, 1);
@@ -1358,7 +1500,7 @@ fn build_rt_drop_reuse(
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 0);
 
-    emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use);
+    emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use, None);
     b.push(0x0B);
 
     b.push(0x42);
@@ -1374,6 +1516,7 @@ fn build_rt_rc_adjust(
     _alloc_cookie: bool,
     drop_fn_idx: u32,
     gl_heap_in_use: Option<u32>,
+    mt_meta_base: Option<i32>,
 ) -> Vec<u8> {
     // param 0: src (i64) -> ()
     // local 1: ptr (i32), local 2: rc (i32), local 3: bin_tag/slot_addr (i32)
@@ -1416,6 +1559,76 @@ fn build_rt_rc_adjust(
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x0F);
     b.push(0x0B);
+
+    if mt_meta_base.is_some() {
+        // Multi-threaded atomic CAS loop for Dup / Drop
+        b.push(0x03); // loop
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        push_atomic_load_i32(&mut b, 0);
+        b.push(0x22); // local.tee 2 (rc)
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 0);
+        b.push(0x4C); // i32.le_s
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x0F);
+        b.push(0x0B);
+
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, i32::MAX);
+        b.push(0x46); // i32.eq
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x0F);
+        b.push(0x0B);
+
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(if is_dup { 0x6A } else { 0x6B }); // rc + 1 or rc - 1
+        push_atomic_rmw_cmpxchg_i32(&mut b, 0);
+        b.push(0x20);
+        write_u32_leb(&mut b, 2);
+        b.push(0x47); // prev != rc
+        b.push(0x0D);
+        write_u32_leb(&mut b, 0);
+        b.push(0x0B); // end loop
+
+        if !is_dup {
+            // Only the unique thread that observed rc == 1 before decrementing reclaims the cell.
+            b.push(0x20);
+            write_u32_leb(&mut b, 2);
+            b.push(0x41);
+            write_i32_leb(&mut b, 1);
+            b.push(0x46); // prev == 1
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x41);
+            write_i32_leb(&mut b, 0);
+            b.push(0x21);
+            write_u32_leb(&mut b, 2); // local 2 = 0 for emit_rc_zero_reclaim
+            emit_rc_zero_reclaim(
+                &mut b,
+                freelist_base,
+                drop_fn_idx,
+                gl_heap_in_use,
+                mt_meta_base,
+            );
+            b.push(0x0B);
+        }
+        b.push(0x0B);
+        return b;
+    }
 
     b.push(0x20);
     write_u32_leb(&mut b, 1);
@@ -1468,7 +1681,7 @@ fn build_rt_rc_adjust(
         write_u32_leb(&mut b, 0);
 
         // If rc dropped to 0: resolve block_sz, drop traced children, account heap_in_use, and push onto freelist.
-        emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use);
+        emit_rc_zero_reclaim(&mut b, freelist_base, drop_fn_idx, gl_heap_in_use, None);
     }
     b.push(0x0B);
     b
@@ -1481,6 +1694,7 @@ fn emit_rc_zero_reclaim(
     freelist_base: i32,
     drop_fn_idx: u32,
     gl_heap_in_use: Option<u32>,
+    mt_meta_base: Option<i32>,
 ) {
     b.push(0x20);
     write_u32_leb(b, 2);
@@ -1833,7 +2047,21 @@ fn emit_rc_zero_reclaim(
     b.push(0x0B);
     b.push(0x0B);
 
-    if let Some(g) = gl_heap_in_use {
+    if let Some(mt_base) = mt_meta_base {
+        if gl_heap_in_use.is_some() {
+            b.push(0x20);
+            write_u32_leb(b, 7);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x41);
+            write_i32_leb(b, mt_base + 12);
+            b.push(0x20);
+            write_u32_leb(b, 7);
+            push_atomic_rmw_sub_i32(b, 0);
+            b.push(0x1A);
+            b.push(0x0B);
+        }
+    } else if let Some(g) = gl_heap_in_use {
         b.push(0x20);
         write_u32_leb(b, 7);
         b.push(0x04);
@@ -1871,6 +2099,9 @@ fn emit_rc_zero_reclaim(
     b.push(0x49); // i32.lt_u
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
+    if let Some(mt_base) = mt_meta_base {
+        emit_wasm_spin_lock(b, mt_base + 4);
+    }
     b.push(0x41);
     write_i32_leb(b, freelist_base);
     b.push(0x20);
@@ -1898,6 +2129,9 @@ fn emit_rc_zero_reclaim(
     b.push(0x36);
     write_u32_leb(b, 2);
     write_u32_leb(b, 0); // [slot_addr] = ptr
+    if let Some(mt_base) = mt_meta_base {
+        emit_wasm_spin_unlock(b, mt_base + 4);
+    }
     b.push(0x0B);
     b.push(0x0B);
 }
@@ -1908,16 +2142,24 @@ fn build_rt_force(
     metering_active: bool,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
+    mt_meta_base: Option<i32>,
+    gl_tid: Option<u32>,
 ) -> Vec<u8> {
     // param 0: val (i64) -> i64
     // local 1: ptr (i32), local 2: state (i32, reused as inner ptr2), local 3: eval_mask (i32),
     // local 4: clo (i64), local 5: res (i64), local 6: old_res (i64)
+    // local 7 (MT only): my_tid (i32)
+    let is_mt = mt_meta_base.is_some();
     let mut b = Vec::new();
-    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, if is_mt { 3 } else { 2 });
     write_u32_leb(&mut b, 3);
     b.push(VALTYPE_I32);
     write_u32_leb(&mut b, 3);
     b.push(VALTYPE_I64);
+    if is_mt {
+        write_u32_leb(&mut b, 1);
+        b.push(VALTYPE_I32);
+    }
 
     // Reject 64-bit integers outside 32-bit Wasm linear address space.
     b.push(0x20);
@@ -1974,14 +2216,47 @@ fn build_rt_force(
     b.push(0x0F);
     b.push(0x0B);
 
-    // state = [ptr + 8]
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x28);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 8);
-    b.push(0x22);
-    write_u32_leb(&mut b, 2);
+    if let (Some(mt_base), Some(tid_gl)) = (mt_meta_base, gl_tid) {
+        // Initialize per-thread/instance non-zero thread ID in $tid if 0.
+        b.push(0x23);
+        write_u32_leb(&mut b, tid_gl);
+        b.push(0x22);
+        write_u32_leb(&mut b, 7);
+        b.push(0x45); // i32.eqz
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x41);
+        write_i32_leb(&mut b, mt_base + 8);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        push_atomic_rmw_add_i32(&mut b, 0);
+        b.push(0x41);
+        write_i32_leb(&mut b, 1);
+        b.push(0x6A);
+        b.push(0x22);
+        write_u32_leb(&mut b, 7);
+        b.push(0x24);
+        write_u32_leb(&mut b, tid_gl);
+        b.push(0x0B);
+
+        // loop $force_loop
+        b.push(0x03);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        push_atomic_load_i32(&mut b, 8);
+        b.push(0x22);
+        write_u32_leb(&mut b, 2);
+    } else {
+        // state = [ptr + 8]
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x28);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+        b.push(0x22);
+        write_u32_leb(&mut b, 2);
+    }
 
     // if state == THUNK_EVALUATED (2)
     b.push(0x41);
@@ -2013,28 +2288,82 @@ fn build_rt_force(
     b.push(0x0F);
     b.push(0x0B);
 
-    // if state == THUNK_BLACKHOLE (1) -> ERR_CYCLIC_THUNK (3)
+    // if state == THUNK_STATE_EVALUATING (1)
     b.push(0x20);
     write_u32_leb(&mut b, 2);
     b.push(0x41);
-    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATING as i32);
     b.push(0x46);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    if metering_active {
+    if is_mt {
+        // Check if owner_tid == my_tid -> ERR_CYCLIC_THUNK; else wait32 and retry.
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        push_atomic_load_i32(&mut b, 16);
+        b.push(0x20);
+        write_u32_leb(&mut b, 7);
+        b.push(0x46); // owner == my_tid
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        if metering_active {
+            b.push(0x41);
+            write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
+            b.push(0x24);
+            write_u32_leb(&mut b, GL_ERROR);
+        }
+        if trap_on_error {
+            b.push(0x00); // unreachable
+        } else {
+            b.push(0x42);
+            write_i64_leb(&mut b, 0);
+            b.push(0x0F);
+        }
+        b.push(0x0B);
+        // memory.atomic.wait32(ptr + 8, EVALUATING, -1)
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
         b.push(0x41);
-        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
-        b.push(0x24);
-        write_u32_leb(&mut b, GL_ERROR);
-    }
-    if trap_on_error {
-        b.push(0x00); // unreachable
-    } else {
+        write_i32_leb(&mut b, THUNK_STATE_EVALUATING as i32);
         b.push(0x42);
-        write_i64_leb(&mut b, 0);
-        b.push(0x0F);
+        write_i64_leb(&mut b, -1);
+        push_atomic_wait32(&mut b, 8);
+        b.push(0x1A); // drop wait result
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1); // br $force_loop
+        b.push(0x0B);
+    } else {
+        if metering_active {
+            b.push(0x41);
+            write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
+            b.push(0x24);
+            write_u32_leb(&mut b, GL_ERROR);
+        }
+        if trap_on_error {
+            b.push(0x00); // unreachable
+        } else {
+            b.push(0x42);
+            write_i64_leb(&mut b, 0);
+            b.push(0x0F);
+        }
+        b.push(0x0B);
     }
-    b.push(0x0B);
+
+    if is_mt {
+        // Attempt CAS(UNFORCED -> EVALUATING); if lost, retry $force_loop.
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_EVALUATING as i32);
+        push_atomic_rmw_cmpxchg_i32(&mut b, 8);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x47); // prev != UNFORCED
+        b.push(0x0D);
+        write_u32_leb(&mut b, 0); // br_if $force_loop
+    }
 
     // state == UNFORCED (0): load clo=[ptr+16], eval_mask=i32.wrap([ptr+24])
     b.push(0x20);
@@ -2053,14 +2382,16 @@ fn build_rt_force(
     b.push(0x21);
     write_u32_leb(&mut b, 3);
 
-    // [ptr+8]=BLACKHOLE, [ptr+12]=0, [ptr+16]=0
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x41);
-    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
-    b.push(0x36);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 8);
+    // [ptr+8]=EVALUATING (already set by CAS in MT), [ptr+12]=0, [ptr+16]=owner_tid (or 0 in ST)
+    if !is_mt {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+    }
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x41);
@@ -2068,13 +2399,28 @@ fn build_rt_force(
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 12);
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x42);
-    write_i64_leb(&mut b, 0);
-    b.push(0x37);
-    write_u32_leb(&mut b, 3);
-    write_u32_leb(&mut b, 16);
+    if is_mt {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 7);
+        push_atomic_store_i32(&mut b, 16);
+    } else {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+    }
 
     // res = apply1(clo, 0)
     b.push(0x20);
@@ -2232,7 +2578,7 @@ fn build_rt_force(
         b.push(0x0B);
     }
 
-    // [ptr+24]=res, [ptr+12]=eval_mask, [ptr+8]=EVALUATED
+    // [ptr+24]=res, [ptr+12]=eval_mask, [ptr+16]=0, [ptr+8]=EVALUATED
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x20);
@@ -2247,13 +2593,34 @@ fn build_rt_force(
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 12);
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x41);
-    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
-    b.push(0x36);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 8);
+    if is_mt {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+        push_atomic_store_i32(&mut b, 8);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, -1);
+        push_atomic_notify(&mut b, 8);
+        b.push(0x1A); // drop notify count
+    } else {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+    }
 
     // drop consumed closure; dup res if eval_mask != 0
     b.push(0x20);
@@ -2271,6 +2638,12 @@ fn build_rt_force(
     b.push(0x0B);
     b.push(0x20);
     write_u32_leb(&mut b, 5);
+    if is_mt {
+        b.push(0x0F); // return from inside loop
+        b.push(0x0B); // end loop
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+    }
     b.push(0x0B);
     b
 }
@@ -4693,6 +5066,7 @@ impl<'a> WasmFuncLookup<'a> {
 
 struct WasmEmitEnv<'a> {
     direct_control_flow: bool,
+    is_mt: bool,
     fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
@@ -4712,6 +5086,7 @@ struct WasmEmitEnv<'a> {
 }
 
 struct EmitCtx<'a> {
+    is_mt: bool,
     fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
@@ -4795,6 +5170,7 @@ fn build_ssa_func_body(func: &SsaFunc, env: &WasmEmitEnv<'_>) -> Result<Vec<u8>,
     };
 
     let ctx = EmitCtx {
+        is_mt: env.is_mt,
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
         bigint_addrs: env.bigint_addrs,
@@ -5695,9 +6071,13 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(VALTYPE_I64);
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
-            b.push(0x28);
-            write_u32_leb(b, 2);
-            write_u32_leb(b, 0);
+            if ctx.is_mt {
+                push_atomic_load_i32(b, 0);
+            } else {
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
             b.push(0x41);
             write_i32_leb(b, 1);
             b.push(0x46);
@@ -5828,9 +6208,13 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0xA7);
             b.push(0x41);
             write_i32_leb(b, i32::MAX);
-            b.push(0x36);
-            write_u32_leb(b, 2);
-            write_u32_leb(b, 0);
+            if ctx.is_mt {
+                push_atomic_store_i32(b, 0);
+            } else {
+                b.push(0x36);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
         }
         SsaInst::Call { dst, func, args } => {
             let idx = ctx

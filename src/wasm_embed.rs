@@ -107,6 +107,73 @@ fn push_store_i64(b: &mut Vec<u8>, offset: u32) {
     write_u32_leb(b, offset);
 }
 
+pub(crate) fn push_atomic_load_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x10); // i32.atomic.load
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_store_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x17); // i32.atomic.store
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_rmw_add_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x1E); // i32.atomic.rmw.add
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_rmw_sub_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x25); // i32.atomic.rmw.sub
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_rmw_cmpxchg_i32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x48); // i32.atomic.rmw.cmpxchg
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_wait32(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x01); // memory.atomic.wait32
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn push_atomic_notify(b: &mut Vec<u8>, offset: u32) {
+    b.push(0xFE);
+    write_u32_leb(b, 0x00); // memory.atomic.notify
+    write_u32_leb(b, 2);
+    write_u32_leb(b, offset);
+}
+
+pub(crate) fn emit_wasm_spin_lock(b: &mut Vec<u8>, lock_addr: i32) {
+    b.push(0x03); // loop
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(b, lock_addr);
+    push_i32_const(b, 0);
+    push_i32_const(b, 1);
+    push_atomic_rmw_cmpxchg_i32(b, 0);
+    b.push(0x0D); // br_if 0 (if prev != 0, keep spinning)
+    write_u32_leb(b, 0);
+    b.push(0x0B); // end loop
+}
+
+pub(crate) fn emit_wasm_spin_unlock(b: &mut Vec<u8>, lock_addr: i32) {
+    push_i32_const(b, lock_addr);
+    push_i32_const(b, 0);
+    push_atomic_store_i32(b, 0);
+}
+
 /// Allocator checking fuel and heap upper bound before bumping `$heap_ptr` or calling `memory.grow`.
 pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Vec<u8> {
     // param 0: a (i64), param 1: b (i64) -> i64
@@ -553,6 +620,338 @@ pub(crate) fn build_rt_heap_in_use(gl_heap_in_use: u32) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 0);
     push_global_get(&mut b, gl_heap_in_use);
+    b.push(0x0B);
+    b
+}
+
+pub(crate) fn build_rt_heap_in_use_mt(mt_meta_base: i32) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_i32_const(&mut b, mt_meta_base + 12);
+    push_atomic_load_i32(&mut b, 0);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x0B);
+    b
+}
+
+/// Multi-threaded allocator using shared-memory atomic bump pointer and spinlock-guarded freelist.
+pub(crate) fn build_rt_alloc_mt(
+    metering_active: bool,
+    freelist_base: i32,
+    mt_meta_base: i32,
+    heap_init: i32,
+    track_heap_in_use: bool,
+) -> Vec<u8> {
+    // param 0: size (i32) -> ptr (i32)
+    // locals: 1: cur (i32), 2: next/zero_off (i32), 3: needed_pages (i32),
+    //         4: payload (i32), 5: bin_tag (i32), 6: slot_addr/chunk_size (i32), 7: cost (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 6);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+
+    // Clamp negative size to 0 and compute 8-byte aligned payload.
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, 0);
+    b.push(0x48); // i32.lt_s
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 0);
+    b.push(0x0B);
+
+    push_local_get(&mut b, 0);
+    push_i32_const(&mut b, 7);
+    b.push(0x6A);
+    push_i32_const(&mut b, -8);
+    b.push(0x71);
+    push_local_set(&mut b, 4);
+
+    if metering_active {
+        push_local_get(&mut b, 4);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+        push_i32_const(&mut b, 3);
+        b.push(0x76);
+        b.push(0xAD);
+        push_local_tee(&mut b, 7);
+        push_i64_const(&mut b, 1);
+        b.push(0x53);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i64_const(&mut b, 1);
+        push_local_set(&mut b, 7);
+        b.push(0x0B);
+
+        push_global_get(&mut b, GL_FUEL);
+        push_local_get(&mut b, 7);
+        b.push(0x53);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, ERR_STEP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+        b.push(0x00);
+        b.push(0x0B);
+
+        push_global_get(&mut b, GL_FUEL);
+        push_local_get(&mut b, 7);
+        b.push(0x7D);
+        push_global_set(&mut b, GL_FUEL);
+    }
+
+    // Map payload into one of 8 size classes or bin_tag = -1.
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    for (idx, &sz) in FREELIST_BIN_SIZES.iter().enumerate() {
+        push_local_get(&mut b, 4);
+        push_i32_const(&mut b, sz);
+        b.push(0x4D);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, idx as i32);
+        push_local_set(&mut b, 5);
+        push_i32_const(&mut b, sz);
+        push_local_set(&mut b, 4);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1);
+        b.push(0x0B);
+    }
+    push_i32_const(&mut b, -1);
+    push_local_set(&mut b, 5);
+    b.push(0x0B);
+
+    // Lazily initialize shared_heap_ptr at mt_meta_base + 0 to heap_init if 0.
+    push_i32_const(&mut b, mt_meta_base);
+    push_atomic_load_i32(&mut b, 0);
+    b.push(0x45); // i32.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, mt_meta_base);
+    push_i32_const(&mut b, 0);
+    push_i32_const(&mut b, heap_init);
+    push_atomic_rmw_cmpxchg_i32(&mut b, 0);
+    b.push(0x1A); // drop
+    b.push(0x0B);
+
+    // Try freelist pop under spinlock (mt_meta_base + 4) when bin_tag <u 8.
+    let lock_addr = mt_meta_base + 4;
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 8);
+    b.push(0x49);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    emit_wasm_spin_lock(&mut b, lock_addr);
+    push_i32_const(&mut b, freelist_base);
+    push_local_get(&mut b, 5);
+    push_i32_const(&mut b, 2);
+    b.push(0x74);
+    b.push(0x6A);
+    push_local_tee(&mut b, 6);
+    push_load_i32(&mut b, 0);
+    push_local_tee(&mut b, 1);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 6);
+    push_local_get(&mut b, 1);
+    push_load_i32(&mut b, 8);
+    push_store_i32(&mut b, 0);
+    emit_wasm_spin_unlock(&mut b, lock_addr);
+
+    // Zero-init popped block
+    push_i32_const(&mut b, 0);
+    push_local_set(&mut b, 2);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 4);
+    b.push(0x49);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    b.push(0x6A);
+    push_i64_const(&mut b, 0);
+    push_store_i64(&mut b, 0);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 8);
+    b.push(0x6A);
+    push_local_set(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    if track_heap_in_use {
+        push_i32_const(&mut b, mt_meta_base + 12);
+        push_local_get(&mut b, 4);
+        push_atomic_rmw_add_i32(&mut b, 0);
+        b.push(0x1A); // drop
+    }
+    push_local_get(&mut b, 1);
+    b.push(0x0F); // return
+    b.push(0x05); // else: empty freelist -> unlock
+    emit_wasm_spin_unlock(&mut b, lock_addr);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Bump allocation: chunk_size = payload + (8 or 16)
+    push_local_get(&mut b, 4);
+    if track_heap_in_use {
+        push_local_get(&mut b, 5);
+        push_i32_const(&mut b, 8);
+        b.push(0x49);
+        b.push(0x04);
+        b.push(VALTYPE_I32);
+        push_i32_const(&mut b, 8);
+        b.push(0x05);
+        push_i32_const(&mut b, 16);
+        b.push(0x0B);
+    } else {
+        push_i32_const(&mut b, 8);
+    }
+    b.push(0x6A);
+    push_local_set(&mut b, 6);
+
+    // cur = atomic_add(mt_meta_base + 0, chunk_size); next = cur + chunk_size
+    push_i32_const(&mut b, mt_meta_base);
+    push_local_get(&mut b, 6);
+    push_atomic_rmw_add_i32(&mut b, 0);
+    push_local_tee(&mut b, 1);
+    push_local_get(&mut b, 6);
+    b.push(0x6A);
+    push_local_set(&mut b, 2);
+
+    if metering_active {
+        push_global_get(&mut b, GL_HEAP_LIMIT);
+        push_i64_const(&mut b, 0);
+        b.push(0x55);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_local_get(&mut b, 2);
+        push_global_get(&mut b, GL_HEAP_BASE);
+        b.push(0x6B);
+        b.push(0xAD);
+        push_global_get(&mut b, GL_HEAP_LIMIT);
+        b.push(0x56);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, ERR_HEAP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+        b.push(0x00);
+        b.push(0x0B);
+        b.push(0x0B);
+    }
+
+    // needed_pages = (next + 65535) >> 16; grow under spinlock if needed
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 65535);
+    b.push(0x6A);
+    push_i32_const(&mut b, 16);
+    b.push(0x76);
+    push_local_tee(&mut b, 3);
+    b.push(0x3F);
+    b.push(0x00);
+    b.push(0x4B);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    emit_wasm_spin_lock(&mut b, lock_addr);
+    push_local_get(&mut b, 3);
+    b.push(0x3F);
+    b.push(0x00);
+    b.push(0x4B);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 3);
+    b.push(0x3F);
+    b.push(0x00);
+    b.push(0x6B);
+    b.push(0x40);
+    b.push(0x00);
+    push_i32_const(&mut b, -1);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    emit_wasm_spin_unlock(&mut b, lock_addr);
+    if metering_active {
+        push_i32_const(&mut b, ERR_HEAP_LIMIT);
+        push_global_set(&mut b, GL_ERROR);
+    }
+    b.push(0x00);
+    b.push(0x0B);
+    b.push(0x0B);
+    emit_wasm_spin_unlock(&mut b, lock_addr);
+    b.push(0x0B);
+
+    // Zero-init newly bumped payload [cur + 8 .. next]
+    push_i32_const(&mut b, 8);
+    push_local_set(&mut b, 2);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 2);
+    push_local_get(&mut b, 6);
+    b.push(0x49);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    b.push(0x6A);
+    push_i64_const(&mut b, 0);
+    push_store_i64(&mut b, 0);
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 8);
+    b.push(0x6A);
+    push_local_set(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Write prefix matching build_rt_alloc_impl and return payload pointer.
+    if track_heap_in_use {
+        push_i32_const(&mut b, mt_meta_base + 12);
+        push_local_get(&mut b, 4);
+        push_atomic_rmw_add_i32(&mut b, 0);
+        b.push(0x1A); // drop
+
+        push_local_get(&mut b, 5);
+        push_i32_const(&mut b, 8);
+        b.push(0x49); // i32.lt_u
+        b.push(0x04);
+        b.push(VALTYPE_I32);
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
+        push_local_get(&mut b, 5);
+        b.push(0xAD);
+        b.push(0x84);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+        b.push(0x05);
+        push_local_get(&mut b, 1);
+        push_local_get(&mut b, 4);
+        b.push(0xAD);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_FFFF_FFFF_u64 as i64);
+        push_store_i64(&mut b, 8);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 16);
+        b.push(0x6A);
+        b.push(0x0B);
+    } else {
+        push_local_get(&mut b, 1);
+        push_i64_const(&mut b, 0x4D49_4D4F_0000_0000_u64 as i64);
+        push_local_get(&mut b, 5);
+        b.push(0xAD);
+        b.push(0x84);
+        push_store_i64(&mut b, 0);
+        push_local_get(&mut b, 1);
+        push_i32_const(&mut b, 8);
+        b.push(0x6A);
+    }
     b.push(0x0B);
     b
 }

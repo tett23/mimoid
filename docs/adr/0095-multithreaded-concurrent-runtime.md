@@ -1,6 +1,6 @@
 # ADR 0095: Wasm 共有メモリおよびネイティブ向けの原子参照カウントとマルチスレッド並行ランタイム
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

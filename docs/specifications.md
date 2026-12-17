@@ -124,6 +124,18 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 インライン `DropReuse` 高速経路と 0 捕捉 `MakeClosure` の静的データ配置（ネイティブでは `immortal_vregs` 対象外を `.rodata` に、Wasm では静的データ領域に配置）はネイティブ 4 ターゲットと Wasm の双方に備え、AArch64 バックエンドでは比較分岐融合、フォールスルー省略、12 ビット即値演算展開、および `allocate_linear_scan_excluding` による即値吸収済み `ConstInt` レジスタ非物質化を行う（[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)）。
 AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-saved）へ、x86_64 は `R10` と `R11` および `RBX` と `R12`–`R15` へ仮想レジスタを割り当て、呼出しを跨ぐ区間や事後参照オペランドは callee-saved またはスピルスロットへ配置し、ブロック遷移および多引数転送は並列コピー解決で整合を保つ。
 
+## マルチスレッド並行ランタイム（[src/runtime.rs](../src/runtime.rs)）
+
+`CompileOptions::concurrency: ConcurrencyMode`（既定 `SingleThread`、`MultiThread` で有効化）により、単一スレッドの非原子高速経路とマルチスレッド向けの原子ランタイムを切り替える（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)）。
+`SingleThread` 既定設定、ならびに `MultiThread` モードにおいて [ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md) の解析で `is_local == true` または `guaranteed_unique == true` と確定した経路では原子 RMW 命令を発行しない。
+
+一方、`MultiThread` モードにおける一般ヒープセルの `Dup`、`Drop`、および `DropReuse` は、Wasm では `i32.atomic.rmw.cmpxchg`、AArch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg` による CAS ループで参照カウントを更新し、減算前に `rc == 1` を観測した唯一のスレッドのみが解放を実行する。
+`MakeImmortal` は Release ストア（Wasm `i32.atomic.store`、AArch64 `stlrw`）で `i32::MAX` を書き込み、CAS ループは `rc == i32::MAX` または `rc <= 0` を観測した時点で更新せず抜ける。
+遅延サンクは状態 `THUNK_STATE_UNFORCED`（`0`）、`THUNK_STATE_EVALUATING`（`1`、`THUNK_STATE_BLACKHOLE` と同値）、および `THUNK_STATE_EVALUATED`（`2`）と評価者スレッド識別子で管理し、CAS で評価権を獲得した単一スレッドのみが評価して結果を公開し、別スレッドは完了を待機（Wasm は `memory.atomic.wait32` と `memory.atomic.notify`、ネイティブは `yield` または `pause`）、同一スレッドの自己再入のみ `ERR_CYCLIC_THUNK` とする。
+
+また、Wasm の `MultiThread` モードではメモリ定義およびインポートを共有メモリ形式（フラグ `0x03` と `min_pages` および `max_pages`、インポート版は `emit_wasm_with_shared_memory_import`）へ切り替え、共有原子バンプポインタとスピンロック保護付きフリーリストを使用する。
+ホスト側の並列タスク実行基盤としては、`Cargo.toml` の `[dependencies]` を空のまま維持した [src/runtime.rs](../src/runtime.rs) の固定長 Chase-Lev 型 `WorkStealingDeque` と `WorkStealingPool` を提供する（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)）。
+
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
 `mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
