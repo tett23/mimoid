@@ -1,6 +1,6 @@
 # ADR 0099: ネイティブのライブラリ出力（.o と .a）から calloc と free の libc 依存を除く
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

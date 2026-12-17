@@ -763,6 +763,7 @@ pub struct RodataPool {
 
 pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
 pub(crate) const DATA_OFF_HEAP_CUR: usize = 8;
+pub(crate) const DATA_OFF_HEAP_END: usize = 16;
 pub(crate) const DATA_OFF_INITED: usize = 24;
 pub(crate) const DATA_OFF_FUEL: usize = 32;
 pub(crate) const DATA_OFF_DEPTH: usize = 40;
@@ -775,8 +776,13 @@ pub(crate) const DATA_OFF_HEAP_MIN: usize = 88;
 pub(crate) const DATA_OFF_HEAP_MAX: usize = 96;
 pub(crate) const DATA_OFF_EXC_ACTIVE: usize = 104;
 pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
-pub(crate) const NATIVE_DATA_SIZE: usize = 128;
+pub(crate) const DATA_OFF_ARENA_HEAD: usize = 120; // intrusive singly-linked list of 16 MiB bump arenas
+pub(crate) const DATA_OFF_FREELIST_BINS: usize = 128; // u64 x 8 bins: [16, 24, 32, 48, 64, 96, 128, 256]
+pub(crate) const NATIVE_DATA_SIZE: usize = 192;
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
+pub(crate) const NATIVE_ALLOC_COOKIE_MMAP: u64 = 0x4D49_4D4F_4D4D_4150; // "MIMOMMAP"
+pub(crate) const NATIVE_FREELIST_BIN_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
+pub(crate) const NATIVE_ARENA_BYTES: u64 = 16 * 1024 * 1024;
 
 pub(crate) const NATIVE_ERR_STEP_LIMIT: u64 = 1;
 pub(crate) const NATIVE_ERR_DEPTH_LIMIT: u64 = 2;
