@@ -187,7 +187,7 @@ pub fn link_frontend_modules(
     let mut func_idx: BTreeMap<String, usize> = BTreeMap::new();
 
     for m in modules {
-        m.validate()
+        m.validate_structural()
             .map_err(|msg| CompileError::classify_message(CompileErrorKind::Validation, msg))?;
         if m.schema_version == frontend_ir::MCORE_IR_SCHEMA_VERSION_V2 {
             schema_version = frontend_ir::MCORE_IR_SCHEMA_VERSION_V2;
