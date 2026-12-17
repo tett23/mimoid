@@ -1,6 +1,6 @@
 # ADR 0107: OCaml の `PrimitiveDecl` と Koka の `ExternDecl` の組込マップおよび安全スタブによる遅延エラー下ろし
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

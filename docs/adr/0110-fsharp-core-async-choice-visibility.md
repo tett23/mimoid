@@ -1,6 +1,6 @@
 # ADR 0110: FSharpCore の `Async` と `Builders` チャンクへの `Operators` 定義可視化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
