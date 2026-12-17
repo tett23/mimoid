@@ -213,6 +213,7 @@ pub struct CompileOptions {
     pub symbol_prefix: Option<String>,
     pub emit_ir_dumps: bool,
     pub enable_profiling: bool,
+    pub link_options: crate::native::linker::NativeLinkOptions,
 }
 
 impl Default for CompileOptions {
@@ -228,6 +229,7 @@ impl Default for CompileOptions {
             symbol_prefix: None,
             emit_ir_dumps: true,
             enable_profiling: false,
+            link_options: crate::native::linker::NativeLinkOptions::default(),
         }
     }
 }

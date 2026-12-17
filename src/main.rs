@@ -69,9 +69,25 @@ impl Drop for TempObjGuard {
     }
 }
 
+fn print_compile_help() -> ! {
+    println!(
+        "usage: mimoid compile <input|-> -o <out> [options]
+
+Linker options:
+  --linker <internal|mold>    Native linker backend (default: internal)
+  --link-input <path>         Additional .o, .a, .so, .dylib, or .tbd input (repeatable)
+  --gc-sections               Remove unreachable sections/subsections
+  --no-gc-sections            Keep all input sections
+  --icf <safe|none>           Identical code folding mode (default: none)
+  -L <dir>                    Add library search directory (repeatable)
+  -l <name>                   Link library by name (repeatable)"
+    );
+    process::exit(0);
+}
+
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [-L <dir>] [-l <name>] [--gc-sections|--no-gc-sections] [--icf <safe|none>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]"
     );
     process::exit(2);
 }
@@ -242,6 +258,7 @@ fn run_link(args: &[String]) {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => print_compile_help(),
             "-o" => {
                 i += 1;
                 output_path = Some(req_arg(args, i, "-o"));
@@ -434,6 +451,7 @@ fn run_compile(args: &[String]) {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--help" | "-h" => print_compile_help(),
             "-o" => {
                 i += 1;
                 output_path = Some(req_arg(args, i, "-o"));
@@ -494,6 +512,28 @@ fn run_compile(args: &[String]) {
                 i += 1;
                 link_inputs.push(req_arg(args, i, "--link-input"));
             }
+            "-L" => {
+                i += 1;
+                opts.link_options.library_paths.push(req_arg(args, i, "-L"));
+            }
+            "-l" => {
+                i += 1;
+                opts.link_options.libraries.push(req_arg(args, i, "-l"));
+            }
+            "--gc-sections" => opts.link_options.gc_sections = true,
+            "--no-gc-sections" => opts.link_options.gc_sections = false,
+            "--icf" => {
+                i += 1;
+                let spec = req_arg(args, i, "--icf");
+                opts.link_options.icf = match spec.as_str() {
+                    "safe" => mimoid::native::linker::IcfMode::Safe,
+                    "none" => mimoid::native::linker::IcfMode::None,
+                    _ => {
+                        eprintln!("mimoid: unsupported --icf mode '{spec}' (expected safe|none)");
+                        process::exit(2);
+                    }
+                };
+            }
             "--link-arg" => {
                 i += 1;
                 link_args.push(req_arg(args, i, "--link-arg"));
@@ -553,9 +593,12 @@ fn run_compile(args: &[String]) {
         process::exit(2);
     }
 
-    if linker_mode == LinkerMode::Internal && (!link_inputs.is_empty() || !link_args.is_empty()) {
-        eprintln!("mimoid: --link-input and --link-arg require --linker mold");
-        process::exit(2);
+    if linker_mode == LinkerMode::Internal {
+        if !link_args.is_empty() {
+            eprintln!("mimoid: --link-arg requires --linker mold");
+            process::exit(2);
+        }
+        opts.link_options.link_inputs = link_inputs.clone();
     }
 
     if linker_mode == LinkerMode::Mold {

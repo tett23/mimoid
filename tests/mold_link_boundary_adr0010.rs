@@ -721,10 +721,11 @@ fn adr0010_i5_cross_elf64_link_and_cli_rejection_boundaries() {
         ],
         &[],
     );
+    // ADR 0096: `--linker internal` now accepts `--link-input` and fails with exit code 1 when the input file is missing.
     assert_eq!(
         res_internal_input.status.code(),
-        Some(2),
-        "--linker internal with --link-input must exit 2"
+        Some(1),
+        "--linker internal with missing --link-input must exit 1"
     );
 
     let res_internal_arg = run_mimoid(

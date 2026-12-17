@@ -126,7 +126,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
-`mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
+`mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [-L <dir>] [-l <name>] [--gc-sections|--no-gc-sections] [--icf <safe|none>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)、[ADR 0096](adr/0096-full-featured-native-linker.md)）。
 `--dump-mcore` および `--dump-mssa` のいずれも指定されないとき、`mimoid compile` は `opts.emit_ir_dumps = false` で実行して不要な IR 文字列整形を省く（ライブラリ既定の `CompileOptions::default().emit_ir_dumps = true` は維持、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)）。
 `--profile` または `--profile-json` を指定した場合は、[src/profiler.rs](../src/profiler.rs) によってパス別所要マイクロ秒（非 WASI `wasm32` でも安全に `0` を返すガード付き）、IR サマリ `IrProfileSummary`、および Wasm セクションとネイティブシンボルカテゴリ別サイズ内訳を stderr へ出力する（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 
@@ -140,10 +140,11 @@ CLI は復号した項目の後で EOF を確認してから出力する。
 途中の EOF、不正な CBOR、末尾の余分なデータは終了コード 1 を返す。
 `--link-mcor` との併用や `emet-frontend` の無効時は終了コード 2 を返す（[ADR 0035](adr/0035-streaming-cbor-ast-input.md)）。
 
-既定の `--linker internal` では、外部リンカを使わずにコード出力を生成する。
+既定の `--linker internal` では、外部リンカを使わずに [src/native/linker/](../src/native/linker/mod.rs) の純粋 Rust リンカまたは単一オブジェクト直接出力でコード出力を生成する（[ADR 0096](adr/0096-full-featured-native-linker.md)）。
+`--linker internal` のまま `--link-input <path>`（`.o`、`.a`、`.so`、`.dylib`、`.tbd`）、`-L <dir>`、`-l <name>`、`--gc-sections`、`--no-gc-sections`、および `--icf <safe|none>` を指定でき、複数オブジェクト結合、静的アーカイブのオンデマンド解決、GOT/PLT/Chained Fixups/Code Signature の生成、到達不能セクション除去、およびセーフ ICF を行う。
 ネイティブ 4 ターゲットかつ `--emit auto` または `--emit exe` の出力には Unix 上で実行権限（`0o755`）を付与し、`--emit obj`、`--emit staticlib`、`--emit sharedlib`、および `wasm32-*` ターゲットには実行権限を付けない（[ADR 0017](adr/0017-tail-resumptive-unit-args-and-showcase-alignment.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 `--linker mold` を指定した場合は、一時 `.o` ファイル（`EmitKind::Obj`）を生成したうえで独立バイナリ `mimoid-link`（`linker/Cargo.toml`、`rui314/mold` 固定リビジョン利用）をサブプロセス起動してリンクする（[ADR 0010](adr/0010-mold-native-link-boundary.md)）。
-Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit staticlib`、および `--emit sharedlib` との併用、`--linker internal` と `--link-input` や `--link-arg` の併用、ならびに `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
+Wasm ホスト実行、`wasm32-*` ターゲット、`--emit obj`、`--emit staticlib`、および `--emit sharedlib` との併用、`--linker internal` と `--link-arg` の併用、ならびに `mimoid-link` 未検出時は無断フォールバックせず非ゼロ終了エラーを返す。
 
 コード生成とフロントエンド実行時の安全保証として、`--no-tail-call` 指定時も Wasm の `return_call` 出力を抑止しつつ自動トランポリン変換を発動させることでスタック安全性を維持する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
 また [src/wasm.rs](../src/wasm.rs)、[src/native/aarch64.rs](../src/native/aarch64.rs)、および [src/native/x86_64.rs](../src/native/x86_64.rs) は未定義関数の直接呼び出しと末尾呼び出しをコンパイルエラー（`unknown function '...'` または `unknown tail callee '...'`）として拒否する（[ADR 0024](adr/0024-native-callee-guard-and-six-language-sample-parity.md)）。

@@ -1,5 +1,6 @@
 pub mod aarch64;
 pub mod elf;
+pub mod linker;
 pub mod macho;
 pub mod x86_64;
 
@@ -1080,6 +1081,58 @@ pub fn emit_native_with_options(
     emit_native_with_options_profiled(program, opts, abi, false).map(|(bytes, _)| bytes)
 }
 
+fn should_use_full_linker(opts: &CompileOptions) -> bool {
+    let l = &opts.link_options;
+    matches!(
+        opts.emit,
+        EmitKind::Auto | EmitKind::Exe | EmitKind::SharedLib
+    ) && (!l.link_inputs.is_empty()
+        || !l.library_paths.is_empty()
+        || !l.libraries.is_empty()
+        || l.gc_sections
+        || l.icf != linker::IcfMode::None)
+}
+
+fn link_object_with_options(
+    obj: NativeObject,
+    format: linker::LinkTargetFormat,
+    opts: &CompileOptions,
+) -> Result<Vec<u8>, LowerError> {
+    let mut inputs = Vec::with_capacity(1 + opts.link_options.link_inputs.len());
+    inputs.push(linker::LinkInput::InMemory(obj));
+    for path in &opts.link_options.link_inputs {
+        let data = std::fs::read(path)
+            .map_err(|e| LowerError::new(format!("failed to read link input '{path}': {e}")))?;
+        inputs.push(linker::LinkInput::Bytes {
+            name: path.clone(),
+            data,
+        });
+    }
+    let output_kind = if opts.emit == EmitKind::SharedLib {
+        linker::LinkOutputKind::SharedLibrary
+    } else if !opts.link_options.libraries.is_empty() {
+        linker::LinkOutputKind::DynamicExecutable
+    } else {
+        linker::LinkOutputKind::StaticExecutable
+    };
+    let entry_symbol = if format == linker::LinkTargetFormat::MachoArm64 {
+        "_main".to_owned()
+    } else {
+        "_start".to_owned()
+    };
+    let cfg = linker::LinkConfig {
+        format,
+        output_kind,
+        entry_symbol,
+        gc_sections: opts.link_options.gc_sections,
+        icf: opts.link_options.icf,
+        library_paths: opts.link_options.library_paths.clone(),
+        libraries: opts.link_options.libraries.clone(),
+        syslibroot: opts.link_options.syslibroot.clone(),
+    };
+    linker::link(&inputs, &cfg).map_err(|e| LowerError::new(e.to_string()))
+}
+
 /// Emits native code and, when `collect_profile` is `true`, returns [`NativeArtifactProfile`].
 pub fn emit_native_with_options_profiled(
     program: &SsaProgram,
@@ -1090,6 +1143,7 @@ pub fn emit_native_with_options_profiled(
     let target = opts.target;
     let emit = opts.emit;
     let as_exe = matches!(emit, EmitKind::Auto | EmitKind::Exe);
+    let use_full = should_use_full_linker(opts);
     match target {
         TargetTriple::Aarch64AppleDarwin => {
             let obj = aarch64::emit_aarch64_program_with_options(
@@ -1099,14 +1153,18 @@ pub fn emit_native_with_options_profiled(
                 as_exe,
             )?;
             let prof = collect_profile.then(|| profile_native_object(&obj, target));
-            let bytes = match emit {
-                EmitKind::Auto | EmitKind::Exe => macho::emit_macho_exe(&obj),
-                EmitKind::Obj => macho::emit_macho_obj(&obj),
-                EmitKind::StaticLib => {
-                    let o = macho::emit_macho_obj(&obj);
-                    build_ar_archive(&o, &obj, true)
+            let bytes = if use_full {
+                link_object_with_options(obj, linker::LinkTargetFormat::MachoArm64, opts)?
+            } else {
+                match emit {
+                    EmitKind::Auto | EmitKind::Exe => macho::emit_macho_exe(&obj),
+                    EmitKind::Obj => macho::emit_macho_obj(&obj),
+                    EmitKind::StaticLib => {
+                        let o = macho::emit_macho_obj(&obj);
+                        build_ar_archive(&o, &obj, true)
+                    }
+                    EmitKind::SharedLib => macho::emit_macho_dylib(&obj),
                 }
-                EmitKind::SharedLib => macho::emit_macho_dylib(&obj),
             };
             Ok((bytes, prof))
         }
@@ -1118,20 +1176,27 @@ pub fn emit_native_with_options_profiled(
                 as_exe || emit == EmitKind::SharedLib,
             )?;
             let prof = collect_profile.then(|| profile_native_object(&obj, target));
-            let bytes = match emit {
-                EmitKind::Auto | EmitKind::Exe => {
-                    elf::emit_elf_exe(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
-                }
-                EmitKind::Obj => {
-                    elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
-                }
-                EmitKind::StaticLib => {
-                    let o =
-                        elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu);
-                    build_ar_archive(&o, &obj, false)
-                }
-                EmitKind::SharedLib => {
-                    elf::emit_elf_dylib(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+            let bytes = if use_full {
+                link_object_with_options(obj, linker::LinkTargetFormat::Elf64Aarch64, opts)?
+            } else {
+                match emit {
+                    EmitKind::Auto | EmitKind::Exe => {
+                        elf::emit_elf_exe(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                    }
+                    EmitKind::Obj => {
+                        elf::emit_elf_obj(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                    }
+                    EmitKind::StaticLib => {
+                        let o = elf::emit_elf_obj(
+                            &obj,
+                            elf::ElfMachine::Aarch64,
+                            NativeOsKind::LinuxGnu,
+                        );
+                        build_ar_archive(&o, &obj, false)
+                    }
+                    EmitKind::SharedLib => {
+                        elf::emit_elf_dylib(&obj, elf::ElfMachine::Aarch64, NativeOsKind::LinuxGnu)
+                    }
                 }
             };
             Ok((bytes, prof))
@@ -1149,16 +1214,20 @@ pub fn emit_native_with_options_profiled(
                 as_exe || emit == EmitKind::SharedLib,
             )?;
             let prof = collect_profile.then(|| profile_native_object(&obj, target));
-            let bytes = match emit {
-                EmitKind::Auto | EmitKind::Exe => {
-                    elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os)
+            let bytes = if use_full {
+                link_object_with_options(obj, linker::LinkTargetFormat::Elf64X86_64, opts)?
+            } else {
+                match emit {
+                    EmitKind::Auto | EmitKind::Exe => {
+                        elf::emit_elf_exe(&obj, elf::ElfMachine::X86_64, os)
+                    }
+                    EmitKind::Obj => elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os),
+                    EmitKind::StaticLib => {
+                        let o = elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os);
+                        build_ar_archive(&o, &obj, false)
+                    }
+                    EmitKind::SharedLib => elf::emit_elf_dylib(&obj, elf::ElfMachine::X86_64, os),
                 }
-                EmitKind::Obj => elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os),
-                EmitKind::StaticLib => {
-                    let o = elf::emit_elf_obj(&obj, elf::ElfMachine::X86_64, os);
-                    build_ar_archive(&o, &obj, false)
-                }
-                EmitKind::SharedLib => elf::emit_elf_dylib(&obj, elf::ElfMachine::X86_64, os),
             };
             Ok((bytes, prof))
         }
