@@ -13,6 +13,7 @@ pub mod mcore;
 pub mod mssa;
 pub mod native;
 pub mod profiler;
+pub mod runtime;
 pub mod sym;
 pub mod wasm;
 pub(crate) mod wasm_embed;
@@ -29,6 +30,7 @@ pub use frontend_ir::{
     FrontendHostEffect,
 };
 pub use mcore::{OptimizationStats, PrimOp, Purity};
+pub use mssa::ConcurrencyMode;
 pub use native::{NativeCodeMetrics, measure_aarch64_text_metrics};
 pub use profiler::{
     ArtifactSizeBreakdown, CompileProfile, IrCategoryStats, IrProfileSummary,
@@ -215,6 +217,7 @@ pub struct CompileOptions {
     pub enable_profiling: bool,
     pub link_options: crate::native::linker::NativeLinkOptions,
     pub enable_simd: bool,
+    pub concurrency: ConcurrencyMode,
 }
 
 impl Default for CompileOptions {
@@ -232,6 +235,7 @@ impl Default for CompileOptions {
             enable_profiling: false,
             link_options: crate::native::linker::NativeLinkOptions::default(),
             enable_simd: true,
+            concurrency: ConcurrencyMode::SingleThread,
         }
     }
 }
