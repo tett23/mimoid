@@ -1,5 +1,5 @@
 #!/bin/sh
-# Fetch and cache external language standard libraries (Koka, OCaml) without committing them (ADR 0087).
+# Fetch and cache external language standard libraries (Koka, OCaml, Emet) without committing them (ADR 0087, ADR 0112).
 set -eu
 
 KOKA_REPO="koka-lang/koka"
@@ -7,6 +7,9 @@ KOKA_REV="6ae33558b7e2d92d7f2799b02a5c0f6daa84f616"
 
 OCAML_REPO="ocaml/ocaml"
 OCAML_REV="c7b6787eb4c2b4a89e2c190e7ffdfa25082d1a6d"
+
+EMET_REPO="tett23/emet"
+EMET_REV="8df6521ce41642405f58c0b283e2ea4774ae4651"
 
 script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
@@ -255,7 +258,52 @@ fetch_ocaml() {
   echo "Fetched ocaml stdlib ($OCAML_REV) into $lib_dir"
 }
 
-targets="koka ocaml"
+fetch_emet() {
+  lib_dir="$repo_root/languages/emet/lib"
+  stamp="$lib_dir/.fetched-rev"
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$EMET_REV" ] && [ -d "$lib_dir/stdlib" ] && [ -f "$lib_dir/Cargo.toml" ] && [ -f "$lib_dir/LICENSE" ]; then
+    echo "emet stdlib $EMET_REV already present at $lib_dir"
+    return 0
+  fi
+
+  work=$(mktemp -d "${TMPDIR:-/tmp}/fetch-emet-lib.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
+  mkdir -p "$work/src" "$lib_dir"
+
+  fetch_commit_tree "$EMET_REPO" "$EMET_REV" "$work/src" \
+    LICENSE \
+    Cargo.toml \
+    Cargo.lock \
+    build.rs \
+    src \
+    grammar \
+    stdlib
+
+  rm -rf \
+    "$lib_dir/stdlib" \
+    "$lib_dir/src" \
+    "$lib_dir/grammar" \
+    "$lib_dir/Cargo.toml" \
+    "$lib_dir/Cargo.lock" \
+    "$lib_dir/build.rs" \
+    "$lib_dir/LICENSE" \
+    "$stamp"
+
+  cp "$work/src/LICENSE" "$lib_dir/LICENSE"
+  cp "$work/src/Cargo.toml" "$lib_dir/Cargo.toml"
+  cp "$work/src/Cargo.lock" "$lib_dir/Cargo.lock"
+  cp "$work/src/build.rs" "$lib_dir/build.rs"
+  cp -R "$work/src/src" "$lib_dir/src"
+  cp -R "$work/src/grammar" "$lib_dir/grammar"
+  cp -R "$work/src/stdlib" "$lib_dir/stdlib"
+  printf '%s\n' "$EMET_REV" > "$stamp"
+
+  rm -rf "$work"
+  trap - EXIT
+  echo "Fetched emet stdlib ($EMET_REV) into $lib_dir"
+}
+
+targets="koka ocaml emet"
 if [ "$#" -gt 0 ]; then
   targets="$*"
 fi
@@ -264,6 +312,7 @@ for target in $targets; do
   case "$target" in
     koka) fetch_koka ;;
     ocaml) fetch_ocaml ;;
+    emet) fetch_emet ;;
     common|haskell|scala3|fsharp|idris2) ;;
     *)
       echo "error: unknown language target '$target'" >&2

@@ -8,6 +8,15 @@ languages/koka/lib/.fetched-rev
 languages/ocaml/lib/stdlib/
 languages/ocaml/lib/LICENSE
 languages/ocaml/lib/.fetched-rev
+languages/emet/lib/stdlib/
+languages/emet/lib/src/
+languages/emet/lib/grammar/
+languages/emet/lib/Cargo.toml
+languages/emet/lib/Cargo.lock
+languages/emet/lib/build.rs
+languages/emet/lib/LICENSE
+languages/emet/lib/.fetched-rev
+languages/emet/lib/target/
 languages/*/.official-tests/
 fuzz/target/
 fuzz/artifacts/

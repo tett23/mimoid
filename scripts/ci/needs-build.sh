@@ -34,6 +34,7 @@ need_ocaml=false
 need_fsharp=false
 need_koka=false
 need_idris2=false
+need_emet=false
 
 mark_all_languages() {
   need_common=true
@@ -43,6 +44,7 @@ mark_all_languages() {
   need_fsharp=true
   need_koka=true
   need_idris2=true
+  need_emet=true
 }
 
 while IFS= read -r path || [ -n "$path" ]; do
@@ -80,6 +82,9 @@ while IFS= read -r path || [ -n "$path" ]; do
     languages/idris2/?*)
       need_idris2=true
       ;;
+    languages/emet/?*)
+      need_emet=true
+      ;;
     scripts/fetch-libpeghs.sh | scripts/build-languages.sh | scripts/fetch-lang-tests.sh | scripts/run-official-tests.sh)
       mark_all_languages
       ;;
@@ -100,7 +105,7 @@ fi
 
 if [ "$mode" = "languages" ]; then
   out=""
-  for lang in common haskell scala3 ocaml fsharp koka idris2; do
+  for lang in common haskell scala3 ocaml fsharp koka idris2 emet; do
     eval "flag=\$need_$lang"
     if [ "$flag" = "true" ]; then
       if [ -z "$out" ]; then

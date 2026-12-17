@@ -57,7 +57,7 @@ jobs:
             languages=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --languages)
           else
             build=true
-            languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2"]'
+            languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]'
           fi
           if [[ "$languages" == "[]" ]]; then
             has_languages=false
@@ -206,8 +206,23 @@ jobs:
             languages/ocaml/lib/LICENSE
             languages/ocaml/lib/.fetched-rev
           key: ${{ runner.os }}-ocaml-lib-5.5.2
+      - name: Cache Emet stdlib
+        id: cache-emet-lib
+        if: matrix.lang == 'emet'
+        uses: actions/cache@v4
+        with:
+          path: |
+            languages/emet/lib/stdlib
+            languages/emet/lib/src
+            languages/emet/lib/grammar
+            languages/emet/lib/Cargo.toml
+            languages/emet/lib/Cargo.lock
+            languages/emet/lib/build.rs
+            languages/emet/lib/LICENSE
+            languages/emet/lib/.fetched-rev
+          key: ${{ runner.os }}-emet-lib-8df6521
       - name: Fetch language stdlib
-        if: (matrix.lang == 'koka' && steps.cache-koka-lib.outputs.cache-hit != 'true') || (matrix.lang == 'ocaml' && steps.cache-ocaml-lib.outputs.cache-hit != 'true')
+        if: (matrix.lang == 'koka' && steps.cache-koka-lib.outputs.cache-hit != 'true') || (matrix.lang == 'ocaml' && steps.cache-ocaml-lib.outputs.cache-hit != 'true') || (matrix.lang == 'emet' && steps.cache-emet-lib.outputs.cache-hit != 'true')
         run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
       - name: Check language formatting and Clippy
         if: matrix.os == 'ubuntu-latest'
@@ -226,7 +241,7 @@ jobs:
             cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
       - name: Resolve pinned official test revision
         id: official-tests-rev
-        if: matrix.lang != 'common'
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
         shell: bash
         run: |
           upper=$(printf '%s' "${{ matrix.lang }}" | tr '[:lower:]' '[:upper:]')
@@ -234,16 +249,16 @@ jobs:
           echo "rev=$rev" >> "$GITHUB_OUTPUT"
       - name: Cache official test suite
         id: cache-official-tests
-        if: matrix.lang != 'common'
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
         uses: actions/cache@v4
         with:
           path: languages/${{ matrix.lang }}/.official-tests
           key: ${{ runner.os }}-${{ matrix.lang }}-official-tests-${{ steps.official-tests-rev.outputs.rev }}
       - name: Fetch official test suite
-        if: matrix.lang != 'common' && steps.cache-official-tests.outputs.cache-hit != 'true'
+        if: matrix.lang != 'common' && matrix.lang != 'emet' && steps.cache-official-tests.outputs.cache-hit != 'true'
         run: sh scripts/fetch-lang-tests.sh "${{ matrix.lang }}"
       - name: Run official smoke tests
-        if: matrix.lang != 'common'
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
         shell: bash
         run: |
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/5c9e704" CARGO_INCREMENTAL=0 \
