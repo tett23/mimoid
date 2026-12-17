@@ -156,13 +156,13 @@ languages/haskell/src/lower.rs
 "
 check_needs_build "ADR 0025 I3: languages/common skips root rust build" "false" "languages/common/src/ir.rs
 "
-check_needs_languages "ADR 0025 I3: languages/common selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "languages/common/src/ir.rs
+check_needs_languages "ADR 0025 I3: languages/common selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "languages/common/src/ir.rs
 "
 check_needs_build "ADR 0025 I3: fetch-libpeghs skips root rust build" "false" "scripts/fetch-libpeghs.sh
 "
-check_needs_languages "ADR 0025 I3: fetch-libpeghs selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/fetch-libpeghs.sh
+check_needs_languages "ADR 0025 I3: fetch-libpeghs selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/fetch-libpeghs.sh
 "
-check_needs_languages "ADR 0025 I4: empty input selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' ""
+check_needs_languages "ADR 0025 I4: empty input selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' ""
 check_needs_languages "ADR 0025 I4: root src change yields empty languages" "[]" "src/lib.rs
 "
 check_needs_build "ADR 0025 I2, I4: mixed root src and single lang triggers root build" "true" "src/native/aarch64.rs
@@ -196,11 +196,21 @@ check_needs_languages "ADR 0097 I4: official-tests.tsv selects only ocaml" '["oc
 "
 check_needs_build "ADR 0097 I4: fetch-lang-tests.sh skips root rust build" "false" "scripts/fetch-lang-tests.sh
 "
-check_needs_languages "ADR 0097 I4: fetch-lang-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/fetch-lang-tests.sh
+check_needs_languages "ADR 0097 I4: fetch-lang-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/fetch-lang-tests.sh
 "
 check_needs_build "ADR 0097 I4: run-official-tests.sh skips root rust build" "false" "scripts/run-official-tests.sh
 "
-check_needs_languages "ADR 0097 I4: run-official-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2"]' "scripts/run-official-tests.sh
+check_needs_languages "ADR 0097 I4: run-official-tests.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/run-official-tests.sh
 "
 check_needs_languages "ADR 0097 I4: docs only yields empty languages" "[]" "docs/adr/0097-six-language-official-test-integration.md
+"
+
+# ADR 0112 I5: languages/emet CI filtering
+check_needs_build "ADR 0112 I5: languages/emet code skips root rust build" "false" "languages/emet/src/lib.rs
+"
+check_needs_languages "ADR 0112 I5: languages/emet code selects only emet" '["emet"]' "languages/emet/src/lib.rs
+"
+check_needs_build "ADR 0112 I5: languages/emet docs skips root rust build" "false" "languages/emet/README.md
+"
+check_needs_languages "ADR 0112 I5: languages/emet docs returns empty languages" "[]" "languages/emet/README.md
 "

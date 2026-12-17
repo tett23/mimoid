@@ -8,7 +8,7 @@ repo_root=$(CDPATH='' cd -- "$script_dir/.." && pwd)
 sh "$script_dir/fetch-libpeghs.sh"
 libpeghs_dir=${LIBPEGHS_DIR:-"${LIBPEGHS_CACHE_DIR:-$repo_root/languages/.libpeghs/5c9e704}"}
 
-langs="haskell scala3 ocaml fsharp koka idris2"
+langs="haskell scala3 ocaml fsharp koka idris2 emet"
 if [ "$#" -gt 0 ]; then
   langs="$*"
 fi
