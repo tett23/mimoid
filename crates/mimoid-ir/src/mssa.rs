@@ -603,7 +603,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         infer_vreg_types(&mut program, stats);
         insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
     });
-    insert_pub_bytes_param_rc(&mut program, stats);
+    insert_perceus_rc(&mut program, stats);
     debug_assert!(
         verify_uniform_representation(&program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
@@ -821,11 +821,53 @@ fn lower_func(
 }
 
 fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
-    blocks.iter().any(|b| {
-        b.insts
-            .iter()
-            .any(|i| matches!(i, SsaInst::DropReuse { src, .. } if *src == reg))
-    })
+    let mut visited = BTreeSet::new();
+    let mut worklist = vec![reg];
+    while let Some(v) = worklist.pop() {
+        if !visited.insert(v) {
+            continue;
+        }
+        for b in blocks {
+            for inst in &b.insts {
+                match inst {
+                    SsaInst::DropReuse { src, .. } if *src == v => return true,
+                    SsaInst::AllocReuse {
+                        token,
+                        guaranteed_unique: true,
+                        ..
+                    } if *token == v => return true,
+                    SsaInst::Copy { dst, src } if *src == v => worklist.push(*dst),
+                    _ => {}
+                }
+            }
+            let mut forward = |target: BlockId, args: &[VReg]| {
+                if let Some(tb) = blocks.get(target) {
+                    for (idx, &a) in args.iter().enumerate() {
+                        if a == v
+                            && let Some(&param) = tb.params.get(idx)
+                        {
+                            worklist.push(param);
+                        }
+                    }
+                }
+            };
+            match &b.term {
+                SsaTerm::Br { target, args } => forward(*target, args),
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    forward(*then_target, then_args);
+                    forward(*else_target, else_args);
+                }
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 fn core_expr_has_exceptions(expr: &CoreExpr) -> bool {
@@ -4683,6 +4725,12 @@ pub fn lower_trampolines(
         })
     });
 
+    let all_borrowed: Vec<BTreeSet<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| f.borrowed_params.clone())
+        .collect();
+
     for f in &mut program.funcs {
         let is_participant = fn_syms
             .get(&f.name)
@@ -4724,6 +4772,12 @@ pub fn lower_trampolines(
             Purity::PartialPure
         };
 
+        let borrowed_vregs: BTreeSet<VReg> = f
+            .borrowed_params
+            .iter()
+            .filter_map(|&pi| f.params.get(pi).copied())
+            .collect();
+
         for bb in &mut step.blocks {
             match std::mem::replace(&mut bb.term, SsaTerm::Trap) {
                 SsaTerm::Return { val } => {
@@ -4753,6 +4807,32 @@ pub fn lower_trampolines(
                     if let Some(cid) = fn_syms.get(&callee)
                         && participants.contains(cid.as_usize())
                     {
+                        let callee_borrowed = &all_borrowed[cid.as_usize()];
+                        let any_owned_arg: BTreeSet<VReg> = args
+                            .iter()
+                            .enumerate()
+                            .filter(|(idx, _)| !callee_borrowed.contains(idx))
+                            .map(|(_, &a)| a)
+                            .collect();
+                        let mut seen_in_cap = BTreeSet::new();
+                        for (idx, &a) in args.iter().enumerate() {
+                            let need_dup = if !callee_borrowed.contains(&idx) {
+                                true
+                            } else {
+                                borrowed_vregs.contains(&a)
+                                    || any_owned_arg.contains(&a)
+                                    || !seen_in_cap.insert(a)
+                            };
+                            if need_dup
+                                && step
+                                    .vreg_types
+                                    .get(a)
+                                    .copied()
+                                    .is_none_or(ValType::may_be_heap_ptr)
+                            {
+                                bb.insts.push(SsaInst::Dup { src: a });
+                            }
+                        }
                         let more = step.num_vregs;
                         step.num_vregs += 1;
                         bb.insts.push(SsaInst::MakeBounceClosure {
@@ -4809,6 +4889,18 @@ pub fn lower_trampolines(
                         let mut captures = Vec::with_capacity(1 + arity);
                         captures.push(closure);
                         captures.extend(args);
+                        let mut seen_in_cap = BTreeSet::new();
+                        for &c in &captures {
+                            if (borrowed_vregs.contains(&c) || !seen_in_cap.insert(c))
+                                && step
+                                    .vreg_types
+                                    .get(c)
+                                    .copied()
+                                    .is_none_or(ValType::may_be_heap_ptr)
+                            {
+                                bb.insts.push(SsaInst::Dup { src: c });
+                            }
+                        }
                         let more = step.num_vregs;
                         step.num_vregs += 1;
                         bb.insts.push(SsaInst::MakeBounceClosure {
@@ -5140,10 +5232,9 @@ pub fn lower_trampolines(
         let bb3 = SsaBlock {
             id: 3,
             params: Vec::new(),
-            insts: vec![SsaInst::Drop { src: 0 }],
+            insts: Vec::new(),
             term: SsaTerm::Return { val: step_res },
         };
-        stats.rc_drops_emitted += 1;
 
         let bb4 = SsaBlock {
             id: 4,
@@ -5167,7 +5258,7 @@ pub fn lower_trampolines(
             name: format!("__tramp_apply_step_{arity}"),
             is_pub: false,
             params,
-            borrowed_params: BTreeSet::new(),
+            borrowed_params: (0..arity).collect(),
             unique_params: BTreeSet::new(),
             returns_bounce: true,
             step_func: None,
@@ -6606,7 +6697,7 @@ fn build_closure_wrapper(
         name: wrap_name,
         is_pub: false,
         params,
-        borrowed_params: BTreeSet::new(),
+        borrowed_params: (0..arity).collect(),
         unique_params: BTreeSet::new(),
         returns_bounce: false,
         step_func: None,
@@ -7524,39 +7615,627 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
     Ok(())
 }
 
-fn collect_vreg_aliases(func: &SsaFunc, root: VReg) -> BTreeSet<VReg> {
-    let mut set = BTreeSet::new();
-    set.insert(root);
-    loop {
-        let mut changed = false;
+fn is_rc_managed_type(ty: ValType) -> bool {
+    matches!(
+        ty,
+        ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque | ValType::Unknown
+    )
+}
+
+fn collect_immortal_vregs(func: &SsaFunc) -> BTreeSet<VReg> {
+    let mut immortal = BTreeSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::MakeImmortal { obj } => {
+                    immortal.insert(*obj);
+                }
+                SsaInst::BoxInt { dst, .. } => {
+                    immortal.insert(*dst);
+                }
+                SsaInst::UnboxInt { src, .. } | SsaInst::DecodeBits { src, .. } => {
+                    immortal.insert(*src);
+                }
+                _ => {}
+            }
+        }
+    }
+    if immortal.is_empty() {
+        return immortal;
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
         for bb in &func.blocks {
             for inst in &bb.insts {
-                match inst {
-                    SsaInst::Copy { dst, src } if set.contains(src) => {
-                        changed |= set.insert(*dst);
-                    }
-                    SsaInst::Select {
-                        dst,
-                        then_val,
-                        else_val,
-                        ..
-                    } if set.contains(then_val) || set.contains(else_val) => {
-                        changed |= set.insert(*dst);
-                    }
-                    _ => {}
+                if let SsaInst::Copy { dst, src } = inst
+                    && immortal.contains(src)
+                    && immortal.insert(*dst)
+                {
+                    changed = true;
                 }
             }
-            let mut mark_edge = |target: BlockId, args: &[VReg]| {
-                if let Some(tbb) = func.blocks.get(target) {
-                    for (&p, &a) in tbb.params.iter().zip(args.iter()) {
-                        if set.contains(&a) {
-                            changed |= set.insert(p);
+        }
+    }
+    immortal
+}
+
+fn compute_reused_in_subtree(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
+    let n = func.blocks.len();
+    let mut out = vec![BTreeSet::new(); n];
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::DropReuse { src, .. } => {
+                    out[bi].insert(*src);
+                }
+                SsaInst::AllocReuse {
+                    token,
+                    guaranteed_unique: true,
+                    ..
+                } => {
+                    out[bi].insert(*token);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bi in (0..n).rev() {
+            for succ in term_targets(&func.blocks[bi].term) {
+                if let Some(s_set) = out.get(succ).cloned() {
+                    let prev_len = out[bi].len();
+                    out[bi].extend(s_set);
+                    if out[bi].len() > prev_len {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Expands `TailCall` to a non-pub callee that borrows any RC-managed owned argument,
+/// and `TailApplyClosure` with RC-managed inputs, into non-tail calls + `Return` so
+/// the caller can drop the owned values after the call completes.
+fn is_trampoline_candidate_func(func: &SsaFunc) -> bool {
+    func.name.ends_with("__cps")
+        || func.name.starts_with("__tramp_k_")
+        || func
+            .blocks
+            .iter()
+            .any(|bb| matches!(bb.term, SsaTerm::TailApplyClosure { .. }))
+}
+
+fn expand_non_transferring_tail_calls(
+    func: &mut SsaFunc,
+    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
+    pub_fns: &BTreeSet<String>,
+    trampoline_candidates: &BTreeSet<String>,
+    tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
+    immortal: &BTreeSet<VReg>,
+) {
+    if trampoline_candidates.contains(func.name.as_str()) {
+        return;
+    }
+    let reaches_caller = |callee: &str| -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![callee.to_owned()];
+        while let Some(cur) = stack.pop() {
+            if cur == func.name {
+                return true;
+            }
+            if visited.insert(cur.clone())
+                && let Some(nexts) = tail_call_graph.get(&cur)
+            {
+                for n in nexts {
+                    stack.push(n.clone());
+                }
+            }
+        }
+        false
+    };
+    let borrowed_params_vregs: BTreeSet<VReg> = func
+        .borrowed_params
+        .iter()
+        .filter_map(|&pi| func.params.get(pi).copied())
+        .collect();
+    let mut next_vreg = func.num_vregs;
+    let mut new_vreg_types = std::mem::take(&mut func.vreg_types);
+    for bb in &mut func.blocks {
+        let should_expand = match &bb.term {
+            SsaTerm::TailCall { func: callee, args } => {
+                let callee_pub = pub_fns.contains(callee.as_str());
+                if callee_pub
+                    || callee == &func.name
+                    || trampoline_candidates.contains(callee.as_str())
+                    || reaches_caller(callee)
+                {
+                    false
+                } else if let Some(c_borrowed) = func_borrowed.get(callee.as_str()) {
+                    args.iter().enumerate().any(|(idx, &a)| {
+                        c_borrowed.contains(&idx)
+                            && new_vreg_types
+                                .get(a)
+                                .copied()
+                                .is_some_and(is_rc_managed_type)
+                            && !immortal.contains(&a)
+                            && !borrowed_params_vregs.contains(&a)
+                    })
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !should_expand {
+            continue;
+        }
+        let dst = next_vreg;
+        next_vreg += 1;
+        new_vreg_types.push(func.ret_type);
+        let term = std::mem::replace(&mut bb.term, SsaTerm::Return { val: dst });
+        if let SsaTerm::TailCall { func: callee, args } = term {
+            bb.insts.push(SsaInst::Call {
+                dst,
+                func: callee,
+                args,
+            });
+        }
+    }
+    func.num_vregs = next_vreg;
+    func.vreg_types = new_vreg_types;
+}
+
+fn perceus_inst_consuming_args(
+    inst: &SsaInst,
+    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
+) -> Vec<VReg> {
+    match inst {
+        SsaInst::AllocCon { fields, .. }
+        | SsaInst::MakeClosure {
+            captures: fields, ..
+        }
+        | SsaInst::MakeBounceClosure {
+            captures: fields, ..
+        } => fields.clone(),
+        SsaInst::AllocReuse { token, fields, .. } => {
+            let mut out = fields.clone();
+            out.push(*token);
+            out
+        }
+        SsaInst::DropReuse { src, .. } => vec![*src],
+        SsaInst::StoreField { val, .. } => vec![*val],
+        SsaInst::UnOp {
+            op: PrimOp::RefNew,
+            arg,
+            ..
+        } => vec![*arg],
+        SsaInst::BinOp {
+            op: PrimOp::RefSet,
+            rhs,
+            ..
+        } => vec![*rhs],
+        SsaInst::TriOp {
+            op: PrimOp::ArraySet,
+            arg2,
+            ..
+        } => vec![*arg2],
+        SsaInst::AllocThunk { closure, .. } => vec![*closure],
+        SsaInst::ExcThrow { val } => vec![*val],
+        SsaInst::Call { func, args, .. } => {
+            if let Some(borrowed) = func_borrowed.get(func.as_str()) {
+                args.iter()
+                    .enumerate()
+                    .filter(|(idx, _)| !borrowed.contains(idx))
+                    .map(|(_, &a)| a)
+                    .collect()
+            } else {
+                args.clone()
+            }
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn insert_perceus_rc_in_func(
+    func: &mut SsaFunc,
+    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
+    pub_fns: &BTreeSet<String>,
+    trampoline_candidates: &BTreeSet<String>,
+    tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
+    stats: &mut OptimizationStats,
+) {
+    let immortal = collect_immortal_vregs(func);
+    expand_non_transferring_tail_calls(
+        func,
+        func_borrowed,
+        pub_fns,
+        trampoline_candidates,
+        tail_call_graph,
+        &immortal,
+    );
+
+    let borrowed_vregs: BTreeSet<VReg> = func
+        .borrowed_params
+        .iter()
+        .filter_map(|&pi| func.params.get(pi).copied())
+        .collect();
+    let entry_owned_params: Vec<VReg> = func
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(pi, _)| !func.borrowed_params.contains(pi))
+        .map(|(_, &p)| p)
+        .collect();
+    let vreg_types = &func.vreg_types;
+    let is_tracked = |v: VReg| -> bool {
+        vreg_types.get(v).copied().is_some_and(is_rc_managed_type) && !immortal.contains(&v)
+    };
+
+    let (live_in, live_out) = compute_liveness(func);
+    let reused_in_subtree = compute_reused_in_subtree(func);
+
+    let n_orig = func.blocks.len();
+    let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n_orig];
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        for succ in term_targets(&bb.term) {
+            if succ < n_orig {
+                preds[succ].push(bi);
+            }
+        }
+    }
+
+    let mut prepends: Vec<Vec<SsaInst>> = vec![Vec::new(); n_orig];
+    let mut new_blocks: Vec<SsaBlock> = Vec::new();
+    let mut next_block_id = n_orig;
+
+    for bi in 0..n_orig {
+        let bb = &func.blocks[bi];
+        let mut live_after_inst = vec![BTreeSet::new(); bb.insts.len()];
+        let mut live = live_out[bi].clone();
+        for &r in &term_inputs(&bb.term) {
+            live.insert(r);
+        }
+        for i in (0..bb.insts.len()).rev() {
+            live_after_inst[i] = live.clone();
+            if let Some(dst) = inst_dst(&bb.insts[i]) {
+                live.remove(&dst);
+            }
+            for_each_inst_input(&bb.insts[i], |r| {
+                live.insert(r);
+            });
+        }
+        let live_after_entry = live;
+
+        if bi == 0 {
+            for &p in &entry_owned_params {
+                if is_tracked(p) && !live_after_entry.contains(&p) {
+                    prepends[bi].push(SsaInst::Drop { src: p });
+                    stats.rc_drops_emitted += 1;
+                }
+            }
+        }
+        for &p in &bb.params {
+            if is_tracked(p) && !live_after_entry.contains(&p) {
+                prepends[bi].push(SsaInst::Drop { src: p });
+                stats.rc_drops_emitted += 1;
+            }
+        }
+
+        let mut new_insts = Vec::with_capacity(bb.insts.len());
+        let mut pre_dups: BTreeMap<VReg, usize> = BTreeMap::new();
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let SsaInst::Dup { src } = inst {
+                *pre_dups.entry(*src).or_insert(0) += 1;
+                new_insts.push(inst.clone());
+                continue;
+            }
+            if let SsaInst::Drop { .. } = inst {
+                pre_dups.clear();
+                new_insts.push(inst.clone());
+                continue;
+            }
+
+            let la = &live_after_inst[i];
+            let mut moved_inputs: BTreeSet<VReg> = BTreeSet::new();
+            let mut emit_before: Vec<SsaInst> = Vec::new();
+            let mut emit_after: Vec<SsaInst> = Vec::new();
+
+            if let SsaInst::Copy { dst, src } = inst {
+                if is_tracked(*dst) && la.contains(dst) {
+                    if is_tracked(*src) && !borrowed_vregs.contains(src) && !la.contains(src) {
+                        moved_inputs.insert(*src);
+                    } else {
+                        emit_after.push(SsaInst::Dup { src: *dst });
+                    }
+                }
+            } else {
+                let consuming = perceus_inst_consuming_args(inst, func_borrowed);
+                let mut consume_counts: BTreeMap<VReg, usize> = BTreeMap::new();
+                for &r in &consuming {
+                    if is_tracked(r) {
+                        *consume_counts.entry(r).or_insert(0) += 1;
+                    }
+                }
+                for (r, count) in consume_counts {
+                    let can_move_one = !borrowed_vregs.contains(&r) && !la.contains(&r);
+                    let dups_needed = if can_move_one {
+                        moved_inputs.insert(r);
+                        count - 1
+                    } else {
+                        count
+                    };
+                    let existing = pre_dups.get(&r).copied().unwrap_or(0);
+                    for _ in existing..dups_needed {
+                        emit_before.push(SsaInst::Dup { src: r });
+                    }
+                }
+
+                if let Some(dst) = inst_dst(inst)
+                    && is_tracked(dst)
+                {
+                    match inst {
+                        SsaInst::LoadField { src, .. } => {
+                            if la.contains(&dst) && !reused_in_subtree[bi].contains(src) {
+                                emit_after.push(SsaInst::Dup { src: dst });
+                            }
+                        }
+                        SsaInst::Select { .. } => {
+                            if la.contains(&dst) {
+                                emit_after.push(SsaInst::Dup { src: dst });
+                            }
+                        }
+                        _ => {
+                            if !la.contains(&dst) {
+                                emit_after.push(SsaInst::Drop { src: dst });
+                                stats.rc_drops_emitted += 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut seen_borrow = BTreeSet::new();
+            for_each_inst_input(inst, |r| {
+                if is_tracked(r)
+                    && seen_borrow.insert(r)
+                    && !borrowed_vregs.contains(&r)
+                    && !la.contains(&r)
+                    && !moved_inputs.contains(&r)
+                {
+                    emit_after.push(SsaInst::Drop { src: r });
+                    stats.rc_drops_emitted += 1;
+                }
+            });
+
+            pre_dups.clear();
+            new_insts.extend(emit_before);
+            new_insts.push(inst.clone());
+            new_insts.extend(emit_after);
+        }
+
+        let live_before_term: BTreeSet<VReg> = {
+            let mut s = live_out[bi].clone();
+            s.extend(term_inputs(&bb.term));
+            s
+        };
+        let mut new_term = bb.term.clone();
+        match &mut new_term {
+            SsaTerm::Return { val } => {
+                if is_tracked(*val) && borrowed_vregs.contains(val) {
+                    new_insts.push(SsaInst::Dup { src: *val });
+                }
+            }
+            SsaTerm::TailCall { func: callee, args } => {
+                let callee_borrowed = func_borrowed.get(callee.as_str());
+                let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
+                for (idx, &a) in args.iter().enumerate() {
+                    if is_tracked(a) && callee_borrowed.is_none_or(|b| !b.contains(&idx)) {
+                        *counts.entry(a).or_insert(0) += 1;
+                    }
+                }
+                let mut moved = BTreeSet::new();
+                for &a in args.iter() {
+                    if is_tracked(a) && !borrowed_vregs.contains(&a) {
+                        moved.insert(a);
+                    }
+                }
+                for (r, count) in counts {
+                    let can_move_one = !borrowed_vregs.contains(&r);
+                    let dups_needed = if can_move_one {
+                        moved.insert(r);
+                        count - 1
+                    } else {
+                        count
+                    };
+                    for _ in 0..dups_needed {
+                        new_insts.push(SsaInst::Dup { src: r });
+                    }
+                }
+                for &v in &live_before_term {
+                    if is_tracked(v) && !borrowed_vregs.contains(&v) && !moved.contains(&v) {
+                        new_insts.push(SsaInst::Drop { src: v });
+                        stats.rc_drops_emitted += 1;
+                    }
+                }
+            }
+            SsaTerm::Br { target, args } => {
+                let succ_live = live_in.get(*target).cloned().unwrap_or_default();
+                let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
+                for &a in args.iter() {
+                    if is_tracked(a) {
+                        *counts.entry(a).or_insert(0) += 1;
+                    }
+                }
+                let mut moved = BTreeSet::new();
+                for (r, count) in counts {
+                    let can_move_one = !borrowed_vregs.contains(&r) && !succ_live.contains(&r);
+                    let dups_needed = if can_move_one {
+                        moved.insert(r);
+                        count - 1
+                    } else {
+                        count
+                    };
+                    for _ in 0..dups_needed {
+                        new_insts.push(SsaInst::Dup { src: r });
+                    }
+                }
+                for &v in &live_before_term {
+                    if is_tracked(v)
+                        && !borrowed_vregs.contains(&v)
+                        && !succ_live.contains(&v)
+                        && !moved.contains(&v)
+                    {
+                        new_insts.push(SsaInst::Drop { src: v });
+                        stats.rc_drops_emitted += 1;
+                    }
+                }
+            }
+            SsaTerm::CondBr {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => {
+                let mut plan_edge = |target: BlockId, args: &[VReg]| -> Vec<SsaInst> {
+                    let succ_live = live_in.get(target).cloned().unwrap_or_default();
+                    let mut ops = Vec::new();
+                    let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
+                    for &a in args {
+                        if is_tracked(a) {
+                            *counts.entry(a).or_insert(0) += 1;
+                        }
+                    }
+                    let mut moved = BTreeSet::new();
+                    for (r, count) in counts {
+                        let can_move_one = !borrowed_vregs.contains(&r) && !succ_live.contains(&r);
+                        let dups_needed = if can_move_one {
+                            moved.insert(r);
+                            count - 1
+                        } else {
+                            count
+                        };
+                        for _ in 0..dups_needed {
+                            ops.push(SsaInst::Dup { src: r });
+                        }
+                    }
+                    for &v in &live_before_term {
+                        if is_tracked(v)
+                            && !borrowed_vregs.contains(&v)
+                            && !succ_live.contains(&v)
+                            && !moved.contains(&v)
+                        {
+                            ops.push(SsaInst::Drop { src: v });
+                            stats.rc_drops_emitted += 1;
+                        }
+                    }
+                    ops
+                };
+
+                let then_ops = plan_edge(*then_target, then_args);
+                let else_ops = plan_edge(*else_target, else_args);
+
+                if !then_ops.is_empty() {
+                    if *then_target < n_orig
+                        && *then_target != 0
+                        && preds[*then_target].len() == 1
+                        && *then_target != *else_target
+                    {
+                        prepends[*then_target].extend(then_ops);
+                    } else {
+                        let edge_id = next_block_id;
+                        next_block_id += 1;
+                        let orig_target = *then_target;
+                        let orig_args = std::mem::take(then_args);
+                        *then_target = edge_id;
+                        new_blocks.push(SsaBlock {
+                            id: edge_id,
+                            params: Vec::new(),
+                            insts: then_ops,
+                            term: SsaTerm::Br {
+                                target: orig_target,
+                                args: orig_args,
+                            },
+                        });
+                    }
+                }
+                if !else_ops.is_empty() {
+                    if *else_target < n_orig
+                        && *else_target != 0
+                        && preds[*else_target].len() == 1
+                        && *else_target != *then_target
+                    {
+                        prepends[*else_target].extend(else_ops);
+                    } else {
+                        let edge_id = next_block_id;
+                        next_block_id += 1;
+                        let orig_target = *else_target;
+                        let orig_args = std::mem::take(else_args);
+                        *else_target = edge_id;
+                        new_blocks.push(SsaBlock {
+                            id: edge_id,
+                            params: Vec::new(),
+                            insts: else_ops,
+                            term: SsaTerm::Br {
+                                target: orig_target,
+                                args: orig_args,
+                            },
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        let bb_mut = &mut func.blocks[bi];
+        bb_mut.insts = new_insts;
+        bb_mut.term = new_term;
+    }
+
+    for (bi, ops) in prepends.into_iter().enumerate() {
+        if !ops.is_empty() {
+            let old = std::mem::take(&mut func.blocks[bi].insts);
+            let mut merged = ops;
+            merged.extend(old);
+            func.blocks[bi].insts = merged;
+        }
+    }
+    func.blocks.extend(new_blocks);
+}
+
+fn vreg_aliases(blocks: &[SsaBlock], reg: VReg) -> BTreeSet<VReg> {
+    let mut visited = BTreeSet::new();
+    let mut worklist = vec![reg];
+    while let Some(v) = worklist.pop() {
+        if !visited.insert(v) {
+            continue;
+        }
+        for b in blocks {
+            for inst in &b.insts {
+                if let SsaInst::Copy { dst, src } = inst
+                    && *src == v
+                {
+                    worklist.push(*dst);
+                }
+            }
+            let mut forward = |target: BlockId, args: &[VReg]| {
+                if let Some(tb) = blocks.get(target) {
+                    for (idx, &a) in args.iter().enumerate() {
+                        if a == v
+                            && let Some(&param) = tb.params.get(idx)
+                        {
+                            worklist.push(param);
                         }
                     }
                 }
             };
-            match &bb.term {
-                SsaTerm::Br { target, args } => mark_edge(*target, args),
+            match &b.term {
+                SsaTerm::Br { target, args } => forward(*target, args),
                 SsaTerm::CondBr {
                     then_target,
                     then_args,
@@ -7564,170 +8243,100 @@ fn collect_vreg_aliases(func: &SsaFunc, root: VReg) -> BTreeSet<VReg> {
                     else_args,
                     ..
                 } => {
-                    mark_edge(*then_target, then_args);
-                    mark_edge(*else_target, else_args);
+                    forward(*then_target, then_args);
+                    forward(*else_target, else_args);
                 }
                 _ => {}
             }
         }
-        if !changed {
-            break;
-        }
     }
-    set
+    visited
 }
 
-fn inst_escaping_regs(inst: &SsaInst, escapes_map: &BTreeMap<String, Vec<bool>>) -> Vec<VReg> {
-    let mut out = Vec::new();
-    match inst {
-        SsaInst::AllocCon { fields, .. } | SsaInst::AllocReuse { fields, .. } => {
-            out.extend_from_slice(fields);
-        }
-        SsaInst::MakeClosure { captures, .. } | SsaInst::MakeBounceClosure { captures, .. } => {
-            out.extend_from_slice(captures);
-        }
-        SsaInst::StoreField { val, .. } => {
-            out.push(*val);
-        }
-        SsaInst::UnOp { op, arg, .. } if *op == PrimOp::RefNew => {
-            out.push(*arg);
-        }
-        SsaInst::BinOp { op, lhs, rhs, .. } => match op {
-            PrimOp::RefSet => out.push(*rhs),
-            PrimOp::ArrayNew => out.push(*rhs),
-            PrimOp::Append => {
-                out.push(*lhs);
-                out.push(*rhs);
-            }
-            _ => {}
-        },
-        SsaInst::TriOp { op, arg2, .. } if *op == PrimOp::ArraySet => {
-            out.push(*arg2);
-        }
-        SsaInst::HostCall { args, .. } | SsaInst::Builtin { args, .. } => {
-            out.extend_from_slice(args);
-        }
-        SsaInst::ApplyClosure { closure, args, .. }
-        | SsaInst::ApplyClosureStep { closure, args, .. } => {
-            out.push(*closure);
-            out.extend_from_slice(args);
-        }
-        SsaInst::ApplyBounce { bounce, .. } => out.push(*bounce),
-        SsaInst::AllocThunk { closure, .. } => out.push(*closure),
-        SsaInst::ExcThrow { val } => out.push(*val),
-        SsaInst::Call {
-            func: callee, args, ..
-        } => {
-            if let Some(callee_esc) = escapes_map.get(callee) {
-                for (idx, &a) in args.iter().enumerate() {
-                    if callee_esc.get(idx).copied().unwrap_or(true) {
-                        out.push(a);
-                    }
+fn propagate_owned_params(program: &mut SsaProgram) {
+    let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
+    for func in &program.funcs {
+        for b in &func.blocks {
+            for inst in &b.insts {
+                if let SsaInst::MakeClosure { func: target, .. }
+                | SsaInst::MakeBounceClosure { func: target, .. } = inst
+                {
+                    indirect_targets.insert(target.clone());
                 }
-            } else {
-                out.extend_from_slice(args);
             }
         }
-        _ => {}
     }
-    out
-}
-
-fn compute_param_escapes(program: &SsaProgram) -> BTreeMap<String, Vec<bool>> {
-    let mut escapes: BTreeMap<String, Vec<bool>> = program
+    let mut borrowed_map: BTreeMap<String, BTreeSet<usize>> = program
         .funcs
         .iter()
-        .map(|f| (f.name.clone(), vec![false; f.params.len()]))
+        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
         .collect();
-    let aliases: Vec<Vec<BTreeSet<VReg>>> = program
-        .funcs
-        .iter()
-        .map(|f| {
-            f.params
-                .iter()
-                .map(|&p| collect_vreg_aliases(f, p))
-                .collect()
-        })
-        .collect();
-
-    loop {
-        let mut changed = false;
-        for (fi, func) in program.funcs.iter().enumerate() {
-            for (pi, set) in aliases[fi].iter().enumerate() {
-                if escapes[&func.name][pi] {
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for func in &mut program.funcs {
+            if func.is_pub
+                || func.borrowed_params.is_empty()
+                || indirect_targets.contains(&func.name)
+            {
+                continue;
+            }
+            let mut to_remove = Vec::new();
+            for &pi in &func.borrowed_params {
+                let Some(&param_vreg) = func.params.get(pi) else {
                     continue;
-                }
-                let mut esc = false;
-                'search: for bb in &func.blocks {
-                    for inst in &bb.insts {
-                        for r in inst_escaping_regs(inst, &escapes) {
-                            if set.contains(&r) {
-                                esc = true;
-                                break 'search;
-                            }
-                        }
-                    }
-                    match &bb.term {
-                        SsaTerm::Return { val } if set.contains(val) => {
-                            esc = true;
-                            break 'search;
-                        }
-                        SsaTerm::TailCall { func: callee, args } => {
-                            if callee == &func.name {
-                                for (idx, &a) in args.iter().enumerate() {
-                                    if idx != pi && set.contains(&a) {
-                                        esc = true;
-                                        break 'search;
-                                    }
-                                }
-                            } else if let Some(ce) = escapes.get(callee) {
-                                for (idx, &a) in args.iter().enumerate() {
-                                    if set.contains(&a) && ce.get(idx).copied().unwrap_or(true) {
-                                        esc = true;
-                                        break 'search;
-                                    }
-                                }
-                            } else if args.iter().any(|a| set.contains(a)) {
-                                esc = true;
-                                break 'search;
-                            }
-                        }
-                        SsaTerm::TailApplyClosure { closure, args }
-                            if set.contains(closure) || args.iter().any(|a| set.contains(a)) =>
+                };
+                let aliases = vreg_aliases(&func.blocks, param_vreg);
+                let mut forwarded_to_owned = false;
+                'blocks: for b in &func.blocks {
+                    for inst in &b.insts {
+                        if let SsaInst::Call {
+                            func: callee, args, ..
+                        } = inst
+                            && let Some(cb) = borrowed_map.get(callee.as_str())
                         {
-                            esc = true;
-                            break 'search;
+                            for (ai, a) in args.iter().enumerate() {
+                                if aliases.contains(a) && !cb.contains(&ai) {
+                                    forwarded_to_owned = true;
+                                    break 'blocks;
+                                }
+                            }
                         }
-                        _ => {}
+                    }
+                    if let SsaTerm::TailCall { func: callee, args } = &b.term
+                        && let Some(cb) = borrowed_map.get(callee.as_str())
+                    {
+                        for (ai, a) in args.iter().enumerate() {
+                            if aliases.contains(a) && !cb.contains(&ai) {
+                                forwarded_to_owned = true;
+                                break 'blocks;
+                            }
+                        }
                     }
                 }
-                if esc {
-                    escapes.get_mut(&func.name).unwrap()[pi] = true;
-                    changed = true;
+                if forwarded_to_owned {
+                    to_remove.push(pi);
                 }
             }
-        }
-        if !changed {
-            break;
+            if !to_remove.is_empty() {
+                for pi in to_remove {
+                    func.borrowed_params.remove(&pi);
+                }
+                borrowed_map.insert(func.name.clone(), func.borrowed_params.clone());
+                changed = true;
+            }
         }
     }
-    escapes
 }
 
-fn insert_pub_bytes_param_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    let escapes_map = compute_param_escapes(program);
-    let pub_fns: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| f.is_pub && f.name != "main")
-        .map(|f| f.name.clone())
-        .collect();
-
+/// Inserts general Perceus `Dup` and `Drop` instructions across all RC-managed values
+/// (`HeapPtr`, `Bytes`, `HostOpaque`, `Unknown`), replacing `insert_pub_bytes_param_rc` (ADR 0104).
+fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
     for func in &mut program.funcs {
         if !func.is_pub || func.name == "main" {
             continue;
         }
-        let target_params: Vec<(usize, VReg)> = func
+        let bytes_params: Vec<usize> = func
             .params
             .iter()
             .copied()
@@ -7735,124 +8344,58 @@ fn insert_pub_bytes_param_rc(program: &mut SsaProgram, stats: &mut OptimizationS
             .filter(|&(_, p)| {
                 func.vreg_types.get(p) == Some(&ValType::Bytes) && !is_vreg_reused(&func.blocks, p)
             })
+            .map(|(pi, _)| pi)
             .collect();
-        if target_params.is_empty() {
-            continue;
-        }
-
-        for (pi, p) in target_params {
-            let alias_set = collect_vreg_aliases(func, p);
-            // Skip if another value can flow into `p`'s alias_set on a loop backedge.
-            let mut loop_reassigned = false;
-            for (bi, bb) in func.blocks.iter().enumerate() {
-                if bi == 0 {
-                    continue;
-                }
-                let mut check_edge = |target: BlockId, args: &[VReg]| {
-                    if let Some(tbb) = func.blocks.get(target) {
-                        for (&bp, &arg) in tbb.params.iter().zip(args.iter()) {
-                            if alias_set.contains(&bp) && !alias_set.contains(&arg) {
-                                loop_reassigned = true;
-                            }
-                        }
-                    }
-                };
-                match &bb.term {
-                    SsaTerm::Br { target, args } => check_edge(*target, args),
-                    SsaTerm::CondBr {
-                        then_target,
-                        then_args,
-                        else_target,
-                        else_args,
-                        ..
-                    } => {
-                        check_edge(*then_target, then_args);
-                        check_edge(*else_target, else_args);
-                    }
-                    _ => {}
-                }
-            }
-            if loop_reassigned {
-                continue;
-            }
+        for pi in bytes_params {
             func.borrowed_params.remove(&pi);
-
-            let mut next_vreg = func.num_vregs;
-            let mut new_vreg_types = std::mem::take(&mut func.vreg_types);
-            for bb in &mut func.blocks {
-                let mut new_insts = Vec::with_capacity(bb.insts.len());
-                for inst in std::mem::take(&mut bb.insts) {
-                    for r in inst_escaping_regs(&inst, &escapes_map) {
-                        if alias_set.contains(&r) {
-                            new_insts.push(SsaInst::Dup { src: r });
-                        }
-                    }
-                    new_insts.push(inst);
-                }
-                match &mut bb.term {
-                    SsaTerm::Return { val } => {
-                        if !alias_set.contains(val) {
-                            new_insts.push(SsaInst::Drop { src: p });
-                            stats.rc_drops_emitted += 1;
-                        }
-                    }
-                    SsaTerm::TailCall { func: callee, args } => {
-                        let callee_pub = pub_fns.contains(callee.as_str());
-                        let esc_vec = escapes_map.get(callee);
-                        let escaping_hits: usize = args
-                            .iter()
-                            .enumerate()
-                            .filter(|&(idx, a)| {
-                                alias_set.contains(a)
-                                    && (callee_pub
-                                        || esc_vec
-                                            .and_then(|v| v.get(idx))
-                                            .copied()
-                                            .unwrap_or(true))
-                            })
-                            .count();
-                        let any_hits = args.iter().filter(|a| alias_set.contains(a)).count();
-                        if !callee_pub && any_hits > 0 && escaping_hits == 0 {
-                            // Non-pub callee only borrows `p`: convert tail call into Call + Drop(p) + Return.
-                            let dst = next_vreg;
-                            next_vreg += 1;
-                            new_vreg_types.push(func.ret_type);
-                            new_insts.push(SsaInst::Call {
-                                dst,
-                                func: callee.clone(),
-                                args: args.clone(),
-                            });
-                            new_insts.push(SsaInst::Drop { src: p });
-                            stats.rc_drops_emitted += 1;
-                            bb.term = SsaTerm::Return { val: dst };
-                        } else if escaping_hits == 0 {
-                            new_insts.push(SsaInst::Drop { src: p });
-                            stats.rc_drops_emitted += 1;
-                        } else {
-                            for _ in 1..escaping_hits {
-                                new_insts.push(SsaInst::Dup { src: p });
-                            }
-                        }
-                    }
-                    SsaTerm::TailApplyClosure { closure, args } => {
-                        let hits = usize::from(alias_set.contains(closure))
-                            + args.iter().filter(|a| alias_set.contains(a)).count();
-                        if hits == 0 {
-                            new_insts.push(SsaInst::Drop { src: p });
-                            stats.rc_drops_emitted += 1;
-                        } else {
-                            for _ in 1..hits {
-                                new_insts.push(SsaInst::Dup { src: p });
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                bb.insts = new_insts;
-            }
-            func.num_vregs = next_vreg;
-            func.vreg_types = new_vreg_types;
         }
+    }
+
+    propagate_owned_params(program);
+
+    let pub_fns: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| f.is_pub && f.name != "main")
+        .map(|f| f.name.clone())
+        .collect();
+    let func_borrowed: BTreeMap<String, BTreeSet<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
+        .collect();
+
+    let trampoline_candidates: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| is_trampoline_candidate_func(f))
+        .map(|f| f.name.clone())
+        .collect();
+    let tail_call_graph: BTreeMap<String, BTreeSet<String>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            let callees = f
+                .blocks
+                .iter()
+                .filter_map(|bb| match &bb.term {
+                    SsaTerm::TailCall { func, .. } => Some(func.clone()),
+                    _ => None,
+                })
+                .collect();
+            (f.name.clone(), callees)
+        })
+        .collect();
+
+    for func in &mut program.funcs {
+        insert_perceus_rc_in_func(
+            func,
+            &func_borrowed,
+            &pub_fns,
+            &trampoline_candidates,
+            &tail_call_graph,
+            stats,
+        );
     }
 }
 

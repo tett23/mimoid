@@ -1461,61 +1461,103 @@ where
 
     if !as_exe {
         let do_free = asm.new_label();
-        let not_marr = asm.new_label();
+        let array_drop = asm.new_label();
+        let not_array = asm.new_label();
+        let tail_reclaim = asm.new_label();
         asm.ldrw_base(T1, 0, 4); // tag
         asm.mov_imm64(T2, u64::from(TAG_CLOSURE));
         asm.cmp_reg(T1, T2);
-        asm.b_cond_label(Cond::Eq, do_free);
-        if has_bounces {
-            asm.mov_imm64(T2, u64::from(TAG_TRAMP_MORE));
-            asm.cmp_reg(T1, T2);
-            asm.b_cond_label(Cond::Eq, do_free);
-        }
+        let is_closure = asm.new_label();
+        let is_tramp_more = asm.new_label();
+        asm.b_cond_label(Cond::Eq, is_closure);
+        asm.mov_imm64(T2, u64::from(TAG_TRAMP_MORE));
+        asm.cmp_reg(T1, T2);
+        asm.b_cond_label(Cond::Eq, is_tramp_more);
         if has_mut_ops {
             asm.mov_imm64(T2, u64::from(TAG_MUTARRAY));
             asm.cmp_reg(T1, T2);
-            asm.b_cond_label(Cond::Ne, not_marr);
-            asm.ldrw_base(T1, 0, 8); // len
-            asm.cbz_label(T1, do_free);
-            asm.stp_fp_lr_pre();
-            asm.sub_sp_imm(32);
-            asm.str_sp_off(19, 0);
-            asm.str_sp_off(20, 8);
-            asm.str_sp_off(21, 16);
-            asm.mov_reg(19, 0);
-            asm.mov_reg(20, T1);
-            asm.mov_imm64(21, 0);
-            let marr_loop = asm.new_label();
-            asm.bind(marr_loop);
-            asm.add_imm12(T2, 19, 16);
-            asm.lsl_imm(T3, 21, 3);
-            asm.add_reg(T2, T2, T3);
-            asm.ldr_base(0, T2, 0);
-            asm.bl_sym("__mimoid_drop");
-            asm.add_imm12(21, 21, 1);
-            asm.cmp_reg(21, 20);
-            asm.b_cond_label(Cond::Cc, marr_loop);
-            asm.mov_reg(0, 19);
-            asm.ldr_sp_off(19, 0);
-            asm.ldr_sp_off(20, 8);
-            asm.ldr_sp_off(21, 16);
-            asm.ldp_fp_lr_post();
-            asm.b_label(do_free);
+            asm.b_cond_label(Cond::Ne, not_array);
+            asm.mov_imm64(T0, 0);
+            asm.mov_imm64(T2, 16); // elem_base = 16, non_ptr_mask = 0
+            asm.mov_reg(T3, T0);
+            asm.b_label(array_drop);
         }
-        asm.bind(not_marr);
+        asm.b_label(not_array);
+
+        asm.bind(is_tramp_more);
+        asm.ldrw_base(T3, 0, 12); // non_ptr_mask
+        asm.mov_imm64(T2, 24);
+        asm.b_label(array_drop);
+
+        asm.bind(is_closure);
+        asm.mov_imm64(T3, 0);
+        asm.mov_imm64(T2, 24);
+        asm.bind(array_drop);
+        asm.ldrw_base(T1, 0, 8); // cap_count (TAG_CLOSURE/TAG_TRAMP_MORE) or len (TAG_MUTARRAY)
+        asm.cbz_label(T1, do_free);
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(64);
+        asm.str_sp_off(19, 0);
+        asm.str_sp_off(20, 8);
+        asm.str_sp_off(21, 16);
+        asm.str_sp_off(22, 24);
+        asm.str_sp_off(23, 32);
+        asm.str_sp_off(T3, 48); // non_ptr_mask
+        asm.mov_reg(19, 0);
+        asm.mov_reg(20, T1);
+        asm.mov_imm64(21, 0);
+        asm.mov_reg(22, T2); // elem_base (16 or 24)
+        asm.mov_imm64(23, 0); // tail_child
+        let marr_loop = asm.new_label();
+        let marr_skip = asm.new_label();
+        let marr_no_prev = asm.new_label();
+        asm.bind(marr_loop);
+        asm.ldr_sp_off(T0, 48);
+        asm.mov_imm64(T1, 1);
+        asm.and_reg(T1, T0, T1);
+        asm.lsr_imm(T0, T0, 1);
+        asm.str_sp_off(T0, 48);
+        asm.cbnz_label(T1, marr_skip);
+        asm.add_reg(T2, 19, 22);
+        asm.lsl_imm(T3, 21, 3);
+        asm.add_reg(T2, T2, T3);
+        asm.ldr_base(0, T2, 0);
+        asm.cmp_imm12(0, 0xFFF);
+        asm.b_cond_label(Cond::Le, marr_skip);
+        asm.mov_imm64(T0, 7);
+        asm.and_reg(T1, 0, T0);
+        asm.cbnz_label(T1, marr_skip);
+        asm.cbz_label(23, marr_no_prev);
+        asm.str_sp_off(0, 40);
+        asm.mov_reg(0, 23);
+        asm.bl_sym("__mimoid_drop");
+        asm.ldr_sp_off(0, 40);
+        asm.bind(marr_no_prev);
+        asm.mov_reg(23, 0);
+        asm.bind(marr_skip);
+        asm.add_imm12(21, 21, 1);
+        asm.cmp_reg(21, 20);
+        asm.b_cond_label(Cond::Cc, marr_loop);
+        asm.b_label(tail_reclaim);
+
+        asm.bind(not_array);
         asm.ldrw_base(T1, 0, 12); // ptr_mask
         asm.cbz_label(T1, do_free);
 
         asm.stp_fp_lr_pre();
-        asm.sub_sp_imm(32);
+        asm.sub_sp_imm(48);
         asm.str_sp_off(19, 0);
         asm.str_sp_off(20, 8);
         asm.str_sp_off(21, 16);
+        asm.str_sp_off(22, 24);
+        asm.str_sp_off(23, 32);
         asm.mov_reg(19, 0);
         asm.mov_reg(20, T1);
         asm.mov_imm64(21, 0);
+        asm.mov_imm64(23, 0); // tail_child
         let mask_loop = asm.new_label();
         let mask_next = asm.new_label();
+        let mask_no_prev = asm.new_label();
         asm.bind(mask_loop);
         asm.mov_imm64(T0, 1);
         asm.and_reg(T1, 20, T0);
@@ -1524,18 +1566,42 @@ where
         asm.lsl_imm(T3, 21, 3);
         asm.add_reg(T2, T2, T3);
         asm.ldr_base(0, T2, 0);
+        asm.cmp_imm12(0, 0xFFF);
+        asm.b_cond_label(Cond::Le, mask_next);
+        asm.mov_imm64(T0, 7);
+        asm.and_reg(T1, 0, T0);
+        asm.cbnz_label(T1, mask_next);
+        asm.cbz_label(23, mask_no_prev);
+        asm.str_sp_off(0, 40);
+        asm.mov_reg(0, 23);
         asm.bl_sym("__mimoid_drop");
+        asm.ldr_sp_off(0, 40);
+        asm.bind(mask_no_prev);
+        asm.mov_reg(23, 0);
         asm.bind(mask_next);
         asm.lsr_imm(20, 20, 1);
         asm.add_imm12(21, 21, 1);
         asm.cbnz_label(20, mask_loop);
+
+        asm.bind(tail_reclaim);
         asm.mov_reg(0, 19);
+        asm.bl_sym("__mimoid_free_cell");
+        asm.mov_reg(0, 23);
         asm.ldr_sp_off(19, 0);
         asm.ldr_sp_off(20, 8);
         asm.ldr_sp_off(21, 16);
+        asm.ldr_sp_off(22, 24);
+        asm.ldr_sp_off(23, 32);
         asm.ldp_fp_lr_post();
+        asm.cbz_label(0, drop_done);
+        asm.b_sym("__mimoid_drop");
 
         asm.bind(do_free);
+        symbols.push(NativeSymbol {
+            name: "__mimoid_free_cell".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
         if is_freelist_lib {
             asm.sub_imm12(T0, 0, 16);
             asm.ldr_base(T1, T0, 8);
@@ -1790,7 +1856,7 @@ where
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     let clo_ok = asm.new_label();
     asm.cbnz_label(0, clo_ok);
     asm.mov_imm64(0, 0);
@@ -1831,6 +1897,7 @@ where
     asm.lsl_imm(0, T2, 3);
     asm.add_imm12(0, 0, 24);
     asm.bl_sym("__mimoid_alloc");
+    asm.str_sp_off(0, 24); // new_clo
     asm.mov_imm64(T0, 1);
     asm.strw_base(T0, 0, 0);
     asm.mov_imm64(T0, u64::from(TAG_CLOSURE));
@@ -1845,27 +1912,41 @@ where
     asm.strw_base(T4, 0, 16);
     asm.ldrw_base(T4, T3, 20);
     asm.strw_base(T4, 0, 20);
-    // copy caps
+    // copy caps and dup each
     asm.mov_imm64(T4, 0);
+    asm.str_sp_off(T4, 32); // idx
     let cpy = asm.new_label();
     let cpy_done = asm.new_label();
     asm.bind(cpy);
+    asm.ldr_sp_off(T4, 32);
+    asm.ldr_sp_off(T1, 16);
     asm.cmp_reg(T4, T1);
     asm.b_cond_label(Cond::Ge, cpy_done);
+    asm.ldr_sp_off(T3, 0); // old clo
+    asm.ldr_sp_off(T0, 24); // new_clo
     asm.lsl_imm(T5, T4, 3);
     asm.add_imm12(T5, T5, 24);
     asm.add_reg(T6, T3, T5);
-    asm.ldr_base(T6, T6, 0); // load cap into x15
-    asm.add_reg(T5, 0, T5);
+    asm.ldr_base(T6, T6, 0); // load cap
+    asm.add_reg(T5, T0, T5);
     asm.str_base(T6, T5, 0);
+    asm.mov_reg(0, T6);
+    asm.bl_sym("__mimoid_dup");
+    asm.ldr_sp_off(T4, 32);
     asm.add_imm12(T4, T4, 1);
+    asm.str_sp_off(T4, 32);
     asm.b_label(cpy);
     asm.bind(cpy_done);
+    asm.ldr_sp_off(T0, 24); // new_clo
+    asm.ldr_sp_off(T1, 16); // cap_count
     asm.lsl_imm(T5, T1, 3);
     asm.add_imm12(T5, T5, 24);
-    asm.add_reg(T5, 0, T5);
+    asm.add_reg(T5, T0, T5);
     asm.ldr_sp_off(T6, 8); // arg
     asm.str_base(T6, T5, 0);
+    asm.mov_reg(0, T6);
+    asm.bl_sym("__mimoid_dup");
+    asm.ldr_sp_off(0, 24); // return new_clo
     asm.ldp_fp_lr_post();
     asm.ret();
 
@@ -1877,6 +1958,7 @@ where
             is_global: false,
         });
         let force_ret_orig = asm.new_label();
+        let force_ret_dup = asm.new_label();
         asm.cmp_imm12(0, 0xFFF);
         asm.b_cond_label(Cond::Le, force_ret_orig);
         asm.mov_imm64(T0, 7);
@@ -1885,7 +1967,7 @@ where
         asm.ldrw_base(T1, 0, 4);
         asm.mov_imm64(T2, u64::from(TAG_THUNK));
         asm.cmp_reg(T1, T2);
-        asm.b_cond_label(Cond::Ne, force_ret_orig);
+        asm.b_cond_label(Cond::Ne, force_ret_dup);
 
         let force_loop = asm.new_label();
         let do_eval = asm.new_label();
@@ -2233,6 +2315,16 @@ where
 
         asm.bind(force_ret_orig);
         asm.ret();
+
+        asm.bind(force_ret_dup);
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.str_sp_off(0, 0);
+        asm.bl_sym("__mimoid_dup");
+        asm.ldr_sp_off(0, 0);
+        asm.add_sp_imm(16);
+        asm.ldp_fp_lr_post();
+        asm.ret();
     }
 
     // 6c. __mimoid_wrap_tramp_done(val: x0) -> x0
@@ -2331,7 +2423,7 @@ where
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(0, 0);
     asm.mov_imm64(0, 16);
     asm.bl_sym("__mimoid_alloc");
@@ -2373,7 +2465,7 @@ where
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(0, 0); // a
     asm.str_sp_off(1, 8); // cur = b
     let rg_alloc_fail = asm.new_label();
@@ -2721,7 +2813,7 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.mov_imm64(0, 0);
     asm.bind(an_pos);
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(19, 0);
     asm.str_sp_off(20, 8);
     asm.str_sp_off(21, 16);
@@ -3027,7 +3119,7 @@ fn emit_str_ext_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(19, 0);
     asm.str_sp_off(20, 8);
     asm.str_sp_off(21, 16);
@@ -3104,7 +3196,7 @@ fn emit_str_ext_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(19, 0);
     asm.str_sp_off(20, 8);
     asm.str_sp_off(21, 16);
@@ -3328,7 +3420,7 @@ fn emit_exact_int_arm_helpers(
         is_global: false,
     });
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(32);
+    asm.sub_sp_imm(48);
     asm.str_sp_off(19, 0);
     asm.str_sp_off(20, 8);
     asm.str_sp_off(21, 16);
@@ -5148,17 +5240,27 @@ where
         }
         SsaInst::MakeBounceClosure {
             dst,
-            func,
+            func: target_fn,
             captures,
         } => {
             let meta = env
                 .fn_lookup
-                .get(func)
-                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+                .get(target_fn)
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{target_fn}'")))?;
             let bounce_id = meta
                 .bounce_adapter_idx
-                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
-            let total_arity = meta.arity;
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{target_fn}'")))?;
+            let mut non_ptr_mask: u32 = 0;
+            for (i, c) in captures.iter().enumerate() {
+                if i < 32
+                    && func
+                        .vreg_types
+                        .get(*c)
+                        .is_some_and(|t| !t.may_be_heap_ptr())
+                {
+                    non_ptr_mask |= 1 << i;
+                }
+            }
             asm.mov_imm64(0, (24 + captures.len() * 8) as u64);
             asm.bl_sym("__mimoid_alloc");
             if let Some(bail) = bail_label {
@@ -5170,7 +5272,7 @@ where
             asm.strw_base(T0, 0, 4);
             asm.mov_imm64(T0, captures.len() as u64);
             asm.strw_base(T0, 0, 8);
-            asm.mov_imm64(T0, total_arity as u64);
+            asm.mov_imm64(T0, u64::from(non_ptr_mask));
             asm.strw_base(T0, 0, 12);
             asm.mov_imm64(T0, bounce_id as u64);
             asm.strw_base(T0, 0, 16);
@@ -6196,6 +6298,10 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     }
     let last = args.len().saturating_sub(1);
     for (idx, a) in args.iter().enumerate() {
+        if idx > 0 {
+            asm.sub_sp_imm(16);
+            asm.str_sp_off(0, 0);
+        }
         let ra = load_loc(asm, loc_of(*a), 1, slot_off);
         if ra != 1 {
             asm.mov_reg(1, ra);
@@ -6206,6 +6312,13 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
             "__mimoid_apply1"
         };
         asm.bl_sym(helper);
+        if idx > 0 {
+            asm.str_sp_off(0, 8);
+            asm.ldr_sp_off(0, 0);
+            asm.bl_sym("__mimoid_drop");
+            asm.ldr_sp_off(0, 8);
+            asm.add_sp_imm(16);
+        }
     }
     store_loc(asm, loc_of(dst), 0, slot_off);
 }

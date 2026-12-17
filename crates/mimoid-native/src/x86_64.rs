@@ -1414,61 +1414,106 @@ fn emit_rt_helpers(
 
     if !as_exe {
         let do_free = asm.new_label();
+        let array_drop = asm.new_label();
+        let not_array = asm.new_label();
+        let is_closure = asm.new_label();
+        let is_tramp_more = asm.new_label();
+        let tail_reclaim = asm.new_label();
         asm.load_m32z_to_64(RAX, RDI, 4); // tag
         asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
         asm.cmp_rr(RAX, RCX);
-        asm.jcc_label(Cc::E, do_free);
-        if has_bounces {
-            asm.mov_ri64(RCX, i64::from(TAG_TRAMP_MORE));
-            asm.cmp_rr(RAX, RCX);
-            asm.jcc_label(Cc::E, do_free);
-        }
+        asm.jcc_label(Cc::E, is_closure);
+        asm.mov_ri64(RCX, i64::from(TAG_TRAMP_MORE));
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::E, is_tramp_more);
         if has_mut_ops {
-            let not_mutarr = asm.new_label();
             asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
             asm.cmp_rr(RAX, RCX);
-            asm.jcc_label(Cc::Ne, not_mutarr);
-            asm.load_m32z_to_64(RCX, RDI, 8); // len
-            asm.test_rr(RCX, RCX);
-            asm.jcc_label(Cc::E, do_free);
-            asm.prologue(32);
-            asm.store_m64(RBP, -8, RBX);
-            asm.store_m64(RBP, -16, R12);
-            asm.store_m64(RBP, -24, R13);
-            asm.mov_rr(R12, RDI);
-            asm.mov_rr(RBX, RCX);
-            asm.mov_ri64(R13, 0);
-            let arr_loop = asm.new_label();
-            asm.bind(arr_loop);
-            asm.mov_rr(RCX, R13);
-            asm.shl_ri(RCX, 3);
-            asm.add_rr(RCX, R12);
-            asm.load_m64(RDI, RCX, 16);
-            asm.call_sym("__mimoid_drop");
-            asm.add_ri32(R13, 1);
-            asm.cmp_rr(R13, RBX);
-            asm.jcc_label(Cc::B, arr_loop);
-            asm.mov_rr(RDI, R12);
-            asm.load_m64(RBX, RBP, -8);
-            asm.load_m64(R12, RBP, -16);
-            asm.load_m64(R13, RBP, -24);
-            asm.epilogue();
-            asm.jmp_label(do_free);
-            asm.bind(not_mutarr);
+            asm.jcc_label(Cc::Ne, not_array);
+            asm.mov_ri64(R8, 0);
+            asm.mov_ri64(RDX, 16);
+            asm.jmp_label(array_drop);
         }
+        asm.jmp_label(not_array);
+
+        asm.bind(is_tramp_more);
+        asm.load_m32z_to_64(R8, RDI, 12); // non_ptr_mask
+        asm.mov_ri64(RDX, 24);
+        asm.jmp_label(array_drop);
+
+        asm.bind(is_closure);
+        asm.mov_ri64(R8, 0);
+        asm.mov_ri64(RDX, 24);
+        asm.bind(array_drop);
+        asm.load_m32z_to_64(RCX, RDI, 8); // cap_count or len
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, do_free);
+        asm.prologue(64);
+        asm.store_m64(RBP, -8, RBX);
+        asm.store_m64(RBP, -16, R12);
+        asm.store_m64(RBP, -24, R13);
+        asm.store_m64(RBP, -32, R14);
+        asm.store_m64(RBP, -40, R15);
+        asm.store_m64(RBP, -56, R8); // non_ptr_mask
+        asm.mov_rr(R12, RDI);
+        asm.mov_rr(RBX, RCX);
+        asm.mov_ri64(R13, 0);
+        asm.mov_rr(R14, RDX);
+        asm.mov_ri64(R15, 0); // tail_child
+        let arr_loop = asm.new_label();
+        let arr_skip = asm.new_label();
+        let arr_no_prev = asm.new_label();
+        asm.bind(arr_loop);
+        asm.load_m64(RAX, RBP, -56);
+        asm.mov_ri64(RCX, 1);
+        asm.and_rr(RCX, RAX);
+        asm.shr_ri(RAX, 1);
+        asm.store_m64(RBP, -56, RAX);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::Ne, arr_skip);
+        asm.mov_rr(RCX, R13);
+        asm.shl_ri(RCX, 3);
+        asm.add_rr(RCX, R12);
+        asm.add_rr(RCX, R14);
+        asm.load_m64(RDI, RCX, 0);
+        asm.cmp_ri32(RDI, 0xFFF);
+        asm.jcc_label(Cc::Le, arr_skip);
+        asm.mov_rr(RAX, RDI);
+        asm.mov_ri64(RCX, 7);
+        asm.and_rr(RAX, RCX);
+        asm.jcc_label(Cc::Ne, arr_skip);
+        asm.test_rr(R15, R15);
+        asm.jcc_label(Cc::E, arr_no_prev);
+        asm.store_m64(RBP, -48, RDI);
+        asm.mov_rr(RDI, R15);
+        asm.call_sym("__mimoid_drop");
+        asm.load_m64(RDI, RBP, -48);
+        asm.bind(arr_no_prev);
+        asm.mov_rr(R15, RDI);
+        asm.bind(arr_skip);
+        asm.add_ri32(R13, 1);
+        asm.cmp_rr(R13, RBX);
+        asm.jcc_label(Cc::B, arr_loop);
+        asm.jmp_label(tail_reclaim);
+
+        asm.bind(not_array);
         asm.load_m32z_to_64(RAX, RDI, 12); // ptr_mask
         asm.test_rr(RAX, RAX);
         asm.jcc_label(Cc::E, do_free);
 
-        asm.prologue(32);
+        asm.prologue(48);
         asm.store_m64(RBP, -8, RBX);
         asm.store_m64(RBP, -16, R12);
         asm.store_m64(RBP, -24, R13);
+        asm.store_m64(RBP, -32, R14);
+        asm.store_m64(RBP, -40, R15);
         asm.mov_rr(R12, RDI);
         asm.mov_rr(RBX, RAX);
         asm.mov_ri64(R13, 0);
+        asm.mov_ri64(R15, 0); // tail_child
         let mask_loop = asm.new_label();
         let mask_next = asm.new_label();
+        let mask_no_prev = asm.new_label();
         asm.bind(mask_loop);
         asm.mov_ri64(RCX, 1);
         asm.test_rr(RBX, RCX);
@@ -1477,19 +1522,46 @@ fn emit_rt_helpers(
         asm.shl_ri(RCX, 3);
         asm.add_rr(RCX, R12);
         asm.load_m64(RDI, RCX, 16);
+        asm.cmp_ri32(RDI, 0xFFF);
+        asm.jcc_label(Cc::Le, mask_next);
+        asm.mov_rr(RAX, RDI);
+        asm.mov_ri64(RCX, 7);
+        asm.and_rr(RAX, RCX);
+        asm.jcc_label(Cc::Ne, mask_next);
+        asm.test_rr(R15, R15);
+        asm.jcc_label(Cc::E, mask_no_prev);
+        asm.store_m64(RBP, -48, RDI);
+        asm.mov_rr(RDI, R15);
         asm.call_sym("__mimoid_drop");
+        asm.load_m64(RDI, RBP, -48);
+        asm.bind(mask_no_prev);
+        asm.mov_rr(R15, RDI);
         asm.bind(mask_next);
         asm.shr_ri(RBX, 1);
         asm.add_ri32(R13, 1);
         asm.test_rr(RBX, RBX);
         asm.jcc_label(Cc::Ne, mask_loop);
+
+        asm.bind(tail_reclaim);
         asm.mov_rr(RDI, R12);
+        asm.call_sym("__mimoid_free_cell");
+        asm.mov_rr(RDI, R15);
         asm.load_m64(RBX, RBP, -8);
         asm.load_m64(R12, RBP, -16);
         asm.load_m64(R13, RBP, -24);
+        asm.load_m64(R14, RBP, -32);
+        asm.load_m64(R15, RBP, -40);
         asm.epilogue();
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, drop_done);
+        asm.jmp_sym("__mimoid_drop");
 
         asm.bind(do_free);
+        symbols.push(NativeSymbol {
+            name: "__mimoid_free_cell".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
         if is_linux_lib {
             asm.mov_rr(RCX, RDI);
             asm.sub_ri32(RCX, 16);
@@ -1633,7 +1705,7 @@ fn emit_rt_helpers(
         offset: asm.pos(),
         is_global: false,
     });
-    asm.prologue(48);
+    asm.prologue(32);
     let lp_nz = asm.new_label();
     asm.test_rr(RDI, RDI);
     asm.jcc_label(Cc::Ne, lp_nz);
@@ -1745,7 +1817,7 @@ fn emit_rt_helpers(
         offset: asm.pos(),
         is_global: false,
     });
-    asm.prologue(32);
+    asm.prologue(48);
     let clo_ok = asm.new_label();
     asm.test_rr(RDI, RDI);
     asm.jcc_label(Cc::Ne, clo_ok);
@@ -1791,6 +1863,7 @@ fn emit_rt_helpers(
     asm.shl_ri(RDI, 3);
     asm.add_ri32(RDI, 24);
     asm.call_sym("__mimoid_alloc");
+    asm.store_m64(RBP, -32, RAX);
     asm.mov_ri64(RCX, 1);
     asm.store_m32(RAX, 0, RCX);
     asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
@@ -1807,11 +1880,16 @@ fn emit_rt_helpers(
     asm.load_m32z_to_64(RCX, R9, 20);
     asm.store_m32(RAX, 20, RCX);
     asm.mov_ri64(RDX, 0);
+    asm.store_m64(RBP, -40, RDX);
     let cpy = asm.new_label();
     let cpy_done = asm.new_label();
     asm.bind(cpy);
+    asm.load_m64(RDX, RBP, -40);
+    asm.load_m64(R8, RBP, -24);
     asm.cmp_rr(RDX, R8);
     asm.jcc_label(Cc::Ge, cpy_done);
+    asm.load_m64(R9, RBP, -8);
+    asm.load_m64(RAX, RBP, -32);
     asm.mov_rr(R10, RDX);
     asm.shl_ri(R10, 3);
     asm.add_ri32(R10, 24);
@@ -1821,15 +1899,24 @@ fn emit_rt_helpers(
     asm.mov_rr(R11, RAX);
     asm.add_rr(R11, R10);
     asm.store_m64(R11, 0, RCX);
+    asm.mov_rr(RDI, RCX);
+    asm.call_sym("__mimoid_dup");
+    asm.load_m64(RDX, RBP, -40);
     asm.add_ri32(RDX, 1);
+    asm.store_m64(RBP, -40, RDX);
     asm.jmp_label(cpy);
     asm.bind(cpy_done);
+    asm.load_m64(RAX, RBP, -32);
+    asm.load_m64(R8, RBP, -24);
     asm.mov_rr(R10, R8);
     asm.shl_ri(R10, 3);
     asm.add_ri32(R10, 24);
     asm.add_rr(R10, RAX);
     asm.load_m64(RCX, RBP, -16);
     asm.store_m64(R10, 0, RCX);
+    asm.mov_rr(RDI, RCX);
+    asm.call_sym("__mimoid_dup");
+    asm.load_m64(RAX, RBP, -32);
     asm.epilogue();
     asm.ret();
 
@@ -1840,8 +1927,9 @@ fn emit_rt_helpers(
             offset: asm.pos(),
             is_global: false,
         });
-        asm.prologue(48);
+        asm.prologue(32);
         let force_ret_orig = asm.new_label();
+        let force_ret_dup = asm.new_label();
         asm.cmp_ri32(RDI, 0xFFF);
         asm.jcc_label(Cc::Le, force_ret_orig);
         asm.mov_ri64(RCX, 7);
@@ -1850,7 +1938,7 @@ fn emit_rt_helpers(
         asm.load_m32z_to_64(RCX, RDI, 4);
         asm.mov_ri64(RDX, i64::from(TAG_THUNK));
         asm.cmp_rr(RCX, RDX);
-        asm.jcc_label(Cc::Ne, force_ret_orig);
+        asm.jcc_label(Cc::Ne, force_ret_dup);
 
         let force_loop = asm.new_label();
         if is_mt {
@@ -2173,6 +2261,13 @@ fn emit_rt_helpers(
         asm.mov_rr(RAX, RDI);
         asm.epilogue();
         asm.ret();
+
+        asm.bind(force_ret_dup);
+        asm.store_m64(RBP, -8, RDI);
+        asm.call_sym("__mimoid_dup");
+        asm.load_m64(RAX, RBP, -8);
+        asm.epilogue();
+        asm.ret();
     }
 
     // 6c. __mimoid_wrap_tramp_done(val: rdi) -> rax
@@ -2316,7 +2411,7 @@ fn emit_rt_helpers(
         offset: asm.pos(),
         is_global: false,
     });
-    asm.prologue(48);
+    asm.prologue(32);
     asm.store_m64(RBP, -8, RDI);
     asm.store_m64(RBP, -16, RSI);
     let rg_fail = asm.new_label();
@@ -5020,17 +5115,27 @@ where
         }
         SsaInst::MakeBounceClosure {
             dst,
-            func,
+            func: target_fn,
             captures,
         } => {
             let meta = env
                 .fn_lookup
-                .get(func)
-                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+                .get(target_fn)
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{target_fn}'")))?;
             let bounce_id = meta
                 .bounce_adapter_idx
-                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
-            let total_arity = meta.arity;
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{target_fn}'")))?;
+            let mut non_ptr_mask: u32 = 0;
+            for (i, c) in captures.iter().enumerate() {
+                if i < 32
+                    && func
+                        .vreg_types
+                        .get(*c)
+                        .is_some_and(|t| !t.may_be_heap_ptr())
+                {
+                    non_ptr_mask |= 1 << i;
+                }
+            }
             asm.mov_ri64(RDI, (24 + captures.len() * 8) as i64);
             asm.call_sym("__mimoid_alloc");
             if let Some(bail) = bail_label {
@@ -5043,7 +5148,7 @@ where
             asm.store_m32(RAX, 4, RCX);
             asm.mov_ri64(RCX, captures.len() as i64);
             asm.store_m32(RAX, 8, RCX);
-            asm.mov_ri64(RCX, total_arity as i64);
+            asm.mov_ri64(RCX, i64::from(non_ptr_mask));
             asm.store_m32(RAX, 12, RCX);
             asm.mov_ri64(RCX, bounce_id as i64);
             asm.store_m32(RAX, 16, RCX);
@@ -6011,6 +6116,10 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     }
     let last = args.len().saturating_sub(1);
     for (idx, a) in args.iter().enumerate() {
+        if idx > 0 {
+            asm.sub_ri32(RSP, 16);
+            asm.store_m64(RSP, 0, RAX);
+        }
         asm.mov_rr(RDI, RAX);
         let ra = load_loc(asm, loc_of(*a), RSI, slot_disp);
         if ra != RSI {
@@ -6022,6 +6131,13 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
             "__mimoid_apply1"
         };
         asm.call_sym(helper);
+        if idx > 0 {
+            asm.store_m64(RSP, 8, RAX);
+            asm.load_m64(RDI, RSP, 0);
+            asm.call_sym("__mimoid_drop");
+            asm.load_m64(RAX, RSP, 8);
+            asm.add_ri32(RSP, 16);
+        }
     }
     store_loc(asm, loc_of(dst), RAX, slot_disp);
 }
