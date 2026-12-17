@@ -1,6 +1,6 @@
 # ADR 0113: テストの skip 件数 0 件予算と CI 予算検査の複数行対応
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
