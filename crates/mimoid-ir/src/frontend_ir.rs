@@ -1321,8 +1321,9 @@ fn lower_frontend_exprs(
 }
 
 impl FrontendCoreModule {
-    /// Validates structural invariants of a `FrontendCoreModule`.
-    pub fn validate(&self) -> Result<(), String> {
+    /// Validates structural invariants of a `FrontendCoreModule` without requiring
+    /// cross-module closure targets to be present in `self.funcs` (used before linking).
+    pub fn validate_structural(&self) -> Result<(), String> {
         if self.schema_version != MCORE_IR_SCHEMA_VERSION
             && self.schema_version != MCORE_IR_SCHEMA_VERSION_V2
         {
@@ -1396,6 +1397,16 @@ impl FrontendCoreModule {
             check_expr_bigint_bounds(&f.body)?;
         }
 
+        Ok(())
+    }
+
+    /// Validates structural invariants and self-contained closure targets of a `FrontendCoreModule`.
+    pub fn validate(&self) -> Result<(), String> {
+        self.validate_structural()?;
+        let defined_funcs: BTreeSet<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
+        for f in &self.funcs {
+            check_expr_closure_targets(&f.body, &defined_funcs)?;
+        }
         Ok(())
     }
 
@@ -1804,7 +1815,7 @@ pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, St
         host_effects,
         funcs,
     };
-    module.validate()?;
+    module.validate_structural()?;
     Ok(module)
 }
 
@@ -2238,6 +2249,119 @@ fn check_expr_bigint_bounds(root: &FrontendExpr) -> Result<(), String> {
                     stack.push(&rb.value);
                 }
                 stack.push(body);
+            }
+            FrontendExpr::Force(e)
+            | FrontendExpr::Resume(e)
+            | FrontendExpr::Throw(e)
+            | FrontendExpr::Assume { body: e, .. } => {
+                stack.push(e);
+            }
+            FrontendExpr::Join { body, cont, .. }
+            | FrontendExpr::While {
+                cond: body,
+                body: cont,
+            }
+            | FrontendExpr::TryCatch {
+                body,
+                handler: cont,
+                ..
+            } => {
+                stack.push(cont);
+                stack.push(body);
+            }
+            FrontendExpr::Jump { args, .. }
+            | FrontendExpr::Prim { args, .. }
+            | FrontendExpr::App { args, .. }
+            | FrontendExpr::BuiltinCall { args, .. }
+            | FrontendExpr::Perform { args, .. } => stack.extend(args),
+            FrontendExpr::MakeCon { fields, .. } => stack.extend(fields),
+            FrontendExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            FrontendExpr::RecordGet { record, .. } => {
+                stack.push(record);
+            }
+            FrontendExpr::RecordSet { record, value, .. } => {
+                stack.push(value);
+                stack.push(record);
+            }
+            FrontendExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+                for a in alts {
+                    stack.push(&a.body);
+                }
+                stack.push(scrutinee);
+            }
+            FrontendExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(else_br);
+                stack.push(then_br);
+                stack.push(cond);
+            }
+            FrontendExpr::Closure { captures, .. } => stack.extend(captures),
+            FrontendExpr::CallClosure { closure, args, .. } => {
+                stack.extend(args);
+                stack.push(closure);
+            }
+            FrontendExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                if let Some((_, rb)) = ret {
+                    stack.push(rb);
+                }
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                stack.push(body);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_expr_closure_targets(
+    root: &FrontendExpr,
+    defined_funcs: &BTreeSet<&str>,
+) -> Result<(), String> {
+    let mut stack = vec![root];
+    while let Some(expr) = stack.pop() {
+        if let FrontendExpr::Closure { func, .. } = expr
+            && !defined_funcs.contains(func.as_str())
+        {
+            return Err(format!("unknown closure target '{func}'"));
+        }
+        match expr {
+            FrontendExpr::Var(_)
+            | FrontendExpr::IntLit(_)
+            | FrontendExpr::BoolLit(_)
+            | FrontendExpr::StrLit(_)
+            | FrontendExpr::HostOpaqueLit { .. }
+            | FrontendExpr::BigIntLit { .. }
+            | FrontendExpr::FloatLit(_)
+            | FrontendExpr::UnitLit
+            | FrontendExpr::Erased => {}
+            FrontendExpr::Let { value, body, .. } | FrontendExpr::LetThunk { value, body, .. } => {
+                stack.push(body);
+                stack.push(value);
+            }
+            FrontendExpr::LetRec { bindings, body } => {
+                stack.push(body);
+                for rb in bindings {
+                    stack.push(&rb.value);
+                }
             }
             FrontendExpr::Force(e)
             | FrontendExpr::Resume(e)
@@ -4288,5 +4412,71 @@ fn decode_expr(
         }
 
         return Ok(expr);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn minimal_func(name: &str, body: FrontendExpr) -> FrontendFunc {
+        FrontendFunc {
+            name: name.to_owned(),
+            is_pub: true,
+            params: vec![],
+            param_types: vec![],
+            ret_type: FrontendValType::Scalar,
+            constraints: vec![],
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            assumes: vec![],
+            body,
+        }
+    }
+
+    #[test]
+    fn adr0109_i5_validate_rejects_unknown_closure_target() {
+        let missing_module = FrontendCoreModule {
+            schema_version: MCORE_IR_SCHEMA_VERSION,
+            source_lang: Some("emet".to_owned()),
+            ctors: vec![],
+            builtins: vec![],
+            host_effects: vec![],
+            funcs: vec![minimal_func(
+                "main",
+                FrontendExpr::Closure {
+                    func: "Missing.fn".to_owned(),
+                    captures: vec![],
+                },
+            )],
+        };
+        let err = missing_module
+            .validate()
+            .expect_err("unknown closure target must fail validate()");
+        assert!(
+            err.contains("unknown closure target 'Missing.fn'"),
+            "unexpected error: {err}"
+        );
+
+        let valid_module = FrontendCoreModule {
+            schema_version: MCORE_IR_SCHEMA_VERSION,
+            source_lang: Some("emet".to_owned()),
+            ctors: vec![],
+            builtins: vec![],
+            host_effects: vec![],
+            funcs: vec![
+                minimal_func(
+                    "main",
+                    FrontendExpr::Closure {
+                        func: "helper".to_owned(),
+                        captures: vec![],
+                    },
+                ),
+                minimal_func("helper", FrontendExpr::IntLit(42)),
+            ],
+        };
+        valid_module
+            .validate()
+            .expect("defined closure target must pass validate()");
     }
 }
