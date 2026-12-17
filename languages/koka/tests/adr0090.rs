@@ -13,14 +13,9 @@ fn assert_prints(inputs: &[(&str, &str)], expected: &str) {
 }
 
 #[test]
-fn adr0090_i1_user_extern_reports_unsupported_declaration() {
+fn adr0090_i1_user_extern_lowers_to_lazy_stub() {
     let main = "extern foo() : int { c \"my_foo\" }\n\nfun main()\n  println(1)\n";
-    let err = compile_program(&FRONTEND, &[(Path::new("main.kk"), main)])
-        .expect_err("user ExternDecl must be rejected");
-    assert!(
-        err.contains("unsupported declaration") && err.contains("ExternDecl"),
-        "expected unsupported declaration ExternDecl, got: {err}"
-    );
+    assert_prints(&[("main.kk", main)], "1\n");
 }
 
 #[test]

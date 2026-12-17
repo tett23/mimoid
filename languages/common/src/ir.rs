@@ -354,6 +354,15 @@ pub fn resume_expr(val: FrontendExpr) -> FrontendExpr {
     FrontendExpr::Resume(Box::new(val))
 }
 
+/// Build a lazy-error stub function for an unimplemented external declaration (ADR 0107).
+#[must_use]
+pub fn stub_extern_func(fresh: &mut Fresh, sym: &str, arity: usize, tag: &str) -> FrontendFunc {
+    let params = (0..arity)
+        .map(|i| fresh.fresh(&format!("_stub{i}")))
+        .collect();
+    simple_fn(sym, true, params, throw_expr(str_lit(tag)))
+}
+
 #[must_use]
 pub fn simple_fn(
     name: impl Into<String>,
@@ -384,12 +393,16 @@ pub fn make_mimoid_entry(entry_fn: &str) -> FrontendFunc {
         is_pub: true,
         params: Vec::new(),
         param_types: Vec::new(),
-        ret_type: FrontendValType::Unknown,
+        ret_type: FrontendValType::Scalar,
         constraints: Vec::new(),
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
-        body: let_in("_entry_res", app(entry_fn, Vec::new()), int(0)),
+        body: try_catch(
+            let_in("_entry_res", app(entry_fn, Vec::new()), int(0)),
+            "_uncaught",
+            let_in("_printed", rt_putstr(var("_uncaught")), int(1)),
+        ),
     }
 }
 

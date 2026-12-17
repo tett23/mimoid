@@ -420,13 +420,15 @@ fn adr0051_i1_item_extension_is_reported() {
 }
 
 #[test]
-fn adr0051_i1_external_is_reported() {
-    adr0051_assert_unsupported(
-        "external foo : int -> int = \"foo\"\n",
-        1,
-        1,
-        "PrimitiveDecl",
+fn adr0051_i1_external_is_lowered_as_stub_per_adr0107() {
+    // ADR 0107: unimplemented `external` lowers to a lazy-error stub rather than failing at
+    // compile time when unused.
+    let names = adr0051_fn_names(
+        "external foo : int -> int = \"foo\"\nlet bar x = x\n",
+        false,
     );
+    assert!(names.iter().any(|n| n.ends_with("foo")));
+    assert!(names.iter().any(|n| n.ends_with("bar")));
 }
 
 #[test]

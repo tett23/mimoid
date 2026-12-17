@@ -376,13 +376,6 @@ pub fun main()
 
 // ADR 0051: unsupported declarations are reported, not silently dropped.
 
-fn adr0051_assert_unsupported(src: &str, line: usize, col: usize, kind: &str) {
-    let err =
-        compile_one("adr0051.kk", src, true).expect_err("must report an unsupported declaration");
-    let want = format!("{line}:{col}: unsupported declaration `{kind}`");
-    assert!(err.contains(&want), "want `{want}`, got: {err}");
-}
-
 fn adr0051_fn_names(src: &str, is_entry: bool) -> Vec<String> {
     let m = compile_one("adr0051.kk", src, is_entry).expect("compile");
     m.funcs.iter().map(|f| f.name.clone()).collect()
@@ -396,33 +389,33 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-// ADR 0058 lowers a top-level `val`; the tests that reported one now report an `extern
-// import`, which stays an unsupported declaration (ADR 0058 `A2`).
-const ADR0051_A2_SRC: &str = "extern import\n  c file \"answer.h\"\n\nfun main()\n  println(1)\n";
+// ADR 0107 lowers `ExternDecl` (and ignores `extern import` as metadata); use a top-level
+// effectful `val` in a program without `main` for CLI/dump-cst unsupported-error checks.
+const ADR0051_A2_SRC: &str = "val x = println(1)\n\nfun helper()\n  x\n";
 
 #[test]
 fn adr0051_i1_top_val_is_reported() {
-    adr0051_assert_unsupported(ADR0051_A2_SRC, 1, 1, "ExternDecl");
+    let err = compile_all(&[("adr0051.kk", ADR0051_A2_SRC)])
+        .expect_err("effectful val without main must be rejected");
+    assert!(err.contains("unsupported expression"), "got: {err}");
 }
 
 #[test]
-fn adr0051_i1_extern_is_reported() {
-    adr0051_assert_unsupported(
+fn adr0051_i1_extern_is_lowered_per_adr0107() {
+    let names = adr0051_fn_names(
         "extern myputs(s : string) : console ()\n  c \"puts\"\n",
-        1,
-        1,
-        "ExternDecl",
+        false,
     );
+    assert!(names.iter().any(|n| n.ends_with("myputs")));
 }
 
 #[test]
-fn adr0051_i1_unsupported_after_lowered_is_reported() {
-    adr0051_assert_unsupported(
+fn adr0051_i1_extern_import_after_lowered_is_ignored_per_adr0107() {
+    let names = adr0051_fn_names(
         "fun f(x : int) : int\n  x\n\nextern import\n  c file \"answer.h\"\n",
-        4,
-        1,
-        "ExternDecl",
+        false,
     );
+    assert!(names.iter().any(|n| n.ends_with("f")));
 }
 
 #[test]
@@ -514,19 +507,12 @@ fn adr0051_i2_existing_e2e_sources_are_unchanged() {
 }
 
 #[test]
-fn adr0051_i3_first_of_two_unsupported_is_reported() {
-    adr0051_assert_unsupported(
+fn adr0051_i3_extern_decls_lower_per_adr0107() {
+    let names = adr0051_fn_names(
         "extern import\n  c file \"a.h\"\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n",
-        1,
-        1,
-        "ExternDecl",
+        false,
     );
-    adr0051_assert_unsupported(
-        "fun g(x : int) : int\n  x\n\nextern myputs(s : string) : console ()\n  c \"puts\"\n\nextern import\n  c file \"a.h\"\n",
-        4,
-        1,
-        "ExternDecl",
-    );
+    assert!(names.iter().any(|n| n.ends_with("myputs")));
 }
 
 #[test]
@@ -547,7 +533,7 @@ fn adr0051_i4_dump_cst_exits_zero_on_unsupported() {
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
-        stdout.contains("=== CST") && stdout.contains("ExternDecl"),
+        stdout.contains("=== CST") && stdout.contains("ValDecl"),
         "stdout: {stdout}"
     );
 }
@@ -568,10 +554,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let want = format!(
-        "koka: {}:1:1: unsupported declaration `ExternDecl`",
-        src.display()
-    );
+    let want = format!("koka: {}:4:3: unsupported expression `x`", src.display());
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
 }
 
@@ -1254,13 +1237,15 @@ fn adr0058_i3_module_with_an_untabled_extern_loads_when_it_is_not_called() {
 }
 
 #[test]
-fn adr0058_i3_call_of_an_untabled_extern_is_reported() {
-    adr0052_assert_error(
-        &[(
-            "main.kk",
-            "import std/num/float64\n\nfun main()\n  println(cos(0.0).int)\n",
-        )],
-        "main.kk:4:11: unsupported extern `cos`",
+fn adr0058_i3_call_of_an_untabled_extern_traps_at_runtime() {
+    let mods = compile_all(&[(
+        "main.kk",
+        "import std/num/float64\n\nfun main()\n  println(cos(0.0).int)\n",
+    )])
+    .expect("ADR 0107: untabled extern lowers to lazy-error stub");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods,
+        "unsupported extern `std/num/float64/cos`",
     );
 }
 
@@ -1299,12 +1284,13 @@ fn adr0058_i5_unused_top_level_val_is_evaluated() {
 }
 
 #[test]
-fn adr0058_i6_extern_of_an_input_file_is_unsupported() {
-    adr0051_assert_unsupported(
-        "extern f() : int\n  c \"f\"\n\nfun main()\n  println(1)\n",
-        1,
-        1,
-        "ExternDecl",
+fn adr0058_i6_extern_of_an_input_file_lowers_per_adr0107() {
+    assert_program_prints(
+        &[(
+            "main.kk",
+            "extern f() : int\n  c \"f\"\n\nfun main()\n  println(1)\n",
+        )],
+        "1\n",
     );
 }
 

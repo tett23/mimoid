@@ -23,11 +23,6 @@ const TAG_NONE: u32 = 102;
 const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
 
-/// Whether the `extern` named `full` has an entry.
-pub(crate) fn is_tabled(full: &str) -> bool {
-    lookup(full).is_some()
-}
-
 pub(crate) fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
     args.get(i).cloned().unwrap_or_else(unit)
 }

@@ -22,11 +22,6 @@ fn assert_main_prints(main: &str, expected: &str) {
     assert_prints(&[("main.ml", main)], expected);
 }
 
-fn assert_error(inputs: &[(&str, &str)], want: &str) {
-    let err = compile_all(inputs).expect_err("must be rejected");
-    assert!(err.contains(want), "want `{want}`, got: {err}");
-}
-
 #[test]
 fn adr0064_i1_list_map_and_string_concat_resolve_in_the_library() {
     assert_main_prints(
@@ -77,13 +72,15 @@ fn adr0064_i3_untabled_external_in_an_unused_definition_does_not_stop_lowering()
 }
 
 #[test]
-fn adr0064_i3_call_of_an_untabled_external_is_reported() {
-    assert_error(
-        &[(
-            "main.ml",
-            "let () = print_int (Obj.reachable_words (Obj.repr 1))\n",
-        )],
-        "main.ml:1:21: unsupported external `caml_obj_reachable_words`",
+fn adr0064_i3_call_of_an_untabled_external_traps_at_runtime() {
+    let mods = compile_all(&[(
+        "main.ml",
+        "let () = print_int (Obj.reachable_words (Obj.repr 1))\n",
+    )])
+    .expect("ADR 0107: untabled external lowers to lazy-error stub");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods,
+        "unsupported external `caml_obj_reachable_words`",
     );
 }
 
@@ -107,13 +104,15 @@ fn adr0064_i5_percent_external_in_an_input_is_lowered_by_the_table() {
 }
 
 #[test]
-fn adr0064_i5_c_external_in_an_input_is_an_unsupported_declaration() {
-    assert_error(
-        &[(
-            "main.ml",
-            "external f : int -> int = \"my_c_stub\"\nlet () = print_int (f 1)\n",
-        )],
-        "main.ml:1:1: unsupported declaration `PrimitiveDecl`",
+fn adr0064_i5_c_external_in_an_input_traps_at_runtime() {
+    let mods = compile_all(&[(
+        "main.ml",
+        "external f : int -> int = \"my_c_stub\"\nlet () = print_int (f 1)\n",
+    )])
+    .expect("ADR 0107: unimplemented C external lowers to lazy-error stub");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods,
+        "unsupported external `my_c_stub`",
     );
 }
 

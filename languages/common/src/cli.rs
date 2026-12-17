@@ -120,8 +120,7 @@ static int64_t host_dispatch(void *ctx, int64_t op_id, const int64_t *argv, int6
 
 int main(void) {{
     __mimoid_set_host_ctx(NULL, (void *)host_dispatch);
-    {entry_sym}();
-    return 0;
+    return (int){entry_sym}();
 }}
 "#
     );

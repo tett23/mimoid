@@ -11,8 +11,8 @@ use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
     if_else, int, let_in, let_rec, make_con, make_mimoid_entry, make_module, perform, prim,
-    resume_expr, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_string, unit, var,
-    while_loop,
+    resume_expr, rt_putstr, simple_fn, str_lit, stub_extern_func, throw_expr, try_catch,
+    unescape_string, unit, var, while_loop,
 };
 use mimoid_lang_common::names::{
     ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind, generated_symbol,
@@ -244,14 +244,6 @@ fn module_roots(cst: &CstNode) -> Vec<ModulePath> {
         }
     }
     names.into_iter().map(|n| ModulePath(vec![n])).collect()
-}
-
-/// Error message for a call of an `external` that the table does not have (ADR 0064 `I3`).
-fn unsupported_external(node: &CstNode, prim: &str) -> String {
-    format!(
-        "{}:{}: unsupported external `{prim}`",
-        node.span.start.line, node.span.start.column
-    )
 }
 
 /// The body of the function an `external` lowers to, from the table (ADR 0064).
@@ -521,7 +513,7 @@ pub fn compile_library(
         let before = lc.ctx.funcs.len();
         match def {
             LibDef::Let(lbn) => lc.ctx.lower_top_let_bindings(lbn, false),
-            LibDef::Extern(pd) => lc.ctx.lower_library_extern(pd),
+            LibDef::Extern(pd) => lc.ctx.lower_extern(pd),
         }
         .map_err(|e| format!("{}: {e}", lc.file))?;
         for f in &lc.ctx.funcs[before..] {
@@ -2192,7 +2184,7 @@ impl LowerCtx {
                     "TypeDecls" | "StrTypeExtension" | "StrExceptionDecl" | "SigExceptionDecl"
                     | "ValueDescription" | "ModuleTypeDecl" | "ClassTypeDecls"
                     | "FloatingAttribute" => Ok(()),
-                    "PrimitiveDecl" => self.lower_input_extern(decl),
+                    "PrimitiveDecl" => self.lower_extern(decl),
                     _ => Err(unsupported_declaration(decl)),
                 }
             }
@@ -2201,37 +2193,23 @@ impl LowerCtx {
         }
     }
 
-    /// `external` in an input (ADR 0064 `I5`): a `%` primitive of the OCaml compiler lowers
-    /// through the table (one the table does not have is an `unsupported external` where it
-    /// is called); any other primitive names C code and is an unsupported declaration
-    /// (ADR 0051).
-    fn lower_input_extern(&mut self, pd: &CstNode) -> Result<(), String> {
+    /// Lower an `external` declaration (ADR 0107): map `%` and `caml_*` primitives through
+    /// `externs::lookup`, or emit a lazy-error stub that throws at call time when unimplemented.
+    fn lower_extern(&mut self, pd: &CstNode) -> Result<(), String> {
         let Some((name, info)) = primitive_decl(pd) else {
             return Err(unsupported_declaration(pd));
-        };
-        if !info.prim.starts_with('%') {
-            return Err(unsupported_declaration(pd));
-        }
-        if let Some(build) = externs::lookup(&info.prim) {
-            let sym = self.top_sym(&name);
-            self.fn_ret_float.insert(sym.clone(), info.ret_float);
-            let f = extern_fn(&mut self.fresh, &sym, &info, build);
-            self.funcs.push(f);
-        }
-        Ok(())
-    }
-
-    /// `external` in the embedded standard library (ADR 0064): the function the table
-    /// builds. A call of one the table does not have is reported where it is lowered.
-    fn lower_library_extern(&mut self, pd: &CstNode) -> Result<(), String> {
-        let Some((name, info)) = primitive_decl(pd) else {
-            return Err(unsupported_declaration(pd));
-        };
-        let Some(build) = externs::lookup(&info.prim) else {
-            return Err(unsupported_external(pd, &info.prim));
         };
         let sym = self.top_sym(&name);
-        let f = extern_fn(&mut self.fresh, &sym, &info, build);
+        self.fn_ret_float.insert(sym.clone(), info.ret_float);
+        let f = match externs::lookup(&info.prim) {
+            Some(build) => extern_fn(&mut self.fresh, &sym, &info, build),
+            None => stub_extern_func(
+                &mut self.fresh,
+                &sym,
+                info.arity,
+                &format!("unsupported external `{}`", info.prim),
+            ),
+        };
         self.funcs.push(f);
         Ok(())
     }
@@ -2243,13 +2221,9 @@ impl LowerCtx {
             .or_else(|| self.lib_externs.get(sym))
     }
 
-    /// Check a reference to `sym` at `node`: an `external` the table does not have is an
-    /// `unsupported external` (ADR 0064 `I3`). Returns whether the result is a `float`.
-    fn check_extern(&self, sym: &str, node: &CstNode) -> Result<bool, String> {
+    /// Returns whether a reference to `sym` returns a `float` (ADR 0107).
+    fn check_extern(&self, sym: &str, _node: &CstNode) -> Result<bool, String> {
         match self.extern_info(sym) {
-            Some(info) if !externs::is_tabled(&info.prim) => {
-                Err(unsupported_external(node, &info.prim))
-            }
             Some(info) => Ok(info.ret_float),
             None => Ok(self.fn_ret_float.get(sym).copied().unwrap_or(false)),
         }
