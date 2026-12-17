@@ -1150,10 +1150,17 @@ fn adr0018_i6_crate_api_zero_deps_and_embedding_options() {
     let cargo_toml = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
         .expect("read Cargo.toml");
     let deps_section = cargo_toml.split("[dependencies]").nth(1).unwrap_or("");
-    let deps_body = deps_section.split('[').next().unwrap_or("").trim();
+    let ext_deps: Vec<&str> = deps_section
+        .split('[')
+        .next()
+        .unwrap_or("")
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
+        .collect();
     assert!(
-        deps_body.is_empty(),
-        "[dependencies] must stay empty: {deps_body}"
+        ext_deps.is_empty(),
+        "[dependencies] must have no external dependencies: {ext_deps:?}"
     );
     assert!(cargo_toml.contains("c-abi = []"));
 

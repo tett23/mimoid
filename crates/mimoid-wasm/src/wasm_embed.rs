@@ -1,9 +1,9 @@
-use crate::mcore::Purity;
-use crate::mssa::{TAG_BIGINT, TAG_HOST_OPAQUE};
 use crate::wasm::{
     BLOCKTYPE_EMPTY, DATA_BASE, VALTYPE_I32, VALTYPE_I64, write_i32_leb, write_i64_leb,
     write_u32_leb,
 };
+use mimoid_ir::mcore::Purity;
+use mimoid_ir::mssa::{TAG_BIGINT, TAG_HOST_OPAQUE};
 
 pub(crate) const SCRATCH_RESERVED_BYTES: i32 = 2560;
 pub(crate) const SCRATCH_HOST_COST_ADDR: i32 = DATA_BASE;

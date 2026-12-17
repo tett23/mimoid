@@ -116,17 +116,19 @@ fn run_mimoid(args: &[&str], envs: &[(&str, Option<&str>)]) -> Output {
 fn adr0010_i1_zero_dependencies_and_internal_default_unchanged() {
     let root = repo_root();
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read root Cargo.toml");
-    assert!(
-        !cargo_toml.contains("[workspace]"),
-        "root Cargo.toml must not define [workspace]"
-    );
     let deps_section = cargo_toml
         .split("[dependencies]")
         .nth(1)
         .expect("root Cargo.toml must have [dependencies]");
+    let ext_deps: Vec<&str> = deps_section
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
+        .collect();
     assert!(
-        deps_section.trim().is_empty(),
-        "root Cargo.toml [dependencies] must remain empty: {deps_section}"
+        ext_deps.is_empty(),
+        "root Cargo.toml [dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
     let lib_rs = fs::read_to_string(root.join("src/lib.rs")).expect("read src/lib.rs");

@@ -53,7 +53,7 @@ fn adr0026_i1_cargo_boundary_and_empty_deps() {
             section = line.to_owned();
             continue;
         }
-        if section == "[dependencies]" {
+        if section == "[dependencies]" && !line.contains("path = \"crates/") {
             deps_entries.push(line.to_owned());
         } else if section == "[dev-dependencies]" {
             dev_deps_entries.push(line.to_owned());

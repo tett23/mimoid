@@ -398,10 +398,23 @@ impl<V> SymMap<V> {
 }
 
 /// Compact growable bitset indexed by `usize`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct BitSet {
     words: Vec<u64>,
 }
+
+impl PartialEq for BitSet {
+    fn eq(&self, other: &Self) -> bool {
+        let common = self.words.len().min(other.words.len());
+        if self.words[..common] != other.words[..common] {
+            return false;
+        }
+        self.words[common..].iter().all(|&w| w == 0)
+            && other.words[common..].iter().all(|&w| w == 0)
+    }
+}
+
+impl Eq for BitSet {}
 
 impl BitSet {
     /// Creates an empty bitset.
@@ -430,6 +443,23 @@ impl BitSet {
     /// Clears all bits while keeping capacity.
     pub fn clear(&mut self) {
         self.words.fill(0);
+    }
+
+    /// Replaces all bits in `self` with `other`, reusing capacity.
+    pub fn copy_from(&mut self, other: &Self) {
+        self.words.clear();
+        self.words.extend_from_slice(&other.words);
+    }
+
+    /// Intersects `self` with `other` in place.
+    pub fn intersect_with(&mut self, other: &Self) {
+        let common = self.words.len().min(other.words.len());
+        for i in 0..common {
+            self.words[i] &= other.words[i];
+        }
+        if self.words.len() > common {
+            self.words[common..].fill(0);
+        }
     }
 
     /// Sets bit `idx`, returning `true` if it was previously unset.

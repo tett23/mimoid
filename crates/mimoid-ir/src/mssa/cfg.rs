@@ -1,5 +1,5 @@
 use super::{
-    BlockId, SsaFunc, SsaProgram, SsaTerm, VReg, compute_reachable_blocks, inst_inputs,
+    BlockId, SsaFunc, SsaProgram, SsaTerm, VReg, compute_reachable_blocks, for_each_inst_input,
     rewrite_inst_uses_with, rewrite_term_uses_with, term_inputs,
 };
 
@@ -12,7 +12,7 @@ enum Forward {
     Redirect(BlockId),
 }
 
-pub(crate) fn compact_cfg(program: &mut SsaProgram) {
+pub fn compact_cfg(program: &mut SsaProgram) {
     for func in &mut program.funcs {
         compact_func(func);
     }
@@ -158,10 +158,12 @@ fn forwarding_targets(func: &SsaFunc, live: &[bool]) -> Vec<Forward> {
             if !live[id] {
                 continue;
             }
-            for input in block.insts.iter().flat_map(inst_inputs) {
-                if let Some(owner) = owners[input] {
-                    forwards[owner] = Forward::Keep;
-                }
+            for inst in &block.insts {
+                for_each_inst_input(inst, |input| {
+                    if let Some(owner) = owners[input] {
+                        forwards[owner] = Forward::Keep;
+                    }
+                });
             }
             for input in term_inputs(&block.term) {
                 if let Some(owner) = owners[input]

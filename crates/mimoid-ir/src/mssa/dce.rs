@@ -1,14 +1,16 @@
-use super::{SsaFunc, dce_ssa, inst_dst, inst_inputs, is_pure_dce_inst, term_inputs};
+use super::{SsaFunc, dce_ssa, for_each_inst_input, inst_dst, is_pure_dce_inst, term_inputs};
 
 pub(super) fn use_counts(func: &SsaFunc) -> Vec<usize> {
     let mut uses = vec![0; func.num_vregs];
     for block in &func.blocks {
-        for input in block
-            .insts
-            .iter()
-            .flat_map(inst_inputs)
-            .chain(term_inputs(&block.term))
-        {
+        for inst in &block.insts {
+            for_each_inst_input(inst, |input| {
+                if let Some(count) = uses.get_mut(input) {
+                    *count += 1;
+                }
+            });
+        }
+        for input in term_inputs(&block.term) {
             if let Some(count) = uses.get_mut(input) {
                 *count += 1;
             }
@@ -55,14 +57,14 @@ pub(super) fn eliminate_with_worklist(func: &mut SsaFunc) -> bool {
             continue;
         }
         removed[dst] = true;
-        for input in inst_inputs(inst) {
+        for_each_inst_input(inst, |input| {
             if let Some(count) = uses.get_mut(input) {
                 *count -= 1;
                 if *count == 0 && definitions[input].is_some() {
                     pending.push(input);
                 }
             }
-        }
+        });
     }
 
     for block in &mut func.blocks {

@@ -4,12 +4,16 @@ pub mod linker;
 pub mod macho;
 pub mod x86_64;
 
-use crate::builtins::ValType;
-use crate::mcore::{LowerError, PrimOp};
-use crate::mssa::{BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg};
-use crate::profiler::{NativeArtifactProfile, NativeSymbolCategories};
-use crate::sym::{BitSet, RefSymTable, SymMap};
-use crate::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
+pub use mimoid_ir::NativeCodeMetrics;
+use mimoid_ir::builtins::ValType;
+use mimoid_ir::mcore::{LowerError, PrimOp};
+use mimoid_ir::mssa::{
+    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg, program_has_exceptions,
+    program_has_mut_ops,
+};
+use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
+use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
+use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +37,7 @@ pub struct RegAllocPlan {
     pub intervals: Vec<(usize, usize)>,
 }
 
-pub(super) fn is_exact_binop(
+pub(crate) fn is_exact_binop(
     vreg_types: &[ValType],
     op: PrimOp,
     lhs: VReg,
@@ -57,7 +61,7 @@ pub(super) fn is_exact_binop(
         )
 }
 
-pub(super) fn inst_defs_uses(
+pub(crate) fn inst_defs_uses(
     inst: &SsaInst,
     vreg_types: &[ValType],
 ) -> (Option<VReg>, Vec<VReg>, Vec<VReg>, bool) {
@@ -181,7 +185,7 @@ pub(super) fn inst_defs_uses(
     }
 }
 
-pub(super) fn term_uses_succs(
+pub(crate) fn term_uses_succs(
     term: &SsaTerm,
     direct_tail_arg_limit: usize,
 ) -> (Vec<VReg>, Vec<VReg>, Vec<BlockId>, bool) {
@@ -223,7 +227,7 @@ pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllo
 /// Allocates physical registers or spill indices while skipping vregs marked in `skip_vregs`
 /// (such as immediate-absorbed `ConstInt`s that are never materialized into registers).
 #[must_use]
-pub(super) fn allocate_linear_scan_excluding(
+pub(crate) fn allocate_linear_scan_excluding(
     func: &SsaFunc,
     cfg: &RegAllocConfig<'_>,
     skip_vregs: &[bool],
@@ -502,7 +506,7 @@ pub(super) fn allocate_linear_scan_excluding(
 /// Packs non-overlapping `AllocCon { is_local: true }` stack regions using `plan.intervals`
 /// extended across `Copy`/`Force`/`Select`/block-param aliases and interior field uses.
 /// Returns `(relative_byte_offset_by_vreg, total_local_bytes)`.
-pub(super) fn pack_local_alloc_slots(
+pub(crate) fn pack_local_alloc_slots(
     func: &SsaFunc,
     plan: &RegAllocPlan,
 ) -> (BTreeMap<VReg, usize>, usize) {
@@ -720,13 +724,6 @@ pub(crate) fn plan_parallel_copies(pairs: &[(RegLoc, RegLoc)], scratch_reg: u8) 
 
 pub(crate) const TAG_STRING: u32 = 0x5354_5200; // "STR\0"
 pub(crate) const TAG_CLOSURE: u32 = 0x434C_4F53; // "CLOS"
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct NativeCodeMetrics {
-    pub total_insns: usize,
-    pub mem_insns: usize,
-    pub branch_insns: usize,
-}
 
 /// Counts total, load/store, and branch instructions in an AArch64 4-byte fixed-width `.text` section.
 #[must_use]
@@ -1000,45 +997,6 @@ pub(crate) fn program_has_str_ext_prims(program: &SsaProgram) -> bool {
                         op: PrimOp::StrSlice,
                         ..
                     }
-                )
-            })
-        })
-    })
-}
-
-pub(crate) fn program_has_mut_ops(program: &SsaProgram) -> bool {
-    program.funcs.iter().any(|f| {
-        f.blocks.iter().any(|b| {
-            b.insts.iter().any(|i| {
-                matches!(
-                    i,
-                    SsaInst::UnOp {
-                        op: PrimOp::RefNew
-                            | PrimOp::RefGet
-                            | PrimOp::ArrayLen
-                            | PrimOp::BytesNew
-                            | PrimOp::BytesLen,
-                        ..
-                    } | SsaInst::BinOp {
-                        op: PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet | PrimOp::BytesGet,
-                        ..
-                    } | SsaInst::TriOp {
-                        op: PrimOp::ArraySet | PrimOp::BytesSet,
-                        ..
-                    }
-                )
-            })
-        })
-    })
-}
-
-pub(crate) fn program_has_exceptions(program: &SsaProgram) -> bool {
-    program.funcs.iter().any(|f| {
-        f.blocks.iter().any(|b| {
-            b.insts.iter().any(|i| {
-                matches!(
-                    i,
-                    SsaInst::ExcThrow { .. } | SsaInst::ExcCheck { .. } | SsaInst::ExcTake { .. }
                 )
             })
         })

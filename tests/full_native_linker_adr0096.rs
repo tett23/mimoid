@@ -142,11 +142,11 @@ fn adr0096_i1_zero_deps_and_single_obj_compat() {
         .lines()
         .take_while(|l| !l.trim_start().starts_with('['))
         .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
         .collect();
     assert!(
         non_empty_dep_lines.is_empty(),
-        "root Cargo.toml [dependencies] must stay empty, found: {non_empty_dep_lines:?}"
+        "root Cargo.toml [dependencies] must have no external dependencies, found: {non_empty_dep_lines:?}"
     );
 
     let json = simple_main_json(42);

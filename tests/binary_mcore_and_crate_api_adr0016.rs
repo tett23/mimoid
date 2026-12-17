@@ -544,9 +544,15 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
     let root = repo_root();
     let cargo_toml = fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
     let deps_after = cargo_toml.split("[dependencies]").nth(1).unwrap_or("");
+    let ext_deps: Vec<&str> = deps_after
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
+        .collect();
     assert!(
-        deps_after.trim().is_empty(),
-        "[dependencies] must remain empty: {deps_after}"
+        ext_deps.is_empty(),
+        "[dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
     let lib_rs = fs::read_to_string(root.join("src/lib.rs")).expect("read src/lib.rs");
@@ -559,8 +565,8 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
         "src/lib.rs must gate pub mod json under emet-frontend"
     );
 
-    let frontend_ir_rs =
-        fs::read_to_string(root.join("src/frontend_ir.rs")).expect("read src/frontend_ir.rs");
+    let frontend_ir_rs = fs::read_to_string(root.join("crates/mimoid-ir/src/frontend_ir.rs"))
+        .expect("read crates/mimoid-ir/src/frontend_ir.rs");
     assert!(
         !frontend_ir_rs.contains("crate::json")
             && !frontend_ir_rs.contains("parse_frontend_core_json")

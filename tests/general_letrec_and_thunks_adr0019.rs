@@ -1001,11 +1001,11 @@ fn adr0053_i1_force_integers_safety_and_empty_deps() {
         .take_while(|l| !l.trim_start().starts_with('['))
         .filter(|l| {
             let t = l.trim();
-            !t.is_empty() && !t.starts_with('#')
+            !t.is_empty() && !t.starts_with('#') && !t.contains("path = \"crates/")
         })
         .collect();
     assert!(
         non_empty_dep_lines.is_empty(),
-        "[dependencies] must remain empty: {non_empty_dep_lines:?}"
+        "[dependencies] must have no external dependencies: {non_empty_dep_lines:?}"
     );
 }

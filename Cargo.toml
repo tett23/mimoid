@@ -1,3 +1,17 @@
+[workspace]
+members = [
+  "crates/mimoid-ir",
+  "crates/mimoid-wasm",
+  "crates/mimoid-native",
+  ".",
+]
+exclude = [
+  "linker",
+  "fuzz",
+  "examples/echo_bytes",
+]
+resolver = "3"
+
 [package]
 name = "mimoid"
 version = "0.1.0"
@@ -12,3 +26,6 @@ emet-frontend = []
 c-abi = []
 
 [dependencies]
+mimoid-ir = { path = "crates/mimoid-ir" }
+mimoid-wasm = { path = "crates/mimoid-wasm" }
+mimoid-native = { path = "crates/mimoid-native" }

@@ -23,12 +23,7 @@ pub enum LinkOutputKind {
     SharedLibrary,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum IcfMode {
-    #[default]
-    None,
-    Safe,
-}
+pub use mimoid_ir::{IcfMode, NativeLinkOptions};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkConfig {
@@ -42,17 +37,7 @@ pub struct LinkConfig {
     pub syslibroot: Option<String>,
 }
 
-/// Linker options embedded in [`crate::CompileOptions`].
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct NativeLinkOptions {
-    pub link_inputs: Vec<String>,
-    pub library_paths: Vec<String>,
-    pub libraries: Vec<String>,
-    pub gc_sections: bool,
-    pub icf: IcfMode,
-    pub syslibroot: Option<String>,
-}
-
+/// Linker options embedded in [`mimoid_ir::CompileOptions`].
 #[derive(Debug, Clone)]
 pub enum LinkInput {
     InMemory(NativeObject),

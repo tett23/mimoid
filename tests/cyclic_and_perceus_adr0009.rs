@@ -1226,9 +1226,15 @@ fn adr0009_i6_zero_deps_and_stats_consistency() {
         .split("[dependencies]")
         .nth(1)
         .expect("[dependencies] section");
+    let ext_deps: Vec<&str> = deps_section
+        .lines()
+        .take_while(|l| !l.trim_start().starts_with('['))
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#') && !l.contains("path = \"crates/"))
+        .collect();
     assert!(
-        deps_section.trim().is_empty(),
-        "Cargo.toml [dependencies] must remain empty: {deps_section}"
+        ext_deps.is_empty(),
+        "Cargo.toml [dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
     let workloads_json =

@@ -5,9 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
 
-#[cfg(feature = "emet-frontend")]
-pub use super::emet::elaborate_and_optimize;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Purity {
     TotalPure,

@@ -1,0 +1,9 @@
+[package]
+name = "mimoid-native"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+mimoid-ir = { path = "../mimoid-ir" }

@@ -1,7 +1,7 @@
+use crate::NativeCodeMetrics;
 use crate::TargetTriple;
 use crate::mcore::CoreProgram;
 use crate::mssa::{SsaInst, SsaProgram, SsaTerm};
-use crate::native::NativeCodeMetrics;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
@@ -40,7 +40,7 @@ impl ProfileTimer {
 
 /// Measures `f` into `slot` only when `slot` is `Some`.
 #[inline]
-pub(crate) fn measure_slot_us<R>(slot: Option<&mut u64>, f: impl FnOnce() -> R) -> R {
+pub fn measure_slot_us<R>(slot: Option<&mut u64>, f: impl FnOnce() -> R) -> R {
     let timer = slot.as_ref().map(|_| ProfileTimer::start());
     let out = f();
     if let (Some(s), Some(t)) = (slot, timer) {
@@ -67,6 +67,11 @@ pub struct PassTimingUs {
     pub cse_ssa_us: u64,
     pub infer_vreg_types_us: u64,
     pub lower_trampolines_us: u64,
+    pub insert_shared_dups_us: u64,
+    pub analyze_uniqueness_us: u64,
+    pub vectorize_loops_ssa_us: u64,
+    pub analyze_local_allocs_us: u64,
+    pub compact_cfg_us: u64,
     pub ir_dumps_us: u64,
     pub abi_manifest_us: u64,
     pub backend_codegen_us: u64,
@@ -180,7 +185,7 @@ pub struct CompileProfile {
     pub artifact: ArtifactSizeBreakdown,
 }
 
-pub(crate) fn summarize_ir(core: &CoreProgram, ssa: &SsaProgram) -> IrProfileSummary {
+pub fn summarize_ir(core: &CoreProgram, ssa: &SsaProgram) -> IrProfileSummary {
     let mut summary = IrProfileSummary {
         core_funcs: core.funcs.len(),
         ssa_funcs: ssa.funcs.len(),
@@ -316,6 +321,11 @@ impl CompileProfile {
             ("cse_ssa", t.cse_ssa_us),
             ("infer_vreg_types", t.infer_vreg_types_us),
             ("lower_trampolines", t.lower_trampolines_us),
+            ("insert_shared_dups", t.insert_shared_dups_us),
+            ("analyze_uniqueness", t.analyze_uniqueness_us),
+            ("vectorize_loops_ssa", t.vectorize_loops_ssa_us),
+            ("analyze_local_allocs", t.analyze_local_allocs_us),
+            ("compact_cfg", t.compact_cfg_us),
             ("ir_dumps", t.ir_dumps_us),
             ("abi_manifest", t.abi_manifest_us),
             ("backend_codegen", t.backend_codegen_us),
@@ -451,7 +461,7 @@ impl CompileProfile {
         let t = &self.timings_us;
         let _ = write!(
             out,
-            ",\"timings_us\":{{\"frontend_decode_us\":{},\"lower_frontend_core_us\":{},\"specialize_typeclasses_us\":{},\"lower_algebraic_effects_us\":{},\"thunk_transforms_us\":{},\"simplify_core_us\":{},\"erase_dependent_args_us\":{},\"prune_unreachable_funcs_us\":{},\"rewrite_non_tail_recursion_us\":{},\"ssa_lower_func_us\":{},\"if_convert_diamonds_us\":{},\"licm_ssa_us\":{},\"cse_ssa_us\":{},\"infer_vreg_types_us\":{},\"lower_trampolines_us\":{},\"ir_dumps_us\":{},\"abi_manifest_us\":{},\"backend_codegen_us\":{},\"total_us\":{}}}",
+            ",\"timings_us\":{{\"frontend_decode_us\":{},\"lower_frontend_core_us\":{},\"specialize_typeclasses_us\":{},\"lower_algebraic_effects_us\":{},\"thunk_transforms_us\":{},\"simplify_core_us\":{},\"erase_dependent_args_us\":{},\"prune_unreachable_funcs_us\":{},\"rewrite_non_tail_recursion_us\":{},\"ssa_lower_func_us\":{},\"if_convert_diamonds_us\":{},\"licm_ssa_us\":{},\"cse_ssa_us\":{},\"infer_vreg_types_us\":{},\"lower_trampolines_us\":{},\"insert_shared_dups_us\":{},\"analyze_uniqueness_us\":{},\"vectorize_loops_ssa_us\":{},\"analyze_local_allocs_us\":{},\"compact_cfg_us\":{},\"ir_dumps_us\":{},\"abi_manifest_us\":{},\"backend_codegen_us\":{},\"total_us\":{}}}",
             t.frontend_decode_us,
             t.lower_frontend_core_us,
             t.specialize_typeclasses_us,
@@ -467,6 +477,11 @@ impl CompileProfile {
             t.cse_ssa_us,
             t.infer_vreg_types_us,
             t.lower_trampolines_us,
+            t.insert_shared_dups_us,
+            t.analyze_uniqueness_us,
+            t.vectorize_loops_ssa_us,
+            t.analyze_local_allocs_us,
+            t.compact_cfg_us,
             t.ir_dumps_us,
             t.abi_manifest_us,
             t.backend_codegen_us,
