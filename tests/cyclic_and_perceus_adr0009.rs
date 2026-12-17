@@ -688,16 +688,17 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
     infer_vreg_types(&mut heap_prog, &mut heap_stats);
     assert_eq!(heap_stats.rc_scalar_skipped, 0);
 
-    // x86_64 ELF64 obj: must contain __mimoid_dup, __mimoid_drop, and extern free
+    // x86_64 ELF64 obj: must contain __mimoid_dup, __mimoid_drop, and NO extern calloc/free (ADR 0099)
     let x86_obj = emit_x86_64_program(&heap_prog, NativeOsKind::LinuxGnu, false).unwrap();
     assert!(x86_obj.symbols.iter().any(|s| s.name == "__mimoid_dup"));
     assert!(x86_obj.symbols.iter().any(|s| s.name == "__mimoid_drop"));
-    assert!(x86_obj.extern_imports.iter().any(|s| s == "free"));
+    assert!(!x86_obj.extern_imports.iter().any(|s| s == "calloc"));
+    assert!(!x86_obj.extern_imports.iter().any(|s| s == "free"));
     assert!(
-        x86_obj
+        !x86_obj
             .relocs
             .iter()
-            .any(|r| matches!(&r.target, RelocTarget::Func(n) if n == "free"))
+            .any(|r| matches!(&r.target, RelocTarget::Func(n) if n == "calloc" || n == "free"))
     );
     assert!(
         x86_obj

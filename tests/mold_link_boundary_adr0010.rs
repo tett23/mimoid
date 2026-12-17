@@ -261,10 +261,6 @@ fn adr0010_i2_mimoid_link_manifest_lockfile_and_no_fork_dispatch() {
             exe_path.to_str().unwrap(),
             obj_path.to_str().unwrap(),
             "--linker-arg",
-            "--defsym=calloc=0",
-            "--linker-arg",
-            "--defsym=free=0",
-            "--linker-arg",
             "-e",
             "--linker-arg",
             "run_sum_loop",
@@ -322,7 +318,34 @@ fn adr0010_i3_subprocess_isolation_survives_consecutive_link_failures() {
         "1st failed link must surface stderr"
     );
 
-    // 2nd failure: unresolved calloc/free symbols without --defsym
+    // 2nd failure: unresolved intentional external symbol
+    let undef_obj = temp_file("i3_undef.o");
+    {
+        use mimoid::native::{NativeObject, NativeReloc, NativeSymbol, RelocKind, RelocTarget};
+        let obj = NativeObject {
+            text: vec![0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3], // call rel32; ret
+            rodata: Vec::new(),
+            data_size: 0,
+            symbols: vec![NativeSymbol {
+                name: "adr0010_i3_caller".to_owned(),
+                offset: 0,
+                is_global: true,
+            }],
+            relocs: vec![NativeReloc {
+                offset: 1,
+                kind: RelocKind::X86CallRel32,
+                target: RelocTarget::Func("adr0010_intentional_undefined_sym".to_owned()),
+            }],
+            extern_imports: vec!["adr0010_intentional_undefined_sym".to_owned()],
+            entry_offset: None,
+        };
+        let elf = mimoid::native::elf::emit_elf_obj(
+            &obj,
+            mimoid::native::elf::ElfMachine::X86_64,
+            mimoid::native::NativeOsKind::LinuxMusl,
+        );
+        fs::write(&undef_obj, &elf).expect("write undef obj");
+    }
     let out2 = temp_file("i3_out2");
     let res2 = run_mimoid(
         &[
@@ -336,9 +359,16 @@ fn adr0010_i3_subprocess_isolation_survives_consecutive_link_failures() {
             "mold",
             "--mimoid-link",
             link_bin.to_str().unwrap(),
+            "--link-input",
+            undef_obj.to_str().unwrap(),
+            "--link-arg",
+            "-e",
+            "--link-arg",
+            "run_sum_loop",
         ],
         &[],
     );
+    let _ = fs::remove_file(&undef_obj);
     assert!(
         !res2.status.success(),
         "2nd unresolved symbol link must fail"
@@ -362,10 +392,6 @@ fn adr0010_i3_subprocess_isolation_survives_consecutive_link_failures() {
             "mold",
             "--mimoid-link",
             link_bin.to_str().unwrap(),
-            "--link-arg",
-            "--defsym=calloc=0",
-            "--link-arg",
-            "--defsym=free=0",
             "--link-arg",
             "-e",
             "--link-arg",
@@ -532,10 +558,6 @@ fn adr0010_i5_cross_elf64_link_and_cli_rejection_boundaries() {
             "--linker",
             "mold",
             "--link-arg",
-            "--defsym=calloc=0",
-            "--link-arg",
-            "--defsym=free=0",
-            "--link-arg",
             "-e",
             "--link-arg",
             "run_sum_loop",
@@ -583,10 +605,6 @@ fn adr0010_i5_cross_elf64_link_and_cli_rejection_boundaries() {
             "--mimoid-link",
             link_bin.to_str().unwrap(),
             "--link-arg",
-            "--defsym=calloc=0",
-            "--link-arg",
-            "--defsym=free=0",
-            "--link-arg",
             "-e",
             "--link-arg",
             "run_sum_loop",
@@ -627,10 +645,6 @@ fn adr0010_i5_cross_elf64_link_and_cli_rejection_boundaries() {
             "x86_64-unknown-linux-musl",
             "--linker",
             "mold",
-            "--link-arg",
-            "--defsym=calloc=0",
-            "--link-arg",
-            "--defsym=free=0",
             "--link-arg",
             "-e",
             "--link-arg",
