@@ -1,6 +1,6 @@
 # ADR 0104: 汎用 Perceus 参照カウント挿入とクロージャ捕捉領域の解放
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

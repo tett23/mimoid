@@ -1,6 +1,6 @@
 # ADR 0106: Darwin !as_exe 向けフリーリスト、閉じた単型データ型のアンボクシング伝播、および純粋数値ループへの自動 SIMD 拡張
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
