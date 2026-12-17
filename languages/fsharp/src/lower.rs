@@ -432,6 +432,7 @@ pub fn compile_fsharp_library(
     if needed_chunks.is_empty() {
         return Ok(mods);
     }
+    needed_chunks.insert("Operators");
 
     let full_env = Rc::new(with_fsharp_core_env_for_chunks(
         user_env,
