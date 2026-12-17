@@ -1,6 +1,6 @@
 # ADR 0101: 生成パーサーのネイティブ実行時スタック消費量を抑制する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

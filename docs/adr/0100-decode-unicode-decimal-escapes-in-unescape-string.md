@@ -1,6 +1,6 @@
 # ADR 0100: Haskell リテラルで Unicode 10 進エスケープを復号する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
