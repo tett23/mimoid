@@ -764,7 +764,6 @@ fn adr0098_i6_x86_64_cpuid_guard_emits_scalar_fallback() {
 }
 
 #[test]
-#[ignore]
 fn adr0098_a3_benchmark_map_and_reduce_100k() {
     let mut module = vector_test_module();
     let bench_rep = fn_def(
