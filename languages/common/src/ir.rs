@@ -448,6 +448,90 @@ pub fn unescape_string(inner: &str) -> String {
     out
 }
 
+fn decode_haskell_radix(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    radix: u32,
+    first: Option<char>,
+    label: &str,
+) -> Result<char, String> {
+    let mut acc = match first {
+        Some(c) => c.to_digit(radix),
+        None => Some(0),
+    };
+    let mut has_digits = first.is_some();
+    while let Some(&next) = chars.peek() {
+        let Some(digit) = next.to_digit(radix) else {
+            break;
+        };
+        chars.next();
+        has_digits = true;
+        acc = acc
+            .and_then(|v| v.checked_mul(radix))
+            .and_then(|v| v.checked_add(digit));
+    }
+    if !has_digits {
+        return Err(format!(
+            "invalid Haskell escape sequence: missing {label} digits"
+        ));
+    }
+    acc.and_then(char::from_u32)
+        .ok_or_else(|| format!("invalid Unicode code point in Haskell escape ({label})"))
+}
+
+/// Unescape Haskell 98/2010 string/character escape sequences inside quotes.
+///
+/// # Errors
+///
+/// Returns an `Err` when an unknown escape sequence, unclosed string gap, or
+/// invalid Unicode scalar value is encountered.
+pub fn unescape_haskell_string(inner: &str) -> Result<String, String> {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('a') => out.push('\x07'),
+            Some('b') => out.push('\x08'),
+            Some('f') => out.push('\x0C'),
+            Some('v') => out.push('\x0B'),
+            Some('\\') => out.push('\\'),
+            Some('"') => out.push('"'),
+            Some('\'') => out.push('\''),
+            Some('&') => {}
+            Some(' ' | '\t' | '\r' | '\n') => {
+                while matches!(chars.peek(), Some(' ' | '\t' | '\r' | '\n')) {
+                    chars.next();
+                }
+                if chars.next() != Some('\\') {
+                    return Err("invalid Haskell escape sequence: unclosed string gap".to_owned());
+                }
+            }
+            Some(d) if d.is_ascii_digit() => {
+                out.push(decode_haskell_radix(&mut chars, 10, Some(d), "decimal")?);
+            }
+            Some('x') => {
+                out.push(decode_haskell_radix(&mut chars, 16, None, "hexadecimal")?);
+            }
+            Some('o') => {
+                out.push(decode_haskell_radix(&mut chars, 8, None, "octal")?);
+            }
+            Some(other) => {
+                return Err(format!("invalid Haskell escape sequence '\\{other}'"));
+            }
+            None => {
+                return Err("invalid Haskell escape sequence: trailing '\\'".to_owned());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// Unescape a single-quoted char literal (`'c'` or `'\n'`).
 #[must_use]
 pub fn parse_char_literal(raw: &str) -> i64 {
@@ -563,4 +647,81 @@ pub fn make_list_len_fn(
             Some(var("acc")),
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0100_i1_decode_haskell_variable_decimal_escapes() {
+        assert_eq!(unescape_haskell_string(""), Ok(String::new()));
+        assert_eq!(unescape_haskell_string(r"\0"), Ok("\u{0}".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\255"), Ok("\u{ff}".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\256"), Ok("\u{100}".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\969"), Ok("\u{3c9}".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\969\&1"), Ok("ω1".to_owned()));
+        assert_eq!(
+            unescape_haskell_string(r"\1114111"),
+            Ok("\u{10ffff}".to_owned())
+        );
+        assert_eq!(
+            unescape_haskell_string(r#"\a\b\f\n\r\t\v\\\""#),
+            Ok("\x07\x08\x0c\n\r\t\x0b\\\"".to_owned())
+        );
+        assert_eq!(unescape_haskell_string(r"\'"), Ok("'".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\x03c9"), Ok("ω".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\o1711"), Ok("ω".to_owned()));
+        assert_eq!(
+            unescape_haskell_string("a\\ \t\n\r \\b"),
+            Ok("ab".to_owned())
+        );
+    }
+
+    #[test]
+    fn adr0100_i2_reject_out_of_range_and_preserve_three_digit_unescape() {
+        let over_max = unescape_haskell_string(r"\1114112").unwrap_err();
+        assert!(
+            over_max.starts_with("invalid Unicode code point in Haskell escape"),
+            "unexpected error: {over_max}"
+        );
+        let surrogate = unescape_haskell_string(r"\55296").unwrap_err();
+        assert!(
+            surrogate.starts_with("invalid Unicode code point in Haskell escape"),
+            "unexpected error: {surrogate}"
+        );
+        let overflow = unescape_haskell_string(r"\9999999999999").unwrap_err();
+        assert!(
+            overflow.starts_with("invalid Unicode code point in Haskell escape"),
+            "unexpected error: {overflow}"
+        );
+        let unknown = unescape_haskell_string(r"\q").unwrap_err();
+        assert!(
+            unknown.starts_with("invalid Haskell escape sequence"),
+            "unexpected error: {unknown}"
+        );
+        let trailing = unescape_haskell_string(r"\").unwrap_err();
+        assert!(
+            trailing.starts_with("invalid Haskell escape sequence"),
+            "unexpected error: {trailing}"
+        );
+        let empty_hex = unescape_haskell_string(r"\x").unwrap_err();
+        assert!(
+            empty_hex.starts_with("invalid Haskell escape sequence"),
+            "unexpected error: {empty_hex}"
+        );
+        let empty_oct = unescape_haskell_string(r"\o").unwrap_err();
+        assert!(
+            empty_oct.starts_with("invalid Haskell escape sequence"),
+            "unexpected error: {empty_oct}"
+        );
+        let unclosed_gap = unescape_haskell_string("\\   ").unwrap_err();
+        assert!(
+            unclosed_gap.starts_with("invalid Haskell escape sequence"),
+            "unexpected error: {unclosed_gap}"
+        );
+
+        assert_eq!(unescape_string(r"\2331"), "\u{e9}1");
+        assert_eq!(unescape_string(r"\0"), "\0");
+    }
 }
