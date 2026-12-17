@@ -4546,6 +4546,7 @@ pub fn lower_trampolines(
     program: &mut SsaProgram,
     target: TargetTriple,
     tail_mode: TailCallMode,
+    metering_active: bool,
     stats: &mut OptimizationStats,
 ) {
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
@@ -4558,9 +4559,11 @@ pub fn lower_trampolines(
     for f in &program.funcs {
         let mut is_seed = f.name.ends_with("__cps") || f.name.starts_with("__tramp_k_");
         if !is_seed {
+            let keep_native_tail_apply =
+                target.is_native() && !metering_active && !is_raw_val_type(f.ret_type);
             for bb in &f.blocks {
                 match &bb.term {
-                    SsaTerm::TailApplyClosure { .. } => {
+                    SsaTerm::TailApplyClosure { .. } if !keep_native_tail_apply => {
                         is_seed = true;
                         break;
                     }
@@ -5853,36 +5856,35 @@ fn build_closure_wrapper(
         };
         call_args.push(arg);
     }
-    let call_dst = next_vreg;
-    next_vreg += 1;
-    vreg_types.push(ret_type);
-    insts.push(SsaInst::Call {
-        dst: call_dst,
-        func: target_name.to_owned(),
-        args: call_args,
-    });
-    let ret_val = match ret_type {
-        ValType::Scalar => {
-            let b = next_vreg;
-            next_vreg += 1;
-            vreg_types.push(ValType::Unknown);
+    let term = if matches!(ret_type, ValType::Scalar | ValType::Float64) {
+        let call_dst = next_vreg;
+        next_vreg += 1;
+        vreg_types.push(ret_type);
+        insts.push(SsaInst::Call {
+            dst: call_dst,
+            func: target_name.to_owned(),
+            args: call_args,
+        });
+        let b = next_vreg;
+        next_vreg += 1;
+        vreg_types.push(ValType::Unknown);
+        if ret_type == ValType::Scalar {
             insts.push(SsaInst::BoxInt {
                 dst: b,
                 src: call_dst,
             });
-            b
-        }
-        ValType::Float64 => {
-            let b = next_vreg;
-            next_vreg += 1;
-            vreg_types.push(ValType::Unknown);
+        } else {
             insts.push(SsaInst::BoxF64 {
                 dst: b,
                 src: call_dst,
             });
-            b
         }
-        _ => call_dst,
+        SsaTerm::Return { val: b }
+    } else {
+        SsaTerm::TailCall {
+            func: target_name.to_owned(),
+            args: call_args,
+        }
     };
     SsaFunc {
         name: wrap_name,
@@ -5896,7 +5898,7 @@ fn build_closure_wrapper(
             id: 0,
             params: Vec::new(),
             insts,
-            term: SsaTerm::Return { val: ret_val },
+            term,
         }],
         num_vregs: next_vreg,
         vreg_types,
@@ -5928,7 +5930,6 @@ pub fn insert_uniform_boxing(
 
     for f in &mut program.funcs {
         let fn_ret_type = f.ret_type;
-        let fn_borrowed_params = f.borrowed_params.clone();
         let mut vreg_types = f.vreg_types.clone();
         if vreg_types.len() < f.num_vregs {
             vreg_types.resize(f.num_vregs, ValType::Unknown);
@@ -6511,7 +6512,7 @@ pub fn insert_uniform_boxing(
                         bb.term = SsaTerm::Return { val: ret_val };
                     }
                 }
-                SsaTerm::TailApplyClosure { closure, args } => {
+                SsaTerm::TailApplyClosure { closure: _, args } => {
                     for arg in args.iter_mut() {
                         *arg = ensure_uniform_vreg(
                             *arg,
@@ -6519,29 +6520,6 @@ pub fn insert_uniform_boxing(
                             &mut num_vregs,
                             &mut new_insts,
                         );
-                    }
-                    if is_raw_val_type(fn_ret_type) {
-                        let call_dst = num_vregs;
-                        num_vregs += 1;
-                        vreg_types.push(ValType::Unknown);
-                        let clo = *closure;
-                        let call_args = std::mem::take(args);
-                        new_insts.push(SsaInst::ApplyClosure {
-                            dst: call_dst,
-                            closure: clo,
-                            args: call_args,
-                        });
-                        if !fn_borrowed_params.contains(&clo) {
-                            new_insts.push(SsaInst::Drop { src: clo });
-                        }
-                        let ret_val = ensure_raw_vreg(
-                            call_dst,
-                            fn_ret_type,
-                            &mut vreg_types,
-                            &mut num_vregs,
-                            &mut new_insts,
-                        );
-                        bb.term = SsaTerm::Return { val: ret_val };
                     }
                 }
                 SsaTerm::Return { val } => {

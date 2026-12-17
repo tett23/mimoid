@@ -95,6 +95,18 @@ impl TargetTriple {
         }
     }
 
+    /// Returns `true` if this target compiles to native machine code (AArch64 or x86_64).
+    #[must_use]
+    pub const fn is_native(self) -> bool {
+        matches!(
+            self,
+            Self::Aarch64AppleDarwin
+                | Self::Aarch64UnknownLinuxGnu
+                | Self::X86_64UnknownLinuxGnu
+                | Self::X86_64UnknownLinuxMusl
+        )
+    }
+
     /// Returns the default file extension for this target's primary output.
     #[must_use]
     pub const fn default_extension(self) -> &'static str {
@@ -864,9 +876,18 @@ fn compile_core_program_with_profile(
         simd_width,
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
+    let metering_active = opts.limits.metering != MeteringMode::Disabled;
     profiler::measure_slot_us(
         prof_ctx.as_mut().map(|(_, t)| &mut t.lower_trampolines_us),
-        || mssa::lower_trampolines(&mut ssa, opts.target, opts.tail_call_mode, &mut stats),
+        || {
+            mssa::lower_trampolines(
+                &mut ssa,
+                opts.target,
+                opts.tail_call_mode,
+                metering_active,
+                &mut stats,
+            )
+        },
     );
     if effective_opt {
         mssa::analyze_local_allocs(&mut ssa, &mut stats);

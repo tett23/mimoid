@@ -376,6 +376,7 @@ pub fn optimize_core_program_profiled(
         );
     }
     lower_records(&mut program, &mut fresh);
+    mark_tail_positions(&mut program);
     measure_slot_us(
         timings
             .as_deref_mut()
@@ -9716,7 +9717,131 @@ where
     f(mapped)
 }
 
-const DIRECT_DEPTH_LIMIT: i64 = 512;
+/// Marks `is_tail` on all `App` and `CallClosure` expressions according to whether they
+/// occupy a strict tail position that does not cross exception or effect handler boundaries.
+fn mark_tail_positions(program: &mut CoreProgram) {
+    for func in &mut program.funcs {
+        mark_tail_positions_expr(&mut func.body, true);
+    }
+}
+
+fn mark_tail_positions_expr(expr: &mut CoreExpr, in_tail: bool) {
+    match expr {
+        CoreExpr::App { args, is_tail, .. } => {
+            *is_tail = in_tail;
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } => {
+            *is_tail = in_tail;
+            mark_tail_positions_expr(closure, false);
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            mark_tail_positions_expr(value, false);
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                mark_tail_positions_expr(&mut b.value, false);
+            }
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            mark_tail_positions_expr(cond, false);
+            mark_tail_positions_expr(then_br, in_tail);
+            mark_tail_positions_expr(else_br, in_tail);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            mark_tail_positions_expr(scrutinee, false);
+            for alt in alts {
+                mark_tail_positions_expr(&mut alt.body, in_tail);
+            }
+            if let Some(def) = default {
+                mark_tail_positions_expr(def, in_tail);
+            }
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            mark_tail_positions_expr(body, in_tail);
+            mark_tail_positions_expr(cont, in_tail);
+        }
+        CoreExpr::Assume { body, .. } => {
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            mark_tail_positions_expr(body, false);
+            mark_tail_positions_expr(handler, in_tail);
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Throw(e) => {
+            mark_tail_positions_expr(e, false);
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Perform { args, .. } => {
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            mark_tail_positions_expr(body, false);
+            for h in handlers {
+                mark_tail_positions_expr(&mut h.body, false);
+            }
+            if let Some((_, ret_body)) = ret {
+                mark_tail_positions_expr(ret_body, false);
+            }
+        }
+        CoreExpr::While { cond, body } => {
+            mark_tail_positions_expr(cond, false);
+            mark_tail_positions_expr(body, false);
+        }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                mark_tail_positions_expr(v, false);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            mark_tail_positions_expr(record, false);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            mark_tail_positions_expr(record, false);
+            mark_tail_positions_expr(value, false);
+        }
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => {}
+    }
+}
+
+const DIRECT_DEPTH_LIMIT: i64 = 64;
 
 fn rewrite_non_tail_recursion(
     program: &mut CoreProgram,

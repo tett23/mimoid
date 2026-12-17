@@ -571,28 +571,28 @@ fn adr0044_i2_i3_modes_and_abi() {
             true,
             MeteringMode::Disabled,
             7298,
-            "faedaf9d3cfc59c934db25bff900ac303c0a6927e65cee352282c184eba731f7",
+            "54746250bc5fe6584a5390ba020fccbb51cee3cd4820c78707016238d1f94dd5",
         ),
         (
             "no-opt",
             false,
             MeteringMode::Disabled,
-            7604,
-            "7ed21f6d1cf38fd0db5093870df79d23d20902d136c214c81a6a1177cbb3da0d",
+            7599,
+            "7fedda29ec4e831ddb4ce422beb0a162c828c3e221f45b4fa1e77169d1877bc4",
         ),
         (
             "aggregated",
             true,
             MeteringMode::Aggregated,
             10661,
-            "f889c0d24284ab43c0593d1b5a61977fa4d45af21dadbaaca65e57f406149507",
+            "8f1d5add514cbcb9ee3d286c8a3d7f4bd4cfb7812c886994c4d5afab092de3fe",
         ),
         (
             "exact",
             true,
             MeteringMode::Exact,
-            10749,
-            "20cc6cf1d5304659c605a079c8520bb8107e094c3a243c949e927a79a12e7883",
+            10742,
+            "a33139a5dd56a329a98cd15c07e8c93b6f3f27a4a64a363c417a83de69bfa3c9",
         ),
     ] {
         let options = CompileOptions {
@@ -698,33 +698,33 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             GoldenExpected {
                 wasm: (
                     7152,
-                    "4a714b7d1dada8927ba633ebba1d887dd69cc9b0eb37efdfbe468f659c9884f7",
+                    "67bcca632f97bc4a1c3c4fa82f32b086bf79498dee86da87264af89091a29deb",
                 ),
                 mcore: (
-                    4048,
-                    "af9d0968804747ddc68e304956b3c93cd5af6439ee2a15e54a7168117da0ef81",
+                    4046,
+                    "376ada365cf2a8087e9e99992e93c98a37c4750a42358d034c7fad54a976be74",
                 ),
                 mssa: (
                     10948,
-                    "7279d81a473cb486dcc197ea71695902964874e308942df5fc68454df766dc2a",
+                    "4994086516b4818811d43f9e29232389c0dab2eb29662b5a5f09c80136fd3b97",
                 ),
                 abi: (
                     30,
                     "33cf9c19e0be4966886d817d679feb302e60e4ea96e7cce2ca57e63e51859f01",
                 ),
                 arm: (
-                    10691,
-                    "dfabcc914e48c31e949bf51c226f65a60230ae3869ae09654bec16d9f146d805",
+                    10167,
+                    "3c456c5f0fd9eeb262ef8ed4fe592808016bea565da8236549767ff3f2f04d91",
                 ),
                 x64: (
-                    14152,
-                    "82c0497a554a9a713f35619a5ceb6b68c4cb369dda53057a035c942de21e477f",
+                    13600,
+                    "75733bf97003e7c722705bc9988de261b4ca05ce2b224a49ed7523ff2b222591",
                 ),
                 stats: OptimizationStats {
                     tail_resumptive_handlers: 1,
                     general_cont_handlers: 1,
                     reuse_allocs: 1,
-                    tail_calls_emitted: 3,
+                    tail_calls_emitted: 5,
                     inlined_calls: 1,
                     cse_eliminated: 2,
                     cps_functions_converted: 1,
@@ -774,28 +774,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13003,
-                        "c3715266b42403ce9b7f5d160172cca48c379d1baecd8925b68fbf9c2f217966",
+                        12825,
+                        "942732ba665df7677f4baec83df33911425dbf4e60a92eeb8458a71e8bf13c1a",
                     ),
                     mcore: (
-                        13320,
-                        "aa5c154f5a99ea6c7bd0958698df4dabb7d4abee043d47e94d92dc4b2bdd7b3b",
+                        13316,
+                        "bd9787839cfb0af276a6b75c73d990c8252412ca16087d8b1a33da02782bd646",
                     ),
                     mssa: (
-                        32380,
-                        "ec191672712678c5a0d4a732d6c72193d279bef6e272ac70cd0116aceb25386a",
+                        32042,
+                        "5c1fe831a78e6b39f724b27e324019a41ccb656021374a5c52f60d708d0c9744",
                     ),
                     abi: (
                         212,
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        20172,
-                        "3f5a5e8834acc1898dc97b1813eb8fc4d9a11c9c091bc2f59da8360fbca0dab8",
+                        19876,
+                        "4ade00dd97a6dac74918adcdaa4dd930cd5a36f1c1ad5f2194938c2a40f0dbd9",
                     ),
                     x64: (
-                        25928,
-                        "e7555820dec3474245b8ea8fb9228e28d8913f11dd2f04c73f7a86381944e732",
+                        25528,
+                        "b84925912cd56da6a136f2dc41a4b164ba89c2c58b7d94b95355df0c08ad65c8",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -808,9 +808,9 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         cse_eliminated: 46,
                         cps_functions_converted: 4,
                         trampolines_lowered: 11,
-                        scalar_vregs: 257,
+                        scalar_vregs: 255,
                         heap_ptr_vregs: 117,
-                        unknown_vregs: 106,
+                        unknown_vregs: 102,
                         rc_drops_emitted: 23,
                         local_allocs: 0,
                         ..OptimizationStats::default()
@@ -822,28 +822,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        488377,
-                        "6daef24d1b05d783bd479e5b920feb6d7e7b0cbe92bf3484e6aaf77af50b33c6",
+                        479577,
+                        "5e1032a470717982832d402c98273b13dfcec834dfdea8940eab1f2847658e41",
                     ),
                     mcore: (
-                        683415,
-                        "e651645cbfd1d29e4290bcc3cf29d28e1da74e71b11157e1dccef4bf1c5a789a",
+                        683215,
+                        "2a8486560adcd0f55ee91725a8304074c618c7dc5e23f27b67c01b4a0b99e764",
                     ),
                     mssa: (
-                        1580820,
-                        "cfe4f88ed7e19e9fb9e969fe3417b627758902f9d929d07aa1cf0fc1d480cf91",
+                        1563920,
+                        "943d824449e957460d5455b77c38b76fc8fc84cdede9f987ed16a79f6bfe0646",
                     ),
                     abi: (
                         12772,
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        819854,
-                        "ba7fc37763a2ebb77cefa665552e9a70240ba8dc890b1f4601b791b774f76fd6",
+                        805054,
+                        "f940a6fc0da825e84938c6ad457024af2a3934bf1e3e4f6840d634fa0925d4f6",
                     ),
                     x64: (
-                        990680,
-                        "20500fcee213163029a8b13d73157c73695c144985dd9238871d7ce0c65feba5",
+                        971080,
+                        "658b5570d15e3cae50647c400b7a117107a78616ab000b469da210340d6407ff",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,
@@ -856,9 +856,9 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         cse_eliminated: 2300,
                         cps_functions_converted: 200,
                         trampolines_lowered: 550,
-                        scalar_vregs: 12605,
+                        scalar_vregs: 12505,
                         heap_ptr_vregs: 5654,
-                        unknown_vregs: 5153,
+                        unknown_vregs: 4953,
                         rc_drops_emitted: 1101,
                         local_allocs: 0,
                         ..OptimizationStats::default()

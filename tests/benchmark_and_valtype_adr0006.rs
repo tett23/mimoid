@@ -661,6 +661,7 @@ fn adr0006_i4_param_types_preserved_across_erasure_cps_and_lambda_lifting() {
         &mut ssa,
         TargetTriple::Wasm32UnknownUnknown,
         TailCallMode::PlainCall,
+        false,
         &mut stats,
     );
     for f in &ssa.funcs {
@@ -698,6 +699,7 @@ fn adr0006_i5_benchmark_workloads_all_7_targets() {
         &mut ssa,
         TargetTriple::Aarch64AppleDarwin,
         TailCallMode::ReturnCall,
+        false,
         &mut stats,
     );
     let obj = emit_aarch64_program(&ssa, NativeOsKind::Darwin, false).expect("aarch64 obj");

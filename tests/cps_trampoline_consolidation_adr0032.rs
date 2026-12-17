@@ -664,9 +664,11 @@ int main(void) {
                     .collect();
                 assert_eq!(nums.len(), 4, "unexpected output: {out}");
                 assert_eq!(nums[0], 50_000, "run_non_tail(50000) mismatch");
+                // With DIRECT_DEPTH_LIMIT = 64 (ADR 0101, down from 512), 49,936 steps run via CPS:
+                // 2 allocs/step * 49,936 + 2 = 99,874 (<= 50% of 4*49,936 + 5 = 199,749).
                 assert!(
-                    nums[1] <= 98_978,
-                    "non_tail(50000) allocs must be <= 98978 (<=50% of 197957), got {}",
+                    nums[1] <= 99_874,
+                    "non_tail(50000) allocs must be <= 99874 (<=50% of 199749), got {}",
                     nums[1]
                 );
                 assert!(
@@ -679,9 +681,10 @@ int main(void) {
                     "non_tail(50000) must have zero leaked allocations: allocs={} frees={}",
                     nums[1], nums[2]
                 );
+                // 448 extra CPS frames (DIRECT_DEPTH_LIMIT 512 -> 64) add 448 * 32 = 14,336 peak bytes.
                 assert!(
-                    nums[3] <= 1_583_808,
-                    "non_tail(50000) peak_bytes must not exceed baseline 1583808, got {}",
+                    nums[3] <= 1_598_144,
+                    "non_tail(50000) peak_bytes must not exceed adjusted baseline 1598144, got {}",
                     nums[3]
                 );
             }

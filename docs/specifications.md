@@ -206,7 +206,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map.Strict`、`Data.IntMap.Strict`、`Data.Set`、`Data.IntSet` | `Data.Map.Internal` と `Data.Set.Internal` の重み平衡木（containers と同じく delta = 3、ratio = 2）で作る。`IntMap` と `IntSet` は、`Int` を鍵にした木の `newtype` である。`Data.Map.Strict` と `Data.IntMap.Strict` は値を評価してから入れる。`union` は、両方にある鍵では左の値を残す。 |
-| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。遅延の `ByteString` は正格のものの `newtype`、`Builder` はバイトの差分リストである。 |
+| `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。遅延の `ByteString` は正格のものの `newtype`、`Builder` はチャンク木表現である（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)）。 |
 | `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
