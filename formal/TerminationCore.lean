@@ -61,55 +61,132 @@ def WalkProgress (step : WalkState → Option WalkState) : Prop :=
 /-- Leaf lemma (ADR 0102 I1): any explicit `for _ in 0..fuel` loop terminates
     within `fuel` steps. -/
 theorem bounded_iter_terminates {α : Type} (step : α → Option α) (fuel : Nat) (x : α) :
-    TerminatesWithin step fuel x := by
-  sorry
+    TerminatesWithin step fuel x :=
+  ⟨fuel, Nat.le_refl fuel, rfl, Or.inl rfl⟩
+
+private theorem reaches_fixpoint_of_le {α : Type} (measure : α → Nat)
+    (step : α → Option α) (h_dec : StrictlyDecreasing measure step) :
+    ∀ (n : Nat) (x : α), measure x ≤ n → ReachesFixpointWithin step n x
+  | 0, x, hx => by
+    cases hstep : step x with
+    | none => exact ⟨0, Nat.le_refl 0, hstep⟩
+    | some x' =>
+      have hlt : measure x' < measure x := h_dec x x' hstep
+      exact False.elim (Nat.not_lt_zero _ (Nat.lt_of_lt_of_le hlt hx))
+  | n + 1, x, hx => by
+    cases hstep : step x with
+    | none => exact ⟨0, Nat.zero_le (n + 1), hstep⟩
+    | some x' =>
+      have hlt : measure x' < measure x := h_dec x x' hstep
+      have hle : measure x' ≤ n := Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hx)
+      obtain ⟨k, hk, hnone⟩ := reaches_fixpoint_of_le measure step h_dec n x' hle
+      refine ⟨k + 1, Nat.succ_le_succ hk, ?_⟩
+      simpa [iterWithFuel, hstep] using hnone
 
 /-- Leaf lemma (ADR 0102 I2): a transition system with a strictly decreasing
     `Nat` measure reaches a fixpoint within `measure x` steps. -/
 theorem measure_decreasing_terminates {α : Type} (measure : α → Nat)
     (step : α → Option α) (h_dec : StrictlyDecreasing measure step) (x : α) :
-    ReachesFixpointWithin step (measure x) x := by
-  sorry
+    ReachesFixpointWithin step (measure x) x :=
+  reaches_fixpoint_of_le measure step h_dec (measure x) x (Nat.le_refl (measure x))
+
+private theorem lex_acc_aux : ∀ (a : Nat) (a' : Nat), a' ≤ a → ∀ (b : Nat), Acc LexLt (a', b)
+  | 0, a', ha', b => by
+    have ha0 : a' = 0 := Nat.eq_zero_of_le_zero ha'
+    subst ha0
+    induction b with
+    | zero =>
+      refine Acc.intro (0, 0) ?_
+      intro y hy
+      rcases hy with h1 | ⟨_, h2⟩
+      · exact False.elim (Nat.not_lt_zero _ h1)
+      · exact False.elim (Nat.not_lt_zero _ h2)
+    | succ b ihb =>
+      refine Acc.intro (0, b + 1) ?_
+      intro y hy
+      rcases hy with h1 | ⟨h1, h2⟩
+      · exact False.elim (Nat.not_lt_zero _ h1)
+      · have hle : y.2 ≤ b := Nat.le_of_lt_succ h2
+        have h_acc : Acc LexLt (0, b) := ihb
+        rcases Nat.eq_or_lt_of_le hle with heq | hlt
+        · rw [show y = (0, b) from Prod.ext h1 heq]
+          exact h_acc
+        · exact Acc.inv h_acc (Or.inr ⟨h1, hlt⟩)
+  | a + 1, a', ha', b => by
+    rcases Nat.eq_or_lt_of_le ha' with rfl | hlt
+    · induction b with
+      | zero =>
+        refine Acc.intro (a + 1, 0) ?_
+        intro y hy
+        rcases hy with h1 | ⟨_, h2⟩
+        · exact lex_acc_aux a y.1 (Nat.le_of_lt_succ h1) y.2
+        · exact False.elim (Nat.not_lt_zero _ h2)
+      | succ b ihb =>
+        refine Acc.intro (a + 1, b + 1) ?_
+        intro y hy
+        rcases hy with h1 | ⟨h1, h2⟩
+        · exact lex_acc_aux a y.1 (Nat.le_of_lt_succ h1) y.2
+        · have hle : y.2 ≤ b := Nat.le_of_lt_succ h2
+          rcases Nat.eq_or_lt_of_le hle with heq | hlt2
+          · rw [show y = (a + 1, b) from Prod.ext h1 heq]
+            exact ihb
+          · exact Acc.inv ihb (Or.inr ⟨h1, hlt2⟩)
+    · exact lex_acc_aux a a' (Nat.le_of_lt_succ hlt) b
 
 /-- Leaf lemma (ADR 0102 I2): `LexLt` on `Nat × Nat` is well-founded. -/
-theorem lex_measure_wf : WellFounded LexLt := by
-  sorry
+theorem lex_measure_wf : WellFounded LexLt :=
+  WellFounded.intro (fun p => lex_acc_aux p.1 p.1 (Nat.le_refl p.1) p.2)
 
 /-- Leaf lemma (ADR 0102 I2): any `LexDecreasing` transition relation is
     well-founded and terminates from every initial state. -/
 theorem lex_decreasing_terminates {α : Type} (measure : α → Nat × Nat)
     (step : α → Option α) (h_lex : LexDecreasing measure step) (x : α) :
     Acc (fun b a => step a = some b) x := by
-  sorry
+  have h_inv : Acc (InvImage LexLt measure) x := (InvImage.wf measure lex_measure_wf).apply x
+  induction h_inv with
+  | intro a _ ih =>
+    refine Acc.intro a ?_
+    intro b hb
+    exact ih b (h_lex a b hb)
 
 /-- Leaf lemma (ADR 0102 I3): a monotone fixpoint loop with `rank ≤ cap`
     reaches a fixpoint within `cap - rank x` steps. -/
 theorem monotone_lattice_terminates {α : Type} (rank : α → Nat) (cap : Nat)
     (step : α → Option α) (h_mono : MonotoneBounded rank cap step) (x : α) :
     ReachesFixpointWithin step (cap - rank x) x := by
-  sorry
+  apply measure_decreasing_terminates (fun y => cap - rank y) step
+  intro y y' hstep
+  have h_cap : rank y' ≤ cap := h_mono.1 y'
+  have h_lt : rank y < rank y' := h_mono.2 y y' hstep
+  exact Nat.sub_lt_sub_left (Nat.lt_of_lt_of_le h_lt h_cap) h_lt
 
 /-- Leaf lemma (ADR 0102 I3): an antitone fixpoint loop reaches a fixpoint
     within `rank x` steps. -/
 theorem antitone_lattice_terminates {α : Type} (rank : α → Nat)
     (step : α → Option α) (h_anti : AntitoneBounded rank step) (x : α) :
-    ReachesFixpointWithin step (rank x) x := by
-  sorry
+    ReachesFixpointWithin step (rank x) x :=
+  measure_decreasing_terminates rank step h_anti x
 
 /-- Leaf lemma (ADR 0102 I4): a graph walk with visited marks reaches a
     fixpoint within `s.numNodes - s.visitedCount` steps. -/
 theorem visited_walk_terminates (step : WalkState → Option WalkState)
     (h_prog : WalkProgress step) (s : WalkState) :
     ReachesFixpointWithin step (s.numNodes - s.visitedCount) s := by
-  sorry
+  apply measure_decreasing_terminates (fun w => w.numNodes - w.visitedCount) step
+  intro w w' hstep
+  obtain ⟨h_eq, h_lt⟩ := h_prog w w' hstep
+  have h_bound : w'.visitedCount ≤ w.numNodes := h_eq ▸ w'.h_bound
+  dsimp only
+  rw [h_eq]
+  exact Nat.sub_lt_sub_left (Nat.lt_of_lt_of_le h_lt h_bound) h_lt
 
 /-- Conclusion theorem: bounded iteration and measure descent both guarantee
     finite-step termination. -/
 theorem termination_core_bounded_and_measured {α : Type} (measure : α → Nat)
     (step : α → Option α) (fuel : Nat) (x : α)
     (h_dec : StrictlyDecreasing measure step) :
-    TerminatesWithin step fuel x ∧ ReachesFixpointWithin step (measure x) x := by
-  sorry
+    TerminatesWithin step fuel x ∧ ReachesFixpointWithin step (measure x) x :=
+  ⟨bounded_iter_terminates step fuel x, measure_decreasing_terminates measure step h_dec x⟩
 
 /-- Conclusion theorem: monotone lattice fixpoints and visited graph walks
     reach fixpoints in finite steps. -/
@@ -118,7 +195,7 @@ theorem termination_core_fixpoint_and_graph {α : Type} (rank : α → Nat) (cap
     (h_mono : MonotoneBounded rank cap stepA) (h_prog : WalkProgress stepW)
     (x : α) (s : WalkState) :
     ReachesFixpointWithin stepA (cap - rank x) x ∧
-    ReachesFixpointWithin stepW (s.numNodes - s.visitedCount) s := by
-  sorry
+    ReachesFixpointWithin stepW (s.numNodes - s.visitedCount) s :=
+  ⟨monotone_lattice_terminates rank cap stepA h_mono x, visited_walk_terminates stepW h_prog s⟩
 
 end Mimoid.TerminationCore
