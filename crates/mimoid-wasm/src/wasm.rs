@@ -14,9 +14,10 @@ use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_THUNK, TAG_TRAMP_DONE,
-    TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING,
-    THUNK_STATE_UNFORCED, VReg, program_has_exceptions, program_has_mut_ops,
+    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK,
+    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, program_has_exceptions,
+    program_has_mut_ops,
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
@@ -2141,6 +2142,135 @@ fn emit_rc_zero_reclaim(
     b.push(0x0B);
     b.push(0x0B);
     b.push(0x05);
+    // else: if constructor with arity > 32, scan all fields (ptr_mask for 0..31, uniform boxing for 32..arity)
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8);
+    b.push(0x22);
+    write_u32_leb(b, 5); // arity
+    b.push(0x41);
+    write_i32_leb(b, 32);
+    b.push(0x4D); // i32.gt_u
+    for &non_con_tag in &[
+        TAG_BYTEARRAY,
+        TAG_STRING,
+        TAG_BIGINT as i32,
+        TAG_BOXED_I64 as i32,
+        TAG_BOXED_F64 as i32,
+        TAG_HOST_OPAQUE as i32,
+        TAG_TRAMP_DONE as i32,
+    ] {
+        b.push(0x20);
+        write_u32_leb(b, 4);
+        b.push(0x41);
+        write_i32_leb(b, non_con_tag);
+        b.push(0x47); // i32.ne
+        b.push(0x71); // i32.and
+    }
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // local 4 = arity; local 5 = ptr_mask; local 6 = idx = 0
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x21);
+    write_u32_leb(b, 4);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
+    b.push(0x21);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    // break if idx >=u arity
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x4F);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // break if block_sz != 0 && ((idx << 3) + 24) >u block_sz
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x47);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(b, 24);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x4B);
+    b.push(0x71);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
+    // if idx >=u 32 || (mask & 1) != 0 -> rt.drop([ptr + 16 + (idx << 3)])
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 32);
+    b.push(0x4F);
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x71);
+    b.push(0x72); // i32.or
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 1);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(b, 3);
+    write_u32_leb(b, 16);
+    if let Some(heap_init) = tail_loop_heap_init {
+        emit_schedule_drop_child(b, heap_init, drop_fn_idx);
+    } else {
+        b.push(0x10);
+        write_u32_leb(b, drop_fn_idx);
+    }
+    b.push(0x0B);
+    // mask >>= 1 (unsigned); idx += 1
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x76);
+    b.push(0x21);
+    write_u32_leb(b, 5);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x0C);
+    write_u32_leb(b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x05);
     // else: scan ptr_mask at [ptr + 12]
     b.push(0x20);
     write_u32_leb(b, 1);
@@ -2228,6 +2358,7 @@ fn emit_rc_zero_reclaim(
     write_u32_leb(b, 6);
     b.push(0x0C);
     write_u32_leb(b, 0);
+    b.push(0x0B);
     b.push(0x0B);
     b.push(0x0B);
     b.push(0x0B);
