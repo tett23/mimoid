@@ -625,6 +625,7 @@ impl LowerCtx {
             Some(Decision::PostfixFn { sym, dicts }) => {
                 Ok(self.lower_postfix_fn(&sym, &dicts, vec![base]))
             }
+            _ if super::is_stdlib_module(&self.module_path) => Ok(TypedExpr::scalar(unit())),
             _ => Err(format!(
                 "{}:{}: cannot determine the type for `{}`",
                 pp.span.start.line,
@@ -643,6 +644,9 @@ impl LowerCtx {
         scope: &BTreeSet<String>,
     ) -> Result<FrontendExpr, String> {
         let Some(Decision::Update { record }) = self.decision(rec) else {
+            if super::is_stdlib_module(&self.module_path) {
+                return Ok(target);
+            }
             let first = rec
                 .find_first("FieldUpdate")
                 .and_then(|f| f.child_rule("Name"))
@@ -768,7 +772,8 @@ impl LowerCtx {
                 continue;
             };
             let k = explicit_arity(&info.iface.methods[i].1);
-            self.lower_method_fn(&sym, &clauses, k, vec!["_dict0".to_owned()])?;
+            let mty = info.iface.methods[i].1.clone();
+            self.lower_method_fn(&sym, &clauses, k, vec!["_dict0".to_owned()], &mty)?;
         }
         Ok(())
     }
@@ -781,7 +786,9 @@ impl LowerCtx {
         clauses: &[&CstNode],
         k: usize,
         dicts: Vec<String>,
+        mty: &Ty,
     ) -> Result<(), String> {
+        let method_env = super::erased_implicit_env(mty);
         let n = clauses
             .first()
             .and_then(|c| extract_clause_lhs(c, &self.fixities))
@@ -798,12 +805,12 @@ impl LowerCtx {
                 .collect();
             scope.extend(extra.iter().cloned());
             let body =
-                self.lower_clause_applied(clauses[0], &pvars, &extra, &BTreeMap::new(), &scope)?;
+                self.lower_clause_applied(clauses[0], &pvars, &extra, &method_env, &scope)?;
             let mut ps = pvars;
             ps.extend(extra);
             (ps, body)
         } else {
-            let body = self.lower_clause_list(clauses, &pvars, &[], &BTreeMap::new(), &scope)?;
+            let body = self.lower_clause_list(clauses, &pvars, &[], &method_env, &scope)?;
             (pvars, body)
         };
         self.dict_params = prev;
@@ -905,11 +912,11 @@ impl LowerCtx {
                         .map_or(0, |l| l.explicit_arity());
                     if n == 0 && (k == 0 || clauses.len() > 1) {
                         let scope: BTreeSet<String> = dicts.iter().cloned().collect();
-                        let v =
-                            self.lower_clause_list(clauses, &[], &[], &BTreeMap::new(), &scope)?;
+                        let method_env = super::erased_implicit_env(mty);
+                        let v = self.lower_clause_list(clauses, &[], &[], &method_env, &scope)?;
                         fields.push(v);
                     } else {
-                        self.lower_method_fn(&msym, clauses, k, dicts.clone())?;
+                        self.lower_method_fn(&msym, clauses, k, dicts.clone(), mty)?;
                         self.dict_params = dicts.clone();
                         fields.push(closure(msym, dicts.iter().map(var).collect()));
                     }

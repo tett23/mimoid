@@ -1852,6 +1852,53 @@ impl LowerCtx {
                     ("No", vec![Ty::arrow(Ty::var("p"), Ty::con("Void"))]),
                 ],
             ),
+            ("Equal", vec!["a", "b"], vec![("Refl", vec![])]),
+            (
+                "DPair",
+                vec!["a", "p"],
+                vec![("MkDPair", vec![a(), Ty::app(Ty::var("p"), a())])],
+            ),
+            (
+                "Exists",
+                vec!["p"],
+                vec![("Evidence", vec![a(), Ty::app(Ty::var("p"), a())])],
+            ),
+            (
+                "Fin",
+                vec!["n"],
+                vec![("FZ", vec![]), ("FS", vec![Ty::app(Ty::con("Fin"), a())])],
+            ),
+            (
+                "LTE",
+                vec!["m", "n"],
+                vec![
+                    ("LTEZero", vec![]),
+                    ("LTESucc", vec![Ty::apps(Ty::con("LTE"), vec![a(), b()])]),
+                ],
+            ),
+            (
+                "SnocList",
+                vec!["a"],
+                vec![
+                    ("Lin", vec![]),
+                    (":<", vec![Ty::app(Ty::con("SnocList"), a()), a()]),
+                ],
+            ),
+            (
+                "Reflects",
+                vec!["p", "b"],
+                vec![
+                    ("RTrue", vec![Ty::var("p")]),
+                    ("RFalse", vec![Ty::arrow(Ty::var("p"), Ty::con("Void"))]),
+                ],
+            ),
+            ("File", vec![], vec![("FHandle", vec![Ty::Undetermined])]),
+            (
+                "IORes",
+                vec!["a"],
+                vec![("MkIORes", vec![a(), Ty::Undetermined])],
+            ),
+            ("Identity", vec!["a"], vec![("Id", vec![a()])]),
             (
                 "Prec",
                 vec![],
@@ -1939,7 +1986,11 @@ impl LowerCtx {
                     args: vec![ty()],
                 }],
                 vec![
-                    ("compare", Ty::arrows(vec![ty(), ty()], ord_t()), None),
+                    (
+                        "compare",
+                        Ty::arrows(vec![ty(), ty()], ord_t()),
+                        Some("__bd_Ord_compare"),
+                    ),
                     (
                         "<",
                         Ty::arrows(vec![ty(), ty()], bool_t()),
@@ -2075,7 +2126,17 @@ impl LowerCtx {
             ("Hashable", vec!["ty"], vec![], vec![], vec![]),
             ("Pretty", vec!["ty"], vec![], vec![], vec![]),
             ("PrettyVal", vec!["ty"], vec![], vec![], vec![]),
-            ("DecEq", vec!["ty"], vec![], vec![], vec![]),
+            (
+                "DecEq",
+                vec!["ty"],
+                vec![],
+                vec![],
+                vec![(
+                    "decEq",
+                    Ty::arrows(vec![ty(), ty()], Ty::app(Ty::con("Dec"), Ty::Undetermined)),
+                    None,
+                )],
+            ),
             ("FromInteger", vec!["ty"], vec![], vec![], vec![]),
             ("DoubleLit", vec!["ty"], vec![], vec![], vec![]),
             ("IntegerLit", vec!["ty"], vec![], vec![], vec![]),

@@ -243,9 +243,9 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-// ADR 0062 lowers `parameters` blocks; a `data` declaration inside one stays unsupported.
+// ADR 0116 lowers `DataDecl` and `ImplDecl` inside `parameters` blocks; `%runElab` stays unsupported.
 const ADR0051_A2_SRC: &str =
-    "parameters (n : Int)\n  data D = A | B\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
+    "parameters (n : Int)\n  %runElab foo\n\nmain : IO ()\nmain = putStrLn \"1\"\n";
 
 #[test]
 fn adr0051_i1_unsupported_inside_namespace_is_reported() {
@@ -254,12 +254,17 @@ fn adr0051_i1_unsupported_inside_namespace_is_reported() {
 
 #[test]
 fn adr0051_i1_parameters_is_reported() {
-    adr0051_assert_unsupported("parameters (n : Int)\n  data D = A | B\n", 2, 3, "DataDecl");
+    adr0051_assert_unsupported(
+        "parameters (n : Int)\n  %runElab foo\n",
+        2,
+        3,
+        "RunElabDecl",
+    );
 }
 
 #[test]
 fn adr0051_i1_using_is_reported() {
-    adr0051_assert_unsupported("using (a : Type)\n  data D = A | B\n", 2, 3, "DataDecl");
+    adr0051_assert_unsupported("using (a : Type)\n  %runElab foo\n", 2, 3, "RunElabDecl");
 }
 
 #[test]
@@ -296,10 +301,10 @@ fn adr0051_i1_transform_is_reported() {
 #[test]
 fn adr0051_i1_unsupported_inside_mutual_is_reported() {
     adr0051_assert_unsupported(
-        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    data D = A\n",
+        "mutual\n  f : Int -> Int\n  f x = x\n  parameters (n : Int)\n    %runElab foo\n",
         5,
         5,
-        "DataDecl",
+        "RunElabDecl",
     );
 }
 
@@ -434,10 +439,10 @@ fn adr0051_i3_first_of_two_unsupported_is_reported() {
         "RunElabDecl",
     );
     adr0051_assert_unsupported(
-        "parameters (n : Int)\n  data D = A\n\n%runElab foo\n",
+        "parameters (n : Int)\n  %runElab foo\n\n%runElab bar\n",
         2,
         3,
-        "DataDecl",
+        "RunElabDecl",
     );
 }
 
@@ -481,7 +486,7 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let want = format!(
-        "idris2: {}:2:3: unsupported declaration `DataDecl`",
+        "idris2: {}:2:3: unsupported declaration `RunElabDecl`",
         src.display()
     );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
@@ -1183,5 +1188,158 @@ main = do
 "#,
         )],
         "9223372036854775807 -9223372036854775807 34359738376 9223372036854775807 -9223372036854775807 34359738376\n",
+    );
+}
+
+// ADR 0116: Idris 2 stdlib 100% compilation & ApplyClosure/DropReuse ownership.
+
+#[test]
+fn adr0116_i1_closure_apply_and_drop_reuse_no_double_free() {
+    let src = r#"module Main
+
+data Tok = TNum Int | TLP | TRP
+
+data Ast = Lit Int | Add Ast Ast
+
+runPred : (Tok -> Maybe Ast) -> List Tok -> Maybe (Ast, List Tok)
+runPred _ [] = Nothing
+runPred f (t :: ts) = case f t of
+  Just a => Just (a, ts)
+  Nothing => Nothing
+
+pNum : List Tok -> Maybe (Ast, List Tok)
+pNum = runPred (\case TNum n => Just (Lit n); _ => Nothing)
+
+pOther : List Tok -> Maybe (Ast, List Tok)
+pOther (TLP :: TNum n :: TRP :: ts) = Just (Lit (n + 10), ts)
+pOther _ = Nothing
+
+alt : (List Tok -> Maybe (Ast, List Tok)) -> (List Tok -> Maybe (Ast, List Tok)) -> List Tok -> Maybe (Ast, List Tok)
+alt p1 p2 ts = case p1 ts of
+  Just r => Just r
+  Nothing => p2 ts
+
+main : IO ()
+main = case alt pNum pOther [TLP, TNum 5, TRP] of
+  Just (Lit v, _) => printLn v
+  _ => putStrLn "ERR"
+"#;
+    assert_program_prints(&[("Main.idr", src)], "15\n");
+}
+
+#[test]
+fn adr0116_i2_data_and_impl_inside_using_and_parameters() {
+    let src = r#"module Main
+
+using (k : Nat)
+  public export
+  data FinLTE : Nat -> Nat -> Type where
+    LTEZero : FinLTE Z n
+    LTESucc : FinLTE m n -> FinLTE (S m) (S n)
+
+parameters (n : Nat)
+  public export
+  data Boxed = MkBoxed Nat
+
+namespace Inner
+  public export
+  implementation {0 p : a -> Type} -> Show (Boxed) where
+    show (MkBoxed k) = show k
+"#;
+    compile_one("Main.idr", src, false).expect("DataDecl and ImplDecl inside using/parameters");
+}
+
+#[test]
+fn adr0116_i3_builtin_deceq_has_deceq_method() {
+    let src = r#"module Main
+
+export
+implementation DecEq () where
+  decEq () () = Yes Refl
+"#;
+    compile_one("Main.idr", src, false).expect("DecEq should have decEq method");
+}
+
+#[test]
+fn adr0116_i4_let_pattern_and_implicit_binder_in_scope() {
+    let src = r#"module Main
+
+data MyIORes a = MkMyIORes a Int
+
+step : Int -> MyIORes Int
+step w = MkMyIORes (w + 1) (w + 2)
+
+runStep : Int -> Int
+runStep w =
+  let MkMyIORes x' w' = step w
+   in x' + w'
+
+addImplicit : {m : Nat} -> Fin (m + n) -> Nat
+addImplicit _ = m
+"#;
+    compile_one("Main.idr", src, false).expect("let pattern and implicit binder in scope");
+}
+
+#[test]
+fn adr0116_i5_gadt_index_refinement_in_case_branch() {
+    let src = r#"module Main
+
+data MyFin : Nat -> Type where
+  MyFZ : MyFin (S k)
+  MyFS : MyFin k -> MyFin (S k)
+
+toNat : MyFin n -> Nat
+toNat MyFZ = Z
+toNat (MyFS k) = S (toNat k)
+
+data MyIsJust : Maybe a -> Type where
+  ItIsJust : MyIsJust (Just x)
+
+fromJust : (v : Maybe a) -> (0 _ : MyIsJust v) -> a
+fromJust (Just x) ItIsJust = x
+"#;
+    compile_one("Main.idr", src, false).expect("GADT index refinement in case branch");
+}
+
+#[test]
+fn adr0116_i6_a2_idris2_stdlib_150_files_compile() {
+    let idris2_libs =
+        std::path::Path::new("/Users/tett23/repositories/src/github.com/idris-lang/Idris2/libs");
+    let mut files = Vec::new();
+    for sub in ["prelude", "base"] {
+        let root = idris2_libs.join(sub);
+        assert!(
+            root.exists(),
+            "missing Idris2 stdlib dir: {}",
+            root.display()
+        );
+        let mut stack = vec![root];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("read_dir") {
+                let path = entry.expect("dir entry").path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().and_then(|e| e.to_str()) == Some("idr") {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    assert_eq!(files.len(), 150, "expected 150 Idris2 stdlib files");
+    let mut failures = Vec::new();
+    for path in &files {
+        let src = std::fs::read_to_string(path).expect("read idr");
+        let name = path.to_string_lossy();
+        if let Err(err) = compile_one(&name, &src, false) {
+            failures.push(format!("{}: {}", path.display(), err));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} Idris2 stdlib files failed:\n{}",
+        failures.len(),
+        files.len(),
+        failures.join("\n")
     );
 }

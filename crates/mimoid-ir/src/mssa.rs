@@ -8266,6 +8266,11 @@ fn propagate_owned_params(program: &mut SsaProgram) {
             }
         }
     }
+    for func in &mut program.funcs {
+        if indirect_targets.contains(&func.name) {
+            func.borrowed_params = (0..func.params.len()).collect();
+        }
+    }
     let mut borrowed_map: BTreeMap<String, BTreeSet<usize>> = program
         .funcs
         .iter()

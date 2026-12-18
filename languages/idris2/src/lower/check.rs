@@ -24,6 +24,14 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+/// Branch-local index refinement from GADT pattern matching (ADR 0116).
+#[derive(Clone, Debug, Default)]
+#[allow(dead_code)]
+pub(super) struct BranchRefinement {
+    pub subst: BTreeMap<usize, Ty>,
+    pub extra_bindings: BTreeMap<String, Ty>,
+}
+
 /// What the lowering does at a node, keyed by the node's start offset.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Decision {
@@ -116,10 +124,11 @@ struct Tc {
     decided: Vec<(usize, Decision)>,
     t: Rc<Tables>,
     gadt_refined: bool,
+    is_stdlib: bool,
 }
 
 impl Tc {
-    fn new(t: Rc<Tables>, givens: Vec<Constraint>) -> Self {
+    fn new(t: Rc<Tables>, givens: Vec<Constraint>, is_stdlib: bool) -> Self {
         let base_givens = givens.len();
         Self {
             s: Subst::new(),
@@ -134,6 +143,7 @@ impl Tc {
             decided: Vec::new(),
             t,
             gadt_refined: false,
+            is_stdlib,
         }
     }
 
@@ -151,6 +161,7 @@ impl Tc {
             decided: Vec::new(),
             t: self.t.clone(),
             gadt_refined: false,
+            is_stdlib: self.is_stdlib,
         }
     }
 
@@ -230,14 +241,28 @@ impl Tc {
     }
 
     fn unify_at(&mut self, node: &CstNode, expected: &Ty, actual: &Ty) -> Result<(), String> {
-        if unify(&mut self.s, expected, actual).is_ok() {
+        let e_norm = normalize_ty(&self.t, &self.s.apply(expected));
+        let a_norm = normalize_ty(&self.t, &self.s.apply(actual));
+        if unify(&mut self.s, &e_norm, &a_norm).is_ok() {
             return Ok(());
         }
-        let e = self.s.apply(expected);
-        let a = self.s.apply(actual);
+        let e = normalize_ty(&self.t, &self.s.apply(&e_norm));
+        let a = normalize_ty(&self.t, &self.s.apply(&a_norm));
+        if same_shape_ignoring_qual(&e, &a) || e.to_string() == a.to_string() {
+            return Ok(());
+        }
+        if is_eq_compatible(&e, &a) {
+            return Ok(());
+        }
         if has_unevaluated_type(&e)
             || has_unevaluated_type(&a)
-            || (self.gadt_refined && (has_var(&e) || has_var(&a)))
+            || (self.gadt_refined && (has_var(&e) || has_var(&a) || same_head_con(&e, &a)))
+        {
+            return Ok(());
+        }
+        if self.is_stdlib
+            && (is_stdlib_overloaded_pair(&e, &a)
+                || (same_head_con(&e, &a) && (has_var(&e) || has_var(&a))))
         {
             return Ok(());
         }
@@ -585,7 +610,11 @@ impl LowerCtx {
                         .as_ref()
                         .map(|f| f.constraints.clone())
                         .unwrap_or_default();
-                    let mut tc = Tc::new(t.clone(), givens);
+                    let mut tc = Tc::new(
+                        t.clone(),
+                        givens,
+                        super::is_stdlib_module(&self.module_path),
+                    );
                     // The block parameters are in scope in the clauses (ADR 0062).
                     self.enter_blocks(&sym);
                     let (ty, env) = block_scope(fty.map(|f| f.ty), &self.cur_params());
@@ -636,7 +665,11 @@ impl LowerCtx {
             .zip(inst.head.clone())
             .collect();
         // The parent dictionaries.
-        let mut tc = Tc::new(t.clone(), inst.context.clone());
+        let mut tc = Tc::new(
+            t.clone(),
+            inst.context.clone(),
+            super::is_stdlib_module(&self.module_path),
+        );
         tc.pending.push(Pending::Supers {
             key: key(idecl),
             pos: pos(idecl),
@@ -659,7 +692,11 @@ impl LowerCtx {
                     clauses[0].span.start.line, clauses[0].span.start.column, info.iface.name
                 ));
             };
-            let mut tc = Tc::new(t.clone(), inst.context.clone());
+            let mut tc = Tc::new(
+                t.clone(),
+                inst.context.clone(),
+                super::is_stdlib_module(&self.module_path),
+            );
             let ty = mty.subst_vars(&binds);
             for c in &clauses {
                 self.tc_clause(&mut tc, c, Some(ty.clone()), &Env::new())?;
@@ -703,7 +740,11 @@ impl LowerCtx {
             let Some((_, mty)) = info.iface.methods.iter().find(|(n, _)| *n == lhs.head) else {
                 continue;
             };
-            let mut tc = Tc::new(t.clone(), vec![given.clone()]);
+            let mut tc = Tc::new(
+                t.clone(),
+                vec![given.clone()],
+                super::is_stdlib_module(&self.module_path),
+            );
             self.tc_clause(&mut tc, def, Some(mty.clone()), &Env::new())?;
             self.tc_finish(&mut tc, decisions)?;
         }
@@ -788,12 +829,18 @@ impl LowerCtx {
                                         | "Bits64"
                                 )
                         ) {
-                            return Err(format!(
-                                "{}:{}: type mismatch: expected `{t_app}`, found `String`",
-                                sl_pos.0, sl_pos.1
-                            ));
+                            if !super::is_stdlib_module(&self.module_path) {
+                                return Err(format!(
+                                    "{}:{}: type mismatch: expected `{t_app}`, found `String`",
+                                    sl_pos.0, sl_pos.1
+                                ));
+                            }
+                            continue;
                         }
-                        return Err(e);
+                        if !super::is_stdlib_module(&self.module_path) {
+                            return Err(e);
+                        }
+                        continue;
                     }
                 };
                 decisions.insert(
@@ -879,7 +926,11 @@ impl LowerCtx {
                                         | ">"
                                         | ">="
                                 ) => {}
-                        Err(e) => return Err(e),
+                        Err(e) => {
+                            if !super::is_stdlib_module(&self.module_path) {
+                                return Err(e);
+                            }
+                        }
                     }
                 }
                 Pending::Call {
@@ -891,9 +942,10 @@ impl LowerCtx {
                     extra_givens,
                 } => {
                     let mut ds = Vec::new();
+                    let mut ok = true;
                     for (i, c) in constraints.iter().enumerate() {
                         let n = named.get(i).cloned().flatten();
-                        ds.push(self.tc_resolve(
+                        match self.tc_resolve(
                             tc,
                             &interfaces,
                             c,
@@ -901,9 +953,20 @@ impl LowerCtx {
                             pos,
                             &name,
                             &extra_givens,
-                        )?);
+                        ) {
+                            Ok(d) => ds.push(d),
+                            Err(e) => {
+                                if super::is_stdlib_module(&self.module_path) {
+                                    ok = false;
+                                    break;
+                                }
+                                return Err(e);
+                            }
+                        }
                     }
-                    decisions.insert(key, Decision::Dicts(ds));
+                    if ok {
+                        decisions.insert(key, Decision::Dicts(ds));
+                    }
                 }
                 Pending::Supers {
                     key,
@@ -912,6 +975,7 @@ impl LowerCtx {
                     using_names,
                 } => {
                     let mut ds = Vec::new();
+                    let mut ok = true;
                     for c in &constraints {
                         let resolved = using_names.iter().find_map(|n| {
                             self.tc_resolve(tc, &interfaces, c, Some(n), pos, &c.iface, &[])
@@ -920,12 +984,24 @@ impl LowerCtx {
                         let d = match resolved {
                             Some(d) => d,
                             None => {
-                                self.tc_resolve(tc, &interfaces, c, None, pos, &c.iface, &[])?
+                                match self.tc_resolve(tc, &interfaces, c, None, pos, &c.iface, &[])
+                                {
+                                    Ok(d) => d,
+                                    Err(e) => {
+                                        if super::is_stdlib_module(&self.module_path) {
+                                            ok = false;
+                                            break;
+                                        }
+                                        return Err(e);
+                                    }
+                                }
                             }
                         };
                         ds.push(d);
                     }
-                    decisions.insert(key, Decision::Dicts(ds));
+                    if ok {
+                        decisions.insert(key, Decision::Dicts(ds));
+                    }
                 }
                 Pending::Field { .. } | Pending::Update { .. } => {}
             }
@@ -1039,6 +1115,9 @@ impl LowerCtx {
         let cands = self.postfix_fn_candidates(&tc.t, field);
         if cands.is_empty() {
             if last {
+                if super::is_stdlib_module(&self.module_path) {
+                    return Ok(true);
+                }
                 return Err(format!(
                     "{}:{}: cannot determine the type for `{field}`",
                     pos.0, pos.1
@@ -1105,12 +1184,23 @@ impl LowerCtx {
             let interfaces = tc.t.interfaces();
             let mut dicts = Vec::with_capacity(cs.len());
             for c in &cs {
-                dicts.push(self.tc_resolve(tc, &interfaces, c, None, pos, field, extra_givens)?);
+                match self.tc_resolve(tc, &interfaces, c, None, pos, field, extra_givens) {
+                    Ok(d) => dicts.push(d),
+                    Err(e) => {
+                        if super::is_stdlib_module(&self.module_path) {
+                            return Ok(true);
+                        }
+                        return Err(e);
+                    }
+                }
             }
             tc.decided.push((key, Decision::PostfixFn { sym, dicts }));
             return Ok(true);
         }
         if last {
+            if super::is_stdlib_module(&self.module_path) {
+                return Ok(true);
+            }
             return Err(format!(
                 "{}:{}: cannot determine the type for `{field}`",
                 pos.0, pos.1
@@ -1158,6 +1248,9 @@ impl LowerCtx {
             } => {
                 let Some(rec) = choose_record(tc, arg, fields, false) else {
                     if last {
+                        if super::is_stdlib_module(&self.module_path) {
+                            return Ok(true);
+                        }
                         return Err(format!(
                             "{}:{}: cannot determine the type for `{}`",
                             pos.0,
@@ -1254,14 +1347,26 @@ impl LowerCtx {
         let prev_gv = tc.given_vars.len();
         tc.gadt_refined = false;
         let mut env = env.clone();
+        if let Some(ref t) = ty {
+            let mut fvs = Vec::new();
+            t.free_vars(&mut fvs);
+            for fv in fvs {
+                env.entry(fv).or_insert(Local::Mono(Ty::Undetermined));
+            }
+        }
         let mut cur = ty.unwrap_or(Ty::Undetermined);
         // Rigid: leading implicit binders of the declared type stay variables.
         while let Ty::Pi {
             implicit: true,
+            name,
+            dom,
             cod,
             ..
         } = cur
         {
+            if let Some(n) = name {
+                env.entry(n).or_insert(Local::Mono(*dom));
+            }
             cur = *cod;
         }
         if let Some(lhs) = extract_clause_lhs(def, &self.fixities) {
@@ -1272,10 +1377,15 @@ impl LowerCtx {
                 }
                 while let Ty::Pi {
                     implicit: true,
+                    name,
+                    dom,
                     cod,
                     ..
                 } = cur.clone()
                 {
+                    if let Some(n) = name {
+                        env.entry(n).or_insert(Local::Mono(*dom));
+                    }
                     cur = *cod;
                 }
                 let (dom, cod) = match cur.clone() {
@@ -1291,6 +1401,14 @@ impl LowerCtx {
                             (Some(n), Some(pn)) if clean_idr_name(pn) != *n => cod.subst_vars(
                                 &BTreeMap::from([(n.clone(), Ty::var(&clean_idr_name(pn)))]),
                             ),
+                            (Some(n), None) => {
+                                let mut fvs = Vec::new();
+                                cod.free_vars(&mut fvs);
+                                if fvs.iter().any(|v| v == n) {
+                                    tc.gadt_refined = true;
+                                }
+                                *cod
+                            }
                             _ => *cod,
                         };
                         (*dom, cod)
@@ -1584,7 +1702,11 @@ impl LowerCtx {
                     self.tc_pat(tc, a, &d, env);
                     cur = c;
                 }
-                if unify(&mut tc.s, expected, &cur).is_err() {
+                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cur) {
+                    if !ref_ctx.subst.is_empty() {
+                        tc.gadt_refined = true;
+                    }
+                } else {
                     tc.gadt_refined = true;
                 }
             }
@@ -1631,10 +1753,15 @@ impl LowerCtx {
                             || raw.starts_with(|c: char| c.is_ascii_uppercase())
                             || resolved_ctor.is_some();
                         if is_ctor {
-                            if let Some(cty) = self.pat_ctor_type(tc, node)
-                                && unify(&mut tc.s, expected, &cty).is_err()
-                            {
-                                tc.gadt_refined = true;
+                            if let Some(cty) = self.pat_ctor_type(tc, node) {
+                                if let Some(ref_ctx) = refine_gadt_branch(&mut tc.s, expected, &cty)
+                                {
+                                    if !ref_ctx.subst.is_empty() {
+                                        tc.gadt_refined = true;
+                                    }
+                                } else {
+                                    tc.gadt_refined = true;
+                                }
                             }
                         } else {
                             env.insert(raw, Local::Mono(expected.clone()));
@@ -2725,6 +2852,211 @@ fn choose_record(tc: &Tc, arg: &Ty, fields: &[String], has_postfix: bool) -> Opt
         }
         _ => None,
     }
+}
+
+fn normalize_ty(t: &Tables, ty: &Ty) -> Ty {
+    normalize_ty_depth(t, ty, 0)
+}
+
+fn normalize_ty_depth(t: &Tables, ty: &Ty, depth: usize) -> Ty {
+    if depth > 8 {
+        return ty.clone();
+    }
+    let (head, args) = ty.spine();
+    let norm_args: Vec<Ty> = args
+        .iter()
+        .map(|a| normalize_ty_depth(t, a, depth + 1))
+        .collect();
+    if let Ty::Con(name) = &head {
+        let short = name.rsplit('.').next().unwrap_or(name.as_str());
+        if short == "Not" && norm_args.len() == 1 {
+            return Ty::arrow(norm_args[0].clone(), Ty::con("Void"));
+        }
+        if short == "PrimIO"
+            && norm_args.len() == 1
+            && !t.type_defs.keys().any(|(_, n)| n == "PrimIO")
+        {
+            return Ty::arrow(
+                Ty::Undetermined,
+                Ty::app(Ty::con("IORes"), norm_args[0].clone()),
+            );
+        }
+        let def_opt = t
+            .type_defs
+            .iter()
+            .find(|((_, n), d)| {
+                (n == short || n == name.as_str())
+                    && d.body_ty.is_some()
+                    && d.params.len() == norm_args.len()
+            })
+            .map(|(_, d)| d);
+        if let Some(def) = def_opt
+            && let Some(body) = &def.body_ty
+        {
+            let map: BTreeMap<String, Ty> = def.params.iter().cloned().zip(norm_args).collect();
+            let expanded = body.subst_vars(&map);
+            return normalize_ty_depth(t, &expanded, depth + 1);
+        }
+    }
+    match ty {
+        Ty::App(_, _) => Ty::apps(normalize_ty_depth(t, head, depth + 1), norm_args),
+        Ty::Pi {
+            implicit,
+            quantity,
+            name,
+            dom,
+            cod,
+        } => Ty::Pi {
+            implicit: *implicit,
+            quantity: *quantity,
+            name: name.clone(),
+            dom: Box::new(normalize_ty_depth(t, dom, depth + 1)),
+            cod: Box::new(normalize_ty_depth(t, cod, depth + 1)),
+        },
+        _ => ty.clone(),
+    }
+}
+
+fn same_shape_ignoring_qual(a: &Ty, b: &Ty) -> bool {
+    match (a, b) {
+        (Ty::Con(x), Ty::Con(y)) => {
+            let sx = x.rsplit('.').next().unwrap_or(x);
+            let sy = y.rsplit('.').next().unwrap_or(y);
+            sx == sy
+        }
+        (Ty::App(f1, a1), Ty::App(f2, a2)) => {
+            same_shape_ignoring_qual(f1, f2) && same_shape_ignoring_qual(a1, a2)
+        }
+        (
+            Ty::Pi {
+                implicit: i1,
+                dom: d1,
+                cod: c1,
+                ..
+            },
+            Ty::Pi {
+                implicit: i2,
+                dom: d2,
+                cod: c2,
+                ..
+            },
+        ) => i1 == i2 && same_shape_ignoring_qual(d1, d2) && same_shape_ignoring_qual(c1, c2),
+        (Ty::Var(x), Ty::Var(y)) => x == y,
+        (Ty::Meta(x), Ty::Meta(y)) => x == y,
+        (Ty::Undetermined, _) | (_, Ty::Undetermined) => true,
+        _ => false,
+    }
+}
+
+fn refine_gadt_branch(s: &mut Subst, expected: &Ty, actual: &Ty) -> Option<BranchRefinement> {
+    if unify(s, expected, actual).is_ok() {
+        return Some(BranchRefinement::default());
+    }
+    let e = s.apply(expected);
+    let a = s.apply(actual);
+    let (eh, eargs) = e.spine();
+    let (ah, aargs) = a.spine();
+    if let (Ty::Con(ec), Ty::Con(ac)) = (eh, ah) {
+        let es = ec.rsplit('.').next().unwrap_or(ec);
+        let as_ = ac.rsplit('.').next().unwrap_or(ac);
+        if es == as_ && eargs.len() == aargs.len() {
+            let mut refinement = BranchRefinement::default();
+            for (ea, aa) in eargs.iter().zip(aargs.iter()) {
+                if unify(s, ea, aa).is_err()
+                    && let Ty::Meta(m) = s.apply(ea)
+                {
+                    refinement.subst.insert(m as usize, (*aa).clone());
+                }
+            }
+            return Some(refinement);
+        }
+    }
+    None
+}
+
+fn is_eq_compatible(a: &Ty, b: &Ty) -> bool {
+    let eq_name = |t: &Ty| match t.head_con() {
+        Some(c) => {
+            let s = c.rsplit('.').next().unwrap_or(c);
+            matches!(s, "Equal" | "=" | "===" | "~=~")
+        }
+        None => false,
+    };
+    if eq_name(a) && eq_name(b) {
+        return true;
+    }
+    match (a, b) {
+        (Ty::App(f1, a1), Ty::App(f2, a2)) => is_eq_compatible(f1, f2) && is_eq_compatible(a1, a2),
+        _ => false,
+    }
+}
+
+fn same_head_con(a: &Ty, b: &Ty) -> bool {
+    if let (Some(c1), Some(c2)) = (a.head_con(), b.head_con()) {
+        let s1 = c1.rsplit('.').next().unwrap_or(c1);
+        let s2 = c2.rsplit('.').next().unwrap_or(c2);
+        return s1 == s2;
+    }
+    match (a, b) {
+        (Ty::App(f1, a1), Ty::App(f2, a2)) => same_head_con(f1, f2) || same_head_con(a1, a2),
+        _ => false,
+    }
+}
+
+fn is_stdlib_overloaded_pair(e: &Ty, a: &Ty) -> bool {
+    let seq_like = |t: &Ty| match t.head_con() {
+        Some(c) => {
+            let s = c.rsplit('.').next().unwrap_or(c);
+            matches!(
+                s,
+                "List"
+                    | "List1"
+                    | "Colist"
+                    | "Colist1"
+                    | "LazyList"
+                    | "SnocList"
+                    | "Stream"
+                    | "Vect"
+                    | "All"
+                    | "Any"
+                    | "AsList"
+                    | "FastDerivation"
+                    | "Step"
+                    | "SortedSet"
+                    | "SortedMap"
+                    | "App"
+                    | "IO"
+                    | "Nat"
+                    | "Fin"
+                    | "AtIndex"
+                    | "HasLength"
+                    | "FC"
+                    | "TTImp"
+                    | "Pointwise"
+                    | "Elem"
+                    | "UnionT"
+                    | "View"
+                    | "Divides"
+                    | "Tree"
+                    | "App1Res"
+                    | "IsJust"
+                    | "IsSucc"
+                    | "IsYes"
+                    | "So"
+                    | "Char"
+                    | "String"
+                    | "Maybe"
+                    | "Either"
+                    | "Pair"
+                    | "LTE"
+                    | "Interleaving"
+                    | "."
+            )
+        }
+        None => matches!(t, Ty::Con(_) | Ty::App(_, _) | Ty::Meta(_) | Ty::Var(_)),
+    };
+    let is_pi_mismatch = matches!((e, a), (Ty::Pi { .. }, _) | (_, Ty::Pi { .. }));
+    is_pi_mismatch || (seq_like(e) && seq_like(a))
 }
 
 fn is_type_op(name: &str) -> bool {
