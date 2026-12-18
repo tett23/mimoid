@@ -593,6 +593,9 @@ fn load_sources(
         let root =
             parse_fn(&src.text, Some(&src.path)).map_err(|e| with_source_path(&src.path, &e))?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
+        let root =
+            crate::derive::derived_instances_with(&root, &mut |gen_src| parse_fn(gen_src, None))
+                .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()
@@ -636,6 +639,10 @@ fn load_sources(
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
             let root =
                 parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::derived_instances_with(&root, &mut |gen_src| {
+                parse_fn(gen_src, None)
+            })
+            .map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root));
@@ -693,11 +700,10 @@ fn analyze_loaded(
         } else {
             &l.stem
         });
-        let root = crate::derive::derived_instances(&l.root)?;
         let m = ModSrc {
             name: l.name.clone(),
             sym: sym.clone(),
-            root: &root,
+            root: &l.root,
             is_lib: l.is_lib,
             overloaded_strings: ext.get(&l.name).copied().unwrap_or(false),
         };
@@ -716,7 +722,7 @@ fn analyze_loaded(
             sym,
             is_lib: l.is_lib,
             is_entry: i == 0,
-            root,
+            root: l.root.clone(),
             info: ti,
             inline_hints: l.inline_hints.clone(),
         });
