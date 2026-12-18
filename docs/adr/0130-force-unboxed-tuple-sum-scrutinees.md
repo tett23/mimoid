@@ -1,6 +1,6 @@
 # ADR 0130: 非ボックス和および非ボックスタプルのパターン照合におけるスクルティニ強制と非リフトフィールドのサンク化抑止
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
