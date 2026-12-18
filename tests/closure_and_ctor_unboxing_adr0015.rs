@@ -141,6 +141,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }
@@ -161,6 +162,7 @@ fn fn_val(
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }
@@ -210,6 +212,7 @@ fn fn_private_val(
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }

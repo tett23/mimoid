@@ -393,6 +393,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::App {
                     func: "leaf".to_owned(),
@@ -410,6 +411,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::App {
                     func: "leaf".to_owned(),
@@ -427,6 +429,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -450,6 +453,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::App {
                     func: "callee".to_owned(),

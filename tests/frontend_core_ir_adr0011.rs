@@ -81,6 +81,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: vec![ConstraintPred::GtZero("a".to_owned())],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Assume {
                     pred: ConstraintPred::GtZero("a".to_owned()),
                     body: Box::new(FrontendExpr::Prim {
@@ -102,6 +103,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
@@ -120,6 +122,7 @@ fn sample_non_emet_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "ignored".to_owned(),
                     value: Box::new(FrontendExpr::BuiltinCall {

@@ -381,6 +381,7 @@ pub fn simple_fn(
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: mimoid::frontend_ir::InlineHint::None,
         body,
     }
 }
@@ -398,6 +399,7 @@ pub fn make_mimoid_entry(entry_fn: &str) -> FrontendFunc {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: mimoid::frontend_ir::InlineHint::None,
         body: try_catch(
             let_in("_entry_res", app(entry_fn, Vec::new()), int(0)),
             "_uncaught",

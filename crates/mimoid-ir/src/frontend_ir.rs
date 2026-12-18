@@ -18,12 +18,14 @@ pub const MCORE_BIN_FLAG_LETREC: u16 = 0x0004;
 pub const MCORE_BIN_FLAG_EXT_V2: u16 = 0x0008;
 pub const MCORE_BIN_FLAG_MUT_EXC_V2: u16 = 0x0010;
 pub const MCORE_BIN_FLAG_UNIQUE_V2: u16 = 0x0020;
+pub const MCORE_BIN_FLAG_INLINE_HINT_V2: u16 = 0x0040;
 pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS
     | MCORE_BIN_FLAG_BIGINT_LITS
     | MCORE_BIN_FLAG_LETREC
     | MCORE_BIN_FLAG_EXT_V2
     | MCORE_BIN_FLAG_MUT_EXC_V2
-    | MCORE_BIN_FLAG_UNIQUE_V2;
+    | MCORE_BIN_FLAG_UNIQUE_V2
+    | MCORE_BIN_FLAG_INLINE_HINT_V2;
 pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
 pub const MAX_EXACT_INT_WORDS: usize = 64;
 
@@ -67,6 +69,15 @@ pub struct FrontendCoreModule {
     pub funcs: Vec<FrontendFunc>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum InlineHint {
+    #[default]
+    None,
+    Inlinable,
+    Always,
+    Never,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrontendFunc {
     pub name: String,
@@ -78,6 +89,7 @@ pub struct FrontendFunc {
     pub erased_params: BTreeSet<usize>,
     pub unique_params: BTreeSet<usize>,
     pub assumes: Vec<ConstraintPred>,
+    pub inline_hint: InlineHint,
     pub body: FrontendExpr,
 }
 
@@ -1124,6 +1136,7 @@ pub fn core_func_to_frontend(func: &CoreFunc) -> FrontendFunc {
         erased_params: func.erased_params.clone(),
         unique_params: func.unique_params.clone(),
         assumes: func.assumes.clone(),
+        inline_hint: func.inline_hint,
         body: core_expr_to_frontend(&func.body),
     }
 }
@@ -1198,6 +1211,7 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
             unique_params: f.unique_params.clone(),
             constraints: f.constraints.clone(),
             assumes: f.assumes.clone(),
+            inline_hint: f.inline_hint,
             purity,
             body,
         });
@@ -1577,6 +1591,7 @@ impl FrontendCoreModule {
             });
         let has_mut_exc_v2 = self.funcs.iter().any(|f| expr_has_mut_exc_v2(&f.body));
         let has_unique_v2 = self.funcs.iter().any(|f| !f.unique_params.is_empty());
+        let has_inline_hint_v2 = self.funcs.iter().any(|f| f.inline_hint != InlineHint::None);
         let has_record_v2 = self.funcs.iter().any(|f| expr_has_record_v2(&f.body));
         let has_v2_only = has_host_effects
             || has_bigint_lits
@@ -1584,6 +1599,7 @@ impl FrontendCoreModule {
             || has_ext_v2
             || has_mut_exc_v2
             || has_unique_v2
+            || has_inline_hint_v2
             || has_record_v2
             || self.ctors.iter().any(|c| {
                 c.field_types.contains(&FrontendValType::HostOpaque)
@@ -1615,6 +1631,9 @@ impl FrontendCoreModule {
             }
             if has_unique_v2 {
                 flags |= MCORE_BIN_FLAG_UNIQUE_V2;
+            }
+            if has_inline_hint_v2 {
+                flags |= MCORE_BIN_FLAG_INLINE_HINT_V2;
             }
             let ver = if has_v2_only {
                 MCORE_IR_SCHEMA_VERSION_V2 as u16
@@ -1763,6 +1782,17 @@ impl FrontendCoreModule {
                 for &idx in &f.unique_params {
                     encode_uleb128(idx as u64, &mut out);
                 }
+            }
+            if ver == MCORE_IR_SCHEMA_VERSION_V2 as u16
+                && (flags & MCORE_BIN_FLAG_INLINE_HINT_V2) != 0
+            {
+                let tag = match f.inline_hint {
+                    InlineHint::None => 0u8,
+                    InlineHint::Inlinable => 1u8,
+                    InlineHint::Always => 2u8,
+                    InlineHint::Never => 3u8,
+                };
+                out.push(tag);
             }
             encode_uleb128(f.assumes.len() as u64, &mut out);
             for pred in &f.assumes {
@@ -1932,6 +1962,19 @@ pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, St
                 unique_params.insert(cursor.read_usize()?);
             }
         }
+        let inline_hint = if u32::from(version) == MCORE_IR_SCHEMA_VERSION_V2
+            && (flags & MCORE_BIN_FLAG_INLINE_HINT_V2) != 0
+        {
+            match cursor.read_u8()? {
+                0 => InlineHint::None,
+                1 => InlineHint::Inlinable,
+                2 => InlineHint::Always,
+                3 => InlineHint::Never,
+                other => return Err(format!("invalid inline hint tag {other}")),
+            }
+        } else {
+            InlineHint::None
+        };
         let assumes_len = cursor.read_count()?;
         let mut assumes = Vec::with_capacity(assumes_len);
         for _ in 0..assumes_len {
@@ -1948,6 +1991,7 @@ pub fn parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, St
             erased_params,
             unique_params,
             assumes,
+            inline_hint,
             body,
         });
     }
@@ -4582,6 +4626,7 @@ mod tests {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: vec![],
+            inline_hint: InlineHint::None,
             body,
         }
     }

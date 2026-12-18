@@ -330,6 +330,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
                     ConstraintPred::GeZero("a".to_owned()),
                     ConstraintPred::NeZero("a".to_owned()),
                 ],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Var("a".to_owned()),
             },
             FrontendFunc {
@@ -342,6 +343,7 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body,
             },
         ],
@@ -376,6 +378,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
@@ -394,6 +397,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: vec![ConstraintPred::GtZero("a".to_owned())],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Assume {
                     pred: ConstraintPred::GtZero("a".to_owned()),
                     body: Box::new(FrontendExpr::Prim {
@@ -415,6 +419,7 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "ignored".to_owned(),
                     value: Box::new(FrontendExpr::BuiltinCall {
@@ -602,6 +607,7 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: vec![],
+            inline_hint: Default::default(),
             body: FrontendExpr::Let {
                 name: "b".to_owned(),
                 purity: Some(Purity::TotalPure),
@@ -856,6 +862,7 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: vec![],
+            inline_hint: Default::default(),
             body: build_force_chain_expr(4096),
         }],
     };

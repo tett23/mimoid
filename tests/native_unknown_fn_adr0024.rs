@@ -22,6 +22,7 @@ fn make_module(fn_name: &str, body: FrontendExpr) -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body,
         }],
     }

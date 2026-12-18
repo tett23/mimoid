@@ -137,6 +137,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Mul,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(13)],
@@ -152,6 +153,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("p".to_owned())),
                     alts: vec![FrontendAlt {
@@ -185,6 +187,7 @@ fn pure_and_unreachable_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "f".to_owned(),
                     value: Box::new(FrontendExpr::Closure {
@@ -228,6 +231,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Var("x".to_owned()),
             },
             FrontendFunc {
@@ -240,6 +244,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
@@ -262,6 +267,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::App {
                         func: "ask_plus".to_owned(),
@@ -287,6 +293,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
@@ -309,6 +316,7 @@ fn mixed_effect_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::App {
                         func: "choose_sum".to_owned(),
@@ -550,6 +558,7 @@ fn adr0044_i2_i3_modes_and_abi() {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: vec![],
+        inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
             args: operations
@@ -981,6 +990,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![
@@ -1001,6 +1011,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![
@@ -1019,6 +1030,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![
@@ -1038,6 +1050,7 @@ fn adr0031_i2_sym_table_handles_hash_collisions_and_dense_indices() {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
             args: vec![

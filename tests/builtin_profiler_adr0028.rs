@@ -43,6 +43,7 @@ fn minimal_frontend_module() -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
@@ -85,6 +86,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::If {
                 cond: Box::new(cond),
                 then_br: Box::new(FrontendExpr::IntLit(0)),

@@ -1,4 +1,5 @@
 use crate::builtins::{CtorInfo, ValType};
+pub use crate::frontend_ir::InlineHint;
 use crate::profiler::{PassTimingUs, measure_slot_us};
 use crate::sym::{BitSet, RefSymTable, SymId, SymMap, SymTable};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -253,6 +254,7 @@ pub struct CoreFunc {
     pub unique_params: BTreeSet<usize>,
     pub constraints: Vec<String>,
     pub assumes: Vec<ConstraintPred>,
+    pub inline_hint: InlineHint,
     pub purity: Purity,
     pub body: CoreExpr,
 }
@@ -1193,6 +1195,7 @@ fn strip_erased_call_args(
                         unique_params: BTreeSet::new(),
                         constraints: Vec::new(),
                         assumes: Vec::new(),
+                        inline_hint: InlineHint::None,
                         purity,
                         body,
                     });
@@ -3765,6 +3768,7 @@ fn lift_tr_evidence_closure(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: infer_expr_purity(&body),
         body,
     });
@@ -4759,6 +4763,7 @@ fn prepare_for_branch_dist(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&rbody),
                 body: *rbody,
             });
@@ -4806,6 +4811,7 @@ fn prepare_for_branch_dist(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&h.body),
                 body: h.body.clone(),
             });
@@ -4865,6 +4871,7 @@ fn push_let_into_branch_expr(
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: infer_expr_purity(&inner),
             body: inner,
         });
@@ -5277,6 +5284,7 @@ fn lower_general_handle_split(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: infer_expr_purity(&cont_final),
         body: cont_final,
     });
@@ -5725,6 +5733,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: Purity::TotalPure,
             body: CoreExpr::MakeCon {
                 tag: TAG_EFF_DONE,
@@ -5785,6 +5794,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: Purity::PartialPure,
             body: bind_body,
         });
@@ -5822,6 +5832,7 @@ fn ensure_eff_runtime_helpers(lifted: &mut Vec<CoreFunc>, ctors: &mut BTreeMap<S
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: Purity::PartialPure,
             body: comp_body,
         });
@@ -6308,6 +6319,7 @@ fn bounce_transform_expr(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&loop_bounce),
                 body: loop_bounce,
             });
@@ -6399,6 +6411,7 @@ fn bounce_transform_expr(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&guard_body),
                 body: guard_body,
             });
@@ -6432,6 +6445,7 @@ fn bounce_transform_expr(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&cont_body),
                 body: cont_body,
             });
@@ -6598,6 +6612,7 @@ fn bind_bounce(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: infer_expr_purity(&rhs_bounce),
         body: rhs_bounce,
     });
@@ -6707,6 +6722,7 @@ fn lower_handle_on_bounce(
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: Purity::PartialPure,
             body: rbody,
         });
@@ -6835,6 +6851,7 @@ fn lower_handle_on_bounce(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: infer_expr_purity(&handle_body),
         body: handle_body,
     });
@@ -7778,6 +7795,10 @@ pub fn inline_small_funcs(
         collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
     }
 
+    const INLINE_DEFAULT_MAX_NODES: usize = 32;
+    const INLINE_INLINABLE_MAX_NODES: usize = 128;
+    const INLINE_ALWAYS_MAX_NODES: usize = 256;
+
     let mut non_rec_candidates: SymMap<(Vec<String>, CoreExpr)> = SymMap::new();
     let mut visited = BitSet::with_bits(n);
     let mut stack = Vec::with_capacity(16);
@@ -7785,14 +7806,23 @@ pub fn inline_small_funcs(
         let id = fn_syms.get(&f.name).expect("interned").as_usize();
         if f.name == "main"
             || f.params.is_empty()
+            || f.inline_hint == InlineHint::Never
             || is_recursive_in_graph_id(id, &adj, &mut visited, &mut stack)
         {
             continue;
         }
-        if f.purity <= Purity::PartialPure
-            && expr_node_count(&f.body) <= 32
-            && !has_control_ops(&f.body)
-        {
+        let max_nodes = match f.inline_hint {
+            InlineHint::Always => INLINE_ALWAYS_MAX_NODES,
+            InlineHint::Inlinable => INLINE_INLINABLE_MAX_NODES,
+            InlineHint::None => INLINE_DEFAULT_MAX_NODES,
+            InlineHint::Never => continue,
+        };
+        let purity_ok = match f.inline_hint {
+            InlineHint::Always => f.purity <= Purity::MutOrHostEffect,
+            InlineHint::Inlinable | InlineHint::None => f.purity <= Purity::PartialPure,
+            InlineHint::Never => false,
+        };
+        if purity_ok && expr_node_count(&f.body) <= max_nodes && !has_control_ops(&f.body) {
             non_rec_candidates.insert(&f.name, (f.params.clone(), f.body.clone()));
         }
     }
@@ -7800,8 +7830,39 @@ pub fn inline_small_funcs(
         return false;
     }
 
+    let instantiate_inline = |ps: Vec<String>,
+                              tmpl: CoreExpr,
+                              args: Vec<CoreExpr>,
+                              is_tail: bool,
+                              fresh: &mut usize,
+                              stats: &mut OptimizationStats|
+     -> CoreExpr {
+        let mut renames = BTreeMap::new();
+        let mut bound_names = Vec::with_capacity(ps.len());
+        for p in &ps {
+            *fresh += 1;
+            let np = format!("{p}__inl{}", *fresh);
+            renames.insert(p.clone(), np.clone());
+            bound_names.push(np);
+        }
+        let mut inlined = rename_bound_vars(tmpl, &mut renames, fresh);
+        inlined = propagate_tail_flag(inlined, is_tail);
+        for (pname, arg) in bound_names.into_iter().zip(args).rev() {
+            let pur = infer_expr_purity(&arg);
+            inlined = CoreExpr::Let {
+                name: pname,
+                value: Box::new(arg),
+                body: Box::new(inlined),
+                purity: pur,
+            };
+        }
+        stats.inlined_calls += 1;
+        inlined
+    };
+
     let mut changed = false;
     for f in &mut program.funcs {
+        let fn_name = f.name.clone();
         let new_body = rewrite_bottom_up(
             std::mem::replace(&mut f.body, CoreExpr::UnitLit),
             &mut |e| match e {
@@ -7809,34 +7870,48 @@ pub fn inline_small_funcs(
                     func,
                     args,
                     is_tail,
-                } if func != f.name
+                } if func != fn_name
                     && non_rec_candidates
                         .get(&func)
                         .is_some_and(|(ps, _)| ps.len() == args.len()) =>
                 {
                     let (ps, tmpl) = non_rec_candidates.get(&func).cloned().expect("checked");
-                    let mut renames = BTreeMap::new();
-                    let mut bound_names = Vec::with_capacity(ps.len());
-                    for p in &ps {
-                        *fresh += 1;
-                        let np = format!("{p}__inl{}", *fresh);
-                        renames.insert(p.clone(), np.clone());
-                        bound_names.push(np);
-                    }
-                    let mut inlined = rename_bound_vars(tmpl, &mut renames, fresh);
-                    inlined = propagate_tail_flag(inlined, is_tail);
-                    for (pname, arg) in bound_names.into_iter().zip(args).rev() {
-                        let pur = infer_expr_purity(&arg);
-                        inlined = CoreExpr::Let {
-                            name: pname,
-                            value: Box::new(arg),
-                            body: Box::new(inlined),
-                            purity: pur,
-                        };
-                    }
-                    stats.inlined_calls += 1;
                     changed = true;
-                    inlined
+                    instantiate_inline(ps, tmpl, args, is_tail, fresh, stats)
+                }
+                CoreExpr::CallClosure {
+                    closure,
+                    args,
+                    is_tail,
+                } => {
+                    let target = match closure.as_ref() {
+                        CoreExpr::Closure { func, captures } => Some((func, captures.as_slice())),
+                        CoreExpr::Force(inner) => match inner.as_ref() {
+                            CoreExpr::Closure { func, captures } => {
+                                Some((func, captures.as_slice()))
+                            }
+                            CoreExpr::Var(func) => Some((func, &[][..])),
+                            _ => None,
+                        },
+                        CoreExpr::Var(func) => Some((func, &[][..])),
+                        _ => None,
+                    };
+                    if let Some((func, captures)) = target
+                        && func != &fn_name
+                        && let Some((ps, tmpl)) = non_rec_candidates.get(func).cloned()
+                        && ps.len() == captures.len() + args.len()
+                    {
+                        let mut full_args = captures.to_vec();
+                        full_args.extend(args);
+                        changed = true;
+                        instantiate_inline(ps, tmpl, full_args, is_tail, fresh, stats)
+                    } else {
+                        CoreExpr::CallClosure {
+                            closure,
+                            args,
+                            is_tail,
+                        }
+                    }
                 }
                 other => other,
             },
@@ -10010,6 +10085,7 @@ fn rewrite_non_tail_recursion(
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: func.purity,
             body: cps_body,
         });
@@ -10062,6 +10138,7 @@ fn rewrite_non_tail_recursion(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: func.purity,
                 body: direct_body,
             });
@@ -10134,6 +10211,7 @@ fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: Purity::TotalPure,
         body: CoreExpr::Closure {
             func: "__tramp_id".to_owned(),
@@ -10156,6 +10234,7 @@ fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: Purity::TotalPure,
         body: CoreExpr::Var("__tramp_x".to_owned()),
     });
@@ -10627,6 +10706,7 @@ fn lift_joins_for_cps(
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: InlineHint::None,
                 purity: infer_expr_purity(&lifted_body),
                 body: lifted_body,
             });
@@ -11203,6 +11283,7 @@ fn make_cps_cont(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity: infer_expr_purity(&cont_body),
         body: cont_body,
     });
@@ -11614,6 +11695,7 @@ fn make_record_helper(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: InlineHint::None,
         purity,
         body,
     }
@@ -12131,6 +12213,7 @@ mod tests {
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
             assumes: Vec::new(),
+            inline_hint: InlineHint::None,
             purity: Purity::TotalPure,
             body,
         }
@@ -12634,5 +12717,65 @@ mod tests {
             sparse_pops <= 200,
             "expected sparse worklist pops <= 200, got {sparse_pops}"
         );
+    }
+
+    #[test]
+    fn adr0124_mcore_inline_hint_and_closure_saturation() {
+        // Build a > 32 node function with InlineHint::Always
+        let mut big_body = CoreExpr::Var("x".to_owned());
+        for i in 1..=20 {
+            big_body = CoreExpr::Prim {
+                op: PrimOp::Add,
+                args: vec![big_body, CoreExpr::IntLit(i)],
+            };
+        }
+        assert!(expr_node_count(&big_body) > 32);
+
+        let mut big_fn = make_test_func("big_always", vec!["x", "y"], big_body);
+        big_fn.inline_hint = InlineHint::Always;
+
+        let mut never_fn = make_test_func("small_never", vec!["x"], CoreExpr::Var("x".to_owned()));
+        never_fn.inline_hint = InlineHint::Never;
+
+        let caller = make_test_func(
+            "caller",
+            vec!["a"],
+            CoreExpr::Prim {
+                op: PrimOp::Add,
+                args: vec![
+                    CoreExpr::CallClosure {
+                        closure: Box::new(CoreExpr::Closure {
+                            func: "big_always".to_owned(),
+                            captures: vec![CoreExpr::Var("a".to_owned())],
+                        }),
+                        args: vec![CoreExpr::IntLit(1)],
+                        is_tail: false,
+                    },
+                    CoreExpr::App {
+                        func: "small_never".to_owned(),
+                        args: vec![CoreExpr::Var("a".to_owned())],
+                        is_tail: false,
+                    },
+                ],
+            },
+        );
+
+        let mut prog = CoreProgram {
+            funcs: vec![big_fn, never_fn, caller],
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+        };
+        let mut fresh = 0usize;
+        let mut stats = OptimizationStats::default();
+        assert!(inline_small_funcs(&mut prog, &mut fresh, &mut stats));
+        assert_eq!(stats.inlined_calls, 1);
+
+        let caller_body = &prog.funcs[2].body;
+        assert!(!occurs_in_expr("big_always", caller_body));
+        assert!(matches!(
+            caller_body,
+            CoreExpr::Prim { args, .. }
+                if matches!(&args[1], CoreExpr::App { func, .. } if func == "small_never")
+        ));
     }
 }

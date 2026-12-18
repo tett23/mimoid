@@ -83,6 +83,7 @@ fn minimal_echo_module() -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Var("x".to_owned()),
         }],
     }
@@ -303,6 +304,7 @@ fn fn_helper(
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }

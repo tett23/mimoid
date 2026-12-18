@@ -87,6 +87,7 @@ pub struct CtorInfo {
     pub type_name: String,
     pub scheme: Scheme,
     pub fields: Vec<String>,
+    pub strict_fields: Vec<bool>,
     pub arity: usize,
     /// All constructors of the type, in declaration order.
     pub siblings: Vec<String>,
@@ -2852,6 +2853,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 type_name: "Prelude.Int".to_owned(),
                 scheme: scheme.clone(),
                 fields: Vec::new(),
+                strict_fields: vec![true],
                 arity: 1,
                 siblings: vec![cname.to_owned()],
             };
@@ -2943,6 +2945,7 @@ impl<'p> Infer<'p> {
                     ty: funs(vec![Ty::Gen(0), list(Ty::Gen(0))], list(Ty::Gen(0))),
                 },
                 fields: Vec::new(),
+                strict_fields: vec![false, false],
                 arity: 2,
                 siblings: vec!["[]".to_owned(), ":".to_owned()],
             },
@@ -3231,6 +3234,7 @@ impl<'p> Infer<'p> {
                 .map(|(i, p)| (p.clone(), Ty::Gen(i as u32)))
                 .collect();
             let mut fields = Vec::new();
+            let mut strict_fields = Vec::new();
             let mut args = Vec::new();
             {
                 let mut conv = TyConv {
@@ -3243,18 +3247,24 @@ impl<'p> Infer<'p> {
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
                     for fd in fds {
+                        let strict =
+                            fd.has_token("!") || fd.collect_text().trim_start().starts_with('!');
                         let te = fd.child_rule("TypeExpr").ok_or("bad field")?;
                         let (_, t) = conv.type_expr(te)?;
                         for v in fd.child_rules("VarId") {
                             fields.push(text(v));
+                            strict_fields.push(strict);
                             args.push(t.clone());
                         }
                     }
                 } else {
                     for at in cd.child_rules("ArgType") {
+                        let strict =
+                            at.has_token("!") || at.collect_text().trim_start().starts_with('!');
                         let atom = at
                             .child_rule("TypeAtom")
                             .ok_or("bad constructor argument")?;
+                        strict_fields.push(strict);
                         args.push(conv.type_atom(atom)?);
                     }
                 }
@@ -3292,6 +3302,7 @@ impl<'p> Infer<'p> {
                     type_name: qual.clone(),
                     scheme,
                     fields,
+                    strict_fields,
                     arity,
                     siblings: siblings.clone(),
                 },

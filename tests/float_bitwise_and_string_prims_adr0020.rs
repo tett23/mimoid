@@ -167,6 +167,7 @@ fn fn_stub(
         erased_params: Default::default(),
         unique_params: std::collections::BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }

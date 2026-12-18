@@ -174,6 +174,7 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Var("x".to_owned()),
         }],
     };
@@ -199,6 +200,7 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::LetRec {
                 bindings: vec![
                     FrontendRecBinding {
@@ -261,6 +263,7 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::LetRec {
                 bindings: vec![
                     FrontendRecBinding {
@@ -312,6 +315,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
@@ -338,6 +342,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Eq,
@@ -364,6 +369,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
@@ -413,6 +419,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetRec {
                     bindings: vec![
                         FrontendRecBinding {
@@ -449,6 +456,7 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetRec {
                     bindings: vec![
                         FrontendRecBinding {
@@ -548,6 +556,7 @@ fn adr0019_i3_strict_cycle_error_preserved() {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             purity: Purity::TotalPure,
             body: CoreExpr::LetRec {
                 bindings: vec![
@@ -611,6 +620,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(10)],
@@ -627,6 +637,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetThunk {
                     name: "t".to_owned(),
                     cycle_mode: CycleMode::Blackhole,
@@ -655,6 +666,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetThunk {
                     name: "boom".to_owned(),
                     cycle_mode: CycleMode::Blackhole,
@@ -688,6 +700,7 @@ fn memo_and_lazy_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetRec {
                     bindings: vec![
                         FrontendRecBinding {
@@ -781,6 +794,7 @@ fn cyclic_blackhole_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetThunk {
                     name: "x".to_owned(),
                     cycle_mode: CycleMode::Blackhole,
@@ -806,6 +820,7 @@ fn cyclic_blackhole_module() -> FrontendCoreModule {
                 erased_params: Default::default(),
                 unique_params: std::collections::BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::LetRec {
                     bindings: vec![
                         FrontendRecBinding {
@@ -956,6 +971,7 @@ fn adr0053_i1_force_integers_safety_and_empty_deps() {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Force(Box::new(FrontendExpr::Var("x".to_owned()))),
         }],
     };

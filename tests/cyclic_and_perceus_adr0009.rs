@@ -1042,6 +1042,7 @@ int main(void) {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
@@ -1069,6 +1070,7 @@ int main(void) {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::LetThunk {
                     name: "loop_clo".to_owned(),

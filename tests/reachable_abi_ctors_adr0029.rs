@@ -110,6 +110,7 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::MakeCon {
                     tag: 0,
                     ctor_name: "PairA".to_owned(),
@@ -126,6 +127,7 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("v".to_owned())),
                     alts: vec![FrontendAlt {
@@ -251,6 +253,7 @@ fn adr0029_i2_unused_emet_builtin_ctors_pruned_from_abi_and_shrinks_wasm() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
@@ -376,6 +379,7 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
@@ -449,6 +453,7 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::MakeCon {
             tag: 7,
             ctor_name: "TagBox".to_owned(),
@@ -487,6 +492,7 @@ fn adr0029_i4_existing_workloads_and_host_roundtrip_preserve_behavior() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
                     ctor_name: "Cons".to_owned(),
@@ -503,6 +509,7 @@ fn adr0029_i4_existing_workloads_and_host_roundtrip_preserve_behavior() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::MakeCon {
                     tag: 0,
                     ctor_name: "Nil".to_owned(),

@@ -308,6 +308,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::If {
                 cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                 then_br: Box::new(var("acc")),
@@ -597,6 +598,7 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                     then_br: Box::new(var("acc")),
@@ -665,6 +667,7 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: prim(
                     PrimOp::Sub,
                     vec![
@@ -688,6 +691,7 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: prim(
                     PrimOp::FSub,
                     vec![
@@ -713,6 +717,7 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: prim(
                     PrimOp::Sub,
                     vec![
@@ -945,6 +950,7 @@ fn adr0030_i3_aarch64_absorbed_constint_skips_materialization_safely() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                     then_br: Box::new(var("acc")),
@@ -969,6 +975,7 @@ fn adr0030_i3_aarch64_absorbed_constint_skips_materialization_safely() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: prim(PrimOp::Mul, vec![var("x"), int(3)]),
             },
             // Uses ConstInt(0), ConstInt(1) absorbed, PLUS ConstInt(42) in BOTH add_imm12 AND Mul/Call,
@@ -983,6 +990,7 @@ fn adr0030_i3_aarch64_absorbed_constint_skips_materialization_safely() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                     then_br: Box::new(prim(
@@ -1171,6 +1179,7 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
                     erased_params: BTreeSet::new(),
                     unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
+                    inline_hint: Default::default(),
                     body: FrontendExpr::If {
                         cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                         then_br: Box::new(var("acc")),
@@ -1204,6 +1213,7 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
                     erased_params: BTreeSet::new(),
                     unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
+                    inline_hint: Default::default(),
                     body: FrontendExpr::If {
                         cond: Box::new(prim(PrimOp::Eq, vec![var("n"), int(0)])),
                         then_br: Box::new(var("acc")),

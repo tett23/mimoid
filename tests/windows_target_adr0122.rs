@@ -29,6 +29,7 @@ fn make_func(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: vec![],
+        inline_hint: Default::default(),
         body,
     }
 }

@@ -106,6 +106,7 @@ impl LowerCtx {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: crate::mcore::InlineHint::None,
                 purity: Purity::TotalPure,
                 body,
             });
@@ -573,6 +574,7 @@ fn lower_equation_group_with_outer(
             unique_params: BTreeSet::new(),
             constraints,
             assumes,
+            inline_hint: crate::mcore::InlineHint::None,
             purity,
             body,
         });
@@ -642,6 +644,7 @@ fn lower_equation_group_with_outer(
         unique_params: BTreeSet::new(),
         constraints,
         assumes,
+        inline_hint: crate::mcore::InlineHint::None,
         purity,
         body,
     })

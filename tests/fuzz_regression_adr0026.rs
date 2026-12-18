@@ -34,6 +34,7 @@ fn simple_func(name: &str, is_pub: bool, body: FrontendExpr) -> FrontendFunc {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }
