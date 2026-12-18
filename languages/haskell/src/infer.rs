@@ -9,6 +9,44 @@ use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+pub(crate) enum UnboxedKind<'a> {
+    Tuple(Vec<&'a CstNode>),
+    Sum {
+        total: usize,
+        index: usize,
+        expr: &'a CstNode,
+    },
+}
+
+pub(crate) fn parse_unboxed_expr(ue: &CstNode) -> Result<UnboxedKind<'_>, String> {
+    let mut bars = 0usize;
+    let mut index = None;
+    let mut exprs = Vec::new();
+    for c in &ue.children {
+        if c.is_token && c.text.trim() == "|" {
+            bars += 1;
+        } else if !c.is_token && c.kind == "Expr" {
+            if index.is_none() {
+                index = Some(bars);
+            }
+            exprs.push(c);
+        }
+    }
+    if bars > 0 {
+        let expr = exprs
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("malformed unboxed sum '{}'", text(ue)))?;
+        Ok(UnboxedKind::Sum {
+            total: bars + 1,
+            index: index.unwrap_or(0),
+            expr,
+        })
+    } else {
+        Ok(UnboxedKind::Tuple(exprs))
+    }
+}
+
 /// Identifies a CST node across clones: start, end and rule.
 pub type Key = (usize, usize, String);
 
@@ -335,6 +373,7 @@ pub struct Infer<'p> {
     ev: Vec<Option<Ev>>,
     givens: Vec<Given>,
     locals: Vec<BTreeMap<String, LocalVar>>,
+    scoped_tvars: BTreeMap<String, Ty>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
     lit_raw: Vec<(Key, usize, bool)>,
@@ -611,7 +650,7 @@ impl TyConv<'_, '_> {
     /// A `TypeExpr`: `forall vs. ctx => a -> b`. Returns the context and the type.
     fn type_expr(&mut self, te: &CstNode) -> R<(Vec<Pred>, Ty)> {
         let bound: Vec<String> = match te.child_rule("Forall") {
-            Some(fa) if self.depth > 0 => fa
+            Some(fa) if self.depth > 0 || !self.allow_new => fa
                 .child_rules("TyParam")
                 .iter()
                 .filter_map(|p| p.child_rule("VarId").map(text))
@@ -755,6 +794,19 @@ impl TyConv<'_, '_> {
         }
         if let Some(v) = at.child_rule("VarId") {
             return self.var(&text(v));
+        }
+        if let Some(ut) = at.child_rule("UnboxedType") {
+            let bars = ut
+                .children
+                .iter()
+                .filter(|c| c.is_token && c.text.trim() == "|")
+                .count();
+            let ts = ut
+                .child_rules("TypeExpr")
+                .iter()
+                .map(|te| self.type_expr(te).map(|(_, t)| t))
+                .collect::<R<Vec<_>>>()?;
+            return Ok(if bars > 0 { usum(ts) } else { utuple(ts) });
         }
         if at.child_rule("LBrack").is_some() {
             let Some(te) = at.child_rule("TypeExpr") else {
@@ -1297,6 +1349,9 @@ impl Infer<'_> {
         if let Some(lit) = se.child_rule("Literal") {
             return self.literal(lit);
         }
+        if let Some(ue) = se.child_rule("UnboxedExpr") {
+            return self.unboxed_expr(ue);
+        }
         if let Some(be) = se.child_rule("BracketedExpr") {
             return self.bracketed(be);
         }
@@ -1313,15 +1368,63 @@ impl Infer<'_> {
         ))
     }
 
+    fn unboxed_expr(&mut self, ue: &CstNode) -> R<Ty> {
+        match parse_unboxed_expr(ue)? {
+            UnboxedKind::Tuple(es) => {
+                let ts = es
+                    .into_iter()
+                    .map(|e| self.expr(e))
+                    .collect::<R<Vec<_>>>()?;
+                Ok(utuple(ts))
+            }
+            UnboxedKind::Sum { total, index, expr } => {
+                let t = self.expr(expr)?;
+                let ts = (0..total)
+                    .map(|i| if i == index { t.clone() } else { self.fresh() })
+                    .collect();
+                Ok(usum(ts))
+            }
+        }
+    }
+
+    fn unboxed_pat(&mut self, ue: &CstNode) -> R<PatRes> {
+        match parse_unboxed_expr(ue)? {
+            UnboxedKind::Tuple(es) => {
+                let mut ts = Vec::new();
+                let mut bs = Vec::new();
+                for e in es {
+                    let (t, b) = self.pat_expr(e)?;
+                    ts.push(t);
+                    bs.extend(b);
+                }
+                Ok((utuple(ts), bs))
+            }
+            UnboxedKind::Sum { total, index, expr } => {
+                let (t, bs) = self.pat_expr(expr)?;
+                let ts = (0..total)
+                    .map(|i| if i == index { t.clone() } else { self.fresh() })
+                    .collect();
+                Ok((usum(ts), bs))
+            }
+        }
+    }
+
     fn literal(&mut self, lit: &CstNode) -> R<Ty> {
-        let t = if lit.child_rule("IntLit").is_some() {
-            let v = self.fresh();
-            let id = self.want(Pred {
-                class: "Num".to_owned(),
-                ty: v.clone(),
-            });
-            self.lit_raw.push((key(lit), id, false));
-            v
+        let t = if let Some(il) = lit.child_rule("IntLit") {
+            let raw = text(il);
+            if raw.ends_with("##") {
+                tcon("GHC.Exts.Word#")
+            } else if raw.ends_with('#') {
+                tcon("GHC.Exts.Int#")
+            } else {
+                let v = self.fresh();
+                let id = self.want(Pred {
+                    class: "Num".to_owned(),
+                    ty: v.clone(),
+                });
+                self.lit_raw.push((key(lit), id, false));
+                v
+            }
         } else if lit.child_rule("FloatLit").is_some() {
             let v = self.fresh();
             let id = self.want(Pred {
@@ -1904,6 +2007,9 @@ impl Infer<'_> {
         if let Some(lit) = se.child_rule("Literal") {
             return self.lit_pat(lit);
         }
+        if let Some(ue) = se.child_rule("UnboxedExpr") {
+            return self.unboxed_pat(ue);
+        }
         if let Some(be) = se.child_rule("BracketedExpr") {
             if be.child_rule("TupleSection").is_some() {
                 return Err("tuple section is not allowed in a pattern".to_owned());
@@ -1946,6 +2052,15 @@ impl Infer<'_> {
     }
 
     fn lit_pat(&mut self, lit: &CstNode) -> R<PatRes> {
+        if let Some(il) = lit.child_rule("IntLit") {
+            let raw = text(il);
+            if raw.ends_with("##") {
+                return Ok((tcon("GHC.Exts.Word#"), Vec::new()));
+            }
+            if raw.ends_with('#') {
+                return Ok((tcon("GHC.Exts.Int#"), Vec::new()));
+            }
+        }
         let numeric = if lit.child_rule("IntLit").is_some() {
             Some("Num")
         } else if lit.child_rule("FloatLit").is_some() {
@@ -1990,6 +2105,9 @@ impl Infer<'_> {
         }
         if let Some(lit) = lp.child_rule("Literal") {
             return self.lit_pat(lit);
+        }
+        if let Some(ue) = lp.child_rule("UnboxedExpr") {
+            return self.unboxed_pat(ue);
         }
         if let Some(be) = lp.child_rule("BracketedExpr") {
             if be.child_rule("TupleSection").is_some() {
@@ -2246,11 +2364,29 @@ impl Infer<'_> {
 
     /// Converts a signature into a scheme. Its variables are `Gen`.
     fn sig_scheme(&self, te: &CstNode) -> R<Scheme> {
+        Ok(self.sig_scheme_with_scoped(te)?.0)
+    }
+
+    /// Converts a signature into a scheme, returning any top-level `forall` bindings
+    /// `(var_name, gen_index)` for `ScopedTypeVariables`.
+    fn sig_scheme_with_scoped(&self, te: &CstNode) -> R<(Scheme, Vec<(String, u32)>)> {
         let counter = std::cell::Cell::new(0u32);
+        let mut vars = self.scoped_tvars.clone();
+        let mut scoped = Vec::new();
+        if let Some(fa) = te.child_rule("Forall") {
+            for p in fa.child_rules("TyParam") {
+                if let Some(v) = p.child_rule("VarId").map(text) {
+                    let idx = counter.get();
+                    counter.set(idx + 1);
+                    vars.insert(v.clone(), Ty::Gen(idx));
+                    scoped.push((v, idx));
+                }
+            }
+        }
         let mut conv = TyConv {
             inf: self,
             depth: 0,
-            vars: BTreeMap::new(),
+            vars,
             allow_new: true,
             next: Box::new(|| {
                 let v = counter.get();
@@ -2259,11 +2395,14 @@ impl Infer<'_> {
             }),
         };
         let (preds, ty) = conv.type_expr(te)?;
-        Ok(Scheme {
-            ngen: counter.get(),
-            preds,
-            ty,
-        })
+        Ok((
+            Scheme {
+                ngen: counter.get(),
+                preds,
+                ty,
+            },
+            scoped,
+        ))
     }
 
     /// Checks a binding against its signature with dictionary parameters `params` for
@@ -2275,10 +2414,31 @@ impl Infer<'_> {
         params: &[String],
         body: &dyn Fn(&mut Self, &Ty) -> R<()>,
     ) -> R<()> {
+        self.check_sig_scoped(name, scheme, params, &[], body)
+    }
+
+    fn check_sig_scoped(
+        &mut self,
+        name: &str,
+        scheme: &Scheme,
+        params: &[String],
+        scoped: &[(String, u32)],
+        body: &dyn Fn(&mut Self, &Ty) -> R<()>,
+    ) -> R<()> {
         let outer = self.level;
         self.level += 1;
         let skolems: Vec<Ty> = (0..scheme.ngen).map(|_| self.fresh_rigid()).collect();
         let ty = scheme.ty.map_gen(&|i| skolems[i as usize].clone());
+        let saved_scoped: Vec<(String, Option<Ty>)> = scoped
+            .iter()
+            .map(|(v, idx)| {
+                (
+                    v.clone(),
+                    self.scoped_tvars
+                        .insert(v.clone(), skolems[*idx as usize].clone()),
+                )
+            })
+            .collect();
         let n_given = self.givens.len();
         for (p, d) in scheme.preds.iter().zip(params) {
             self.givens.push(Given {
@@ -2291,6 +2451,12 @@ impl Infer<'_> {
         }
         let r = body(self, &ty);
         self.level = outer;
+        for (v, old) in saved_scoped {
+            match old {
+                Some(t) => self.scoped_tvars.insert(v, t),
+                None => self.scoped_tvars.remove(&v),
+            };
+        }
         let r = r.and_then(|_| {
             let mut ps = Vec::new();
             self.solve(outer, &[], &mut ps, false)
@@ -2304,8 +2470,13 @@ impl Infer<'_> {
     fn binding_group(&mut self, decls: &[&CstNode], top: bool) -> R<BTreeMap<String, Scheme>> {
         let g = group_decls(decls);
         let mut schemes: BTreeMap<String, Scheme> = BTreeMap::new();
+        let mut sig_scoped: BTreeMap<String, Vec<(String, u32)>> = BTreeMap::new();
         for (n, te) in &g.sigs {
-            schemes.insert(n.clone(), self.sig_scheme(te)?);
+            let (sc, scoped) = self.sig_scheme_with_scoped(te)?;
+            schemes.insert(n.clone(), sc);
+            if !scoped.is_empty() {
+                sig_scoped.insert(n.clone(), scoped);
+            }
         }
         for (n, s) in &schemes {
             if !top && !s.preds.is_empty() {
@@ -2322,7 +2493,7 @@ impl Infer<'_> {
         if !top {
             self.locals.push(sig_scope);
         }
-        let r = self.binding_group_inner(&g, &mut schemes, top);
+        let r = self.binding_group_inner(&g, &mut schemes, &sig_scoped, top);
         if !top {
             self.locals.pop();
         }
@@ -2334,6 +2505,7 @@ impl Infer<'_> {
         &mut self,
         g: &Group,
         schemes: &mut BTreeMap<String, Scheme>,
+        sig_scoped: &BTreeMap<String, Vec<(String, u32)>>,
         top: bool,
     ) -> R<()> {
         let unsig: Vec<String> = g
@@ -2395,7 +2567,8 @@ impl Infer<'_> {
                 self.binding_dicts.insert(n.clone(), params.clone());
             }
             let cls: Vec<&CstNode> = cl.clone();
-            self.check_sig(n, &s, &params, &|st, t| st.clauses(&cls, t))?;
+            let scoped = sig_scoped.get(n).map(Vec::as_slice).unwrap_or(&[]);
+            self.check_sig_scoped(n, &s, &params, scoped, &|st, t| st.clauses(&cls, t))?;
         }
         Ok(())
     }
@@ -2653,6 +2826,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         ev: Vec::new(),
         givens: Vec::new(),
         locals: Vec::new(),
+        scoped_tvars: BTreeMap::new(),
         occ_raw: Vec::new(),
         wild_records_raw: Vec::new(),
         lit_raw: Vec::new(),
@@ -2669,6 +2843,46 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         imported_quals: BTreeSet::new(),
     };
     inf.import_scope(&decls)?;
+    if m.name == "GHC.Exts" {
+        for (cname, arg_ty) in [("I#", "GHC.Exts.Int#"), ("W#", "GHC.Exts.Word#")] {
+            let scheme = Scheme::mono(fun(tcon(arg_ty), tcon("Prelude.Int")));
+            let ci = CtorInfo {
+                name: cname.to_owned(),
+                module: "GHC.Exts".to_owned(),
+                type_name: "Prelude.Int".to_owned(),
+                scheme: scheme.clone(),
+                fields: Vec::new(),
+                arity: 1,
+                siblings: vec![cname.to_owned()],
+            };
+            inf.scope
+                .ctors
+                .entry(cname.to_owned())
+                .or_default()
+                .push(ci.clone());
+            inf.scope
+                .ctors
+                .entry(format!("GHC.Exts.{cname}"))
+                .or_default()
+                .push(ci);
+            let vi = ValInfo {
+                name: cname.to_owned(),
+                module: "GHC.Exts".to_owned(),
+                scheme,
+                kind: ValKind::Ctor,
+            };
+            inf.scope
+                .values
+                .entry(cname.to_owned())
+                .or_default()
+                .push(vi.clone());
+            inf.scope
+                .values
+                .entry(format!("GHC.Exts.{cname}"))
+                .or_default()
+                .push(vi);
+        }
+    }
     let decl_info = inf.declare(m, &decls)?;
     inf.check_bindings(m, &decls, &decl_info)?;
     let n_old = inf.prog.instances.len();
@@ -3757,7 +3971,13 @@ impl<'p> Infer<'p> {
                         .get(&n)
                         .and_then(|ts| ts.first().cloned())
                         .ok_or_else(|| format!("exported name '{n}' is not in scope"))?;
-                    let all_subs = self.type_all_subs(&t);
+                    let all_subs = if self.module == "GHC.Exts" && n == "Int" {
+                        vec!["I#".to_owned()]
+                    } else if self.module == "GHC.Exts" && n == "Word" {
+                        vec!["W#".to_owned()]
+                    } else {
+                        self.type_all_subs(&t)
+                    };
                     let chosen = match subs {
                         Some(s) if s.is_empty() => all_subs,
                         Some(s) => s,
@@ -3768,6 +3988,13 @@ impl<'p> Infer<'p> {
                             if let TypeEntity::Data { qual, .. } = &t
                                 && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
                                     cs.iter().find(|ci| ci.type_name == *qual).cloned()
+                                })
+                            {
+                                iface.ctors.insert(s.clone(), ci);
+                            } else if self.module == "GHC.Exts"
+                                && (s == "I#" || s == "W#")
+                                && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
+                                    cs.iter().find(|ci| ci.module == "GHC.Exts").cloned()
                                 })
                             {
                                 iface.ctors.insert(s.clone(), ci);

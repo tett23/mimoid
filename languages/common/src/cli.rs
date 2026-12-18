@@ -311,9 +311,18 @@ where
     G: Fn(&[SourceText]) -> Result<Vec<FrontendCoreModule>, String> + Sync,
     D: Fn(&str) -> Result<String, String> + Sync,
 {
+    run_program_compiler_cli_with_exports(lang, |s, _exports| compile_all(s), dump_cst_fn)
+}
+
+/// Like [`run_program_compiler_cli`], but passes any `--export <symbol>` flags to the compiler.
+pub fn run_program_compiler_cli_with_exports<G, D>(lang: &str, compile_all: G, dump_cst_fn: D) -> !
+where
+    G: Fn(&[SourceText], &[String]) -> Result<Vec<FrontendCoreModule>, String> + Sync,
+    D: Fn(&str) -> Result<String, String> + Sync,
+{
     exit_with(
         lang,
-        with_compile_stack(|| run_inner(lang, &compile_all, &dump_cst_fn)),
+        with_compile_stack(|| run_inner_with_exports(lang, &compile_all, &dump_cst_fn)),
     )
 }
 
@@ -529,10 +538,18 @@ where
     F: Fn(&[SourceText]) -> Result<Vec<FrontendCoreModule>, String>,
     D: Fn(&str) -> Result<String, String> + Sync,
 {
+    run_inner_with_exports(lang, |s, _| compile_all(s), dump_cst_fn)
+}
+
+fn run_inner_with_exports<F, D>(lang: &str, compile_all: F, dump_cst_fn: D) -> Result<(), String>
+where
+    F: Fn(&[SourceText], &[String]) -> Result<Vec<FrontendCoreModule>, String>,
+    D: Fn(&str) -> Result<String, String> + Sync,
+{
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
-            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt]"
+            "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt]"
         );
         return if args.is_empty() {
             Err("no input files".to_owned())
@@ -543,6 +560,7 @@ where
 
     let mut inputs: Vec<PathBuf> = Vec::new();
     let mut out_path: Option<PathBuf> = None;
+    let mut exports: Vec<String> = Vec::new();
     let mut target = host_target();
     let mut emit = OutputEmit::Auto;
     let mut optimize = true;
@@ -576,6 +594,11 @@ where
                     "mcor" => OutputEmit::Mcor,
                     other => return Err(format!("unknown emit kind '{other}'")),
                 };
+            }
+            "--export" => {
+                i += 1;
+                let sym = args.get(i).ok_or("missing symbol after --export")?;
+                exports.push(sym.clone());
             }
             "--no-opt" => optimize = false,
             "--dump-cst" => dump_cst = true,
@@ -618,7 +641,7 @@ where
 
     let out_p = out_path.ok_or("missing required -o <output>")?;
 
-    let mods = compile_all(&sources)?;
+    let mods = compile_all(&sources, &exports)?;
 
     let linked = if mods.len() == 1 {
         mods.into_iter().next().unwrap()

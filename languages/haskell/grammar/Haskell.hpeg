@@ -87,7 +87,7 @@ AtEnd <- EOI
        / &Terminator
        / &{ _col <= i }
 
-Terminator <- Comma / RBrack / Semi / RBrace / RParen / Sym<'|'> / Sym<'->'>
+Terminator <- Comma / RBrack / Semi / RBrace / RParen / RUnboxed / Sym<'|'> / Sym<'->'>
             / Kw<'in'> / Kw<'then'> / Kw<'else'> / Kw<'of'> / Kw<'where'>
 
 # Top Declarations ------------------------------------------------------------
@@ -196,8 +196,13 @@ Forall <- Kw<'forall'> TyParam+ Sym<'.'>
 
 TypeAtom <- QConId
           / VarId
+          / UnboxedType
           / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeExpr(0) (Comma TypeExpr(0))* RParen )
           / LBrack ( RBrack / TypeExpr(0) RBrack )
+
+UnboxedType <- LUnboxed ( RUnboxed
+                        / TypeExpr(0) (Sym<'|'> TypeExpr(0))+ RUnboxed
+                        / TypeExpr(0) (Comma TypeExpr(0))* RUnboxed )
 
 # Expressions -----------------------------------------------------------------
 Expr(i :: Int, p :: Int) :: ()
@@ -259,6 +264,7 @@ LamPat <- BangPat
         / Underscore
         / QName
         / Literal
+        / UnboxedExpr(1)
         / LParen BracketedExpr(1)
         / LBrack ListExpr(1)
 
@@ -268,8 +274,14 @@ SimpleExpr <- ( &{ p == 1 } BangPat
               / Literal
               / QName
               / Underscore
+              / UnboxedExpr(p)
               / LParen BracketedExpr(p)
               / LBrack ListExpr(p) ) RecordBraces(p)*
+
+UnboxedExpr(p :: Int) :: ()
+UnboxedExpr <- LUnboxed ( RUnboxed
+                        / (Sym<'|'>+ Expr(0, p) Sym<'|'>* / Expr(0, p) Sym<'|'>+) RUnboxed
+                        / Expr(0, p) (Comma Expr(0, p))* RUnboxed )
 
 BangPat <- '!' !Ws !OpChar Sp SimpleExpr(1)
 
@@ -353,7 +365,7 @@ BlockItem <- !('-'+ '}')
              ( BlockComment
              / . )
 
-IdChar <- [a-zA-Z0-9_']
+IdChar <- [a-zA-Z0-9_'#]
 
 CapRaw <- [A-Z] IdChar*
 
@@ -396,9 +408,9 @@ CharLit <- CharTok Sp
 
 StrLit <- StrTok Sp
 
-IntTok <- '0' [xX] HexDigit+
-        / '0' [oO] OctDigit+
-        / [0-9]+ !('.' [0-9])
+IntTok <- '0' [xX] HexDigit+ ('#' '#'?)?
+        / '0' [oO] OctDigit+ ('#' '#'?)?
+        / [0-9]+ !('.' [0-9]) ('#' '#'?)?
 
 FloatTok <- [0-9]+ '.' [0-9]+ ([eE] [\-+]? [0-9]+)?
 
@@ -412,6 +424,8 @@ StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' Oc
 
 LParen <- '(' Sp
 RParen <- ')' Sp
+LUnboxed <- '(#' Sp
+RUnboxed <- '#)' Sp
 LBrack <- '[' Sp
 RBrack <- ']' Sp
 LBrace <- '{' !'-' Sp

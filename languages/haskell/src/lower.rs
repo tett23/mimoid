@@ -23,11 +23,11 @@
 
 use crate::infer::Program;
 use crate::infer::{
-    Group, LitTy, Occ, Resolved, TypeInfo, ValKind, dict_ctor_name, dm_sym, field_name,
-    funbind_head, group_decls, inst_method_sym, is_conname, key, name_of, op_nodes, op_text,
-    pattern_binders, text, top_decls,
+    Group, LitTy, Occ, Resolved, TypeInfo, UnboxedKind, ValKind, dict_ctor_name, dm_sym,
+    field_name, funbind_head, group_decls, inst_method_sym, is_conname, key, name_of, op_nodes,
+    op_text, parse_unboxed_expr, pattern_binders, text, top_decls,
 };
-use crate::types::{Dict, InstInfo, fold_by_fixity};
+use crate::types::{Dict, InstInfo, Ty, fold_by_fixity};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp,
 };
@@ -107,12 +107,15 @@ pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNo
     }
 }
 
+/// Callback type for an external `peg-hs` CBOR CST parser hook.
+pub type CborParserFn = dyn Fn(&str, &str) -> Result<Vec<u8>, String>;
+
 /// Preprocess `source` and parse it into a [`CstNode`] via an external parser returning
 /// `peg-hs` CBOR CST bytes (ADR 0119).
 pub fn parse_module_with_parser(
     source: &str,
     path: Option<&Path>,
-    parser: &dyn Fn(&str, &str) -> Result<Vec<u8>, String>,
+    parser: &CborParserFn,
 ) -> Result<CstNode, String> {
     let preprocessed = crate::cpp::preprocess(source, path)?;
     let cbor = parser(HASKELL_GRAMMAR, &preprocessed)?;
@@ -145,8 +148,31 @@ pub struct LowerModule<'a> {
     pub info: &'a TypeInfo,
 }
 
+fn is_unlifted_ty(ty: &Ty) -> bool {
+    match ty.spine().0 {
+        Ty::Con(c) => {
+            matches!(
+                c.as_str(),
+                "GHC.Exts.State#" | "GHC.Exts.Int#" | "GHC.Exts.Word#"
+            ) || c.starts_with("_UTuple")
+                || c.starts_with("_USum")
+        }
+        _ => false,
+    }
+}
+
 /// Lowers all modules of a program into one module.
 pub fn lower_program(prog: &Program, mods: &[LowerModule]) -> R<FrontendCoreModule> {
+    lower_program_with_exports(prog, mods, &[])
+}
+
+/// Lowers all modules of a program into one module, restricting `is_pub` to `exports`
+/// when `exports` is non-empty and generating eta-expanded wrappers for point-free exports.
+pub fn lower_program_with_exports(
+    prog: &Program,
+    mods: &[LowerModule],
+    exports: &[String],
+) -> R<FrontendCoreModule> {
     let mut out = Out::default();
     register_ctors(prog, &mut out.ctors);
     for m in mods {
@@ -169,7 +195,210 @@ pub fn lower_program(prog: &Program, mods: &[LowerModule]) -> R<FrontendCoreModu
         })?;
     }
     out.funcs.extend(runtime_funcs());
-    Ok(make_module("haskell", out.ctors, out.funcs))
+    let mut core = make_module("haskell", out.ctors, out.funcs);
+    apply_exports(&mut core, prog, exports)?;
+    Ok(core)
+}
+
+fn type_arity_and_ret(ty: &Ty) -> (usize, &Ty) {
+    let mut cur = ty;
+    let mut arity = 0usize;
+    while let Ty::App(f, res) = cur
+        && let Ty::App(arr, _) = f.as_ref()
+        && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
+    {
+        arity += 1;
+        cur = res;
+    }
+    (arity, cur)
+}
+
+fn force_return(res: E, ret_ty: &Ty) -> E {
+    let (head, args) = ret_ty.spine();
+    if let Ty::Con(c) = head
+        && c.starts_with('(')
+        && c.ends_with(')')
+        && c.contains(',')
+        && args.len() >= 2
+    {
+        let k = args.len();
+        let (tag, name) = tuple_ctor(k);
+        let fs: Vec<String> = (0..k).map(|i| format!("_rf{i}")).collect();
+        let forced: Vec<E> = fs.iter().map(|f| force(var(f))).collect();
+        return case_expr(
+            force(res),
+            vec![alt(tag, &name.clone(), fs, con(tag, name, forced))],
+            None,
+        );
+    }
+    force(res)
+}
+
+fn rename_func_refs(e: &mut E, old: &str, new: &str) {
+    match e {
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => {}
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
+            rename_func_refs(value, old, new);
+            rename_func_refs(body, old, new);
+        }
+        E::LetRec { bindings, body } => {
+            for b in bindings {
+                rename_func_refs(&mut b.value, old, new);
+            }
+            rename_func_refs(body, old, new);
+        }
+        E::Force(x) | E::Resume(x) | E::Throw(x) => rename_func_refs(x, old, new),
+        E::Join { body, cont, .. } => {
+            rename_func_refs(body, old, new);
+            rename_func_refs(cont, old, new);
+        }
+        E::Jump { args, .. } | E::Prim { args, .. } | E::BuiltinCall { args, .. } => {
+            for a in args {
+                rename_func_refs(a, old, new);
+            }
+        }
+        E::MakeCon { fields, .. } => {
+            for f in fields {
+                rename_func_refs(f, old, new);
+            }
+        }
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            rename_func_refs(scrutinee, old, new);
+            for a in alts {
+                rename_func_refs(&mut a.body, old, new);
+            }
+            if let Some(d) = default {
+                rename_func_refs(d, old, new);
+            }
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            rename_func_refs(cond, old, new);
+            rename_func_refs(then_br, old, new);
+            rename_func_refs(else_br, old, new);
+        }
+        E::App { func, args, .. } => {
+            if func == old {
+                *func = new.to_owned();
+            }
+            for a in args {
+                rename_func_refs(a, old, new);
+            }
+        }
+        E::Closure { func, captures } => {
+            if func == old {
+                *func = new.to_owned();
+            }
+            for c in captures {
+                rename_func_refs(c, old, new);
+            }
+        }
+        E::CallClosure { closure, args, .. } => {
+            rename_func_refs(closure, old, new);
+            for a in args {
+                rename_func_refs(a, old, new);
+            }
+        }
+        E::Perform { args, .. } => {
+            for a in args {
+                rename_func_refs(a, old, new);
+            }
+        }
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            rename_func_refs(body, old, new);
+            for h in handlers {
+                rename_func_refs(&mut h.body, old, new);
+            }
+            if let Some((_, r)) = ret {
+                rename_func_refs(r, old, new);
+            }
+        }
+        E::Assume { body, .. } => rename_func_refs(body, old, new),
+        E::While { cond, body } => {
+            rename_func_refs(cond, old, new);
+            rename_func_refs(body, old, new);
+        }
+        E::TryCatch { body, handler, .. } => {
+            rename_func_refs(body, old, new);
+            rename_func_refs(handler, old, new);
+        }
+        E::RecordMake { fields } => {
+            for (_, v) in fields {
+                rename_func_refs(v, old, new);
+            }
+        }
+        E::RecordGet { record, .. } => rename_func_refs(record, old, new),
+        E::RecordSet { record, value, .. } => {
+            rename_func_refs(record, old, new);
+            rename_func_refs(value, old, new);
+        }
+    }
+}
+
+fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[String]) -> R<()> {
+    if exports.is_empty() {
+        return Ok(());
+    }
+    for exp in exports {
+        let idx = core
+            .funcs
+            .iter()
+            .position(|f| f.name == *exp)
+            .ok_or_else(|| format!("exported symbol '{exp}' not found"))?;
+        let orig_arity = core.funcs[idx].params.len();
+        let ty = prog
+            .ifaces
+            .values()
+            .find_map(|iface| iface.values.get(exp))
+            .map(|vi| &vi.scheme.ty);
+        if let Some(ty) = ty {
+            let (type_arity, ret_ty) = type_arity_and_ret(ty);
+            if orig_arity < type_arity {
+                let inner_name = format!("{exp}__inner");
+                core.funcs[idx].name = inner_name.clone();
+                core.funcs[idx].is_pub = false;
+                for f in &mut core.funcs {
+                    rename_func_refs(&mut f.body, exp, &inner_name);
+                }
+                let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
+                let first_args: Vec<E> =
+                    params[..orig_arity].iter().map(|p| force(var(p))).collect();
+                let rest_args: Vec<E> =
+                    params[orig_arity..].iter().map(|p| force(var(p))).collect();
+                let callee = force(E::App {
+                    func: inner_name.clone(),
+                    args: first_args,
+                    is_tail: false,
+                });
+                let res = call_closure(callee, rest_args);
+                let body = force_return(res, ret_ty);
+                core.funcs.push(simple_fn(exp.clone(), true, params, body));
+            }
+        }
+    }
+    for f in &mut core.funcs {
+        f.is_pub = exports.iter().any(|e| e == &f.name);
+    }
+    Ok(())
 }
 
 fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
@@ -178,6 +407,16 @@ fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
     for n in 2..=4 {
         let (tag, name) = tuple_ctor(n);
         reg.register_fixed(name, tag, n);
+    }
+    for n in 0..=16 {
+        let name = format!("_UTuple{n}");
+        reg.register_fixed(name.clone(), ctor_hash(&name), n);
+    }
+    for k in 2..=6 {
+        for i in 0..k {
+            let name = format!("_USum{k}_{i}");
+            reg.register_fixed(name.clone(), ctor_hash(&name), 1);
+        }
     }
     reg.register_fixed(ERROR_CALL, ctor_hash(ERROR_CALL), 1);
     for ((m, c), ci) in &prog.ctors {
@@ -347,12 +586,13 @@ fn hs_error(msg: &str) -> E {
 
 fn parse_int_lit(s: &str) -> R<i64> {
     let s = s.replace('_', "");
+    let s = s.trim_end_matches('#');
     let r = if let Some(h) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
-        i64::from_str_radix(h, 16)
+        u64::from_str_radix(h, 16).map(|u| u as i64)
     } else if let Some(o) = s.strip_prefix("0o").or_else(|| s.strip_prefix("0O")) {
-        i64::from_str_radix(o, 8)
+        u64::from_str_radix(o, 8).map(|u| u as i64)
     } else if let Some(b) = s.strip_prefix("0b").or_else(|| s.strip_prefix("0B")) {
-        i64::from_str_radix(b, 2)
+        u64::from_str_radix(b, 2).map(|u| u as i64)
     } else {
         s.parse::<i64>()
     };
@@ -385,6 +625,7 @@ enum Ctor {
     Nil,
     Cons,
     Tuple(usize),
+    Identity,
     Data {
         name: String,
         tag: u32,
@@ -394,10 +635,31 @@ enum Ctor {
     },
 }
 
+fn utuple_ctor(n: usize) -> Ctor {
+    let name = format!("_UTuple{n}");
+    Ctor::Data {
+        tag: ctor_hash(&name),
+        name,
+        arity: n,
+        many: false,
+    }
+}
+
+fn usum_ctor(k: usize, i: usize) -> Ctor {
+    let name = format!("_USum{k}_{i}");
+    Ctor::Data {
+        tag: ctor_hash(&name),
+        name,
+        arity: 1,
+        many: true,
+    }
+}
+
 impl Ctor {
     fn arity(&self) -> usize {
         match self {
             Ctor::Bool(_) | Ctor::Unit | Ctor::Nil => 0,
+            Ctor::Identity => 1,
             Ctor::Cons => 2,
             Ctor::Tuple(n) => *n,
             Ctor::Data { arity, .. } => *arity,
@@ -411,7 +673,7 @@ impl Ctor {
             Ctor::Cons => Some((TAG_CONS, CONS.to_owned())),
             Ctor::Tuple(n) => Some(tuple_ctor(*n)),
             Ctor::Data { name, tag, .. } => Some((*tag, name.clone())),
-            Ctor::Bool(_) | Ctor::Unit => None,
+            Ctor::Bool(_) | Ctor::Unit | Ctor::Identity => None,
         }
     }
 }
@@ -428,6 +690,7 @@ enum Pat {
     Bang(Box<Pat>),
     Con(Ctor, Vec<Pat>),
     Char(i64),
+    UnboxedInt(i64),
     /// A numeric literal: its value and the key of its `Literal` node.
     Num(NumLit, crate::infer::Key),
 }
@@ -875,6 +1138,9 @@ impl Lw<'_> {
                 _ => {}
             }
         }
+        if module == "GHC.Exts" && (name == "I#" || name == "W#") {
+            return Ok(Ctor::Identity);
+        }
         let ci = self
             .prog
             .ctors
@@ -898,6 +1164,7 @@ impl Lw<'_> {
         match c {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
+            Ctor::Identity => fields.into_iter().next().unwrap_or_else(unit),
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 if let Ctor::Tuple(n) = c
@@ -1329,6 +1596,9 @@ impl Lw<'_> {
         if let Some(lit) = se.child_rule("Literal") {
             return self.literal(lit);
         }
+        if let Some(ue) = se.child_rule("UnboxedExpr") {
+            return self.unboxed_expr(ue);
+        }
         if let Some(be) = se.child_rule("BracketedExpr") {
             return self.bracketed(be);
         }
@@ -1344,9 +1614,29 @@ impl Lw<'_> {
         ))
     }
 
+    fn unboxed_expr(&mut self, ue: &CstNode) -> R<E> {
+        match parse_unboxed_expr(ue)? {
+            UnboxedKind::Tuple(es) => {
+                let fs = es
+                    .into_iter()
+                    .map(|e| self.expr(e))
+                    .collect::<R<Vec<_>>>()?;
+                Ok(self.build_con(&utuple_ctor(fs.len()), fs))
+            }
+            UnboxedKind::Sum { total, index, expr } => {
+                let e = self.expr(expr)?;
+                Ok(self.build_con(&usum_ctor(total, index), vec![e]))
+            }
+        }
+    }
+
     fn literal(&mut self, lit: &CstNode) -> R<E> {
         if let Some(i) = lit.child_rule("IntLit") {
-            let v = parse_int_lit(&text(i))?;
+            let raw = text(i);
+            let v = parse_int_lit(&raw)?;
+            if raw.ends_with('#') {
+                return Ok(int(v));
+            }
             return match self.info.lits.get(&key(lit)).cloned() {
                 Some(LitTy::Int) => Ok(int(v)),
                 Some(LitTy::Double) => Ok(float_lit(v as f64)),
@@ -1550,10 +1840,15 @@ impl Lw<'_> {
     fn case_expr(&mut self, c: &CstNode) -> R<E> {
         let scrut = c.child_rule("Expr").ok_or("bad case")?;
         let se = self.expr(scrut)?;
-        let mut binds = Vec::new();
-        let s = self.delay_var(se, &mut binds);
         let blk = c.child_rule("Block").ok_or("bad case")?;
         let alts = blk.child_rules("CaseAlt");
+        if self.info.types.get(&key(scrut)).is_some_and(is_unlifted_ty) {
+            let s = self.fresh("_sc");
+            let body = self.case_alts(&s, &alts)?;
+            return Ok(let_strict(s, force(se), body));
+        }
+        let mut binds = Vec::new();
+        let s = self.delay_var(se, &mut binds);
         let body = self.case_alts(&s, &alts)?;
         Ok(wrap(binds, body))
     }
@@ -1842,6 +2137,7 @@ impl Lw<'_> {
             return match (neg, p) {
                 (false, p) => Ok(p),
                 (true, Pat::Num(n, k)) => Ok(Pat::Num(n.negate(), k)),
+                (true, Pat::UnboxedInt(i)) => Ok(Pat::UnboxedInt(i.wrapping_neg())),
                 (true, _) => Err(format!("unsupported pattern '{}'", text(oe))),
             };
         }
@@ -1945,6 +2241,9 @@ impl Lw<'_> {
         if let Some(lit) = n.child_rule("Literal") {
             return self.lit_pat(lit);
         }
+        if let Some(ue) = n.child_rule("UnboxedExpr") {
+            return self.unboxed_pat(ue);
+        }
         if let Some(be) = n.child_rule("BracketedExpr") {
             let es = be.child_rules("Expr");
             return match es.len() {
@@ -1979,9 +2278,30 @@ impl Lw<'_> {
         Err(format!("unsupported pattern '{}'", text(n)))
     }
 
+    fn unboxed_pat(&mut self, ue: &CstNode) -> R<Pat> {
+        match parse_unboxed_expr(ue)? {
+            UnboxedKind::Tuple(es) => {
+                let ps = es
+                    .into_iter()
+                    .map(|e| self.pat_expr(e))
+                    .collect::<R<Vec<_>>>()?;
+                Ok(Pat::Con(utuple_ctor(ps.len()), ps))
+            }
+            UnboxedKind::Sum { total, index, expr } => {
+                let p = self.pat_expr(expr)?;
+                Ok(Pat::Con(usum_ctor(total, index), vec![p]))
+            }
+        }
+    }
+
     fn lit_pat(&mut self, lit: &CstNode) -> R<Pat> {
         if let Some(i) = lit.child_rule("IntLit") {
-            return Ok(Pat::Num(NumLit::Int(parse_int_lit(&text(i))?), key(lit)));
+            let raw = text(i);
+            let v = parse_int_lit(&raw)?;
+            if raw.ends_with('#') {
+                return Ok(Pat::UnboxedInt(v));
+            }
+            return Ok(Pat::Num(NumLit::Int(v), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             return Ok(Pat::Num(
@@ -2055,6 +2375,13 @@ impl Lw<'_> {
                 })
             }
             Pat::Con(Ctor::Unit, _) => k(self),
+            Pat::Con(Ctor::Identity, args) => {
+                if let Some(inner) = args.first() {
+                    self.pat(inner, v, fail, k)
+                } else {
+                    k(self)
+                }
+            }
             Pat::Con(c, args) => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
@@ -2067,7 +2394,7 @@ impl Lw<'_> {
                     default,
                 ))
             }
-            Pat::Char(c) => {
+            Pat::Char(c) | Pat::UnboxedInt(c) => {
                 let yes = k(self)?;
                 Ok(if_else(
                     prim(PrimOp::Eq, vec![force(var(v)), int(*c)]),

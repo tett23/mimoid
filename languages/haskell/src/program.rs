@@ -207,6 +207,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
+    ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
@@ -465,10 +466,12 @@ struct LoadedProgram {
     external_modules: BTreeSet<String>,
 }
 
+type ParseModuleFn<'a> = dyn FnMut(&str, Option<&Path>) -> Result<CstNode, String> + 'a;
+
 fn load_sources(
     files: &[SourceText],
     options: &HaskellCompileOptions,
-    parse_fn: &mut dyn FnMut(&str, Option<&Path>) -> Result<CstNode, String>,
+    parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<LoadedProgram, String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
@@ -696,6 +699,15 @@ pub fn compile_program<I: ToSourceText>(
     with_compile_stack(|| compile_sources(&sources))
 }
 
+/// Compiles user Haskell sources into `FrontendCoreModule`, restricting exports when `exports` is non-empty.
+pub fn compile_program_with_exports<I: ToSourceText>(
+    files: &[I],
+    exports: &[String],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| compile_sources_with_exports(&sources, exports))
+}
+
 /// Type-checks and lowers Haskell sources with the given subset policy and external
 /// symbol injections, returning both the polymorphic `HaskellInterface` and `FrontendCoreModule`.
 pub fn compile_program_with_options<I: ToSourceText>(
@@ -712,7 +724,7 @@ pub fn compile_program_with_options<I: ToSourceText>(
 pub fn compile_program_with_parser_and_options<I: ToSourceText>(
     files: &[I],
     options: &HaskellCompileOptions,
-    parser: &dyn Fn(&str, &str) -> Result<Vec<u8>, String>,
+    parser: &crate::lower::CborParserFn,
 ) -> Result<HaskellCompileOutput, String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
     let loaded = load_sources(&sources, options, &mut |text, path| {
@@ -779,7 +791,16 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
 fn compile_sources(
     files: &[SourceText],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    let out = compile_sources_with_options(files, &HaskellCompileOptions::default())?;
+    compile_sources_with_exports(files, &[])
+}
+
+fn compile_sources_with_exports(
+    files: &[SourceText],
+    exports: &[String],
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let options = HaskellCompileOptions::default();
+    let lp = load_sources(files, &options, &mut parse_module_with_path)?;
+    let out = compile_loaded_with_options_and_exports(lp, &options, exports)?;
     Ok(vec![out.core])
 }
 
@@ -794,6 +815,14 @@ fn compile_sources_with_options(
 fn compile_loaded_with_options(
     lp: LoadedProgram,
     options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
+    compile_loaded_with_options_and_exports(lp, options, &[])
+}
+
+fn compile_loaded_with_options_and_exports(
+    lp: LoadedProgram,
+    options: &HaskellCompileOptions,
+    exports: &[String],
 ) -> Result<HaskellCompileOutput, String> {
     let (prog, mods) = analyze_loaded(lp, options)?;
     let entry_name = mods
@@ -813,6 +842,6 @@ fn compile_loaded_with_options(
             info: &m.info,
         })
         .collect();
-    let core = crate::lower::lower_program(&prog, &lms)?;
+    let core = crate::lower::lower_program_with_exports(&prog, &lms, exports)?;
     Ok(HaskellCompileOutput { interface, core })
 }
