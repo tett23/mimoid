@@ -1,6 +1,6 @@
 # ADR 0135: peg-hs の純粋および準純粋パッケージ向け mimoid-hs BASE_LIBRARY 拡充と低水準 GHC/FFI 境界の分離
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
