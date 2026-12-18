@@ -140,8 +140,8 @@ fn decl_names(td: &CstNode, fixities: &FixityMap) -> Vec<String> {
 pub(super) fn allowed_in_block(decl: &CstNode) -> bool {
     match decl.kind.as_str() {
         "Definition" => extract_clause_lhs(decl, &FixityMap::new()).is_some(),
-        "LocalClaim" | "Directive" | "FixDecl" | "FailDecls" | "BuiltinDecl"
-        | "CgDirectiveDecl" | "TransformDecl" => true,
+        "LocalClaim" | "DataDecl" | "ImplDecl" | "Directive" | "FixDecl" | "FailDecls"
+        | "BuiltinDecl" | "CgDirectiveDecl" | "TransformDecl" => true,
         "RunElabDecl" => super::tables::parse_run_elab_derive(decl).is_some(),
         _ => false,
     }
