@@ -1,6 +1,6 @@
 # ADR 0129: MCOR の Perceus RC 漏れ、循環 MakeImmortal、および大アリティマスクによるヒープ残留の解消
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
