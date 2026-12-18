@@ -1,6 +1,6 @@
 # ADR 0132: GHC.IO および Peg.Runtime.Cbor.Direct 経路のサポートによるパーサー高速化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

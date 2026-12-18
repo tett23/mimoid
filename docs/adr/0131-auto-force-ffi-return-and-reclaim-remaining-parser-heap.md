@@ -1,6 +1,6 @@
 # ADR 0131: 公開 FFI 戻り値の自動強制と正常パース後残存 28.5 MiB ヒープの回収
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
