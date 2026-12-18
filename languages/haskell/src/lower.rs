@@ -452,6 +452,8 @@ struct Out {
     /// Names of generated helper functions (partial applications, constructor and
     /// builtin wrappers), so that each is made once.
     made: BTreeSet<String>,
+    /// Shared static `Text` literals per module: `(module_sym, text) -> 0-arg fn name`.
+    text_lits: BTreeMap<(String, String), String>,
     counter: usize,
 }
 
@@ -615,6 +617,46 @@ fn str_lit_text(lit: &CstNode) -> R<String> {
     unescape_haskell_string(inner)
 }
 
+fn extract_str_lit_from_simple_expr(se: &CstNode) -> R<Option<String>> {
+    if !se.child_rules("RecordBraces").is_empty() {
+        return Ok(None);
+    }
+    if let Some(lit) = se.child_rule("Literal")
+        && let Some(s) = lit.child_rule("StrLit")
+    {
+        return Ok(Some(str_lit_text(s)?));
+    }
+    if let Some(be) = se.child_rule("BracketedExpr")
+        && be.child_rule("TupleSection").is_none()
+        && !be
+            .children
+            .iter()
+            .any(|c| (c.is_token && c.text.trim() == "$") || (!c.is_token && c.kind == "InfixOp"))
+    {
+        let es = be.child_rules("Expr");
+        if es.len() == 1
+            && let Some(oe) = es[0].child_rule("OpExpr")
+            && oe.child_rules("InfixOp").is_empty()
+        {
+            let nts = oe.child_rules("NegTerm");
+            if nts.len() == 1
+                && let Some(ae) = nts[0].child_rule("AppExpr")
+                && ae.child_rule("CaseExpr").is_none()
+                && ae.child_rule("DoExpr").is_none()
+                && ae.child_rule("LetExpr").is_none()
+                && ae.child_rule("IfExpr").is_none()
+                && ae.child_rule("LamExpr").is_none()
+            {
+                let ses = ae.child_rules("SimpleExpr");
+                if ses.len() == 1 {
+                    return extract_str_lit_from_simple_expr(ses[0]);
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 // ---------------------------------------------------------------------------
 // Constructors
 // ---------------------------------------------------------------------------
@@ -740,6 +782,7 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
         | "shiftRInt" | "bytesGet" | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "arraySet" => 3,
+        "bytesCopy" => 5,
         "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
         | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO"
         | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" => 1,
@@ -805,6 +848,7 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "throwIO" => "_hs_io_throw",
         "bytesNew" => "_hs_io_bytesnew",
         "bytesSet" => "_hs_io_bytesset",
+        "bytesCopy" => "_hs_io_bytescopy",
         "arrayNew" => "_hs_io_arraynew",
         "arraySet" => "_hs_io_arrayset",
         _ => return None,
@@ -924,6 +968,25 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 prim(
                     PrimOp::BytesSet,
                     vec![force(var("b")), force(var("i")), force(var("x"))],
+                ),
+                unit(),
+            ),
+        ),
+        simple_fn(
+            "_hs_io_bytescopy",
+            false,
+            p("d,doff,s,soff,n,w"),
+            let_in(
+                "_u",
+                prim(
+                    PrimOp::BytesCopy,
+                    vec![
+                        force(var("d")),
+                        force(var("doff")),
+                        force(var("s")),
+                        force(var("soff")),
+                        force(var("n")),
+                    ],
                 ),
                 unit(),
             ),
@@ -1566,6 +1629,19 @@ impl Lw<'_> {
         }
         let ses = ae.child_rules("SimpleExpr");
         let (head, rest) = ses.split_first().ok_or("empty application")?;
+        if rest.len() == 1
+            && let Some(qn) = head.child_rule("QName")
+            && head.child_rule("RecordBraces").is_none()
+        {
+            let o = self.occ(qn)?;
+            if matches!(o.resolved, Resolved::Global(ValKind::Fn { .. }))
+                && o.module == "Data.Text"
+                && o.name == "pack"
+                && let Some(s) = extract_str_lit_from_simple_expr(rest[0])?
+            {
+                return self.static_text_lit(&s);
+            }
+        }
         let args = rest
             .iter()
             .map(|a| self.simple_expr(a))
@@ -1631,6 +1707,33 @@ impl Lw<'_> {
         }
     }
 
+    fn is_text_isstring_dict(&self, d: &Dict) -> bool {
+        if let Dict::Inst { inst, args } = d
+            && args.is_empty()
+        {
+            let ii = self.instance(*inst);
+            return ii.class == "IsString" && ii.module == "Data.Text";
+        }
+        false
+    }
+
+    fn static_text_lit(&mut self, s: &str) -> R<E> {
+        let key = (self.msym.to_owned(), s.to_owned());
+        if let Some(fn_name) = self.out.text_lits.get(&key) {
+            return Ok(app(fn_name.clone(), Vec::new()));
+        }
+        let idx = self.out.text_lits.len();
+        let fn_name = format!("{}__text_lit_{idx}", self.msym);
+        self.out.text_lits.insert(key, fn_name.clone());
+        let text_ctor = self.ctor("Data.Text.Internal", "Text")?;
+        let byte_len = s.len() as i64;
+        let body = self.build_con(&text_ctor, vec![str_lit(s), int(0), int(byte_len)]);
+        self.out
+            .funcs
+            .push(simple_fn(fn_name.clone(), false, Vec::new(), body));
+        Ok(app(fn_name, Vec::new()))
+    }
+
     fn literal(&mut self, lit: &CstNode) -> R<E> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
@@ -1658,7 +1761,13 @@ impl Lw<'_> {
             return Ok(int(parse_hs_char(&text(c))?));
         }
         if let Some(s) = lit.child_rule("StrLit") {
-            let chars = str_list(&str_lit_text(s)?);
+            let text_val = str_lit_text(s)?;
+            if let Some(LitTy::Dict(d)) = self.info.lits.get(&key(lit)).cloned()
+                && self.is_text_isstring_dict(&d)
+            {
+                return self.static_text_lit(&text_val);
+            }
+            let chars = str_list(&text_val);
             return match self.info.lits.get(&key(lit)).cloned() {
                 Some(LitTy::Dict(d)) => self.method("IsString", "fromString", &d, vec![chars]),
                 Some(_) => Err("internal: a string literal of a numeric type".to_owned()),

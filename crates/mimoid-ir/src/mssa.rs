@@ -141,6 +141,14 @@ pub enum SsaInst {
         arg1: VReg,
         arg2: VReg,
     },
+    BytesCopy {
+        dst: VReg,
+        dst_bytes: VReg,
+        dst_off: VReg,
+        src_bytes: VReg,
+        src_off: VReg,
+        len: VReg,
+    },
     BinOp {
         dst: VReg,
         op: PrimOp,
@@ -2176,6 +2184,26 @@ fn lower_val_expr(
                 });
                 return Ok(dst);
             }
+            if *op == PrimOp::BytesCopy {
+                if args.len() != 5 {
+                    return Err(LowerError::new("BytesCopy expects 5 args"));
+                }
+                let dst_bytes = lower_val_expr(b, &args[0], env, None)?;
+                let dst_off = lower_val_expr(b, &args[1], env, None)?;
+                let src_bytes = lower_val_expr(b, &args[2], env, None)?;
+                let src_off = lower_val_expr(b, &args[3], env, None)?;
+                let len = lower_val_expr(b, &args[4], env, None)?;
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::BytesCopy {
+                    dst,
+                    dst_bytes,
+                    dst_off,
+                    src_bytes,
+                    src_off,
+                    len,
+                });
+                return Ok(dst);
+            }
             if matches!(op, PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet) {
                 if args.len() != 3 {
                     return Err(LowerError::new("ternary prim expects 3 args"));
@@ -2783,6 +2811,7 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::BigIntLit { dst, .. }
         | SsaInst::ConstFloat { dst, .. }
         | SsaInst::TriOp { dst, .. }
+        | SsaInst::BytesCopy { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -2834,6 +2863,7 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::BigIntLit { dst, .. }
         | SsaInst::ConstFloat { dst, .. }
         | SsaInst::TriOp { dst, .. }
+        | SsaInst::BytesCopy { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -2892,6 +2922,20 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
             f(*arg0);
             f(*arg1);
             f(*arg2);
+        }
+        SsaInst::BytesCopy {
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+            ..
+        } => {
+            f(*dst_bytes);
+            f(*dst_off);
+            f(*src_bytes);
+            f(*src_off);
+            f(*len);
         }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
@@ -2995,6 +3039,20 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
             sub(arg0);
             sub(arg1);
             sub(arg2);
+        }
+        SsaInst::BytesCopy {
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+            ..
+        } => {
+            sub(dst_bytes);
+            sub(dst_off);
+            sub(src_bytes);
+            sub(src_off);
+            sub(len);
         }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
@@ -3317,6 +3375,7 @@ const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::ExactIsSmall => 60,
         PrimOp::ExactSmallVal => 61,
         PrimOp::ExactFromSmall => 62,
+        PrimOp::BytesCopy => 63,
     }
 }
 
@@ -6312,6 +6371,9 @@ fn infer_func_vreg_types(
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
+                    SsaInst::BytesCopy { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
+                    }
                     SsaInst::HostOpaqueLit { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HostOpaque));
                     }
@@ -6972,6 +7034,34 @@ pub fn insert_uniform_boxing(
                                 &mut new_insts,
                             );
                         }
+                    }
+                    SsaInst::BytesCopy {
+                        dst_off,
+                        src_off,
+                        len,
+                        ..
+                    } => {
+                        *dst_off = ensure_raw_vreg(
+                            *dst_off,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        *src_off = ensure_raw_vreg(
+                            *src_off,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        *len = ensure_raw_vreg(
+                            *len,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
                     }
                     SsaInst::TriOp { op, arg1, arg2, .. } => {
                         *arg1 = ensure_raw_vreg(
@@ -9893,7 +9983,7 @@ pub fn program_has_mut_ops(program: &SsaProgram) -> bool {
                     } | SsaInst::TriOp {
                         op: PrimOp::ArraySet | PrimOp::BytesSet,
                         ..
-                    }
+                    } | SsaInst::BytesCopy { .. }
                 )
             })
         })

@@ -105,6 +105,7 @@ struct ExtraRtFns {
     array_set: Option<u32>,
     bytes_new: Option<u32>,
     bytes_set: Option<u32>,
+    bytes_copy: Option<u32>,
 }
 
 const RT_HELPER_COUNT: u32 = 11;
@@ -420,6 +421,7 @@ fn emit_wasm_with_flavor(
         extra_rt.array_set = Some(alloc_extra());
         extra_rt.bytes_new = Some(alloc_extra());
         extra_rt.bytes_set = Some(alloc_extra());
+        extra_rt.bytes_copy = Some(alloc_extra());
     }
     if needs_exact_helpers {
         extra_rt.exact_unpack = Some(alloc_extra());
@@ -750,6 +752,8 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i64_i64_i64_to_i64); // array_set
         func_type_indices.push(ty_i64_to_i64); // bytes_new
         func_type_indices.push(ty_i64_i64_i64_to_i64); // bytes_set
+        let ty_i64_x5_to_i64 = intern_type(&mut types, vec![VALTYPE_I64; 5], vec![VALTYPE_I64]);
+        func_type_indices.push(ty_i64_x5_to_i64); // bytes_copy
     }
     if extra_rt.exact_arith.is_some() {
         func_type_indices.push(ty_i64_i32_to_i32); // exact_unpack
@@ -1158,6 +1162,7 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_array_set(rt));
         helpers.push(build_rt_bytes_new(rt));
         helpers.push(build_rt_bytes_set());
+        helpers.push(build_rt_bytes_copy());
     }
     if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn)) = (
         extra_rt.exact_unpack,
@@ -3363,6 +3368,161 @@ fn build_rt_bytes_set() -> Vec<u8> {
     b.push(0x3A);
     write_u32_leb(&mut b, 0);
     write_u32_leb(&mut b, 16);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+fn build_rt_bytes_copy() -> Vec<u8> {
+    // params: 0: dst(i64), 1: dst_off(i64), 2: src(i64), 3: src_off(i64), 4: len(i64) -> i64
+    // locals: 5: dp(i32), 6: sp(i32), 7: dlen(i64), 8: slen(i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I64);
+
+    // dp = i32.wrap(dst); sp = i32.wrap(src)
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 5);
+    b.push(0x45); // dp == 0
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 6);
+    b.push(0x45); // sp == 0
+    b.push(0x72); // i32.or
+
+    // len <= 0 || dst_off < 0 || src_off < 0
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x42);
+    write_i64_leb(&mut b, 1);
+    b.push(0x53); // len < 1 (i.e. len <= 0)
+    b.push(0x72);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53); // dst_off < 0
+    b.push(0x72);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x53); // src_off < 0
+    b.push(0x72);
+
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // dlen = i64.extend_i32_u(i32.load(dp, offset=8))
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0xAD);
+    b.push(0x21);
+    write_u32_leb(&mut b, 7);
+
+    // dst_off > dlen || len > dlen - dst_off
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x55); // i64.gt_s
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x7D); // i64.sub
+    b.push(0x55); // i64.gt_s
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // slen = i64.extend_i32_u(i32.load(sp, offset=8))
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0xAD);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+
+    // src_off > slen || len > slen - src_off
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x55); // i64.gt_s
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x7D); // i64.sub
+    b.push(0x55); // i64.gt_s
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // memory.copy(dp + 16 + i32(dst_off), sp + 16 + i32(src_off), i32(len))
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xA7);
+    b.push(0x6A);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x41);
+    write_i32_leb(&mut b, 16);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0xA7);
+    b.push(0x6A);
+
+    b.push(0x20);
+    write_u32_leb(&mut b, 4);
+    b.push(0xA7);
+
+    b.push(0xFC);
+    b.push(0x0A);
+    b.push(0x00);
+    b.push(0x00);
+
     b.push(0x42);
     write_i64_leb(&mut b, 0);
     b.push(0x0B);
@@ -5949,6 +6109,27 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             }
             _ => return Err(LowerError::new("unsupported ternary op")),
         },
+        SsaInst::BytesCopy {
+            dst,
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+        } => {
+            let f = ctx
+                .extra_rt
+                .bytes_copy
+                .ok_or_else(|| LowerError::new("missing bytes_copy helper"))?;
+            for r in [*dst_bytes, *dst_off, *src_bytes, *src_off, *len] {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(r));
+            }
+            b.push(0x10);
+            write_u32_leb(b, f);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             if matches!(op, PrimOp::UDiv | PrimOp::UMod) {
                 b.push(0x20);

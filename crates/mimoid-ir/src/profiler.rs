@@ -239,6 +239,7 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::BigIntLit { .. } => "BigIntLit",
         SsaInst::ConstFloat { .. } => "ConstFloat",
         SsaInst::TriOp { .. } => "TriOp",
+        SsaInst::BytesCopy { .. } => "BytesCopy",
         SsaInst::BinOp { .. } => "BinOp",
         SsaInst::UnOp { .. } => "UnOp",
         SsaInst::Select { .. } => "Select",

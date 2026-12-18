@@ -87,6 +87,7 @@ pub enum PrimOp {
     BytesLen,
     BytesGet,
     BytesSet,
+    BytesCopy,
     ExactIsSmall,
     ExactSmallVal,
     ExactFromSmall,
@@ -789,6 +790,7 @@ fn infer_expr_purity_with_funcs(
                     | PrimOp::BytesNew
                     | PrimOp::BytesGet
                     | PrimOp::BytesSet
+                    | PrimOp::BytesCopy
             ) {
                 Purity::MutOrHostEffect
             } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod) {

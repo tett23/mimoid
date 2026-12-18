@@ -2883,6 +2883,7 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         PrimOp::ExactIsSmall => 59,
         PrimOp::ExactSmallVal => 60,
         PrimOp::ExactFromSmall => 61,
+        PrimOp::BytesCopy => 62,
     }
 }
 
@@ -2953,10 +2954,11 @@ fn decode_prim_op(tag: u8, version: u16) -> Result<PrimOp, String> {
             58 => Ok(PrimOp::BytesSet),
             _ => unreachable!(),
         },
-        59..=61 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
+        59..=62 if u32::from(version) >= MCORE_IR_SCHEMA_VERSION_V2 => match tag {
             59 => Ok(PrimOp::ExactIsSmall),
             60 => Ok(PrimOp::ExactSmallVal),
             61 => Ok(PrimOp::ExactFromSmall),
+            62 => Ok(PrimOp::BytesCopy),
             _ => unreachable!(),
         },
         _ => Err(format!("invalid PrimOp tag {tag}")),
