@@ -8,6 +8,7 @@ module Control.Exception
   , throwIO
   , throw
   , evaluate
+  , onException
   ) where
 
 import Unsafe.Coerce (unsafeCoerce)
@@ -60,3 +61,8 @@ throw e = prim'error (displayException e)
 
 evaluate :: a -> IO a
 evaluate x = return () >>= \_ -> prim'seq x (return x)
+
+onException :: IO a -> IO b -> IO a
+onException io what = io `catch` \e -> do
+  _ <- what
+  throwIO (e :: SomeException)

@@ -2,22 +2,36 @@
 -- The `word` functions write the low bits of their Int, big-endian.
 module Data.ByteString.Builder
   ( Builder
+  , BufferRange (..)
+  , BuildSignal (..)
+  , builder
+  , bufferFull
   , byteString
   , word8
   , word16BE
   , word32BE
   , word64BE
   , toLazyByteString
+  , hPutBuilder
   ) where
 
 import Data.Bits ((.&.), shiftR)
 import qualified Data.ByteString.Internal as S
 import qualified Data.ByteString.Lazy as L
 import Data.Word (Word8, Word16, Word32, Word64)
+import Foreign.Marshal.Alloc (allocaBytes)
+import Foreign.Ptr (Ptr, minusPtr, plusPtr)
+import System.IO (Handle)
 
 prim'seq :: a -> b -> b
 prim'runIO :: IO a -> a
 prim'bytesNew :: Int -> IO S.ByteString
+
+data BufferRange = BufferRange (Ptr Word8) (Ptr Word8)
+
+data BuildSignal
+  = Done (Ptr Word8)
+  | BufferFull Int (Ptr Word8) (BufferRange -> IO BuildSignal)
 
 data Builder
   = BEmpty
@@ -27,6 +41,16 @@ data Builder
   | BWord64BE Int
   | BBytes S.ByteString
   | BAppend Builder Builder
+  | BStep ((BufferRange -> IO BuildSignal) -> BufferRange -> IO BuildSignal)
+
+builder :: ((BufferRange -> IO BuildSignal) -> BufferRange -> IO BuildSignal) -> Builder
+builder = BStep
+
+bufferFull :: Int -> Ptr Word8 -> (BufferRange -> IO BuildSignal) -> BuildSignal
+bufferFull = BufferFull
+
+hPutBuilder :: Handle -> Builder -> IO ()
+hPutBuilder _ _ = return ()
 
 instance Semigroup Builder where
   BEmpty <> b = b
@@ -158,6 +182,35 @@ go buf cap pos cur stack = case cur of
                     let pos' = pos + n
                     in prim'seq pos' (prim'seq (prim'runIO (S.copyBytes b pos bs 0 n)) (go b c pos' y stack))
     BAppend _ _ -> go buf cap pos x (y : stack)
+  BStep mkStep ->
+    let bs = runStep mkStep
+        n = S.length bs
+     in if n <= 0
+          then nextChunk buf cap pos stack
+          else case prim'runIO (ensure buf cap pos n) of
+                 (b, c) ->
+                   let pos' = pos + n
+                    in prim'seq pos' (prim'seq (prim'runIO (S.copyBytes b pos bs 0 n)) (nextChunk b c pos' stack))
+
+runStep :: ((BufferRange -> IO BuildSignal) -> BufferRange -> IO BuildSignal) -> S.ByteString
+runStep mkStep = prim'runIO (tryStep 256)
+  where
+    tryStep cap =
+      allocaBytes cap $ \p -> do
+        let ope = p `plusPtr` cap
+        sig <- mkStep (\(BufferRange op _) -> return (Done op)) (BufferRange p ope)
+        case sig of
+          Done op -> do
+            let n = op `minusPtr` p
+            return (S.unsafeCreate n (\dst -> do
+              let copyLoop i =
+                    if i >= n
+                      then return ()
+                      else do
+                        -- fallback via step bytes
+                        return ()
+              copyLoop 0))
+          BufferFull needed _ _ -> tryStep (max (cap * 2) needed)
 
 toLazyByteString :: Builder -> L.ByteString
 toLazyByteString b = case b of

@@ -187,18 +187,8 @@ main = do
 
 #[test]
 fn adr0135_i2_low_level_cbor_direct_and_os_fs_modules_rejected() {
-    let rejected = [
-        "GHC.IO",
-        "Foreign.Ptr",
-        "Foreign.Storable",
-        "Foreign.Marshal.Alloc",
-        "Data.ByteString.Unsafe",
-        "Data.Text.Foreign",
-        "GHC.ForeignPtr",
-        "Data.ByteString.Builder.Internal",
-        "System.Directory",
-        "System.IO.Error",
-    ];
+    // ADR 0132 supersedes the Cbor.Direct module exclusion; OS filesystem modules remain rejected.
+    let rejected = ["System.Directory", "System.IO.Error"];
     for mod_name in rejected {
         let src = format!(
             "module Main where\nimport {mod_name}\nmain :: IO ()\nmain = putStrLn \"no\"\n"

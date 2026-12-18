@@ -2,7 +2,7 @@
 -- representation itself, without an offset, and is not changed after it is made.
 -- The bytes are Ints from 0 to 255 (Data.Word's Word8).
 module Data.ByteString.Internal
-  ( ByteString
+  ( ByteString (..)
   , unsafeCreate
   , unsafeIndex
   , pokeByte
@@ -15,6 +15,7 @@ module Data.ByteString.Internal
 import Prelude hiding (length)
 import qualified Prelude as P
 import Data.Bits ((.&.))
+import GHC.ForeignPtr (ForeignPtr)
 
 data ByteString
 

@@ -154,7 +154,7 @@ pub struct LowerModule<'a> {
 fn is_state_token_ty(ty: &Ty) -> bool {
     matches!(
         ty.spine().0,
-        Ty::Con(c) if c == "State#" || c == "GHC.Exts.State#"
+        Ty::Con(c) if c == "State#" || c == "GHC.Exts.State#" || c == "GHC.Prim.State#"
     )
 }
 
@@ -163,7 +163,7 @@ fn is_unlifted_ty(ty: &Ty) -> bool {
         Ty::Con(c) => {
             matches!(
                 c.as_str(),
-                "GHC.Exts.State#" | "GHC.Exts.Int#" | "GHC.Exts.Word#"
+                "GHC.Exts.State#" | "GHC.Prim.State#" | "GHC.Exts.Int#" | "GHC.Exts.Word#"
             ) || c.starts_with("_UTuple")
                 || c.starts_with("_USum")
         }
@@ -819,6 +819,7 @@ fn parse_float_lit(s: &str) -> R<f64> {
 
 fn str_lit_text(lit: &CstNode) -> R<String> {
     let raw = text(lit);
+    let raw = raw.trim_end().strip_suffix('#').unwrap_or(&raw);
     let inner = raw
         .strip_prefix('"')
         .and_then(|x| x.strip_suffix('"'))
@@ -1012,7 +1013,8 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
         | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
         | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "shiftRInt" | "lshrWord" | "ultWord" | "bytesGet" | "bytesGetU32" | "arrayGet"
+        | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" => 3,
         "bytesFill" => 4,
         "bytesCopy" => 5,
@@ -1051,6 +1053,8 @@ fn binop(name: &str) -> Option<PrimOp> {
         "xorInt" => PrimOp::BitXor,
         "shiftLInt" => PrimOp::Shl,
         "shiftRInt" => PrimOp::AShr,
+        "lshrWord" => PrimOp::LShr,
+        "ultWord" => PrimOp::ULt,
         _ => return None,
     })
 }
@@ -1554,7 +1558,10 @@ impl Lw<'_> {
                 _ => {}
             }
         }
-        if module == "GHC.Exts" && (name == "I#" || name == "W#") {
+        if (module == "GHC.Exts" && (name == "I#" || name == "W#" || name == "Ptr"))
+            || (module == "Prelude" && name == "IO")
+            || (module == "Data.Array.Byte" && name == "ByteArray")
+        {
             return Ok(Ctor::Identity);
         }
         let ci = self
@@ -1650,11 +1657,11 @@ impl Lw<'_> {
 
     fn wrap_state_effects(&mut self, state_exprs: Vec<E>, body: E) -> E {
         state_exprs.into_iter().rev().fold(body, |acc, st| {
-            if matches!(st, E::UnitLit | E::Var(_)) {
+            if matches!(st, E::UnitLit) {
                 acc
             } else {
                 let name = self.fresh("_st");
-                let_strict(name, st, acc)
+                let_strict(name, force(st), acc)
             }
         })
     }
@@ -2015,12 +2022,12 @@ impl Lw<'_> {
         if !neg {
             return Ok(e);
         }
-        let lt = self
-            .info
-            .lits
-            .get(&key(nt))
-            .cloned()
-            .ok_or("internal: no type for a negation")?;
+        let Some(lt) = self.info.lits.get(&key(nt)).cloned() else {
+            return Ok(match e {
+                E::IntLit(i) => int(i.wrapping_neg()),
+                _ => prim(PrimOp::Neg, vec![force(e)]),
+            });
+        };
         Ok(match lt {
             LitTy::Int => match e {
                 E::IntLit(i) => int(i.wrapping_neg()),
@@ -2199,7 +2206,12 @@ impl Lw<'_> {
             return Ok(int(parse_hs_char(&text(c))?));
         }
         if let Some(s) = lit.child_rule("StrLit") {
+            let is_addr = text(s).trim_end().ends_with('#');
             let text_val = str_lit_text(s)?;
+            if is_addr {
+                let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
+                return Ok(self.build_con(&addr_ctor, vec![str_lit(&text_val), unit(), int(0)]));
+            }
             if let Some(LitTy::Dict(d)) = self.info.lits.get(&key(lit)).cloned()
                 && self.is_text_isstring_dict(&d)
             {
@@ -2963,6 +2975,22 @@ impl Lw<'_> {
             }
             Pat::Con(c, args) => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
+                if name == "Data.ByteString.Internal.BS" && args.len() == 2 {
+                    let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
+                    let body = self.pats(args, &fs, fail, k)?;
+                    let scrut = force(var(v));
+                    let bs_tmp = self.fresh("_bs");
+                    let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
+                    let fp_ctor = self.ctor("GHC.ForeignPtr", "ForeignPtr")?;
+                    let fpc_ctor = self.ctor("GHC.ForeignPtr", "PlainForeignPtr")?;
+                    let addr_expr = self.build_con(&addr_ctor, vec![var(&bs_tmp), unit(), int(0)]);
+                    let fpc_expr = self.build_con(&fpc_ctor, Vec::new());
+                    let fp_expr = self.build_con(&fp_ctor, vec![addr_expr, fpc_expr]);
+                    let len_expr = prim(PrimOp::BytesLen, vec![var(&bs_tmp)]);
+                    let with_len = let_strict(fs[1].clone(), len_expr, body);
+                    let with_fp = let_strict(fs[0].clone(), fp_expr, with_len);
+                    return Ok(let_strict(bs_tmp, scrut, with_fp));
+                }
                 let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
                 let body = self.pats(args, &fs, fail, k)?;
                 let single = matches!(c, Ctor::Tuple(_) | Ctor::Data { many: false, .. });
@@ -3179,8 +3207,14 @@ impl Lw<'_> {
             }
             let mut strict_vars = Vec::new();
             for (pb, names) in g.pats.iter().zip(&pat_names) {
+                let is_unlifted_rhs = pb
+                    .child_rule("FunBindAt")
+                    .and_then(|fba| fba.child_rule("FunRhs"))
+                    .and_then(|rhs| rhs.child_rule("Expr"))
+                    .and_then(|expr| s.info.types.get(&key(expr)))
+                    .is_some_and(is_unlifted_ty);
                 let (pat, e) = s.pat_binding_parts(pb)?;
-                let has_bang = pat_has_bang(&pat);
+                let has_bang = pat_has_bang(&pat) || is_unlifted_rhs;
                 let tmp = s.fresh("_pb");
                 binds.push((tmp.clone(), CycleMode::Blackhole, force(e)));
                 if has_bang {
