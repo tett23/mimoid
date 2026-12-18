@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// `emet` コンパイラバイナリの解決元。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,6 +13,13 @@ pub enum EmetCompilerSource {
     ExplicitBin(PathBuf),
     /// `languages/emet/lib/Cargo.toml` からビルドして得る実行ファイル。
     FetchedManifest(PathBuf),
+}
+
+/// 既定の並列実行数（`available_parallelism` を `1..=8` にクランプ）。
+pub fn default_jobs() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8))
+        .unwrap_or(1)
 }
 
 /// Emet 標準ライブラリビルドの設定。
@@ -23,8 +31,12 @@ pub struct EmetStdlibConfig {
     pub compiler: EmetCompilerSource,
     /// `--stdlib` フラグを付与するか（既定: `true`）。
     pub use_stdlib_flag: bool,
-    /// 出力形式（例: `"json"` または `"mcor"`）。
+    /// 出力形式（`mcor`, `mcore-ir`, `wasm`, `wasi`, `obj`, `staticlib`, `exe`, `json`）。
     pub format: String,
+    /// ターゲットトリプル（例: `aarch64-apple-darwin`）。
+    pub target: Option<String>,
+    /// 並列実行数（既定: `default_jobs()`）。
+    pub jobs: usize,
     /// 中間生成物を書き出す出力ディレクトリ。
     pub out_dir: PathBuf,
 }
@@ -39,6 +51,8 @@ impl EmetStdlibConfig {
             compiler,
             use_stdlib_flag: true,
             format: "mcor".to_string(),
+            target: None,
+            jobs: default_jobs(),
             out_dir,
         }
     }
@@ -214,6 +228,14 @@ fn link_stage_entry(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// 設定に従って Emet 標準ライブラリ全体をコンパイルする。
 pub fn build_stdlib(config: &EmetStdlibConfig) -> Result<EmetBuildReport, String> {
+    let emit_spec = parse_emit_spec(&config.format)?;
+    if let Some(target) = config.target.as_deref() {
+        validate_target(target)?;
+    }
+    if config.jobs == 0 {
+        return Err("jobs must be at least 1".to_string());
+    }
+
     let stdlib_dir = config.lib_dir.join("stdlib");
     let sources = collect_stdlib_sources(&stdlib_dir)
         .map_err(|e| format!("failed to scan {}: {e}", stdlib_dir.display()))?;
@@ -228,10 +250,43 @@ pub fn build_stdlib(config: &EmetStdlibConfig) -> Result<EmetBuildReport, String
     fs::create_dir_all(&config.out_dir)
         .map_err(|e| format!("failed to create out_dir {}: {e}", config.out_dir.display()))?;
 
-    let results: Vec<EmetFileResult> = sources
-        .iter()
-        .map(|src| compile_single_file(&emet_bin, &stdlib_dir, src, config))
-        .collect();
+    let worker_count = config.jobs.min(sources.len()).max(1);
+    let next_idx = AtomicUsize::new(0);
+    let mut indexed_results: Vec<(usize, EmetFileResult)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..worker_count)
+            .map(|_| {
+                let emet_bin = &emet_bin;
+                let stdlib_dir = &stdlib_dir;
+                let sources = &sources;
+                let next_idx = &next_idx;
+                scope.spawn(move || {
+                    let mut local = Vec::new();
+                    loop {
+                        let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= sources.len() {
+                            break;
+                        }
+                        let res = compile_single_file(
+                            emet_bin,
+                            stdlib_dir,
+                            &sources[idx],
+                            config,
+                            emit_spec,
+                        );
+                        local.push((idx, res));
+                    }
+                    local
+                })
+            })
+            .collect();
+
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().expect("worker thread panicked"))
+            .collect()
+    });
+    indexed_results.sort_by_key(|(idx, _)| *idx);
+    let results: Vec<EmetFileResult> = indexed_results.into_iter().map(|(_, r)| r).collect();
 
     let total = results.len();
     let passed = results.iter().filter(|r| r.succeeded).count();
@@ -245,12 +300,85 @@ pub fn build_stdlib(config: &EmetStdlibConfig) -> Result<EmetBuildReport, String
     })
 }
 
-fn format_emit_args(format: &str) -> (&'static str, Option<&'static str>, &'static str) {
+/// `--emit` / `--format` 指定の解決結果。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EmitSpec {
+    pub emit_kind: &'static str,
+    pub diag_format: Option<&'static str>,
+    pub default_target: Option<&'static str>,
+    pub ext: &'static str,
+}
+
+/// 出力形式・`--emit` 指定を検証し、`emet build` 用の引数仕様へ変換する。
+pub fn parse_emit_spec(format: &str) -> Result<EmitSpec, String> {
     match format {
-        "mcor" | "mcore-ir" => ("mcore-ir", None, "mcor"),
-        "wasm" => ("wasm", None, "wasm"),
-        "json" => ("mcore-ir", Some("json"), "mcor"),
-        _ => ("mcore-ir", None, "mcor"),
+        "mcor" | "mcore-ir" => Ok(EmitSpec {
+            emit_kind: "mcore-ir",
+            diag_format: None,
+            default_target: None,
+            ext: "mcor",
+        }),
+        "wasm" => Ok(EmitSpec {
+            emit_kind: "wasm",
+            diag_format: None,
+            default_target: None,
+            ext: "wasm",
+        }),
+        "wasi" => Ok(EmitSpec {
+            emit_kind: "wasm",
+            diag_format: None,
+            default_target: Some("wasm32-wasip1"),
+            ext: "wasm",
+        }),
+        "obj" => Ok(EmitSpec {
+            emit_kind: "obj",
+            diag_format: None,
+            default_target: None,
+            ext: "o",
+        }),
+        "staticlib" => Ok(EmitSpec {
+            emit_kind: "staticlib",
+            diag_format: None,
+            default_target: None,
+            ext: "a",
+        }),
+        "exe" => Ok(EmitSpec {
+            emit_kind: "exe",
+            diag_format: None,
+            default_target: None,
+            ext: if cfg!(windows) { "exe" } else { "" },
+        }),
+        "json" => Ok(EmitSpec {
+            emit_kind: "mcore-ir",
+            diag_format: Some("json"),
+            default_target: None,
+            ext: "mcor",
+        }),
+        other => Err(format!(
+            "unsupported format/emit `{other}` (expected mcor, mcore-ir, wasm, wasi, obj, staticlib, exe, or json)"
+        )),
+    }
+}
+
+const SUPPORTED_TARGETS: &[&str] = &[
+    "wasm32-unknown-unknown",
+    "wasm32-wasip1",
+    "wasm32-wasip2",
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+];
+
+/// `--target` トリプルを検証する。
+pub fn validate_target(target: &str) -> Result<(), String> {
+    if SUPPORTED_TARGETS.contains(&target) {
+        Ok(())
+    } else {
+        Err(format!(
+            "unsupported target `{target}` (expected one of: {})",
+            SUPPORTED_TARGETS.join(", ")
+        ))
     }
 }
 
@@ -259,10 +387,10 @@ fn compile_single_file(
     stdlib_dir: &Path,
     source_path: &Path,
     config: &EmetStdlibConfig,
+    emit_spec: EmitSpec,
 ) -> EmetFileResult {
     let rel = source_path.strip_prefix(stdlib_dir).unwrap_or(source_path);
-    let (emit_kind, diag_format, ext) = format_emit_args(config.format.as_str());
-    let out_file = config.out_dir.join(rel).with_extension(ext);
+    let out_file = config.out_dir.join(rel).with_extension(emit_spec.ext);
 
     if let Some(parent) = out_file.parent()
         && let Err(e) = fs::create_dir_all(parent)
@@ -279,8 +407,11 @@ fn compile_single_file(
     if config.use_stdlib_flag {
         cmd.arg("--stdlib");
     }
-    cmd.arg("--emit").arg(emit_kind);
-    if let Some(fmt) = diag_format {
+    if let Some(target) = config.target.as_deref().or(emit_spec.default_target) {
+        cmd.arg("--target").arg(target);
+    }
+    cmd.arg("--emit").arg(emit_spec.emit_kind);
+    if let Some(fmt) = emit_spec.diag_format {
         cmd.arg("--format").arg(fmt);
     }
     cmd.arg("-o").arg(&out_file);
@@ -351,10 +482,9 @@ mod tests {
             }
         }
         deps.sort();
-        assert_eq!(
-            deps,
-            vec!["mimoid".to_string(), "mimoid-lang-common".to_string()],
-            "mimoid-emet must only depend on mimoid and mimoid-lang-common"
+        assert!(
+            deps.is_empty(),
+            "mimoid-emet must have no external or unused crate dependencies, found: {deps:?}"
         );
     }
 
@@ -384,13 +514,10 @@ mod tests {
         let compiler = resolve_compiler_source(&lib_dir, Some(mock_bin.to_str().expect("utf8")));
         assert_eq!(compiler, EmetCompilerSource::ExplicitBin(mock_bin.clone()));
 
-        let config = EmetStdlibConfig {
-            lib_dir: lib_dir.clone(),
-            compiler,
-            use_stdlib_flag: true,
-            format: "mcor".to_string(),
-            out_dir,
-        };
+        let mut config = EmetStdlibConfig::from_env(lib_dir.clone(), out_dir);
+        config.compiler = compiler;
+        config.use_stdlib_flag = true;
+        config.format = "mcor".to_string();
         let report = build_stdlib(&config).expect("build_stdlib should succeed");
         assert_eq!(report.total, 1);
         assert_eq!(report.passed, 1);
@@ -415,17 +542,132 @@ mod tests {
         let stdlib_dir = lib_dir.join("stdlib");
         fs::create_dir_all(&stdlib_dir).expect("create empty stdlib");
 
-        let config = EmetStdlibConfig {
-            lib_dir,
-            compiler: EmetCompilerSource::ExplicitBin(PathBuf::from("/nonexistent/emet")),
-            use_stdlib_flag: true,
-            format: "mcor".to_string(),
-            out_dir: root.join("out"),
-        };
+        let mut config = EmetStdlibConfig::from_env(lib_dir, root.join("out"));
+        config.compiler = EmetCompilerSource::ExplicitBin(PathBuf::from("/nonexistent/emet"));
+        config.use_stdlib_flag = true;
+        config.format = "mcor".to_string();
         let err = build_stdlib(&config).expect_err("empty stdlib must fail");
         assert!(
             err.contains("no .emet files found"),
             "unexpected err: {err}"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    fn create_mock_emet(script_path: &Path, body: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(script_path, body).expect("write mock-emet");
+        let mut perms = fs::metadata(script_path).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(script_path, perms).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0117_i1_parallel_results_match_sequential() {
+        let root = unique_temp_dir("adr0117-i1");
+        let lib_dir = root.join("lib");
+        let stdlib_dir = lib_dir.join("stdlib");
+        fs::create_dir_all(stdlib_dir.join("Sub")).expect("create stdlib");
+        for name in [
+            "A.emet",
+            "B.emet",
+            "C.emet",
+            "Sub/D.emet",
+            "Sub/E.emet",
+            "F.emet",
+        ] {
+            fs::write(stdlib_dir.join(name), format!("module {name}\n")).expect("write .emet");
+        }
+
+        let mock_bin = root.join("mock-emet");
+        create_mock_emet(
+            &mock_bin,
+            "#!/bin/sh\nset -eu\nsrc=\"$2\"\nout=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then\n    out=\"$arg\"\n  fi\n  prev=\"$arg\"\ndone\ncase \"$src\" in\n  *C.emet)\n    echo 'simulated failure on C.emet' >&2\n    exit 1\n    ;;\nesac\nmkdir -p \"$(dirname \"$out\")\"\nprintf 'MCOR' > \"$out\"\n",
+        );
+
+        let mut seq_config = EmetStdlibConfig::from_env(lib_dir.clone(), root.join("out-seq"));
+        seq_config.compiler = EmetCompilerSource::ExplicitBin(mock_bin.clone());
+        seq_config.jobs = 1;
+        let seq_report = build_stdlib(&seq_config).expect("sequential build should succeed");
+
+        let mut par_config = EmetStdlibConfig::from_env(lib_dir, root.join("out-par"));
+        par_config.compiler = EmetCompilerSource::ExplicitBin(mock_bin);
+        par_config.jobs = 4;
+        let par_report = build_stdlib(&par_config).expect("parallel build should succeed");
+
+        assert_eq!(seq_report.total, 6);
+        assert_eq!(seq_report.passed, 5);
+        assert_eq!(seq_report.failed, 1);
+        assert_eq!(par_report, seq_report);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn adr0117_i2_rejects_unknown_format_and_emit() {
+        assert!(parse_emit_spec("unknown").is_err());
+        assert!(validate_target("unknown-target").is_err());
+
+        let root = unique_temp_dir("adr0117-i2");
+        let lib_dir = root.join("lib");
+        let stdlib_dir = lib_dir.join("stdlib");
+        fs::create_dir_all(&stdlib_dir).expect("create stdlib");
+        fs::write(stdlib_dir.join("Sample.emet"), "module Sample\n").expect("write Sample.emet");
+
+        let mut bad_format = EmetStdlibConfig::from_env(lib_dir.clone(), root.join("out"));
+        bad_format.compiler = EmetCompilerSource::ExplicitBin(PathBuf::from("/nonexistent/emet"));
+        bad_format.format = "unknown".to_string();
+        assert!(build_stdlib(&bad_format).is_err());
+
+        let mut bad_target = EmetStdlibConfig::from_env(lib_dir, root.join("out2"));
+        bad_target.compiler = EmetCompilerSource::ExplicitBin(PathBuf::from("/nonexistent/emet"));
+        bad_target.target = Some("unknown-target".to_string());
+        assert!(build_stdlib(&bad_target).is_err());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn adr0117_i3_native_target_and_emit_args() {
+        let root = unique_temp_dir("adr0117-i3");
+        let lib_dir = root.join("lib");
+        let stdlib_dir = lib_dir.join("stdlib");
+        let out_dir = root.join("out");
+        fs::create_dir_all(&stdlib_dir).expect("create stdlib");
+        fs::write(stdlib_dir.join("Sample.emet"), "module Sample\n").expect("write Sample.emet");
+
+        let log_file = root.join("mock_invocations.log");
+        let mock_bin = root.join("mock-emet");
+        let script = format!(
+            "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> '{}'\nout=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then\n    out=\"$arg\"\n  fi\n  prev=\"$arg\"\ndone\nmkdir -p \"$(dirname \"$out\")\"\nprintf 'OBJ' > \"$out\"\n",
+            log_file.display()
+        );
+        create_mock_emet(&mock_bin, &script);
+
+        let mut config = EmetStdlibConfig::from_env(lib_dir, out_dir.clone());
+        config.compiler = EmetCompilerSource::ExplicitBin(mock_bin);
+        config.format = "obj".to_string();
+        config.target = Some("aarch64-apple-darwin".to_string());
+        config.jobs = 2;
+
+        let report = build_stdlib(&config).expect("build_stdlib should succeed");
+        assert_eq!(report.total, 1);
+        assert_eq!(report.passed, 1);
+        assert_eq!(report.failed, 0);
+        assert!(out_dir.join("Sample.o").is_file(), "expected Sample.o");
+
+        let logged = fs::read_to_string(&log_file).expect("read log");
+        assert!(
+            logged.contains("--target aarch64-apple-darwin"),
+            "missing --target in: {logged}"
+        );
+        assert!(
+            logged.contains("--emit obj"),
+            "missing --emit obj in: {logged}"
         );
 
         let _ = fs::remove_dir_all(&root);
