@@ -1679,7 +1679,7 @@ enum CyclicClosureShape {
 fn unwrap_trivial_core_expr(mut expr: &CoreExpr) -> &CoreExpr {
     loop {
         match expr {
-            CoreExpr::Force(inner) => expr = inner,
+            CoreExpr::Force(inner) | CoreExpr::Assume { body: inner, .. } => expr = inner,
             CoreExpr::Let {
                 name, value, body, ..
             } if matches!(body.as_ref(), CoreExpr::Var(v) if v == name) => {
@@ -1738,6 +1738,33 @@ fn extract_cyclic_closure_shape(expr: &CoreExpr) -> Option<CyclicClosureShape> {
             }),
             _ => None,
         },
+        CoreExpr::Let {
+            name, value, body, ..
+        } => {
+            let CoreExpr::Closure { func, captures } = unwrap_trivial_core_expr(value) else {
+                return None;
+            };
+            let CoreExpr::MakeCon {
+                tag,
+                ctor_name,
+                fields,
+            } = unwrap_trivial_core_expr(body)
+            else {
+                return None;
+            };
+            if fields.len() == 1
+                && matches!(unwrap_trivial_core_expr(&fields[0]), CoreExpr::Var(v) if v == name)
+            {
+                Some(CyclicClosureShape::NewtypeClosure {
+                    tag: *tag,
+                    ctor_name: ctor_name.clone(),
+                    func: func.clone(),
+                    captures: captures.clone(),
+                })
+            } else {
+                None
+            }
+        }
         _ => None,
     }
 }

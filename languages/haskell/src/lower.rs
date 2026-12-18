@@ -261,17 +261,18 @@ fn force_return(res: E, ret_ty: &Ty) -> E {
         let k = args.len();
         let (tag, name) = tuple_ctor(k);
         let fs: Vec<String> = (0..k).map(|i| format!("_rf{i}")).collect();
-        let forced: Vec<E> = fs.iter().map(|f| force(var(f))).collect();
-        return case_expr(
-            force(res),
-            vec![alt(tag, &name.clone(), fs, con(tag, name, forced))],
-            None,
-        );
+        let forced_names: Vec<String> = (0..k).map(|i| format!("_rfv{i}")).collect();
+        let forced_vars: Vec<E> = forced_names.iter().map(var).collect();
+        let mut body = make_con(tag, name.clone(), forced_vars);
+        for (f, fv) in fs.iter().zip(forced_names.iter()).rev() {
+            body = let_in(fv, force(var(f)), body);
+        }
+        return case_expr(force(res), vec![alt(tag, &name, fs, body)], None);
     }
     force(res)
 }
 
-fn rename_func_refs(e: &mut E, old: &str, new: &str) {
+fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
     match e {
         E::Var(_)
         | E::IntLit(_)
@@ -283,28 +284,28 @@ fn rename_func_refs(e: &mut E, old: &str, new: &str) {
         | E::UnitLit
         | E::Erased => {}
         E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
-            rename_func_refs(value, old, new);
-            rename_func_refs(body, old, new);
+            rename_func_refs_map(value, renames);
+            rename_func_refs_map(body, renames);
         }
         E::LetRec { bindings, body } => {
             for b in bindings {
-                rename_func_refs(&mut b.value, old, new);
+                rename_func_refs_map(&mut b.value, renames);
             }
-            rename_func_refs(body, old, new);
+            rename_func_refs_map(body, renames);
         }
-        E::Force(x) | E::Resume(x) | E::Throw(x) => rename_func_refs(x, old, new),
+        E::Force(x) | E::Resume(x) | E::Throw(x) => rename_func_refs_map(x, renames),
         E::Join { body, cont, .. } => {
-            rename_func_refs(body, old, new);
-            rename_func_refs(cont, old, new);
+            rename_func_refs_map(body, renames);
+            rename_func_refs_map(cont, renames);
         }
         E::Jump { args, .. } | E::Prim { args, .. } | E::BuiltinCall { args, .. } => {
             for a in args {
-                rename_func_refs(a, old, new);
+                rename_func_refs_map(a, renames);
             }
         }
         E::MakeCon { fields, .. } => {
             for f in fields {
-                rename_func_refs(f, old, new);
+                rename_func_refs_map(f, renames);
             }
         }
         E::Case {
@@ -312,12 +313,12 @@ fn rename_func_refs(e: &mut E, old: &str, new: &str) {
             alts,
             default,
         } => {
-            rename_func_refs(scrutinee, old, new);
+            rename_func_refs_map(scrutinee, renames);
             for a in alts {
-                rename_func_refs(&mut a.body, old, new);
+                rename_func_refs_map(&mut a.body, renames);
             }
             if let Some(d) = default {
-                rename_func_refs(d, old, new);
+                rename_func_refs_map(d, renames);
             }
         }
         E::If {
@@ -325,35 +326,35 @@ fn rename_func_refs(e: &mut E, old: &str, new: &str) {
             then_br,
             else_br,
         } => {
-            rename_func_refs(cond, old, new);
-            rename_func_refs(then_br, old, new);
-            rename_func_refs(else_br, old, new);
+            rename_func_refs_map(cond, renames);
+            rename_func_refs_map(then_br, renames);
+            rename_func_refs_map(else_br, renames);
         }
         E::App { func, args, .. } => {
-            if func == old {
-                *func = new.to_owned();
+            if let Some(new) = renames.get(func) {
+                *func = new.clone();
             }
             for a in args {
-                rename_func_refs(a, old, new);
+                rename_func_refs_map(a, renames);
             }
         }
         E::Closure { func, captures } => {
-            if func == old {
-                *func = new.to_owned();
+            if let Some(new) = renames.get(func) {
+                *func = new.clone();
             }
             for c in captures {
-                rename_func_refs(c, old, new);
+                rename_func_refs_map(c, renames);
             }
         }
         E::CallClosure { closure, args, .. } => {
-            rename_func_refs(closure, old, new);
+            rename_func_refs_map(closure, renames);
             for a in args {
-                rename_func_refs(a, old, new);
+                rename_func_refs_map(a, renames);
             }
         }
         E::Perform { args, .. } => {
             for a in args {
-                rename_func_refs(a, old, new);
+                rename_func_refs_map(a, renames);
             }
         }
         E::Handle {
@@ -361,41 +362,59 @@ fn rename_func_refs(e: &mut E, old: &str, new: &str) {
             handlers,
             ret,
         } => {
-            rename_func_refs(body, old, new);
+            rename_func_refs_map(body, renames);
             for h in handlers {
-                rename_func_refs(&mut h.body, old, new);
+                rename_func_refs_map(&mut h.body, renames);
             }
             if let Some((_, r)) = ret {
-                rename_func_refs(r, old, new);
+                rename_func_refs_map(r, renames);
             }
         }
-        E::Assume { body, .. } => rename_func_refs(body, old, new),
+        E::Assume { body, .. } => rename_func_refs_map(body, renames),
         E::While { cond, body } => {
-            rename_func_refs(cond, old, new);
-            rename_func_refs(body, old, new);
+            rename_func_refs_map(cond, renames);
+            rename_func_refs_map(body, renames);
         }
         E::TryCatch { body, handler, .. } => {
-            rename_func_refs(body, old, new);
-            rename_func_refs(handler, old, new);
+            rename_func_refs_map(body, renames);
+            rename_func_refs_map(handler, renames);
         }
         E::RecordMake { fields } => {
             for (_, v) in fields {
-                rename_func_refs(v, old, new);
+                rename_func_refs_map(v, renames);
             }
         }
-        E::RecordGet { record, .. } => rename_func_refs(record, old, new),
+        E::RecordGet { record, .. } => rename_func_refs_map(record, renames),
         E::RecordSet { record, value, .. } => {
-            rename_func_refs(record, old, new);
-            rename_func_refs(value, old, new);
+            rename_func_refs_map(record, renames);
+            rename_func_refs_map(value, renames);
         }
     }
 }
 
 fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[String]) -> R<()> {
-    if exports.is_empty() {
-        return Ok(());
-    }
-    for exp in exports {
+    let target_names: Vec<String> = if exports.is_empty() {
+        if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
+            return Ok(());
+        }
+        core.funcs
+            .iter()
+            .filter(|f| f.is_pub && f.name != "main" && f.name != "mimoid_entry")
+            .map(|f| f.name.clone())
+            .collect()
+    } else {
+        for exp in exports {
+            if !core.funcs.iter().any(|f| f.name == *exp) {
+                return Err(format!("exported symbol '{exp}' not found"));
+            }
+        }
+        exports.to_vec()
+    };
+
+    let mut renames: BTreeMap<String, String> = BTreeMap::new();
+    let mut wrappers = Vec::with_capacity(target_names.len());
+
+    for exp in &target_names {
         let idx = core
             .funcs
             .iter()
@@ -407,23 +426,23 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
             .values()
             .find_map(|iface| iface.values.get(exp))
             .map(|vi| &vi.scheme.ty);
+
+        let inner_name = format!("{exp}__inner");
+        core.funcs[idx].name = inner_name.clone();
+        core.funcs[idx].is_pub = false;
+        renames.insert(exp.clone(), inner_name.clone());
+
         if let Some(ty) = ty {
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
             let param_types = type_param_types(ty);
             if orig_arity < type_arity {
-                let inner_name = format!("{exp}__inner");
-                core.funcs[idx].name = inner_name.clone();
-                core.funcs[idx].is_pub = false;
-                for f in &mut core.funcs {
-                    rename_func_refs(&mut f.body, exp, &inner_name);
-                }
                 let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
                 let first_args: Vec<E> =
                     params[..orig_arity].iter().map(|p| force(var(p))).collect();
                 let rest_args: Vec<E> =
                     params[orig_arity..].iter().map(|p| force(var(p))).collect();
                 let callee = force(E::App {
-                    func: inner_name.clone(),
+                    func: inner_name,
                     args: first_args,
                     is_tail: false,
                 });
@@ -431,18 +450,50 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
                 let body = force_return(res, ret_ty);
                 let mut wrapper = simple_fn(exp.clone(), true, params, body);
                 wrapper.param_types = param_types;
-                core.funcs.push(wrapper);
+                wrappers.push(wrapper);
             } else {
-                for (i, pt) in param_types.into_iter().take(orig_arity).enumerate() {
+                for (i, pt) in param_types.iter().copied().take(orig_arity).enumerate() {
                     if i < core.funcs[idx].param_types.len() {
                         core.funcs[idx].param_types[i] = pt;
                     }
                 }
+                let params: Vec<String> = (0..orig_arity).map(|i| format!("_arg{i}")).collect();
+                let args: Vec<E> = params.iter().map(var).collect();
+                let res = E::App {
+                    func: inner_name,
+                    args,
+                    is_tail: false,
+                };
+                let body = force_return(res, ret_ty);
+                let mut wrapper = simple_fn(exp.clone(), true, params, body);
+                wrapper.param_types = core.funcs[idx].param_types.clone();
+                wrappers.push(wrapper);
             }
+        } else {
+            let params: Vec<String> = (0..orig_arity).map(|i| format!("_arg{i}")).collect();
+            let args: Vec<E> = params.iter().map(var).collect();
+            let res = E::App {
+                func: inner_name,
+                args,
+                is_tail: false,
+            };
+            let mut wrapper = simple_fn(exp.clone(), true, params, force(res));
+            wrapper.param_types = core.funcs[idx].param_types.clone();
+            wrappers.push(wrapper);
         }
     }
-    for f in &mut core.funcs {
-        f.is_pub = exports.iter().any(|e| e == &f.name);
+
+    if !renames.is_empty() {
+        for f in &mut core.funcs {
+            rename_func_refs_map(&mut f.body, &renames);
+        }
+    }
+    core.funcs.extend(wrappers);
+
+    if !exports.is_empty() {
+        for f in &mut core.funcs {
+            f.is_pub = exports.iter().any(|e| e == &f.name);
+        }
     }
     Ok(())
 }

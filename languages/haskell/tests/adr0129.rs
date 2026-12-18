@@ -134,7 +134,7 @@ extern void __mimoid_drop(int64_t);
 extern int64_t evalBoth(int64_t);
 int main(void) {
     for (int i = 0; i < 20; i++) {
-        int64_t res = evalBoth(i + 5);
+        int64_t res = evalBoth(((int64_t)(i + 5) << 1) | 1);
         __mimoid_drop(res);
         int64_t u = __mimoid_heap_in_use();
         if (u != 0) {
