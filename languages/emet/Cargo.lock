@@ -3,43 +3,5 @@
 version = 4
 
 [[package]]
-name = "mimoid"
-version = "0.1.0"
-dependencies = [
- "mimoid-ir",
- "mimoid-native",
- "mimoid-wasm",
-]
-
-[[package]]
 name = "mimoid-emet"
 version = "0.1.0"
-dependencies = [
- "mimoid",
- "mimoid-lang-common",
-]
-
-[[package]]
-name = "mimoid-ir"
-version = "0.1.0"
-
-[[package]]
-name = "mimoid-lang-common"
-version = "0.1.0"
-dependencies = [
- "mimoid",
-]
-
-[[package]]
-name = "mimoid-native"
-version = "0.1.0"
-dependencies = [
- "mimoid-ir",
-]
-
-[[package]]
-name = "mimoid-wasm"
-version = "0.1.0"
-dependencies = [
- "mimoid-ir",
-]

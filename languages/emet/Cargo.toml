@@ -6,5 +6,3 @@ edition = "2024"
 [workspace]
 
 [dependencies]
-mimoid = { path = "../.." }
-mimoid-lang-common = { path = "../common" }
