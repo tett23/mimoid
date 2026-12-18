@@ -120,6 +120,8 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Control.Monad.State.Strict",
         include_str!("../lib/Control/Monad/State/Strict.hs"),
     ),
+    ("Data.Array", include_str!("../lib/Data/Array.hs")),
+    ("Data.Array.Byte", include_str!("../lib/Data/Array/Byte.hs")),
     (
         "Data.Array.Unboxed",
         include_str!("../lib/Data/Array/Unboxed.hs"),
@@ -130,6 +132,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Data.ByteString.Builder",
         include_str!("../lib/Data/ByteString/Builder.hs"),
+    ),
+    (
+        "Data.ByteString.Char8",
+        include_str!("../lib/Data/ByteString/Char8.hs"),
     ),
     (
         "Data.ByteString.Internal",
@@ -149,6 +155,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Functor.Identity",
         include_str!("../lib/Data/Functor/Identity.hs"),
     ),
+    ("Data.Graph", include_str!("../lib/Data/Graph.hs")),
     ("Data.IORef", include_str!("../lib/Data/IORef.hs")),
     ("Data.Int", include_str!("../lib/Data/Int.hs")),
     (
@@ -159,6 +166,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Ix", include_str!("../lib/Data/Ix.hs")),
     ("Data.Kind", include_str!("../lib/Data/Kind.hs")),
     ("Data.List", include_str!("../lib/Data/List.hs")),
+    ("Data.Map", include_str!("../lib/Data/Map.hs")),
     (
         "Data.Map.Internal",
         include_str!("../lib/Data/Map/Internal.hs"),
@@ -170,6 +178,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Proxy", include_str!("../lib/Data/Proxy.hs")),
     ("Data.STRef", include_str!("../lib/Data/STRef.hs")),
     ("Data.Semigroup", include_str!("../lib/Data/Semigroup.hs")),
+    ("Data.Sequence", include_str!("../lib/Data/Sequence.hs")),
     ("Data.Set", include_str!("../lib/Data/Set.hs")),
     (
         "Data.Set.Internal",
@@ -186,6 +195,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Text.Encoding.Error",
         include_str!("../lib/Data/Text/Encoding/Error.hs"),
     ),
+    ("Data.Text.IO", include_str!("../lib/Data/Text/IO.hs")),
     (
         "Data.Text.Internal",
         include_str!("../lib/Data/Text/Internal.hs"),
@@ -210,11 +220,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
+    ("Numeric.Natural", include_str!("../lib/Numeric/Natural.hs")),
+    ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
     (
         "System.IO.Unsafe",
         include_str!("../lib/System/IO/Unsafe.hs"),
     ),
+    ("Text.Read", include_str!("../lib/Text/Read.hs")),
     ("Unsafe.Coerce", include_str!("../lib/Unsafe/Coerce.hs")),
 ];
 
