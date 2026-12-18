@@ -765,6 +765,158 @@ impl Drop for FrontendExpr {
     }
 }
 
+fn is_atomic_frontend_whnf(expr: &FrontendExpr) -> bool {
+    matches!(
+        expr,
+        FrontendExpr::Var(_)
+            | FrontendExpr::IntLit(_)
+            | FrontendExpr::BoolLit(_)
+            | FrontendExpr::StrLit(_)
+            | FrontendExpr::HostOpaqueLit { .. }
+            | FrontendExpr::BigIntLit { .. }
+            | FrontendExpr::FloatLit(_)
+            | FrontendExpr::UnitLit
+            | FrontendExpr::Erased
+            | FrontendExpr::Closure { .. }
+    )
+}
+
+fn is_already_forced_frontend(expr: &FrontendExpr) -> bool {
+    matches!(expr, FrontendExpr::Force(_) | FrontendExpr::MakeCon { .. })
+        || matches!(
+            expr,
+            FrontendExpr::IntLit(_)
+                | FrontendExpr::BoolLit(_)
+                | FrontendExpr::StrLit(_)
+                | FrontendExpr::HostOpaqueLit { .. }
+                | FrontendExpr::BigIntLit { .. }
+                | FrontendExpr::FloatLit(_)
+                | FrontendExpr::UnitLit
+                | FrontendExpr::Erased
+                | FrontendExpr::Closure { .. }
+        )
+}
+
+/// Wraps a non-atomic `FrontendExpr` in a `LetThunk` boundary using `cycle_mode`.
+///
+/// Atomic values and closures are already in WHNF and returned unchanged.
+pub fn wrap_thunk_boundary(
+    thunk_name: impl Into<String>,
+    cycle_mode: CycleMode,
+    expr: FrontendExpr,
+) -> FrontendExpr {
+    if is_atomic_frontend_whnf(&expr) {
+        return expr;
+    }
+    let name = thunk_name.into();
+    FrontendExpr::LetThunk {
+        name: name.clone(),
+        cycle_mode,
+        value: Box::new(expr),
+        body: Box::new(FrontendExpr::Var(name)),
+    }
+}
+
+/// Forces a `FrontendExpr` at a strict consumption boundary if it is not already in WHNF.
+pub fn force_thunk_boundary(expr: FrontendExpr) -> FrontendExpr {
+    if is_already_forced_frontend(&expr) {
+        return expr;
+    }
+    FrontendExpr::Force(Box::new(expr))
+}
+
+/// Calls a lazy function `func` from a strict caller by delaying non-atomic arguments
+/// in `LetThunk` bindings and optionally forcing the result at the boundary.
+pub fn wrap_strict_to_lazy_call(
+    func: impl Into<String>,
+    args: Vec<FrontendExpr>,
+    cycle_mode: CycleMode,
+    force_result: bool,
+    temp_prefix: &str,
+) -> FrontendExpr {
+    let mut delayed_bindings = Vec::new();
+    let mut call_args = Vec::with_capacity(args.len());
+    for (idx, arg) in args.into_iter().enumerate() {
+        if is_atomic_frontend_whnf(&arg) {
+            call_args.push(arg);
+        } else {
+            let name = format!("{temp_prefix}_{idx}");
+            delayed_bindings.push((name.clone(), arg));
+            call_args.push(FrontendExpr::Var(name));
+        }
+    }
+    let call = FrontendExpr::App {
+        func: func.into(),
+        args: call_args,
+        is_tail: false,
+    };
+    let result = if force_result {
+        force_thunk_boundary(call)
+    } else {
+        call
+    };
+    delayed_bindings
+        .into_iter()
+        .rev()
+        .fold(result, |body, (name, value)| FrontendExpr::LetThunk {
+            name,
+            cycle_mode,
+            value: Box::new(value),
+            body: Box::new(body),
+        })
+}
+
+/// Wraps a non-atomic `CoreExpr` in a `CoreExpr::LetThunk` boundary using `cycle_mode`.
+pub fn core_wrap_thunk_boundary(
+    thunk_name: impl Into<String>,
+    cycle_mode: CycleMode,
+    expr: CoreExpr,
+) -> CoreExpr {
+    if matches!(
+        expr,
+        CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased
+            | CoreExpr::Closure { .. }
+    ) {
+        return expr;
+    }
+    let name = thunk_name.into();
+    CoreExpr::LetThunk {
+        name: name.clone(),
+        cycle_mode,
+        value: Box::new(expr),
+        body: Box::new(CoreExpr::Var(name)),
+    }
+}
+
+/// Forces a `CoreExpr` at a strict consumption boundary if it is not already in WHNF.
+pub fn core_force_boundary(expr: CoreExpr) -> CoreExpr {
+    if matches!(
+        expr,
+        CoreExpr::Force(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased
+            | CoreExpr::MakeCon { .. }
+            | CoreExpr::Closure { .. }
+    ) {
+        return expr;
+    }
+    CoreExpr::Force(Box::new(expr))
+}
+
 pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
     match expr {
         CoreExpr::Var(v) => FrontendExpr::Var(v.clone()),

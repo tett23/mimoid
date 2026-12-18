@@ -190,7 +190,7 @@ impl fmt::Display for Pred {
 }
 
 /// `forall Gen(0..ngen). preds => ty`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scheme {
     pub ngen: u32,
     pub preds: Vec<Pred>,

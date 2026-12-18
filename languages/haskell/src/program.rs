@@ -5,13 +5,86 @@
 //! inferred in import order, so that each one is checked against the interfaces of the
 //! modules it imports.
 
-use crate::infer::TypeInfo;
+use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module};
 use crate::lower::{clean_hs_sym, parse_module, parse_module_with_path};
-use crate::types::{Assoc, standard_fixities};
+use crate::types::{Assoc, Scheme, standard_fixities};
+use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Policy controlling which Haskell language subset is accepted for user modules.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HaskellSubsetPolicy {
+    /// Standard mimoid-hs mode (allows supported extensions such as `OverloadedStrings`).
+    #[default]
+    Standard,
+    /// Strict Haskell 2010 mode: rejects `{-# LANGUAGE ... #-}` pragmas and `foreign import`.
+    StrictHaskell2010,
+}
+
+/// Polymorphic signature of an exported Haskell function.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellExportSig {
+    pub name: String,
+    pub core_symbol: String,
+    pub arity: usize,
+    pub scheme: Scheme,
+}
+
+/// Signature of an exported Haskell data constructor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellCtorSig {
+    pub name: String,
+    pub arity: usize,
+    pub fields: Vec<String>,
+    pub scheme: Scheme,
+}
+
+/// Exported algebraic data type metadata.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellDataSig {
+    pub name: String,
+    pub qualified_name: String,
+    pub arity: usize,
+    pub constructors: Vec<HaskellCtorSig>,
+}
+
+/// Polymorphic module interface extracted from `TypeInfo` / `ModIface` (ADR 0118).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellInterface {
+    pub module_name: String,
+    pub exports: Vec<HaskellExportSig>,
+    pub data_types: Vec<HaskellDataSig>,
+}
+
+/// Combined output of Haskell compilation: polymorphic interface and lowered `FrontendCoreModule`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HaskellCompileOutput {
+    pub interface: HaskellInterface,
+    pub core: FrontendCoreModule,
+}
+
+/// Pre-injected external symbol signature for two-pass mutual recursion (ADR 0118).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellExternalSymbol {
+    /// Module name from which the external symbol is imported (e.g., `"EmetHost"` or `"Prelude"`).
+    pub module_name: String,
+    /// Unqualified Haskell identifier name.
+    pub name: String,
+    /// Target symbol name emitted in `FrontendCoreModule` calls.
+    pub core_symbol: String,
+    /// Polymorphic or monomorphic Haskell type scheme.
+    pub scheme: Scheme,
+}
+
+/// Compilation options for `compile_program_with_options`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HaskellCompileOptions {
+    pub policy: HaskellSubsetPolicy,
+    pub external_symbols: Vec<HaskellExternalSymbol>,
+}
 
 /// The base library: module name and source.
 pub const BASE_LIBRARY: &[(&str, &str)] = &[
@@ -182,17 +255,219 @@ pub fn check_program<I: ToSourceText>(files: &[I]) -> Result<Vec<(String, TypeIn
     Ok(mods.into_iter().map(|m| (m.name, m.info)).collect())
 }
 
+/// Validates that a user Haskell source conforms to `StrictHaskell2010` (no `{-# LANGUAGE ... #-}`
+/// pragmas and no `foreign import` FFI declarations).
+pub fn validate_strict_haskell2010(source: &str) -> Result<(), String> {
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut prev_word = String::new();
+    let mut prev_was_ident_char = false;
+
+    while i < len {
+        // Line comment `-- ...`
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            prev_word.clear();
+            prev_was_ident_char = false;
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comment or pragma `{- ... -}` / `{-# ... #-}`
+        if i + 1 < len && bytes[i] == b'{' && bytes[i + 1] == b'-' {
+            prev_word.clear();
+            prev_was_ident_char = false;
+            if i + 2 < len && bytes[i + 2] == b'#' {
+                let pragma_start = i + 3;
+                if let Some(rel_end) = source[pragma_start..].find("#-}") {
+                    let pragma = &source[pragma_start..pragma_start + rel_end];
+                    let first_word = pragma
+                        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .find(|w| !w.is_empty());
+                    if first_word.is_some_and(|w| w.eq_ignore_ascii_case("LANGUAGE")) {
+                        return Err(format!(
+                            "StrictHaskell2010 rejects GHC LANGUAGE pragma: {{-#{}#-}}",
+                            pragma.trim()
+                        ));
+                    }
+                    i = pragma_start + rel_end + 3;
+                    continue;
+                }
+            }
+            let mut depth = 1usize;
+            i += 2;
+            while i + 1 < len && depth > 0 {
+                if bytes[i] == b'{' && bytes[i + 1] == b'-' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'-' && bytes[i + 1] == b'}' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                i = len;
+            }
+            continue;
+        }
+        // String literal
+        if bytes[i] == b'"' {
+            prev_word.clear();
+            prev_was_ident_char = false;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Char literal (when `'` is not a prime suffix on an identifier)
+        if bytes[i] == b'\'' && !prev_was_ident_char {
+            prev_word.clear();
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'\'' {
+                    i += 1;
+                    break;
+                } else if bytes[i] == b'\n' {
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        // Identifier / keyword token
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'\'')
+            {
+                i += 1;
+            }
+            let word = &source[start..i];
+            if prev_word == "foreign" && word == "import" {
+                return Err("StrictHaskell2010 rejects FFI declaration 'foreign import'".to_owned());
+            }
+            prev_word.clear();
+            prev_word.push_str(word);
+            prev_was_ident_char = true;
+            continue;
+        }
+        if bytes[i].is_ascii_alphanumeric() {
+            prev_was_ident_char = true;
+            prev_word.clear();
+            i += 1;
+            continue;
+        }
+        if !bytes[i].is_ascii_whitespace() {
+            prev_word.clear();
+        }
+        prev_was_ident_char = false;
+        i += 1;
+    }
+    Ok(())
+}
+
 /// Type-checks the program and keeps what the lowering needs: the program-wide
 /// declarations and the modules in import order.
 pub fn analyze_program<I: ToSourceText>(files: &[I]) -> Result<(Program, Vec<Analyzed>), String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
-    analyze_sources(&sources)
+    analyze_sources(&sources, &HaskellCompileOptions::default())
 }
 
-fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), String> {
+fn normalize_external_ty(ty: &crate::types::Ty) -> crate::types::Ty {
+    use crate::types::Ty;
+    match ty {
+        Ty::Con(c) if !c.contains('.') => match c.as_str() {
+            "Int" | "Double" | "Float" | "Char" | "Bool" | "Integer" | "Ordering" | "IO"
+            | "Maybe" | "Either" | "Word" => Ty::Con(format!("Prelude.{c}")),
+            "String" => crate::types::list(Ty::Con("Prelude.Char".to_owned())),
+            _ => ty.clone(),
+        },
+        Ty::App(f, a) => Ty::App(
+            Box::new(normalize_external_ty(f)),
+            Box::new(normalize_external_ty(a)),
+        ),
+        _ => ty.clone(),
+    }
+}
+
+fn normalize_external_scheme(scheme: &Scheme) -> Scheme {
+    Scheme {
+        ngen: scheme.ngen,
+        preds: scheme
+            .preds
+            .iter()
+            .map(|p| crate::types::Pred {
+                class: p.class.clone(),
+                ty: normalize_external_ty(&p.ty),
+            })
+            .collect(),
+        ty: normalize_external_ty(&scheme.ty),
+    }
+}
+
+fn inject_external_symbols(
+    ifaces: &mut BTreeMap<String, ModIface>,
+    symbols: &[HaskellExternalSymbol],
+    only_prelude: bool,
+) {
+    for sym in symbols {
+        let mod_name = if sym.module_name.is_empty() {
+            "Prelude"
+        } else {
+            sym.module_name.as_str()
+        };
+        if (mod_name == "Prelude") != only_prelude {
+            continue;
+        }
+        let iface = ifaces
+            .entry(mod_name.to_owned())
+            .or_insert_with(|| ModIface {
+                name: mod_name.to_owned(),
+                ..ModIface::default()
+            });
+        let scheme = normalize_external_scheme(&sym.scheme);
+        let arity = scheme.ty.arity();
+        iface.values.insert(
+            sym.name.clone(),
+            ValInfo {
+                name: sym.name.clone(),
+                module: mod_name.to_owned(),
+                scheme,
+                kind: ValKind::Fn {
+                    sym: sym.core_symbol.clone(),
+                    arity,
+                },
+            },
+        );
+    }
+}
+
+fn analyze_sources(
+    files: &[SourceText],
+    options: &HaskellCompileOptions,
+) -> Result<(Program, Vec<Analyzed>), String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
     for src in files {
+        if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
+            validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
+        }
         let root = parse_module_with_path(&src.text, Some(&src.path))
             .map_err(|e| with_source_path(&src.path, &e))?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
@@ -214,6 +489,17 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
             is_lib: false,
         });
     }
+    let external_modules: BTreeSet<&str> = options
+        .external_symbols
+        .iter()
+        .map(|s| {
+            if s.module_name.is_empty() {
+                "Prelude"
+            } else {
+                s.module_name.as_str()
+            }
+        })
+        .collect();
     // Load imported library modules.
     let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
     if ext.values().any(|b| *b) {
@@ -223,25 +509,29 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
         if loaded.iter().any(|l| l.name == m) {
             continue;
         }
-        let (_, src) = BASE_LIBRARY
-            .iter()
-            .find(|(n, _)| *n == m)
-            .ok_or_else(|| format!("unknown module '{m}'"))?;
-        let root = parse_module(src).map_err(|e| format!("in the base library module {m}: {e}"))?;
-        ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
-        queue.extend(imports_of(&root));
-        loaded.push(Loaded {
-            name: m.clone(),
-            stem: m.clone(),
-            root,
-            is_lib: true,
-        });
+        if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
+            let root =
+                parse_module(src).map_err(|e| format!("in the base library module {m}: {e}"))?;
+            ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
+            queue.extend(imports_of(&root));
+            loaded.push(Loaded {
+                name: m.clone(),
+                stem: m.clone(),
+                root,
+                is_lib: true,
+            });
+        } else if external_modules.contains(m.as_str()) {
+            continue;
+        } else {
+            return Err(format!("unknown module '{m}'"));
+        }
     }
-    let order = topo_order(&loaded)?;
+    let order = topo_order(&loaded, &external_modules)?;
     let mut prog = Program {
         fixities: standard_fixities(),
         ..Program::default()
     };
+    inject_external_symbols(&mut prog.ifaces, &options.external_symbols, false);
     for l in &loaded {
         collect_fixities(&l.root, &mut prog.fixities);
     }
@@ -268,6 +558,9 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
                 e
             }
         })?;
+        if l.name == "Prelude" {
+            inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
+        }
         mods.push(Analyzed {
             name: l.name.clone(),
             sym,
@@ -280,7 +573,7 @@ fn analyze_sources(files: &[SourceText]) -> Result<(Program, Vec<Analyzed>), Str
     Ok((prog, mods))
 }
 
-fn topo_order(loaded: &[Loaded]) -> Result<Vec<usize>, String> {
+fn topo_order(loaded: &[Loaded], external_modules: &BTreeSet<&str>) -> Result<Vec<usize>, String> {
     let index: BTreeMap<&str, usize> = loaded
         .iter()
         .enumerate()
@@ -293,6 +586,7 @@ fn topo_order(loaded: &[Loaded]) -> Result<Vec<usize>, String> {
         i: usize,
         loaded: &[Loaded],
         index: &BTreeMap<&str, usize>,
+        external_modules: &BTreeSet<&str>,
         done: &mut BTreeSet<usize>,
         visiting: &mut BTreeSet<usize>,
         out: &mut Vec<usize>,
@@ -304,10 +598,11 @@ fn topo_order(loaded: &[Loaded]) -> Result<Vec<usize>, String> {
             return Err(format!("import cycle through module '{}'", loaded[i].name));
         }
         for m in imports_of(&loaded[i].root) {
-            let j = *index
-                .get(m.as_str())
-                .ok_or_else(|| format!("unknown module '{m}'"))?;
-            visit(j, loaded, index, done, visiting, out)?;
+            if let Some(&j) = index.get(m.as_str()) {
+                visit(j, loaded, index, external_modules, done, visiting, out)?;
+            } else if !external_modules.contains(m.as_str()) {
+                return Err(format!("unknown module '{m}'"));
+            }
         }
         visiting.remove(&i);
         done.insert(i);
@@ -315,7 +610,15 @@ fn topo_order(loaded: &[Loaded]) -> Result<Vec<usize>, String> {
         Ok(())
     }
     for i in 0..loaded.len() {
-        visit(i, loaded, &index, &mut done, &mut visiting, &mut out)?;
+        visit(
+            i,
+            loaded,
+            &index,
+            external_modules,
+            &mut done,
+            &mut visiting,
+            &mut out,
+        )?;
     }
     Ok(out)
 }
@@ -358,10 +661,89 @@ pub fn compile_program<I: ToSourceText>(
     with_compile_stack(|| compile_sources(&sources))
 }
 
+/// Type-checks and lowers Haskell sources with the given subset policy and external
+/// symbol injections, returning both the polymorphic `HaskellInterface` and `FrontendCoreModule`.
+pub fn compile_program_with_options<I: ToSourceText>(
+    files: &[I],
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    let options = options.clone();
+    with_compile_stack(move || compile_sources_with_options(&sources, &options))
+}
+
+fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterface {
+    let Some(iface) = prog.ifaces.get(module_name) else {
+        return HaskellInterface {
+            module_name: module_name.to_owned(),
+            exports: Vec::new(),
+            data_types: Vec::new(),
+        };
+    };
+    let exports = iface
+        .values
+        .iter()
+        .filter_map(|(name, info)| match &info.kind {
+            ValKind::Fn { sym, arity } => Some(HaskellExportSig {
+                name: name.clone(),
+                core_symbol: sym.clone(),
+                arity: *arity,
+                scheme: info.scheme.clone(),
+            }),
+            _ => None,
+        })
+        .collect();
+    let data_types = iface
+        .types
+        .iter()
+        .filter_map(|(name, entity)| match entity {
+            TypeEntity::Data { qual, arity, ctors } => {
+                let constructors = ctors
+                    .iter()
+                    .filter_map(|cname| {
+                        iface.ctors.get(cname).map(|c| HaskellCtorSig {
+                            name: c.name.clone(),
+                            arity: c.arity,
+                            fields: c.fields.clone(),
+                            scheme: c.scheme.clone(),
+                        })
+                    })
+                    .collect();
+                Some(HaskellDataSig {
+                    name: name.clone(),
+                    qualified_name: qual.clone(),
+                    arity: *arity,
+                    constructors,
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    HaskellInterface {
+        module_name: module_name.to_owned(),
+        exports,
+        data_types,
+    }
+}
+
 fn compile_sources(
     files: &[SourceText],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    let (prog, mods) = analyze_sources(files)?;
+    let out = compile_sources_with_options(files, &HaskellCompileOptions::default())?;
+    Ok(vec![out.core])
+}
+
+fn compile_sources_with_options(
+    files: &[SourceText],
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
+    let (prog, mods) = analyze_sources(files, options)?;
+    let entry_name = mods
+        .iter()
+        .find(|m| m.is_entry)
+        .map(|m| m.name.clone())
+        .ok_or_else(|| "no entry Haskell module provided".to_owned())?;
+    let interface = build_haskell_interface(&prog, &entry_name);
     let lms: Vec<crate::lower::LowerModule> = mods
         .iter()
         .map(|m| crate::lower::LowerModule {
@@ -373,5 +755,6 @@ fn compile_sources(
             info: &m.info,
         })
         .collect();
-    Ok(vec![crate::lower::lower_program(&prog, &lms)?])
+    let core = crate::lower::lower_program(&prog, &lms)?;
+    Ok(HaskellCompileOutput { interface, core })
 }
