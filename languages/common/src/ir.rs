@@ -427,7 +427,7 @@ pub fn make_module(
 #[must_use]
 pub fn unescape_string(inner: &str) -> String {
     let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
+    let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' {
             match chars.next() {
@@ -445,10 +445,19 @@ pub fn unescape_string(inner: &str) -> String {
                     }
                 }
                 Some(d) if d.is_ascii_digit() => {
-                    let rest: String = chars.by_ref().take(2).collect();
-                    let full = format!("{d}{rest}");
-                    if let Ok(v) = full.parse::<u8>() {
-                        out.push(v as char);
+                    let mut code = d as u32 - '0' as u32;
+                    for _ in 0..2 {
+                        if let Some(&next) = chars.peek()
+                            && next.is_ascii_digit()
+                        {
+                            chars.next();
+                            code = code * 10 + (next as u32 - '0' as u32);
+                        } else {
+                            break;
+                        }
+                    }
+                    if let Some(ch) = char::from_u32(code) {
+                        out.push(ch);
                     }
                 }
                 Some(other) => out.push(other),
@@ -735,6 +744,15 @@ mod tests {
         );
 
         assert_eq!(unescape_string(r"\2331"), "\u{e9}1");
+        assert_eq!(unescape_string(r"\0"), "\0");
+    }
+
+    #[test]
+    fn adr0121_i1_unescape_string_decimal_unicode() {
+        assert_eq!(unescape_string(r"\969"), "\u{03c9}");
+        assert_eq!(unescape_string(r"\256"), "\u{0100}");
+        assert_eq!(unescape_string(r"\2331"), "\u{e9}1");
+        assert_eq!(unescape_string(r"\65a"), "Aa");
         assert_eq!(unescape_string(r"\0"), "\0");
     }
 }

@@ -465,6 +465,7 @@ struct LoadedProgram {
     external_modules: BTreeSet<String>,
 }
 
+#[allow(clippy::type_complexity)]
 fn load_sources(
     files: &[SourceText],
     options: &HaskellCompileOptions,
@@ -709,6 +710,7 @@ pub fn compile_program_with_options<I: ToSourceText>(
 
 /// Type-checks and lowers Haskell sources using an external CBOR CST `parser` hook
 /// (`(HASKELL_GRAMMAR, source) -> CBOR bytes`), without requiring `libpeghs` (ADR 0119).
+#[allow(clippy::type_complexity)]
 pub fn compile_program_with_parser_and_options<I: ToSourceText>(
     files: &[I],
     options: &HaskellCompileOptions,
