@@ -36,6 +36,7 @@ jobs:
           sh scripts/test-ci-docs-only.sh
           sh scripts/test-ci-budget.sh
           sh scripts/test-official-tests.sh
+          sh scripts/test-popular-libs.sh
       - name: Determine whether Rust build and tests are needed
         id: decide
         shell: bash
@@ -266,6 +267,21 @@ jobs:
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/7b924e0" CARGO_INCREMENTAL=0 \
             cargo +stable build --manifest-path "languages/${{ matrix.lang }}/Cargo.toml"
           sh scripts/run-official-tests.sh --mode smoke --lang "${{ matrix.lang }}" --timeout 60
+      - name: Cache popular libraries
+        id: cache-popular-libs
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
+        uses: actions/cache@v4
+        with:
+          path: languages/${{ matrix.lang }}/.popular-libs
+          key: ${{ runner.os }}-${{ matrix.lang }}-popular-libs-${{ hashFiles(format('languages/{0}/popular-libs.tsv', matrix.lang)) }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.lang }}-popular-libs-
+      - name: Fetch popular libraries (sample)
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
+        run: sh scripts/fetch-popular-libs.sh --mode sample --seed "${{ github.run_id }}" "${{ matrix.lang }}"
+      - name: Run popular libraries (sample)
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
+        run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode sample --seed "${{ github.run_id }}" --timeout 5
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}

@@ -85,7 +85,8 @@ while IFS= read -r path || [ -n "$path" ]; do
     languages/emet/?*)
       need_emet=true
       ;;
-    scripts/fetch-libpeghs.sh | scripts/build-languages.sh | scripts/fetch-lang-tests.sh | scripts/run-official-tests.sh)
+    scripts/fetch-libpeghs.sh | scripts/build-languages.sh | scripts/fetch-lang-tests.sh | scripts/run-official-tests.sh | \
+    scripts/popular-libs-common.sh | scripts/fetch-popular-libs.sh | scripts/run-popular-libs.sh | scripts/test-popular-libs.sh)
       mark_all_languages
       ;;
     */*)
