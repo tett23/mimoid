@@ -5,6 +5,18 @@ edition = "2024"
 
 [workspace]
 
+[features]
+default = ["peghs"]
+peghs = ["mimoid-lang-common/peghs"]
+
 [dependencies]
 mimoid = { path = "../.." }
-mimoid-lang-common = { path = "../common" }
+mimoid-lang-common = { path = "../common", default-features = false }
+
+[[test]]
+name = "adr0118"
+required-features = ["peghs"]
+
+[[test]]
+name = "e2e"
+required-features = ["peghs"]

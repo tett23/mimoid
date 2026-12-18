@@ -8,5 +8,9 @@ license = "MIT"
 publish = false
 build = "build.rs"
 
+[features]
+default = ["peghs"]
+peghs = []
+
 [dependencies]
 mimoid = { path = "../.." }

@@ -1,6 +1,6 @@
 # ADR 0119: `libpeghs` 静的リンクの任意 feature 化と外部 CBOR CST パーサフック
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

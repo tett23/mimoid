@@ -7,12 +7,13 @@
 
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module};
-use crate::lower::{clean_hs_sym, parse_module, parse_module_with_path};
+use crate::lower::{clean_hs_sym, parse_module_with_parser, parse_module_with_path};
 use crate::types::{Assoc, Scheme, standard_fixities};
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -458,18 +459,25 @@ fn inject_external_symbols(
     }
 }
 
-fn analyze_sources(
+struct LoadedProgram {
+    loaded: Vec<Loaded>,
+    ext: BTreeMap<String, bool>,
+    external_modules: BTreeSet<String>,
+}
+
+fn load_sources(
     files: &[SourceText],
     options: &HaskellCompileOptions,
-) -> Result<(Program, Vec<Analyzed>), String> {
+    parse_fn: &mut dyn FnMut(&str, Option<&Path>) -> Result<CstNode, String>,
+) -> Result<LoadedProgram, String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
     for src in files {
         if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
             validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
         }
-        let root = parse_module_with_path(&src.text, Some(&src.path))
-            .map_err(|e| with_source_path(&src.path, &e))?;
+        let root =
+            parse_fn(&src.text, Some(&src.path)).map_err(|e| with_source_path(&src.path, &e))?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
@@ -489,14 +497,14 @@ fn analyze_sources(
             is_lib: false,
         });
     }
-    let external_modules: BTreeSet<&str> = options
+    let external_modules: BTreeSet<String> = options
         .external_symbols
         .iter()
         .map(|s| {
             if s.module_name.is_empty() {
-                "Prelude"
+                "Prelude".to_owned()
             } else {
-                s.module_name.as_str()
+                s.module_name.clone()
             }
         })
         .collect();
@@ -511,7 +519,7 @@ fn analyze_sources(
         }
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
             let root =
-                parse_module(src).map_err(|e| format!("in the base library module {m}: {e}"))?;
+                parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
             queue.extend(imports_of(&root));
             loaded.push(Loaded {
@@ -520,12 +528,36 @@ fn analyze_sources(
                 root,
                 is_lib: true,
             });
-        } else if external_modules.contains(m.as_str()) {
+        } else if external_modules.contains(&m) {
             continue;
         } else {
             return Err(format!("unknown module '{m}'"));
         }
     }
+    Ok(LoadedProgram {
+        loaded,
+        ext,
+        external_modules,
+    })
+}
+
+fn analyze_sources(
+    files: &[SourceText],
+    options: &HaskellCompileOptions,
+) -> Result<(Program, Vec<Analyzed>), String> {
+    let lp = load_sources(files, options, &mut parse_module_with_path)?;
+    analyze_loaded(lp, options)
+}
+
+fn analyze_loaded(
+    lp: LoadedProgram,
+    options: &HaskellCompileOptions,
+) -> Result<(Program, Vec<Analyzed>), String> {
+    let LoadedProgram {
+        loaded,
+        ext,
+        external_modules,
+    } = lp;
     let order = topo_order(&loaded, &external_modules)?;
     let mut prog = Program {
         fixities: standard_fixities(),
@@ -573,7 +605,10 @@ fn analyze_sources(
     Ok((prog, mods))
 }
 
-fn topo_order(loaded: &[Loaded], external_modules: &BTreeSet<&str>) -> Result<Vec<usize>, String> {
+fn topo_order(
+    loaded: &[Loaded],
+    external_modules: &BTreeSet<String>,
+) -> Result<Vec<usize>, String> {
     let index: BTreeMap<&str, usize> = loaded
         .iter()
         .enumerate()
@@ -586,7 +621,7 @@ fn topo_order(loaded: &[Loaded], external_modules: &BTreeSet<&str>) -> Result<Ve
         i: usize,
         loaded: &[Loaded],
         index: &BTreeMap<&str, usize>,
-        external_modules: &BTreeSet<&str>,
+        external_modules: &BTreeSet<String>,
         done: &mut BTreeSet<usize>,
         visiting: &mut BTreeSet<usize>,
         out: &mut Vec<usize>,
@@ -600,7 +635,7 @@ fn topo_order(loaded: &[Loaded], external_modules: &BTreeSet<&str>) -> Result<Ve
         for m in imports_of(&loaded[i].root) {
             if let Some(&j) = index.get(m.as_str()) {
                 visit(j, loaded, index, external_modules, done, visiting, out)?;
-            } else if !external_modules.contains(m.as_str()) {
+            } else if !external_modules.contains(&m) {
                 return Err(format!("unknown module '{m}'"));
             }
         }
@@ -672,6 +707,21 @@ pub fn compile_program_with_options<I: ToSourceText>(
     with_compile_stack(move || compile_sources_with_options(&sources, &options))
 }
 
+/// Type-checks and lowers Haskell sources using an external CBOR CST `parser` hook
+/// (`(HASKELL_GRAMMAR, source) -> CBOR bytes`), without requiring `libpeghs` (ADR 0119).
+pub fn compile_program_with_parser_and_options<I: ToSourceText>(
+    files: &[I],
+    options: &HaskellCompileOptions,
+    parser: &dyn Fn(&str, &str) -> Result<Vec<u8>, String>,
+) -> Result<HaskellCompileOutput, String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    let loaded = load_sources(&sources, options, &mut |text, path| {
+        parse_module_with_parser(text, path, parser)
+    })?;
+    let options = options.clone();
+    with_compile_stack(move || compile_loaded_with_options(loaded, &options))
+}
+
 fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterface {
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
@@ -737,7 +787,15 @@ fn compile_sources_with_options(
     files: &[SourceText],
     options: &HaskellCompileOptions,
 ) -> Result<HaskellCompileOutput, String> {
-    let (prog, mods) = analyze_sources(files, options)?;
+    let lp = load_sources(files, options, &mut parse_module_with_path)?;
+    compile_loaded_with_options(lp, options)
+}
+
+fn compile_loaded_with_options(
+    lp: LoadedProgram,
+    options: &HaskellCompileOptions,
+) -> Result<HaskellCompileOutput, String> {
+    let (prog, mods) = analyze_loaded(lp, options)?;
     let entry_name = mods
         .iter()
         .find(|m| m.is_entry)

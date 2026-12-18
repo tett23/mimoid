@@ -263,6 +263,11 @@ const COMPILE_STACK_BYTES: usize = 512 * 1024 * 1024;
 pub fn with_compile_stack<T: Send>(
     f: impl FnOnce() -> Result<T, String> + Send,
 ) -> Result<T, String> {
+    #[cfg(all(target_arch = "wasm32", not(target_feature = "atomics")))]
+    {
+        f()
+    }
+    #[cfg(not(all(target_arch = "wasm32", not(target_feature = "atomics"))))]
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("mimoid-frontend".to_owned())
