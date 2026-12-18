@@ -910,11 +910,15 @@ fn adr0009_i5_cyclic_letthunk_all_7_targets_and_non_con_error() {
         .expect("read benchmarks/cyclic_ones.json");
 
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => EmitKind::Obj,
+            _ => EmitKind::Auto,
+        };
         let out = compile_ast_json(
             &cyclic_json,
             &CompileOptions {
                 target,
-                emit: EmitKind::Auto,
+                emit,
                 ..CompileOptions::default()
             },
         )

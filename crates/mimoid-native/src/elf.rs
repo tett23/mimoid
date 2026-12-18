@@ -950,6 +950,8 @@ fn build_target_note(os: NativeOsKind) -> Vec<u8> {
         NativeOsKind::LinuxGnu => b"linux-gnu\0\0\0",
         NativeOsKind::LinuxMusl => b"linux-musl\0\0",
         NativeOsKind::Darwin => b"darwin\0\0",
+        NativeOsKind::WindowsGnu => b"windows-gnu\0",
+        NativeOsKind::WindowsMsvc => b"windows-msvc",
     };
     let mut b = Vec::new();
     b.extend_from_slice(&(7u32).to_le_bytes()); // namesz ("MIMOID\0")

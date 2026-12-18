@@ -1,0 +1,32 @@
+name: Nightly Windows verification
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-nightly:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Run full workspace tests on Windows
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: cargo +stable test --workspace --locked --all-targets
+      - name: Run Windows native execution smoke test
+        env:
+          CARGO_INCREMENTAL: '0'
+        run: cargo +stable test --locked --test windows_target_adr0122 adr0122_a4_windows_native_execution_smoke -- --nocapture

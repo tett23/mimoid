@@ -407,9 +407,10 @@ fn compile_core_program_with_profile(
     };
     let simd_width = if effective_opt && opts.enable_simd {
         Some(match opts.target {
-            TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => {
-                mssa::SimdWidth::W256
-            }
+            TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl
+            | TargetTriple::X86_64PcWindowsGnu
+            | TargetTriple::X86_64PcWindowsMsvc => mssa::SimdWidth::W256,
             _ => mssa::SimdWidth::W128,
         })
     } else {
@@ -471,7 +472,9 @@ fn compile_core_program_with_profile(
             TargetTriple::Aarch64AppleDarwin
             | TargetTriple::Aarch64UnknownLinuxGnu
             | TargetTriple::X86_64UnknownLinuxGnu
-            | TargetTriple::X86_64UnknownLinuxMusl => {
+            | TargetTriple::X86_64UnknownLinuxMusl
+            | TargetTriple::X86_64PcWindowsGnu
+            | TargetTriple::X86_64PcWindowsMsvc => {
                 native::emit_native_with_options_profiled(&ssa, opts, &abi, profiling_enabled)
             }
         },

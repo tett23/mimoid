@@ -987,11 +987,15 @@ fn adr0007_i5_all_seven_targets_and_zero_dependencies() {
     let workloads_json = fs::read_to_string(root.join("benchmarks/workloads.json"))
         .expect("read benchmarks/workloads.json");
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => EmitKind::Obj,
+            _ => EmitKind::Auto,
+        };
         let out = compile_ast_json(
             &workloads_json,
             &CompileOptions {
                 target,
-                emit: EmitKind::Auto,
+                emit,
                 ..CompileOptions::default()
             },
         )

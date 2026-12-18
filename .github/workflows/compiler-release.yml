@@ -37,6 +37,9 @@ jobs:
           - runner: macos-15
             host: aarch64-apple-darwin
             peg_hs_platform: aarch64-macos
+          - runner: windows-latest
+            host: x86_64-pc-windows-msvc
+            peg_hs_platform: x86_64-windows
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     env:
@@ -65,8 +68,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libgmp-dev libffi-dev
       - name: Test release checks
+        if: runner.os != 'Windows'
         run: sh scripts/test-release-assets.sh
       - name: Get the fixed parser tools
+        if: runner.os != 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -76,6 +81,7 @@ jobs:
           echo "PEG_RUNTIME_SRC=$parser/peg-runtime-0.1.0.0/src" >> "$GITHUB_ENV"
           echo "PEG_RUNTIME_LICENSE=$parser/peg-runtime-0.1.0.0/LICENSE" >> "$GITHUB_ENV"
       - name: Build Emet and the six embedded frontends
+        if: runner.os != 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
           LIBPEGHS_STATIC: '1'
@@ -84,11 +90,54 @@ jobs:
           sh scripts/build-compiler.sh
           LIBPEGHS_CACHE_DIR="$RUNNER_TEMP/libpeghs" CARGO_TARGET_DIR="$RUNNER_TEMP/frontends" sh scripts/build-languages.sh
       - name: Verify the relocated distribution
+        if: runner.os != 'Windows'
         run: |
           commit=$(git rev-parse HEAD)
           sh scripts/package-compilers.sh "$TAG" "$HOST" "$commit" "$RUNNER_TEMP/out" \
             "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$RUNNER_TEMP/libpeghs"
           sh scripts/test-release-assets.sh "$RUNNER_TEMP/out/mimoid-$TAG-$HOST.tar.gz" "$HOST"
+      - name: Build and package Windows distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CARGO_INCREMENTAL: '0'
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "out"
+          $bundleName = "mimoid-$env:TAG-$env:HOST"
+          $stage = Join-Path $env:RUNNER_TEMP $bundleName
+          $binDir = Join-Path $stage "bin"
+          New-Item -ItemType Directory -Force -Path $outDir, $binDir | Out-Null
+
+          cargo build --locked --release
+          Copy-Item "target/release/mimoid.exe" (Join-Path $binDir "mimoid.exe")
+
+          cargo build --locked --release --target wasm32-wasip1
+          Copy-Item "target/wasm32-wasip1/release/mimoid.wasm" (Join-Path $binDir "mimoid.wasm")
+
+          foreach ($lang in @("haskell", "scala3", "ocaml", "fsharp", "koka", "idris2")) {
+            cargo build --locked --release --manifest-path "languages/$lang/Cargo.toml"
+            $exeName = switch ($lang) {
+              "haskell" { "mimoid-hs.exe" }
+              "scala3"  { "mimoid-scala3.exe" }
+              "ocaml"   { "mimoid-ocaml.exe" }
+              "fsharp"  { "mimoid-fsharp.exe" }
+              "koka"    { "mimoid-koka.exe" }
+              "idris2"  { "mimoid-idris2.exe" }
+            }
+            $built = Join-Path "languages/$lang/target/release" $exeName
+            if (Test-Path $built) {
+              Copy-Item $built (Join-Path $binDir $exeName)
+            }
+          }
+
+          Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
+          (git rev-parse HEAD) | Out-File -Encoding ascii (Join-Path $stage "BUILD-COMMIT")
+
+          $zipPath = Join-Path $outDir "$bundleName.zip"
+          Compress-Archive -Path $stage -DestinationPath $zipPath -Force
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
+          "$hash  $bundleName.zip" | Out-File -Encoding ascii "$zipPath.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compilers-${{ matrix.host }}

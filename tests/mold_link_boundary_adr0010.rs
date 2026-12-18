@@ -141,6 +141,12 @@ fn adr0010_i1_zero_dependencies_and_internal_default_unchanged() {
     fs::write(&json_path, simple_main_json(42)).expect("write temp json");
 
     for target in TargetTriple::all() {
+        if matches!(
+            target,
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc
+        ) {
+            continue;
+        }
         let out_default = temp_file(&format!("i1_default_{}", target.as_str()));
         let out_explicit = temp_file(&format!("i1_internal_{}", target.as_str()));
 

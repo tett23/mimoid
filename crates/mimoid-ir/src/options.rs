@@ -19,12 +19,14 @@ pub enum TargetTriple {
     Aarch64UnknownLinuxGnu,
     X86_64UnknownLinuxGnu,
     X86_64UnknownLinuxMusl,
+    X86_64PcWindowsGnu,
+    X86_64PcWindowsMsvc,
 }
 
 impl TargetTriple {
-    /// All seven Tier-1 targets in canonical order.
+    /// All nine Tier-1 targets in canonical order.
     #[must_use]
-    pub const fn all() -> [Self; 7] {
+    pub const fn all() -> [Self; 9] {
         [
             Self::Wasm32UnknownUnknown,
             Self::Wasm32Wasip1,
@@ -33,6 +35,8 @@ impl TargetTriple {
             Self::Aarch64UnknownLinuxGnu,
             Self::X86_64UnknownLinuxGnu,
             Self::X86_64UnknownLinuxMusl,
+            Self::X86_64PcWindowsGnu,
+            Self::X86_64PcWindowsMsvc,
         ]
     }
 
@@ -46,6 +50,8 @@ impl TargetTriple {
             "aarch64-unknown-linux-gnu" => Ok(Self::Aarch64UnknownLinuxGnu),
             "x86_64-unknown-linux-gnu" => Ok(Self::X86_64UnknownLinuxGnu),
             "x86_64-unknown-linux-musl" => Ok(Self::X86_64UnknownLinuxMusl),
+            "x86_64-pc-windows-gnu" => Ok(Self::X86_64PcWindowsGnu),
+            "x86_64-pc-windows-msvc" => Ok(Self::X86_64PcWindowsMsvc),
             _ => Err(format!("unsupported target triple '{s}'")),
         }
     }
@@ -61,6 +67,8 @@ impl TargetTriple {
             Self::Aarch64UnknownLinuxGnu => "aarch64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxGnu => "x86_64-unknown-linux-gnu",
             Self::X86_64UnknownLinuxMusl => "x86_64-unknown-linux-musl",
+            Self::X86_64PcWindowsGnu => "x86_64-pc-windows-gnu",
+            Self::X86_64PcWindowsMsvc => "x86_64-pc-windows-msvc",
         }
     }
 
@@ -73,6 +81,8 @@ impl TargetTriple {
                 | Self::Aarch64UnknownLinuxGnu
                 | Self::X86_64UnknownLinuxGnu
                 | Self::X86_64UnknownLinuxMusl
+                | Self::X86_64PcWindowsGnu
+                | Self::X86_64PcWindowsMsvc
         )
     }
 
@@ -85,6 +95,7 @@ impl TargetTriple {
             | Self::Aarch64UnknownLinuxGnu
             | Self::X86_64UnknownLinuxGnu
             | Self::X86_64UnknownLinuxMusl => "o",
+            Self::X86_64PcWindowsGnu | Self::X86_64PcWindowsMsvc => "obj",
         }
     }
 }
