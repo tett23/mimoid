@@ -111,6 +111,7 @@ fn make_core_func(
         erased_params: BTreeSet::new(),
         constraints: vec![],
         assumes: vec![],
+        inline_hint: Default::default(),
     }
 }
 
@@ -133,6 +134,7 @@ fn make_fe_func(
         erased_params: BTreeSet::new(),
         constraints: vec![],
         assumes: vec![],
+        inline_hint: Default::default(),
     }
 }
 
