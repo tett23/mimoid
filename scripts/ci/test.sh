@@ -214,3 +214,21 @@ check_needs_build "ADR 0112 I5: languages/emet docs skips root rust build" "fals
 "
 check_needs_languages "ADR 0112 I5: languages/emet docs returns empty languages" "[]" "languages/emet/README.md
 "
+
+# ADR 0133: popular-libs CI filtering
+check_needs_build "ADR 0133: popular-libs.tsv skips root rust build" "false" "languages/haskell/popular-libs.tsv
+"
+check_needs_languages "ADR 0133: popular-libs.tsv selects only haskell" '["haskell"]' "languages/haskell/popular-libs.tsv
+"
+check_needs_build "ADR 0133: fetch-popular-libs.sh skips root rust build" "false" "scripts/fetch-popular-libs.sh
+"
+check_needs_languages "ADR 0133: fetch-popular-libs.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/fetch-popular-libs.sh
+"
+check_needs_build "ADR 0133: run-popular-libs.sh skips root rust build" "false" "scripts/run-popular-libs.sh
+"
+check_needs_languages "ADR 0133: run-popular-libs.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/run-popular-libs.sh
+"
+check_needs_build "ADR 0133: test-popular-libs.sh skips root rust build" "false" "scripts/test-popular-libs.sh
+"
+check_needs_languages "ADR 0133: test-popular-libs.sh selects all language crates" '["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]' "scripts/test-popular-libs.sh
+"

@@ -18,6 +18,8 @@ languages/emet/lib/LICENSE
 languages/emet/lib/.fetched-rev
 languages/emet/lib/target/
 languages/*/.official-tests/
+languages/*/.popular-libs
+languages/*/.popular-libs/
 fuzz/target/
 fuzz/artifacts/
 fuzz/corpus/
