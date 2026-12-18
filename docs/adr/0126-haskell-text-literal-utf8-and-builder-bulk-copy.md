@@ -1,6 +1,6 @@
 # ADR 0126: 静的 UTF-8 Text リテラルと ByteString.Builder の一括コピー最適化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

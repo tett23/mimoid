@@ -1,6 +1,6 @@
 # ADR 0124: Haskell の INLINE プラグマ対応と正格 let による過剰サンク化の解消
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0125: State# 幽霊トークン消去と UnboxedTuples / UnboxedSums の非ボックス化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
