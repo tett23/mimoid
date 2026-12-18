@@ -1,6 +1,6 @@
 # ADR 0121: unescape_string の Unicode 10 進数エスケープ対応と Builder / IO 末尾再帰によるスタック消費削減
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
