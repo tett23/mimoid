@@ -136,14 +136,17 @@ realWorld# = prim'unsafeCoerce ()
 unsafeCoerce# :: a -> b
 unsafeCoerce# = prim'unsafeCoerce
 
+{-# INLINE newArray# #-}
 newArray# :: Int# -> a -> State# s -> (# State# s, MutableArray# s a #)
 newArray# n x s =
   let arr = prim'runIO (prim'arrayNew n x)
    in prim'seq arr (# s, arr #)
 
+{-# INLINE readArray# #-}
 readArray# :: MutableArray# s a -> Int# -> State# s -> (# State# s, a #)
 readArray# arr i s = (# s, prim'arrayGet arr i #)
 
+{-# INLINE writeArray# #-}
 writeArray# :: MutableArray# s a -> Int# -> a -> State# s -> State# s
 writeArray# arr i x s = prim'seq (prim'runIO (prim'arraySet arr i x)) s
 
@@ -160,15 +163,19 @@ copyMutableArray# src soff dst doff len s = go 0# s
            in prim'seq (prim'runIO (prim'arraySet dst (doff +# i) v)) (go (i +# 1#) st)
         else st
 
+{-# INLINE newSmallArray# #-}
 newSmallArray# :: Int# -> a -> State# s -> (# State# s, SmallMutableArray# s a #)
 newSmallArray# = newArray#
 
+{-# INLINE readSmallArray# #-}
 readSmallArray# :: SmallMutableArray# s a -> Int# -> State# s -> (# State# s, a #)
 readSmallArray# = readArray#
 
+{-# INLINE writeSmallArray# #-}
 writeSmallArray# :: SmallMutableArray# s a -> Int# -> a -> State# s -> State# s
 writeSmallArray# = writeArray#
 
+{-# INLINE newByteArray# #-}
 newByteArray# :: Int# -> State# s -> (# State# s, MutableByteArray# s #)
 newByteArray# n s =
   let ba = prim'runIO (prim'bytesNew n)
@@ -193,6 +200,7 @@ copyMutableByteArray# src soff dst doff len s = go 0# s
            in prim'seq b (prim'seq (prim'runIO (prim'bytesSet dst (doff +# i) b)) (go (i +# 1#) st))
         else st
 
+{-# INLINE readWord32Array# #-}
 readWord32Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word32# #)
 readWord32Array# ba i s =
   let base = i *# 4#
@@ -203,6 +211,7 @@ readWord32Array# ba i s =
       w = or# b0 (or# (uncheckedShiftL# b1 8#) (or# (uncheckedShiftL# b2 16#) (uncheckedShiftL# b3 24#)))
    in prim'seq w (# s, wordToWord32# w #)
 
+{-# INLINE writeWord32Array# #-}
 writeWord32Array# :: MutableByteArray# s -> Int# -> Word32# -> State# s -> State# s
 writeWord32Array# ba i w32 s =
   let base = i *# 4#

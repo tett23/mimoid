@@ -1370,26 +1370,28 @@ impl Infer<'_> {
     }
 
     fn unboxed_expr(&mut self, ue: &CstNode) -> R<Ty> {
-        match parse_unboxed_expr(ue)? {
+        let t = match parse_unboxed_expr(ue)? {
             UnboxedKind::Tuple(es) => {
                 let ts = es
                     .into_iter()
                     .map(|e| self.expr(e))
                     .collect::<R<Vec<_>>>()?;
-                Ok(utuple(ts))
+                utuple(ts)
             }
             UnboxedKind::Sum { total, index, expr } => {
                 let t = self.expr(expr)?;
                 let ts = (0..total)
                     .map(|i| if i == index { t.clone() } else { self.fresh() })
                     .collect();
-                Ok(usum(ts))
+                usum(ts)
             }
-        }
+        };
+        self.record_type(ue, &t);
+        Ok(t)
     }
 
     fn unboxed_pat(&mut self, ue: &CstNode) -> R<PatRes> {
-        match parse_unboxed_expr(ue)? {
+        let (t, bs) = match parse_unboxed_expr(ue)? {
             UnboxedKind::Tuple(es) => {
                 let mut ts = Vec::new();
                 let mut bs = Vec::new();
@@ -1398,16 +1400,18 @@ impl Infer<'_> {
                     ts.push(t);
                     bs.extend(b);
                 }
-                Ok((utuple(ts), bs))
+                (utuple(ts), bs)
             }
             UnboxedKind::Sum { total, index, expr } => {
                 let (t, bs) = self.pat_expr(expr)?;
                 let ts = (0..total)
                     .map(|i| if i == index { t.clone() } else { self.fresh() })
                     .collect();
-                Ok((usum(ts), bs))
+                (usum(ts), bs)
             }
-        }
+        };
+        self.record_type(ue, &t);
+        Ok((t, bs))
     }
 
     fn literal(&mut self, lit: &CstNode) -> R<Ty> {
