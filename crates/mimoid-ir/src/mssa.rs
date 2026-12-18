@@ -7778,21 +7778,6 @@ fn perceus_inst_consuming_args(
         }
         SsaInst::DropReuse { src, .. } => vec![*src],
         SsaInst::StoreField { val, .. } => vec![*val],
-        SsaInst::UnOp {
-            op: PrimOp::RefNew,
-            arg,
-            ..
-        } => vec![*arg],
-        SsaInst::BinOp {
-            op: PrimOp::RefSet,
-            rhs,
-            ..
-        } => vec![*rhs],
-        SsaInst::TriOp {
-            op: PrimOp::ArraySet,
-            arg2,
-            ..
-        } => vec![*arg2],
         SsaInst::AllocThunk { closure, .. } => vec![*closure],
         SsaInst::ExcThrow { val } => vec![*val],
         SsaInst::Call { func, args, .. } => {
@@ -7808,6 +7793,21 @@ fn perceus_inst_consuming_args(
         }
         _ => Vec::new(),
     }
+}
+
+/// Cancels adjacent `Dup { src: r }` followed by `Drop { src: r }` pairs in a block.
+fn cancel_adjacent_dup_drop(insts: &mut Vec<SsaInst>) {
+    let mut out = Vec::with_capacity(insts.len());
+    for inst in insts.drain(..) {
+        if let (Some(SsaInst::Dup { src: a }), SsaInst::Drop { src: b }) = (out.last(), &inst)
+            && a == b
+        {
+            out.pop();
+            continue;
+        }
+        out.push(inst);
+    }
+    *insts = out;
 }
 
 fn insert_perceus_rc_in_func(
@@ -7986,6 +7986,7 @@ fn insert_perceus_rc_in_func(
             new_insts.push(inst.clone());
             new_insts.extend(emit_after);
         }
+        cancel_adjacent_dup_drop(&mut new_insts);
 
         let live_before_term: BTreeSet<VReg> = {
             let mut s = live_out[bi].clone();
@@ -8261,34 +8262,76 @@ fn propagate_owned_params(program: &mut SsaProgram) {
                     continue;
                 };
                 let aliases = vreg_aliases(&func.blocks, param_vreg);
-                let mut forwarded_to_owned = false;
+                let mut escapes = false;
                 'blocks: for b in &func.blocks {
                     for inst in &b.insts {
-                        if let SsaInst::Call {
-                            func: callee, args, ..
-                        } = inst
-                            && let Some(cb) = borrowed_map.get(callee.as_str())
-                        {
+                        match inst {
+                            SsaInst::AllocCon { fields, .. }
+                            | SsaInst::MakeClosure {
+                                captures: fields, ..
+                            }
+                            | SsaInst::MakeBounceClosure {
+                                captures: fields, ..
+                            } => {
+                                if fields.iter().any(|f| aliases.contains(f)) {
+                                    escapes = true;
+                                    break 'blocks;
+                                }
+                            }
+                            SsaInst::AllocReuse { token, fields, .. } => {
+                                if aliases.contains(token)
+                                    || fields.iter().any(|f| aliases.contains(f))
+                                {
+                                    escapes = true;
+                                    break 'blocks;
+                                }
+                            }
+                            SsaInst::AllocThunk { closure, .. } => {
+                                if aliases.contains(closure) {
+                                    escapes = true;
+                                    break 'blocks;
+                                }
+                            }
+                            SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
+                                if aliases.contains(val) {
+                                    escapes = true;
+                                    break 'blocks;
+                                }
+                            }
+                            SsaInst::Call {
+                                func: callee, args, ..
+                            } => {
+                                let cb = borrowed_map.get(callee.as_str());
+                                for (ai, a) in args.iter().enumerate() {
+                                    if aliases.contains(a) && cb.is_none_or(|b| !b.contains(&ai)) {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                    match &b.term {
+                        SsaTerm::Return { val } => {
+                            if aliases.contains(val) {
+                                escapes = true;
+                                break 'blocks;
+                            }
+                        }
+                        SsaTerm::TailCall { func: callee, args } => {
+                            let cb = borrowed_map.get(callee.as_str());
                             for (ai, a) in args.iter().enumerate() {
-                                if aliases.contains(a) && !cb.contains(&ai) {
-                                    forwarded_to_owned = true;
+                                if aliases.contains(a) && cb.is_none_or(|b| !b.contains(&ai)) {
+                                    escapes = true;
                                     break 'blocks;
                                 }
                             }
                         }
-                    }
-                    if let SsaTerm::TailCall { func: callee, args } = &b.term
-                        && let Some(cb) = borrowed_map.get(callee.as_str())
-                    {
-                        for (ai, a) in args.iter().enumerate() {
-                            if aliases.contains(a) && !cb.contains(&ai) {
-                                forwarded_to_owned = true;
-                                break 'blocks;
-                            }
-                        }
+                        _ => {}
                     }
                 }
-                if forwarded_to_owned {
+                if escapes {
                     to_remove.push(pi);
                 }
             }
