@@ -38,16 +38,19 @@ use mimoid_lang_common::ir::{
     int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, prim,
     rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
 };
-use mimoid_lang_common::peghs::{CstNode, PeghsGrammar};
+use mimoid_lang_common::peghs::CstNode;
+#[cfg(feature = "peghs")]
+use mimoid_lang_common::peghs::PeghsGrammar;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+#[cfg(feature = "peghs")]
 use std::sync::OnceLock;
 
 type E = FrontendExpr;
 type R<T> = Result<T, String>;
 
-const HASKELL_GRAMMAR: &str = include_str!("../grammar/Haskell.hpeg");
-const HASKELL_TRIVIA: &[&str] = &["Ws", "Comment"];
+pub const HASKELL_GRAMMAR: &str = include_str!("../grammar/Haskell.hpeg");
+pub const HASKELL_TRIVIA: &[&str] = &["Ws", "Comment"];
 
 const TAG_NIL: u32 = 100;
 const TAG_CONS: u32 = 101;
@@ -55,6 +58,7 @@ const NIL: &str = "Nil";
 const CONS: &str = "Cons";
 const ERROR_CALL: &str = "Control.Exception.ErrorCall";
 
+#[cfg(feature = "peghs")]
 fn grammar() -> Result<&'static PeghsGrammar, String> {
     static GRAMMAR: OnceLock<PeghsGrammar> = OnceLock::new();
     if let Some(g) = GRAMMAR.get() {
@@ -67,21 +71,52 @@ fn grammar() -> Result<&'static PeghsGrammar, String> {
         .ok_or_else(|| "failed to cache Haskell grammar".to_owned())
 }
 
+#[cfg(not(feature = "peghs"))]
+fn peghs_disabled_err() -> String {
+    "libpeghs support is disabled (enable the `peghs` feature or use `compile_program_with_parser_and_options`)".to_owned()
+}
+
 pub fn dump_cst(source: &str) -> Result<String, String> {
-    let preprocessed = crate::cpp::preprocess(source, None)?;
-    let out = grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?;
-    Ok(out.cst.debug_tree(8))
+    dump_cst_with_path(source, None)
 }
 
 pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, String> {
-    let preprocessed = crate::cpp::preprocess(source, path)?;
-    let out = grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?;
-    Ok(out.cst.debug_tree(8))
+    #[cfg(feature = "peghs")]
+    {
+        let preprocessed = crate::cpp::preprocess(source, path)?;
+        let out = grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?;
+        Ok(out.cst.debug_tree(8))
+    }
+    #[cfg(not(feature = "peghs"))]
+    {
+        let _ = (source, path);
+        Err(peghs_disabled_err())
+    }
 }
 
 pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNode, String> {
+    #[cfg(feature = "peghs")]
+    {
+        let preprocessed = crate::cpp::preprocess(source, path)?;
+        Ok(grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?.cst)
+    }
+    #[cfg(not(feature = "peghs"))]
+    {
+        let _ = (source, path);
+        Err(peghs_disabled_err())
+    }
+}
+
+/// Preprocess `source` and parse it into a [`CstNode`] via an external parser returning
+/// `peg-hs` CBOR CST bytes (ADR 0119).
+pub fn parse_module_with_parser(
+    source: &str,
+    path: Option<&Path>,
+    parser: &dyn Fn(&str, &str) -> Result<Vec<u8>, String>,
+) -> Result<CstNode, String> {
     let preprocessed = crate::cpp::preprocess(source, path)?;
-    Ok(grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?.cst)
+    let cbor = parser(HASKELL_GRAMMAR, &preprocessed)?;
+    mimoid_lang_common::peghs::decode_cbor_cst(&cbor, HASKELL_TRIVIA)
 }
 
 pub fn parse_module(source: &str) -> Result<CstNode, String> {

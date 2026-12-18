@@ -2,18 +2,27 @@
 //! using `mimoid::json` with zero external Rust crate dependencies.
 
 use mimoid::json::{JsonValue, parse_json};
+#[cfg(feature = "peghs")]
 use std::ffi::CStr;
+#[cfg(feature = "peghs")]
 use std::os::raw::{c_char, c_int};
+#[cfg(feature = "peghs")]
 use std::ptr;
 
+#[cfg(feature = "peghs")]
 const PEGHS_JSON: c_int = 0;
+#[cfg(feature = "peghs")]
 const PEGHS_JSON_CST: c_int = 2;
+#[cfg(feature = "peghs")]
+const PEGHS_CBOR_CST: c_int = 3;
 
+#[cfg(feature = "peghs")]
 #[repr(C)]
 struct PeghsGrammarRaw {
     _private: [u8; 0],
 }
 
+#[cfg(feature = "peghs")]
 unsafe extern "C" {
     fn peghs_grammar_load(
         request: *const u8,
@@ -69,13 +78,17 @@ pub struct CstOutput {
 }
 
 /// Compiled `libpeghs` grammar handle. Thread-safe for concurrent `parse` calls.
+#[cfg(feature = "peghs")]
 pub struct PeghsGrammar {
     raw: *mut PeghsGrammarRaw,
 }
 
+#[cfg(feature = "peghs")]
 unsafe impl Send for PeghsGrammar {}
+#[cfg(feature = "peghs")]
 unsafe impl Sync for PeghsGrammar {}
 
+#[cfg(feature = "peghs")]
 impl Drop for PeghsGrammar {
     fn drop(&mut self) {
         if !self.raw.is_null() {
@@ -86,6 +99,7 @@ impl Drop for PeghsGrammar {
 }
 
 /// Return the version string reported by `libpeghs`.
+#[cfg(feature = "peghs")]
 #[must_use]
 pub fn libpeghs_version() -> String {
     let p = unsafe { peghs_version() };
@@ -116,6 +130,7 @@ fn json_escape(s: &str) -> String {
     out
 }
 
+#[cfg(feature = "peghs")]
 impl PeghsGrammar {
     /// Compile an `.hpeg` grammar source string into an in-process `libpeghs` grammar.
     pub fn load(grammar_src: &str, entry: Option<&str>) -> Result<Self, String> {
@@ -165,7 +180,21 @@ impl PeghsGrammar {
         self.parse_with_format(input, PEGHS_JSON)
     }
 
+    /// Parse raw UTF-8 (or check non-UTF-8 rejection) bytes into raw CBOR CST bytes and exit code.
+    pub fn parse_raw_cbor_cst_bytes(&self, input: &[u8]) -> Result<(i32, Vec<u8>), String> {
+        self.parse_with_format_bytes(input, PEGHS_CBOR_CST)
+    }
+
     fn parse_with_format(&self, input: &[u8], format: c_int) -> Result<(i32, String), String> {
+        let (rc, bytes) = self.parse_with_format_bytes(input, format)?;
+        Ok((rc, String::from_utf8_lossy(&bytes).into_owned()))
+    }
+
+    fn parse_with_format_bytes(
+        &self,
+        input: &[u8],
+        format: c_int,
+    ) -> Result<(i32, Vec<u8>), String> {
         let mut out_ptr: *mut u8 = ptr::null_mut();
         let mut out_len: usize = 0;
         let rc = unsafe {
@@ -181,10 +210,9 @@ impl PeghsGrammar {
         if rc < 0 || out_ptr.is_null() {
             return Err(format!("peghs_parse internal error (rc={rc})"));
         }
-        let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) };
-        let json_str = String::from_utf8_lossy(bytes).into_owned();
+        let bytes = unsafe { std::slice::from_raw_parts(out_ptr, out_len) }.to_vec();
         unsafe { peghs_free(out_ptr) };
-        Ok((rc, json_str))
+        Ok((rc, bytes))
     }
 
     /// Parse source code with `trivia` token kinds stripped recursively from child lists.
@@ -257,6 +285,506 @@ pub fn read_cst_json(json: &str, trivia_kinds: &[&str]) -> Result<CstJson, Strin
         return Err(format!("trailing characters at byte {}", sc.i));
     }
     Ok(CstJson { cst, errors })
+}
+
+/// Decode a `peg-hs` CBOR CST document (`{"cst": ..., "ast": ..., "errors": [...]}`)
+/// without recursion (ADR 0059, ADR 0119). Child tokens of a `trivia_kinds` kind, and
+/// empty child rules of such a kind, are dropped.
+pub fn read_cst_cbor(cbor: &[u8], trivia_kinds: &[&str]) -> Result<CstJson, String> {
+    let mut sc = CborScanner { b: cbor, i: 0 };
+    let mut cst = None;
+    let mut errors = Vec::new();
+    sc.map_fields(|sc, key| {
+        match key {
+            "cst" => {
+                cst = if sc.eat_null() {
+                    None
+                } else {
+                    Some(read_cbor_cst_node(sc, trivia_kinds)?)
+                };
+            }
+            "ast" => sc.skip_value()?,
+            "errors" => match sc.read_json_value()? {
+                JsonValue::Array(xs) => errors = xs,
+                other => {
+                    drop_json_iteratively(other);
+                    return Err("'errors' is not an array".to_owned());
+                }
+            },
+            other => return Err(format!("unexpected key '{other}' at byte {}", sc.i)),
+        }
+        Ok(())
+    })?;
+    if sc.i != cbor.len() {
+        return Err(format!("trailing bytes at byte {}", sc.i));
+    }
+    Ok(CstJson { cst, errors })
+}
+
+/// Decode a `peg-hs` CBOR CST payload into a [`CstNode`] with trivia stripped (ADR 0119).
+/// Rejects syntax errors (`errors` non-empty) and missing/`null` `cst` trees.
+pub fn decode_cbor_cst(cbor: &[u8], trivia_kinds: &[&str]) -> Result<CstNode, String> {
+    let CstJson { cst, errors } =
+        read_cst_cbor(cbor, trivia_kinds).map_err(|e| format!("CST CBOR decode error: {e}"))?;
+    if !errors.is_empty() {
+        return Err(format!(
+            "syntax error: {}",
+            format_json_compact(&JsonValue::Array(errors))
+        ));
+    }
+    cst.ok_or_else(|| "missing 'cst' field in CBOR CST output".to_owned())
+}
+
+struct CborNodeFrame {
+    builder: NodeBuilder,
+    remaining_fields: usize,
+    remaining_children: usize,
+}
+
+fn read_cbor_cst_node(sc: &mut CborScanner<'_>, trivia_kinds: &[&str]) -> Result<CstNode, String> {
+    let mut parents: Vec<CborNodeFrame> = Vec::new();
+    let mut remaining_fields = sc.map_len()?;
+    let mut cur = NodeBuilder::default();
+    loop {
+        while remaining_fields == 0 {
+            let node = cur.finish()?;
+            let Some(mut parent) = parents.pop() else {
+                return Ok(node);
+            };
+            parent.builder.push_child(node, trivia_kinds);
+            parent.remaining_children -= 1;
+            if parent.remaining_children > 0 {
+                parents.push(parent);
+                remaining_fields = sc.map_len()?;
+                cur = NodeBuilder::default();
+            } else {
+                cur = parent.builder;
+                remaining_fields = parent.remaining_fields;
+            }
+        }
+
+        remaining_fields -= 1;
+        let key = sc.string()?;
+        match key.as_str() {
+            "type" => cur.ty = Some(sc.string()?),
+            "kind" => cur.kind = sc.opt_string()?.unwrap_or_default(),
+            "label" => cur.label = sc.opt_string()?,
+            "text" => cur.text = sc.opt_string()?.unwrap_or_default(),
+            "range" => cur.span = read_cbor_range(sc)?,
+            "children" => {
+                let child_count = sc.array_len()?;
+                if child_count > 0 {
+                    parents.push(CborNodeFrame {
+                        builder: std::mem::take(&mut cur),
+                        remaining_fields,
+                        remaining_children: child_count,
+                    });
+                    remaining_fields = sc.map_len()?;
+                }
+            }
+            other => {
+                return Err(format!(
+                    "unexpected CST node key '{other}' at byte {}",
+                    sc.i
+                ));
+            }
+        }
+    }
+}
+
+fn read_cbor_range(sc: &mut CborScanner<'_>) -> Result<Span, String> {
+    let mut span = Span::default();
+    sc.map_fields(|sc, key| {
+        match key {
+            "start" => span.start = read_cbor_pos(sc)?,
+            "end" => span.end = read_cbor_pos(sc)?,
+            other => return Err(format!("unexpected range key '{other}'")),
+        }
+        Ok(())
+    })?;
+    Ok(span)
+}
+
+fn read_cbor_pos(sc: &mut CborScanner<'_>) -> Result<Pos, String> {
+    let mut pos = Pos::default();
+    sc.map_fields(|sc, key| {
+        let n = sc.usize_int()?;
+        match key {
+            "offset" => pos.offset = n,
+            "line" => pos.line = n,
+            "column" => pos.column = n,
+            other => return Err(format!("unexpected position key '{other}'")),
+        }
+        Ok(())
+    })?;
+    Ok(pos)
+}
+
+enum CborJsonFrame {
+    Array {
+        items: Vec<JsonValue>,
+        remaining: usize,
+    },
+    Object {
+        fields: Vec<(String, JsonValue)>,
+        key: Option<String>,
+        remaining: usize,
+    },
+}
+
+fn drop_json_iteratively(value: JsonValue) {
+    let mut stack = vec![value];
+    while let Some(v) = stack.pop() {
+        match v {
+            JsonValue::Array(xs) => stack.extend(xs),
+            JsonValue::Object(fs) => {
+                for (_, val) in fs {
+                    stack.push(val);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+struct CborScanner<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+
+impl CborScanner<'_> {
+    fn remaining(&self) -> usize {
+        self.b.len() - self.i
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.b.get(self.i).copied()
+    }
+
+    fn byte(&mut self) -> Result<u8, String> {
+        let b = self
+            .peek()
+            .ok_or_else(|| format!("unexpected end of CBOR input at byte {}", self.i))?;
+        self.i += 1;
+        Ok(b)
+    }
+
+    fn skip_exact(&mut self, n: usize) -> Result<(), String> {
+        if n > self.remaining() {
+            return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+        }
+        self.i += n;
+        Ok(())
+    }
+
+    fn eat_null(&mut self) -> bool {
+        if self.peek() == Some(0xf6) {
+            self.i += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn uint_arg(&mut self, info: u8) -> Result<u64, String> {
+        match info {
+            0..=23 => Ok(u64::from(info)),
+            24 => Ok(u64::from(self.byte()?)),
+            25 => {
+                if self.remaining() < 2 {
+                    return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                }
+                let val = u16::from_be_bytes([self.b[self.i], self.b[self.i + 1]]);
+                self.i += 2;
+                Ok(u64::from(val))
+            }
+            26 => {
+                if self.remaining() < 4 {
+                    return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                }
+                let val = u32::from_be_bytes([
+                    self.b[self.i],
+                    self.b[self.i + 1],
+                    self.b[self.i + 2],
+                    self.b[self.i + 3],
+                ]);
+                self.i += 4;
+                Ok(u64::from(val))
+            }
+            27 => {
+                if self.remaining() < 8 {
+                    return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                }
+                let val = u64::from_be_bytes([
+                    self.b[self.i],
+                    self.b[self.i + 1],
+                    self.b[self.i + 2],
+                    self.b[self.i + 3],
+                    self.b[self.i + 4],
+                    self.b[self.i + 5],
+                    self.b[self.i + 6],
+                    self.b[self.i + 7],
+                ]);
+                self.i += 8;
+                Ok(val)
+            }
+            _ => Err(format!(
+                "unsupported CBOR additional info {info} at byte {}",
+                self.i - 1
+            )),
+        }
+    }
+
+    fn map_len(&mut self) -> Result<usize, String> {
+        let start = self.i;
+        let head = self.byte()?;
+        if head >> 5 != 5 {
+            return Err(format!("expected CBOR map at byte {start}"));
+        }
+        let len = usize::try_from(self.uint_arg(head & 0x1f)?)
+            .map_err(|_| format!("CBOR map length overflow at byte {start}"))?;
+        if len.saturating_mul(2) > self.remaining() {
+            return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+        }
+        Ok(len)
+    }
+
+    fn array_len(&mut self) -> Result<usize, String> {
+        let start = self.i;
+        let head = self.byte()?;
+        if head >> 5 != 4 {
+            return Err(format!("expected CBOR array at byte {start}"));
+        }
+        let len = usize::try_from(self.uint_arg(head & 0x1f)?)
+            .map_err(|_| format!("CBOR array length overflow at byte {start}"))?;
+        if len > self.remaining() {
+            return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+        }
+        Ok(len)
+    }
+
+    fn map_fields(
+        &mut self,
+        mut field: impl FnMut(&mut Self, &str) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let len = self.map_len()?;
+        for _ in 0..len {
+            let key = self.string()?;
+            field(self, &key)?;
+        }
+        Ok(())
+    }
+
+    fn usize_int(&mut self) -> Result<usize, String> {
+        let start = self.i;
+        let head = self.byte()?;
+        if head >> 5 != 0 {
+            return Err(format!(
+                "expected non-negative CBOR integer at byte {start}"
+            ));
+        }
+        let v = self.uint_arg(head & 0x1f)?;
+        usize::try_from(v).map_err(|_| format!("integer overflow at byte {start}"))
+    }
+
+    fn string(&mut self) -> Result<String, String> {
+        let start = self.i;
+        let head = self.byte()?;
+        if head >> 5 != 3 {
+            return Err(format!("expected CBOR text string at byte {start}"));
+        }
+        let len = usize::try_from(self.uint_arg(head & 0x1f)?)
+            .map_err(|_| format!("CBOR string length overflow at byte {start}"))?;
+        if len > self.remaining() {
+            return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+        }
+        let body_start = self.i;
+        let slice = &self.b[body_start..body_start + len];
+        self.i += len;
+        std::str::from_utf8(slice)
+            .map(ToOwned::to_owned)
+            .map_err(|_| format!("invalid UTF-8 in CBOR text at byte {body_start}"))
+    }
+
+    fn opt_string(&mut self) -> Result<Option<String>, String> {
+        if self.eat_null() {
+            Ok(None)
+        } else {
+            self.string().map(Some)
+        }
+    }
+
+    fn skip_value(&mut self) -> Result<(), String> {
+        let mut remaining: Vec<usize> = vec![1];
+        while let Some(top) = remaining.last_mut() {
+            if *top == 0 {
+                remaining.pop();
+                continue;
+            }
+            *top -= 1;
+            let start = self.i;
+            let head = self.byte()?;
+            let major = head >> 5;
+            let info = head & 0x1f;
+            match major {
+                0 | 1 => {
+                    self.uint_arg(info)?;
+                }
+                2 | 3 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR length overflow at byte {start}"))?;
+                    self.skip_exact(len)?;
+                }
+                4 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR length overflow at byte {start}"))?;
+                    if len > self.remaining() {
+                        return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                    }
+                    if len > 0 {
+                        remaining.push(len);
+                    }
+                }
+                5 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR length overflow at byte {start}"))?;
+                    if len.saturating_mul(2) > self.remaining() {
+                        return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                    }
+                    if len > 0 {
+                        remaining.push(len * 2);
+                    }
+                }
+                6 => {
+                    self.uint_arg(info)?;
+                    remaining.push(1);
+                }
+                7 => match info {
+                    20..=22 => {}
+                    24 => {
+                        self.byte()?;
+                    }
+                    25 => self.skip_exact(2)?,
+                    26 => self.skip_exact(4)?,
+                    27 => self.skip_exact(8)?,
+                    _ => {
+                        return Err(format!(
+                            "unsupported CBOR simple value (0x{head:02x}) at byte {start}"
+                        ));
+                    }
+                },
+                _ => unreachable!(),
+            }
+        }
+        Ok(())
+    }
+
+    fn read_json_value(&mut self) -> Result<JsonValue, String> {
+        let mut stack: Vec<CborJsonFrame> = Vec::new();
+        loop {
+            let start = self.i;
+            let head = self.byte()?;
+            let major = head >> 5;
+            let info = head & 0x1f;
+            let mut val = match major {
+                0 => JsonValue::Num(self.uint_arg(info)?.to_string()),
+                1 => {
+                    let mag = i128::from(self.uint_arg(info)?);
+                    JsonValue::Num((-1 - mag).to_string())
+                }
+                3 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR string length overflow at byte {start}"))?;
+                    if len > self.remaining() {
+                        return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                    }
+                    let body_start = self.i;
+                    let slice = &self.b[body_start..body_start + len];
+                    self.i += len;
+                    let s = std::str::from_utf8(slice)
+                        .map(ToOwned::to_owned)
+                        .map_err(|_| format!("invalid UTF-8 in CBOR text at byte {body_start}"))?;
+                    JsonValue::Str(s)
+                }
+                4 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR array length overflow at byte {start}"))?;
+                    if len > self.remaining() {
+                        return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                    }
+                    if len > 0 {
+                        stack.push(CborJsonFrame::Array {
+                            items: Vec::with_capacity(len),
+                            remaining: len,
+                        });
+                        continue;
+                    }
+                    JsonValue::Array(Vec::new())
+                }
+                5 => {
+                    let len = usize::try_from(self.uint_arg(info)?)
+                        .map_err(|_| format!("CBOR map length overflow at byte {start}"))?;
+                    if len.saturating_mul(2) > self.remaining() {
+                        return Err(format!("unexpected end of CBOR input at byte {}", self.i));
+                    }
+                    if len > 0 {
+                        let first_key = self.string()?;
+                        stack.push(CborJsonFrame::Object {
+                            fields: Vec::with_capacity(len),
+                            key: Some(first_key),
+                            remaining: len,
+                        });
+                        continue;
+                    }
+                    JsonValue::Object(Vec::new())
+                }
+                7 if head == 0xf4 => JsonValue::Bool(false),
+                7 if head == 0xf5 => JsonValue::Bool(true),
+                7 if head == 0xf6 => JsonValue::Null,
+                _ => {
+                    return Err(format!(
+                        "unsupported CBOR item (0x{head:02x}) at byte {start}"
+                    ));
+                }
+            };
+
+            loop {
+                match stack.last_mut() {
+                    None => return Ok(val),
+                    Some(CborJsonFrame::Array { items, remaining }) => {
+                        items.push(val);
+                        *remaining -= 1;
+                        if *remaining == 0 {
+                            let Some(CborJsonFrame::Array { items, .. }) = stack.pop() else {
+                                unreachable!();
+                            };
+                            val = JsonValue::Array(items);
+                        } else {
+                            break;
+                        }
+                    }
+                    Some(CborJsonFrame::Object {
+                        fields,
+                        key,
+                        remaining,
+                    }) => {
+                        let k = key.take().unwrap();
+                        fields.push((k, val));
+                        *remaining -= 1;
+                        if *remaining == 0 {
+                            let Some(CborJsonFrame::Object { fields, .. }) = stack.pop() else {
+                                unreachable!();
+                            };
+                            val = JsonValue::Object(fields);
+                        } else {
+                            *key = Some(self.string()?);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// A CST node whose object is still being read.

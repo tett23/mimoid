@@ -1,5 +1,7 @@
+#[cfg(feature = "peghs")]
 use mimoid_lang_common::peghs::{PeghsGrammar, libpeghs_version};
 
+#[cfg(feature = "peghs")]
 #[test]
 fn libpeghs_loads_and_parses_simple_grammar() {
     let Err(bad) = PeghsGrammar::load("bad syntax ???", None) else {
@@ -34,6 +36,7 @@ fn libpeghs_loads_and_parses_simple_grammar() {
     assert_eq!(rc, 2, "invalid UTF-8 must return rc=2, got json={json}");
 }
 
+#[cfg(feature = "peghs")]
 #[test]
 fn adr0086_i2_parse_cst_uses_cst_mode_and_rejects_empty_input() {
     let grammar = PeghsGrammar::load(

@@ -1,5 +1,7 @@
 include!("../common/link.rs");
 
 fn main() {
-    emit_libpeghs_link_flags();
+    if std::env::var_os("CARGO_FEATURE_PEGHS").is_some() {
+        emit_libpeghs_link_flags();
+    }
 }
