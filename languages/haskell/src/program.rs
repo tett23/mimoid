@@ -9,7 +9,7 @@ use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module};
 use crate::lower::{clean_hs_sym, parse_module_with_parser, parse_module_with_path};
 use crate::types::{Assoc, Scheme, standard_fixities};
-use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
@@ -223,6 +223,7 @@ struct Loaded {
     stem: String,
     root: CstNode,
     is_lib: bool,
+    inline_hints: BTreeMap<String, InlineHint>,
 }
 
 fn module_name(root: &CstNode) -> String {
@@ -239,6 +240,115 @@ fn has_pragma(src: &str, ext: &str) -> bool {
         .any(|l| l.contains("LANGUAGE") && l.contains(ext))
 }
 
+/// Collects `{-# INLINE ... #-}`, `{-# INLINABLE ... #-}`, and `{-# NOINLINE ... #-}` pragmas
+/// from a Haskell source file, mapping each identifier to its `InlineHint`.
+pub fn collect_inline_pragmas(source: &str) -> BTreeMap<String, InlineHint> {
+    let mut hints = BTreeMap::new();
+    let bytes = source.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        if i + 1 < len && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < len && bytes[i] == b'{' && bytes[i + 1] == b'-' {
+            if i + 2 < len && bytes[i + 2] == b'#' {
+                let pragma_start = i + 3;
+                if let Some(rel_end) = source[pragma_start..].find("#-}") {
+                    let pragma = source[pragma_start..pragma_start + rel_end].trim();
+                    parse_inline_pragma_body(pragma, &mut hints);
+                    i = pragma_start + rel_end + 3;
+                    continue;
+                }
+            }
+            let mut depth = 1usize;
+            i += 2;
+            while i + 1 < len && depth > 0 {
+                if bytes[i] == b'{' && bytes[i + 1] == b'-' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'-' && bytes[i + 1] == b'}' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth > 0 {
+                i = len;
+            }
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    hints
+}
+
+fn parse_inline_pragma_body(pragma: &str, hints: &mut BTreeMap<String, InlineHint>) {
+    let mut parts = pragma.splitn(2, char::is_whitespace);
+    let Some(kw) = parts.next() else {
+        return;
+    };
+    let hint = if kw.eq_ignore_ascii_case("INLINE") {
+        InlineHint::Always
+    } else if kw.eq_ignore_ascii_case("INLINABLE") || kw.eq_ignore_ascii_case("INLINEABLE") {
+        InlineHint::Inlinable
+    } else if kw.eq_ignore_ascii_case("NOINLINE") || kw.eq_ignore_ascii_case("NOTINLINE") {
+        InlineHint::Never
+    } else {
+        return;
+    };
+    let mut rest = parts.next().unwrap_or("").trim();
+    if rest.len() >= 7
+        && rest[..7].eq_ignore_ascii_case("CONLIKE")
+        && rest[7..]
+            .chars()
+            .next()
+            .is_none_or(|c| c.is_whitespace() || c == '[')
+    {
+        rest = rest[7..].trim();
+    }
+    if rest.starts_with('[')
+        && let Some(end_bracket) = rest.find(']')
+    {
+        rest = rest[end_bracket + 1..].trim();
+    }
+    for token in rest.split(|c: char| c.is_whitespace() || c == ',') {
+        let ident = token.trim();
+        if ident.is_empty() {
+            continue;
+        }
+        let ident = ident
+            .strip_prefix('(')
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or(ident)
+            .trim();
+        if !ident.is_empty() {
+            hints.insert(ident.to_owned(), hint);
+        }
+    }
+}
+
 /// A module after type inference: the CST with its derived instances, and what
 /// inference recorded on it.
 pub struct Analyzed {
@@ -248,6 +358,7 @@ pub struct Analyzed {
     pub is_entry: bool,
     pub root: CstNode,
     pub info: TypeInfo,
+    pub inline_hints: BTreeMap<String, InlineHint>,
 }
 
 /// Type-checks the user sources with the base library modules they import, in import
@@ -493,11 +604,13 @@ fn load_sources(
             return Err(format!("module '{name}' is given twice"));
         }
         ext.insert(name.clone(), has_pragma(&src.text, "OverloadedStrings"));
+        let inline_hints = collect_inline_pragmas(&src.text);
         loaded.push(Loaded {
             name,
             stem,
             root,
             is_lib: false,
+            inline_hints,
         });
     }
     let external_modules: BTreeSet<String> = options
@@ -524,12 +637,14 @@ fn load_sources(
             let root =
                 parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
+            let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root));
             loaded.push(Loaded {
                 name: m.clone(),
                 stem: m.clone(),
                 root,
                 is_lib: true,
+                inline_hints,
             });
         } else if external_modules.contains(&m) {
             continue;
@@ -603,6 +718,7 @@ fn analyze_loaded(
             is_entry: i == 0,
             root,
             info: ti,
+            inline_hints: l.inline_hints.clone(),
         });
     }
     Ok((prog, mods))
@@ -841,6 +957,7 @@ fn compile_loaded_with_options_and_exports(
             is_entry: m.is_entry,
             root: &m.root,
             info: &m.info,
+            inline_hints: &m.inline_hints,
         })
         .collect();
     let core = crate::lower::lower_program_with_exports(&prog, &lms, exports)?;

@@ -122,6 +122,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
                     ctor_name: "_Tuple2".to_owned(),
@@ -144,6 +145,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Var("b".to_owned()),
             },
             FrontendFunc {
@@ -166,6 +168,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Ge,
@@ -221,6 +224,7 @@ fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "n".to_owned(),
                     value: Box::new(FrontendExpr::Prim {

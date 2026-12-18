@@ -62,6 +62,7 @@ fn simple_frontend_module() -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
@@ -1227,6 +1228,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
@@ -1242,6 +1244,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Sub,
                     args: vec![
@@ -1274,6 +1277,7 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
@@ -1443,6 +1447,7 @@ console.log('LIB_OK');
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Le,
@@ -1484,6 +1489,7 @@ console.log('LIB_OK');
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::RefGet,
                     args: vec![FrontendExpr::Prim {

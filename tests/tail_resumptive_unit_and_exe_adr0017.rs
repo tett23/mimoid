@@ -41,6 +41,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }

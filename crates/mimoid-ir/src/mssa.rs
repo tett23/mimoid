@@ -1510,6 +1510,7 @@ fn outline_blackhole_closure(
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: crate::frontend_ir::InlineHint::None,
         purity: crate::mcore::infer_expr_purity(value),
         body: value.clone(),
     });

@@ -28,6 +28,7 @@ fn choose_module() -> FrontendCoreModule {
             erased_params: Default::default(),
             unique_params: std::collections::BTreeSet::new(),
             assumes: vec![],
+            inline_hint: Default::default(),
             body: prim(
                 PrimOp::Add,
                 vec![

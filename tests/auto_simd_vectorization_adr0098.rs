@@ -108,6 +108,7 @@ fn fn_def(
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }

@@ -128,6 +128,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }
@@ -260,6 +261,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::If {
                         cond: Box::new(prim(PrimOp::Gt, vec![var("flag"), int(0)])),
@@ -292,6 +294,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Handle {
                     body: Box::new(let_in(
                         "x",
@@ -337,6 +340,7 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: prim(
                     PrimOp::Add,
                     vec![

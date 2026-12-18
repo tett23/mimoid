@@ -159,6 +159,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
             CoreFunc {
                 name: "make_pair".to_owned(),
@@ -176,6 +177,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
             CoreFunc {
                 name: "branch_unused_pair".to_owned(),
@@ -211,6 +213,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
             CoreFunc {
                 name: "clo_fn".to_owned(),
@@ -227,6 +230,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
             CoreFunc {
                 name: "closure_and_apply".to_owned(),
@@ -252,6 +256,7 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
         ],
     };
@@ -321,6 +326,7 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
             CoreFunc {
                 name: "reused_pair".to_owned(),
@@ -359,6 +365,7 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
             },
         ],
     };
@@ -437,6 +444,7 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::CallClosure {
                     closure: Box::new(FrontendExpr::Var("f".to_owned())),
                     args: vec![FrontendExpr::Var("x".to_owned())],
@@ -453,6 +461,7 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Var("z".to_owned()),
             },
             FrontendFunc {
@@ -465,6 +474,7 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("p".to_owned())),
                     alts: vec![FrontendAlt {
@@ -498,6 +508,7 @@ fn build_closure_and_trampoline_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "p".to_owned(),
                     purity: None,
@@ -686,6 +697,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::If {
                     cond: Box::new(FrontendExpr::Prim {
                         op: FPrimOp::Le,
@@ -729,6 +741,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Case {
                     scrutinee: Box::new(FrontendExpr::Var("xs".to_owned())),
                     alts: vec![
@@ -773,6 +786,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: FPrimOp::Add,
                     args: vec![
@@ -791,6 +805,7 @@ fn build_end_to_end_workload_module() -> FrontendCoreModule {
                 erased_params: BTreeSet::new(),
                 constraints: vec![],
                 assumes: vec![],
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "b".to_owned(),
                     purity: None,

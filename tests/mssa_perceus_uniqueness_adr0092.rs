@@ -220,6 +220,7 @@ fn build_map_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: CoreExpr::MakeCon {
             tag: 1,
@@ -252,6 +253,7 @@ fn build_map_program() -> CoreProgram {
         unique_params: [0usize].into_iter().collect(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: map_body("map_unique"),
     };
@@ -266,6 +268,7 @@ fn build_map_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: map_body("map_shared"),
     };
@@ -280,6 +283,7 @@ fn build_map_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: sum_body,
     };
@@ -294,6 +298,7 @@ fn build_map_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: CoreExpr::Let {
             name: "xs".to_owned(),
@@ -469,6 +474,7 @@ fn build_local_pair_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
@@ -536,6 +542,7 @@ fn build_local_pair_program() -> CoreProgram {
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: CoreExpr::MakeCon {
             tag: 0,

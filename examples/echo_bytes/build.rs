@@ -43,6 +43,7 @@ fn echo_bytes_ir_module() -> FrontendCoreModule {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::MakeCon {
                 tag: 1,
                 ctor_name: "_Tuple2".to_owned(),

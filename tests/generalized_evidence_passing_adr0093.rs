@@ -70,6 +70,7 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
         unique_params: BTreeSet::new(),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body,
     }
 }
@@ -291,6 +292,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -338,6 +340,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -365,6 +368,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Handle {
                     body: Box::new(CoreExpr::App {
@@ -563,6 +567,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
         unique_params: BTreeSet::from([1]),
         constraints: Vec::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: prim(
             PrimOp::Add,
             vec![
@@ -617,6 +622,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 unique_params: BTreeSet::from([1]),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -637,6 +643,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 unique_params: BTreeSet::from([1]),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -666,6 +673,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 unique_params: BTreeSet::new(),
                 constraints: Vec::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::Handle {
                     body: Box::new(CoreExpr::App {

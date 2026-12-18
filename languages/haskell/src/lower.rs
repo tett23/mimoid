@@ -29,7 +29,7 @@ use crate::infer::{
 };
 use crate::types::{Dict, InstInfo, Ty, fold_by_fixity};
 use mimoid::frontend_ir::{
-    CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, PrimOp,
+    CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint, PrimOp,
 };
 use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::collect_free_vars;
@@ -147,6 +147,7 @@ pub struct LowerModule<'a> {
     pub is_entry: bool,
     pub root: &'a CstNode,
     pub info: &'a TypeInfo,
+    pub inline_hints: &'a BTreeMap<String, InlineHint>,
 }
 
 fn is_unlifted_ty(ty: &Ty) -> bool {
@@ -184,6 +185,7 @@ pub fn lower_program_with_exports(
             msym: m.sym,
             is_lib: m.is_lib,
             root: m.root,
+            inline_hints: m.inline_hints,
             out: &mut out,
             scopes: Vec::new(),
         };
@@ -194,6 +196,11 @@ pub fn lower_program_with_exports(
                 e
             }
         })?;
+    }
+    for f in &mut out.funcs {
+        if out.forced_inline.contains(&f.name) && f.inline_hint != InlineHint::Never {
+            f.inline_hint = InlineHint::Always;
+        }
     }
     out.funcs.extend(runtime_funcs());
     let mut core = make_module("haskell", out.ctors, out.funcs);
@@ -455,6 +462,12 @@ struct Out {
     /// Shared static `Text` literals per module: `(module_sym, text) -> 0-arg fn name`.
     text_lits: BTreeMap<(String, String), String>,
     counter: usize,
+    /// Functions forced inline via `GHC.Exts.inline`.
+    forced_inline: BTreeSet<String>,
+    /// User-parameter indices (after dictionary params) that are strict (`!` / unlifted).
+    strict_params: BTreeMap<String, BTreeSet<usize>>,
+    /// Functions whose return type is unlifted (`Int#`, `Word#`, `Word32#`, `State#`, etc.).
+    unlifted_ret_funcs: BTreeSet<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -521,17 +534,101 @@ fn is_atomic(e: &E) -> bool {
     }
 }
 
-/// Wraps `body` in the thunks of `binds`, the first outermost.
-fn wrap(binds: Vec<(String, E)>, body: E) -> E {
-    binds
-        .into_iter()
-        .rev()
-        .fold(body, |b, (name, value)| E::LetThunk {
-            name,
-            cycle_mode: CycleMode::Blackhole,
-            value: Box::new(value),
-            body: Box::new(b),
-        })
+struct Bind {
+    name: String,
+    value: E,
+    strict: bool,
+    pure: bool,
+}
+
+fn is_pure_scalar_primop(op: PrimOp) -> bool {
+    matches!(
+        op,
+        PrimOp::Add
+            | PrimOp::Sub
+            | PrimOp::Mul
+            | PrimOp::Neg
+            | PrimOp::Eq
+            | PrimOp::Ne
+            | PrimOp::Lt
+            | PrimOp::Le
+            | PrimOp::Gt
+            | PrimOp::Ge
+            | PrimOp::BitAnd
+            | PrimOp::BitOr
+            | PrimOp::BitXor
+            | PrimOp::BitNot
+            | PrimOp::Shl
+            | PrimOp::AShr
+            | PrimOp::LShr
+            | PrimOp::ULt
+            | PrimOp::ULe
+            | PrimOp::UGt
+            | PrimOp::UGe
+            | PrimOp::FAdd
+            | PrimOp::FSub
+            | PrimOp::FMul
+            | PrimOp::FDiv
+            | PrimOp::FNeg
+            | PrimOp::FSqrt
+            | PrimOp::FAbs
+            | PrimOp::FEq
+            | PrimOp::FNe
+            | PrimOp::FLt
+            | PrimOp::FLe
+            | PrimOp::FGt
+            | PrimOp::FGe
+            | PrimOp::IntToFloat
+            | PrimOp::FloatToInt
+            | PrimOp::FRound32
+    )
+}
+
+fn strip_pap_suffix(sym: &str) -> &str {
+    if let Some((prefix, suffix)) = sym.rsplit_once("__pap")
+        && !suffix.is_empty()
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        prefix
+    } else {
+        sym
+    }
+}
+
+fn extract_inline_target(e: &E) -> Option<String> {
+    match e {
+        E::Closure { func, .. } | E::App { func, .. } => Some(strip_pap_suffix(func).to_owned()),
+        E::Force(inner) => extract_inline_target(inner),
+        E::Let { body, .. } | E::LetThunk { body, .. } | E::LetRec { body, .. } => {
+            extract_inline_target(body)
+        }
+        _ => None,
+    }
+}
+
+/// Wraps `body` in the bindings of `binds`, the first outermost.
+fn wrap(binds: Vec<Bind>, body: E) -> E {
+    binds.into_iter().rev().fold(body, |b, bind| {
+        if bind.strict {
+            if bind.pure {
+                E::Let {
+                    name: bind.name,
+                    value: Box::new(bind.value),
+                    body: Box::new(b),
+                    purity: None,
+                }
+            } else {
+                let_strict(bind.name, bind.value, b)
+            }
+        } else {
+            E::LetThunk {
+                name: bind.name,
+                cycle_mode: CycleMode::Blackhole,
+                value: Box::new(bind.value),
+                body: Box::new(b),
+            }
+        }
+    })
 }
 
 fn alt(tag: u32, ctor_name: &str, bindings: Vec<String>, body: E) -> FrontendAlt {
@@ -1024,6 +1121,7 @@ struct Lw<'a> {
     msym: &'a str,
     is_lib: bool,
     root: &'a CstNode,
+    inline_hints: &'a BTreeMap<String, InlineHint>,
     out: &'a mut Out,
     /// Local names in scope: Haskell name to IR variable.
     scopes: Vec<BTreeMap<String, String>>,
@@ -1042,6 +1140,14 @@ impl Lw<'_> {
 
     fn push_fn(&mut self, name: String, params: Vec<String>, body: E) {
         self.out.funcs.push(simple_fn(name, true, params, body));
+    }
+
+    fn push_fn_with_hint(&mut self, hs_name: &str, name: String, params: Vec<String>, body: E) {
+        let mut f = simple_fn(name, true, params, body);
+        if let Some(&hint) = self.inline_hints.get(hs_name) {
+            f.inline_hint = hint;
+        }
+        self.out.funcs.push(f);
     }
 
     fn bind_local(&mut self, hs: &str, ir: &str) {
@@ -1084,25 +1190,83 @@ impl Lw<'_> {
 
     // -- delaying and calling --------------------------------------------------
 
-    /// An atomic expression for `e`: `e` itself, or a thunk bound in `binds`.
-    fn delay(&mut self, e: E, binds: &mut Vec<(String, E)>) -> E {
+    fn is_safe_prim_arg(&self, e: &E) -> bool {
+        match e {
+            E::IntLit(_) | E::BoolLit(_) | E::FloatLit(_) | E::StrLit(_) | E::UnitLit => true,
+            E::Prim { op, args } => {
+                is_pure_scalar_primop(*op) && args.iter().all(|a| self.is_safe_prim_arg(a))
+            }
+            E::App { func, .. } => self.out.unlifted_ret_funcs.contains(func),
+            E::Force(inner) => self.is_safe_prim_arg(inner),
+            _ => false,
+        }
+    }
+
+    fn is_strict_scalar_or_unlifted(&self, e: &E) -> bool {
+        match e {
+            E::App { func, .. } => self.out.unlifted_ret_funcs.contains(func),
+            E::Prim { op, args } => {
+                is_pure_scalar_primop(*op) && args.iter().all(|a| self.is_safe_prim_arg(a))
+            }
+            E::Force(inner) => self.is_strict_scalar_or_unlifted(inner),
+            _ => false,
+        }
+    }
+
+    /// An atomic expression for `e`: `e` itself, or a thunk/let bound in `binds`.
+    fn delay(&mut self, e: E, binds: &mut Vec<Bind>) -> E {
         if is_atomic(&e) {
             e
+        } else if self.is_strict_scalar_or_unlifted(&e) {
+            let t = self.fresh("_s");
+            binds.push(Bind {
+                name: t.clone(),
+                value: force(e),
+                strict: true,
+                pure: true,
+            });
+            var(t)
         } else {
             let t = self.fresh("_t");
-            binds.push((t.clone(), force(e)));
+            binds.push(Bind {
+                name: t.clone(),
+                value: force(e),
+                strict: false,
+                pure: false,
+            });
+            var(t)
+        }
+    }
+
+    /// A strict atomic expression for `e`: `e` itself if non-var atomic, or a strict `Let`.
+    fn delay_strict(&mut self, e: E, binds: &mut Vec<Bind>) -> E {
+        if is_atomic(&e) && !matches!(e, E::Var(_)) {
+            e
+        } else {
+            let t = self.fresh("_s");
+            binds.push(Bind {
+                name: t.clone(),
+                value: force(e),
+                strict: true,
+                pure: false,
+            });
             var(t)
         }
     }
 
     /// A variable bound to `e`.
-    fn delay_var(&mut self, e: E, binds: &mut Vec<(String, E)>) -> String {
+    fn delay_var(&mut self, e: E, binds: &mut Vec<Bind>) -> String {
         match &e {
             E::Var(v) => v.clone(),
             _ => {
-                let other = e;
-                let t = self.fresh("_t");
-                binds.push((t.clone(), force(other)));
+                let strict = self.is_strict_scalar_or_unlifted(&e);
+                let t = self.fresh(if strict { "_s" } else { "_t" });
+                binds.push(Bind {
+                    name: t.clone(),
+                    value: force(e),
+                    strict,
+                    pure: strict,
+                });
                 t
             }
         }
@@ -1132,9 +1296,17 @@ impl Lw<'_> {
         if args.len() >= arity {
             let mut args = args;
             let rest = args.split_off(arity);
+            let strict_set = self.out.strict_params.get(sym).cloned();
             let now: Vec<E> = args
                 .into_iter()
-                .map(|a| self.delay(a, &mut binds))
+                .enumerate()
+                .map(|(i, a)| {
+                    if strict_set.as_ref().is_some_and(|s| s.contains(&i)) {
+                        self.delay_strict(a, &mut binds)
+                    } else {
+                        self.delay(a, &mut binds)
+                    }
+                })
                 .collect();
             let call = app(sym, pre.into_iter().chain(now).collect());
             let r = self.call_value(call, rest);
@@ -1236,10 +1408,22 @@ impl Lw<'_> {
                 {
                     self.out.ctors.register_fixed(name.clone(), tag, *n);
                 }
+                let strict_fields: Vec<bool> = name
+                    .split_once('.')
+                    .and_then(|(m, cn)| self.prog.ctors.get(&(m.to_owned(), cn.to_owned())))
+                    .map(|ci| ci.strict_fields.clone())
+                    .unwrap_or_default();
                 let mut binds = Vec::new();
                 let fs: Vec<E> = fields
                     .into_iter()
-                    .map(|f| self.delay(f, &mut binds))
+                    .enumerate()
+                    .map(|(i, f)| {
+                        if strict_fields.get(i).copied().unwrap_or(false) {
+                            self.delay_strict(f, &mut binds)
+                        } else {
+                            self.delay(f, &mut binds)
+                        }
+                    })
                     .collect();
                 wrap(binds, con(tag, name, fs))
             }
@@ -1496,6 +1680,14 @@ impl Lw<'_> {
                 Ok(self.ctor_apply(&c, args))
             }
             Resolved::Global(ValKind::Fn { sym, arity }) => {
+                if o.module == "GHC.Exts" && o.name == "inline" && !args.is_empty() {
+                    let mut args = args;
+                    let first = args.remove(0);
+                    if let Some(target) = extract_inline_target(&first) {
+                        self.out.forced_inline.insert(target);
+                    }
+                    return Ok(self.call_value(first, args));
+                }
                 let dicts: Vec<E> = if o.dicts.is_empty() && o.module == self.module {
                     // A recursive call of an overloaded binding without a signature
                     // passes the binding's own dictionary parameters.
@@ -1952,15 +2144,12 @@ impl Lw<'_> {
         let se = self.expr(scrut)?;
         let blk = c.child_rule("Block").ok_or("bad case")?;
         let alts = blk.child_rules("CaseAlt");
-        if self.info.types.get(&key(scrut)).is_some_and(is_unlifted_ty) {
-            let s = self.fresh("_sc");
-            let body = self.case_alts(&s, &alts)?;
-            return Ok(let_strict(s, force(se), body));
+        if let E::Var(v) = &se {
+            return self.case_alts(v, &alts);
         }
-        let mut binds = Vec::new();
-        let s = self.delay_var(se, &mut binds);
+        let s = self.fresh("_sc");
         let body = self.case_alts(&s, &alts)?;
-        Ok(wrap(binds, body))
+        Ok(let_strict(s, force(se), body))
     }
 
     fn case_alts(&mut self, s: &str, alts: &[&CstNode]) -> R<E> {
@@ -2694,6 +2883,22 @@ impl Lw<'_> {
                         return Ok(let_strict(ir, force(e), b));
                     }
                 }
+                if let Pat::Var(n) = &pat
+                    && s.is_strict_scalar_or_unlifted(&e)
+                {
+                    let ir = s.lookup_local(n)?;
+                    let mut fvs = BTreeSet::new();
+                    collect_free_vars(&e, &BTreeSet::new(), &mut fvs);
+                    if !fvs.contains(&ir) {
+                        let b = body(s)?;
+                        return Ok(E::Let {
+                            name: ir,
+                            value: Box::new(force(e)),
+                            body: Box::new(b),
+                            purity: None,
+                        });
+                    }
+                }
             }
             let mut strict_vars = Vec::new();
             for (pb, names) in g.pats.iter().zip(&pat_names) {
@@ -2767,6 +2972,47 @@ impl Lw<'_> {
         let g = group_decls(&binds);
         for (n, cls) in &g.funs {
             let sym = self.top_sym(n);
+            let mut strict_set = BTreeSet::new();
+            if let Some(vi) = self
+                .prog
+                .ifaces
+                .get(self.module)
+                .and_then(|iface| iface.values.get(n))
+            {
+                let mut cur = &vi.scheme.ty;
+                let mut idx = 0usize;
+                while let Ty::App(f, res) = cur
+                    && let Ty::App(arr, arg_ty) = f.as_ref()
+                    && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
+                {
+                    if is_unlifted_ty(arg_ty) {
+                        strict_set.insert(idx);
+                    }
+                    idx += 1;
+                    cur = res;
+                }
+                if is_unlifted_ty(cur) {
+                    self.out.unlifted_ret_funcs.insert(sym.clone());
+                }
+            }
+            if let Ok(clauses) = self.fun_clauses(cls)
+                && let Some(first) = clauses.first()
+            {
+                for i in 0..first.pats.len() {
+                    if clauses
+                        .iter()
+                        .all(|c| matches!(c.pats.get(i), Some(Pat::Bang(_))))
+                    {
+                        strict_set.insert(i);
+                    }
+                }
+            }
+            if !strict_set.is_empty() {
+                self.out.strict_params.insert(sym.clone(), strict_set);
+            }
+        }
+        for (n, cls) in &g.funs {
+            let sym = self.top_sym(n);
             let dicts = self.info.binding_dicts.get(n).cloned().unwrap_or_default();
             let arity = cls
                 .first()
@@ -2774,7 +3020,7 @@ impl Lw<'_> {
                 .map_or(0, |h| h.1);
             let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
             let body = self.with_scope(|s| s.fun_body(n, cls, &xs))?;
-            self.push_fn(sym, dicts.into_iter().chain(xs).collect(), body);
+            self.push_fn_with_hint(n, sym, dicts.into_iter().chain(xs).collect(), body);
         }
         for pb in &g.pats {
             let mut names = BTreeSet::new();
@@ -2788,7 +3034,7 @@ impl Lw<'_> {
                     let v = s.select_binder(&pat, &src, &n)?;
                     Ok(wrap(tb, v))
                 })?;
-                self.push_fn(sym, Vec::new(), body);
+                self.push_fn_with_hint(&n, sym, Vec::new(), body);
             }
         }
         self.field_selectors(&decls)?;
@@ -2924,7 +3170,12 @@ impl Lw<'_> {
         let mut binds = Vec::new();
         let ctx_vars: Vec<E> = ctx.iter().map(var).collect();
         let this = self.fresh("_self");
-        binds.push((this.clone(), force(app(ii.sym.clone(), ctx_vars.clone()))));
+        binds.push(Bind {
+            name: this.clone(),
+            value: force(app(ii.sym.clone(), ctx_vars.clone())),
+            strict: false,
+            pure: false,
+        });
         let mut fields = Vec::new();
         for d in &ii.supers {
             let e = self.dict_expr(d)?;

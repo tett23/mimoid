@@ -80,45 +80,59 @@ prim'bytesSet :: MutableByteArray# s -> Int# -> Int# -> IO ()
 infixl 6 +#, -#
 infixl 7 *#
 
+{-# INLINE (+#) #-}
 (+#) :: Int# -> Int# -> Int#
-(+#) = prim'addInt
+a +# b = prim'addInt a b
 
+{-# INLINE (-#) #-}
 (-#) :: Int# -> Int# -> Int#
-(-#) = prim'subInt
+a -# b = prim'subInt a b
 
+{-# INLINE (*#) #-}
 (*#) :: Int# -> Int# -> Int#
-(*#) = prim'mulInt
+a *# b = prim'mulInt a b
 
+{-# INLINE and# #-}
 and# :: Word# -> Word# -> Word#
-and# = prim'andInt
+and# a b = prim'andInt a b
 
+{-# INLINE or# #-}
 or# :: Word# -> Word# -> Word#
-or# = prim'orInt
+or# a b = prim'orInt a b
 
+{-# INLINE not# #-}
 not# :: Word# -> Word#
 not# w = prim'xorInt w (int2Word# (0# -# 1#))
 
+{-# INLINE eqWord# #-}
 eqWord# :: Word# -> Word# -> Int#
 eqWord# a b = if prim'eqInt a b then 1# else 0#
 
+{-# INLINE uncheckedShiftL# #-}
 uncheckedShiftL# :: Word# -> Int# -> Word#
-uncheckedShiftL# = prim'shiftLInt
+uncheckedShiftL# w n = prim'shiftLInt w n
 
+{-# INLINE word2Int# #-}
 word2Int# :: Word# -> Int#
-word2Int# = prim'unsafeCoerce
+word2Int# w = prim'unsafeCoerce w
 
+{-# INLINE int2Word# #-}
 int2Word# :: Int# -> Word#
-int2Word# = prim'unsafeCoerce
+int2Word# i = prim'unsafeCoerce i
 
+{-# INLINE wordToWord32# #-}
 wordToWord32# :: Word# -> Word32#
 wordToWord32# w = prim'andInt w 0xffffffff##
 
+{-# INLINE word32ToWord# #-}
 word32ToWord# :: Word32# -> Word#
 word32ToWord# w = w
 
+{-# INLINE realWorld# #-}
 realWorld# :: State# s
 realWorld# = prim'unsafeCoerce ()
 
+{-# INLINE unsafeCoerce# #-}
 unsafeCoerce# :: a -> b
 unsafeCoerce# = prim'unsafeCoerce
 
@@ -223,5 +237,6 @@ build g = g (:) []
 augment :: (forall b. (a -> b -> b) -> b -> b) -> [a] -> [a]
 augment g xs = g (:) xs
 
+{-# INLINE inline #-}
 inline :: a -> a
 inline x = x

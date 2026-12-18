@@ -159,6 +159,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Prim {
             op: PrimOp::Add,
             args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(1)],
@@ -198,6 +199,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Let {
                 name: "big".to_owned(),
                 value: Box::new(FrontendExpr::BigIntLit {
@@ -252,6 +254,7 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::BigIntLit {
                 neg: false,
                 words: vec![1u64; MAX_EXACT_INT_WORDS + 1],
@@ -331,6 +334,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Handle {
                     body: Box::new(FrontendExpr::Prim {
                         op: PrimOp::Add,
@@ -362,6 +366,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "a".to_owned(),
                     value: Box::new(FrontendExpr::Perform {
@@ -404,6 +409,7 @@ fn adr0018_i2_host_effects_purity_and_wasm_imports() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Perform {
                     eff: Some("Host".to_owned()),
                     op: "Host.subEval".to_owned(),
@@ -498,6 +504,7 @@ if (!trappedNegCost || inst.exports.__mimoid_last_error() !== 5) throw new Error
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Perform {
             eff: Some("Bad".to_owned()),
             op: "unknown_op".to_owned(),
@@ -549,6 +556,7 @@ fn adr0018_i3_host_opaque_perceus_safety_and_roundtrip() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Let {
                 name: "h".to_owned(),
                 value: Box::new(FrontendExpr::Perform {
@@ -629,6 +637,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
@@ -655,6 +664,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::If {
                 cond: Box::new(FrontendExpr::Prim {
                     op: PrimOp::Le,
@@ -690,6 +700,7 @@ fn adr0018_i4_deterministic_fuel_depth_and_heap_limits() {
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::BuiltinCall {
                 name: "List.range".to_owned(),
                 args: vec![FrontendExpr::IntLit(1), FrontendExpr::Var("n".to_owned())],
@@ -767,6 +778,7 @@ fn adr0018_i5_library_modes_abi_and_value_exchange() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Append,
                     args: vec![
@@ -785,6 +797,7 @@ fn adr0018_i5_library_modes_abi_and_value_exchange() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::MakeCon {
                     tag: 1,
                     ctor_name: "Cons".to_owned(),
@@ -924,6 +937,7 @@ inst.exports.__mimoid_drop(xsOut);
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             assumes: Vec::new(),
+            inline_hint: Default::default(),
             body: FrontendExpr::Prim {
                 op: PrimOp::Mul,
                 args: vec![FrontendExpr::Var("x".to_owned()), FrontendExpr::IntLit(3)],
@@ -1001,6 +1015,7 @@ int main(void) {{
                     erased_params: BTreeSet::new(),
                     unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
+                    inline_hint: Default::default(),
                     body: FrontendExpr::App {
                         func: "spin".to_owned(),
                         args: vec![FrontendExpr::Prim {
@@ -1020,6 +1035,7 @@ int main(void) {{
                     erased_params: BTreeSet::new(),
                     unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
+                    inline_hint: Default::default(),
                     body: FrontendExpr::Perform {
                         eff: Some("Kv".to_owned()),
                         op: "bump".to_owned(),
@@ -1039,6 +1055,7 @@ int main(void) {{
                     erased_params: BTreeSet::new(),
                     unique_params: BTreeSet::new(),
                     assumes: Vec::new(),
+                    inline_hint: Default::default(),
                     body: FrontendExpr::Prim {
                         op: PrimOp::Add,
                         args: vec![
@@ -1174,6 +1191,7 @@ fn adr0018_i6_crate_api_zero_deps_and_embedding_options() {
         erased_params: BTreeSet::new(),
         unique_params: BTreeSet::new(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Var("x".to_owned()),
     }]);
     let opts = CompileOptions::for_embedding();
@@ -1261,6 +1279,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
@@ -1285,6 +1304,7 @@ fn adr0018_i7_exact_int_smallint_and_overflow() {
                 erased_params: BTreeSet::new(),
                 unique_params: BTreeSet::new(),
                 assumes: Vec::new(),
+                inline_hint: Default::default(),
                 body: FrontendExpr::Let {
                     name: "xs".to_owned(),
                     value: Box::new(FrontendExpr::MakeCon {

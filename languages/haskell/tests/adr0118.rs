@@ -189,6 +189,7 @@ takeRepeatOne n = take n (repeat 1)
         erased_params: Default::default(),
         unique_params: Default::default(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Case {
             scrutinee: Box::new(force_thunk_boundary(FrontendExpr::Var("xs".to_owned()))),
             alts: vec![
@@ -257,6 +258,7 @@ takeRepeatOne n = take n (repeat 1)
         erased_params: Default::default(),
         unique_params: Default::default(),
         assumes: Vec::new(),
+        inline_hint: Default::default(),
         body: FrontendExpr::Let {
             name: "_printed".to_owned(),
             value: Box::new(rt_putstr(line_expr)),
