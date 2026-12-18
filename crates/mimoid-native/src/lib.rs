@@ -96,6 +96,19 @@ pub(crate) fn inst_defs_uses(
             arg2,
             ..
         } => (Some(*dst), vec![*arg0, *arg1, *arg2], Vec::new(), true),
+        SsaInst::BytesCopy {
+            dst,
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+        } => (
+            Some(*dst),
+            vec![*dst_bytes, *dst_off, *src_bytes, *src_off, *len],
+            Vec::new(),
+            true,
+        ),
         SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }

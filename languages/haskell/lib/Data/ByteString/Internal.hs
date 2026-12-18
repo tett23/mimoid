@@ -20,6 +20,7 @@ data ByteString
 
 prim'bytesNew :: Int -> IO ByteString
 prim'bytesSet :: ByteString -> Int -> Int -> IO ()
+prim'bytesCopy :: ByteString -> Int -> ByteString -> Int -> Int -> IO ()
 prim'bytesGet :: ByteString -> Int -> Int
 prim'bytesLen :: ByteString -> Int
 prim'runIO :: IO a -> a
@@ -41,17 +42,7 @@ length b = prim'bytesLen b
 
 -- Copy `n` bytes of `src` from `from` into `dst` at `to`.
 copyBytes :: ByteString -> Int -> ByteString -> Int -> Int -> IO ()
-copyBytes dst to src from n =
-  prim'seq (copyLoop dst to src from n) (return ())
-  where
-    copyLoop d ti s fi k =
-      if k <= 0
-        then ()
-        else
-          let ti' = ti + 1
-              fi' = fi + 1
-              k' = k - 1
-          in prim'seq ti' (prim'seq fi' (prim'seq k' (prim'seq (prim'runIO (pokeByte d ti (unsafeIndex s fi))) (copyLoop d ti' s fi' k'))))
+copyBytes dst to src from n = prim'bytesCopy dst to src from n
 
 fromBytes :: [Int] -> ByteString
 fromBytes xs = unsafeCreate (P.length xs) (\b -> prim'seq (pokeAll b 0 xs) (return ()))

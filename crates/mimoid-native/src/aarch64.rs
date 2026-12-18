@@ -2988,6 +2988,115 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.ldr_sp_off(20, 8);
     asm.ldp_fp_lr_post();
     asm.ret();
+
+    // __mimoid_bytes_copy(dst: x0, dst_off: x1, src: x2, src_off: x3, len: x4) -> x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_bytes_copy".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let bc_ret = asm.new_label();
+    let bc_fwd = asm.new_label();
+    let bc_fwd8 = asm.new_label();
+    let bc_fwd1_prep = asm.new_label();
+    let bc_fwd1 = asm.new_label();
+    let bc_bwd8 = asm.new_label();
+    let bc_bwd1_prep = asm.new_label();
+    let bc_bwd1 = asm.new_label();
+
+    asm.cbz_label(0, bc_ret);
+    asm.cbz_label(2, bc_ret);
+    asm.cmp_imm12(4, 0);
+    asm.b_cond_label(Cond::Le, bc_ret);
+    asm.cmp_imm12(1, 0);
+    asm.b_cond_label(Cond::Lt, bc_ret);
+    asm.cmp_imm12(3, 0);
+    asm.b_cond_label(Cond::Lt, bc_ret);
+
+    // Bounds check dst
+    asm.ldrw_base(T0, 0, 8);
+    asm.cmp_reg(1, T0);
+    asm.b_cond_label(Cond::Gt, bc_ret);
+    asm.sub_reg(T0, T0, 1);
+    asm.cmp_reg(4, T0);
+    asm.b_cond_label(Cond::Gt, bc_ret);
+
+    // Bounds check src
+    asm.ldrw_base(T0, 2, 8);
+    asm.cmp_reg(3, T0);
+    asm.b_cond_label(Cond::Gt, bc_ret);
+    asm.sub_reg(T0, T0, 3);
+    asm.cmp_reg(4, T0);
+    asm.b_cond_label(Cond::Gt, bc_ret);
+
+    // dst_ptr = dst + 16 + dst_off, src_ptr = src + 16 + src_off
+    asm.add_imm12(0, 0, 16);
+    asm.add_reg(0, 0, 1);
+    asm.add_imm12(2, 2, 16);
+    asm.add_reg(2, 2, 3);
+    asm.cmp_reg(0, 2);
+    asm.b_cond_label(Cond::Eq, bc_ret);
+
+    // Overlap check: backward iff dst_ptr > src_ptr && dst_ptr < src_ptr + len
+    asm.b_cond_label(Cond::Cc, bc_fwd);
+    asm.add_reg(T0, 2, 4);
+    asm.cmp_reg(0, T0);
+    asm.b_cond_label(Cond::Cs, bc_fwd);
+
+    // Backward copy
+    asm.add_reg(0, 0, 4);
+    asm.add_reg(2, 2, 4);
+    asm.mov_imm64(T0, 8);
+    asm.bind(bc_bwd8);
+    asm.cmp_imm12(4, 8);
+    asm.b_cond_label(Cond::Lt, bc_bwd1_prep);
+    asm.sub_reg(0, 0, T0);
+    asm.sub_reg(2, 2, T0);
+    asm.ldr_base(T1, 2, 0);
+    asm.str_base(T1, 0, 0);
+    asm.sub_reg(4, 4, T0);
+    asm.b_label(bc_bwd8);
+
+    asm.bind(bc_bwd1_prep);
+    asm.mov_imm64(T2, 0);
+    asm.mov_imm64(T3, 1);
+    asm.bind(bc_bwd1);
+    asm.cbz_label(4, bc_ret);
+    asm.sub_reg(0, 0, T3);
+    asm.sub_reg(2, 2, T3);
+    asm.ldrb_reg(T1, 2, T2);
+    asm.strb_reg(T1, 0, T2);
+    asm.sub_reg(4, 4, T3);
+    asm.b_label(bc_bwd1);
+
+    // Forward copy
+    asm.bind(bc_fwd);
+    asm.mov_imm64(T0, 8);
+    asm.bind(bc_fwd8);
+    asm.cmp_imm12(4, 8);
+    asm.b_cond_label(Cond::Lt, bc_fwd1_prep);
+    asm.ldr_base(T1, 2, 0);
+    asm.str_base(T1, 0, 0);
+    asm.add_imm12(0, 0, 8);
+    asm.add_imm12(2, 2, 8);
+    asm.sub_reg(4, 4, T0);
+    asm.b_label(bc_fwd8);
+
+    asm.bind(bc_fwd1_prep);
+    asm.mov_imm64(T2, 0);
+    asm.mov_imm64(T3, 1);
+    asm.bind(bc_fwd1);
+    asm.cbz_label(4, bc_ret);
+    asm.ldrb_reg(T1, 2, T2);
+    asm.strb_reg(T1, 0, T2);
+    asm.add_imm12(0, 0, 1);
+    asm.add_imm12(2, 2, 1);
+    asm.sub_reg(4, 4, T3);
+    asm.b_label(bc_fwd1);
+
+    asm.bind(bc_ret);
+    asm.mov_imm64(0, 0);
+    asm.ret();
 }
 
 fn emit_update_heap_bounds_arm(asm: &mut ArmAsm) {
@@ -4812,6 +4921,24 @@ where
             }
             _ => return Err(LowerError::new("invalid ternary op")),
         },
+        SsaInst::BytesCopy {
+            dst,
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+        } => {
+            emit_call_args(
+                asm,
+                &[*dst_bytes, *dst_off, *src_bytes, *src_off, *len],
+                loc_of,
+                slot_off,
+                tmp_slot,
+            );
+            asm.bl_sym("__mimoid_bytes_copy");
+            store_loc(asm, loc_of(*dst), 0, slot_off);
+        }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
             let is_exact = super::is_exact_binop(&func.vreg_types, *op, *lhs, *rhs, *dst);

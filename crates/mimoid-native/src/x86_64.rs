@@ -3090,6 +3090,117 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.load_m64(R12, RBP, -16);
     asm.epilogue();
     asm.rt_ret(is_win);
+
+    // __mimoid_bytes_copy(dst: rdi, dst_off: rsi, src: rdx, src_off: rcx, len: r8) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_bytes_copy".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    if is_win {
+        asm.load_m64(R10, RSP, 40);
+    }
+    asm.rt_enter(is_win);
+    if is_win {
+        asm.mov_rr(R8, R10);
+    }
+    let bc_ret = asm.new_label();
+    let bc_fwd = asm.new_label();
+    let bc_fwd8 = asm.new_label();
+    let bc_fwd1 = asm.new_label();
+    let bc_bwd8 = asm.new_label();
+    let bc_bwd1 = asm.new_label();
+
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, bc_ret);
+    asm.test_rr(RDX, RDX);
+    asm.jcc_label(Cc::E, bc_ret);
+    asm.cmp_ri32(R8, 0);
+    asm.jcc_label(Cc::Le, bc_ret);
+    asm.cmp_ri32(RSI, 0);
+    asm.jcc_label(Cc::L, bc_ret);
+    asm.cmp_ri32(RCX, 0);
+    asm.jcc_label(Cc::L, bc_ret);
+
+    // Bounds check dst
+    asm.load_m32z_to_64(R9, RDI, 8);
+    asm.cmp_rr(RSI, R9);
+    asm.jcc_label(Cc::G, bc_ret);
+    asm.sub_rr(R9, RSI);
+    asm.cmp_rr(R8, R9);
+    asm.jcc_label(Cc::G, bc_ret);
+
+    // Bounds check src
+    asm.load_m32z_to_64(R9, RDX, 8);
+    asm.cmp_rr(RCX, R9);
+    asm.jcc_label(Cc::G, bc_ret);
+    asm.sub_rr(R9, RCX);
+    asm.cmp_rr(R8, R9);
+    asm.jcc_label(Cc::G, bc_ret);
+
+    // dst_ptr = dst + 16 + dst_off, src_ptr = src + 16 + src_off
+    asm.lea_m64(RDI, RDI, 16);
+    asm.add_rr(RDI, RSI);
+    asm.lea_m64(RDX, RDX, 16);
+    asm.add_rr(RDX, RCX);
+    asm.cmp_rr(RDI, RDX);
+    asm.jcc_label(Cc::E, bc_ret);
+
+    // Overlap check: backward iff dst_ptr > src_ptr && dst_ptr < src_ptr + len
+    asm.jcc_label(Cc::B, bc_fwd);
+    asm.mov_rr(R9, RDX);
+    asm.add_rr(R9, R8);
+    asm.cmp_rr(RDI, R9);
+    asm.jcc_label(Cc::Ae, bc_fwd);
+
+    // Backward copy
+    asm.add_rr(RDI, R8);
+    asm.add_rr(RDX, R8);
+    asm.bind(bc_bwd8);
+    asm.cmp_ri32(R8, 8);
+    asm.jcc_label(Cc::L, bc_bwd1);
+    asm.sub_ri32(RDI, 8);
+    asm.sub_ri32(RDX, 8);
+    asm.load_m64(R9, RDX, 0);
+    asm.store_m64(RDI, 0, R9);
+    asm.sub_ri32(R8, 8);
+    asm.jmp_label(bc_bwd8);
+
+    asm.bind(bc_bwd1);
+    asm.test_rr(R8, R8);
+    asm.jcc_label(Cc::E, bc_ret);
+    asm.sub_ri32(RDI, 1);
+    asm.sub_ri32(RDX, 1);
+    asm.load_m8z_disp(R9, RDX, 0);
+    asm.store_m8_disp(RDI, 0, R9);
+    asm.sub_ri32(R8, 1);
+    asm.jmp_label(bc_bwd1);
+
+    // Forward copy
+    asm.bind(bc_fwd);
+    asm.bind(bc_fwd8);
+    asm.cmp_ri32(R8, 8);
+    asm.jcc_label(Cc::L, bc_fwd1);
+    asm.load_m64(R9, RDX, 0);
+    asm.store_m64(RDI, 0, R9);
+    asm.add_ri32(RDI, 8);
+    asm.add_ri32(RDX, 8);
+    asm.sub_ri32(R8, 8);
+    asm.jmp_label(bc_fwd8);
+
+    asm.bind(bc_fwd1);
+    asm.test_rr(R8, R8);
+    asm.jcc_label(Cc::E, bc_ret);
+    asm.load_m8z_disp(R9, RDX, 0);
+    asm.store_m8_disp(RDI, 0, R9);
+    asm.add_ri32(RDI, 1);
+    asm.add_ri32(RDX, 1);
+    asm.sub_ri32(R8, 1);
+    asm.jmp_label(bc_fwd1);
+
+    asm.bind(bc_ret);
+    asm.mov_ri64(RAX, 0);
+    asm.rt_ret(is_win);
 }
 
 fn emit_update_heap_bounds_x64(asm: &mut X64Asm) {
@@ -4917,6 +5028,25 @@ where
             }
             _ => return Err(LowerError::new("invalid ternary op")),
         },
+        SsaInst::BytesCopy {
+            dst,
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+        } => {
+            emit_call_args(
+                asm,
+                &[*dst_bytes, *dst_off, *src_bytes, *src_off, *len],
+                loc_of,
+                slot_disp,
+                tmp_disp,
+                env.os,
+            );
+            asm.rt_call_sym("__mimoid_bytes_copy", env.os.is_windows());
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
+        }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
             let dl = loc_of(*dst);
             let is_exact = (func.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)

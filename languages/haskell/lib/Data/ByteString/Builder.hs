@@ -17,6 +17,7 @@ import Data.Word (Word8, Word16, Word32, Word64)
 
 prim'seq :: a -> b -> b
 prim'runIO :: IO a -> a
+prim'bytesNew :: Int -> IO S.ByteString
 
 data Builder
   = BEmpty
@@ -49,61 +50,107 @@ word32BE = BWord32BE
 word64BE :: Word64 -> Builder
 word64BE = BWord64BE
 
-calcLen :: Int -> [Builder] -> Int
-calcLen acc [] = acc
-calcLen acc (b : rest) = case b of
-  BEmpty -> calcLen acc rest
-  BByte _ ->
-    let acc' = acc + 1
-    in prim'seq acc' (calcLen acc' rest)
-  BWord16BE _ ->
-    let acc' = acc + 2
-    in prim'seq acc' (calcLen acc' rest)
-  BWord32BE _ ->
-    let acc' = acc + 4
-    in prim'seq acc' (calcLen acc' rest)
-  BWord64BE _ ->
-    let acc' = acc + 8
-    in prim'seq acc' (calcLen acc' rest)
-  BBytes bs ->
-    let acc' = acc + S.length bs
-    in prim'seq acc' (calcLen acc' rest)
-  BAppend x y -> calcLen acc (x : y : rest)
+growCap :: Int -> Int -> Int
+growCap cap needed =
+  if cap >= needed
+    then cap
+    else growCap (cap * 2) needed
 
-writeBE :: S.ByteString -> Int -> Int -> Int -> ()
-writeBE buf off w k =
-  if k <= 0
-    then ()
+ensure :: S.ByteString -> Int -> Int -> Int -> (S.ByteString -> Int -> IO a) -> IO a
+ensure buf cap pos needed k =
+  if pos + needed <= cap
+    then k buf cap
     else
-      let shiftAmt = (k - 1) * 8
-          b = shiftR w shiftAmt .&. 255
-          off' = off + 1
-          k' = k - 1
-      in prim'seq off' (prim'seq k' (prim'seq (prim'runIO (S.pokeByte buf off b)) (writeBE buf off' w k')))
+      let newCap = growCap (if cap <= 0 then 64 else cap * 2) (pos + needed)
+      in prim'bytesNew newCap >>= \newBuf ->
+           S.copyBytes newBuf 0 buf 0 pos >> k newBuf newCap
 
-writeChunks :: S.ByteString -> Int -> [Builder] -> ()
-writeChunks _ _ [] = ()
-writeChunks buf off (b : rest) = case b of
-  BEmpty -> writeChunks buf off rest
+writeW16BE :: S.ByteString -> Int -> Int -> IO ()
+writeW16BE buf off w =
+  S.pokeByte buf off (shiftR w 8) >> S.pokeByte buf (off + 1) w
+
+writeW32BE :: S.ByteString -> Int -> Int -> IO ()
+writeW32BE buf off w =
+  S.pokeByte buf off (shiftR w 24)
+    >> S.pokeByte buf (off + 1) (shiftR w 16)
+    >> S.pokeByte buf (off + 2) (shiftR w 8)
+    >> S.pokeByte buf (off + 3) w
+
+writeW64BE :: S.ByteString -> Int -> Int -> IO ()
+writeW64BE buf off w =
+  S.pokeByte buf off (shiftR w 56)
+    >> S.pokeByte buf (off + 1) (shiftR w 48)
+    >> S.pokeByte buf (off + 2) (shiftR w 40)
+    >> S.pokeByte buf (off + 3) (shiftR w 32)
+    >> S.pokeByte buf (off + 4) (shiftR w 24)
+    >> S.pokeByte buf (off + 5) (shiftR w 16)
+    >> S.pokeByte buf (off + 6) (shiftR w 8)
+    >> S.pokeByte buf (off + 7) w
+
+nextChunk :: S.ByteString -> Int -> Int -> [Builder] -> IO S.ByteString
+nextChunk buf cap pos [] =
+  if pos == cap
+    then return buf
+    else
+      prim'bytesNew pos >>= \out ->
+        S.copyBytes out 0 buf 0 pos >> return out
+nextChunk buf cap pos (x : xs) = go buf cap pos x xs
+
+go :: S.ByteString -> Int -> Int -> Builder -> [Builder] -> IO S.ByteString
+go buf cap pos cur stack = case cur of
+  BEmpty -> nextChunk buf cap pos stack
   BByte x ->
-    let off' = off + 1
-    in prim'seq off' (prim'seq (prim'runIO (S.pokeByte buf off x)) (writeChunks buf off' rest))
+    ensure buf cap pos 1 (\b c ->
+      let pos' = pos + 1
+      in prim'seq pos' (S.pokeByte b pos x >> nextChunk b c pos' stack))
   BWord16BE w ->
-    let off' = off + 2
-    in prim'seq off' (prim'seq (writeBE buf off w 2) (writeChunks buf off' rest))
+    ensure buf cap pos 2 (\b c ->
+      let pos' = pos + 2
+      in prim'seq pos' (writeW16BE b pos w >> nextChunk b c pos' stack))
   BWord32BE w ->
-    let off' = off + 4
-    in prim'seq off' (prim'seq (writeBE buf off w 4) (writeChunks buf off' rest))
+    ensure buf cap pos 4 (\b c ->
+      let pos' = pos + 4
+      in prim'seq pos' (writeW32BE b pos w >> nextChunk b c pos' stack))
   BWord64BE w ->
-    let off' = off + 8
-    in prim'seq off' (prim'seq (writeBE buf off w 8) (writeChunks buf off' rest))
+    ensure buf cap pos 8 (\b c ->
+      let pos' = pos + 8
+      in prim'seq pos' (writeW64BE b pos w >> nextChunk b c pos' stack))
   BBytes bs ->
     let n = S.length bs
-        off' = off + n
-    in prim'seq off' (prim'seq (prim'runIO (S.copyBytes buf off bs 0 n)) (writeChunks buf off' rest))
-  BAppend x y -> writeChunks buf off (x : y : rest)
+    in if n <= 0
+         then nextChunk buf cap pos stack
+         else ensure buf cap pos n (\b c ->
+                let pos' = pos + n
+                in prim'seq pos' (S.copyBytes b pos bs 0 n >> nextChunk b c pos' stack))
+  BAppend x y -> case x of
+    BEmpty -> go buf cap pos y stack
+    BByte w ->
+      ensure buf cap pos 1 (\b c ->
+        let pos' = pos + 1
+        in prim'seq pos' (S.pokeByte b pos w >> go b c pos' y stack))
+    BWord16BE w ->
+      ensure buf cap pos 2 (\b c ->
+        let pos' = pos + 2
+        in prim'seq pos' (writeW16BE b pos w >> go b c pos' y stack))
+    BWord32BE w ->
+      ensure buf cap pos 4 (\b c ->
+        let pos' = pos + 4
+        in prim'seq pos' (writeW32BE b pos w >> go b c pos' y stack))
+    BWord64BE w ->
+      ensure buf cap pos 8 (\b c ->
+        let pos' = pos + 8
+        in prim'seq pos' (writeW64BE b pos w >> go b c pos' y stack))
+    BBytes bs ->
+      let n = S.length bs
+      in if n <= 0
+           then go buf cap pos y stack
+           else ensure buf cap pos n (\b c ->
+                  let pos' = pos + n
+                  in prim'seq pos' (S.copyBytes b pos bs 0 n >> go b c pos' y stack))
+    BAppend _ _ -> go buf cap pos x (y : stack)
 
 toLazyByteString :: Builder -> L.ByteString
-toLazyByteString b =
-  let total = calcLen 0 [b]
-  in L.fromStrict (S.unsafeCreate total (\buf -> prim'seq (writeChunks buf 0 [b]) (return ())))
+toLazyByteString b = case b of
+  BEmpty -> L.fromStrict (S.unsafeCreate 0 (\_ -> return ()))
+  BBytes bs -> L.fromStrict bs
+  _ -> L.fromStrict (prim'runIO (prim'bytesNew 256 >>= \buf -> go buf 256 0 b []))
