@@ -5,7 +5,7 @@
 //! inference brings into scope in every module, so that it works whatever the module
 //! imports.
 
-use crate::lower::parse_module;
+use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
 use mimoid_lang_common::peghs::CstNode;
 
 const P: &str = "MimoidDerive.";
@@ -213,6 +213,25 @@ fn shift(n: &mut CstNode, by: usize) {
 
 /// The module with an instance declaration appended for each derived class.
 pub fn derived_instances(root: &CstNode) -> Result<CstNode, String> {
+    derived_instances_with(root, &mut parse_module)
+}
+
+/// The module with an instance declaration appended for each derived class,
+/// parsing generated instance declarations through `parser`.
+#[allow(clippy::type_complexity)]
+pub fn derived_instances_with_parser(
+    root: &CstNode,
+    parser: &CborParserFn,
+) -> Result<CstNode, String> {
+    derived_instances_with(root, &mut |src| parse_module_with_parser(src, None, parser))
+}
+
+/// The module with an instance declaration appended for each derived class,
+/// parsing generated instance declarations through `parse_fn`.
+pub fn derived_instances_with(
+    root: &CstNode,
+    parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
+) -> Result<CstNode, String> {
     let decls = crate::infer::top_decls(root);
     let mut src = String::new();
     for td in decls {
@@ -266,7 +285,7 @@ pub fn derived_instances(root: &CstNode) -> Result<CstNode, String> {
     if src.is_empty() {
         return Ok(out);
     }
-    let mut gen_root = parse_module(&src).map_err(|e| format!("derived instances: {e}\n{src}"))?;
+    let mut gen_root = parse_fn(&src).map_err(|e| format!("derived instances: {e}\n{src}"))?;
     shift(&mut gen_root, root.span.end.offset + 1);
     let gen_decls: Vec<CstNode> = gen_root
         .child_rule("Block")
