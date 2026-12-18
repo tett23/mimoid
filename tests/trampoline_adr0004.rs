@@ -608,10 +608,17 @@ fn adr0004_i4_native_many_args_mutual_tail_recursion_uses_trampoline() {
 fn adr0004_i5_mixed_value_closures_and_trampolines_work_across_all_targets() {
     let json = mixed_value_and_cps_closures_json(5_000);
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
+                mimoid::EmitKind::Obj
+            }
+            _ => mimoid::EmitKind::Auto,
+        };
         let out = compile_ast_json(
             &json,
             &CompileOptions {
                 target,
+                emit,
                 ..CompileOptions::default()
             },
         )

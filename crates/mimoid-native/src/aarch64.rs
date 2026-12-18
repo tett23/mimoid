@@ -174,7 +174,10 @@ impl ArmAsm {
     fn emit_read_thread_id(&mut self, rt: u8, os: NativeOsKind) {
         match os {
             NativeOsKind::Darwin => self.emit(0xD53B_D060 | u32::from(rt)), // mrs rt, tpidrro_el0
-            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => {
+            NativeOsKind::LinuxGnu
+            | NativeOsKind::LinuxMusl
+            | NativeOsKind::WindowsGnu
+            | NativeOsKind::WindowsMsvc => {
                 self.emit(0xD53B_D040 | u32::from(rt)); // mrs rt, tpidr_el0
             }
         }
@@ -705,7 +708,10 @@ pub fn emit_aarch64_program_with_options(
     let sym_name = |name: &str| -> String {
         match os {
             NativeOsKind::Darwin => format!("_{name}"),
-            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => name.to_owned(),
+            NativeOsKind::LinuxGnu
+            | NativeOsKind::LinuxMusl
+            | NativeOsKind::WindowsGnu
+            | NativeOsKind::WindowsMsvc => name.to_owned(),
         }
     };
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
@@ -803,7 +809,10 @@ pub fn emit_aarch64_program_with_options(
         let entry_off = asm.pos();
         let entry_name = match os {
             NativeOsKind::Darwin => "_main".to_owned(),
-            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "_start".to_owned(),
+            NativeOsKind::LinuxGnu
+            | NativeOsKind::LinuxMusl
+            | NativeOsKind::WindowsGnu
+            | NativeOsKind::WindowsMsvc => "_start".to_owned(),
         };
         symbols.push(NativeSymbol {
             name: entry_name,
@@ -891,7 +900,10 @@ where
     let sym_name = |name: &str| -> String {
         match os {
             NativeOsKind::Darwin => format!("_{name}"),
-            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => name.to_owned(),
+            NativeOsKind::LinuxGnu
+            | NativeOsKind::LinuxMusl
+            | NativeOsKind::WindowsGnu
+            | NativeOsKind::WindowsMsvc => name.to_owned(),
         }
     };
     let push_rt = |symbols: &mut Vec<NativeSymbol>, internal_name: &str, offset: usize| {
@@ -1170,7 +1182,10 @@ where
         if !as_exe {
             let calloc_sym = match os {
                 NativeOsKind::Darwin => "_calloc",
-                NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "calloc",
+                NativeOsKind::LinuxGnu
+                | NativeOsKind::LinuxMusl
+                | NativeOsKind::WindowsGnu
+                | NativeOsKind::WindowsMsvc => "calloc",
             };
             if is_library {
                 // Library mode tracks live allocated bytes in a 16-byte prefix [size, cookie] before ptr.
@@ -1253,7 +1268,10 @@ where
                     asm.mov_imm64(5, 0);
                     asm.bl_sym("_mmap");
                 }
-                NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => {
+                NativeOsKind::LinuxGnu
+                | NativeOsKind::LinuxMusl
+                | NativeOsKind::WindowsGnu
+                | NativeOsKind::WindowsMsvc => {
                     asm.mov_imm64(3, 0x22); // MAP_PRIVATE | MAP_ANONYMOUS
                     asm.mov_imm64(4, u64::MAX);
                     asm.mov_imm64(5, 0);
@@ -1676,7 +1694,10 @@ where
         } else {
             let free_sym = match os {
                 NativeOsKind::Darwin => "_free",
-                NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => "free",
+                NativeOsKind::LinuxGnu
+                | NativeOsKind::LinuxMusl
+                | NativeOsKind::WindowsGnu
+                | NativeOsKind::WindowsMsvc => "free",
             };
             if is_library {
                 asm.sub_imm12(T0, 0, 16);
@@ -4046,7 +4067,10 @@ fn emit_exe_entry(
 fn emit_os_write(asm: &mut ArmAsm, os: NativeOsKind) {
     match os {
         NativeOsKind::Darwin => asm.bl_sym("_write"),
-        NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => {
+        NativeOsKind::LinuxGnu
+        | NativeOsKind::LinuxMusl
+        | NativeOsKind::WindowsGnu
+        | NativeOsKind::WindowsMsvc => {
             asm.mov_imm64(8, 64); // __NR_write
             asm.svc(0);
         }
@@ -4056,7 +4080,10 @@ fn emit_os_write(asm: &mut ArmAsm, os: NativeOsKind) {
 fn emit_os_exit(asm: &mut ArmAsm, os: NativeOsKind) {
     match os {
         NativeOsKind::Darwin => asm.bl_sym("_exit"),
-        NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => {
+        NativeOsKind::LinuxGnu
+        | NativeOsKind::LinuxMusl
+        | NativeOsKind::WindowsGnu
+        | NativeOsKind::WindowsMsvc => {
             asm.mov_imm64(8, 93); // __NR_exit
             asm.svc(0);
         }

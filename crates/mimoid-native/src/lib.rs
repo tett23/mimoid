@@ -1,4 +1,5 @@
 pub mod aarch64;
+pub mod coff;
 pub mod elf;
 pub mod linker;
 pub mod macho;
@@ -765,6 +766,16 @@ pub enum NativeOsKind {
     Darwin,
     LinuxGnu,
     LinuxMusl,
+    WindowsGnu,
+    WindowsMsvc,
+}
+
+impl NativeOsKind {
+    /// Returns `true` if this OS kind targets Windows (GNU or MSVC).
+    #[must_use]
+    pub const fn is_windows(self) -> bool {
+        matches!(self, Self::WindowsGnu | Self::WindowsMsvc)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1359,6 +1370,30 @@ pub fn emit_native_with_options_profiled(
             };
             Ok((bytes, prof))
         }
+        TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
+            let os = if target == TargetTriple::X86_64PcWindowsMsvc {
+                NativeOsKind::WindowsMsvc
+            } else {
+                NativeOsKind::WindowsGnu
+            };
+            let obj = x86_64::emit_x86_64_program_with_options(
+                program,
+                os,
+                opts,
+                as_exe || emit == EmitKind::SharedLib,
+            )?;
+            let prof = collect_profile.then(|| profile_native_object(&obj, target));
+            let coff_bytes = coff::emit_coff_obj(&obj, os);
+            let bytes = match emit {
+                EmitKind::Obj => coff_bytes,
+                EmitKind::StaticLib => {
+                    build_ar_archive_named(&coff_bytes, &obj, false, "mimoid_mod.obj/")
+                }
+                EmitKind::Auto | EmitKind::Exe => link_windows_coff(&coff_bytes, os, opts, false)?,
+                EmitKind::SharedLib => link_windows_coff(&coff_bytes, os, opts, true)?,
+            };
+            Ok((bytes, prof))
+        }
         TargetTriple::Wasm32UnknownUnknown
         | TargetTriple::Wasm32Wasip1
         | TargetTriple::Wasm32Wasip2 => Err(LowerError::new("not a native target")),
@@ -1391,6 +1426,24 @@ fn push_darwin_ar_member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
 }
 
 fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u8> {
+    build_ar_archive_named(
+        obj_bytes,
+        obj,
+        darwin,
+        if darwin {
+            "mimoid_mod.o"
+        } else {
+            "mimoid_mod.o/"
+        },
+    )
+}
+
+fn build_ar_archive_named(
+    obj_bytes: &[u8],
+    obj: &NativeObject,
+    darwin: bool,
+    member_name: &str,
+) -> Vec<u8> {
     let globals: Vec<&str> = obj
         .symbols
         .iter()
@@ -1448,7 +1501,7 @@ fn build_ar_archive(obj_bytes: &[u8], obj: &NativeObject, darwin: bool) -> Vec<u
     if !symtab_body.len().is_multiple_of(2) {
         out.push(b'\n');
     }
-    push_ar_header(&mut out, "mimoid_mod.o/", obj_bytes.len());
+    push_ar_header(&mut out, member_name, obj_bytes.len());
     out.extend_from_slice(obj_bytes);
     if !obj_bytes.len().is_multiple_of(2) {
         out.push(b'\n');
@@ -1538,6 +1591,151 @@ pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
         digest[i * 4..(i + 1) * 4].copy_from_slice(&word.to_be_bytes());
     }
     digest
+}
+
+struct TempLinkGuard(Vec<std::path::PathBuf>);
+
+impl Drop for TempLinkGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn link_windows_coff(
+    coff_bytes: &[u8],
+    os: NativeOsKind,
+    opts: &CompileOptions,
+    shared: bool,
+) -> Result<Vec<u8>, LowerError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    let id = SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let dir = std::env::temp_dir();
+    let obj_path = dir.join(format!("mimoid_win_{pid}_{id}.obj"));
+    let out_ext = if shared { "dll" } else { "exe" };
+    let out_path = dir.join(format!("mimoid_win_{pid}_{id}.{out_ext}"));
+    let _guard = TempLinkGuard(vec![obj_path.clone(), out_path.clone()]);
+
+    std::fs::write(&obj_path, coff_bytes)
+        .map_err(|e| LowerError::new(format!("failed to write temporary COFF object: {e}")))?;
+
+    let mut last_err = String::new();
+    let run_linker = |bin: &str, args: &[String]| -> Result<Option<Vec<u8>>, LowerError> {
+        match std::process::Command::new(bin).args(args).output() {
+            Ok(output) if output.status.success() => {
+                let bytes = std::fs::read(&out_path).map_err(|e| {
+                    LowerError::new(format!("failed to read linked Windows output: {e}"))
+                })?;
+                Ok(Some(bytes))
+            }
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                Err(LowerError::new(format!(
+                    "Windows linker '{bin}' failed ({}): {}{}",
+                    output.status, stdout, stderr
+                )))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(LowerError::new(format!(
+                "failed to invoke Windows linker '{bin}': {e}"
+            ))),
+        }
+    };
+
+    let obj_str = obj_path.to_string_lossy().into_owned();
+    let out_str = out_path.to_string_lossy().into_owned();
+
+    if os == NativeOsKind::WindowsMsvc {
+        let mut args = vec!["/nologo".to_owned()];
+        if shared {
+            args.push("/dll".to_owned());
+            args.push("/noentry".to_owned());
+        } else {
+            args.push("/entry:_start".to_owned());
+            args.push("/subsystem:console".to_owned());
+        }
+        args.push(format!("/out:{out_str}"));
+        args.push(obj_str.clone());
+        args.extend(opts.link_options.link_inputs.iter().cloned());
+        for p in &opts.link_options.library_paths {
+            args.push(format!("/LIBPATH:{p}"));
+        }
+        for l in &opts.link_options.libraries {
+            args.push(if l.ends_with(".lib") {
+                l.clone()
+            } else {
+                format!("{l}.lib")
+            });
+        }
+        args.push("kernel32.lib".to_owned());
+        if shared {
+            args.push("ucrt.lib".to_owned());
+            args.push("msvcrt.lib".to_owned());
+        }
+
+        let candidates: &[&str] = if cfg!(target_os = "windows") {
+            &["lld-link", "link.exe"]
+        } else {
+            &["lld-link"]
+        };
+        for bin in candidates {
+            match run_linker(bin, &args) {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => continue,
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+    } else {
+        let mut args = Vec::new();
+        if shared {
+            args.push("-shared".to_owned());
+        } else {
+            args.push("-nostdlib".to_owned());
+            args.push("-Wl,-e,_start".to_owned());
+        }
+        args.push(obj_str);
+        args.extend(opts.link_options.link_inputs.iter().cloned());
+        for p in &opts.link_options.library_paths {
+            args.push(format!("-L{p}"));
+        }
+        for l in &opts.link_options.libraries {
+            args.push(format!("-l{l}"));
+        }
+        args.push("-lkernel32".to_owned());
+        args.push("-o".to_owned());
+        args.push(out_str);
+
+        let candidates: &[&str] = if cfg!(target_os = "windows") {
+            &["gcc", "x86_64-w64-mingw32-gcc", "clang"]
+        } else {
+            &["x86_64-w64-mingw32-gcc", "clang"]
+        };
+        for bin in candidates {
+            let mut full_args = Vec::new();
+            if *bin == "clang" {
+                full_args.push("--target=x86_64-pc-windows-gnu".to_owned());
+            }
+            full_args.extend(args.iter().cloned());
+            match run_linker(bin, &full_args) {
+                Ok(Some(bytes)) => return Ok(bytes),
+                Ok(None) => continue,
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+    }
+
+    if last_err.is_empty() {
+        Err(LowerError::new(format!(
+            "no Windows linker found for {os:?} (install lld-link, MSVC link.exe, or mingw-w64 gcc)"
+        )))
+    } else {
+        Err(LowerError::new(last_err))
+    }
 }
 
 #[cfg(test)]

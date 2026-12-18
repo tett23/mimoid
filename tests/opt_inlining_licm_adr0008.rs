@@ -1251,12 +1251,16 @@ fn adr0008_i5_workloads_and_all_targets() {
     let json = fs::read_to_string(&workloads_path).expect("read workloads.json");
 
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => EmitKind::Obj,
+            _ => EmitKind::Auto,
+        };
         let out = compile_ast_json(
             &json,
             &CompileOptions {
                 target,
                 optimize: true,
-                emit: EmitKind::Auto,
+                emit,
                 ..CompileOptions::default()
             },
         )

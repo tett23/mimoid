@@ -77,6 +77,8 @@ fn decode_c_options(raw: Option<&MimoidCompileOptions>) -> Result<CompileOptions
         4 => TargetTriple::Aarch64UnknownLinuxGnu,
         5 => TargetTriple::X86_64UnknownLinuxGnu,
         6 => TargetTriple::X86_64UnknownLinuxMusl,
+        7 => TargetTriple::X86_64PcWindowsGnu,
+        8 => TargetTriple::X86_64PcWindowsMsvc,
         other => {
             return Err(CompileError::new(
                 CompileErrorKind::Validation,

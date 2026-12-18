@@ -6499,6 +6499,7 @@ fn is_unoptimizable_tail_call(
         | TargetTriple::Wasm32Wasip2 => tail_mode == TailCallMode::PlainCall,
         TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => arg_count > 8,
         TargetTriple::X86_64UnknownLinuxGnu | TargetTriple::X86_64UnknownLinuxMusl => arg_count > 6,
+        TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => arg_count > 4,
     }
 }
 

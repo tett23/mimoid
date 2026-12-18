@@ -309,10 +309,17 @@ fn adr0003_i5_all_seven_tier1_targets_compile_empty_and_sample_modules() {
     let sample_json = select_and_tail_json();
 
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
+                mimoid::EmitKind::Obj
+            }
+            _ => mimoid::EmitKind::Auto,
+        };
         let empty = compile_ast_json(
             empty_json,
             &CompileOptions {
                 target,
+                emit,
                 ..CompileOptions::default()
             },
         )
@@ -323,6 +330,7 @@ fn adr0003_i5_all_seven_tier1_targets_compile_empty_and_sample_modules() {
             sample_json,
             &CompileOptions {
                 target,
+                emit,
                 ..CompileOptions::default()
             },
         )

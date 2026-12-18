@@ -681,9 +681,13 @@ fn adr0006_i5_benchmark_workloads_all_7_targets() {
         .expect("read benchmarks/workloads.json");
 
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => EmitKind::Obj,
+            _ => EmitKind::Auto,
+        };
         let opts = CompileOptions {
             target,
-            emit: EmitKind::Auto,
+            emit,
             ..CompileOptions::default()
         };
         let out = compile_ast_json(&workloads_json, &opts)

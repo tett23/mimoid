@@ -779,10 +779,17 @@ fn adr0014_i3_tail_recursion_keeps_zero_cps_and_no_depth_counter() {
 fn adr0014_i4_all_targets_compile_and_plain_call_preserves_safety() {
     let bin = bounded_test_module().to_binary_bytes();
     for target in TargetTriple::all() {
+        let emit = match target {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
+                mimoid::EmitKind::Obj
+            }
+            _ => mimoid::EmitKind::Auto,
+        };
         let out = compile_mcore_binary(
             &bin,
             &CompileOptions {
                 target,
+                emit,
                 ..CompileOptions::default()
             },
         )
