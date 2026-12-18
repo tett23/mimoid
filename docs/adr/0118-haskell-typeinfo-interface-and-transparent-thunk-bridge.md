@@ -1,6 +1,6 @@
 # ADR 0118: Haskell TypeInfo インターフェース出力と透過的 thunk 境界の提供
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
