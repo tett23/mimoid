@@ -63,7 +63,7 @@ jobs:
         run: sh scripts/fetch-libpeghs.sh
       - name: Test languages workspace against peg-hs HEAD
         env:
-          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/5c9e704
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/7b924e0
           CARGO_INCREMENTAL: '0'
         run: cargo +stable test --manifest-path languages/Cargo.toml --locked
       - name: Lint Emet grammar with peg-hs HEAD
