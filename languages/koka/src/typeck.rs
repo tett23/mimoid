@@ -108,6 +108,7 @@ struct Cand {
 
 enum Found {
     Local(Ty),
+    EffectOp(Ty),
     Funcs(Vec<Cand>),
     Ctor(String, Ty),
     Other,
@@ -126,6 +127,7 @@ struct TopFn<'a> {
     body: Option<&'a CstNode>,
     declared: Option<Ty>,
     public: bool,
+    is_val: bool,
 }
 
 /// The top-level definitions of a file that the checker types (ADR 0058, ADR 0061).
@@ -167,6 +169,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     .and_then(|be| be.child_rule("BlockExpr")),
                 declared: declared_type(fd),
                 public: pure.get(&key(fd)).copied().unwrap_or(false),
+                is_val: false,
             },
             DefKind::Val(vd) => {
                 let result = vd
@@ -183,6 +186,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     params_node: None,
                     body: vd.child_rule("BlockExpr"),
                     public: pure.get(&key(vd)).copied().unwrap_or(false),
+                    is_val: true,
                 }
             }
             DefKind::Extern(ed) => TopFn {
@@ -194,6 +198,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                 body: None,
                 declared: Some(extern_type(ed)),
                 public: is_pub_decl(ed),
+                is_val: false,
             },
             DefKind::Accessor { .. } => {
                 let Some(acc) = accs.next() else { continue };
@@ -206,6 +211,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     body: None,
                     declared: Some(fun_ty(vec![acc.owner], acc.field)),
                     public: acc.public,
+                    is_val: false,
                 }
             }
             DefKind::Tester { ctor } => {
@@ -221,6 +227,7 @@ fn top_fns<'a>(root: &'a CstNode, module: &ModulePath) -> Vec<TopFn<'a>> {
                     body: None,
                     declared: Some(fun_ty(vec![owner], Ty::con("bool"))),
                     public,
+                    is_val: false,
                 }
             }
         };
@@ -234,6 +241,46 @@ fn is_pub_decl(decl: &CstNode) -> bool {
         .is_some_and(|v| v.collect_text().trim() != "private")
 }
 
+fn read_decl_params(dp: &CstNode) -> Vec<Ty> {
+    dp.child_rules("DeclParam")
+        .into_iter()
+        .map(|p| {
+            let pt = p.child_rule("ParamType");
+            let name = pt
+                .and_then(|pt| pt.child_rule("ParamId"))
+                .map(|n| n.collect_text().trim().to_owned())
+                .unwrap_or_default();
+            let t = pt
+                .and_then(|pt| pt.child_rule("ParameterType"))
+                .map_or(Ty::Undetermined, read_type);
+            match name.strip_prefix('?') {
+                Some(n) => implicit_param(n, t),
+                None if p.child_rule("DefaultExpr").is_some() => optional_param(&name, t),
+                None => t,
+            }
+        })
+        .collect()
+}
+
+/// The type of an `OpDecl` inside an `EffectDecl` (ADR 0115).
+fn op_decl_type(ed: &CstNode, od: &CstNode) -> Ty {
+    let params = od
+        .child_rule("DeclParams")
+        .map(read_decl_params)
+        .unwrap_or_default();
+    let ret = od.child_rule("TResult").map_or(Ty::Undetermined, read_type);
+    let t = fun_ty(params, ret);
+    let mut tp: Vec<String> = ed
+        .child_rule("EffectBody")
+        .and_then(|eb| eb.child_rule("TypeKindParams"))
+        .map(tbinder_names)
+        .unwrap_or_default();
+    if let Some(op_tp) = od.child_rule("TypeParams") {
+        tp.extend(tbinder_names(op_tp));
+    }
+    bind_type_vars(&t, &tp)
+}
+
 /// The type of an `extern`: `name : type` or `name(params) : result`.
 fn extern_type(ed: &CstNode) -> Ty {
     let Some(et) = ed.child_rule("ExternType") else {
@@ -244,26 +291,7 @@ fn extern_type(ed: &CstNode) -> Ty {
     }
     let params = et
         .child_rule("DeclParams")
-        .map(|dp| {
-            dp.child_rules("DeclParam")
-                .into_iter()
-                .map(|p| {
-                    let pt = p.child_rule("ParamType");
-                    let name = pt
-                        .and_then(|pt| pt.child_rule("ParamId"))
-                        .map(|n| n.collect_text().trim().to_owned())
-                        .unwrap_or_default();
-                    let t = pt
-                        .and_then(|pt| pt.child_rule("ParameterType"))
-                        .map_or(Ty::Undetermined, read_type);
-                    match name.strip_prefix('?') {
-                        Some(n) => implicit_param(n, t),
-                        None if p.child_rule("DefaultExpr").is_some() => optional_param(&name, t),
-                        None => t,
-                    }
-                })
-                .collect()
-        })
+        .map(read_decl_params)
         .unwrap_or_default();
     let ret = et.child_rule("TResult").map_or(Ty::Undetermined, read_type);
     let t = fun_ty(params, ret);
@@ -314,7 +342,7 @@ fn accessors(root: &CstNode) -> Vec<Accessor> {
             out.push(Accessor {
                 owner: owner.clone(),
                 field: bind_type_vars(&field_type(f), &c.type_params),
-                public: c.type_pub,
+                public: c.type_pub || is_pub_decl(f),
             });
         }
     }
@@ -341,6 +369,7 @@ fn norm_type_con(name: &str) -> &str {
         "tuple2" => "(,)",
         "tuple3" => "(,,)",
         "tuple4" => "(,,,)",
+        "tuple5" => "(,,,,)",
         "unit" => "()",
         other => other,
     }
@@ -565,7 +594,7 @@ fn read_type(n: &CstNode) -> Ty {
         "TAtom" => {
             if let Some(tid) = n.child_rule("TId") {
                 let name = tid.collect_text().trim().to_owned();
-                if name == "_" {
+                if name == "_" || name.starts_with('_') {
                     return Ty::Undetermined;
                 }
                 let args: Vec<Ty> = n
@@ -871,7 +900,9 @@ struct Checker<'a> {
     schemes: BTreeMap<String, Ty>,
     ctors: BTreeMap<String, Ty>,
     local_aliases: BTreeMap<String, AliasDef>,
-    effect_ops: BTreeSet<String>,
+    effect_ops: BTreeMap<String, String>,
+    ctor_defaults: Vec<Vec<(String, Ty, Option<&'a CstNode>)>>,
+    hole_ty: Option<Ty>,
     s: Subst,
     plans: BTreeMap<Key, Plan>,
     fixed_int_ops: BTreeSet<Key>,
@@ -883,6 +914,7 @@ struct Checker<'a> {
     /// True while testing one candidate in `select_call` against deferred arguments.
     trial: bool,
     trial_failed: bool,
+    suppress_deref: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1006,26 +1038,57 @@ pub(crate) fn check_with(
 ) -> Result<Checked, String> {
     let module = scope.module.clone();
     let fns = top_fns(root, &module);
-    let mut effect_ops = BTreeSet::new();
+    let mut effect_ops = BTreeMap::new();
+    let mut op_schemes: Vec<(String, Ty, bool)> = Vec::new();
+    let mut schemes: BTreeMap<String, Ty> = fns
+        .iter()
+        .filter_map(|f| f.declared.clone().map(|t| (f.sym.clone(), t)))
+        .collect();
     for td in top_decls(root) {
         if let Some(ed) = td.child_rule("EffectDecl") {
+            let eff_pub = is_pub_decl(ed);
             for od in ed.find_all("OpDecl") {
                 if let Some(id) = od.child_rule("Identifier") {
-                    effect_ops.insert(id.collect_text().trim().to_owned());
+                    let name = id.collect_text().trim().to_owned();
+                    let sym = mimoid_lang_common::names::qualified_symbol(&module, &name);
+                    let ty = op_decl_type(ed, od);
+                    let op_pub = if od.child_rule("Visibility").is_some() {
+                        is_pub_decl(od)
+                    } else {
+                        eff_pub
+                    };
+                    effect_ops.insert(name, sym.clone());
+                    schemes.insert(sym.clone(), ty.clone());
+                    op_schemes.push((sym, ty, op_pub));
                 }
             }
         }
     }
+    let ctor_defaults = ctor_decls(root)
+        .into_iter()
+        .map(|c| {
+            c.fields
+                .into_iter()
+                .map(|f| {
+                    let fname = field_name(f).unwrap_or_else(|| "_".to_owned());
+                    let fty = bind_type_vars(&field_type(f), &c.type_params);
+                    let de = f
+                        .find_first("DefaultExpr")
+                        .and_then(|d| d.child_rule("Expr"));
+                    (fname, fty, de)
+                })
+                .collect()
+        })
+        .collect();
     let mut ck = Checker {
         scope,
-        schemes: fns
-            .iter()
-            .filter_map(|f| f.declared.clone().map(|t| (f.sym.clone(), t)))
-            .collect(),
+        schemes,
         fns,
         ctors: ctor_types(root),
         local_aliases: collect_aliases(root),
         effect_ops,
+        ctor_defaults,
+        hole_ty: None,
         s: Subst::new(),
         plans: BTreeMap::new(),
         fixed_int_ops: BTreeSet::new(),
@@ -1034,6 +1097,7 @@ pub(crate) fn check_with(
         quiet: false,
         trial: false,
         trial_failed: false,
+        suppress_deref: false,
     };
     ck.expand_all_sigs();
     ck.check_all();
@@ -1045,7 +1109,7 @@ pub(crate) fn check_with(
         .iter()
         .map(|(k, p)| (*k, ck.apply_plan(p)))
         .collect();
-    let schemes = ck
+    let mut schemes: Vec<(String, Ty, bool)> = ck
         .fns
         .iter()
         .filter_map(|f| {
@@ -1054,6 +1118,10 @@ pub(crate) fn check_with(
                 .map(|t| (f.sym.clone(), t.clone(), f.public))
         })
         .collect();
+    for (sym, t, public) in op_schemes {
+        let final_t = ck.schemes.get(&sym).cloned().unwrap_or(t);
+        schemes.push((sym, final_t, public));
+    }
     Ok(Checked {
         plans,
         fixed_int_ops: ck.fixed_int_ops,
@@ -1378,6 +1446,19 @@ impl<'a> Checker<'a> {
                 self.check_fun_body(i, &t);
             }
         }
+        let cdefs = self.ctor_defaults.clone();
+        for fields in cdefs {
+            let mut def_env = Env::new();
+            for (fname, fty, de) in fields {
+                let inst = instantiate(&fty, &mut self.s);
+                let pt = self.expand_ty_checked(&inst);
+                if let Some(e) = de {
+                    let dt = self.expr(e, &def_env, Some(&pt));
+                    let _ = self.try_unify(&dt, &pt);
+                }
+                def_env.insert(fname, pt);
+            }
+        }
     }
 
     fn bind_params_in(
@@ -1632,7 +1713,13 @@ impl<'a> Checker<'a> {
         if let Some(t) = self.ctors.get(raw) {
             return Found::Ctor(ctor_symbol(&scope.module, raw).0, t.clone());
         }
-        if self.effect_ops.contains(raw) || scope.env.lookup(&scope.module, raw).is_some() {
+        if let Some(sym) = self.effect_ops.get(raw) {
+            if let Some(t) = self.schemes.get(sym) {
+                return Found::EffectOp(t.clone());
+            }
+            return Found::Other;
+        }
+        if scope.env.lookup(&scope.module, raw).is_some() {
             return Found::Other;
         }
         for imp in scope.imports.iter().filter(|i| !i.skipped) {
@@ -1640,6 +1727,15 @@ impl<'a> Checker<'a> {
         }
         if !funcs.is_empty() {
             return Found::Funcs(funcs);
+        }
+        for imp in scope.imports.iter().filter(|i| !i.skipped) {
+            if let Some(n) = scope.env.lookup(&imp.module, raw)
+                && n.public
+                && matches!(n.kind, NameKind::Value)
+                && let Some(t) = self.cand_type(&imp.module, &n.symbol)
+            {
+                return Found::EffectOp(t);
+            }
         }
         if let Some((sym, t)) = self.imported_ctor_type(raw) {
             return Found::Ctor(sym, t);
@@ -1760,11 +1856,50 @@ impl<'a> Checker<'a> {
                 self.unify_or_fail(&target, &ft);
                 r
             }
+            Found::EffectOp(t) => {
+                let inst = instantiate(&t, &mut self.s);
+                let r = self.s.fresh();
+                let target = if args.iter().all(|(n, _)| n.is_none()) {
+                    split_fun(&inst)
+                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                        .unwrap_or(inst)
+                } else {
+                    inst
+                };
+                let ft = fun_ty(args.into_iter().map(|(_, t)| t).collect(), r.clone());
+                self.unify_or_fail(&target, &ft);
+                r
+            }
             Found::Ctor(sym, t) => {
                 self.call_ctor((node, raw, &sym), &t, &args, expected, env, pending)
             }
             Found::Other => Ty::Undetermined,
             Found::Funcs(cands) => {
+                if raw == "try" && args.len() == 2 {
+                    let quiet = std::mem::replace(&mut self.quiet, true);
+                    let saved_s = self.s.clone();
+                    let t = self.select_call((node, raw), &cands, &args, expected, env, pending);
+                    self.quiet = quiet;
+                    if self.plans.contains_key(&key(node)) {
+                        return t;
+                    }
+                    self.s = saved_s;
+                    let swapped = vec![args[1].clone(), args[0].clone()];
+                    let t = self.select_call((node, raw), &cands, &swapped, expected, env, pending);
+                    if let Some(Plan::Call {
+                        args: plan_args, ..
+                    }) = self.plans.get_mut(&key(node))
+                    {
+                        for a in plan_args.iter_mut() {
+                            match a {
+                                Arg::Given(0) => *a = Arg::Given(1),
+                                Arg::Given(1) => *a = Arg::Given(0),
+                                _ => {}
+                            }
+                        }
+                    }
+                    return t;
+                }
                 self.select_call((node, raw), &cands, &args, expected, env, pending)
             }
         }
@@ -2061,12 +2196,17 @@ impl<'a> Checker<'a> {
                     let Some((params, ret)) = split_fun(&t) else {
                         continue;
                     };
-                    if unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
+                    let want_fun =
+                        matches!(self.s.apply(want).spine().0, Ty::Con(c) if c.starts_with("->"));
+                    if want_fun && unify(&mut s, &explicit_fun(&params, &ret), want).is_ok() {
                         fits.push((c, s, params, false));
                     } else if params.iter().all(|(n, _)| is_implicit(n) || is_optional(n))
                         && unify(&mut s, &ret, want).is_ok()
                     {
                         fits.push((c, s, params, true));
+                    } else if !want_fun && unify(&mut s, &explicit_fun(&params, &ret), want).is_ok()
+                    {
+                        fits.push((c, s, params, false));
                     }
                 }
                 if fits.iter().any(|f| !is_default(&f.0.name)) {
@@ -2117,7 +2257,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Found::Ctor(..) | Found::Other => {
+            Found::Ctor(..) | Found::Other | Found::EffectOp(_) => {
                 self.no_overload(node, name, want);
                 None
             }
@@ -2386,18 +2526,38 @@ impl<'a> Checker<'a> {
                 self.expr(e, env, None);
                 return Ty::Undetermined;
             }
-            let then_t = match ie
+            let has_else = ie.child_rule("BlockExpr").is_some();
+            let saved_err = self.error.clone();
+            let saved_s = self.s.clone();
+            let mut then_t = match ie
                 .child_rule("ThenExpr")
                 .and_then(|te| te.child_rule("BlockExpr"))
             {
                 Some(ble) => self.block_expr(ble, env, exp),
                 None => unit_ty(),
             };
-            let has_else = ie.child_rule("BlockExpr").is_some();
             let mut else_t = match ie.child_rule("BlockExpr") {
                 Some(eb) => self.block_expr(eb, env, exp),
                 None => unit_ty(),
             };
+            if exp.is_none()
+                && saved_err.is_none()
+                && self.error.is_some()
+                && has_else
+                && !matches!(self.s.apply(&else_t), Ty::Var(_) | Ty::Undetermined)
+                && let Some(ble) = ie
+                    .child_rule("ThenExpr")
+                    .and_then(|te| te.child_rule("BlockExpr"))
+            {
+                self.error = None;
+                self.s = saved_s;
+                else_t = match ie.child_rule("BlockExpr") {
+                    Some(eb) => self.block_expr(eb, env, None),
+                    None => unit_ty(),
+                };
+                let hint = self.s.apply(&else_t);
+                then_t = self.block_expr(ble, env, Some(&hint));
+            }
             for el in ie.child_rules("ElifPart") {
                 if let Some(c) = el.child_rule("NtlExpr") {
                     self.op_expr(c, true, env, None);
@@ -2622,7 +2782,8 @@ impl<'a> Checker<'a> {
         if is_fixed_int(&la) || is_fixed_int(&ra) {
             self.fixed_int_ops.insert(key(node));
         }
-        let overloadable = !matches!(op, "&&" | "||" | ":=");
+        let overloadable = op != ":=";
+        let is_logical = matches!(op, "&&" | "||");
         if overloadable {
             let name = format!("({op})");
             match self.resolve(&name, env) {
@@ -2638,14 +2799,81 @@ impl<'a> Checker<'a> {
                     return ret;
                 }
                 Found::Funcs(cands) if !(builtin(la.spine().0) && builtin(ra.spine().0)) => {
-                    return self.select_call(
-                        (node, &name),
-                        &cands,
-                        &[(None, l), (None, r)],
-                        None,
-                        env,
-                        &mut Vec::new(),
-                    );
+                    if op == "++"
+                        && matches!(la.spine().0, Ty::Con(c) if c == "path")
+                        && matches!(ra.spine().0, Ty::Con(c) if c == "path")
+                        && let Found::Funcs(slash_cands) = self.resolve("(/)", env)
+                    {
+                        let quiet = std::mem::replace(&mut self.quiet, true);
+                        let saved_s = self.s.clone();
+                        let t = self.select_call(
+                            (node, &name),
+                            &cands,
+                            &[(None, l.clone()), (None, r.clone())],
+                            None,
+                            env,
+                            &mut Vec::new(),
+                        );
+                        self.quiet = quiet;
+                        if self.plans.contains_key(&key(node)) {
+                            return t;
+                        }
+                        self.s = saved_s;
+                        return self.select_call(
+                            (node, "(/)"),
+                            &slash_cands,
+                            &[(None, l), (None, r)],
+                            None,
+                            env,
+                            &mut Vec::new(),
+                        );
+                    }
+                    if op == "++"
+                        && (matches!(la, Ty::Undetermined) || matches!(ra, Ty::Undetermined))
+                    {
+                        let quiet = std::mem::replace(&mut self.quiet, true);
+                        let saved_s = self.s.clone();
+                        let t = self.select_call(
+                            (node, &name),
+                            &cands,
+                            &[(None, l.clone()), (None, r.clone())],
+                            None,
+                            env,
+                            &mut Vec::new(),
+                        );
+                        self.quiet = quiet;
+                        if self.plans.contains_key(&key(node)) {
+                            return t;
+                        }
+                        self.s = saved_s;
+                        return Ty::Undetermined;
+                    }
+                    if is_logical {
+                        let quiet = std::mem::replace(&mut self.quiet, true);
+                        let saved_s = self.s.clone();
+                        let t = self.select_call(
+                            (node, &name),
+                            &cands,
+                            &[(None, l.clone()), (None, r.clone())],
+                            None,
+                            env,
+                            &mut Vec::new(),
+                        );
+                        self.quiet = quiet;
+                        if self.plans.contains_key(&key(node)) {
+                            return t;
+                        }
+                        self.s = saved_s;
+                    } else {
+                        return self.select_call(
+                            (node, &name),
+                            &cands,
+                            &[(None, l), (None, r)],
+                            None,
+                            env,
+                            &mut Vec::new(),
+                        );
+                    }
                 }
                 Found::Funcs(cands) if cands.iter().any(|c| c.in_env) => {
                     let pool: Vec<Cand> = cands.into_iter().filter(|c| c.in_env).collect();
@@ -2691,7 +2919,7 @@ impl<'a> Checker<'a> {
                 }
                 Ty::con("bool")
             }
-            Some(o) if o == "-" || o == "+" => t,
+            Some(o) if matches!(o.as_str(), "-" | "+" | "~") => t,
             Some(_) => Ty::Undetermined,
         }
     }
@@ -2734,7 +2962,15 @@ impl<'a> Checker<'a> {
             let raw = ic.collect_text().trim().to_owned();
             if !matches!(raw.as_str(), "True" | "true" | "False" | "false")
                 && let Found::Funcs(cands) = self.resolve(&raw, env)
-                && cands.iter().all(takes_args)
+                && !cands.is_empty()
+                && (cands.len() > 1
+                    || cands.iter().any(|c| {
+                        let is_local_val =
+                            c.local && self.fns.iter().any(|f| f.sym == c.sym && f.is_val);
+                        !is_local_val
+                            && (takes_args(c)
+                                || c.ty.as_ref().is_some_and(|t| split_fun(t).is_some()))
+                    }))
             {
                 let ret = self.s.fresh();
                 pending.push(Pending {
@@ -2858,12 +3094,17 @@ impl<'a> Checker<'a> {
             let raw = ic.collect_text().trim().to_owned();
             let mut pending = Vec::new();
             let mut args = Vec::new();
+            let prev_suppress = self.suppress_deref;
+            if raw == "@byref" || raw.ends_with("/@byref") {
+                self.suppress_deref = true;
+            }
             if lead.is_empty() {
                 args = self.args(steps[0].node, env, &mut pending);
                 args.extend(self.trailing(&steps[0].trailing, env, &mut pending));
             } else {
                 args.extend(self.trailing(&lead, env, &mut pending));
             }
+            self.suppress_deref = prev_suppress;
             let t = self.call(
                 ic,
                 &raw,
@@ -3001,13 +3242,36 @@ impl<'a> Checker<'a> {
             let mut elem = self.s.fresh();
             for ae in le.child_rules("AExpr") {
                 if let Some(e) = ae.child_rule("Expr") {
-                    let t = self.expr(e, env, None);
+                    let t = if let Some(b) = e.child_rule("Block") {
+                        let ret = self.s.fresh();
+                        let bt = self.block(b, env, Some(&ret));
+                        self.unify_or_fail(&bt, &ret);
+                        fun_ty(Vec::new(), ret)
+                    } else {
+                        self.expr(e, env, None)
+                    };
                     if !self.try_unify(&elem, &t) {
                         elem = Ty::Undetermined;
                     }
                 }
             }
             return list_ty(elem);
+        }
+        if atom.children.iter().any(|c| c.is_token && c.text == "hole") {
+            let h = self.s.fresh();
+            if self.hole_ty.is_none() {
+                self.hole_ty = Some(h.clone());
+            }
+            return h;
+        }
+        if let Some(ne) = atom.child_rule("NtlExpr")
+            && atom.children.iter().any(|c| c.is_token && c.text == "ctx")
+        {
+            let prev_hole = self.hole_ty.take();
+            let res_ty = self.op_expr(ne, true, env, None);
+            let hole_ty = self.hole_ty.take().unwrap_or_else(|| res_ty.clone());
+            self.hole_ty = prev_hole;
+            return Ty::apps(Ty::con("cctx"), vec![res_ty, hole_ty]);
         }
         if let Some(ic) = atom.child_rule("IdCon") {
             let raw = ic.collect_text().trim().to_owned();
@@ -3017,7 +3281,8 @@ impl<'a> Checker<'a> {
             return match self.resolve(&raw, env) {
                 Found::Local(t) => {
                     let ta = self.s.apply(&t);
-                    if let (Ty::Con(c), args) = ta.spine()
+                    if !self.suppress_deref
+                        && let (Ty::Con(c), args) = ta.spine()
                         && c == "local-var"
                         && args.len() == 2
                     {
@@ -3034,6 +3299,12 @@ impl<'a> Checker<'a> {
                     split_fun(&t)
                         .map(|(ps, ret)| explicit_fun(&ps, &ret))
                         .unwrap_or(t)
+                }
+                Found::EffectOp(t) => {
+                    let inst = instantiate(&t, &mut self.s);
+                    split_fun(&inst)
+                        .map(|(ps, ret)| explicit_fun(&ps, &ret))
+                        .unwrap_or(inst)
                 }
                 Found::Other => Ty::Undetermined,
                 Found::Funcs(cands) => {
@@ -3299,7 +3570,6 @@ fn combine_types(s: &mut Subst, l: Ty, op: &str, r: Ty) -> Ty {
     };
     match op {
         "&&" | "||" | "==" | "!=" | "<" | "<=" | ">" | ">=" => Ty::con("bool"),
-        "%" => Ty::con("int"),
         "++" => {
             if trial(s, &l, &r) {
                 l
@@ -3307,7 +3577,7 @@ fn combine_types(s: &mut Subst, l: Ty, op: &str, r: Ty) -> Ty {
                 Ty::Undetermined
             }
         }
-        "+" | "-" | "*" | "/" => {
+        "+" | "-" | "*" | "/" | "%" => {
             let is = |t: &Ty, c: &str| con_name(&s.apply(t)) == Some(c);
             if is(&l, "float64") || is(&r, "float64") {
                 Ty::con("float64")

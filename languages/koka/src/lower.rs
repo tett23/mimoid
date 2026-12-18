@@ -47,6 +47,7 @@ const TAG_SOME: u32 = 103;
 const TAG_TUPLE2: u32 = 104;
 const TAG_TUPLE3: u32 = 105;
 const TAG_TUPLE4: u32 = 106;
+const TAG_TUPLE5: u32 = 107;
 
 /// The functions the lowering matches by name (ADR 0052 resolution step 5): the resumptions
 /// of a handler clause. Every other function comes from the standard library (ADR 0058).
@@ -203,7 +204,8 @@ fn declared_names(root: &CstNode, module: &ModulePath) -> Vec<ExportedName> {
     for c in ctor_decls(root).iter().filter(|c| c.single) {
         for f in &c.fields {
             if let Some(name) = field_name(f) {
-                func(accessor_name(&c.type_name, &name), 1, c.type_pub);
+                let accessor_public = c.type_pub || is_pub(f);
+                func(accessor_name(&c.type_name, &name), 1, accessor_public);
             }
         }
     }
@@ -320,6 +322,7 @@ pub(crate) struct Scope {
     pub(crate) env: Rc<NameEnv>,
     pub(crate) imports: Vec<Import>,
     /// The `val`s whose right-hand side may have effects: symbol to name (ADR 0058).
+    #[allow(dead_code)]
     pub(crate) impure: Rc<BTreeMap<String, String>>,
     /// Whether the entry input defines `main` without parameters (ADR 0058).
     pub(crate) has_main: bool,
@@ -682,6 +685,7 @@ impl LowerCtx {
         ctors.register_fixed("_Tuple2", TAG_TUPLE2, 2);
         ctors.register_fixed("_Tuple3", TAG_TUPLE3, 3);
         ctors.register_fixed("_Tuple4", TAG_TUPLE4, 4);
+        ctors.register_fixed("_Tuple5", TAG_TUPLE5, 5);
 
         Self {
             ctors,
@@ -971,7 +975,10 @@ impl LowerCtx {
                     self.lower_defaults(fd, &d.sym)?;
                 }
                 DefKind::Val(vd) => self.lower_top_val(vd, &d.sym)?,
-                DefKind::Extern(ed) => self.lower_extern_def(&d.key, &d.sym, ed)?,
+                DefKind::Extern(ed) => {
+                    self.lower_extern_def(&d.key, &d.sym, ed)?;
+                    self.lower_extern_defaults(ed, &d.sym)?;
+                }
                 DefKind::Accessor { .. } | DefKind::Tester { .. } => {}
             }
         }
@@ -1053,7 +1060,22 @@ impl LowerCtx {
                 }
                 Ok(())
             }
-            DefKind::Extern(ed) => self.lower_extern_def(&d.key, sym, ed),
+            DefKind::Extern(ed) => {
+                if sym == d.sym {
+                    return self.lower_extern_def(&d.key, sym, ed);
+                }
+                let params = ed
+                    .child_rule("ExternType")
+                    .and_then(|et| et.child_rule("DeclParams"))
+                    .map(|dp| dp.child_rules("DeclParam"))
+                    .unwrap_or_default();
+                for p in 0..params.len() {
+                    if default_symbol(&d.sym, p) == sym {
+                        self.lower_fun_default(&params, p, &d.sym)?;
+                    }
+                }
+                Ok(())
+            }
             DefKind::Accessor { ctor, field } => {
                 let Some((csym, tag, arity)) = self.known_ctors.get(ctor).cloned() else {
                     return Ok(());
@@ -1151,20 +1173,23 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076).
+    /// The functions that compute the default values of the parameters of `ed` (ADR 0115).
+    fn lower_extern_defaults(&mut self, ed: &CstNode, sym: &str) -> Result<(), String> {
+        let params = ed
+            .child_rule("ExternType")
+            .and_then(|et| et.child_rule("DeclParams"))
+            .map(|dp| dp.child_rules("DeclParam"))
+            .unwrap_or_default();
+        for p in 0..params.len() {
+            self.lower_fun_default(&params, p, sym)?;
+        }
+        Ok(())
+    }
+
+    /// Lower any `DefaultExpr` in `params` as `default_symbol(sym, p)` (ADR 0058, ADR 0076, ADR 0115).
     fn lower_field_defaults(&mut self, params: &[&CstNode], sym: &str) -> Result<(), String> {
-        for (p, par) in params.iter().enumerate() {
-            if let Some(de) = par.find_first("DefaultExpr")
-                && let Some(e) = de.child_rule("Expr")
-            {
-                let body = self.lower_expr(e, &BTreeMap::new(), &BTreeSet::new())?;
-                self.funcs.push(simple_fn(
-                    default_symbol(sym, p),
-                    true,
-                    Vec::new(),
-                    body.expr,
-                ));
-            }
+        for p in 0..params.len() {
+            self.lower_fun_default(params, p, sym)?;
         }
         Ok(())
     }
@@ -1190,17 +1215,9 @@ impl LowerCtx {
         Ok(())
     }
 
-    /// Check that `sym` is not an effectful top-level `val` read in a program without `main`
-    /// (ADR 0058 `I5`). Untabled `extern`s are lowered as lazy-error stubs (ADR 0107).
-    fn check_extern(&self, node: &CstNode, sym: &str) -> Result<(), String> {
-        if !self.scope.has_main
-            && let Some(name) = self.scope.impure.get(sym)
-        {
-            return Err(format!(
-                "{}:{}: unsupported expression `{name}`: a top-level `val` with effects, read in a program without `main`",
-                node.span.start.line, node.span.start.column
-            ));
-        }
+    /// Effectful top-level `val` reads are allowed even without `main` (e.g. `--emit obj`,
+    /// ADR 0115); the entry module executes the `val` initializers when linked.
+    fn check_extern(&self, _node: &CstNode, _sym: &str) -> Result<(), String> {
         Ok(())
     }
 
@@ -2403,7 +2420,7 @@ impl LowerCtx {
             }) = self.resolve(node, raw, env)
             {
                 let built =
-                    self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env, false)?;
+                    self.build_plan_call_args(node, &ctor_sym, &plan_args, args, env, true)?;
                 return Ok(TypedExpr::scalar(Self::wrap_lets(
                     built.lets,
                     make_con(tag, ctor_sym, built.out),
@@ -2448,7 +2465,20 @@ impl LowerCtx {
                 .lower_builtin_call(raw, args)
                 .ok_or_else(|| unresolved_name(node));
         }
-        Ok(match self.resolve(node, raw, env)? {
+        let resolved = match self.resolve(node, raw, env) {
+            Ok(r) => r,
+            Err(e) => {
+                if self.scope.module.0.first().is_some_and(|s| s == "std")
+                    && self.scope.imports.iter().any(|i| i.skipped)
+                {
+                    return Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
+                        "unresolved `{raw}`"
+                    )))));
+                }
+                return Err(e);
+            }
+        };
+        Ok(match resolved {
             Resolved::Local(Binding::LocalFn {
                 sym,
                 caps,
@@ -2488,7 +2518,15 @@ impl LowerCtx {
             Resolved::EffectOp(label) if label == exn_label() => TypedExpr::scalar(throw_expr(
                 arg_exprs(args).into_iter().next().unwrap_or_else(unit),
             )),
-            Resolved::EffectOp(label) => TypedExpr::scalar(perform(None, label, arg_exprs(args))),
+            Resolved::EffectOp(label) => {
+                if !self.scope.has_main {
+                    TypedExpr::scalar(throw_expr(str_lit(format!(
+                        "unhandled algebraic effect `{label}`"
+                    ))))
+                } else {
+                    TypedExpr::scalar(perform(None, label, arg_exprs(args)))
+                }
+            }
             Resolved::Builtin(name) => self
                 .lower_builtin_call(&name, args)
                 .ok_or_else(|| unresolved_name(node))?,
@@ -2635,6 +2673,7 @@ impl LowerCtx {
                 2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
                 3 => (TAG_TUPLE3, "_Tuple3".to_owned()),
                 4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
+                5 => (TAG_TUPLE5, "_Tuple5".to_owned()),
                 k => {
                     let nm = format!("_Tuple{k}");
                     let t = self.ctors.get_or_register(&nm, k);
@@ -2646,9 +2685,11 @@ impl LowerCtx {
         if let Some(le) = atom.child_rule("ListExpr") {
             let mut cur = make_con(TAG_NIL, "Nil", Vec::new());
             for ae in le.child_rules("AExpr").into_iter().rev() {
-                let v = self
-                    .lower_expr(ae.child_rule("Expr").unwrap(), env, scope)?
-                    .expr;
+                let e = ae.child_rule("Expr").unwrap();
+                let v = match e.child_rule("Block") {
+                    Some(blk) => self.lower_trailing(&[blk], env, scope)?.remove(0).expr,
+                    None => self.lower_expr(e, env, scope)?.expr,
+                };
                 cur = make_con(TAG_CONS, "Cons", vec![v, cur]);
             }
             return Ok(TypedExpr::scalar(cur));
@@ -2680,13 +2721,32 @@ impl LowerCtx {
                 }
                 Some(Plan::RawOp) | None => {}
             }
-            return match self.resolve(ic, &raw, env)? {
+            let resolved = match self.resolve(ic, &raw, env) {
+                Ok(r) => r,
+                Err(e) => {
+                    if self.scope.module.0.first().is_some_and(|s| s == "std")
+                        && self.scope.imports.iter().any(|i| i.skipped)
+                    {
+                        return Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
+                            "unresolved `{raw}`"
+                        )))));
+                    }
+                    return Err(e);
+                }
+            };
+            return match resolved {
                 Resolved::Local(b) => Ok(self.eval_binding(&b)),
                 Resolved::Ctor { sym, tag, .. } => {
                     Ok(TypedExpr::scalar(make_con(tag, sym, Vec::new())))
                 }
                 Resolved::EffectOp(label) => {
-                    Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
+                    if !self.scope.has_main {
+                        Ok(TypedExpr::scalar(throw_expr(str_lit(format!(
+                            "unhandled algebraic effect `{label}`"
+                        )))))
+                    } else {
+                        Ok(TypedExpr::scalar(perform(None, label, Vec::new())))
+                    }
                 }
                 Resolved::Func { sym, ret_float } => {
                     self.check_extern(ic, &sym)?;
@@ -2892,7 +2952,7 @@ impl LowerCtx {
             let nps = pa.child_rules("NamedPattern");
             let no_args = nps.is_empty();
             let mut arg_pats = Vec::with_capacity(nps.len());
-            for np in nps {
+            for np in &nps {
                 arg_pats
                     .push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
@@ -2913,8 +2973,24 @@ impl LowerCtx {
                     args: arg_pats,
                 });
             }
-            let Resolved::Ctor { sym, tag, .. } = self.resolve(tok, &cname, &BTreeMap::new())?
-            else {
+            let resolved = match self.resolve(tok, &cname, &BTreeMap::new()) {
+                Ok(r) => r,
+                Err(e) => {
+                    if self.scope.module.0.first().is_some_and(|s| s == "std")
+                        && self.scope.imports.iter().any(|i| i.skipped)
+                    {
+                        if nps.len() == 1 {
+                            return self.lower_pattern_with(
+                                nps[0].child_rule("Pattern").unwrap(),
+                                big_guards,
+                            );
+                        }
+                        return Ok(Pat::Wild);
+                    }
+                    return Err(e);
+                }
+            };
+            let Resolved::Ctor { sym, tag, .. } = resolved else {
                 return Err(unresolved_name(tok));
             };
             return Ok(Pat::Con {
@@ -2955,13 +3031,14 @@ impl LowerCtx {
                 return self.lower_pattern_with(nps[0].child_rule("Pattern").unwrap(), big_guards);
             }
             let mut args = Vec::with_capacity(nps.len());
-            for np in nps {
+            for np in &nps {
                 args.push(self.lower_pattern_with(np.child_rule("Pattern").unwrap(), big_guards)?);
             }
             let (tag, cname) = match args.len() {
                 2 => (TAG_TUPLE2, "_Tuple2".to_owned()),
                 3 => (TAG_TUPLE3, "_Tuple3".to_owned()),
                 4 => (TAG_TUPLE4, "_Tuple4".to_owned()),
+                5 => (TAG_TUPLE5, "_Tuple5".to_owned()),
                 k => {
                     let nm = format!("_Tuple{k}");
                     let t = self.ctors.get_or_register(&nm, k);
@@ -3082,32 +3159,103 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
     }
 }
 
+fn parse_hex_float(s: &str) -> Option<f64> {
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let rest = rest
+        .strip_prefix("0x")
+        .or_else(|| rest.strip_prefix("0X"))?;
+    let p_idx = rest.find(['p', 'P'])?;
+    let mant_str = &rest[..p_idx];
+    let exp_str = &rest[p_idx + 1..];
+    let exp: i32 = exp_str.parse().ok()?;
+    let (int_part, frac_part) = match mant_str.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mant_str, ""),
+    };
+    if int_part.is_empty() && frac_part.is_empty() {
+        return None;
+    }
+    let mut mant: u64 = 0;
+    let mut frac_bits: i32 = 0;
+    let mut extra_shift: i32 = 0;
+    let mut started = false;
+    let mut digits_taken = 0u32;
+    for (is_frac, ch) in int_part
+        .chars()
+        .map(|c| (false, c))
+        .chain(frac_part.chars().map(|c| (true, c)))
+    {
+        let d = ch.to_digit(16)? as u64;
+        if !started && d == 0 {
+            if is_frac {
+                frac_bits += 4;
+            }
+            continue;
+        }
+        started = true;
+        if digits_taken < 15 {
+            mant = (mant << 4) | d;
+            digits_taken += 1;
+            if is_frac {
+                frac_bits += 4;
+            }
+        } else if !is_frac {
+            extra_shift += 4;
+        }
+    }
+    if mant == 0 {
+        return Some(if neg { -0.0 } else { 0.0 });
+    }
+    let val = (mant as f64) * 2.0_f64.powi(exp - frac_bits + extra_shift);
+    Some(if neg { -val } else { val })
+}
+
 fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
     if let Some(tok) = find_token_kind(lit, "FloatLit") {
         let clean: String = tok.text.chars().filter(|c| *c != '_').collect();
-        let v: f64 = clean
-            .parse()
-            .map_err(|e| format!("bad Koka float '{}': {e}", tok.text))?;
+        let v: f64 = if clean.starts_with("0x")
+            || clean.starts_with("0X")
+            || clean.starts_with("-0x")
+            || clean.starts_with("-0X")
+            || clean.starts_with("+0x")
+            || clean.starts_with("+0X")
+        {
+            parse_hex_float(&clean).ok_or_else(|| format!("bad Koka hex float '{}'", tok.text))?
+        } else {
+            clean
+                .parse()
+                .map_err(|e| format!("bad Koka float '{}': {e}", tok.text))?
+        };
         return Ok(TypedExpr::float(float_lit(v)));
     }
     if let Some(tok) = find_token_kind(lit, "IntLit") {
         let clean: String = tok.text.chars().filter(|c| *c != '_').collect();
-        let (digits, radix) = match clean
+        let (neg, mag_str) = if let Some(rest) = clean.strip_prefix('-') {
+            (true, rest)
+        } else if let Some(rest) = clean.strip_prefix('+') {
+            (false, rest)
+        } else {
+            (false, clean.as_str())
+        };
+        let (digits, radix) = match mag_str
             .strip_prefix("0x")
-            .or_else(|| clean.strip_prefix("0X"))
+            .or_else(|| mag_str.strip_prefix("0X"))
         {
             Some(h) => (h, 16),
-            None => (clean.as_str(), 10),
+            None => (mag_str, 10),
         };
         // A Koka `int` is an exact integer (ADR 0065).
-        if let Ok(v) = i64::from_str_radix(digits, radix) {
-            return Ok(TypedExpr::scalar(exact::lit(i128::from(v))));
+        if let Ok(u) = u64::from_str_radix(digits, radix) {
+            let v = if neg { -(i128::from(u)) } else { i128::from(u) };
+            return Ok(TypedExpr::scalar(exact::lit(v)));
         }
-        let (neg, mag) = match digits.strip_prefix('-') {
-            Some(m) => (true, m),
-            None => (false, digits),
-        };
-        let words = big_words(mag, radix).ok_or_else(|| format!("bad int '{clean}'"))?;
+        let words = big_words(digits, radix).ok_or_else(|| format!("bad int '{clean}'"))?;
         return Ok(TypedExpr::scalar(exact::lit_words(neg, words)));
     }
     if let Some(tok) = find_token_kind(lit, "CharLit") {
@@ -3145,6 +3293,17 @@ pub(crate) fn collect_stmt_seqs<'a>(node: &'a CstNode, out: &mut Vec<&'a CstNode
 /// The parameters of a definition: name, whether declared `float64`, whether declared a
 /// `vector`, and whether implicit (`?name`, bound as `name` and `?name`, ADR 0061).
 fn extract_koka_param(p: &CstNode) -> (String, bool, bool, bool) {
+    if p.kind == "ConBinder" || p.kind == "DeclParam" {
+        let name = field_name(p).unwrap_or_else(|| "_".to_owned());
+        let ty = p
+            .child_rule("ParamType")
+            .and_then(|pt| pt.child_rule("ParameterType"))
+            .map(|t| t.collect_text())
+            .unwrap_or_default();
+        let implicit = name.starts_with('?');
+        let clean = name.trim_start_matches('?').to_owned();
+        return (clean, ty.contains("float"), ty.contains("vector"), implicit);
+    }
     let (name, implicit, annot) = if let Some(pn) = p.child_rule("ParNormal") {
         let name = pn
             .child_rule("PatAtom")
@@ -3444,6 +3603,7 @@ fn core_fixed_ctor(module: &ModulePath, name: &str) -> Option<(&'static str, u32
         "Tuple2" => ("_Tuple2", TAG_TUPLE2),
         "Tuple3" => ("_Tuple3", TAG_TUPLE3),
         "Tuple4" => ("_Tuple4", TAG_TUPLE4),
+        "Tuple5" => ("_Tuple5", TAG_TUPLE5),
         _ => return None,
     })
 }
@@ -3858,7 +4018,30 @@ pub fn compile_library(
                         index.insert(default_symbol(&d.sym, p), (mi, di));
                     }
                 }
+                DefKind::Extern(ed) => {
+                    let n = ed
+                        .child_rule("ExternType")
+                        .and_then(|et| et.child_rule("DeclParams"))
+                        .map_or(0, |dp| dp.child_rules("DeclParam").len());
+                    for p in 0..n {
+                        index.insert(default_symbol(&d.sym, p), (mi, di));
+                    }
+                }
                 _ => {}
+            }
+        }
+    }
+
+    // Every library constructor default by symbol: (module, ctor index, param index).
+    let mut ctor_index: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
+    let lib_ctors: Vec<Vec<CtorDecl<'static>>> = lib.iter().map(|m| ctor_decls(&m.cst)).collect();
+    for (mi, cs) in lib_ctors.iter().enumerate() {
+        for (ci, c) in cs.iter().enumerate() {
+            let (csym, _) = ctor_symbol(&lib[mi].path, &c.name);
+            for (p, f) in c.fields.iter().enumerate() {
+                if f.find_first("DefaultExpr").is_some() {
+                    ctor_index.insert(default_symbol(&csym, p), (mi, ci, p));
+                }
             }
         }
     }
@@ -3872,38 +4055,54 @@ pub fn compile_library(
         }
     }
     let mut done: BTreeSet<String> = BTreeSet::new();
+    let ensure_state = |mi: usize, states: &mut BTreeMap<usize, LibState>| -> Result<(), String> {
+        if states.contains_key(&mi) {
+            return Ok(());
+        }
+        let m = lib[mi];
+        let imports = read_imports(&m.cst, &full_env, &m.path)?;
+        let scope = Rc::new(Scope {
+            module: m.path.clone(),
+            env: full_env.clone(),
+            imports,
+            impure: impure.clone(),
+            has_main,
+        });
+        let checked = typeck::check(&m.cst, &scope, true)?;
+        let fresh = Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
+        let mut ctx = LowerCtx::new(
+            scope,
+            fresh,
+            Rc::new(checked.plans),
+            Rc::new(checked.fixed_int_ops),
+        );
+        ctx.register_program(&m.cst);
+        states.insert(mi, LibState { module: m, ctx });
+        Ok(())
+    };
     while let Some(sym) = queue.pop() {
         if !done.insert(sym.clone()) {
+            continue;
+        }
+        if let Some(&(mi, ci, p)) = ctor_index.get(&sym) {
+            ensure_state(mi, &mut states)?;
+            let st = states.get_mut(&mi).unwrap();
+            let c = &lib_ctors[mi][ci];
+            let (csym, _) = ctor_symbol(&lib[mi].path, &c.name);
+            let before = st.ctx.funcs.len();
+            st.ctx
+                .lower_fun_default(&c.fields, p, &csym)
+                .map_err(|e| format!("{}.kk: {e}", st.module.path.0.join("/")))?;
+            for f in &st.ctx.funcs[before..] {
+                collect_refs(&f.body, &mut queue);
+            }
             continue;
         }
         let Some(&(mi, di)) = index.get(&sym) else {
             continue;
         };
-        let m = lib[mi];
-        let st = match states.entry(mi) {
-            std::collections::btree_map::Entry::Occupied(o) => o.into_mut(),
-            std::collections::btree_map::Entry::Vacant(v) => {
-                let imports = read_imports(&m.cst, &full_env, &m.path)?;
-                let scope = Rc::new(Scope {
-                    module: m.path.clone(),
-                    env: full_env.clone(),
-                    imports,
-                    impure: impure.clone(),
-                    has_main,
-                });
-                let checked = typeck::check(&m.cst, &scope, true)?;
-                let fresh =
-                    Fresh::with_prefix(generated_symbol(&m.path, stdlib::input_index(m.index), ""));
-                let mut ctx = LowerCtx::new(
-                    scope,
-                    fresh,
-                    Rc::new(checked.plans),
-                    Rc::new(checked.fixed_int_ops),
-                );
-                ctx.register_program(&m.cst);
-                v.insert(LibState { module: m, ctx })
-            }
-        };
+        ensure_state(mi, &mut states)?;
+        let st = states.get_mut(&mi).unwrap();
         let d = &defs[mi][di];
         if has_main && matches!(d.kind, DefKind::Val(_)) && sym == d.sym {
             read_vals.insert(sym.clone());
