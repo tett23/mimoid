@@ -1,6 +1,6 @@
 # ADR 0114: OCaml 標準ライブラリ全 60 ファイルの 100% コンパイル通過とテスト高速化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

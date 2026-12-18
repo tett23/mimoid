@@ -775,28 +775,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13102,
-                        "22e10c778b6c1ea15638b24f0ffd62b1149ce19fed9ad93002d03736a03377de",
+                        13110,
+                        "82014d5753ce439b93efcd0e9a421ac90467dea9e738002dd490abfa5369d54e",
                     ),
                     mcore: (
                         13316,
                         "bd9787839cfb0af276a6b75c73d990c8252412ca16087d8b1a33da02782bd646",
                     ),
                     mssa: (
-                        35144,
-                        "3b90ee92746ac52129cd22b776089094a58aa5a0bf3672072a7602de3d6455a7",
+                        35184,
+                        "7d60e1fe5e99ac89ade050351b8be00e1c0001d45e24676d3337111ccd4cc464",
                     ),
                     abi: (
                         212,
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        21567,
-                        "b3adbfae30103e74f10bbdf83d3ac5b6b1cae4d4367727a8ff41e7e3e8bc5d43",
+                        21599,
+                        "07cd3f3e376123ee56e00ee8662c612ff2b7fac88ad05ba7d72098ea77105940",
                     ),
                     x64: (
-                        26112,
-                        "77494b38414df3c3c27d3c45bd4c8197d27258b783c80b3f7817f4307777caf8",
+                        26128,
+                        "73277da90bb5a5e18f03976da1aecd0fb7c52b2b67d4aea4a3eb27e8df79dbe9",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -824,28 +824,28 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        483284,
-                        "3b3efce6cda1135b9795e63f785a90d78b27576a831f1cfb1db9cfcfc5285994",
+                        483684,
+                        "13337ba6ddef5a262124ad6907be8a39dab4d91c82b990abd56a50de4f4ed55b",
                     ),
                     mcore: (
                         683215,
                         "2a8486560adcd0f55ee91725a8304074c618c7dc5e23f27b67c01b4a0b99e764",
                     ),
                     mssa: (
-                        1719069,
-                        "e92fe9d522a7dff5b88bc4bc18feac496d918b93d30dd5d008e6b6e577d43630",
+                        1721069,
+                        "28531eb61c8596d6e46ea0a30aa5a53d31956bba3154e25baec077f9c01074b2",
                     ),
                     abi: (
                         12772,
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        817721,
-                        "57e21b7e36c63a7c72e90e23c55806059627629ddfa7b47d4b4cc3fdc24f52d4",
+                        819321,
+                        "f47254c984d902a952ceb4c315255403d70766d3ccffa07930f7853b3accaa9d",
                     ),
                     x64: (
-                        974224,
-                        "22e8b46eefc911bc9f2a0c5bd9f7887b48ab3a40ae52e0faa06d73246b2d007b",
+                        975024,
+                        "05e49e971fa6c67bd3df17a8ddc1dbb49fb604e457d0953a88a79b1b7f14e997",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,

@@ -7651,42 +7651,19 @@ fn collect_immortal_vregs(func: &SsaFunc) -> BTreeSet<VReg> {
     immortal
 }
 
-fn compute_reused_in_subtree(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
-    let n = func.blocks.len();
-    let mut out = vec![BTreeSet::new(); n];
-    for (bi, bb) in func.blocks.iter().enumerate() {
-        for inst in &bb.insts {
-            match inst {
-                SsaInst::DropReuse { src, .. } => {
-                    out[bi].insert(*src);
-                }
-                SsaInst::AllocReuse {
-                    token,
-                    guaranteed_unique: true,
-                    ..
-                } => {
-                    out[bi].insert(*token);
-                }
-                _ => {}
-            }
-        }
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for bi in (0..n).rev() {
-            for succ in term_targets(&func.blocks[bi].term) {
-                if let Some(s_set) = out.get(succ).cloned() {
-                    let prev_len = out[bi].len();
-                    out[bi].extend(s_set);
-                    if out[bi].len() > prev_len {
-                        changed = true;
-                    }
-                }
-            }
-        }
-    }
-    out
+fn compute_reused_in_block(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
+    func.blocks
+        .iter()
+        .map(|bb| {
+            bb.insts
+                .iter()
+                .filter_map(|inst| match inst {
+                    SsaInst::DropReuse { src, .. } => Some(*src),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect()
 }
 
 /// Expands `TailCall` to a non-pub callee that borrows any RC-managed owned argument,
@@ -7868,7 +7845,7 @@ fn insert_perceus_rc_in_func(
     };
 
     let (live_in, live_out) = compute_liveness(func);
-    let reused_in_subtree = compute_reused_in_subtree(func);
+    let reused_in_block = compute_reused_in_block(func);
 
     let n_orig = func.blocks.len();
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n_orig];
@@ -7971,7 +7948,7 @@ fn insert_perceus_rc_in_func(
                 {
                     match inst {
                         SsaInst::LoadField { src, .. } => {
-                            if la.contains(&dst) && !reused_in_subtree[bi].contains(src) {
+                            if la.contains(&dst) && !reused_in_block[bi].contains(src) {
                                 emit_after.push(SsaInst::Dup { src: dst });
                             }
                         }
