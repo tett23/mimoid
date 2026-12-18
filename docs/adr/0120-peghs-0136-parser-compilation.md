@@ -1,6 +1,6 @@
 # ADR 0120: [peg-hs ADR 0136](https://github.com/tett23/peg-hs/blob/main/docs/adr/0136-compile-generated-parsers-with-mimoid.md) に向けた生成パーサーと peg-runtime の MCOR コンパイル
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
