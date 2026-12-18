@@ -581,18 +581,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
-    fn generate_stdlib_meta_cache() {
-        let idxs: Vec<usize> = (0..EMBEDDED.len()).collect();
-        let mods = load(&idxs).expect("load all embedded stdlib modules");
-        let bytes = encode_meta_table(&mods);
-        let decoded = decode_meta_table(&bytes).expect("roundtrip decode");
-        assert_eq!(decoded.len(), EMBEDDED.len());
-        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib_meta.bin");
-        std::fs::write(&out, &bytes).expect("write stdlib_meta.bin");
-    }
-
-    #[test]
     fn stdlib_meta_cache_decodes_all_modules() {
         let table = meta_table().expect("stdlib_meta.bin should decode");
         assert_eq!(table.len(), EMBEDDED.len());
