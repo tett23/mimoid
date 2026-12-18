@@ -1,9 +1,13 @@
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE UnboxedTuples #-}
 -- The Prelude of mimoid-hs (ADR 0049).
 --
 -- A type signature without a binding declares a reserved builtin: its name starts with
 -- prim', and the lowering implements it with operations of the intermediate
 -- representation. Everything else is defined here in Haskell.
 module Prelude where
+
+import qualified GHC.Prim
 
 data Bool = False | True
 data Maybe a = Nothing | Just a
@@ -12,7 +16,7 @@ data Ordering = LT | EQ | GT
 data Int
 data Double
 data Char
-data IO a
+newtype IO a = IO (GHC.Prim.State# GHC.Prim.RealWorld -> (# GHC.Prim.State# GHC.Prim.RealWorld, a #))
 
 type Integer = Int
 type Float = Double

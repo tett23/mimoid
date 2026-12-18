@@ -13,7 +13,7 @@ module Data.Text.Internal
 
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString.Internal as B
-import Data.Text.Array (Array, unsafeIndex)
+import Data.Text.Array (Array, fromByteString, toByteString, unsafeIndex)
 
 data Text = Text Array Int Int
 
@@ -22,7 +22,7 @@ empty = fromUtf8Bytes []
 
 -- A text of the bytes, which must be UTF-8.
 fromUtf8Bytes :: [Int] -> Text
-fromUtf8Bytes bs = let a = B.fromBytes bs in Text a 0 (B.length a)
+fromUtf8Bytes bs = let a = B.fromBytes bs in Text (fromByteString a) 0 (B.length a)
 
 utf8Bytes :: Text -> [Int]
 utf8Bytes (Text a off len) = go off
@@ -64,7 +64,7 @@ concatTexts :: [Text] -> Text
 concatTexts ts =
   let total = foldr (\(Text _ _ len) acc -> len + acc) 0 ts
       a = B.unsafeCreate total (\d -> copyAll d 0 ts)
-  in Text a 0 total
+  in Text (fromByteString a) 0 total
   where
     copyAll _ _ [] = return ()
-    copyAll d at (Text src off len : rest) = B.copyBytes d at src off len >> copyAll d (at + len) rest
+    copyAll d at (Text src off len : rest) = B.copyBytes d at (toByteString src) off len >> copyAll d (at + len) rest

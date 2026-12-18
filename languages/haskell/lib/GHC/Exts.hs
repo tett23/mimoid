@@ -1,30 +1,57 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
--- GHC.Exts (ADR 0049, ADR 0069, ADR 0120).
+-- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132).
 module GHC.Exts
   ( Any
   , Int (..)
   , Word (..)
   , Int#
   , Word#
+  , Word8#
   , Word32#
   , State#
+  , RealWorld
+  , Addr# (..)
+  , Ptr (..)
+  , ByteArray#
   , MutableArray#
   , SmallMutableArray#
   , MutableByteArray#
   , realWorld#
+  , nullAddr#
   , (+#)
   , (-#)
   , (*#)
+  , (<#)
+  , (<=#)
+  , (==#)
+  , (>=#)
   , and#
   , or#
   , not#
   , eqWord#
+  , ltWord#
+  , isTrue#
   , uncheckedShiftL#
+  , uncheckedShiftRL#
   , word2Int#
   , int2Word#
+  , word8ToWord#
+  , wordToWord8#
   , word32ToWord#
   , wordToWord32#
+  , plusAddr#
+  , minusAddr#
+  , readIntOffAddr#
+  , writeIntOffAddr#
+  , readAddrOffAddr#
+  , writeAddrOffAddr#
+  , readWord8OffAddr#
+  , writeWord8OffAddr#
+  , copyAddrToAddrNonOverlapping#
+  , copyByteArrayToAddr#
+  , indexWord8Array#
+  , sizeofByteArray#
   , newArray#
   , readArray#
   , writeArray#
@@ -38,6 +65,7 @@ module GHC.Exts
   , copyMutableByteArray#
   , readWord32Array#
   , writeWord32Array#
+  , keepAlive#
   , unsafeCoerce#
   , IsList (..)
   , build
@@ -45,27 +73,34 @@ module GHC.Exts
   , inline
   ) where
 
-import Unsafe.Coerce (unsafeCoerce)
+import GHC.Prim (RealWorld, State#)
 
 data Any
 data Int#
 data Word#
+type Word8# = Word#
 type Word32# = Word#
-data State# s
+data ByteArray#
 data MutableArray# s a
 type SmallMutableArray# = MutableArray#
 data MutableByteArray# s
+data Addr# = Addr# (MutableByteArray# RealWorld) (MutableArray# RealWorld Any) Int#
+newtype Ptr a = Ptr Addr#
 
 prim'addInt :: Int# -> Int# -> Int#
 prim'subInt :: Int# -> Int# -> Int#
 prim'mulInt :: Int# -> Int# -> Int#
 prim'ltInt :: Int# -> Int# -> Bool
+prim'leInt :: Int# -> Int# -> Bool
+prim'geInt :: Int# -> Int# -> Bool
 prim'andInt :: Word# -> Word# -> Word#
 prim'orInt :: Word# -> Word# -> Word#
 prim'xorInt :: Word# -> Word# -> Word#
 prim'shiftLInt :: Word# -> Int# -> Word#
 prim'shiftRInt :: Word# -> Int# -> Word#
+prim'lshrWord :: Word# -> Int# -> Word#
 prim'eqInt :: Word# -> Word# -> Bool
+prim'ultWord :: Word# -> Word# -> Bool
 prim'unsafeCoerce :: a -> b
 prim'seq :: a -> b -> b
 prim'runIO :: IO a -> a
@@ -74,6 +109,7 @@ prim'arrayLen :: MutableArray# s a -> Int#
 prim'arrayGet :: MutableArray# s a -> Int# -> a
 prim'arraySet :: MutableArray# s a -> Int# -> a -> IO ()
 prim'bytesNew :: Int# -> IO (MutableByteArray# s)
+prim'bytesLen :: MutableByteArray# s -> Int#
 prim'bytesGet :: MutableByteArray# s -> Int# -> Int#
 prim'bytesSet :: MutableByteArray# s -> Int# -> Int# -> IO ()
 prim'bytesGetU32 :: MutableByteArray# s -> Int# -> Word32#
@@ -83,6 +119,7 @@ prim'bytesFill :: MutableByteArray# s -> Int# -> Int# -> Int# -> IO ()
 
 infixl 6 +#, -#
 infixl 7 *#
+infix 4 <#, <=#, ==#, >=#
 
 {-# INLINE (+#) #-}
 (+#) :: Int# -> Int# -> Int#
@@ -95,6 +132,22 @@ a -# b = prim'subInt a b
 {-# INLINE (*#) #-}
 (*#) :: Int# -> Int# -> Int#
 a *# b = prim'mulInt a b
+
+{-# INLINE (<#) #-}
+(<#) :: Int# -> Int# -> Int#
+a <# b = if prim'ltInt a b then 1# else 0#
+
+{-# INLINE (<=#) #-}
+(<=#) :: Int# -> Int# -> Int#
+a <=# b = if prim'leInt a b then 1# else 0#
+
+{-# INLINE (==#) #-}
+(==#) :: Int# -> Int# -> Int#
+a ==# b = if prim'eqInt (int2Word# a) (int2Word# b) then 1# else 0#
+
+{-# INLINE (>=#) #-}
+(>=#) :: Int# -> Int# -> Int#
+a >=# b = if prim'geInt a b then 1# else 0#
 
 {-# INLINE and# #-}
 and# :: Word# -> Word# -> Word#
@@ -112,9 +165,21 @@ not# w = prim'xorInt w (int2Word# (0# -# 1#))
 eqWord# :: Word# -> Word# -> Int#
 eqWord# a b = if prim'eqInt a b then 1# else 0#
 
+{-# INLINE ltWord# #-}
+ltWord# :: Word# -> Word# -> Int#
+ltWord# a b = if prim'ultWord a b then 1# else 0#
+
+{-# INLINE isTrue# #-}
+isTrue# :: Int# -> Bool
+isTrue# i = if prim'eqInt (int2Word# i) 0## then False else True
+
 {-# INLINE uncheckedShiftL# #-}
 uncheckedShiftL# :: Word# -> Int# -> Word#
 uncheckedShiftL# w n = prim'shiftLInt w n
+
+{-# INLINE uncheckedShiftRL# #-}
+uncheckedShiftRL# :: Word# -> Int# -> Word#
+uncheckedShiftRL# w n = prim'lshrWord w n
 
 {-# INLINE word2Int# #-}
 word2Int# :: Word# -> Int#
@@ -123,6 +188,14 @@ word2Int# w = prim'unsafeCoerce w
 {-# INLINE int2Word# #-}
 int2Word# :: Int# -> Word#
 int2Word# i = prim'unsafeCoerce i
+
+{-# INLINE word8ToWord# #-}
+word8ToWord# :: Word8# -> Word#
+word8ToWord# w = w
+
+{-# INLINE wordToWord8# #-}
+wordToWord8# :: Word# -> Word8#
+wordToWord8# w = prim'andInt w 0xff##
 
 {-# INLINE wordToWord32# #-}
 wordToWord32# :: Word# -> Word32#
@@ -135,6 +208,90 @@ word32ToWord# w = w
 {-# INLINE realWorld# #-}
 realWorld# :: State# s
 realWorld# = prim'unsafeCoerce ()
+
+emptyBytes# :: MutableByteArray# RealWorld
+emptyBytes# = prim'runIO (prim'bytesNew 0#)
+
+emptySlots# :: MutableArray# RealWorld Any
+emptySlots# = prim'runIO (prim'arrayNew 0# (prim'unsafeCoerce ()))
+
+nullAddr# :: Addr#
+nullAddr# = Addr# emptyBytes# emptySlots# 0#
+
+{-# INLINE plusAddr# #-}
+plusAddr# :: Addr# -> Int# -> Addr#
+plusAddr# (Addr# bs slots off) d = Addr# bs slots (off +# d)
+
+{-# INLINE minusAddr# #-}
+minusAddr# :: Addr# -> Addr# -> Int#
+minusAddr# (Addr# _ _ off1) (Addr# _ _ off2) = off1 -# off2
+
+{-# INLINE readIntOffAddr# #-}
+readIntOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Int# #)
+readIntOffAddr# (Addr# bs _ off) idx s =
+  let byteOff = off +# (idx *# 8#)
+      u0 = word2Int# (prim'lshrWord (int2Word# byteOff) 2#)
+      u1 = word2Int# (prim'lshrWord (int2Word# (byteOff +# 4#)) 2#)
+      lo = word32ToWord# (prim'bytesGetU32 bs u0)
+      hi = word32ToWord# (prim'bytesGetU32 bs u1)
+      val = word2Int# (lo `or#` (hi `uncheckedShiftL#` 32#))
+   in (# s, val #)
+
+{-# INLINE writeIntOffAddr# #-}
+writeIntOffAddr# :: Addr# -> Int# -> Int# -> State# s -> State# s
+writeIntOffAddr# (Addr# bs _ off) idx val s =
+  let byteOff = off +# (idx *# 8#)
+      w = int2Word# val
+      lo = wordToWord32# w
+      hi = wordToWord32# (uncheckedShiftRL# w 32#)
+      u0 = word2Int# (prim'lshrWord (int2Word# byteOff) 2#)
+      u1 = word2Int# (prim'lshrWord (int2Word# (byteOff +# 4#)) 2#)
+   in prim'seq (prim'runIO (prim'bytesSetU32 bs u0 lo))
+        (prim'seq (prim'runIO (prim'bytesSetU32 bs u1 hi)) s)
+
+{-# INLINE readAddrOffAddr# #-}
+readAddrOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Addr# #)
+readAddrOffAddr# (Addr# _ slots off) idx s =
+  let slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#) +# idx
+   in (# s, prim'unsafeCoerce (prim'arrayGet slots slotIdx) #)
+
+{-# INLINE writeAddrOffAddr# #-}
+writeAddrOffAddr# :: Addr# -> Int# -> Addr# -> State# s -> State# s
+writeAddrOffAddr# (Addr# _ slots off) idx a s =
+  let slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#) +# idx
+   in prim'seq (prim'runIO (prim'arraySet slots slotIdx (prim'unsafeCoerce a))) s
+
+{-# INLINE readWord8OffAddr# #-}
+readWord8OffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Word8# #)
+readWord8OffAddr# (Addr# bs _ off) idx s =
+  (# s, int2Word# (prim'bytesGet bs (off +# idx)) #)
+
+{-# INLINE writeWord8OffAddr# #-}
+writeWord8OffAddr# :: Addr# -> Int# -> Word8# -> State# s -> State# s
+writeWord8OffAddr# (Addr# bs _ off) idx w8 s =
+  prim'seq (prim'runIO (prim'bytesSet bs (off +# idx) (word2Int# w8))) s
+
+{-# INLINE copyAddrToAddrNonOverlapping# #-}
+copyAddrToAddrNonOverlapping# :: Addr# -> Addr# -> Int# -> State# s -> State# s
+copyAddrToAddrNonOverlapping# (Addr# src _ soff) (Addr# dst _ doff) len s =
+  prim'seq (prim'runIO (prim'bytesCopy dst doff src soff len)) s
+
+{-# INLINE copyByteArrayToAddr# #-}
+copyByteArrayToAddr# :: ByteArray# -> Int# -> Addr# -> Int# -> State# s -> State# s
+copyByteArrayToAddr# ba soff (Addr# dst _ doff) len s =
+  prim'seq (prim'runIO (prim'bytesCopy dst doff (prim'unsafeCoerce ba) soff len)) s
+
+{-# INLINE indexWord8Array# #-}
+indexWord8Array# :: ByteArray# -> Int# -> Word8#
+indexWord8Array# ba i = int2Word# (prim'bytesGet (prim'unsafeCoerce ba) i)
+
+{-# INLINE sizeofByteArray# #-}
+sizeofByteArray# :: ByteArray# -> Int#
+sizeofByteArray# ba = prim'bytesLen (prim'unsafeCoerce ba)
+
+{-# INLINE keepAlive# #-}
+keepAlive# :: o -> State# s -> (State# s -> r) -> r
+keepAlive# x s f = prim'seq x (f s)
 
 {-# INLINE unsafeCoerce# #-}
 unsafeCoerce# :: a -> b
@@ -208,8 +365,8 @@ class IsList l where
   fromListN _ = fromList
 
 instance IsList [a] where
-  fromList xs = unsafeCoerce xs
-  toList xs = unsafeCoerce xs
+  fromList xs = prim'unsafeCoerce xs
+  toList xs = prim'unsafeCoerce xs
 
 build :: (forall b. (a -> b -> b) -> b -> b) -> [a]
 build g = g (:) []

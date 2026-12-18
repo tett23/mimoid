@@ -1236,11 +1236,14 @@ impl Infer<'_> {
             .iter()
             .any(|c| c.is_token && c.text.trim() == "-")
         {
-            let id = self.want(Pred {
-                class: "Num".to_owned(),
-                ty: t.clone(),
-            });
-            self.lit_raw.push((key(nt), id, false));
+            let resolved = self.zonk(&t);
+            if !matches!(resolved, Ty::Con(ref c) if c == "GHC.Exts.Int#") {
+                let id = self.want(Pred {
+                    class: "Num".to_owned(),
+                    ty: t.clone(),
+                });
+                self.lit_raw.push((key(nt), id, false));
+            }
         }
         Ok(t)
     }
@@ -1440,6 +1443,10 @@ impl Infer<'_> {
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
+        } else if let Some(sl) = lit.child_rule("StrLit")
+            && text(sl).trim_end().ends_with('#')
+        {
+            tcon("GHC.Exts.Addr#")
         } else if self.overloaded_strings {
             let v = self.fresh();
             let id = self.want(Pred {
@@ -2739,7 +2746,7 @@ pub fn imports_of(root: &CstNode) -> Vec<String> {
         .filter_map(|imp| imp.child_rule("ModId").map(text))
         .collect();
     let mod_name = root.child_rule("ModId").map(text).unwrap_or_default();
-    if mod_name != "Prelude" && !out.iter().any(|m| m == "Prelude") {
+    if mod_name != "Prelude" && mod_name != "GHC.Prim" && !out.iter().any(|m| m == "Prelude") {
         out.push("Prelude".to_owned());
     }
     out
@@ -2889,6 +2896,51 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 .push(vi);
         }
     }
+    if m.name == "Data.ByteString.Internal" {
+        let scheme = Scheme::mono(funs(
+            vec![
+                tapp(tcon("GHC.ForeignPtr.ForeignPtr"), tcon("Prelude.Int")),
+                tcon("Prelude.Int"),
+            ],
+            tcon("Data.ByteString.Internal.ByteString"),
+        ));
+        let ci = CtorInfo {
+            name: "BS".to_owned(),
+            module: "Data.ByteString.Internal".to_owned(),
+            type_name: "Data.ByteString.Internal.ByteString".to_owned(),
+            scheme: scheme.clone(),
+            fields: Vec::new(),
+            strict_fields: vec![true, true],
+            arity: 2,
+            siblings: vec!["BS".to_owned()],
+        };
+        inf.scope
+            .ctors
+            .entry("BS".to_owned())
+            .or_default()
+            .push(ci.clone());
+        inf.scope
+            .ctors
+            .entry("Data.ByteString.Internal.BS".to_owned())
+            .or_default()
+            .push(ci);
+        let vi = ValInfo {
+            name: "BS".to_owned(),
+            module: "Data.ByteString.Internal".to_owned(),
+            scheme,
+            kind: ValKind::Ctor,
+        };
+        inf.scope
+            .values
+            .entry("BS".to_owned())
+            .or_default()
+            .push(vi.clone());
+        inf.scope
+            .values
+            .entry("Data.ByteString.Internal.BS".to_owned())
+            .or_default()
+            .push(vi);
+    }
     let decl_info = inf.declare(m, &decls)?;
     inf.check_bindings(m, &decls, &decl_info)?;
     let n_old = inf.prog.instances.len();
@@ -2930,10 +2982,10 @@ impl<'p> Infer<'p> {
         let explicit_prelude = imports
             .iter()
             .any(|i| i.child_rule("ModId").map(text).as_deref() == Some("Prelude"));
-        if self.module != "Prelude" && !explicit_prelude {
+        if self.module != "Prelude" && self.module != "GHC.Prim" && !explicit_prelude {
             self.import_one("Prelude", false, None, None)?;
         }
-        if self.module != "Prelude" {
+        if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
         }
@@ -3990,6 +4042,8 @@ impl<'p> Infer<'p> {
                         vec!["I#".to_owned()]
                     } else if self.module == "GHC.Exts" && n == "Word" {
                         vec!["W#".to_owned()]
+                    } else if self.module == "Data.ByteString.Internal" && n == "ByteString" {
+                        vec!["BS".to_owned()]
                     } else {
                         self.type_all_subs(&t)
                     };

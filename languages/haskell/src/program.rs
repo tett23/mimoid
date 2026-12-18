@@ -134,6 +134,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         include_str!("../lib/Data/ByteString/Builder.hs"),
     ),
     (
+        "Data.ByteString.Builder.Internal",
+        include_str!("../lib/Data/ByteString/Builder/Internal.hs"),
+    ),
+    (
         "Data.ByteString.Char8",
         include_str!("../lib/Data/ByteString/Char8.hs"),
     ),
@@ -144,6 +148,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     (
         "Data.ByteString.Lazy",
         include_str!("../lib/Data/ByteString/Lazy.hs"),
+    ),
+    (
+        "Data.ByteString.Unsafe",
+        include_str!("../lib/Data/ByteString/Unsafe.hs"),
     ),
     ("Data.Char", include_str!("../lib/Data/Char.hs")),
     ("Data.Coerce", include_str!("../lib/Data/Coerce.hs")),
@@ -195,6 +203,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Data.Text.Encoding.Error",
         include_str!("../lib/Data/Text/Encoding/Error.hs"),
     ),
+    (
+        "Data.Text.Foreign",
+        include_str!("../lib/Data/Text/Foreign.hs"),
+    ),
     ("Data.Text.IO", include_str!("../lib/Data/Text/IO.hs")),
     (
         "Data.Text.Internal",
@@ -216,7 +228,23 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("Data.Tuple", include_str!("../lib/Data/Tuple.hs")),
     ("Data.Void", include_str!("../lib/Data/Void.hs")),
     ("Data.Word", include_str!("../lib/Data/Word.hs")),
+    (
+        "Foreign.Marshal.Alloc",
+        include_str!("../lib/Foreign/Marshal/Alloc.hs"),
+    ),
+    (
+        "Foreign.Marshal.Utils",
+        include_str!("../lib/Foreign/Marshal/Utils.hs"),
+    ),
+    ("Foreign.Ptr", include_str!("../lib/Foreign/Ptr.hs")),
+    (
+        "Foreign.Storable",
+        include_str!("../lib/Foreign/Storable.hs"),
+    ),
     ("GHC.Exts", include_str!("../lib/GHC/Exts.hs")),
+    ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
+    ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
+    ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),

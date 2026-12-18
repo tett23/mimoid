@@ -420,7 +420,7 @@ OctDigit <- [0-7]
 
 CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / [A-Z]+ ) / !['\\\n] . ) '\''
 
-StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / . ) / !["\n] . )* '"'
+StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / . ) / !["\n] . )* '"' '#'?
 
 LParen <- '(' Sp
 RParen <- ')' Sp

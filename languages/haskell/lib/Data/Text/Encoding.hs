@@ -3,13 +3,16 @@
 -- above U+10FFFF.
 module Data.Text.Encoding
   ( encodeUtf8
+  , encodeUtf8Builder
   , decodeUtf8'
   , decodeUtf8Lenient
   , validateUtf8Chunk
   , Utf8State
   ) where
 
+import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Internal as B
+import Data.Text.Array (fromByteString, toByteString)
 import Data.Text.Encoding.Error (UnicodeException (..))
 import Data.Text.Internal
 
@@ -18,15 +21,19 @@ data Utf8State = Utf8State [Int]
 
 encodeUtf8 :: Text -> B.ByteString
 encodeUtf8 (Text a off len) =
-  if off == 0 && len == B.length a
-    then a
-    else B.unsafeCreate len (\d -> B.copyBytes d 0 a off len)
+  let b = toByteString a
+   in if off == 0 && len == B.length b
+        then b
+        else B.unsafeCreate len (\d -> B.copyBytes d 0 b off len)
+
+encodeUtf8Builder :: Text -> BB.Builder
+encodeUtf8Builder t = BB.byteString (encodeUtf8 t)
 
 decodeUtf8' :: B.ByteString -> Either UnicodeException Text
 decodeUtf8' b =
   let n = B.length b
   in case validPrefix b 0 of
-       (k, _) | k == n -> Right (Text b 0 n)
+       (k, _) | k == n -> Right (Text (fromByteString b) 0 n)
        (k, _) -> Left (DecodeError "Data.Text.Encoding: Invalid UTF-8 stream" (Just (B.unsafeIndex b k)))
 
 -- Each maximal subpart of an ill-formed sequence becomes U+FFFD.
