@@ -1,6 +1,6 @@
 # ADR 0122: Windows ターゲット（x86_64-pc-windows-gnu / x86_64-pc-windows-msvc）と CI・リリース・夜間検証の追加
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
