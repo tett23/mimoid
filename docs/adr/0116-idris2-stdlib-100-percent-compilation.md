@@ -1,6 +1,6 @@
 # ADR 0116: Idris 2 標準ライブラリ全 150 ファイルのコンパイル 100% 化と E2E テスト修正
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
