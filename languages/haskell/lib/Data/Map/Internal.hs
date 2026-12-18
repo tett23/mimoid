@@ -4,26 +4,42 @@
 -- before they are stored.
 module Data.Map.Internal
   ( Map (..)
+  , null
   , size
   , empty
   , singleton
+  , member
+  , notMember
   , insert
   , insertWith
   , lookup
   , findWithDefault
+  , (!)
   , adjust
   , delete
   , union
+  , map
+  , elems
+  , keys
+  , toList
   , toAscList
+  , fromList
   ) where
 
-import Prelude hiding (lookup)
+import Prelude hiding (lookup, map, null)
+import qualified Prelude as P
+
+infixl 9 !
 
 data Map k a = Tip | Bin Int k a (Map k a) (Map k a)
 
 size :: Map k a -> Int
 size Tip = 0
 size (Bin n _ _ _ _) = n
+
+null :: Map k a -> Bool
+null Tip = True
+null _ = False
 
 empty :: Map k a
 empty = Tip
@@ -52,6 +68,19 @@ lookup k (Bin _ k2 x l r) = case compare k k2 of
 findWithDefault :: Ord k => a -> k -> Map k a -> a
 findWithDefault d k m = case lookup k m of
   Nothing -> d
+  Just x -> x
+
+member :: Ord k => k -> Map k a -> Bool
+member k m = case lookup k m of
+  Nothing -> False
+  Just _ -> True
+
+notMember :: Ord k => k -> Map k a -> Bool
+notMember k m = not (member k m)
+
+(!) :: Ord k => Map k a -> k -> a
+(!) m k = case lookup k m of
+  Nothing -> error "Data.Map.!: given key is not an element in the map"
   Just x -> x
 
 adjust :: Ord k => (a -> a) -> k -> Map k a -> Map k a
@@ -84,6 +113,22 @@ toAscList m = go m []
   where
     go Tip acc = acc
     go (Bin _ k x l r) acc = go l ((k, x) : go r acc)
+
+toList :: Map k a -> [(k, a)]
+toList = toAscList
+
+elems :: Map k a -> [a]
+elems m = P.map snd (toAscList m)
+
+keys :: Map k a -> [k]
+keys m = P.map fst (toAscList m)
+
+fromList :: Ord k => [(k, a)] -> Map k a
+fromList = P.foldl (\m (k, v) -> insert k v m) empty
+
+map :: (a -> b) -> Map k a -> Map k b
+map _ Tip = Tip
+map f (Bin n k x l r) = Bin n k (f x) (map f l) (map f r)
 
 instance (Eq k, Eq a) => Eq (Map k a) where
   a == b = size a == size b && toAscList a == toAscList b
