@@ -572,6 +572,29 @@ fn is_atomic(e: &E) -> bool {
     }
 }
 
+fn is_unlifted_con_expr(e: &E) -> bool {
+    match e {
+        E::MakeCon { ctor_name, .. } => {
+            ctor_name.starts_with("_UTuple") || ctor_name.starts_with("_USum")
+        }
+        E::Let { body, .. } | E::LetThunk { body, .. } | E::LetRec { body, .. } => {
+            is_unlifted_con_expr(body)
+        }
+        E::Force(inner) => is_unlifted_con_expr(inner),
+        E::If {
+            then_br, else_br, ..
+        } => is_unlifted_con_expr(then_br) && is_unlifted_con_expr(else_br),
+        E::Case { alts, default, .. } => {
+            !alts.is_empty()
+                && alts.iter().all(|a| is_unlifted_con_expr(&a.body))
+                && default
+                    .as_deref()
+                    .is_none_or(|d| matches!(d, E::Throw(_)) || is_unlifted_con_expr(d))
+        }
+        _ => false,
+    }
+}
+
 struct Bind {
     name: String,
     value: E,
@@ -1306,6 +1329,9 @@ impl Lw<'_> {
     }
 
     fn is_strict_scalar_or_unlifted(&self, e: &E) -> bool {
+        if is_unlifted_con_expr(e) {
+            return true;
+        }
         match e {
             E::App { func, .. } => self.out.unlifted_ret_funcs.contains(func),
             E::Prim { op, args } => {
@@ -1543,7 +1569,13 @@ impl Lw<'_> {
                 let mut binds = Vec::new();
                 let fs: Vec<E> = fields
                     .into_iter()
-                    .map(|f| self.delay(f, &mut binds))
+                    .map(|f| {
+                        if is_unlifted_con_expr(&f) {
+                            self.delay_strict(f, &mut binds)
+                        } else {
+                            self.delay(f, &mut binds)
+                        }
+                    })
                     .collect();
                 wrap(binds, make_con(tag, name, fs))
             }
@@ -2884,11 +2916,7 @@ impl Lw<'_> {
                 let body = self.pats(args, &fs, fail, k)?;
                 let single = matches!(c, Ctor::Tuple(_) | Ctor::Data { many: false, .. });
                 let default = (!single).then(|| fail.clone());
-                let scrut = if name.starts_with("_UTuple") || name.starts_with("_USum") {
-                    var(v)
-                } else {
-                    force(var(v))
-                };
+                let scrut = force(var(v));
                 Ok(case_expr(scrut, vec![alt(tag, &name, fs, body)], default))
             }
             Pat::Char(c) | Pat::UnboxedInt(c) => {
