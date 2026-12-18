@@ -1,6 +1,6 @@
 # ADR 0128: readWord32Array#・writeWord32Array#・copyMutableByteArray# のネイティブ PrimOp 化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

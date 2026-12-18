@@ -1,6 +1,6 @@
 # ADR 0127: Perceus RC 借用推論の拡張とフリーリスト初期化の最小化
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
