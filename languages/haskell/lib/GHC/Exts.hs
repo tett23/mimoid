@@ -76,6 +76,10 @@ prim'arraySet :: MutableArray# s a -> Int# -> a -> IO ()
 prim'bytesNew :: Int# -> IO (MutableByteArray# s)
 prim'bytesGet :: MutableByteArray# s -> Int# -> Int#
 prim'bytesSet :: MutableByteArray# s -> Int# -> Int# -> IO ()
+prim'bytesGetU32 :: MutableByteArray# s -> Int# -> Word32#
+prim'bytesSetU32 :: MutableByteArray# s -> Int# -> Word32# -> IO ()
+prim'bytesCopy :: MutableByteArray# s -> Int# -> MutableByteArray# s -> Int# -> Int# -> IO ()
+prim'bytesFill :: MutableByteArray# s -> Int# -> Int# -> Int# -> IO ()
 
 infixl 6 +#, -#
 infixl 7 *#
@@ -181,54 +185,21 @@ newByteArray# n s =
   let ba = prim'runIO (prim'bytesNew n)
    in prim'seq ba (# s, ba #)
 
+{-# INLINE setByteArray# #-}
 setByteArray# :: MutableByteArray# s -> Int# -> Int# -> Int# -> State# s -> State# s
-setByteArray# ba off len val s = go 0# s
-  where
-    bval = word2Int# (prim'andInt (int2Word# val) 0xff##)
-    go i st =
-      if prim'ltInt i len
-        then prim'seq bval (prim'seq (prim'runIO (prim'bytesSet ba (off +# i) bval)) (go (i +# 1#) st))
-        else st
+setByteArray# ba off len val s = prim'seq (prim'runIO (prim'bytesFill ba off len val)) s
 
+{-# INLINE copyMutableByteArray# #-}
 copyMutableByteArray# :: MutableByteArray# s -> Int# -> MutableByteArray# s -> Int# -> Int# -> State# s -> State# s
-copyMutableByteArray# src soff dst doff len s = go 0# s
-  where
-    go i st =
-      if prim'ltInt i len
-        then
-          let b = prim'bytesGet src (soff +# i)
-           in prim'seq b (prim'seq (prim'runIO (prim'bytesSet dst (doff +# i) b)) (go (i +# 1#) st))
-        else st
+copyMutableByteArray# src soff dst doff len s = prim'seq (prim'runIO (prim'bytesCopy dst doff src soff len)) s
 
 {-# INLINE readWord32Array# #-}
 readWord32Array# :: MutableByteArray# s -> Int# -> State# s -> (# State# s, Word32# #)
-readWord32Array# ba i s =
-  let base = i *# 4#
-      b0 = int2Word# (prim'bytesGet ba base)
-      b1 = int2Word# (prim'bytesGet ba (base +# 1#))
-      b2 = int2Word# (prim'bytesGet ba (base +# 2#))
-      b3 = int2Word# (prim'bytesGet ba (base +# 3#))
-      w = or# b0 (or# (uncheckedShiftL# b1 8#) (or# (uncheckedShiftL# b2 16#) (uncheckedShiftL# b3 24#)))
-   in prim'seq w (# s, wordToWord32# w #)
+readWord32Array# ba i s = (# s, prim'bytesGetU32 ba i #)
 
 {-# INLINE writeWord32Array# #-}
 writeWord32Array# :: MutableByteArray# s -> Int# -> Word32# -> State# s -> State# s
-writeWord32Array# ba i w32 s =
-  let base = i *# 4#
-      w = word32ToWord# w32
-      b0 = word2Int# (and# w 0xff##)
-      b1 = word2Int# (and# (prim'shiftRInt w 8#) 0xff##)
-      b2 = word2Int# (and# (prim'shiftRInt w 16#) 0xff##)
-      b3 = word2Int# (and# (prim'shiftRInt w 24#) 0xff##)
-   in prim'seq
-        (prim'runIO (prim'bytesSet ba base b0))
-        ( prim'seq
-            (prim'runIO (prim'bytesSet ba (base +# 1#) b1))
-            ( prim'seq
-                (prim'runIO (prim'bytesSet ba (base +# 2#) b2))
-                (prim'seq (prim'runIO (prim'bytesSet ba (base +# 3#) b3)) s)
-            )
-        )
+writeWord32Array# ba i w32 s = prim'seq (prim'runIO (prim'bytesSetU32 ba i w32)) s
 
 class IsList l where
   fromList :: [a] -> l

@@ -907,8 +907,9 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "eqDouble" | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble"
         | "eqChar" | "neChar" | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen"
         | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
-        | "shiftRInt" | "bytesGet" | "arrayGet" | "arrayNew" => 2,
-        "bytesSet" | "arraySet" => 3,
+        | "shiftRInt" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        "bytesSet" | "bytesSetU32" | "arraySet" => 3,
+        "bytesFill" => 4,
         "bytesCopy" => 5,
         "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
         | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO"
@@ -975,6 +976,8 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "throwIO" => "_hs_io_throw",
         "bytesNew" => "_hs_io_bytesnew",
         "bytesSet" => "_hs_io_bytesset",
+        "bytesSetU32" => "_hs_io_bytessetu32",
+        "bytesFill" => "_hs_io_bytesfill",
         "bytesCopy" => "_hs_io_bytescopy",
         "arrayNew" => "_hs_io_arraynew",
         "arraySet" => "_hs_io_arrayset",
@@ -1095,6 +1098,37 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
                 prim(
                     PrimOp::BytesSet,
                     vec![force(var("b")), force(var("i")), force(var("x"))],
+                ),
+                unit(),
+            ),
+        ),
+        simple_fn(
+            "_hs_io_bytessetu32",
+            false,
+            p("b,i,x,w"),
+            let_in(
+                "_u",
+                prim(
+                    PrimOp::BytesSetU32,
+                    vec![force(var("b")), force(var("i")), force(var("x"))],
+                ),
+                unit(),
+            ),
+        ),
+        simple_fn(
+            "_hs_io_bytesfill",
+            false,
+            p("b,off,len,x,w"),
+            let_in(
+                "_u",
+                prim(
+                    PrimOp::BytesFill,
+                    vec![
+                        force(var("b")),
+                        force(var("off")),
+                        force(var("len")),
+                        force(var("x")),
+                    ],
                 ),
                 unit(),
             ),
@@ -1614,6 +1648,11 @@ impl Lw<'_> {
                 let b = force(next());
                 let i = force(next());
                 prim(PrimOp::BytesGet, vec![b, i])
+            }
+            "bytesGetU32" => {
+                let b = force(next());
+                let i = force(next());
+                prim(PrimOp::BytesGetU32, vec![b, i])
             }
             "arrayLen" => prim(PrimOp::ArrayLen, vec![force(next())]),
             "arrayGet" => {

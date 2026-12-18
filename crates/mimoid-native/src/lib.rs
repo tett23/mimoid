@@ -109,6 +109,18 @@ pub(crate) fn inst_defs_uses(
             Vec::new(),
             true,
         ),
+        SsaInst::BytesFill {
+            dst,
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+        } => (
+            Some(*dst),
+            vec![*dst_bytes, *off, *len, *byte_val],
+            Vec::new(),
+            true,
+        ),
         SsaInst::LoadTag { dst, src: arg }
         | SsaInst::LoadField { dst, src: arg, .. }
         | SsaInst::ClosureFlags { dst, closure: arg }

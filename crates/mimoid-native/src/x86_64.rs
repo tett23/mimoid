@@ -3235,6 +3235,46 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
     asm.bind(bc_ret);
     asm.mov_ri64(RAX, 0);
     asm.rt_ret(is_win);
+
+    // __mimoid_bytes_fill(dst: rdi, off: rsi, len: rdx, byte_val: rcx) -> rax
+    symbols.push(NativeSymbol {
+        name: "__mimoid_bytes_fill".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    asm.rt_enter(is_win);
+    let bf_ret = asm.new_label();
+    let bf_loop = asm.new_label();
+
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, bf_ret);
+    asm.cmp_ri32(RDX, 0);
+    asm.jcc_label(Cc::Le, bf_ret);
+    asm.cmp_ri32(RSI, 0);
+    asm.jcc_label(Cc::L, bf_ret);
+
+    // Bounds check dst
+    asm.load_m32z_to_64(R8, RDI, 8);
+    asm.cmp_rr(RSI, R8);
+    asm.jcc_label(Cc::G, bf_ret);
+    asm.sub_rr(R8, RSI);
+    asm.cmp_rr(RDX, R8);
+    asm.jcc_label(Cc::G, bf_ret);
+
+    // dst_ptr = dst + 16 + off
+    asm.lea_m64(RDI, RDI, 16);
+    asm.add_rr(RDI, RSI);
+    asm.bind(bf_loop);
+    asm.test_rr(RDX, RDX);
+    asm.jcc_label(Cc::E, bf_ret);
+    asm.store_m8_disp(RDI, 0, RCX);
+    asm.add_ri32(RDI, 1);
+    asm.sub_ri32(RDX, 1);
+    asm.jmp_label(bf_loop);
+
+    asm.bind(bf_ret);
+    asm.mov_ri64(RAX, 0);
+    asm.rt_ret(is_win);
 }
 
 fn emit_heap_lock_x64(asm: &mut X64Asm) {
@@ -5085,6 +5125,32 @@ where
                 asm.mov_ri64(rd, 0);
                 store_loc(asm, dl, rd, slot_disp);
             }
+            PrimOp::BytesSetU32 => {
+                let r0 = load_loc(asm, loc_of(*arg0), RAX, slot_disp);
+                let r1 = load_loc(asm, loc_of(*arg1), RCX, slot_disp);
+                let r2 = load_loc(asm, loc_of(*arg2), RDX, slot_disp);
+                let done = asm.new_label();
+                asm.test_rr(r0, r0);
+                asm.jcc_label(Cc::E, done);
+                asm.cmp_ri32(r1, 0);
+                asm.jcc_label(Cc::L, done);
+                asm.load_m32z_to_64(R8, r0, 8);
+                asm.cmp_ri32(R8, 4);
+                asm.jcc_label(Cc::B, done);
+                asm.sub_ri32(R8, 4);
+                asm.shr_ri(R8, 2);
+                asm.cmp_rr(r1, R8);
+                asm.jcc_label(Cc::A, done);
+                asm.mov_rr(R8, r1);
+                asm.shl_ri(R8, 2);
+                asm.add_rr(R8, r0);
+                asm.store_m32(R8, 16, r2);
+                asm.bind(done);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, RAX);
+                asm.mov_ri64(rd, 0);
+                store_loc(asm, dl, rd, slot_disp);
+            }
             _ => return Err(LowerError::new("invalid ternary op")),
         },
         SsaInst::BytesCopy {
@@ -5104,6 +5170,24 @@ where
                 env.os,
             );
             asm.rt_call_sym("__mimoid_bytes_copy", env.os.is_windows());
+            store_loc(asm, loc_of(*dst), RAX, slot_disp);
+        }
+        SsaInst::BytesFill {
+            dst,
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+        } => {
+            emit_call_args(
+                asm,
+                &[*dst_bytes, *off, *len, *byte_val],
+                loc_of,
+                slot_disp,
+                tmp_disp,
+                env.os,
+            );
+            asm.rt_call_sym("__mimoid_bytes_fill", env.os.is_windows());
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
@@ -5379,6 +5463,33 @@ where
                     asm.jmp_label(done);
                     asm.bind(oob);
                     asm.mov_ri64(rd, if *op == PrimOp::BytesGet { 0 } else { -1 });
+                    asm.bind(done);
+                    store_loc(asm, dl, rd, slot_disp);
+                }
+                PrimOp::BytesGetU32 => {
+                    let rl = load_loc(asm, loc_of(*lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let rd = dst_loc_reg(dl, RAX);
+                    let oob = asm.new_label();
+                    let done = asm.new_label();
+                    asm.test_rr(rl, rl);
+                    asm.jcc_label(Cc::E, oob);
+                    asm.cmp_ri32(rr, 0);
+                    asm.jcc_label(Cc::L, oob);
+                    asm.load_m32z_to_64(RDX, rl, 8);
+                    asm.cmp_ri32(RDX, 4);
+                    asm.jcc_label(Cc::B, oob);
+                    asm.sub_ri32(RDX, 4);
+                    asm.shr_ri(RDX, 2);
+                    asm.cmp_rr(rr, RDX);
+                    asm.jcc_label(Cc::A, oob);
+                    asm.mov_rr(RDX, rr);
+                    asm.shl_ri(RDX, 2);
+                    asm.add_rr(RDX, rl);
+                    asm.load_m32z_to_64(rd, RDX, 16);
+                    asm.jmp_label(done);
+                    asm.bind(oob);
+                    asm.mov_ri64(rd, 0);
                     asm.bind(done);
                     store_loc(asm, dl, rd, slot_disp);
                 }
