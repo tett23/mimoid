@@ -1,4 +1,4 @@
-name: Nightly Windows verification
+name: Nightly verification
 
 on:
   schedule:
@@ -30,3 +30,42 @@ jobs:
         env:
           CARGO_INCREMENTAL: '0'
         run: cargo +stable test --locked --test windows_target_adr0122 adr0122_a4_windows_native_execution_smoke -- --nocapture
+
+  peg-hs-head:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Checkout tett23/peg-hs HEAD
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/peg-hs
+          path: _peg-hs
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Build libpeghs from peg-hs HEAD
+        env:
+          PEG_HS_SRC: ${{ github.workspace }}/_peg-hs
+          PEG_HS_ALLOW_UNPINNED: '1'
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Test languages workspace against peg-hs HEAD
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/5c9e704
+          CARGO_INCREMENTAL: '0'
+        run: cargo +stable test --manifest-path languages/Cargo.toml --locked
+      - name: Lint Emet grammar with peg-hs HEAD
+        working-directory: _peg-hs
+        run: cabal run peg-hs -- lint "${{ github.workspace }}/grammar/Emet.hpeg"

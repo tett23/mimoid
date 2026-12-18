@@ -97,9 +97,9 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 フロントエンドから引き継いだ `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` の各情報はコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` として `CoreFunc` と `CtorInfo` 経由で `mSSA` へ渡される（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
 これに加えて `--dump-mssa` 先頭行および `--stats` へ各値種別分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`、`rc_drops_emitted`、`rc_scalar_skipped`、`branchless_reuse_allocs`、`local_allocs`）を出力し、`CompileOptions::enable_profiling == true` 時は `CompileOutput::profile` へパス時間 `PassTimingUs`、IR サマリ `IrProfileSummary`（全体の `ssa_blocks`、`regular` と `direct_rec` と `cps_tramp` の各カテゴリの `funcs`、`insts`、および `terms`、ならびに命令種別と終端種別の集計）、およびサイズ内訳を返す（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 
-## 第 1 級ターゲット 7 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
+## 第 1 級ターゲット 9 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
-`mimoid` は外部 C コンパイラ、リンカ、および署名ツールに頼らず、単体バイナリおよび `mimoid.wasm` から以下の 7 つの第 1 級ターゲットへ出力を生成する（[ADR 0003](adr/0003-tier1-build-targets.md)）。
+`mimoid` は単体バイナリおよび `mimoid.wasm` から以下の 9 つの第 1 級ターゲットへ出力を生成する（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。UNIX 系および Wasm ターゲットは外部ツール無しで完結し、Windows 系ターゲットは COFF オブジェクト（`.obj`）および静的アーカイブ出力に加えてシステムリンカ連携で `.exe` と `.dll` を生成する。
 
 | `--target` | 既定（`--emit auto` / `exe`）の出力形式 | `--emit obj` / `staticlib` / `sharedlib` の出力形式 | 実行時 ABI とランタイム境界 |
 | --- | --- | --- | --- |
@@ -110,6 +110,8 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 | `aarch64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_AARCH64`） | `ET_REL`（`.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | ARM64（`csel`, `b`）、Linux `svc #0` システムコール、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
 | `x86_64-unknown-linux-gnu` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | `ET_REL`（`.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | System V AMD64（`cmovne`, `jmp rel32`）、Linux `syscall`、ホストディスパッチ（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
 | `x86_64-unknown-linux-musl` | 静的 ELF64 `ET_EXEC`（`EM_X86_64`） | `ET_REL`（非 PLT `R_X86_64_PC32`, `.o`）、`ar`（`.a`）、`ET_DYN`（`.so`） | System V AMD64（`cmovne`, `jmp rel32`）、静的ターゲットノート付き（[ADR 0003](adr/0003-tier1-build-targets.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)） |
+| `x86_64-pc-windows-gnu` | PE+ 実行ファイル（`.exe`、COFF + MinGW `gcc`/`lld` リンク） | COFF x86_64（`.obj`）、GNU `ar`（`.a`）、PE+ DLL（`.dll`） | Win64 ABI（`RCX/RDX/R8/R9`、32B shadow space）、`VirtualAlloc`/`VirtualFree`、Win32 API（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)） |
+| `x86_64-pc-windows-msvc` | PE+ 実行ファイル（`.exe`、COFF + `link.exe`/`lld-link` リンク） | COFF x86_64（`.obj`）、GNU `ar`（`.lib`）、PE+ DLL（`.dll`） | Win64 ABI（`RCX/RDX/R8/R9`、32B shadow space）、`VirtualAlloc`/`VirtualFree`、Win32 API（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)） |
 
 Wasm の通常最適化では、燃料計量を無効にしている場合に、単純なダイヤ形と単一入口・単一ラッチの単純なループを直接構造化する。
 ダイヤ形は `if`、ループは `block` と `loop` で出力し、分岐先のブロック引数は並列代入する。
@@ -489,7 +491,7 @@ Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ
 
 ## リリース用コンパイラの配布
 
-GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を配布する。
+GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を、`x86_64-pc-windows-msvc` 向けに `.zip` を配布する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。
 各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
 各アーカイブはタグが指すコミットからビルドし、展開後に 7 言語のコンパイルで検証する。
 公開前に両ホストのアーカイブと `SHA256SUMS` をリリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)）。
@@ -506,5 +508,5 @@ GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向�
 CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、および [ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md) に基づき、`.github/workflows/docs.yml`（`adr` ジョブによる adr-guard v0.14.0 の検査。[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)）と `.github/workflows/ci.yml`（`changes`、`rust`、`languages` の各ジョブと `ci` ゲート）の 2 ワークフローで構成する。
 `scripts/ci/changed-paths.sh`、`scripts/ci/needs-build.sh`（既定、`--languages`、および `--list`）、`scripts/ci/docs-refs.sh`、および `scripts/ci/gate.sh` により、ビルドやテストの入力として明示されていない文書ファイル（ルートおよび `languages/<lang>/` 配下直下の `README*` と `*.md` や `docs/?*` と `languages/*/docs/?*`）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` の両ジョブをスキップし、`changes` ジョブ内のスクリプトおよび参照検査だけは常に実行する。
 `languages/<lang>/` の非文書ファイルのみを変更した場合は該当言語クレートだけ（`languages/common/` や `scripts/fetch-libpeghs.sh` または `scripts/build-languages.sh` の変更時は `common` と全 6 言語クレート）を `languages` マトリクスで検証して `rust` ジョブを省略する（`haskell` クレートは `RUST_TEST_THREADS=1` で実行、[ADR 0105](adr/0105-compile-speed-and-crate-splitting.md)）。
-それ以外のルート変更では `rust` ジョブでフォーマット、Clippy、テスト、全 7 つの第 1 級ターゲットの `cargo check` を実行し、触れていない言語クレートは再ビルドせず、[予算一覧](budgets.md)に定めた 300 秒以内で完了する。
+それ以外のルート変更では `rust` ジョブでフォーマット、Clippy、テスト、全 9 つの第 1 級ターゲットの `cargo check` を実行し、触れていない言語クレートは再ビルドせず、[予算一覧](budgets.md)に定めた 300 秒以内で完了する。夜間には `.github/workflows/nightly.yml` が `windows-latest` 上でのフルテスト・ネイティブ実行検証と `tett23/peg-hs` HEAD に対する互換性監視を実行する（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。
 カバレッジ駆動ファジングはルートパッケージのゼロ外部依存制約を守るため空の `[workspace]` を持つ独立パッケージ [fuzz/Cargo.toml](../fuzz/Cargo.toml)（`fuzz_mcore_binary`、`fuzz_mcore_structured`、`fuzz_json_and_emet_ast`、`fuzz_c_abi`）と補助スクリプト [scripts/fuzz.sh](../scripts/fuzz.sh)（`build`、`--smoke`、`run`、`repro`、`list`）へ分離し、長時間の連続ファジングは通常 PR CI では実行せず、`tests/fuzz_regression_adr0026.rs`（[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)）の決定論的回帰テストで常時検証する。
