@@ -1,6 +1,6 @@
 # ADR 0133: 6 言語の人気ライブラリ 20 種拡張と通常 10 種抽出・夜間全件ビルドの分離
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
