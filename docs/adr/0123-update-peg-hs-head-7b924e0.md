@@ -1,6 +1,6 @@
 # ADR 0123: tett23/peg-hs HEAD (7b924e0) への更新
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
