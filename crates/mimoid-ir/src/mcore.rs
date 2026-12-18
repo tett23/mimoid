@@ -7775,6 +7775,26 @@ fn propagate_tail_flag(expr: CoreExpr, allow_tail: bool) -> CoreExpr {
     })
 }
 
+fn expr_produces_unboxed_con(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::MakeCon { ctor_name, .. } => {
+            ctor_name.starts_with("_UTuple") || ctor_name.starts_with("_USum")
+        }
+        CoreExpr::Let { body, .. }
+        | CoreExpr::LetThunk { body, .. }
+        | CoreExpr::LetRec { body, .. }
+        | CoreExpr::Assume { body, .. } => expr_produces_unboxed_con(body),
+        CoreExpr::If {
+            then_br, else_br, ..
+        } => expr_produces_unboxed_con(then_br) || expr_produces_unboxed_con(else_br),
+        CoreExpr::Case { alts, default, .. } => {
+            alts.iter().any(|a| expr_produces_unboxed_con(&a.body))
+                || default.as_deref().is_some_and(expr_produces_unboxed_con)
+        }
+        _ => false,
+    }
+}
+
 pub fn inline_small_funcs(
     program: &mut CoreProgram,
     fresh: &mut usize,
@@ -7813,12 +7833,15 @@ pub fn inline_small_funcs(
         {
             continue;
         }
-        let max_nodes = match f.inline_hint {
+        let mut max_nodes = match f.inline_hint {
             InlineHint::Always => INLINE_ALWAYS_MAX_NODES,
             InlineHint::Inlinable => INLINE_INLINABLE_MAX_NODES,
             InlineHint::None => INLINE_DEFAULT_MAX_NODES,
             InlineHint::Never => continue,
         };
+        if f.inline_hint == InlineHint::None && expr_produces_unboxed_con(&f.body) {
+            max_nodes = max_nodes.max(INLINE_INLINABLE_MAX_NODES);
+        }
         let purity_ok = match f.inline_hint {
             InlineHint::Always => f.purity <= Purity::MutOrHostEffect,
             InlineHint::Inlinable | InlineHint::None => f.purity <= Purity::PartialPure,
@@ -9647,6 +9670,32 @@ fn simplify_core(
                 body: Box::new(sbody),
                 catch_var,
                 handler: Box::new(shandler),
+            }
+        }
+        CoreExpr::Force(e) => {
+            let mut sub_scope = scope.without_linear();
+            let inner = simplify_core(*e, &mut sub_scope, ctx);
+            match &inner {
+                CoreExpr::MakeCon { .. }
+                | CoreExpr::IntLit(_)
+                | CoreExpr::BoolLit(_)
+                | CoreExpr::FloatLit(_)
+                | CoreExpr::StrLit(_)
+                | CoreExpr::UnitLit
+                | CoreExpr::Closure { .. } => inner,
+                CoreExpr::Var(v) => {
+                    let resolved = scope.resolve_var(v, &ctx.vars);
+                    let is_known_val = ctx.vars.get(resolved).is_some_and(|id| {
+                        scope.ctors.as_ref().is_some_and(|m| m.contains_key(&id))
+                            || scope.closures.as_ref().is_some_and(|m| m.contains_key(&id))
+                    });
+                    if is_known_val {
+                        CoreExpr::Var(resolved.to_owned())
+                    } else {
+                        CoreExpr::Force(Box::new(inner))
+                    }
+                }
+                _ => CoreExpr::Force(Box::new(inner)),
             }
         }
         other => {

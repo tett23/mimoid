@@ -150,6 +150,13 @@ pub struct LowerModule<'a> {
     pub inline_hints: &'a BTreeMap<String, InlineHint>,
 }
 
+fn is_state_token_ty(ty: &Ty) -> bool {
+    matches!(
+        ty.spine().0,
+        Ty::Con(c) if c == "State#" || c == "GHC.Exts.State#"
+    )
+}
+
 fn is_unlifted_ty(ty: &Ty) -> bool {
     match ty.spine().0 {
         Ty::Con(c) => {
@@ -833,6 +840,29 @@ enum Pat {
     UnboxedInt(i64),
     /// A numeric literal: its value and the key of its `Literal` node.
     Num(NumLit, crate::infer::Key),
+    /// Erased `State#` pattern variables alongside the remaining inner pattern.
+    ErasedStateVars(Vec<String>, Box<Pat>),
+}
+
+fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
+    match p {
+        Pat::Var(v) => out.push(v.clone()),
+        Pat::As(v, inner) => {
+            out.push(v.clone());
+            collect_pat_vars(inner, out);
+        }
+        Pat::Bang(inner) => collect_pat_vars(inner, out),
+        Pat::Con(_, args) => {
+            for a in args {
+                collect_pat_vars(a, out);
+            }
+        }
+        Pat::ErasedStateVars(vars, inner) => {
+            out.extend(vars.iter().cloned());
+            collect_pat_vars(inner, out);
+        }
+        Pat::Wild | Pat::Char(_) | Pat::UnboxedInt(_) | Pat::Num(_, _) => {}
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1430,6 +1460,49 @@ impl Lw<'_> {
         }
     }
 
+    fn build_unboxed_con(&mut self, c: &Ctor, fields: Vec<E>) -> E {
+        match c {
+            Ctor::Bool(b) => bool_lit(*b),
+            Ctor::Unit => unit(),
+            Ctor::Identity => fields.into_iter().next().unwrap_or_else(unit),
+            _ => {
+                let (tag, name) = c.heap().unwrap_or((0, String::new()));
+                let mut binds = Vec::new();
+                let fs: Vec<E> = fields
+                    .into_iter()
+                    .map(|f| self.delay(f, &mut binds))
+                    .collect();
+                wrap(binds, make_con(tag, name, fs))
+            }
+        }
+    }
+
+    fn utuple_state_mask(&self, ue: &CstNode, len: usize) -> Vec<bool> {
+        self.info
+            .types
+            .get(&key(ue))
+            .map(|ty| {
+                let (head, args) = ty.spine();
+                if matches!(head, Ty::Con(c) if c.starts_with("_UTuple")) && args.len() == len {
+                    args.iter().map(|t| is_state_token_ty(t)).collect()
+                } else {
+                    vec![false; len]
+                }
+            })
+            .unwrap_or_else(|| vec![false; len])
+    }
+
+    fn wrap_state_effects(&mut self, state_exprs: Vec<E>, body: E) -> E {
+        state_exprs.into_iter().rev().fold(body, |acc, st| {
+            if matches!(st, E::UnitLit | E::Var(_)) {
+                acc
+            } else {
+                let name = self.fresh("_st");
+                let_strict(name, st, acc)
+            }
+        })
+    }
+
     fn ctor_apply(&mut self, c: &Ctor, args: Vec<E>) -> E {
         let ar = c.arity();
         if args.len() >= ar {
@@ -1886,15 +1959,27 @@ impl Lw<'_> {
     fn unboxed_expr(&mut self, ue: &CstNode) -> R<E> {
         match parse_unboxed_expr(ue)? {
             UnboxedKind::Tuple(es) => {
-                let fs = es
-                    .into_iter()
-                    .map(|e| self.expr(e))
-                    .collect::<R<Vec<_>>>()?;
-                Ok(self.build_con(&utuple_ctor(fs.len()), fs))
+                let mask = self.utuple_state_mask(ue, es.len());
+                let mut state_exprs = Vec::new();
+                let mut value_exprs = Vec::new();
+                for (e, is_state) in es.into_iter().zip(mask) {
+                    let lowered = self.expr(e)?;
+                    if is_state {
+                        state_exprs.push(lowered);
+                    } else {
+                        value_exprs.push(lowered);
+                    }
+                }
+                let result = match value_exprs.len() {
+                    0 => unit(),
+                    1 => value_exprs.into_iter().next().unwrap(),
+                    n => self.build_unboxed_con(&utuple_ctor(n), value_exprs),
+                };
+                Ok(self.wrap_state_effects(state_exprs, result))
             }
             UnboxedKind::Sum { total, index, expr } => {
                 let e = self.expr(expr)?;
-                Ok(self.build_con(&usum_ctor(total, index), vec![e]))
+                Ok(self.build_unboxed_con(&usum_ctor(total, index), vec![e]))
             }
         }
     }
@@ -2580,11 +2665,27 @@ impl Lw<'_> {
     fn unboxed_pat(&mut self, ue: &CstNode) -> R<Pat> {
         match parse_unboxed_expr(ue)? {
             UnboxedKind::Tuple(es) => {
-                let ps = es
-                    .into_iter()
-                    .map(|e| self.pat_expr(e))
-                    .collect::<R<Vec<_>>>()?;
-                Ok(Pat::Con(utuple_ctor(ps.len()), ps))
+                let mask = self.utuple_state_mask(ue, es.len());
+                let mut state_vars = Vec::new();
+                let mut value_pats = Vec::new();
+                for (e, is_state) in es.into_iter().zip(mask) {
+                    let p = self.pat_expr(e)?;
+                    if is_state {
+                        collect_pat_vars(&p, &mut state_vars);
+                    } else {
+                        value_pats.push(p);
+                    }
+                }
+                let inner = match value_pats.len() {
+                    0 => Pat::Con(Ctor::Unit, Vec::new()),
+                    1 => value_pats.into_iter().next().unwrap(),
+                    n => Pat::Con(utuple_ctor(n), value_pats),
+                };
+                if state_vars.is_empty() {
+                    Ok(inner)
+                } else {
+                    Ok(Pat::ErasedStateVars(state_vars, Box::new(inner)))
+                }
             }
             UnboxedKind::Sum { total, index, expr } => {
                 let p = self.pat_expr(expr)?;
@@ -2681,17 +2782,36 @@ impl Lw<'_> {
                     k(self)
                 }
             }
+            Pat::ErasedStateVars(vars, inner) => {
+                let mut unit_binds = Vec::new();
+                for sv in vars {
+                    let u = self.fresh("_st_u");
+                    self.bind_local(sv, &u);
+                    unit_binds.push(u);
+                }
+                let mut body = self.pat(inner, v, fail, k)?;
+                for u in unit_binds.into_iter().rev() {
+                    body = E::Let {
+                        name: u,
+                        value: Box::new(unit()),
+                        body: Box::new(body),
+                        purity: Some(Purity::TotalPure),
+                    };
+                }
+                Ok(body)
+            }
             Pat::Con(c, args) => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 let fs: Vec<String> = args.iter().map(|_| self.fresh("_p")).collect();
                 let body = self.pats(args, &fs, fail, k)?;
                 let single = matches!(c, Ctor::Tuple(_) | Ctor::Data { many: false, .. });
                 let default = (!single).then(|| fail.clone());
-                Ok(case_expr(
-                    force(var(v)),
-                    vec![alt(tag, &name, fs, body)],
-                    default,
-                ))
+                let scrut = if name.starts_with("_UTuple") || name.starts_with("_USum") {
+                    var(v)
+                } else {
+                    force(var(v))
+                };
+                Ok(case_expr(scrut, vec![alt(tag, &name, fs, body)], default))
             }
             Pat::Char(c) | Pat::UnboxedInt(c) => {
                 let yes = k(self)?;
@@ -2944,7 +3064,7 @@ fn let_strict(name: String, value: E, body: E) -> E {
 fn pat_has_bang(p: &Pat) -> bool {
     match p {
         Pat::Bang(_) => true,
-        Pat::As(_, inner) => pat_has_bang(inner),
+        Pat::As(_, inner) | Pat::ErasedStateVars(_, inner) => pat_has_bang(inner),
         Pat::Con(_, args) => args.iter().any(pat_has_bang),
         _ => false,
     }
