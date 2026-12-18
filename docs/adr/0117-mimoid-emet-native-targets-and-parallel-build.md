@@ -1,6 +1,6 @@
 # ADR 0117: `languages/emet` のネイティブターゲット対応・並列ビルド化と未使用依存解消
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
