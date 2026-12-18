@@ -61,11 +61,14 @@ jobs:
           PEG_HS_SRC: ${{ github.workspace }}/_peg-hs
           PEG_HS_ALLOW_UNPINNED: '1'
         run: sh scripts/fetch-libpeghs.sh
-      - name: Test languages workspace against peg-hs HEAD
+      - name: Test languages crates against peg-hs HEAD
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/7b924e0
           CARGO_INCREMENTAL: '0'
-        run: cargo +stable test --manifest-path languages/Cargo.toml --locked
+        run: |
+          for lang in common haskell scala3 ocaml fsharp koka idris2 emet; do
+            cargo +stable test --manifest-path "languages/$lang/Cargo.toml" --locked --all-targets -- --test-threads=1
+          done
       - name: Lint Emet grammar with peg-hs HEAD
         working-directory: _peg-hs
         run: cabal run peg-hs -- lint "${{ github.workspace }}/grammar/Emet.hpeg"
