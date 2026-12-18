@@ -1580,6 +1580,31 @@ where
         asm.b_label(tail_reclaim);
 
         asm.bind(not_array);
+        asm.ldrw_base(T2, 0, 8); // arity
+        asm.cmp_imm12(T2, 32);
+        let use_ptr_mask = asm.new_label();
+        asm.b_cond_label(Cond::Le, use_ptr_mask);
+        asm.ldrw_base(T1, 0, 4); // tag
+        for &non_con_tag in &[
+            TAG_THUNK,
+            TAG_BYTEARRAY,
+            TAG_STRING,
+            TAG_BIGINT,
+            TAG_BOXED_I64,
+            TAG_BOXED_F64,
+            TAG_HOST_OPAQUE,
+            TAG_TRAMP_DONE,
+        ] {
+            asm.mov_imm64(T2, u64::from(non_con_tag));
+            asm.cmp_reg(T1, T2);
+            asm.b_cond_label(Cond::Eq, use_ptr_mask);
+        }
+        asm.ldrw_base(T1, 0, 12); // ptr_mask (32-bit zero-extended)
+        asm.mov_imm64(T3, 0xFFFF_FFFF);
+        asm.eor_reg(T3, T3, T1); // non_ptr_mask: !ptr_mask for 0..31, 0 for 32..
+        asm.mov_imm64(T2, 16); // elem_base = 16
+        asm.b_label(array_drop);
+        asm.bind(use_ptr_mask);
         asm.ldrw_base(T1, 0, 12); // ptr_mask
         asm.cbz_label(T1, do_free);
 
@@ -1918,6 +1943,8 @@ where
     asm.ret();
     asm.bind(clo_ok);
     if has_thunks {
+        asm.mov_imm64(T0, 0);
+        asm.str_sp_off(T0, 40);
         asm.ldrw_base(T0, 0, 4);
         asm.mov_imm64(T1, u64::from(TAG_THUNK));
         asm.cmp_reg(T0, T1);
@@ -1925,6 +1952,7 @@ where
         asm.b_cond_label(Cond::Ne, not_thunk);
         asm.str_sp_off(1, 8);
         asm.bl_sym("__mimoid_force");
+        asm.str_sp_off(0, 40);
         asm.ldr_sp_off(1, 8);
         asm.cbnz_label(0, not_thunk);
         asm.mov_imm64(0, 0);
@@ -1938,7 +1966,23 @@ where
     asm.cmp_reg(T2, T1);
     let partial = asm.new_label();
     asm.b_cond_label(Cond::Lt, partial);
-    // Tail dispatch to __mimoid_dispatch(fn_id, clo, arg)
+    // Dispatch to __mimoid_dispatch(fn_id, clo, arg)
+    if has_thunks {
+        let tail_dispatch = asm.new_label();
+        asm.ldr_sp_off(T0, 40);
+        asm.cbz_label(T0, tail_dispatch);
+        asm.mov_reg(2, 1);
+        asm.mov_reg(1, 0);
+        asm.ldrw_base(0, 1, 16);
+        asm.bl_sym("__mimoid_dispatch");
+        asm.str_sp_off(0, 24);
+        asm.ldr_sp_off(0, 40);
+        asm.bl_sym("__mimoid_drop");
+        asm.ldr_sp_off(0, 24);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(tail_dispatch);
+    }
     asm.mov_reg(2, 1);
     asm.mov_reg(1, 0);
     asm.ldrw_base(0, 1, 16);
@@ -2000,6 +2044,13 @@ where
     asm.str_base(T6, T5, 0);
     asm.mov_reg(0, T6);
     asm.bl_sym("__mimoid_dup");
+    if has_thunks {
+        let no_forced_partial = asm.new_label();
+        asm.ldr_sp_off(0, 40);
+        asm.cbz_label(0, no_forced_partial);
+        asm.bl_sym("__mimoid_drop");
+        asm.bind(no_forced_partial);
+    }
     asm.ldr_sp_off(0, 24); // return new_clo
     asm.ldp_fp_lr_post();
     asm.ret();
@@ -6469,12 +6520,23 @@ where
                 asm.mov_reg(0, rc);
             }
             if let Some((&last_arg, prefix_args)) = args.split_last() {
-                for a in prefix_args {
+                for (idx, a) in prefix_args.iter().enumerate() {
+                    if idx > 0 {
+                        asm.sub_sp_imm(16);
+                        asm.str_sp_off(0, 0);
+                    }
                     let ra = load_loc(asm, loc_of(*a), 1, slot_off);
                     if ra != 1 {
                         asm.mov_reg(1, ra);
                     }
                     asm.bl_sym("__mimoid_apply1");
+                    if idx > 0 {
+                        asm.str_sp_off(0, 8);
+                        asm.ldr_sp_off(0, 0);
+                        asm.bl_sym("__mimoid_drop");
+                        asm.ldr_sp_off(0, 8);
+                        asm.add_sp_imm(16);
+                    }
                 }
                 let ra_last = load_loc(asm, loc_of(last_arg), 1, slot_off);
                 if ra_last != 1 {

@@ -9733,7 +9733,7 @@ fn erase_unused_dependent_params(func: &mut CoreFunc, stats: &mut OptimizationSt
     }
 }
 
-fn map_expr_children<F>(expr: CoreExpr, f: &mut F) -> CoreExpr
+pub(crate) fn map_expr_children<F>(expr: CoreExpr, f: &mut F) -> CoreExpr
 where
     F: FnMut(CoreExpr) -> CoreExpr,
 {

@@ -516,6 +516,8 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     worklist_dce: bool,
     simd_width: Option<SimdWidth>,
 ) -> Result<SsaProgram, LowerError> {
+    let core_cow = break_cyclic_closure_letrecs(core);
+    let core = core_cow.as_ref();
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
     for f in &core.funcs {
@@ -1658,6 +1660,366 @@ fn tarjan_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
         }
     }
     st.sccs
+}
+
+#[derive(Clone)]
+enum CyclicClosureShape {
+    Closure {
+        func: String,
+        captures: Vec<CoreExpr>,
+    },
+    NewtypeClosure {
+        tag: u32,
+        ctor_name: String,
+        func: String,
+        captures: Vec<CoreExpr>,
+    },
+}
+
+fn unwrap_trivial_core_expr(mut expr: &CoreExpr) -> &CoreExpr {
+    loop {
+        match expr {
+            CoreExpr::Force(inner) => expr = inner,
+            CoreExpr::Let {
+                name, value, body, ..
+            } if matches!(body.as_ref(), CoreExpr::Var(v) if v == name) => {
+                let mut fv = BTreeSet::new();
+                crate::mcore::collect_free_vars(value, &mut fv);
+                if !fv.contains(name) {
+                    expr = value;
+                } else {
+                    return expr;
+                }
+            }
+            CoreExpr::LetRec { bindings, body }
+                if bindings.len() == 1
+                    && matches!(body.as_ref(), CoreExpr::Var(v) if v == &bindings[0].name) =>
+            {
+                let mut fv = BTreeSet::new();
+                crate::mcore::collect_free_vars(&bindings[0].value, &mut fv);
+                if !fv.contains(&bindings[0].name) {
+                    expr = &bindings[0].value;
+                } else {
+                    return expr;
+                }
+            }
+            _ => return expr,
+        }
+    }
+}
+
+fn unwrap_forced_var(expr: &CoreExpr) -> Option<(&str, bool)> {
+    match expr {
+        CoreExpr::Var(v) => Some((v.as_str(), false)),
+        CoreExpr::Force(inner) => match unwrap_trivial_core_expr(inner) {
+            CoreExpr::Var(v) => Some((v.as_str(), true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn extract_cyclic_closure_shape(expr: &CoreExpr) -> Option<CyclicClosureShape> {
+    match unwrap_trivial_core_expr(expr) {
+        CoreExpr::Closure { func, captures } => Some(CyclicClosureShape::Closure {
+            func: func.clone(),
+            captures: captures.clone(),
+        }),
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } if fields.len() == 1 => match unwrap_trivial_core_expr(&fields[0]) {
+            CoreExpr::Closure { func, captures } => Some(CyclicClosureShape::NewtypeClosure {
+                tag: *tag,
+                ctor_name: ctor_name.clone(),
+                func: func.clone(),
+                captures: captures.clone(),
+            }),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn shift_param_index_set(
+    set: &BTreeSet<usize>,
+    orig_cap_count: usize,
+    new_cap_count: usize,
+) -> BTreeSet<usize> {
+    set.iter()
+        .filter(|&&i| i >= orig_cap_count)
+        .map(|&i| i - orig_cap_count + new_cap_count)
+        .collect()
+}
+
+fn break_cyclic_closure_letrecs_in_expr(
+    expr: CoreExpr,
+    func_map: &mut BTreeMap<String, CoreFunc>,
+    new_funcs: &mut Vec<CoreFunc>,
+    counter: &mut usize,
+    changed: &mut bool,
+) -> CoreExpr {
+    let expr = crate::mcore::map_expr_children(expr, &mut |child| {
+        break_cyclic_closure_letrecs_in_expr(child, func_map, new_funcs, counter, changed)
+    });
+    let CoreExpr::LetRec { mut bindings, body } = expr else {
+        return expr;
+    };
+    if bindings.is_empty() {
+        return CoreExpr::LetRec { bindings, body };
+    }
+    let mut name_to_idx = BTreeMap::new();
+    for (idx, bind) in bindings.iter().enumerate() {
+        if bind.name.is_empty() || name_to_idx.insert(bind.name.clone(), idx).is_some() {
+            return CoreExpr::LetRec { bindings, body };
+        }
+    }
+    let mut adj = vec![Vec::new(); bindings.len()];
+    for (idx, bind) in bindings.iter().enumerate() {
+        let mut fv = BTreeSet::new();
+        crate::mcore::collect_free_vars(&bind.value, &mut fv);
+        for v in &fv {
+            if let Some(&dep) = name_to_idx.get(v) {
+                adj[idx].push(dep);
+            }
+        }
+    }
+    let sccs = tarjan_sccs(&adj);
+    for scc in sccs {
+        let is_cyclic = scc.len() > 1 || adj[scc[0]].contains(&scc[0]);
+        if !is_cyclic {
+            continue;
+        }
+        let scc_names: BTreeSet<String> = scc.iter().map(|&i| bindings[i].name.clone()).collect();
+        let mut shapes: Vec<(usize, CyclicClosureShape)> = Vec::with_capacity(scc.len());
+        let mut all_match = true;
+        for &idx in &scc {
+            if let Some(shape) = extract_cyclic_closure_shape(&bindings[idx].value) {
+                let (fn_name, cap_len) = match &shape {
+                    CyclicClosureShape::Closure { func, captures }
+                    | CyclicClosureShape::NewtypeClosure { func, captures, .. } => {
+                        (func.as_str(), captures.len())
+                    }
+                };
+                if func_map
+                    .get(fn_name)
+                    .is_some_and(|f| f.params.len() >= cap_len)
+                {
+                    shapes.push((idx, shape));
+                } else {
+                    all_match = false;
+                    break;
+                }
+            } else {
+                all_match = false;
+                break;
+            }
+        }
+        if !all_match {
+            continue;
+        }
+
+        let mut shared_ext_caps: Vec<CoreExpr> = Vec::new();
+        let mut shared_ext_types: Vec<ValType> = Vec::new();
+        let mut valid_caps = true;
+        for (_, shape) in &shapes {
+            let (fn_name, captures) = match shape {
+                CyclicClosureShape::Closure { func, captures }
+                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (func, captures),
+            };
+            let orig_fn = &func_map[fn_name];
+            for (cidx, cap) in captures.iter().enumerate() {
+                let mut fv = BTreeSet::new();
+                crate::mcore::collect_free_vars(cap, &mut fv);
+                if fv.iter().any(|v| scc_names.contains(v)) {
+                    if let Some((target, _)) = unwrap_forced_var(cap)
+                        && scc_names.contains(target)
+                    {
+                        continue;
+                    }
+                    valid_caps = false;
+                    break;
+                }
+                if !shared_ext_caps.iter().any(|e| e == cap) {
+                    shared_ext_caps.push(cap.clone());
+                    let ty = orig_fn
+                        .param_types
+                        .get(cidx)
+                        .copied()
+                        .unwrap_or_else(|| expr_result_val_type(cap));
+                    shared_ext_types.push(ty);
+                }
+            }
+            if !valid_caps {
+                break;
+            }
+        }
+        if !valid_caps {
+            continue;
+        }
+
+        let group_id = *counter;
+        *counter += 1;
+        let env_param_names: Vec<String> = (0..shared_ext_caps.len())
+            .map(|i| format!("__acyc_env_{group_id}_{i}"))
+            .collect();
+        let env_param_vars: Vec<CoreExpr> = env_param_names
+            .iter()
+            .map(|n| CoreExpr::Var(n.clone()))
+            .collect();
+
+        let mut new_fn_names: BTreeMap<String, String> = BTreeMap::new();
+        for (idx, shape) in &shapes {
+            let orig_fn_name = match shape {
+                CyclicClosureShape::Closure { func, .. }
+                | CyclicClosureShape::NewtypeClosure { func, .. } => func,
+            };
+            let fresh_name = format!("{orig_fn_name}__acyc_{group_id}_{idx}");
+            new_fn_names.insert(bindings[*idx].name.clone(), fresh_name);
+        }
+
+        for (idx, shape) in &shapes {
+            let (orig_fn_name, orig_captures) = match shape {
+                CyclicClosureShape::Closure { func, captures }
+                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (func, captures),
+            };
+            let orig_fn = func_map[orig_fn_name].clone();
+            let orig_cap_count = orig_captures.len();
+            let new_cap_count = env_param_names.len();
+
+            let mut new_params = env_param_names.clone();
+            new_params.extend(orig_fn.params.iter().skip(orig_cap_count).cloned());
+            let mut new_param_types = shared_ext_types.clone();
+            new_param_types.extend(orig_fn.param_types.iter().skip(orig_cap_count).copied());
+
+            let mut let_wraps: Vec<(String, CoreExpr)> = Vec::new();
+            for (cidx, cap) in orig_captures.iter().enumerate() {
+                let Some(orig_param) = orig_fn.params.get(cidx) else {
+                    continue;
+                };
+                if let Some((target, was_forced)) = unwrap_forced_var(cap)
+                    && let Some(&target_idx) = name_to_idx.get(target)
+                    && let Some((_, target_shape)) = shapes.iter().find(|(i, _)| *i == target_idx)
+                {
+                    let target_fn = new_fn_names[target].clone();
+                    let rebuilt = match target_shape {
+                        CyclicClosureShape::Closure { .. } => CoreExpr::Closure {
+                            func: target_fn,
+                            captures: env_param_vars.clone(),
+                        },
+                        CyclicClosureShape::NewtypeClosure { tag, ctor_name, .. } => {
+                            CoreExpr::MakeCon {
+                                tag: *tag,
+                                ctor_name: ctor_name.clone(),
+                                fields: vec![CoreExpr::Closure {
+                                    func: target_fn,
+                                    captures: env_param_vars.clone(),
+                                }],
+                            }
+                        }
+                    };
+                    let rhs = if was_forced {
+                        CoreExpr::Force(Box::new(rebuilt))
+                    } else {
+                        rebuilt
+                    };
+                    let_wraps.push((orig_param.clone(), rhs));
+                } else if let Some(ext_pos) = shared_ext_caps.iter().position(|e| e == cap) {
+                    let_wraps.push((
+                        orig_param.clone(),
+                        CoreExpr::Var(env_param_names[ext_pos].clone()),
+                    ));
+                }
+            }
+
+            let mut new_body = orig_fn.body;
+            for (pname, rhs) in let_wraps.into_iter().rev() {
+                new_body = CoreExpr::Let {
+                    name: pname,
+                    value: Box::new(rhs),
+                    body: Box::new(new_body),
+                    purity: Purity::TotalPure,
+                };
+            }
+
+            let fresh_name = new_fn_names[&bindings[*idx].name].clone();
+            let new_fn = CoreFunc {
+                name: fresh_name.clone(),
+                is_pub: false,
+                params: new_params,
+                param_types: new_param_types,
+                ret_type: orig_fn.ret_type,
+                erased_params: shift_param_index_set(
+                    &orig_fn.erased_params,
+                    orig_cap_count,
+                    new_cap_count,
+                ),
+                unique_params: shift_param_index_set(
+                    &orig_fn.unique_params,
+                    orig_cap_count,
+                    new_cap_count,
+                ),
+                constraints: orig_fn.constraints,
+                assumes: orig_fn.assumes,
+                inline_hint: orig_fn.inline_hint,
+                purity: orig_fn.purity,
+                body: new_body,
+            };
+            func_map.insert(fresh_name, new_fn.clone());
+            new_funcs.push(new_fn);
+
+            let new_rhs = match shape {
+                CyclicClosureShape::Closure { .. } => CoreExpr::Closure {
+                    func: new_fn_names[&bindings[*idx].name].clone(),
+                    captures: shared_ext_caps.clone(),
+                },
+                CyclicClosureShape::NewtypeClosure { tag, ctor_name, .. } => CoreExpr::MakeCon {
+                    tag: *tag,
+                    ctor_name: ctor_name.clone(),
+                    fields: vec![CoreExpr::Closure {
+                        func: new_fn_names[&bindings[*idx].name].clone(),
+                        captures: shared_ext_caps.clone(),
+                    }],
+                },
+            };
+            bindings[*idx].value = new_rhs;
+        }
+        *changed = true;
+    }
+
+    CoreExpr::LetRec { bindings, body }
+}
+
+fn break_cyclic_closure_letrecs(core: &CoreProgram) -> std::borrow::Cow<'_, CoreProgram> {
+    let mut func_map: BTreeMap<String, CoreFunc> = core
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), f.clone()))
+        .collect();
+    let mut new_funcs: Vec<CoreFunc> = Vec::new();
+    let mut counter = 0usize;
+    let mut changed = false;
+    let mut updated_funcs: Vec<CoreFunc> = Vec::with_capacity(core.funcs.len());
+    for f in &core.funcs {
+        let mut f_cloned = f.clone();
+        let body = std::mem::replace(&mut f_cloned.body, CoreExpr::UnitLit);
+        f_cloned.body = break_cyclic_closure_letrecs_in_expr(
+            body,
+            &mut func_map,
+            &mut new_funcs,
+            &mut counter,
+            &mut changed,
+        );
+        updated_funcs.push(f_cloned);
+    }
+    if !changed {
+        return std::borrow::Cow::Borrowed(core);
+    }
+    updated_funcs.extend(new_funcs);
+    let mut out = core.clone();
+    out.funcs = updated_funcs;
+    std::borrow::Cow::Owned(out)
 }
 
 fn lower_letrec_bindings(
@@ -7849,12 +8211,119 @@ fn compute_reused_in_block(func: &SsaFunc) -> Vec<BTreeSet<VReg>> {
 /// and `TailApplyClosure` with RC-managed inputs, into non-tail calls + `Return` so
 /// the caller can drop the owned values after the call completes.
 fn is_trampoline_candidate_func(func: &SsaFunc) -> bool {
-    func.name.ends_with("__cps")
-        || func.name.starts_with("__tramp_k_")
-        || func
-            .blocks
-            .iter()
-            .any(|bb| matches!(bb.term, SsaTerm::TailApplyClosure { .. }))
+    func.name.ends_with("__cps") || func.name.starts_with("__tramp_k_")
+}
+
+fn is_empty_capture_tail_closure_vreg(
+    func: &SsaFunc,
+    root: VReg,
+    tail_apply_fns: &BTreeSet<String>,
+) -> bool {
+    let mut visited = BTreeSet::new();
+    let mut stack = vec![root];
+    let mut saw_make_closure = false;
+    while let Some(v) = stack.pop() {
+        if !visited.insert(v) {
+            continue;
+        }
+        let mut found_def = false;
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::Copy { dst, src } if *dst == v => {
+                        stack.push(*src);
+                        found_def = true;
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } if *dst == v => {
+                        stack.push(*then_val);
+                        stack.push(*else_val);
+                        found_def = true;
+                    }
+                    SsaInst::MakeClosure {
+                        dst,
+                        func: target,
+                        captures,
+                    } if *dst == v => {
+                        let base_target = target.strip_prefix("__wrap_").unwrap_or(target.as_str());
+                        if !captures.is_empty() || !tail_apply_fns.contains(base_target) {
+                            return false;
+                        }
+                        saw_make_closure = true;
+                        found_def = true;
+                    }
+                    _ => {}
+                }
+            }
+            for (bi, succ_bb) in func.blocks.iter().enumerate() {
+                if let Some(pos) = succ_bb.params.iter().position(|&p| p == v) {
+                    found_def = true;
+                    for pred_bb in &func.blocks {
+                        match &pred_bb.term {
+                            SsaTerm::Br { target, args } if *target == bi => {
+                                if let Some(&a) = args.get(pos) {
+                                    stack.push(a);
+                                }
+                            }
+                            SsaTerm::CondBr {
+                                then_target,
+                                then_args,
+                                else_target,
+                                else_args,
+                                ..
+                            } => {
+                                if *then_target == bi
+                                    && let Some(&a) = then_args.get(pos)
+                                {
+                                    stack.push(a);
+                                }
+                                if *else_target == bi
+                                    && let Some(&a) = else_args.get(pos)
+                                {
+                                    stack.push(a);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if !found_def {
+            return false;
+        }
+    }
+    saw_make_closure
+}
+
+fn is_empty_capture_tail_closure_loop(
+    func: &SsaFunc,
+    closure: VReg,
+    args: &[VReg],
+    vreg_types: &[ValType],
+    tail_apply_fns: &BTreeSet<String>,
+) -> bool {
+    let mut saw_loop_clo = is_empty_capture_tail_closure_vreg(func, closure, tail_apply_fns);
+    if !saw_loop_clo && !func.params.contains(&closure) {
+        return false;
+    }
+    for &a in args {
+        if matches!(
+            vreg_types.get(a).copied(),
+            Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+        ) {
+            if is_empty_capture_tail_closure_vreg(func, a, tail_apply_fns) {
+                saw_loop_clo = true;
+            } else {
+                return false;
+            }
+        }
+    }
+    saw_loop_clo
 }
 
 fn expand_non_transferring_tail_calls(
@@ -7863,6 +8332,7 @@ fn expand_non_transferring_tail_calls(
     pub_fns: &BTreeSet<String>,
     trampoline_candidates: &BTreeSet<String>,
     tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
+    tail_apply_fns: &BTreeSet<String>,
     immortal: &BTreeSet<VReg>,
 ) {
     if trampoline_candidates.contains(func.name.as_str()) {
@@ -7890,9 +8360,26 @@ fn expand_non_transferring_tail_calls(
         .iter()
         .filter_map(|&pi| func.params.get(pi).copied())
         .collect();
+    let tail_apply_loop_blocks: Vec<bool> = func
+        .blocks
+        .iter()
+        .map(|bb| {
+            if let SsaTerm::TailApplyClosure { closure, args } = &bb.term {
+                is_empty_capture_tail_closure_loop(
+                    func,
+                    *closure,
+                    args,
+                    &func.vreg_types,
+                    tail_apply_fns,
+                )
+            } else {
+                false
+            }
+        })
+        .collect();
     let mut next_vreg = func.num_vregs;
     let mut new_vreg_types = std::mem::take(&mut func.vreg_types);
-    for bb in &mut func.blocks {
+    for (bi, bb) in func.blocks.iter_mut().enumerate() {
         let should_expand = match &bb.term {
             SsaTerm::TailCall { func: callee, args } => {
                 let callee_pub = pub_fns.contains(callee.as_str());
@@ -7916,6 +8403,23 @@ fn expand_non_transferring_tail_calls(
                     false
                 }
             }
+            SsaTerm::TailApplyClosure { closure, args } => {
+                if tail_apply_loop_blocks[bi] {
+                    false
+                } else {
+                    let is_owned_tracked = |v: VReg| -> bool {
+                        new_vreg_types
+                            .get(v)
+                            .copied()
+                            .is_some_and(is_rc_managed_type)
+                            && !immortal.contains(&v)
+                            && !borrowed_params_vregs.contains(&v)
+                    };
+                    args.len() >= 2
+                        || is_owned_tracked(*closure)
+                        || args.iter().any(|&a| is_owned_tracked(a))
+                }
+            }
             _ => false,
         };
         if !should_expand {
@@ -7923,14 +8427,36 @@ fn expand_non_transferring_tail_calls(
         }
         let dst = next_vreg;
         next_vreg += 1;
-        new_vreg_types.push(func.ret_type);
         let term = std::mem::replace(&mut bb.term, SsaTerm::Return { val: dst });
-        if let SsaTerm::TailCall { func: callee, args } = term {
-            bb.insts.push(SsaInst::Call {
-                dst,
-                func: callee,
-                args,
-            });
+        match term {
+            SsaTerm::TailCall { func: callee, args } => {
+                new_vreg_types.push(func.ret_type);
+                bb.insts.push(SsaInst::Call {
+                    dst,
+                    func: callee,
+                    args,
+                });
+            }
+            SsaTerm::TailApplyClosure { closure, args } => {
+                if func.ret_type == ValType::Scalar {
+                    new_vreg_types.push(ValType::Unknown);
+                    let unboxed = next_vreg;
+                    next_vreg += 1;
+                    new_vreg_types.push(ValType::Scalar);
+                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                    bb.insts.push(SsaInst::UnboxInt {
+                        dst: unboxed,
+                        src: dst,
+                    });
+                    bb.term = SsaTerm::Return { val: unboxed };
+                } else {
+                    new_vreg_types.push(func.ret_type);
+                    bb.insts.push(SsaInst::ApplyClosure { dst, closure, args });
+                }
+            }
+            _ => {
+                new_vreg_types.push(func.ret_type);
+            }
         }
     }
     func.num_vregs = next_vreg;
@@ -7994,6 +8520,7 @@ fn insert_perceus_rc_in_func(
     pub_fns: &BTreeSet<String>,
     trampoline_candidates: &BTreeSet<String>,
     tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
+    tail_apply_fns: &BTreeSet<String>,
     stats: &mut OptimizationStats,
 ) {
     let immortal = collect_immortal_vregs(func);
@@ -8003,6 +8530,7 @@ fn insert_perceus_rc_in_func(
         pub_fns,
         trampoline_candidates,
         tail_call_graph,
+        tail_apply_fns,
         &immortal,
     );
 
@@ -8187,11 +8715,6 @@ fn insert_perceus_rc_in_func(
                     }
                 }
                 let mut moved = BTreeSet::new();
-                for &a in args.iter() {
-                    if is_tracked(a) && !borrowed_vregs.contains(&a) {
-                        moved.insert(a);
-                    }
-                }
                 for (r, count) in counts {
                     let can_move_one = !borrowed_vregs.contains(&r);
                     let dups_needed = if can_move_one {
@@ -8554,12 +9077,6 @@ fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
         .filter(|f| f.is_pub && f.name != "main")
         .map(|f| f.name.clone())
         .collect();
-    let func_borrowed: BTreeMap<String, BTreeSet<usize>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
-        .collect();
-
     let trampoline_candidates: BTreeSet<String> = program
         .funcs
         .iter()
@@ -8582,6 +9099,87 @@ fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
         })
         .collect();
 
+    // Non-expanded TailCall (e.g., to is_pub, self-recursive, or mutually tail-recursive
+    // callees) cannot drop owned arguments in the caller after the call, so the callee
+    // must take those parameter positions as owned rather than borrowed.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let mut remove_borrowed: Vec<(String, usize)> = Vec::new();
+        for func in &program.funcs {
+            let immortal = collect_immortal_vregs(func);
+            let caller_borrowed_vregs: BTreeSet<VReg> = func
+                .borrowed_params
+                .iter()
+                .filter_map(|&pi| func.params.get(pi).copied())
+                .collect();
+            let reaches_caller = |callee: &str| -> bool {
+                let mut visited = BTreeSet::new();
+                let mut stack = vec![callee.to_owned()];
+                while let Some(cur) = stack.pop() {
+                    if cur == func.name {
+                        return true;
+                    }
+                    if visited.insert(cur.clone())
+                        && let Some(nexts) = tail_call_graph.get(&cur)
+                    {
+                        for n in nexts {
+                            stack.push(n.clone());
+                        }
+                    }
+                }
+                false
+            };
+            for bb in &func.blocks {
+                if let SsaTerm::TailCall { func: callee, args } = &bb.term {
+                    let will_expand = !pub_fns.contains(callee.as_str())
+                        && callee != &func.name
+                        && !trampoline_candidates.contains(func.name.as_str())
+                        && !trampoline_candidates.contains(callee.as_str())
+                        && !reaches_caller(callee);
+                    if !will_expand {
+                        for (idx, &a) in args.iter().enumerate() {
+                            if func
+                                .vreg_types
+                                .get(a)
+                                .copied()
+                                .is_some_and(is_rc_managed_type)
+                                && !immortal.contains(&a)
+                                && !caller_borrowed_vregs.contains(&a)
+                            {
+                                remove_borrowed.push((callee.clone(), idx));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (callee, idx) in remove_borrowed {
+            if let Some(target_fn) = program.funcs.iter_mut().find(|f| f.name == callee)
+                && target_fn.borrowed_params.remove(&idx)
+            {
+                changed = true;
+            }
+        }
+    }
+
+    let func_borrowed: BTreeMap<String, BTreeSet<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
+        .collect();
+
+    let tail_apply_fns: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| {
+            f.blocks
+                .iter()
+                .any(|bb| matches!(bb.term, SsaTerm::TailApplyClosure { .. }))
+        })
+        .map(|f| f.name.clone())
+        .collect();
+
     for func in &mut program.funcs {
         insert_perceus_rc_in_func(
             func,
@@ -8589,6 +9187,7 @@ fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
             &pub_fns,
             &trampoline_candidates,
             &tail_call_graph,
+            &tail_apply_fns,
             stats,
         );
     }
@@ -9175,16 +9774,43 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             &mut escaped,
         );
 
+        let immortal = collect_immortal_vregs(func);
+        let borrowed_vregs: BTreeSet<VReg> = func
+            .borrowed_params
+            .iter()
+            .filter_map(|&pi| func.params.get(pi).copied())
+            .collect();
+        let vreg_types = &func.vreg_types;
+        let mut local_con_owned_fields: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
         local_regs.clear();
         local_regs.ensure_bits(func.num_vregs);
         for bb in &mut func.blocks {
             for inst in &mut bb.insts {
-                if let SsaInst::AllocCon { dst, is_local, .. } = inst
+                if let SsaInst::AllocCon {
+                    dst,
+                    fields,
+                    is_local,
+                    ..
+                } = inst
                     && !escaped.contains(*dst)
                 {
                     *is_local = true;
                     local_regs.insert(*dst);
                     stats.local_allocs += 1;
+                    let owned_fields: Vec<VReg> = fields
+                        .iter()
+                        .copied()
+                        .filter(|f| {
+                            matches!(
+                                vreg_types.get(*f).copied(),
+                                Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                            ) && !borrowed_vregs.contains(f)
+                                && !immortal.contains(f)
+                        })
+                        .collect();
+                    if !owned_fields.is_empty() {
+                        local_con_owned_fields.insert(*dst, owned_fields);
+                    }
                 }
             }
         }
@@ -9199,6 +9825,9 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                             SsaInst::Copy { dst, src }
                                 if local_regs.contains(*src) && local_regs.insert(*dst) =>
                             {
+                                if let Some(fs) = local_con_owned_fields.get(src).cloned() {
+                                    local_con_owned_fields.insert(*dst, fs);
+                                }
                                 cp_changed = true;
                             }
                             SsaInst::LoadField { dst, src, .. }
@@ -9214,10 +9843,21 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                 }
             }
             for bb in &mut func.blocks {
-                bb.insts.retain(|inst| match inst {
-                    SsaInst::Dup { src } | SsaInst::Drop { src } => !local_regs.contains(*src),
-                    _ => true,
-                });
+                let mut new_insts = Vec::with_capacity(bb.insts.len());
+                for inst in bb.insts.drain(..) {
+                    match &inst {
+                        SsaInst::Dup { src } if local_regs.contains(*src) => {}
+                        SsaInst::Drop { src } if local_regs.contains(*src) => {
+                            if let Some(fields) = local_con_owned_fields.get(src) {
+                                for &f in fields {
+                                    new_insts.push(SsaInst::Drop { src: f });
+                                }
+                            }
+                        }
+                        _ => new_insts.push(inst),
+                    }
+                }
+                bb.insts = new_insts;
             }
         }
     }

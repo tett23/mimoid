@@ -29,7 +29,8 @@ use crate::infer::{
 };
 use crate::types::{Dict, InstInfo, Ty, fold_by_fixity};
 use mimoid::frontend_ir::{
-    CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint, PrimOp,
+    CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
+    InlineHint, PrimOp,
 };
 use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::collect_free_vars;
@@ -228,6 +229,27 @@ fn type_arity_and_ret(ty: &Ty) -> (usize, &Ty) {
     (arity, cur)
 }
 
+fn type_param_types(ty: &Ty) -> Vec<FrontendValType> {
+    let mut cur = ty;
+    let mut out = Vec::new();
+    while let Ty::App(f, res) = cur
+        && let Ty::App(arr, arg) = f.as_ref()
+        && matches!(arr.as_ref(), Ty::Con(c) if c == "->" || c == "Prelude.->")
+    {
+        let is_bytes = matches!(
+            arg.as_ref(),
+            Ty::Con(c) if c == "ByteString" || c.ends_with(".ByteString")
+        );
+        out.push(if is_bytes {
+            FrontendValType::Bytes
+        } else {
+            FrontendValType::Unknown
+        });
+        cur = res;
+    }
+    out
+}
+
 fn force_return(res: E, ret_ty: &Ty) -> E {
     let (head, args) = ret_ty.spine();
     if let Ty::Con(c) = head
@@ -387,6 +409,7 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
             .map(|vi| &vi.scheme.ty);
         if let Some(ty) = ty {
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
+            let param_types = type_param_types(ty);
             if orig_arity < type_arity {
                 let inner_name = format!("{exp}__inner");
                 core.funcs[idx].name = inner_name.clone();
@@ -406,7 +429,15 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
                 });
                 let res = call_closure(callee, rest_args);
                 let body = force_return(res, ret_ty);
-                core.funcs.push(simple_fn(exp.clone(), true, params, body));
+                let mut wrapper = simple_fn(exp.clone(), true, params, body);
+                wrapper.param_types = param_types;
+                core.funcs.push(wrapper);
+            } else {
+                for (i, pt) in param_types.into_iter().take(orig_arity).enumerate() {
+                    if i < core.funcs[idx].param_types.len() {
+                        core.funcs[idx].param_types[i] = pt;
+                    }
+                }
             }
         }
     }
@@ -994,22 +1025,30 @@ fn runtime_funcs() -> Vec<FrontendFunc> {
     let run = |m: E, w: &str| call_closure(force(m), vec![var(w)]);
     vec![
         simple_fn("_hs_io_pure", false, p("x,w"), var("x")),
-        simple_fn(
-            "_hs_io_bind",
-            false,
-            p("m,k,w"),
-            let_in(
-                "a",
-                run(var("m"), "w"),
-                run(call_closure(force(var("k")), vec![var("a")]), "w"),
-            ),
-        ),
-        simple_fn(
-            "_hs_io_then",
-            false,
-            p("m,n,w"),
-            let_in("_u", run(var("m"), "w"), run(var("n"), "w")),
-        ),
+        {
+            let mut f = simple_fn(
+                "_hs_io_bind",
+                false,
+                p("m,k,w"),
+                let_in(
+                    "a",
+                    run(var("m"), "w"),
+                    run(call_closure(force(var("k")), vec![var("a")]), "w"),
+                ),
+            );
+            f.inline_hint = InlineHint::Always;
+            f
+        },
+        {
+            let mut f = simple_fn(
+                "_hs_io_then",
+                false,
+                p("m,n,w"),
+                let_in("_u", run(var("m"), "w"), run(var("n"), "w")),
+            );
+            f.inline_hint = InlineHint::Always;
+            f
+        },
         simple_fn(
             "_hs_io_putstr",
             false,
