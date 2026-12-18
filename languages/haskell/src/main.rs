@@ -1,6 +1,6 @@
 use mimoid_hs::lower::{dump_cst, dump_cst_with_path};
-use mimoid_hs::program::compile_program;
-use mimoid_lang_common::cli::{SourceText, run_program_compiler_cli};
+use mimoid_hs::program::compile_program_with_exports;
+use mimoid_lang_common::cli::{SourceText, run_program_compiler_cli_with_exports};
 use std::path::Path;
 
 fn main() {
@@ -34,5 +34,9 @@ fn main() {
             return;
         }
     }
-    run_program_compiler_cli("haskell", compile_program::<SourceText>, dump_cst);
+    run_program_compiler_cli_with_exports(
+        "haskell",
+        compile_program_with_exports::<SourceText>,
+        dump_cst,
+    );
 }

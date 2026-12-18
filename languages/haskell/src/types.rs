@@ -50,6 +50,22 @@ pub fn tuple(ts: Vec<Ty>) -> Ty {
     }
 }
 
+pub fn utuple_con(n: usize) -> String {
+    format!("_UTuple{n}")
+}
+
+pub fn utuple(ts: Vec<Ty>) -> Ty {
+    tapps(Ty::Con(utuple_con(ts.len())), ts)
+}
+
+pub fn usum_ty_con(k: usize) -> String {
+    format!("_USum{k}")
+}
+
+pub fn usum(ts: Vec<Ty>) -> Ty {
+    tapps(Ty::Con(usum_ty_con(ts.len())), ts)
+}
+
 impl Ty {
     /// The head and the arguments of a type application.
     pub fn spine(&self) -> (&Ty, Vec<&Ty>) {
@@ -279,6 +295,7 @@ pub fn standard_fixities() -> Fixities {
         ("!", 9, Assoc::Left),
         ("^", 8, Assoc::Right),
         ("*", 7, Assoc::Left),
+        ("*#", 7, Assoc::Left),
         ("/", 7, Assoc::Left),
         ("div", 7, Assoc::Left),
         ("mod", 7, Assoc::Left),
@@ -286,7 +303,9 @@ pub fn standard_fixities() -> Fixities {
         ("quot", 7, Assoc::Left),
         (".&.", 7, Assoc::Left),
         ("+", 6, Assoc::Left),
+        ("+#", 6, Assoc::Left),
         ("-", 6, Assoc::Left),
+        ("-#", 6, Assoc::Left),
         ("xor", 6, Assoc::Left),
         ("<>", 6, Assoc::Right),
         (":", 5, Assoc::Right),

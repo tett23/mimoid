@@ -1,34 +1,25 @@
--- The state thread monad and its conversions from and to IO (ADR 0049, ADR 0069).
+{-# LANGUAGE MagicHash #-}
+{-# LANGUAGE RankNTypes #-}
+{-# LANGUAGE UnboxedTuples #-}
+-- The state thread monad and its conversions from and to IO (ADR 0049, ADR 0069, ADR 0120).
 module Control.Monad.ST.Unsafe
-  ( ST
+  ( ST (..)
   , runST
   , unsafeIOToST
   , unsafeSTToIO
   , unsafeInterleaveST
   ) where
 
-newtype ST s a = ST (IO a)
+import GHC.ST (ST (..), runST)
 
 prim'runIO :: IO a -> a
-
-runST :: ST s a -> a
-runST (ST m) = prim'runIO m
+prim'seq :: a -> b -> b
 
 unsafeIOToST :: IO a -> ST s a
-unsafeIOToST m = ST m
+unsafeIOToST m = ST (\s -> let a = prim'runIO m in prim'seq a (# s, a #))
 
 unsafeSTToIO :: ST s a -> IO a
-unsafeSTToIO (ST m) = m
+unsafeSTToIO st = return () >>= \_ -> return (runST st)
 
 unsafeInterleaveST :: ST s a -> ST s a
 unsafeInterleaveST st = return (runST st)
-
-instance Functor (ST s) where
-  fmap f (ST m) = ST (fmap f m)
-
-instance Applicative (ST s) where
-  pure x = ST (pure x)
-  ST f <*> ST x = ST (f <*> x)
-
-instance Monad (ST s) where
-  ST m >>= k = ST (m >>= \a -> unsafeSTToIO (k a))

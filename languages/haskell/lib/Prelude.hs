@@ -289,6 +289,8 @@ readListDefault r s = case dropWhile isSpaceChar s of
 
 class Functor f where
   fmap :: (a -> b) -> f a -> f b
+  (<$) :: a -> f b -> f a
+  x <$ fb = fmap (const x) fb
 
 class Functor f => Applicative f where
   pure :: a -> f a
