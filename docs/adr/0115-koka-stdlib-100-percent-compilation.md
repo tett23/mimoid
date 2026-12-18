@@ -1,6 +1,6 @@
 # ADR 0115: Koka 標準ライブラリ全 64 ファイルのコンパイル通過および `adr0053_a2` 修正
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
