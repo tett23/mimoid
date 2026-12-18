@@ -1,6 +1,6 @@
 # ADR 0134: `deriving` 展開の再パースへの外部パーサコールバック伝播
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
