@@ -131,7 +131,7 @@ let () =
         "7,8,9\n",
     );
 
-    let err_nested = std::thread::Builder::new()
+    let mods_nested = std::thread::Builder::new()
         .stack_size(128 * 1024 * 1024)
         .spawn(|| {
             compile_program(
@@ -145,9 +145,9 @@ let () =
         .expect("spawn")
         .join()
         .expect("join")
-        .unwrap_err();
-    assert!(
-        err_nested.contains("PrimitiveDecl") && err_nested.contains("unsupported declaration"),
-        "expected PrimitiveDecl error for nested C stub, got: {err_nested}"
+        .expect("compile nested C stub per ADR 0107");
+    mimoid_lang_common::harness::assert_e2e_wasm_and_native_traps(
+        &mods_nested,
+        "unsupported external `my_c_stub`",
     );
 }

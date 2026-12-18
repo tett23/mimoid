@@ -6,11 +6,14 @@
 //! module an input defines is taken from the input instead (`I4`). A library module is parsed
 //! once per process, when a program first needs it.
 
-use mimoid_lang_common::names::{ModuleInterface, ModulePath, NameEnv};
+use mimoid_lang_common::names::{
+    ExportedName, ModuleEntry, ModuleInterface, ModulePath, NameEnv, NameKind,
+};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Minimal `Format` module for mimoid (ADR 0089).
 /// Formatting functions with static `format4` strings (`fprintf`, `printf`, `eprintf`, `sprintf`,
@@ -146,6 +149,155 @@ pub(crate) fn input_index(i: usize) -> usize {
 /// Whether `input_index` belongs to a library module.
 pub(crate) fn is_library_index(input_index: usize) -> bool {
     input_index >= 10_000
+}
+
+/// Maximum number of worker threads spawned by `load` (ADR 0114).
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const MAX_LOAD_WORKERS: usize = 4;
+
+/// Pre-parsed metadata for one embedded library module (ADR 0114).
+pub(crate) struct LibMeta {
+    pub(crate) iface: ModuleInterface,
+    pub(crate) externs: Vec<(String, crate::lower::ExternInfo)>,
+}
+
+/// Static pre-parsed metadata cache for `EMBEDDED` (`ModuleInterface` + `ExternInfo`).
+const STDLIB_META_BYTES: &[u8] = include_bytes!("stdlib_meta.bin");
+
+fn read_u8(bytes: &[u8], pos: &mut usize) -> Option<u8> {
+    let b = *bytes.get(*pos)?;
+    *pos += 1;
+    Some(b)
+}
+
+fn read_u32(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let end = pos.checked_add(4)?;
+    let slice: [u8; 4] = bytes.get(*pos..end)?.try_into().ok()?;
+    *pos = end;
+    Some(u32::from_le_bytes(slice))
+}
+
+fn read_str(bytes: &[u8], pos: &mut usize) -> Option<String> {
+    let len = read_u32(bytes, pos)? as usize;
+    let end = pos.checked_add(len)?;
+    let s = std::str::from_utf8(bytes.get(*pos..end)?).ok()?.to_owned();
+    *pos = end;
+    Some(s)
+}
+
+fn read_module_path(bytes: &[u8], pos: &mut usize) -> Option<ModulePath> {
+    let n = read_u32(bytes, pos)? as usize;
+    let mut parts = Vec::with_capacity(n);
+    for _ in 0..n {
+        parts.push(read_str(bytes, pos)?);
+    }
+    Some(ModulePath(parts))
+}
+
+fn decode_meta_table(bytes: &[u8]) -> Option<Vec<LibMeta>> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let mut pos = 0;
+    let count = read_u32(bytes, &mut pos)? as usize;
+    if count != EMBEDDED.len() {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let m_count = read_u32(bytes, &mut pos)? as usize;
+        let mut modules = Vec::with_capacity(m_count);
+        for _ in 0..m_count {
+            let path = read_module_path(bytes, &mut pos)?;
+            let name_count = read_u32(bytes, &mut pos)? as usize;
+            let mut names = Vec::with_capacity(name_count);
+            for _ in 0..name_count {
+                let name = read_str(bytes, &mut pos)?;
+                let symbol = read_str(bytes, &mut pos)?;
+                let kind = match read_u8(bytes, &mut pos)? {
+                    0 => NameKind::Function {
+                        arity: read_u32(bytes, &mut pos)? as usize,
+                    },
+                    1 => NameKind::Value,
+                    2 => NameKind::Constructor {
+                        tag: read_u32(bytes, &mut pos)?,
+                        arity: read_u32(bytes, &mut pos)? as usize,
+                    },
+                    3 => NameKind::Module,
+                    _ => return None,
+                };
+                let public = read_u8(bytes, &mut pos)? != 0;
+                names.push(ExportedName {
+                    name,
+                    symbol,
+                    kind,
+                    public,
+                });
+            }
+            let inc_count = read_u32(bytes, &mut pos)? as usize;
+            let mut includes = Vec::with_capacity(inc_count);
+            for _ in 0..inc_count {
+                includes.push(read_module_path(bytes, &mut pos)?);
+            }
+            let mut entry = ModuleEntry::new(path, names);
+            entry.includes = includes;
+            modules.push(entry);
+        }
+        let ext_count = read_u32(bytes, &mut pos)? as usize;
+        let mut externs = Vec::with_capacity(ext_count);
+        for _ in 0..ext_count {
+            let sym = read_str(bytes, &mut pos)?;
+            let prim = read_str(bytes, &mut pos)?;
+            let arity = read_u32(bytes, &mut pos)? as usize;
+            let ret_float = read_u8(bytes, &mut pos)? != 0;
+            externs.push((
+                sym,
+                crate::lower::ExternInfo {
+                    prim,
+                    arity,
+                    ret_float,
+                },
+            ));
+        }
+        out.push(LibMeta {
+            iface: ModuleInterface {
+                input_index: input_index(i),
+                modules,
+            },
+            externs,
+        });
+    }
+    (pos == bytes.len()).then_some(out)
+}
+
+fn meta_table() -> Option<&'static [LibMeta]> {
+    static TABLE: OnceLock<Option<Vec<LibMeta>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| decode_meta_table(STDLIB_META_BYTES))
+        .as_deref()
+}
+
+/// Metadata (`ModuleInterface` + `ExternInfo`) for library module `i`, from the static
+/// pre-parsed cache when available or by parsing module `i` on demand.
+pub(crate) fn meta(i: usize) -> Result<LibMetaRef<'static>, String> {
+    if let Some(table) = meta_table()
+        && let Some(m) = table.get(i)
+    {
+        return Ok(LibMetaRef {
+            iface: &m.iface,
+            externs: &m.externs,
+        });
+    }
+    let m = module(i)?;
+    Ok(LibMetaRef {
+        iface: &m.iface,
+        externs: &m.externs,
+    })
+}
+
+pub(crate) struct LibMetaRef<'a> {
+    pub(crate) iface: &'a ModuleInterface,
+    pub(crate) externs: &'a [(String, crate::lower::ExternInfo)],
 }
 
 /// One parsed library module.
@@ -312,7 +464,8 @@ fn visit(
     order.push(i);
 }
 
-/// Parse the modules `idxs` that are not parsed yet, in parallel.
+/// Parse the modules `idxs` that are not parsed yet, in parallel (capped at `MAX_LOAD_WORKERS`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
     let pending: Vec<usize> = idxs
         .iter()
@@ -320,12 +473,16 @@ pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
         .filter(|&i| slots()[i].get().is_none())
         .collect();
     if pending.len() > 1 {
+        let workers = pending.len().min(MAX_LOAD_WORKERS);
+        let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            for &i in &pending {
+            for _ in 0..workers {
                 let _ = std::thread::Builder::new()
                     .stack_size(256 * 1024 * 1024)
-                    .spawn_scoped(s, move || {
-                        let _ = module(i);
+                    .spawn_scoped(s, || {
+                        while let Some(&i) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                            let _ = module(i);
+                        }
                     });
             }
         });
@@ -333,17 +490,18 @@ pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
     idxs.iter().map(|&i| module(i)).collect()
 }
 
-/// `env` (the names of the inputs) with the library modules the `roots` need, and those
-/// modules.
-pub(crate) fn with_library(
+/// `env` (the names of the inputs) with the library modules the `roots` need, using the
+/// pre-parsed metadata cache without parsing CSTs (ADR 0114).
+pub(crate) fn with_library_meta(
     env: &NameEnv,
     roots: &[ModulePath],
-) -> Result<(NameEnv, Vec<&'static LibModule>), String> {
+) -> Result<(NameEnv, Vec<LibMetaRef<'static>>), String> {
     let idxs = closure(&|p| env.has_module(p), roots);
     if idxs.is_empty() {
         return Ok((env.clone(), Vec::new()));
     }
-    let mods = load(&idxs)?;
+    let metas: Vec<LibMetaRef<'static>> =
+        idxs.iter().map(|&i| meta(i)).collect::<Result<_, _>>()?;
     let mut ifaces: Vec<_> = env
         .modules
         .values()
@@ -352,6 +510,91 @@ pub(crate) fn with_library(
             modules: vec![e.clone()],
         })
         .collect();
-    ifaces.extend(mods.iter().map(|m| m.iface.clone()));
-    Ok((NameEnv::from_interfaces(&ifaces), mods))
+    ifaces.extend(metas.iter().map(|m| m.iface.clone()));
+    Ok((NameEnv::from_interfaces(&ifaces), metas))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_u8(buf: &mut Vec<u8>, v: u8) {
+        buf.push(v);
+    }
+
+    fn write_u32(buf: &mut Vec<u8>, v: u32) {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn write_str(buf: &mut Vec<u8>, s: &str) {
+        write_u32(buf, s.len() as u32);
+        buf.extend_from_slice(s.as_bytes());
+    }
+
+    fn write_module_path(buf: &mut Vec<u8>, p: &ModulePath) {
+        write_u32(buf, p.0.len() as u32);
+        for part in &p.0 {
+            write_str(buf, part);
+        }
+    }
+
+    fn encode_meta_table(mods: &[&LibModule]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        write_u32(&mut buf, mods.len() as u32);
+        for m in mods {
+            write_u32(&mut buf, m.iface.modules.len() as u32);
+            for entry in &m.iface.modules {
+                write_module_path(&mut buf, &entry.path);
+                write_u32(&mut buf, entry.names.len() as u32);
+                for n in &entry.names {
+                    write_str(&mut buf, &n.name);
+                    write_str(&mut buf, &n.symbol);
+                    match n.kind {
+                        NameKind::Function { arity } => {
+                            write_u8(&mut buf, 0);
+                            write_u32(&mut buf, arity as u32);
+                        }
+                        NameKind::Value => write_u8(&mut buf, 1),
+                        NameKind::Constructor { tag, arity } => {
+                            write_u8(&mut buf, 2);
+                            write_u32(&mut buf, tag);
+                            write_u32(&mut buf, arity as u32);
+                        }
+                        NameKind::Module => write_u8(&mut buf, 3),
+                    }
+                    write_u8(&mut buf, u8::from(n.public));
+                }
+                write_u32(&mut buf, entry.includes.len() as u32);
+                for inc in &entry.includes {
+                    write_module_path(&mut buf, inc);
+                }
+            }
+            write_u32(&mut buf, m.externs.len() as u32);
+            for (sym, info) in &m.externs {
+                write_str(&mut buf, sym);
+                write_str(&mut buf, &info.prim);
+                write_u32(&mut buf, info.arity as u32);
+                write_u8(&mut buf, u8::from(info.ret_float));
+            }
+        }
+        buf
+    }
+
+    #[test]
+    #[ignore]
+    fn generate_stdlib_meta_cache() {
+        let idxs: Vec<usize> = (0..EMBEDDED.len()).collect();
+        let mods = load(&idxs).expect("load all embedded stdlib modules");
+        let bytes = encode_meta_table(&mods);
+        let decoded = decode_meta_table(&bytes).expect("roundtrip decode");
+        assert_eq!(decoded.len(), EMBEDDED.len());
+        let out = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/stdlib_meta.bin");
+        std::fs::write(&out, &bytes).expect("write stdlib_meta.bin");
+    }
+
+    #[test]
+    fn stdlib_meta_cache_decodes_all_modules() {
+        let table = meta_table().expect("stdlib_meta.bin should decode");
+        assert_eq!(table.len(), EMBEDDED.len());
+    }
 }
