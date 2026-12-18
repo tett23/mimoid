@@ -618,7 +618,7 @@ LBraceE <- Cont(n)? '{' H NLWs? &{ _col > n }
 
 # 補う開き波括弧。字下げの深い行で、その行の最初のトークンが始めの続きでない
 LBraceI(n :: Int) :: ()
-LBraceI <- NLWs &{ _col > n } !StartCont
+LBraceI <- NLWs !EndWs &{ _col > n } !StartCont
 
 # 閉じ波括弧は、行のどの列にあってもよい
 RBrace <- NLWs? '}' H

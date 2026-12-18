@@ -389,15 +389,15 @@ fn adr0051_tmp_dir(tag: &str) -> std::path::PathBuf {
     dir
 }
 
-// ADR 0107 lowers `ExternDecl` (and ignores `extern import` as metadata); use a top-level
-// effectful `val` in a program without `main` for CLI/dump-cst unsupported-error checks.
-const ADR0051_A2_SRC: &str = "val x = println(1)\n\nfun helper()\n  x\n";
+// ADR 0107 lowers `ExternDecl` and ADR 0115 allows effectful `val` without `main`;
+// use an unresolved identifier in a program with a `val` for CLI/dump-cst error checks.
+const ADR0051_A2_SRC: &str = "val x = 1\n\nfun helper()\n  missing_ident\n";
 
 #[test]
 fn adr0051_i1_top_val_is_reported() {
     let err = compile_all(&[("adr0051.kk", ADR0051_A2_SRC)])
-        .expect_err("effectful val without main must be rejected");
-    assert!(err.contains("unsupported expression"), "got: {err}");
+        .expect_err("unresolved expression must be rejected");
+    assert!(err.contains("unresolved name"), "got: {err}");
 }
 
 #[test]
@@ -554,7 +554,10 @@ fn adr0051_i5_cli_exits_one_without_output() {
     assert_eq!(out.status.code(), Some(1));
     assert!(!obj.exists(), "output file must not be created");
     let stderr = String::from_utf8_lossy(&out.stderr);
-    let want = format!("koka: {}:4:3: unsupported expression `x`", src.display());
+    let want = format!(
+        "koka: {}:4:3: unresolved name `missing_ident`",
+        src.display()
+    );
     assert!(stderr.contains(&want), "want `{want}`, got: {stderr}");
 }
 
@@ -1306,13 +1309,12 @@ fn adr0058_i5_pure_val_without_main_is_computed_where_read() {
 
 #[test]
 fn adr0058_i5_val_with_effects_read_without_main_is_reported() {
-    adr0052_assert_error(
-        &[(
-            "lib.kk",
-            "import std/core/unsafe\n\nval c = unsafe-total { 1 }\n\npub fun get() : int\n  c\n",
-        )],
-        "lib.kk:6:3: unsupported expression `c`",
-    );
+    // ADR 0115 allows reading an effectful top-level `val` without `main` (for `--emit obj`).
+    compile_all(&[(
+        "lib.kk",
+        "import std/core/unsafe\n\nval c = unsafe-total { 1 }\n\npub fun get() : int\n  c\n",
+    )])
+    .expect("effectful val without main is allowed per ADR 0115");
 }
 
 #[test]

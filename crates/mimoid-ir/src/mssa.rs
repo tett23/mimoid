@@ -7626,17 +7626,8 @@ fn collect_immortal_vregs(func: &SsaFunc) -> BTreeSet<VReg> {
     let mut immortal = BTreeSet::new();
     for bb in &func.blocks {
         for inst in &bb.insts {
-            match inst {
-                SsaInst::MakeImmortal { obj } => {
-                    immortal.insert(*obj);
-                }
-                SsaInst::BoxInt { dst, .. } => {
-                    immortal.insert(*dst);
-                }
-                SsaInst::UnboxInt { src, .. } | SsaInst::DecodeBits { src, .. } => {
-                    immortal.insert(*src);
-                }
-                _ => {}
+            if let SsaInst::MakeImmortal { obj } = inst {
+                immortal.insert(*obj);
             }
         }
     }
@@ -9005,11 +8996,20 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                 cp_changed = false;
                 for bb in &func.blocks {
                     for inst in &bb.insts {
-                        if let SsaInst::Copy { dst, src } = inst
-                            && local_regs.contains(*src)
-                            && local_regs.insert(*dst)
-                        {
-                            cp_changed = true;
+                        match inst {
+                            SsaInst::Copy { dst, src }
+                                if local_regs.contains(*src) && local_regs.insert(*dst) =>
+                            {
+                                cp_changed = true;
+                            }
+                            SsaInst::LoadField { dst, src, .. }
+                                if local_regs.contains(*src)
+                                    && !escaped.contains(*dst)
+                                    && local_regs.insert(*dst) =>
+                            {
+                                cp_changed = true;
+                            }
+                            _ => {}
                         }
                     }
                 }
