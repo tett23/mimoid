@@ -667,7 +667,7 @@ unbox (Box x) = x
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
     };
-    let expected = compile_program_with_options(&[poly_src.clone()], &opts)
+    let expected = compile_program_with_options(std::slice::from_ref(&poly_src), &opts)
         .expect("compile_program_with_options should succeed");
     let actual = compile_program_with_parser_and_options(&[poly_src], &opts, &parser)
         .expect("compile_program_with_parser_and_options should succeed");
@@ -691,8 +691,9 @@ hsDoubleAdd x y = emetAdd x y + emetAdd x y
             scheme: Scheme::mono(funs(vec![tcon("Int"), tcon("Int")], tcon("Int"))),
         }],
     };
-    let expected_caller = compile_program_with_options(&[caller_src.clone()], &caller_opts)
-        .expect("compile_program_with_options should succeed");
+    let expected_caller =
+        compile_program_with_options(std::slice::from_ref(&caller_src), &caller_opts)
+            .expect("compile_program_with_options should succeed");
     let actual_caller =
         compile_program_with_parser_and_options(&[caller_src], &caller_opts, &parser)
             .expect("compile_program_with_parser_and_options should succeed");

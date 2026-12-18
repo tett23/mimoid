@@ -109,6 +109,7 @@ pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNo
 
 /// Preprocess `source` and parse it into a [`CstNode`] via an external parser returning
 /// `peg-hs` CBOR CST bytes (ADR 0119).
+#[allow(clippy::type_complexity)]
 pub fn parse_module_with_parser(
     source: &str,
     path: Option<&Path>,

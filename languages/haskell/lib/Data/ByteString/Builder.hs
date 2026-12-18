@@ -16,6 +16,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Word (Word8, Word16, Word32, Word64)
 
 prim'seq :: a -> b -> b
+prim'runIO :: IO a -> a
 
 data Builder
   = BEmpty
@@ -69,38 +70,40 @@ calcLen acc (b : rest) = case b of
     in prim'seq acc' (calcLen acc' rest)
   BAppend x y -> calcLen acc (x : y : rest)
 
-writeBE :: S.ByteString -> Int -> Int -> Int -> IO ()
+writeBE :: S.ByteString -> Int -> Int -> Int -> ()
 writeBE buf off w k =
   if k <= 0
-    then return ()
+    then ()
     else
       let shiftAmt = (k - 1) * 8
           b = shiftR w shiftAmt .&. 255
-      in S.pokeByte buf off b >> writeBE buf (off + 1) w (k - 1)
+          off' = off + 1
+          k' = k - 1
+      in prim'seq off' (prim'seq k' (prim'seq (prim'runIO (S.pokeByte buf off b)) (writeBE buf off' w k')))
 
-writeChunks :: S.ByteString -> Int -> [Builder] -> IO ()
-writeChunks _ _ [] = return ()
+writeChunks :: S.ByteString -> Int -> [Builder] -> ()
+writeChunks _ _ [] = ()
 writeChunks buf off (b : rest) = case b of
   BEmpty -> writeChunks buf off rest
   BByte x ->
     let off' = off + 1
-    in prim'seq off' (S.pokeByte buf off x >> writeChunks buf off' rest)
+    in prim'seq off' (prim'seq (prim'runIO (S.pokeByte buf off x)) (writeChunks buf off' rest))
   BWord16BE w ->
     let off' = off + 2
-    in prim'seq off' (writeBE buf off w 2 >> writeChunks buf off' rest)
+    in prim'seq off' (prim'seq (writeBE buf off w 2) (writeChunks buf off' rest))
   BWord32BE w ->
     let off' = off + 4
-    in prim'seq off' (writeBE buf off w 4 >> writeChunks buf off' rest)
+    in prim'seq off' (prim'seq (writeBE buf off w 4) (writeChunks buf off' rest))
   BWord64BE w ->
     let off' = off + 8
-    in prim'seq off' (writeBE buf off w 8 >> writeChunks buf off' rest)
+    in prim'seq off' (prim'seq (writeBE buf off w 8) (writeChunks buf off' rest))
   BBytes bs ->
     let n = S.length bs
         off' = off + n
-    in prim'seq off' (S.copyBytes buf off bs 0 n >> writeChunks buf off' rest)
+    in prim'seq off' (prim'seq (prim'runIO (S.copyBytes buf off bs 0 n)) (writeChunks buf off' rest))
   BAppend x y -> writeChunks buf off (x : y : rest)
 
 toLazyByteString :: Builder -> L.ByteString
 toLazyByteString b =
   let total = calcLen 0 [b]
-  in L.fromStrict (S.unsafeCreate total (\buf -> writeChunks buf 0 [b]))
+  in L.fromStrict (S.unsafeCreate total (\buf -> prim'seq (writeChunks buf 0 [b]) (return ())))

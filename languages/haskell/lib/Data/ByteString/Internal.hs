@@ -23,6 +23,7 @@ prim'bytesSet :: ByteString -> Int -> Int -> IO ()
 prim'bytesGet :: ByteString -> Int -> Int
 prim'bytesLen :: ByteString -> Int
 prim'runIO :: IO a -> a
+prim'seq :: a -> b -> b
 
 -- A byte string of `n` bytes, written by `fill` before it is returned.
 unsafeCreate :: Int -> (ByteString -> IO ()) -> ByteString
@@ -41,15 +42,24 @@ length b = prim'bytesLen b
 -- Copy `n` bytes of `src` from `from` into `dst` at `to`.
 copyBytes :: ByteString -> Int -> ByteString -> Int -> Int -> IO ()
 copyBytes dst to src from n =
-  if n <= 0
-    then return ()
-    else pokeByte dst to (unsafeIndex src from) >> copyBytes dst (to + 1) src (from + 1) (n - 1)
+  prim'seq (copyLoop dst to src from n) (return ())
+  where
+    copyLoop d ti s fi k =
+      if k <= 0
+        then ()
+        else
+          let ti' = ti + 1
+              fi' = fi + 1
+              k' = k - 1
+          in prim'seq ti' (prim'seq fi' (prim'seq k' (prim'seq (prim'runIO (pokeByte d ti (unsafeIndex s fi))) (copyLoop d ti' s fi' k'))))
 
 fromBytes :: [Int] -> ByteString
-fromBytes xs = unsafeCreate (P.length xs) (\b -> pokeAll b 0 xs)
+fromBytes xs = unsafeCreate (P.length xs) (\b -> prim'seq (pokeAll b 0 xs) (return ()))
   where
-    pokeAll _ _ [] = return ()
-    pokeAll b i (y:ys) = pokeByte b i y >> pokeAll b (i + 1) ys
+    pokeAll _ _ [] = ()
+    pokeAll b i (y:ys) =
+      let i' = i + 1
+      in prim'seq i' (prim'seq (prim'runIO (pokeByte b i y)) (pokeAll b i' ys))
 
 toBytes :: ByteString -> [Int]
 toBytes b = go 0
