@@ -3130,6 +3130,45 @@ fn emit_mut_arm_helpers(asm: &mut ArmAsm, symbols: &mut Vec<NativeSymbol>) {
     asm.bind(bc_ret);
     asm.mov_imm64(0, 0);
     asm.ret();
+
+    // __mimoid_bytes_fill(dst: x0, off: x1, len: x2, byte_val: x3) -> x0
+    symbols.push(NativeSymbol {
+        name: "__mimoid_bytes_fill".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    let bf_ret = asm.new_label();
+    let bf_loop = asm.new_label();
+
+    asm.cbz_label(0, bf_ret);
+    asm.cmp_imm12(2, 0);
+    asm.b_cond_label(Cond::Le, bf_ret);
+    asm.cmp_imm12(1, 0);
+    asm.b_cond_label(Cond::Lt, bf_ret);
+
+    // Bounds check dst
+    asm.ldrw_base(T0, 0, 8);
+    asm.cmp_reg(1, T0);
+    asm.b_cond_label(Cond::Gt, bf_ret);
+    asm.sub_reg(T0, T0, 1);
+    asm.cmp_reg(2, T0);
+    asm.b_cond_label(Cond::Gt, bf_ret);
+
+    // dst_ptr = dst + 16 + off
+    asm.add_imm12(0, 0, 16);
+    asm.add_reg(0, 0, 1);
+    asm.mov_imm64(T2, 0);
+    asm.mov_imm64(T3, 1);
+    asm.bind(bf_loop);
+    asm.cbz_label(2, bf_ret);
+    asm.strb_reg(3, 0, T2);
+    asm.add_imm12(0, 0, 1);
+    asm.sub_reg(2, 2, T3);
+    asm.b_label(bf_loop);
+
+    asm.bind(bf_ret);
+    asm.mov_imm64(0, 0);
+    asm.ret();
 }
 
 fn emit_update_heap_bounds_arm(asm: &mut ArmAsm) {
@@ -4975,6 +5014,30 @@ where
                 asm.mov_imm64(rd, 0);
                 store_loc(asm, dl, rd, slot_off);
             }
+            PrimOp::BytesSetU32 => {
+                let r0 = load_loc(asm, loc_of(*arg0), T0, slot_off);
+                let r1 = load_loc(asm, loc_of(*arg1), T1, slot_off);
+                let r2 = load_loc(asm, loc_of(*arg2), T2, slot_off);
+                let done = asm.new_label();
+                asm.cbz_label(r0, done);
+                asm.cmp_imm12(r1, 0);
+                asm.b_cond_label(Cond::Lt, done);
+                asm.ldrw_base(T3, r0, 8);
+                asm.cmp_imm12(T3, 4);
+                asm.b_cond_label(Cond::Cc, done);
+                asm.sub_imm12(T3, T3, 4);
+                asm.lsr_imm(T3, T3, 2);
+                asm.cmp_reg(r1, T3);
+                asm.b_cond_label(Cond::Hi, done);
+                asm.lsl_imm(T3, r1, 2);
+                asm.add_reg(T3, r0, T3);
+                asm.strw_base(r2, T3, 16);
+                asm.bind(done);
+                let dl = loc_of(*dst);
+                let rd = dst_loc_reg(dl, T0);
+                asm.mov_imm64(rd, 0);
+                store_loc(asm, dl, rd, slot_off);
+            }
             _ => return Err(LowerError::new("invalid ternary op")),
         },
         SsaInst::BytesCopy {
@@ -4993,6 +5056,23 @@ where
                 tmp_slot,
             );
             asm.bl_sym("__mimoid_bytes_copy");
+            store_loc(asm, loc_of(*dst), 0, slot_off);
+        }
+        SsaInst::BytesFill {
+            dst,
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+        } => {
+            emit_call_args(
+                asm,
+                &[*dst_bytes, *off, *len, *byte_val],
+                loc_of,
+                slot_off,
+                tmp_slot,
+            );
+            asm.bl_sym("__mimoid_bytes_fill");
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::BinOp { dst, op, lhs, rhs } => {
@@ -5228,6 +5308,27 @@ where
                     asm.b_label(done);
                     asm.bind(oob);
                     asm.mov_imm64(rd, (-1i64) as u64);
+                    asm.bind(done);
+                }
+                PrimOp::BytesGetU32 => {
+                    let oob = asm.new_label();
+                    let done = asm.new_label();
+                    asm.cbz_label(rl, oob);
+                    asm.cmp_imm12(rr, 0);
+                    asm.b_cond_label(Cond::Lt, oob);
+                    asm.ldrw_base(T2, rl, 8);
+                    asm.cmp_imm12(T2, 4);
+                    asm.b_cond_label(Cond::Cc, oob);
+                    asm.sub_imm12(T2, T2, 4);
+                    asm.lsr_imm(T2, T2, 2);
+                    asm.cmp_reg(rr, T2);
+                    asm.b_cond_label(Cond::Hi, oob);
+                    asm.lsl_imm(T2, rr, 2);
+                    asm.add_reg(T2, rl, T2);
+                    asm.ldrw_base(rd, T2, 16);
+                    asm.b_label(done);
+                    asm.bind(oob);
+                    asm.mov_imm64(rd, 0);
                     asm.bind(done);
                 }
                 PrimOp::Append | PrimOp::StrEq => unreachable!(),

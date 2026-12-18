@@ -149,6 +149,13 @@ pub enum SsaInst {
         src_off: VReg,
         len: VReg,
     },
+    BytesFill {
+        dst: VReg,
+        dst_bytes: VReg,
+        off: VReg,
+        len: VReg,
+        byte_val: VReg,
+    },
     BinOp {
         dst: VReg,
         op: PrimOp,
@@ -2205,7 +2212,28 @@ fn lower_val_expr(
                 });
                 return Ok(dst);
             }
-            if matches!(op, PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet) {
+            if *op == PrimOp::BytesFill {
+                if args.len() != 4 {
+                    return Err(LowerError::new("BytesFill expects 4 args"));
+                }
+                let dst_bytes = lower_val_expr(b, &args[0], env, None)?;
+                let off = lower_val_expr(b, &args[1], env, None)?;
+                let len = lower_val_expr(b, &args[2], env, None)?;
+                let byte_val = lower_val_expr(b, &args[3], env, None)?;
+                let dst = b.fresh_vreg();
+                b.emit(SsaInst::BytesFill {
+                    dst,
+                    dst_bytes,
+                    off,
+                    len,
+                    byte_val,
+                });
+                return Ok(dst);
+            }
+            if matches!(
+                op,
+                PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet | PrimOp::BytesSetU32
+            ) {
                 if args.len() != 3 {
                     return Err(LowerError::new("ternary prim expects 3 args"));
                 }
@@ -2813,6 +2841,7 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::ConstFloat { dst, .. }
         | SsaInst::TriOp { dst, .. }
         | SsaInst::BytesCopy { dst, .. }
+        | SsaInst::BytesFill { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -2865,6 +2894,7 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::ConstFloat { dst, .. }
         | SsaInst::TriOp { dst, .. }
         | SsaInst::BytesCopy { dst, .. }
+        | SsaInst::BytesFill { dst, .. }
         | SsaInst::BinOp { dst, .. }
         | SsaInst::UnOp { dst, .. }
         | SsaInst::Select { dst, .. }
@@ -2937,6 +2967,18 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
             f(*src_bytes);
             f(*src_off);
             f(*len);
+        }
+        SsaInst::BytesFill {
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+            ..
+        } => {
+            f(*dst_bytes);
+            f(*off);
+            f(*len);
+            f(*byte_val);
         }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
@@ -3054,6 +3096,18 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
             sub(src_bytes);
             sub(src_off);
             sub(len);
+        }
+        SsaInst::BytesFill {
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+            ..
+        } => {
+            sub(dst_bytes);
+            sub(off);
+            sub(len);
+            sub(byte_val);
         }
         SsaInst::UnOp { arg, .. }
         | SsaInst::DropReuse { src: arg, .. }
@@ -3377,6 +3431,9 @@ const fn prim_code(op: PrimOp) -> u8 {
         PrimOp::ExactSmallVal => 61,
         PrimOp::ExactFromSmall => 62,
         PrimOp::BytesCopy => 63,
+        PrimOp::BytesGetU32 => 64,
+        PrimOp::BytesSetU32 => 65,
+        PrimOp::BytesFill => 66,
     }
 }
 
@@ -5468,6 +5525,7 @@ fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
                                 | PrimOp::StrByteAt
                                 | PrimOp::RefSet
                                 | PrimOp::BytesGet
+                                | PrimOp::BytesGetU32
                         ) {
                             ValType::Scalar
                         } else {
@@ -6353,6 +6411,7 @@ fn infer_func_vreg_types(
                                     | PrimOp::StrByteAt
                                     | PrimOp::RefSet
                                     | PrimOp::BytesGet
+                                    | PrimOp::BytesGetU32
                             )
                             && is_small
                         {
@@ -6372,7 +6431,7 @@ fn infer_func_vreg_types(
                         };
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
-                    SsaInst::BytesCopy { dst, .. } => {
+                    SsaInst::BytesCopy { dst, .. } | SsaInst::BytesFill { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
                     }
                     SsaInst::HostOpaqueLit { dst, .. } => {
@@ -6989,7 +7048,10 @@ pub fn insert_uniform_boxing(
                             // Pointer operands.
                         } else if matches!(
                             op,
-                            PrimOp::StrByteAt | PrimOp::ArrayGet | PrimOp::BytesGet
+                            PrimOp::StrByteAt
+                                | PrimOp::ArrayGet
+                                | PrimOp::BytesGet
+                                | PrimOp::BytesGetU32
                         ) {
                             *rhs = ensure_raw_vreg(
                                 *rhs,
@@ -7064,6 +7126,31 @@ pub fn insert_uniform_boxing(
                             &mut new_insts,
                         );
                     }
+                    SsaInst::BytesFill {
+                        off, len, byte_val, ..
+                    } => {
+                        *off = ensure_raw_vreg(
+                            *off,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        *len = ensure_raw_vreg(
+                            *len,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        *byte_val = ensure_raw_vreg(
+                            *byte_val,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
                     SsaInst::TriOp { op, arg1, arg2, .. } => {
                         *arg1 = ensure_raw_vreg(
                             *arg1,
@@ -7081,7 +7168,7 @@ pub fn insert_uniform_boxing(
                                     &mut new_insts,
                                 );
                             }
-                            PrimOp::StrSlice | PrimOp::BytesSet => {
+                            PrimOp::StrSlice | PrimOp::BytesSet | PrimOp::BytesSetU32 => {
                                 *arg2 = ensure_raw_vreg(
                                     *arg2,
                                     ValType::Scalar,
@@ -9979,12 +10066,17 @@ pub fn program_has_mut_ops(program: &SsaProgram) -> bool {
                             | PrimOp::BytesLen,
                         ..
                     } | SsaInst::BinOp {
-                        op: PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet | PrimOp::BytesGet,
+                        op: PrimOp::RefSet
+                            | PrimOp::ArrayNew
+                            | PrimOp::ArrayGet
+                            | PrimOp::BytesGet
+                            | PrimOp::BytesGetU32,
                         ..
                     } | SsaInst::TriOp {
-                        op: PrimOp::ArraySet | PrimOp::BytesSet,
+                        op: PrimOp::ArraySet | PrimOp::BytesSet | PrimOp::BytesSetU32,
                         ..
                     } | SsaInst::BytesCopy { .. }
+                        | SsaInst::BytesFill { .. }
                 )
             })
         })
