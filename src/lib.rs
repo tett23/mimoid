@@ -7,7 +7,6 @@ pub use mimoid_wasm::component;
 #[cfg(feature = "emet-frontend")]
 pub mod emet;
 pub use mimoid_ir::frontend_ir;
-#[cfg(feature = "emet-frontend")]
 pub mod json;
 pub mod mcore {
     #[cfg(feature = "emet-frontend")]

@@ -74,6 +74,7 @@ To link multiple native object files or external libraries using `rui314/mold` a
 Other language frontends and host embedders can target the binary `mcore-ir v1/v2` (`MCOR`) format via `--input-format mcore-ir`, statically link multiple `MCOR` modules via `mimoid link` or `mimoid compile --link-mcor`, construct `FrontendCoreModule` via the Rust crate API (`CompileOptions::for_embedding`, `compile_frontend_core`, `compile_frontend_cores`, `link_frontend_modules`, `link_mcore_binaries`, `compile_mcore_binary`, `compile_mcore_binaries`, and `AbiManifest`), emit embeddable static or dynamic libraries via `--emit staticlib` and `--emit sharedlib`, or link the optional zero-dependency `c-abi` C interface (`include/mimoid.h`) compiled with `--no-default-features --features c-abi`.
 With the Emet frontend enabled, `compile` and `lower-emet` accept one binary Emet AST from a file or standard input using `--input-format ast-cbor`.
 The CBOR decoder reads the input incrementally, and `lower-emet` writes MCOR.
+Running `mimoid` with no arguments or `mimoid help [<SUBCOMMAND>...]` prints human-readable help, while `mimoid help [<SUBCOMMAND>...] --ai` outputs machine-readable JSON help (`schema_version: "1"`).
 The `--no-default-features` build excludes the Emet frontend and its AST decoders.
 
 ```sh

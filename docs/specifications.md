@@ -142,6 +142,10 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
+`mimoid` を引数なしで起動した場合および `mimoid --help` / `-h` は、ルートコマンドの人間向けヘルプ（コマンド一覧、オプション、`AI Help:` 案内 `mimoid help [<SUBCOMMAND>...] --ai`）を標準出力へ出力して終了コード `0` で終了し、`mimoid --version` / `-V` は `mimoid <version>` を標準出力へ出力する（[ADR 0129](adr/0129-cli-help-human-and-ai-json.md)）。
+`mimoid help [<SUBCOMMAND>...] [--human | --ai]` は対象コマンドのヘルプを人間向けテキスト（既定および `--human`）または構造化 JSON（`--ai`、`schema_version: "1"`）として標準出力へ返し、`--human` と `--ai` の同時指定や存在しないサブコマンドパスの指定時は標準出力を空のまま標準エラーへエラーを出して終了コード `2` で終了する。
+各サブコマンド（`compile`、`link`、`lower-emet`、`help`）の `--help` / `-h` もそれぞれの人間向けヘルプを標準出力へ返して終了コード `0` で終了する。
+
 `mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>]... [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [-L <dir>] [-l <name>] [--gc-sections|--no-gc-sections] [--icf <safe|none>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]` は、`MCOR` バイナリ形式の `mcore-ir v1/v2` モジュール（`--link-mcor` による複数バイナリ静的リンクを含む）、単体 Emet モジュール、またはインポート付き Emet モジュールをコンパイルする（[ADR 0011](adr/0011-frontend-core-ir-boundary.md)、[ADR 0016](adr/0016-binary-mcore-ir-and-crate-api.md)、[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0022](adr/0022-multi-module-linking-and-six-language-e2e.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)、[ADR 0096](adr/0096-full-featured-native-linker.md)）。
 `--dump-mcore` および `--dump-mssa` のいずれも指定されないとき、`mimoid compile` は `opts.emit_ir_dumps = false` で実行して不要な IR 文字列整形を省く（ライブラリ既定の `CompileOptions::default().emit_ir_dumps = true` は維持、[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)）。
 `--profile` または `--profile-json` を指定した場合は、[src/profiler.rs](../src/profiler.rs) によってパス別所要マイクロ秒（非 WASI `wasm32` でも安全に `0` を返すガード付き）、IR サマリ `IrProfileSummary`、および Wasm セクションとネイティブシンボルカテゴリ別サイズ内訳を stderr へ出力する（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
