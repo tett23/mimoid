@@ -97,6 +97,7 @@ TopDecl <- ImportDecl(i)
          / NewtypeDecl(i)
          / TypeDecl(i)
          / RoleAnnotation(i)
+         / PatternSynDecl(i)
          / ClassDecl(i)
          / InstanceDecl(i)
          / FixDecl(i)
@@ -143,6 +144,21 @@ RoleAnnotation <- Kw<'type'> Kw<'role'> ConId Role+ AtEnd(i)
 
 Role <- Kw<'nominal'> / Kw<'representational'> / Kw<'phantom'> / Underscore
 
+PatternSynDecl(i :: Int) :: ()
+PatternSynDecl <- PatternSynAt(_col, i)
+
+PatternSynAt(col :: Int, i :: Int) :: ()
+PatternSynAt <- Kw<'pattern'> ConId
+                ( Sym<'::'> TypeExpr(i)
+                / PatternSynArgs
+                  ( Sym<'='> Cont(i) Expr(i, 1)
+                  / Sym<'<-'> Cont(i) Expr(i, 1) (&{ _col > col } WhereClause(col))?
+                  )
+                ) AtEnd(i)
+
+PatternSynArgs <- LBrace (VarId (Comma VarId)*)? RBrace
+                / SimpleExpr(1)*
+
 Deriving <- Kw<'deriving'> DerivingStrategy? (LParen QConId (Comma QConId)* RParen / QConId)
 
 DerivingStrategy <- Kw<'stock'> / Kw<'newtype'> / Kw<'anyclass'>
@@ -167,7 +183,15 @@ FunRhs <- Sym<'='> Cont(i) Expr(i, 0)
         / GuardedRhs(i)+
 
 GuardedRhs(i :: Int) :: ()
-GuardedRhs <- Cont(i) Sym<'|'> Expr(i, 0) Sym<'='> Cont(i) Expr(i, 0)
+GuardedRhs <- Cont(i) Sym<'|'> GuardList(i) Sym<'='> Cont(i) Expr(i, 0)
+
+GuardList(i :: Int) :: ()
+GuardList <- Guard(i) (Comma Guard(i))*
+
+Guard(i :: Int) :: ()
+Guard <- Kw<'let'> Block(4) !Kw<'in'>
+       / Expr(i, 1) Sym<'<-'> Cont(i) Expr(i, 0)
+       / Expr(i, 0)
 
 WhereClause(col :: Int) :: ()
 WhereClause <- Kw<'where'> BlockAfter(col, 0)
@@ -236,7 +260,7 @@ CaseRhs <- Sym<'->'> Cont(i) Expr(i, 0)
          / GuardedCaseRhs(i)+
 
 GuardedCaseRhs(i :: Int) :: ()
-GuardedCaseRhs <- Cont(i) Sym<'|'> Expr(i, 0) Sym<'->'> Cont(i) Expr(i, 0)
+GuardedCaseRhs <- Cont(i) Sym<'|'> GuardList(i) Sym<'->'> Cont(i) Expr(i, 0)
 
 DoExpr(i :: Int) :: ()
 DoExpr <- Kw<'do'> Block(3)
@@ -295,11 +319,14 @@ FieldBind(p :: Int) :: ()
 FieldBind <- Sym<'..'>
            / QVarId (Sym<'='> Expr(0, p))?
 
+ViewPat <- Expr(0, 0) Sym<'->'> Expr(0, 1)
+
 BracketedExpr(p :: Int) :: ()
 BracketedExpr <- RParen
                / (Sym<'$'> / !Sym<'-'> InfixOp) Expr(0, p) RParen
                / Expr(0, p) (Sym<'$'> / InfixOp) RParen
-               / Expr(0, p) (Comma Expr(0, p))+ RParen
+               / &{ p == 1 } ViewPat (Comma (&{ p == 1 } ViewPat / Expr(0, p)))* RParen
+               / Expr(0, p) (Comma (&{ p == 1 } ViewPat / Expr(0, p)))+ RParen
                / Expr(0, p) RParen
                / TupleSection(p) RParen
 
