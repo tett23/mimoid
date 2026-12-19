@@ -53,12 +53,21 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 'lts/*'
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/4ced2f0
+          key: ${{ runner.os }}-libpeghs-4ced2f0
       - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        if: runner.os != 'Windows'
         with:
           ghc-version: ${{ env.GHC_VERSION }}
           cabal-version: ${{ env.CABAL_VERSION }}
-          cabal-update: false
+          cabal-update: ${{ steps.cache-libpeghs.outputs.cache-hit != 'true' }}
       - name: Install Rust and its WASI target
+        shell: bash
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-wasip1
           rustup default "$RUST_VERSION"
@@ -66,7 +75,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgmp-dev libffi-dev
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
       - name: Test release checks
         if: runner.os != 'Windows'
         run: sh scripts/test-release-assets.sh
@@ -88,13 +97,13 @@ jobs:
           CARGO_INCREMENTAL: '0'
         run: |
           sh scripts/build-compiler.sh
-          LIBPEGHS_CACHE_DIR="$RUNNER_TEMP/libpeghs" CARGO_TARGET_DIR="$RUNNER_TEMP/frontends" sh scripts/build-languages.sh
+          CARGO_TARGET_DIR="$RUNNER_TEMP/frontends" sh scripts/build-languages.sh
       - name: Verify the relocated distribution
         if: runner.os != 'Windows'
         run: |
           commit=$(git rev-parse HEAD)
           sh scripts/package-compilers.sh "$TAG" "$HOST" "$commit" "$RUNNER_TEMP/out" \
-            "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$RUNNER_TEMP/libpeghs"
+            "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$PWD/languages/.libpeghs/4ced2f0"
           sh scripts/test-release-assets.sh "$RUNNER_TEMP/out/mimoid-$TAG-$HOST.tar.gz" "$HOST"
       - name: Build and package Windows distribution
         if: runner.os == 'Windows'
@@ -115,21 +124,8 @@ jobs:
           cargo build --locked --release --target wasm32-wasip1
           Copy-Item "target/wasm32-wasip1/release/mimoid.wasm" (Join-Path $binDir "mimoid.wasm")
 
-          foreach ($lang in @("haskell", "scala3", "ocaml", "fsharp", "koka", "idris2")) {
-            cargo build --locked --release --manifest-path "languages/$lang/Cargo.toml"
-            $exeName = switch ($lang) {
-              "haskell" { "mimoid-hs.exe" }
-              "scala3"  { "mimoid-scala3.exe" }
-              "ocaml"   { "mimoid-ocaml.exe" }
-              "fsharp"  { "mimoid-fsharp.exe" }
-              "koka"    { "mimoid-koka.exe" }
-              "idris2"  { "mimoid-idris2.exe" }
-            }
-            $built = Join-Path "languages/$lang/target/release" $exeName
-            if (Test-Path $built) {
-              Copy-Item $built (Join-Path $binDir $exeName)
-            }
-          }
+          # The six non-Emet frontends link libpeghs, whose upstream build-peghs.sh
+          # currently supports only Linux (.so) and macOS (.dylib).
 
           Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
           (git rev-parse HEAD) | Out-File -Encoding ascii (Join-Path $stage "BUILD-COMMIT")
