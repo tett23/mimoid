@@ -7263,11 +7263,14 @@ where
             }
             if let Some((&last_arg, prefix_args)) = args.split_last() {
                 for (idx, a) in prefix_args.iter().enumerate() {
-                    if idx > 0 {
+                    let sp_adjust = if idx > 0 {
                         asm.sub_sp_imm(16);
                         asm.str_sp_off(0, 0);
-                    }
-                    let ra = load_loc(asm, loc_of(*a), 1, slot_off);
+                        16
+                    } else {
+                        0
+                    };
+                    let ra = load_loc(asm, loc_of(*a), 1, &|slot| slot_off(slot) + sp_adjust);
                     if ra != 1 {
                         asm.mov_reg(1, ra);
                     }
@@ -7413,11 +7416,14 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     }
     let last = args.len().saturating_sub(1);
     for (idx, a) in args.iter().enumerate() {
-        if idx > 0 {
+        let sp_adjust = if idx > 0 {
             asm.sub_sp_imm(16);
             asm.str_sp_off(0, 0);
-        }
-        let ra = load_loc(asm, loc_of(*a), 1, slot_off);
+            16
+        } else {
+            0
+        };
+        let ra = load_loc(asm, loc_of(*a), 1, &|slot| slot_off(slot) + sp_adjust);
         if ra != 1 {
             asm.mov_reg(1, ra);
         }
