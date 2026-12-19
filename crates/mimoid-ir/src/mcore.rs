@@ -9442,7 +9442,10 @@ fn simplify_core(
                 return wrap_lets(pre_lets, body);
             }
             let inferred_p = infer_expr_purity(&val);
-            let eff_purity = if purity == Purity::MutOrHostEffect || contains_builtin_call(&val) {
+            let eff_purity = if purity == Purity::MutOrHostEffect
+                || (purity == Purity::PartialPure && matches!(val, CoreExpr::Force(_)))
+                || contains_builtin_call(&val)
+            {
                 purity.max(inferred_p)
             } else {
                 inferred_p
