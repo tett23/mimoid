@@ -7171,29 +7171,63 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, ctx.local_of(*dst));
         }
         SsaInst::Dup { src } => {
-            if ctx
-                .vreg_types
-                .get(*src)
-                .copied()
-                .is_none_or(ValType::may_be_heap_ptr)
-            {
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*src));
-                b.push(0x10);
-                write_u32_leb(b, ctx.rt.dup);
+            let src_ty = ctx.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                let s = ctx.local_of(*src);
+                let known_heap_ptr = matches!(
+                    src_ty,
+                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                );
+                if known_heap_ptr {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.dup);
+                } else {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x83); // i64.and
+                    b.push(0x50); // i64.eqz
+                    b.push(0x04); // if
+                    b.push(0x40); // void
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.dup);
+                    b.push(0x0B); // end
+                }
             }
         }
         SsaInst::Drop { src } => {
-            if ctx
-                .vreg_types
-                .get(*src)
-                .copied()
-                .is_none_or(ValType::may_be_heap_ptr)
-            {
-                b.push(0x20);
-                write_u32_leb(b, ctx.local_of(*src));
-                b.push(0x10);
-                write_u32_leb(b, ctx.rt.drop);
+            let src_ty = ctx.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                let s = ctx.local_of(*src);
+                let known_heap_ptr = matches!(
+                    src_ty,
+                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                );
+                if known_heap_ptr {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.drop);
+                } else {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x83); // i64.and
+                    b.push(0x50); // i64.eqz
+                    b.push(0x04); // if
+                    b.push(0x40); // void
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.drop);
+                    b.push(0x0B); // end
+                }
             }
         }
         SsaInst::LoadTag { dst, src } => {
@@ -7804,6 +7838,33 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
         SsaInst::Copy { dst, src } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ConstTaggedInt { dst, raw_bits } => {
+            b.push(0x42);
+            write_i64_leb(b, *raw_bits);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::TagImm63 { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x86); // i64.shl
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x84); // i64.or
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UntagImm63 { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x87); // i64.shr_s
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }

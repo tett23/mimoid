@@ -399,6 +399,9 @@ fn adr0092_i1_unique_param_branchless_reuse_and_shared_non_destructive() {
                 | SsaInst::BoxInt { dst, .. }
                 | SsaInst::UnboxInt { dst, .. }
                 | SsaInst::DecodeBits { dst, .. }
+                | SsaInst::ConstTaggedInt { dst, .. }
+                | SsaInst::TagImm63 { dst, .. }
+                | SsaInst::UntagImm63 { dst, .. }
                 | SsaInst::BinOp { dst, .. }
                 | SsaInst::TriOp { dst, .. }
                 | SsaInst::Select { dst, .. }

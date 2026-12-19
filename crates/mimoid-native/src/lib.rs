@@ -71,7 +71,8 @@ pub(crate) fn inst_defs_uses(
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
         | SsaInst::BigIntLit { dst, .. }
-        | SsaInst::ConstFloat { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
+        | SsaInst::ConstFloat { dst, .. }
+        | SsaInst::ConstTaggedInt { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
         SsaInst::HostOpaqueLit { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), true),
         SsaInst::HostCall { dst, args, .. } => (Some(*dst), args.clone(), Vec::new(), true),
         SsaInst::UnOp { dst, op, arg } => {
@@ -127,7 +128,9 @@ pub(crate) fn inst_defs_uses(
         | SsaInst::Copy { dst, src: arg }
         | SsaInst::UnboxInt { dst, src: arg }
         | SsaInst::UnboxF64 { dst, src: arg }
-        | SsaInst::DecodeBits { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
+        | SsaInst::DecodeBits { dst, src: arg }
+        | SsaInst::TagImm63 { dst, src: arg }
+        | SsaInst::UntagImm63 { dst, src: arg } => (Some(*dst), vec![*arg], Vec::new(), false),
         SsaInst::SimdSplat { scalar, .. } => (None, vec![*scalar], Vec::new(), false),
         SsaInst::SimdIota { .. } => (None, Vec::new(), Vec::new(), false),
         SsaInst::SimdLoad {

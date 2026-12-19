@@ -5,6 +5,7 @@ pub enum ValType {
     Scalar,
     HeapPtr,
     SmallInt,
+    TaggedImm63,
     HostOpaque,
     Float64,
     Bytes,

@@ -6935,6 +6935,34 @@ where
                 }
             }
         }
+        SsaInst::ConstTaggedInt { dst, raw_bits } => {
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            asm.mov_ri64(rd, *raw_bits);
+            store_loc(asm, dl, rd, slot_disp);
+        }
+        SsaInst::TagImm63 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), RAX, slot_disp);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            if rd != rs {
+                asm.mov_rr(rd, rs);
+            }
+            asm.shl_ri(rd, 1);
+            asm.mov_ri64(RCX, 1);
+            asm.or_rr(rd, RCX);
+            store_loc(asm, dl, rd, slot_disp);
+        }
+        SsaInst::UntagImm63 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), RAX, slot_disp);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, RAX);
+            if rd != rs {
+                asm.mov_rr(rd, rs);
+            }
+            asm.sar_ri(rd, 1);
+            store_loc(asm, dl, rd, slot_disp);
+        }
         SsaInst::BoxInt { dst, src } => {
             let rs = load_loc(asm, loc_of(*src), RAX, slot_disp);
             let dl = loc_of(*dst);
