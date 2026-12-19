@@ -39,7 +39,7 @@ README.ja.md はその日本語訳である。
 対象言語は、次の 7 言語である。
 
 - Emet（[tett23/golem](https://github.com/tett23/golem) 内の関数型言語）
-- Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`languages/` 配下の独立 `libpeghs` `4ced2f0` 組み込みコンパイラおよび `MCOR` 静的リンク経由で E2E 検証済み、[ADR 0086](docs/adr/0086-integrate-peg-hs-head.md)、[ADR 0094](docs/adr/0094-update-peg-hs-head-5c9e704.md)、[ADR 0123](docs/adr/0123-update-peg-hs-head-7b924e0.md)、[ADR 0141](docs/adr/0141-update-peg-hs-head-4ced2f0.md)、および [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
+- Haskell、Scala 3、OCaml 5、F# 8、Koka 3、および Idris 2（`languages/` 配下の独立 `libpeghs` `758ba17` 組み込みコンパイラおよび `MCOR` 静的リンク経由で E2E 検証済み、[ADR 0086](docs/adr/0086-integrate-peg-hs-head.md)、[ADR 0094](docs/adr/0094-update-peg-hs-head-5c9e704.md)、[ADR 0123](docs/adr/0123-update-peg-hs-head-7b924e0.md)、[ADR 0141](docs/adr/0141-update-peg-hs-head-4ced2f0.md)、[ADR 0154](docs/adr/0154-update-peg-hs-head-758ba17.md)、および [six-language-e2e-pass-rates.md](docs/research/six-language-e2e-pass-rates.md) を参照）
 
 これらの言語に対し、可変性のサポートを弱めて純粋関数の割合と不変性の保証を高めることで、不要な分岐や投機的実行を抑えた高速化を狙う。
 
