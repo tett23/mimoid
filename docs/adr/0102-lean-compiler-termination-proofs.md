@@ -1,6 +1,6 @@
 # ADR 0102: Lean 4 によるコンパイラ停止性証明の骨格設計と依存関係
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

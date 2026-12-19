@@ -96,7 +96,7 @@ def StrictForwardMerge (mergeNext : Nat → Option Nat) (numBlocks : Nat) : Prop
 
 /-- Acyclic alias forest invariant for `resolve_alias` (`src/mssa/cfg.rs:208-219`). -/
 def AcyclicAliases (aliases : Nat → Nat) (n : Nat) : Prop :=
-  ∃ rank : Nat → Nat, ∀ r < n, aliases r ≠ r → rank (aliases r) < rank r
+  ∃ rank : Nat → Nat, ∀ r < n, aliases r ≠ r → aliases r < n ∧ rank (aliases r) < rank r
 
 /-- State of thunk lifting in `lower_to_ssa_profiled_with_worklist_and_simd`
     (`src/mssa.rs:544-580`). -/
@@ -276,7 +276,26 @@ theorem compact_cfg_terminates (f : SsaFunc) (mergeNext : Nat → Option Nat)
         exact ih next h_bound (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le h_sub_lt hle))
     intro id hid
     exact h_aux (f.blocks.length - id) id hid (Nat.le_refl _)
-  · sorry
+  · obtain ⟨rank, h_rank⟩ := h_alias
+    have h_aux : ∀ k r, r < f.numVregs → rank r ≤ k →
+        Acc (fun p c => aliases c ≠ c ∧ aliases c = p) r := by
+      intro k
+      induction k with
+      | zero =>
+        intro r hr hle
+        refine Acc.intro r (fun p hp => ?_)
+        obtain ⟨hne, _⟩ := hp
+        have ⟨_, hlt⟩ := h_rank r hr hne
+        exact absurd (Nat.lt_of_lt_of_le hlt hle) (Nat.not_lt_zero _)
+      | succ k ih =>
+        intro r hr hle
+        refine Acc.intro r (fun p hp => ?_)
+        obtain ⟨hne, heq⟩ := hp
+        subst heq
+        obtain ⟨h_bound, hlt⟩ := h_rank r hr hne
+        exact ih (aliases r) h_bound (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hle))
+    intro r hr
+    exact h_aux (rank r) r hr (Nat.le_refl _)
 
 /-- Conclusion theorem (ADR 0102 I1, I2, I3): `optimize_ssa_func`
     (`src/mssa.rs:604-632`) terminates on every finite `SsaFunc`. -/
