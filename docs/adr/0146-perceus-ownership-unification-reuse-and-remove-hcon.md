@@ -1,6 +1,6 @@
 # ADR 0146: Perceus 所有権と借用解析の単一化と再利用条件および _hcon 偽装の撤廃
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
