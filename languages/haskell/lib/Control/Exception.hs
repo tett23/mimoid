@@ -1,10 +1,13 @@
--- Exceptions (ADR 0049, ADR 0069).
+-- Exceptions (ADR 0049, ADR 0069, ADR 0137).
 module Control.Exception
   ( ErrorCall (..)
+  , IOErrorType (..)
+  , IOException (..)
   , SomeException
   , SomeAsyncException (..)
   , Exception (..)
   , catch
+  , try
   , throwIO
   , throw
   , evaluate
@@ -14,6 +17,17 @@ module Control.Exception
 import Unsafe.Coerce (unsafeCoerce)
 
 data ErrorCall = ErrorCall String deriving (Eq, Show)
+
+data IOErrorType
+  = DoesNotExistError
+  | PermissionError
+  | UnsupportedOperation
+  | UserError
+  deriving (Eq, Show)
+
+data IOException = IOException IOErrorType String String (Maybe String)
+  deriving (Eq, Show)
+
 data SomeException
 newtype SomeAsyncException = SomeAsyncException SomeException
 
@@ -41,6 +55,16 @@ instance Exception ErrorCall where
   fromException se = Just (unsafeCoerce se)
   displayException (ErrorCall s) = s
 
+instance Exception IOException where
+  toException e = unsafeCoerce e
+  fromException se = Just (unsafeCoerce se)
+  displayException (IOException _ loc desc mfn) =
+    case (loc, mfn) of
+      ("", Nothing) -> desc
+      ("", Just fn) -> fn ++ ": " ++ desc
+      (_, Nothing) -> loc ++ ": " ++ desc
+      (_, Just fn) -> fn ++ ": " ++ loc ++ ": " ++ desc
+
 instance Exception SomeAsyncException where
   toException (SomeAsyncException e) = e
   fromException _ = Nothing
@@ -52,6 +76,9 @@ catch :: Exception e => IO a -> (e -> IO a) -> IO a
 catch m h = prim'catch m (\se -> case fromException se of
   Just e -> h e
   Nothing -> prim'throwIO (unsafeCoerce se))
+
+try :: Exception e => IO a -> IO (Either e a)
+try m = catch (m >>= \a -> return (Right a)) (\e -> return (Left e))
 
 throwIO :: Exception e => e -> IO a
 throwIO e = prim'throwIO (unsafeCoerce (toException e))

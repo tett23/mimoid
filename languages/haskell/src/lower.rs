@@ -36,8 +36,9 @@ use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::collect_free_vars;
 use mimoid_lang_common::ir::{
     CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, if_else,
-    int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, prim,
-    rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
+    int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, perform,
+    prim, rt_does_file_exist_host_effect, rt_path_is_symlink_host_effect, rt_putstr, simple_fn,
+    str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
 };
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
@@ -211,8 +212,47 @@ pub fn lower_program_with_exports(
         }
     }
     out.funcs.extend(runtime_funcs());
+    if out.uses_does_file_exist {
+        out.funcs.push(simple_fn(
+            "_hs_io_does_file_exist",
+            false,
+            p("s,w"),
+            perform(
+                None,
+                "rt_does_file_exist",
+                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
+            ),
+        ));
+    }
+    if out.uses_path_is_symlink {
+        out.funcs.push(simple_fn(
+            "_hs_io_path_is_symlink",
+            false,
+            p("s,w"),
+            perform(
+                None,
+                "rt_path_is_symlink",
+                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
+            ),
+        ));
+    }
     let mut core = make_module("haskell", out.ctors, out.funcs);
     apply_exports(&mut core, prog, exports)?;
+    if out.uses_does_file_exist || out.uses_path_is_symlink {
+        let reachable = reachable_funcs(&core, &out.user_funcs, !exports.is_empty());
+        let keep_exist = out.uses_does_file_exist && reachable.contains("_hs_io_does_file_exist");
+        let keep_sym = out.uses_path_is_symlink && reachable.contains("_hs_io_path_is_symlink");
+        if keep_exist {
+            core.host_effects.push(rt_does_file_exist_host_effect());
+        } else if out.uses_does_file_exist {
+            core.funcs.retain(|f| f.name != "_hs_io_does_file_exist");
+        }
+        if keep_sym {
+            core.host_effects.push(rt_path_is_symlink_host_effect());
+        } else if out.uses_path_is_symlink {
+            core.funcs.retain(|f| f.name != "_hs_io_path_is_symlink");
+        }
+    }
     Ok(core)
 }
 
@@ -557,6 +597,171 @@ struct Out {
     strict_params: BTreeMap<String, BTreeSet<usize>>,
     /// Functions whose return type is unlifted (`Int#`, `Word#`, `Word32#`, `State#`, etc.).
     unlifted_ret_funcs: BTreeSet<String>,
+    /// Whether `System.Directory.doesFileExist` (`prim'doesFileExist`) was referenced (ADR 0137).
+    uses_does_file_exist: bool,
+    /// Whether `System.Directory.pathIsSymbolicLink` (`prim'pathIsSymbolicLink`) was referenced (ADR 0137).
+    uses_path_is_symlink: bool,
+    /// Top-level function names emitted from non-library (user) modules.
+    user_funcs: BTreeSet<String>,
+}
+
+fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
+    match expr {
+        E::App { func, args, .. } => {
+            out.insert(func.clone());
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+        }
+        E::Closure { func, captures } => {
+            out.insert(func.clone());
+            for c in captures {
+                collect_expr_refs(c, out);
+            }
+        }
+        E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
+            collect_expr_refs(value, out);
+            collect_expr_refs(body, out);
+        }
+        E::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_expr_refs(&b.value, out);
+            }
+            collect_expr_refs(body, out);
+        }
+        E::Force(e) | E::Resume(e) | E::Throw(e) | E::Assume { body: e, .. } => {
+            collect_expr_refs(e, out);
+        }
+        E::Join { body, cont, .. } => {
+            collect_expr_refs(body, out);
+            collect_expr_refs(cont, out);
+        }
+        E::Jump { args, .. } | E::Prim { args, .. } | E::BuiltinCall { args, .. } => {
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+        }
+        E::MakeCon { fields, .. } => {
+            for f in fields {
+                collect_expr_refs(f, out);
+            }
+        }
+        E::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_expr_refs(scrutinee, out);
+            for a in alts {
+                collect_expr_refs(&a.body, out);
+            }
+            if let Some(d) = default {
+                collect_expr_refs(d, out);
+            }
+        }
+        E::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_expr_refs(cond, out);
+            collect_expr_refs(then_br, out);
+            collect_expr_refs(else_br, out);
+        }
+        E::CallClosure { closure, args, .. } => {
+            collect_expr_refs(closure, out);
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+        }
+        E::Perform { args, .. } => {
+            for a in args {
+                collect_expr_refs(a, out);
+            }
+        }
+        E::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_expr_refs(body, out);
+            for h in handlers {
+                collect_expr_refs(&h.body, out);
+            }
+            if let Some((_, r)) = ret {
+                collect_expr_refs(r, out);
+            }
+        }
+        E::While { cond, body } => {
+            collect_expr_refs(cond, out);
+            collect_expr_refs(body, out);
+        }
+        E::TryCatch { body, handler, .. } => {
+            collect_expr_refs(body, out);
+            collect_expr_refs(handler, out);
+        }
+        E::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_expr_refs(v, out);
+            }
+        }
+        E::RecordGet { record, .. } => collect_expr_refs(record, out),
+        E::RecordSet { record, value, .. } => {
+            collect_expr_refs(record, out);
+            collect_expr_refs(value, out);
+        }
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BoolLit(_)
+        | E::StrLit(_)
+        | E::HostOpaqueLit { .. }
+        | E::BigIntLit { .. }
+        | E::FloatLit(_)
+        | E::UnitLit
+        | E::Erased => {}
+    }
+}
+
+fn reachable_funcs(
+    core: &FrontendCoreModule,
+    user_funcs: &BTreeSet<String>,
+    has_exports: bool,
+) -> BTreeSet<String> {
+    let by_name: BTreeMap<&str, &FrontendFunc> =
+        core.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut visited = BTreeSet::new();
+    let mut stack: Vec<String> = Vec::new();
+    if has_exports {
+        for f in &core.funcs {
+            if f.is_pub {
+                stack.push(f.name.clone());
+            }
+        }
+    } else if by_name.contains_key("mimoid_entry") {
+        stack.push("mimoid_entry".to_owned());
+        for name in user_funcs {
+            stack.push(name.clone());
+        }
+    } else {
+        for name in user_funcs {
+            stack.push(name.clone());
+        }
+    }
+    while let Some(name) = stack.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if let Some(f) = by_name.get(name.as_str()) {
+            let mut refs = BTreeSet::new();
+            collect_expr_refs(&f.body, &mut refs);
+            for r in refs {
+                if !visited.contains(&r) {
+                    stack.push(r);
+                }
+            }
+        }
+    }
+    visited
 }
 
 // ---------------------------------------------------------------------------
@@ -1020,7 +1225,8 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesCopy" => 5,
         "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
         | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO"
-        | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" => 1,
+        | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist"
+        | "pathIsSymbolicLink" => 1,
         _ => return None,
     })
 }
@@ -1090,6 +1296,8 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "bytesCopy" => "_hs_io_bytescopy",
         "arrayNew" => "_hs_io_arraynew",
         "arraySet" => "_hs_io_arrayset",
+        "doesFileExist" => "_hs_io_does_file_exist",
+        "pathIsSymbolicLink" => "_hs_io_path_is_symlink",
         _ => return None,
     })
 }
@@ -1320,10 +1528,16 @@ impl Lw<'_> {
     }
 
     fn push_fn(&mut self, name: String, params: Vec<String>, body: E) {
+        if !self.is_lib {
+            self.out.user_funcs.insert(name.clone());
+        }
         self.out.funcs.push(simple_fn(name, true, params, body));
     }
 
     fn push_fn_with_hint(&mut self, hs_name: &str, name: String, params: Vec<String>, body: E) {
+        if !self.is_lib {
+            self.out.user_funcs.insert(name.clone());
+        }
         let mut f = simple_fn(name, true, params, body);
         if let Some(&hint) = self.inline_hints.get(hs_name) {
             f.inline_hint = hint;
@@ -1746,6 +1960,11 @@ impl Lw<'_> {
             return Ok(prim(op, vec![force(next())]));
         }
         if let Some(h) = io_helper(name) {
+            if h == "_hs_io_does_file_exist" {
+                self.out.uses_does_file_exist = true;
+            } else if h == "_hs_io_path_is_symlink" {
+                self.out.uses_path_is_symlink = true;
+            }
             let ar = prim_arity(name).unwrap_or(0);
             let mut binds = Vec::new();
             let caps: Vec<E> = (0..ar).map(|_| next()).collect::<Vec<_>>();

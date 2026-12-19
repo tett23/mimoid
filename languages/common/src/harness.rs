@@ -152,6 +152,12 @@ const imports = {{
     rt_putstr(sPtr) {{
       process.stdout.write(readStr(sPtr));
       return 0n;
+    }},
+    rt_does_file_exist(_pPtr) {{
+      return 0n;
+    }},
+    rt_path_is_symlink(_pPtr) {{
+      return -3n;
     }}
   }}
 }};
