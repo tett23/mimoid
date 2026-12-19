@@ -351,7 +351,10 @@ main = do
             assert!(
                 !has_force_of_var(&f.body) || {
                     // Wait: `a + 1` itself might force `a`; verify `PairS`'s fields are plain Vars.
-                    fn pair_fields_are_plain_vars(e: &CoreExpr, syms: &mimoid::sym::SymTable) -> bool {
+                    fn pair_fields_are_plain_vars(
+                        e: &CoreExpr,
+                        syms: &mimoid::sym::SymTable,
+                    ) -> bool {
                         match e {
                             CoreExpr::MakeCon {
                                 ctor_name, fields, ..

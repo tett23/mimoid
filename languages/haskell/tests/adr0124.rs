@@ -180,14 +180,17 @@ fn core_expr_calls_func(e: &CoreExpr, syms: &mimoid::sym::SymTable, target_suffi
     match e {
         CoreExpr::App { func, args, .. } => {
             syms.resolve(*func).ends_with(target_suffix)
-                || args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
+                || args
+                    .iter()
+                    .any(|a| core_expr_calls_func(a, syms, target_suffix))
         }
         CoreExpr::Force(x)
         | CoreExpr::Throw(x)
         | CoreExpr::Assume { body: x, .. }
         | CoreExpr::RecordGet { record: x, .. } => core_expr_calls_func(x, syms, target_suffix),
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            core_expr_calls_func(value, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
+            core_expr_calls_func(value, syms, target_suffix)
+                || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings
@@ -201,12 +204,14 @@ fn core_expr_calls_func(e: &CoreExpr, syms: &mimoid::sym::SymTable, target_suffi
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => {
-            args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
-        }
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| core_expr_calls_func(a, syms, target_suffix)),
         CoreExpr::CallClosure { closure, args, .. } => {
             core_expr_calls_func(closure, syms, target_suffix)
-                || args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
+                || args
+                    .iter()
+                    .any(|a| core_expr_calls_func(a, syms, target_suffix))
         }
         CoreExpr::If {
             cond,
@@ -231,10 +236,12 @@ fn core_expr_calls_func(e: &CoreExpr, syms: &mimoid::sym::SymTable, target_suffi
                     .is_some_and(|d| core_expr_calls_func(d, syms, target_suffix))
         }
         CoreExpr::Join { cont, body, .. } => {
-            core_expr_calls_func(cont, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
+            core_expr_calls_func(cont, syms, target_suffix)
+                || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::While { cond, body } => {
-            core_expr_calls_func(cond, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
+            core_expr_calls_func(cond, syms, target_suffix)
+                || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::TryCatch { body, handler, .. } => {
             core_expr_calls_func(body, syms, target_suffix)
