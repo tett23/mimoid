@@ -22,7 +22,7 @@ module Data.IntSet
   , foldr
   ) where
 
-import Prelude hiding (null, foldl', foldr, map, filter)
+import Prelude hiding (null, foldl', foldr, map, filter, toList)
 import qualified Prelude as P
 import qualified Data.Set.Internal as S
 

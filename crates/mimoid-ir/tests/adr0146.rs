@@ -674,3 +674,189 @@ fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
         main_fn.body
     );
 }
+
+#[test]
+fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
+    // Mirrors OCaml stdlib Map.find_opt:
+    //   Node(l, v, d, r, h) -> if x == v then Some(d) else find_opt(x, if x < v then l else r)
+    // DropReuse at Node entry returns the raw cell pointer when rc == 1; on the recursive
+    // miss branches AllocReuse never executes, so keeping DropReuse leaks the Node shell.
+    let mut ctors = BTreeMap::new();
+    ctors.insert("Empty".to_owned(), ctor_info(0, vec![]));
+    ctors.insert(
+        "Node".to_owned(),
+        ctor_info(
+            1,
+            vec![
+                ValType::HeapPtr,
+                ValType::Scalar,
+                ValType::HeapPtr,
+                ValType::HeapPtr,
+                ValType::Scalar,
+            ],
+        ),
+    );
+    ctors.insert("None".to_owned(), ctor_info(2, vec![]));
+    ctors.insert("Some".to_owned(), ctor_info(3, vec![ValType::HeapPtr]));
+
+    let find_opt = make_func(
+        "find_opt",
+        true,
+        vec!["x", "m"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("m".to_owned())),
+            alts: vec![
+                CoreAlt {
+                    tag: 0,
+                    ctor_name: "Empty".to_owned(),
+                    bindings: vec![],
+                    body: CoreExpr::MakeCon {
+                        tag: 2,
+                        ctor_name: "None".to_owned(),
+                        fields: vec![],
+                    },
+                },
+                CoreAlt {
+                    tag: 1,
+                    ctor_name: "Node".to_owned(),
+                    bindings: vec![
+                        "l".to_owned(),
+                        "v".to_owned(),
+                        "d".to_owned(),
+                        "r".to_owned(),
+                        "h".to_owned(),
+                    ],
+                    body: CoreExpr::If {
+                        cond: Box::new(CoreExpr::Prim {
+                            op: PrimOp::Eq,
+                            args: vec![
+                                CoreExpr::Var("x".to_owned()),
+                                CoreExpr::Var("v".to_owned()),
+                            ],
+                        }),
+                        then_br: Box::new(CoreExpr::MakeCon {
+                            tag: 3,
+                            ctor_name: "Some".to_owned(),
+                            fields: vec![CoreExpr::Var("d".to_owned())],
+                        }),
+                        else_br: Box::new(CoreExpr::App {
+                            func: "find_opt".to_owned(),
+                            args: vec![
+                                CoreExpr::Var("x".to_owned()),
+                                CoreExpr::If {
+                                    cond: Box::new(CoreExpr::Prim {
+                                        op: PrimOp::Lt,
+                                        args: vec![
+                                            CoreExpr::Var("x".to_owned()),
+                                            CoreExpr::Var("v".to_owned()),
+                                        ],
+                                    }),
+                                    then_br: Box::new(CoreExpr::Var("l".to_owned())),
+                                    else_br: Box::new(CoreExpr::Var("r".to_owned())),
+                                },
+                            ],
+                            is_tail: true,
+                        }),
+                    },
+                },
+            ],
+            default: None,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(&core_prog(vec![find_opt], ctors), true, &mut stats)
+        .expect("lower_to_ssa find_opt");
+    let fo = find_func(&ssa, "find_opt");
+
+    let drop_reuse_count = count_insts(fo, |i| matches!(i, SsaInst::DropReuse { .. }));
+    let alloc_reuse_count = count_insts(fo, |i| matches!(i, SsaInst::AllocReuse { .. }));
+    assert_eq!(
+        drop_reuse_count, 0,
+        "DropReuse must be downgraded when token is not consumed on all paths (blocks: {:?})",
+        fo.blocks
+    );
+    assert_eq!(
+        alloc_reuse_count, 0,
+        "AllocReuse must be downgraded to AllocCon alongside DropReuse"
+    );
+    // Scrutinee `m` (the value inspected by LoadTag in the loop header) must be properly
+    // dropped on the Node arm (no leaked shell).
+    let scrut = fo
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .find_map(|i| match i {
+            SsaInst::LoadTag { src, .. } => Some(*src),
+            _ => None,
+        })
+        .expect("LoadTag scrutinee");
+    let drop_m_count = count_insts(fo, |i| matches!(i, SsaInst::Drop { src } if *src == scrut));
+    assert!(
+        drop_m_count >= 2,
+        "downgraded scrutinee v{scrut} must be dropped on Empty and Node arms (blocks: {:?})",
+        fo.blocks
+    );
+}
+
+#[test]
+fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
+    // When every branch after DropReuse executes AllocReuse(tok), reuse must be preserved.
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Pair".to_owned(),
+        ctor_info(1, vec![ValType::Scalar, ValType::Scalar]),
+    );
+    let swap_or_inc = make_func(
+        "swap_or_inc",
+        true,
+        vec!["flag", "p"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+            alts: vec![CoreAlt {
+                tag: 1,
+                ctor_name: "Pair".to_owned(),
+                bindings: vec!["a".to_owned(), "b".to_owned()],
+                body: CoreExpr::If {
+                    cond: Box::new(CoreExpr::Var("flag".to_owned())),
+                    then_br: Box::new(CoreExpr::MakeCon {
+                        tag: 1,
+                        ctor_name: "Pair".to_owned(),
+                        fields: vec![CoreExpr::Var("b".to_owned()), CoreExpr::Var("a".to_owned())],
+                    }),
+                    else_br: Box::new(CoreExpr::MakeCon {
+                        tag: 1,
+                        ctor_name: "Pair".to_owned(),
+                        fields: vec![
+                            CoreExpr::Prim {
+                                op: PrimOp::Add,
+                                args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::IntLit(1)],
+                            },
+                            CoreExpr::Var("b".to_owned()),
+                        ],
+                    }),
+                },
+            }],
+            default: None,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(&core_prog(vec![swap_or_inc], ctors), true, &mut stats)
+        .expect("lower_to_ssa swap_or_inc");
+    let f = find_func(&ssa, "swap_or_inc");
+    assert_eq!(
+        count_insts(f, |i| matches!(i, SsaInst::DropReuse { .. })),
+        1,
+        "DropReuse must be preserved when every branch consumes the token"
+    );
+    assert_eq!(
+        count_insts(f, |i| matches!(i, SsaInst::AllocReuse { .. })),
+        2,
+        "both branches must keep AllocReuse"
+    );
+}

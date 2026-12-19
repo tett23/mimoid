@@ -112,17 +112,17 @@ filter :: (a -> Bool) -> [a] -> [a]
 filter _ [] = []
 filter p (x:xs) = if p x then x : filter p xs else filter p xs
 
-foldr :: (a -> b -> b) -> b -> [a] -> b
-foldr _ z [] = z
-foldr f z (x:xs) = f x (foldr f z xs)
+listFoldr :: (a -> b -> b) -> b -> [a] -> b
+listFoldr _ z [] = z
+listFoldr f z (x:xs) = f x (listFoldr f z xs)
 
-foldl :: (b -> a -> b) -> b -> [a] -> b
-foldl _ z [] = z
-foldl f z (x:xs) = foldl f (f z x) xs
+listFoldl :: (b -> a -> b) -> b -> [a] -> b
+listFoldl _ z [] = z
+listFoldl f z (x:xs) = listFoldl f (f z x) xs
 
-foldl' :: (b -> a -> b) -> b -> [a] -> b
-foldl' _ z [] = z
-foldl' f z (x:xs) = let z' = f z x in prim'seq z' (foldl' f z' xs)
+listFoldl' :: (b -> a -> b) -> b -> [a] -> b
+listFoldl' _ z [] = z
+listFoldl' f z (x:xs) = let z' = f z x in prim'seq z' (listFoldl' f z' xs)
 
 scanl :: (b -> a -> b) -> b -> [a] -> [b]
 scanl f q ls = q : (case ls of
@@ -146,8 +146,8 @@ scanr1 f (x:xs) = case scanr1 f xs of
   qs@(q:_) -> f x q : qs
   [] -> []
 
-length :: [a] -> Int
-length xs = lengthFrom 0 xs
+listLength :: [a] -> Int
+listLength xs = lengthFrom 0 xs
 
 lengthFrom :: Int -> [a] -> Int
 lengthFrom n [] = n
@@ -161,9 +161,9 @@ tail :: [a] -> [a]
 tail (_:xs) = xs
 tail [] = error "Prelude.tail: empty list"
 
-null :: [a] -> Bool
-null [] = True
-null _ = False
+listNull :: [a] -> Bool
+listNull [] = True
+listNull _ = False
 
 reverse :: [a] -> [a]
 reverse l = reverseOnto l []
@@ -344,7 +344,47 @@ class Semigroup a => Monoid a where
   mappend :: a -> a -> a
   mconcat :: [a] -> a
   mappend = (<>)
-  mconcat xs = foldr mappend mempty xs
+  mconcat xs = listFoldr mappend mempty xs
+
+class Foldable t where
+  fold :: Monoid m => t m -> m
+  foldMap :: Monoid m => (a -> m) -> t a -> m
+  foldr :: (a -> b -> b) -> b -> t a -> b
+  foldl :: (b -> a -> b) -> b -> t a -> b
+  foldl' :: (b -> a -> b) -> b -> t a -> b
+  toList :: t a -> [a]
+  null :: t a -> Bool
+  length :: t a -> Int
+  elem :: Eq a => a -> t a -> Bool
+  maximum :: Ord a => t a -> a
+  minimum :: Ord a => t a -> a
+  sum :: Num a => t a -> a
+  product :: Num a => t a -> a
+
+  fold = foldMap id
+  foldMap f = foldr (mappend . f) mempty
+  foldr f z t = listFoldr f z (foldMap (\x -> [x]) t)
+  foldl f z t = listFoldl f z (foldMap (\x -> [x]) t)
+  foldl' f z0 xs = foldr (\x k z -> let z' = f z x in prim'seq z' (k z')) id xs z0
+  toList = foldr (:) []
+  null = foldr (\_ _ -> False) True
+  length = foldl' (\c _ -> c + 1) 0
+  elem x = foldr (\y acc -> x == y || acc) False
+  maximum xs = listMaximum (toList xs)
+  minimum xs = listMinimum (toList xs)
+  sum = foldl' (+) 0
+  product = foldl' (*) 1
+
+class (Functor t, Foldable t) => Traversable t where
+  traverse :: Applicative f => (a -> f b) -> t a -> f (t b)
+  sequenceA :: Applicative f => t (f a) -> f (t a)
+  mapM :: Monad m => (a -> m b) -> t a -> m (t b)
+  sequence :: Monad m => t (m a) -> m (t a)
+
+  traverse f = sequenceA . fmap f
+  sequenceA = traverse id
+  mapM = traverse
+  sequence = sequenceA
 
 -- Instances of the builtin types -------------------------------------------------
 
@@ -397,7 +437,7 @@ readSignedInt cs = readNat cs
 readNat :: String -> [(Int, String)]
 readNat s = case span (\c -> c >= '0' && c <= '9') s of
   ("", _) -> []
-  (ds, rest) -> [(foldl (\acc d -> acc * 10 + (prim'ord d - 48)) 0 ds, rest)]
+  (ds, rest) -> [(listFoldl (\acc d -> acc * 10 + (prim'ord d - 48)) 0 ds, rest)]
 
 instance Enum Int where
   succ x = x + 1
@@ -462,12 +502,12 @@ readUnsignedDouble :: String -> [(Double, String)]
 readUnsignedDouble s = case span (\c -> c >= '0' && c <= '9') s of
   ("", _) -> []
   (intPart, rest) ->
-    let whole = foldl (\acc d -> acc * 10.0 + prim'intToDouble (prim'ord d - 48)) 0.0 intPart
+    let whole = listFoldl (\acc d -> acc * 10.0 + prim'intToDouble (prim'ord d - 48)) 0.0 intPart
     in case rest of
       ('.':more) -> case span (\c -> c >= '0' && c <= '9') more of
         ("", _) -> [(whole, rest)]
         (fracPart, rest2) ->
-          let frac = fst (foldl (\(acc, w) d -> (acc + prim'intToDouble (prim'ord d - 48) * w, w * 0.1)) (0.0, 0.1) fracPart)
+          let frac = fst (listFoldl (\(acc, w) d -> (acc + prim'intToDouble (prim'ord d - 48) * w, w * 0.1)) (0.0, 0.1) fracPart)
           in [(whole + frac, rest2)]
       _ -> [(whole, rest)]
 
@@ -730,6 +770,19 @@ instance Monad [] where
 instance MonadFail [] where
   fail _ = []
 
+instance Foldable [] where
+  foldr = listFoldr
+  foldl = listFoldl
+  foldl' = listFoldl'
+  toList x = x
+  null = listNull
+  length = listLength
+  elem = listElem
+
+instance Traversable [] where
+  traverse _ [] = pure []
+  traverse f (x:xs) = (:) <$> f x <*> traverse f xs
+
 instance Eq a => Eq (Maybe a) where
   Nothing == Nothing = True
   Just x == Just y = x == y
@@ -761,6 +814,18 @@ instance Monad Maybe where
 instance MonadFail Maybe where
   fail _ = Nothing
 
+instance Foldable Maybe where
+  foldMap _ Nothing = mempty
+  foldMap f (Just x) = f x
+  foldr _ z Nothing = z
+  foldr f z (Just x) = f x z
+  foldl _ z Nothing = z
+  foldl f z (Just x) = f z x
+
+instance Traversable Maybe where
+  traverse _ Nothing = pure Nothing
+  traverse f (Just x) = Just <$> f x
+
 instance (Eq a, Eq b) => Eq (Either a b) where
   Left x == Left y = x == y
   Right x == Right y = x == y
@@ -789,6 +854,18 @@ instance Monad (Either e) where
   Left e >>= _ = Left e
   Right x >>= k = k x
 
+instance Foldable (Either a) where
+  foldMap _ (Left _) = mempty
+  foldMap f (Right y) = f y
+  foldr _ z (Left _) = z
+  foldr f z (Right y) = f y z
+  foldl _ z (Left _) = z
+  foldl f z (Right y) = f z y
+
+instance Traversable (Either a) where
+  traverse _ (Left x) = pure (Left x)
+  traverse f (Right y) = Right <$> f y
+
 instance (Eq a, Eq b) => Eq (a, b) where
   (a, b) == (c, d) = a == c && b == d
 
@@ -797,6 +874,9 @@ instance (Ord a, Ord b) => Ord (a, b) where
 
 instance (Show a, Show b) => Show (a, b) where
   showsPrec _ (a, b) s = '(' : shows a (',' : shows b (')' : s))
+
+instance Functor ((,) a) where
+  fmap f (x, y) = (x, f y)
 
 instance (Eq a, Eq b, Eq c) => Eq (a, b, c) where
   (a, b, c) == (d, e, f) = a == d && b == e && c == f
@@ -975,23 +1055,12 @@ x <$ m = fmap (const x) m
 (=<<) :: Monad m => (a -> m b) -> m a -> m b
 f =<< m = m >>= f
 
--- `foldMap` on lists (the Foldable class is in Data.Foldable).
-foldMap :: Monoid m => (a -> m) -> [a] -> m
-foldMap f xs = foldr (\x acc -> f x <> acc) mempty xs
-
 realToFrac :: (Real a, Fractional b) => a -> b
 realToFrac x = fromRational (toRational x)
-
-mapM :: Monad m => (a -> m b) -> [a] -> m [b]
-mapM _ [] = return []
-mapM f (x:xs) = f x >>= \y -> mapM f xs >>= \ys -> return (y : ys)
 
 mapM_ :: Monad m => (a -> m b) -> [a] -> m ()
 mapM_ _ [] = return ()
 mapM_ f (x:xs) = f x >> mapM_ f xs
-
-sequence :: Monad m => [m a] -> m [a]
-sequence ms = mapM id ms
 
 sequence_ :: Monad m => [m a] -> m ()
 sequence_ ms = mapM_ id ms
@@ -1003,19 +1072,13 @@ even, odd :: Integral a => a -> Bool
 even n = n `rem` 2 == 0
 odd n = not (even n)
 
-sum :: Num a => [a] -> a
-sum xs = foldl' (+) 0 xs
+listMaximum :: Ord a => [a] -> a
+listMaximum (x:xs) = listFoldl' max x xs
+listMaximum [] = error "Prelude.maximum: empty list"
 
-product :: Num a => [a] -> a
-product xs = foldl' (*) 1 xs
-
-maximum :: Ord a => [a] -> a
-maximum (x:xs) = foldl' max x xs
-maximum [] = error "Prelude.maximum: empty list"
-
-minimum :: Ord a => [a] -> a
-minimum (x:xs) = foldl' min x xs
-minimum [] = error "Prelude.minimum: empty list"
+listMinimum :: Ord a => [a] -> a
+listMinimum (x:xs) = listFoldl' min x xs
+listMinimum [] = error "Prelude.minimum: empty list"
 
 flip :: (a -> b -> c) -> b -> a -> c
 flip f x y = f y x
@@ -1035,15 +1098,17 @@ either f _ (Left x) = f x
 either _ g (Right y) = g y
 
 concat :: [[a]] -> [a]
-concat xss = foldr (++) [] xss
+concat xss = listFoldr (++) [] xss
 
 concatMap :: (a -> [b]) -> [a] -> [b]
-concatMap f xs = foldr (\x acc -> f x ++ acc) [] xs
+concatMap f xs = listFoldr (\x acc -> f x ++ acc) [] xs
 
-elem, notElem :: Eq a => a -> [a] -> Bool
-elem _ [] = False
-elem x (y:ys) = x == y || elem x ys
-notElem x ys = not (elem x ys)
+listElem :: Eq a => a -> [a] -> Bool
+listElem _ [] = False
+listElem x (y:ys) = x == y || listElem x ys
+
+notElem :: Eq a => a -> [a] -> Bool
+notElem x ys = not (listElem x ys)
 
 lookup :: Eq a => a -> [(a, b)] -> Maybe b
 lookup _ [] = Nothing
@@ -1053,8 +1118,8 @@ replicate :: Int -> a -> [a]
 replicate n x = if n <= 0 then [] else x : replicate (n - 1) x
 
 and, or :: [Bool] -> Bool
-and xs = foldr (&&) True xs
-or xs = foldr (||) False xs
+and xs = listFoldr (&&) True xs
+or xs = listFoldr (||) False xs
 
 any, all :: (a -> Bool) -> [a] -> Bool
 any p xs = or (map p xs)
@@ -1342,8 +1407,8 @@ bnMulPow10 n xs
 
 bnCompare :: [Int] -> [Int] -> Ordering
 bnCompare xs ys =
-  let lx = length xs
-      ly = length ys
+  let lx = listLength xs
+      ly = listLength ys
   in if lx /= ly then compare lx ly else bnCompareHigh (reverse xs) (reverse ys)
 
 bnCompareHigh :: [Int] -> [Int] -> Ordering

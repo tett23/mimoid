@@ -8,6 +8,7 @@ module Data.Map.Strict
   , insertWith
   , lookup
   , findWithDefault
+  , (!)
   , delete
   , union
   , elems
@@ -18,6 +19,7 @@ module Data.Map.Strict
   , keys
   , keysSet
   , map
+  , mapMaybe
   , mapWithKey
   , member
   , null
@@ -25,5 +27,5 @@ module Data.Map.Strict
   , toList
   ) where
 
-import Prelude hiding (filter, lookup, map, null)
+import Prelude hiding (filter, lookup, map, null, toList)
 import Data.Map.Internal

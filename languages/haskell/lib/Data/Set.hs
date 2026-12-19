@@ -23,5 +23,5 @@ module Data.Set
   , foldl'
   ) where
 
-import Prelude hiding (null, foldl', map, filter)
+import Prelude hiding (null, foldl', map, filter, toList)
 import Data.Set.Internal
