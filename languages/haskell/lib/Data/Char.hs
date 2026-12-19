@@ -13,6 +13,7 @@ module Data.Char
   , isPrint
   , isControl
   , isAscii
+  , isAsciiUpper
   , isPunctuation
   , isSymbol
   , toUpper
@@ -81,6 +82,9 @@ isAlphaNum c = isAlpha c || isDigit c
 
 isAscii :: Char -> Bool
 isAscii c = ord c < 128
+
+isAsciiUpper :: Char -> Bool
+isAsciiUpper c = c >= 'A' && c <= 'Z'
 
 isControl :: Char -> Bool
 isControl c = let n = ord c in n < 32 || (n >= 127 && n <= 159)
