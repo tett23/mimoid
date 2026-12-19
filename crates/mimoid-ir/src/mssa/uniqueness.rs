@@ -59,6 +59,61 @@ pub(super) fn step_uniqueness_inst(
     }
 }
 
+/// Returns true iff every path from `(start_bb, start_inst + 1)` executes
+/// `AllocReuse { token: tok, .. }` before exiting the function or looping back to `start_bb`.
+fn is_token_consumed_on_all_paths(
+    func: &SsaFunc,
+    start_bb: BlockId,
+    start_inst: usize,
+    tok: VReg,
+) -> bool {
+    let consumes_tok =
+        |inst: &SsaInst| matches!(inst, SsaInst::AllocReuse { token, .. } if *token == tok);
+    if func.blocks[start_bb]
+        .insts
+        .iter()
+        .skip(start_inst + 1)
+        .any(consumes_tok)
+    {
+        return true;
+    }
+    let mut visited = BTreeSet::new();
+    visited.insert(start_bb);
+    let mut stack = Vec::new();
+    let start_succs = term_targets(&func.blocks[start_bb].term);
+    if start_succs.is_empty() {
+        return false;
+    }
+    for succ in start_succs {
+        if succ == start_bb {
+            return false;
+        }
+        stack.push(succ);
+    }
+    while let Some(bi) = stack.pop() {
+        if !visited.insert(bi) {
+            continue;
+        }
+        let Some(bb) = func.blocks.get(bi) else {
+            return false;
+        };
+        if bb.insts.iter().any(consumes_tok) {
+            continue;
+        }
+        let succs = term_targets(&bb.term);
+        if succs.is_empty() {
+            return false;
+        }
+        for succ in succs {
+            if succ == start_bb {
+                return false;
+            }
+            stack.push(succ);
+        }
+    }
+    true
+}
+
 /// Legacy entry point retained for callers running standalone uniqueness analysis (ADR 0092, ADR 0146).
 pub fn analyze_uniqueness_and_branchless_reuse(
     program: &mut SsaProgram,
@@ -336,6 +391,12 @@ pub fn plan_reuse_and_uniqueness(
                 }
             }
 
+            // Verify `rs.tok` is consumed by `AllocReuse` on every finite exit (and cannot
+            // loop back to re-execute `DropReuse` without being consumed), since `DropReuse`
+            // returns an unfreed cell pointer when `rc == 1` and `dst_token` is typed Scalar.
+            let tok_always_consumed =
+                is_token_consumed_on_all_paths(func, rs.bb_idx, rs.inst_idx, rs.tok);
+
             let src_tracked = is_tracked(&func.vreg_types, rs.src);
             let src_borrowed = borrowed_vregs.contains(rs.src);
             let src_live_after = live_after_inst[rs.inst_idx].contains(rs.src);
@@ -363,6 +424,7 @@ pub fn plan_reuse_and_uniqueness(
                 || copy_from_loaded_src
                 || field_touched_before_reuse
                 || tok_escapes
+                || !tok_always_consumed
                 || missing_dup_bb;
 
             if unsafe_reuse {
