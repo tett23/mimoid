@@ -19,7 +19,7 @@ pub fn sink_conditional_thunks(expr: CoreExpr, stats: &mut OptimizationStats) ->
             cycle_mode,
             value,
             body,
-        } => match sink_single_thunk(&name, cycle_mode, *value, *body, stats) {
+        } => match sink_single_thunk(name, cycle_mode, *value, *body, stats) {
             SinkResult::Sunk(sunk) => sunk,
             SinkResult::Unchanged(value, body) => CoreExpr::LetThunk {
                 name,
@@ -33,7 +33,7 @@ pub fn sink_conditional_thunks(expr: CoreExpr, stats: &mut OptimizationStats) ->
 }
 
 pub(super) fn sink_single_thunk(
-    name: &str,
+    name: SymId,
     cycle_mode: CycleMode,
     value: CoreExpr,
     body: CoreExpr,
@@ -41,18 +41,18 @@ pub(super) fn sink_single_thunk(
 ) -> SinkResult {
     let mut fv = BTreeSet::new();
     collect_free_vars(&value, &mut fv);
-    if fv.contains(name) || infer_expr_purity(&value) > Purity::PartialPure {
+    if fv.contains(&name) || infer_expr_purity(&value) > Purity::PartialPure {
         return SinkResult::Unchanged(value, body);
     }
     sink_single_thunk_inner(name, cycle_mode, value, body, &fv, stats)
 }
 
 pub(super) fn sink_single_thunk_inner(
-    name: &str,
+    name: SymId,
     cycle_mode: CycleMode,
     value: CoreExpr,
     body: CoreExpr,
-    fv: &BTreeSet<String>,
+    fv: &BTreeSet<SymId>,
     stats: &mut OptimizationStats,
 ) -> SinkResult {
     match body {
@@ -70,7 +70,7 @@ pub(super) fn sink_single_thunk_inner(
                     match sink_single_thunk_inner(name, cycle_mode, value, *then_br, fv, stats) {
                         SinkResult::Sunk(sunk) => sunk,
                         SinkResult::Unchanged(value, then_br) => CoreExpr::LetThunk {
-                            name: name.to_owned(),
+                            name,
                             cycle_mode,
                             value: Box::new(value),
                             body: Box::new(then_br),
@@ -88,7 +88,7 @@ pub(super) fn sink_single_thunk_inner(
                     match sink_single_thunk_inner(name, cycle_mode, value, *else_br, fv, stats) {
                         SinkResult::Sunk(sunk) => sunk,
                         SinkResult::Unchanged(value, else_br) => CoreExpr::LetThunk {
-                            name: name.to_owned(),
+                            name,
                             cycle_mode,
                             value: Box::new(value),
                             body: Box::new(else_br),
@@ -124,7 +124,7 @@ pub(super) fn sink_single_thunk_inner(
             if !occurs_in_expr(name, &scrutinee) {
                 let alt_uses: Vec<bool> = alts
                     .iter()
-                    .map(|a| !a.bindings.iter().any(|b| b == name) && occurs_in_expr(name, &a.body))
+                    .map(|a| !a.bindings.contains(&name) && occurs_in_expr(name, &a.body))
                     .collect();
                 let def_uses = default.as_deref().is_some_and(|d| occurs_in_expr(name, d));
                 let use_count = alt_uses.iter().filter(|&&u| u).count() + usize::from(def_uses);
@@ -144,7 +144,7 @@ pub(super) fn sink_single_thunk_inner(
                             ) {
                                 SinkResult::Sunk(sunk) => sunk,
                                 SinkResult::Unchanged(value, d) => CoreExpr::LetThunk {
-                                    name: name.to_owned(),
+                                    name,
                                     cycle_mode,
                                     value: Box::new(value),
                                     body: Box::new(d),
@@ -160,7 +160,7 @@ pub(super) fn sink_single_thunk_inner(
                         let conflicts = alts[idx]
                             .bindings
                             .iter()
-                            .any(|b| b == name || fv.contains(b));
+                            .any(|b| *b == name || fv.contains(b));
                         if !conflicts {
                             stats.thunks_sunk += 1;
                             let old_body =
@@ -170,7 +170,7 @@ pub(super) fn sink_single_thunk_inner(
                             ) {
                                 SinkResult::Sunk(sunk) => sunk,
                                 SinkResult::Unchanged(value, old_body) => CoreExpr::LetThunk {
-                                    name: name.to_owned(),
+                                    name,
                                     cycle_mode,
                                     value: Box::new(value),
                                     body: Box::new(old_body),
@@ -462,13 +462,14 @@ pub(super) fn is_terminating_small_pure(expr: &CoreExpr) -> bool {
 }
 
 pub(super) fn demand_of_var(
-    target: &str,
+    target: SymId,
     expr: &CoreExpr,
+    syms: &SymTable,
     strict_params: &SymMap<BitSet>,
 ) -> Demand {
     match expr {
         CoreExpr::Var(v) => {
-            if v == target {
+            if *v == target {
                 Demand::Lazy
             } else {
                 Demand::Absent
@@ -483,19 +484,20 @@ pub(super) fn demand_of_var(
         | CoreExpr::UnitLit
         | CoreExpr::Erased => Demand::Absent,
         CoreExpr::Force(inner) => match inner.as_ref() {
-            CoreExpr::Var(v) if v == target => Demand::Strict,
-            other => demand_of_var(target, other, strict_params),
+            CoreExpr::Var(v) if *v == target => Demand::Strict,
+            other => demand_of_var(target, other, syms, strict_params),
         },
         CoreExpr::Prim { op, args } => {
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for (i, a) in args.iter().enumerate() {
-                let d =
-                    if prim_arg_is_strict(*op, i) && matches!(a, CoreExpr::Var(v) if v == target) {
-                        Demand::Strict
-                    } else {
-                        demand_of_var(target, a, strict_params)
-                    };
+                let d = if prim_arg_is_strict(*op, i)
+                    && matches!(a, CoreExpr::Var(v) if *v == target)
+                {
+                    Demand::Strict
+                } else {
+                    demand_of_var(target, a, syms, strict_params)
+                };
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(a);
             }
@@ -506,17 +508,17 @@ pub(super) fn demand_of_var(
             then_br,
             else_br,
         } => {
-            let cond_d = if matches!(cond.as_ref(), CoreExpr::Var(v) if v == target) {
+            let cond_d = if matches!(cond.as_ref(), CoreExpr::Var(v) if *v == target) {
                 Demand::Strict
             } else {
-                demand_of_var(target, cond, strict_params)
+                demand_of_var(target, cond, syms, strict_params)
             };
             if cond_d == Demand::Strict {
                 return Demand::Strict;
             }
             let br_d = join_branch_demand(
-                demand_of_var(target, then_br, strict_params),
-                demand_of_var(target, else_br, strict_params),
+                demand_of_var(target, then_br, syms, strict_params),
+                demand_of_var(target, else_br, syms, strict_params),
             );
             seq_demand(cond_d, expr_may_effect_or_force(cond), br_d)
         }
@@ -525,25 +527,25 @@ pub(super) fn demand_of_var(
             alts,
             default,
         } => {
-            let scrut_d = if matches!(scrutinee.as_ref(), CoreExpr::Var(v) if v == target) {
+            let scrut_d = if matches!(scrutinee.as_ref(), CoreExpr::Var(v) if *v == target) {
                 Demand::Strict
             } else {
-                demand_of_var(target, scrutinee, strict_params)
+                demand_of_var(target, scrutinee, syms, strict_params)
             };
             if scrut_d == Demand::Strict {
                 return Demand::Strict;
             }
             let mut br_d: Option<Demand> = None;
             for alt in alts {
-                let ad = if alt.bindings.iter().any(|b| b == target) {
+                let ad = if alt.bindings.contains(&target) {
                     Demand::Absent
                 } else {
-                    demand_of_var(target, &alt.body, strict_params)
+                    demand_of_var(target, &alt.body, syms, strict_params)
                 };
                 br_d = Some(br_d.map_or(ad, |prev| join_branch_demand(prev, ad)));
             }
             if let Some(d) = default {
-                let dd = demand_of_var(target, d, strict_params);
+                let dd = demand_of_var(target, d, syms, strict_params);
                 br_d = Some(br_d.map_or(dd, |prev| join_branch_demand(prev, dd)));
             }
             let br_d = br_d.unwrap_or(Demand::Absent);
@@ -552,14 +554,14 @@ pub(super) fn demand_of_var(
         CoreExpr::Let {
             name, value, body, ..
         } => {
-            let val_d = demand_of_var(target, value, strict_params);
+            let val_d = demand_of_var(target, value, syms, strict_params);
             if val_d == Demand::Strict {
                 return Demand::Strict;
             }
-            let body_d = if name == target {
+            let body_d = if *name == target {
                 Demand::Absent
             } else {
-                demand_of_var(target, body, strict_params)
+                demand_of_var(target, body, syms, strict_params)
             };
             seq_demand(val_d, expr_may_effect_or_force(value), body_d)
         }
@@ -571,10 +573,10 @@ pub(super) fn demand_of_var(
             } else {
                 Demand::Absent
             };
-            let body_d = if name == target {
+            let body_d = if *name == target {
                 Demand::Absent
             } else {
-                demand_of_var(target, body, strict_params)
+                demand_of_var(target, body, syms, strict_params)
             };
             seq_demand(val_d, false, body_d)
         }
@@ -587,14 +589,14 @@ pub(super) fn demand_of_var(
             } else {
                 Demand::Absent
             };
-            let body_d = demand_of_var(target, body, strict_params);
+            let body_d = demand_of_var(target, body, syms, strict_params);
             seq_demand(val_d, false, body_d)
         }
         CoreExpr::Join {
             params, body, cont, ..
         } => {
-            let cont_d = demand_of_var(target, cont, strict_params);
-            let body_used = !params.iter().any(|p| p == target) && occurs_in_expr(target, body);
+            let cont_d = demand_of_var(target, cont, syms, strict_params);
+            let body_used = !params.contains(&target) && occurs_in_expr(target, body);
             if cont_d == Demand::Strict && !body_used {
                 Demand::Strict
             } else if cont_d != Demand::Absent || body_used {
@@ -611,16 +613,16 @@ pub(super) fn demand_of_var(
             }
         }
         CoreExpr::App { func, args, .. } => {
-            let mask = strict_params.get(func);
+            let mask = strict_params.get(syms.resolve(*func));
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for (i, a) in args.iter().enumerate() {
                 let d = if mask.is_some_and(|m| m.contains(i))
-                    && matches!(a, CoreExpr::Var(v) if v == target)
+                    && matches!(a, CoreExpr::Var(v) if *v == target)
                 {
                     Demand::Strict
                 } else {
-                    demand_of_var(target, a, strict_params)
+                    demand_of_var(target, a, syms, strict_params)
                 };
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(a);
@@ -628,10 +630,10 @@ pub(super) fn demand_of_var(
             acc
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            let mut acc = demand_of_var(target, closure, strict_params);
+            let mut acc = demand_of_var(target, closure, syms, strict_params);
             let mut seen_eff = expr_may_effect_or_force(closure);
             for a in args {
-                let d = demand_of_var(target, a, strict_params);
+                let d = demand_of_var(target, a, syms, strict_params);
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(a);
             }
@@ -648,7 +650,7 @@ pub(super) fn demand_of_var(
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for f in fields {
-                let d = demand_of_var(target, f, strict_params);
+                let d = demand_of_var(target, f, syms, strict_params);
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(f);
             }
@@ -660,7 +662,7 @@ pub(super) fn demand_of_var(
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for a in args {
-                let d = demand_of_var(target, a, strict_params);
+                let d = demand_of_var(target, a, syms, strict_params);
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(a);
             }
@@ -677,10 +679,10 @@ pub(super) fn demand_of_var(
             }
         }
         CoreExpr::Assume { body, .. } | CoreExpr::RecordGet { record: body, .. } => {
-            demand_of_var(target, body, strict_params)
+            demand_of_var(target, body, syms, strict_params)
         }
         CoreExpr::While { cond, body } => {
-            let cd = demand_of_var(target, cond, strict_params);
+            let cd = demand_of_var(target, cond, syms, strict_params);
             if cd == Demand::Strict {
                 Demand::Strict
             } else if cd != Demand::Absent || occurs_in_expr(target, body) {
@@ -693,15 +695,15 @@ pub(super) fn demand_of_var(
             let mut acc = Demand::Absent;
             let mut seen_eff = false;
             for (_, v) in fields {
-                let d = demand_of_var(target, v, strict_params);
+                let d = demand_of_var(target, v, syms, strict_params);
                 acc = seq_demand(acc, seen_eff, d);
                 seen_eff |= expr_may_effect_or_force(v);
             }
             acc
         }
         CoreExpr::RecordSet { record, value, .. } => {
-            let rd = demand_of_var(target, record, strict_params);
-            let vd = demand_of_var(target, value, strict_params);
+            let rd = demand_of_var(target, record, syms, strict_params);
+            let vd = demand_of_var(target, value, syms, strict_params);
             seq_demand(rd, expr_may_effect_or_force(record), vd)
         }
     }
@@ -726,7 +728,10 @@ pub(super) fn compute_strict_params(program: &CoreProgram) -> SymMap<BitSet> {
                 if already {
                     continue;
                 }
-                if demand_of_var(param, &f.body, &map) == Demand::Strict {
+                let Some(param_sym) = program.syms.get(param) else {
+                    continue;
+                };
+                if demand_of_var(param_sym, &f.body, &program.syms, &map) == Demand::Strict {
                     let bs = map.get_mut(&f.name).expect("inserted above");
                     bs.insert(idx);
                     changed = true;
@@ -738,11 +743,13 @@ pub(super) fn compute_strict_params(program: &CoreProgram) -> SymMap<BitSet> {
 }
 
 pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
-    strictify_thunks_with_demand(expr, &SymMap::new(), stats)
+    let empty_syms = SymTable::new();
+    strictify_thunks_with_demand(expr, &empty_syms, &SymMap::new(), stats)
 }
 
 pub(super) fn strictify_thunks_with_demand(
     expr: CoreExpr,
+    syms: &SymTable,
     strict_params: &SymMap<BitSet>,
     stats: &mut OptimizationStats,
 ) -> CoreExpr {
@@ -760,7 +767,7 @@ pub(super) fn strictify_thunks_with_demand(
                 cycle_mode,
                 CycleMode::StrictCycleError | CycleMode::Blackhole
             );
-            let demand_strict = demand_of_var(&name, &body, strict_params) == Demand::Strict;
+            let demand_strict = demand_of_var(name, &body, syms, strict_params) == Demand::Strict;
             let safe_pure = is_terminating_small_pure(&value);
             if mode_ok
                 && !fv.contains(&name)
@@ -768,7 +775,7 @@ pub(super) fn strictify_thunks_with_demand(
                 && (demand_strict || safe_pure)
             {
                 stats.thunks_strictified += 1;
-                let unforced_body = unforce_var(&name, *body);
+                let unforced_body = unforce_var(name, *body);
                 CoreExpr::Let {
                     name,
                     value,
@@ -788,12 +795,12 @@ pub(super) fn strictify_thunks_with_demand(
     })
 }
 
-pub(super) fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
+pub(super) fn unforce_var(target: SymId, expr: CoreExpr) -> CoreExpr {
     match expr {
         CoreExpr::Force(inner) => {
             let rewritten = unforce_var(target, *inner);
             match rewritten {
-                CoreExpr::Var(ref n) if n == target => rewritten,
+                CoreExpr::Var(n) if n == target => rewritten,
                 other => CoreExpr::Force(Box::new(other)),
             }
         }
@@ -858,7 +865,7 @@ pub(super) fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
             body,
             cont,
         } => {
-            let new_body = if params.iter().any(|p| p == target) {
+            let new_body = if params.contains(&target) {
                 body
             } else {
                 Box::new(unforce_var(target, *body))
@@ -880,7 +887,7 @@ pub(super) fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
             let new_alts = alts
                 .into_iter()
                 .map(|a| {
-                    let body = if a.bindings.iter().any(|b| b == target) {
+                    let body = if a.bindings.contains(&target) {
                         a.body
                     } else {
                         unforce_var(target, a.body)
@@ -909,7 +916,7 @@ pub(super) fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
             let new_handlers = handlers
                 .into_iter()
                 .map(|h| {
-                    let body = if h.params.iter().any(|p| p == target) {
+                    let body = if h.params.contains(&target) {
                         h.body
                     } else {
                         unforce_var(target, h.body)
@@ -960,13 +967,13 @@ pub(super) fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
 #[derive(Clone)]
 pub(super) enum CyclicClosureShape {
     Closure {
-        func: String,
+        func: SymId,
         captures: Vec<CoreExpr>,
     },
     NewtypeClosure {
         tag: u32,
-        ctor_name: String,
-        func: String,
+        ctor_name: SymId,
+        func: SymId,
         captures: Vec<CoreExpr>,
     },
 }
@@ -1003,11 +1010,11 @@ pub(super) fn unwrap_trivial_core_expr(mut expr: &CoreExpr) -> &CoreExpr {
     }
 }
 
-pub(super) fn unwrap_forced_var(expr: &CoreExpr) -> Option<(&str, bool)> {
+pub(super) fn unwrap_forced_var(expr: &CoreExpr) -> Option<(SymId, bool)> {
     match expr {
-        CoreExpr::Var(v) => Some((v.as_str(), false)),
+        CoreExpr::Var(v) => Some((*v, false)),
         CoreExpr::Force(inner) => match unwrap_trivial_core_expr(inner) {
-            CoreExpr::Var(v) => Some((v.as_str(), true)),
+            CoreExpr::Var(v) => Some((*v, true)),
             _ => None,
         },
         _ => None,
@@ -1017,7 +1024,7 @@ pub(super) fn unwrap_forced_var(expr: &CoreExpr) -> Option<(&str, bool)> {
 pub(super) fn extract_cyclic_closure_shape(expr: &CoreExpr) -> Option<CyclicClosureShape> {
     match unwrap_trivial_core_expr(expr) {
         CoreExpr::Closure { func, captures } => Some(CyclicClosureShape::Closure {
-            func: func.clone(),
+            func: *func,
             captures: captures.clone(),
         }),
         CoreExpr::MakeCon {
@@ -1027,8 +1034,8 @@ pub(super) fn extract_cyclic_closure_shape(expr: &CoreExpr) -> Option<CyclicClos
         } if fields.len() == 1 => match unwrap_trivial_core_expr(&fields[0]) {
             CoreExpr::Closure { func, captures } => Some(CyclicClosureShape::NewtypeClosure {
                 tag: *tag,
-                ctor_name: ctor_name.clone(),
-                func: func.clone(),
+                ctor_name: *ctor_name,
+                func: *func,
                 captures: captures.clone(),
             }),
             _ => None,
@@ -1052,8 +1059,8 @@ pub(super) fn extract_cyclic_closure_shape(expr: &CoreExpr) -> Option<CyclicClos
             {
                 Some(CyclicClosureShape::NewtypeClosure {
                     tag: *tag,
-                    ctor_name: ctor_name.clone(),
-                    func: func.clone(),
+                    ctor_name: *ctor_name,
+                    func: *func,
                     captures: captures.clone(),
                 })
             } else {
@@ -1077,13 +1084,14 @@ pub(super) fn shift_param_index_set(
 
 pub(super) fn break_cyclic_closure_letrecs_in_expr(
     expr: CoreExpr,
-    func_map: &mut BTreeMap<String, CoreFunc>,
+    syms: &mut SymTable,
+    func_map: &mut SymIdMap<CoreFunc>,
     new_funcs: &mut Vec<CoreFunc>,
     counter: &mut usize,
     changed: &mut bool,
 ) -> CoreExpr {
     let expr = map_expr_children(expr, &mut |child| {
-        break_cyclic_closure_letrecs_in_expr(child, func_map, new_funcs, counter, changed)
+        break_cyclic_closure_letrecs_in_expr(child, syms, func_map, new_funcs, counter, changed)
     });
     let CoreExpr::LetRec { mut bindings, body } = expr else {
         return expr;
@@ -1091,9 +1099,9 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
     if bindings.is_empty() {
         return CoreExpr::LetRec { bindings, body };
     }
-    let mut name_to_idx = BTreeMap::new();
+    let mut name_to_idx: BTreeMap<SymId, usize> = BTreeMap::new();
     for (idx, bind) in bindings.iter().enumerate() {
-        if bind.name.is_empty() || name_to_idx.insert(bind.name.clone(), idx).is_some() {
+        if syms.resolve(bind.name).is_empty() || name_to_idx.insert(bind.name, idx).is_some() {
             return CoreExpr::LetRec { bindings, body };
         }
     }
@@ -1113,19 +1121,19 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
         if !is_cyclic {
             continue;
         }
-        let scc_names: BTreeSet<String> = scc.iter().map(|&i| bindings[i].name.clone()).collect();
+        let scc_names: BTreeSet<SymId> = scc.iter().map(|&i| bindings[i].name).collect();
         let mut shapes: Vec<(usize, CyclicClosureShape)> = Vec::with_capacity(scc.len());
         let mut all_match = true;
         for &idx in &scc {
             if let Some(shape) = extract_cyclic_closure_shape(&bindings[idx].value) {
-                let (fn_name, cap_len) = match &shape {
+                let (fn_sym, cap_len) = match &shape {
                     CyclicClosureShape::Closure { func, captures }
                     | CyclicClosureShape::NewtypeClosure { func, captures, .. } => {
-                        (func.as_str(), captures.len())
+                        (*func, captures.len())
                     }
                 };
                 if func_map
-                    .get(fn_name)
+                    .get(fn_sym)
                     .is_some_and(|f| f.params.len() >= cap_len)
                 {
                     shapes.push((idx, shape));
@@ -1146,17 +1154,17 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
         let mut shared_ext_types: Vec<ValType> = Vec::new();
         let mut valid_caps = true;
         for (_, shape) in &shapes {
-            let (fn_name, captures) = match shape {
+            let (fn_sym, captures) = match shape {
                 CyclicClosureShape::Closure { func, captures }
-                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (func, captures),
+                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (*func, captures),
             };
-            let orig_fn = &func_map[fn_name];
+            let orig_fn = &func_map[fn_sym];
             for (cidx, cap) in captures.iter().enumerate() {
                 let mut fv = BTreeSet::new();
                 collect_free_vars(cap, &mut fv);
                 if fv.iter().any(|v| scc_names.contains(v)) {
                     if let Some((target, _)) = unwrap_forced_var(cap)
-                        && scc_names.contains(target)
+                        && scc_names.contains(&target)
                     {
                         continue;
                     }
@@ -1186,27 +1194,30 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
         let env_param_names: Vec<String> = (0..shared_ext_caps.len())
             .map(|i| format!("__acyc_env_{group_id}_{i}"))
             .collect();
-        let env_param_vars: Vec<CoreExpr> = env_param_names
-            .iter()
-            .map(|n| CoreExpr::Var(n.clone()))
-            .collect();
+        let env_param_syms: Vec<SymId> = env_param_names.iter().map(|n| syms.intern(n)).collect();
+        let env_param_vars: Vec<CoreExpr> =
+            env_param_syms.iter().copied().map(CoreExpr::Var).collect();
 
-        let mut new_fn_names: BTreeMap<String, String> = BTreeMap::new();
+        let mut new_fn_syms: BTreeMap<SymId, (SymId, String)> = BTreeMap::new();
         for (idx, shape) in &shapes {
-            let orig_fn_name = match shape {
+            let orig_fn_sym = match shape {
                 CyclicClosureShape::Closure { func, .. }
-                | CyclicClosureShape::NewtypeClosure { func, .. } => func,
+                | CyclicClosureShape::NewtypeClosure { func, .. } => *func,
             };
-            let fresh_name = format!("{orig_fn_name}__acyc_{group_id}_{idx}");
-            new_fn_names.insert(bindings[*idx].name.clone(), fresh_name);
+            let fresh_name = format!(
+                "{orig}__acyc_{group_id}_{idx}",
+                orig = syms.resolve(orig_fn_sym)
+            );
+            let fresh_sym = syms.intern(&fresh_name);
+            new_fn_syms.insert(bindings[*idx].name, (fresh_sym, fresh_name));
         }
 
         for (idx, shape) in &shapes {
-            let (orig_fn_name, orig_captures) = match shape {
+            let (orig_fn_sym, orig_captures) = match shape {
                 CyclicClosureShape::Closure { func, captures }
-                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (func, captures),
+                | CyclicClosureShape::NewtypeClosure { func, captures, .. } => (*func, captures),
             };
-            let orig_fn = func_map[orig_fn_name].clone();
+            let orig_fn = func_map[orig_fn_sym].clone();
             let orig_cap_count = orig_captures.len();
             let new_cap_count = env_param_names.len();
 
@@ -1215,27 +1226,28 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
             let mut new_param_types = shared_ext_types.clone();
             new_param_types.extend(orig_fn.param_types.iter().skip(orig_cap_count).copied());
 
-            let mut let_wraps: Vec<(String, CoreExpr)> = Vec::new();
+            let mut let_wraps: Vec<(SymId, CoreExpr)> = Vec::new();
             for (cidx, cap) in orig_captures.iter().enumerate() {
                 let Some(orig_param) = orig_fn.params.get(cidx) else {
                     continue;
                 };
+                let orig_param_sym = syms.intern(orig_param);
                 if let Some((target, was_forced)) = unwrap_forced_var(cap)
-                    && let Some(&target_idx) = name_to_idx.get(target)
+                    && let Some(&target_idx) = name_to_idx.get(&target)
                     && let Some((_, target_shape)) = shapes.iter().find(|(i, _)| *i == target_idx)
                 {
-                    let target_fn = new_fn_names[target].clone();
+                    let target_fn_sym = new_fn_syms[&target].0;
                     let rebuilt = match target_shape {
                         CyclicClosureShape::Closure { .. } => CoreExpr::Closure {
-                            func: target_fn,
+                            func: target_fn_sym,
                             captures: env_param_vars.clone(),
                         },
                         CyclicClosureShape::NewtypeClosure { tag, ctor_name, .. } => {
                             CoreExpr::MakeCon {
                                 tag: *tag,
-                                ctor_name: ctor_name.clone(),
+                                ctor_name: *ctor_name,
                                 fields: vec![CoreExpr::Closure {
-                                    func: target_fn,
+                                    func: target_fn_sym,
                                     captures: env_param_vars.clone(),
                                 }],
                             }
@@ -1246,12 +1258,9 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
                     } else {
                         rebuilt
                     };
-                    let_wraps.push((orig_param.clone(), rhs));
+                    let_wraps.push((orig_param_sym, rhs));
                 } else if let Some(ext_pos) = shared_ext_caps.iter().position(|e| e == cap) {
-                    let_wraps.push((
-                        orig_param.clone(),
-                        CoreExpr::Var(env_param_names[ext_pos].clone()),
-                    ));
+                    let_wraps.push((orig_param_sym, CoreExpr::Var(env_param_syms[ext_pos])));
                 }
             }
 
@@ -1265,9 +1274,9 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
                 };
             }
 
-            let fresh_name = new_fn_names[&bindings[*idx].name].clone();
+            let (fresh_sym, fresh_name) = new_fn_syms[&bindings[*idx].name].clone();
             let new_fn = CoreFunc {
-                name: fresh_name.clone(),
+                name: fresh_name,
                 is_pub: false,
                 params: new_params,
                 param_types: new_param_types,
@@ -1288,19 +1297,19 @@ pub(super) fn break_cyclic_closure_letrecs_in_expr(
                 purity: orig_fn.purity,
                 body: new_body,
             };
-            func_map.insert(fresh_name, new_fn.clone());
+            func_map.insert(fresh_sym, new_fn.clone());
             new_funcs.push(new_fn);
 
             let new_rhs = match shape {
                 CyclicClosureShape::Closure { .. } => CoreExpr::Closure {
-                    func: new_fn_names[&bindings[*idx].name].clone(),
+                    func: fresh_sym,
                     captures: shared_ext_caps.clone(),
                 },
                 CyclicClosureShape::NewtypeClosure { tag, ctor_name, .. } => CoreExpr::MakeCon {
                     tag: *tag,
-                    ctor_name: ctor_name.clone(),
+                    ctor_name: *ctor_name,
                     fields: vec![CoreExpr::Closure {
-                        func: new_fn_names[&bindings[*idx].name].clone(),
+                        func: fresh_sym,
                         captures: shared_ext_caps.clone(),
                     }],
                 },
@@ -1320,15 +1329,15 @@ pub fn has_cyclic_closure_letrec(program: &CoreProgram) -> bool {
     program
         .funcs
         .iter()
-        .any(|f| expr_has_cyclic_closure_letrec_candidate(&f.body))
+        .any(|f| expr_has_cyclic_closure_letrec_candidate(&f.body, &program.syms))
 }
 
-pub(super) fn expr_has_cyclic_closure_letrec_candidate(root: &CoreExpr) -> bool {
+pub(super) fn expr_has_cyclic_closure_letrec_candidate(root: &CoreExpr, syms: &SymTable) -> bool {
     let mut stack = vec![root];
     while let Some(expr) = stack.pop() {
         match expr {
             CoreExpr::LetRec { bindings, body } => {
-                if !bindings.is_empty() && letrec_has_cyclic_closure_candidate(bindings) {
+                if !bindings.is_empty() && letrec_has_cyclic_closure_candidate(bindings, syms) {
                     return true;
                 }
                 for b in bindings {
@@ -1427,13 +1436,16 @@ pub(super) fn expr_has_cyclic_closure_letrec_candidate(root: &CoreExpr) -> bool 
     false
 }
 
-pub(super) fn letrec_has_cyclic_closure_candidate(bindings: &[CoreRecBinding]) -> bool {
+pub(super) fn letrec_has_cyclic_closure_candidate(
+    bindings: &[CoreRecBinding],
+    syms: &SymTable,
+) -> bool {
     if bindings.is_empty() {
         return false;
     }
-    let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut name_to_idx: BTreeMap<SymId, usize> = BTreeMap::new();
     for (idx, bind) in bindings.iter().enumerate() {
-        if bind.name.is_empty() || name_to_idx.insert(bind.name.as_str(), idx).is_some() {
+        if syms.resolve(bind.name).is_empty() || name_to_idx.insert(bind.name, idx).is_some() {
             return false;
         }
     }
@@ -1442,7 +1454,7 @@ pub(super) fn letrec_has_cyclic_closure_candidate(bindings: &[CoreRecBinding]) -
         let mut fv = BTreeSet::new();
         collect_free_vars(&bind.value, &mut fv);
         for v in &fv {
-            if let Some(&dep) = name_to_idx.get(v.as_str()) {
+            if let Some(&dep) = name_to_idx.get(v) {
                 adj[idx].push(dep);
             }
         }
@@ -1462,19 +1474,21 @@ pub(super) fn letrec_has_cyclic_closure_candidate(bindings: &[CoreRecBinding]) -
 /// and clones only referenced helper source functions otherwise.
 pub fn break_cyclic_closure_letrecs(program: &mut CoreProgram) {
     let mut candidate_idxs = Vec::new();
-    let mut referenced_fns: BTreeSet<String> = BTreeSet::new();
+    let mut referenced_fns: BTreeSet<SymId> = BTreeSet::new();
     for (i, f) in program.funcs.iter().enumerate() {
-        if collect_cyclic_closure_candidates(&f.body, &mut referenced_fns) {
+        if collect_cyclic_closure_candidates(&f.body, &program.syms, &mut referenced_fns) {
             candidate_idxs.push(i);
         }
     }
     if candidate_idxs.is_empty() {
         return;
     }
-    let mut func_map: BTreeMap<String, CoreFunc> = BTreeMap::new();
+    let mut func_map: SymIdMap<CoreFunc> = SymIdMap::new();
     for f in &program.funcs {
-        if referenced_fns.contains(&f.name) {
-            func_map.insert(f.name.clone(), f.clone());
+        if let Some(id) = program.syms.get(&f.name)
+            && referenced_fns.contains(&id)
+        {
+            func_map.insert(id, f.clone());
         }
     }
     let mut new_funcs: Vec<CoreFunc> = Vec::new();
@@ -1484,6 +1498,7 @@ pub fn break_cyclic_closure_letrecs(program: &mut CoreProgram) {
         let body = std::mem::replace(&mut program.funcs[i].body, CoreExpr::UnitLit);
         program.funcs[i].body = break_cyclic_closure_letrecs_in_expr(
             body,
+            &mut program.syms,
             &mut func_map,
             &mut new_funcs,
             &mut counter,
@@ -1492,27 +1507,29 @@ pub fn break_cyclic_closure_letrecs(program: &mut CoreProgram) {
     }
     if changed {
         program.funcs.extend(new_funcs);
+        program.rebuild_func_index();
     }
 }
 
 fn collect_cyclic_closure_candidates(
     root: &CoreExpr,
-    referenced_fns: &mut BTreeSet<String>,
+    syms: &SymTable,
+    referenced_fns: &mut BTreeSet<SymId>,
 ) -> bool {
     let mut found = false;
     let mut stack = vec![root];
     while let Some(expr) = stack.pop() {
         match expr {
             CoreExpr::LetRec { bindings, body } => {
-                if !bindings.is_empty() && letrec_has_cyclic_closure_candidate(bindings) {
+                if !bindings.is_empty() && letrec_has_cyclic_closure_candidate(bindings, syms) {
                     found = true;
                     for b in bindings {
                         if let Some(shape) = extract_cyclic_closure_shape(&b.value) {
-                            let fn_name = match shape {
+                            let fn_sym = match shape {
                                 CyclicClosureShape::Closure { func, .. }
                                 | CyclicClosureShape::NewtypeClosure { func, .. } => func,
                             };
-                            referenced_fns.insert(fn_name);
+                            referenced_fns.insert(fn_sym);
                         }
                     }
                 }

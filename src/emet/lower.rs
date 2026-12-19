@@ -13,6 +13,7 @@ use crate::mcore::{
     OptimizationStats, PrimOp, Purity, classify_handler_body, collect_free_vars,
     collect_free_vars_and_calls, infer_expr_purity, optimize_core_program, rewrite_bottom_up,
 };
+use crate::sym::{SymId, SymTable};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub fn lower_modules_to_frontend_core(
@@ -44,6 +45,7 @@ pub fn elaborate_and_optimize(
 }
 
 struct LowerCtx {
+    syms: SymTable,
     ctors: BTreeMap<String, CtorInfo>,
     builtins: BTreeMap<String, BuiltinFnInfo>,
     data_names: BTreeSet<String>,
@@ -58,6 +60,10 @@ struct LowerCtx {
 }
 
 impl LowerCtx {
+    fn intern(&mut self, name: &str) -> SymId {
+        self.syms.intern(name)
+    }
+
     fn fresh_name(&mut self, prefix: &str) -> String {
         let id = self.fresh;
         self.fresh += 1;
@@ -77,7 +83,10 @@ impl LowerCtx {
         let wrapper_name = format!("__builtin_{name}");
         if self.generated_builtin_wrappers.insert(wrapper_name.clone()) {
             let params: Vec<String> = (0..arity).map(|i| format!("_bp{i}")).collect();
-            let args: Vec<CoreExpr> = params.iter().cloned().map(CoreExpr::Var).collect();
+            let args: Vec<CoreExpr> = params
+                .iter()
+                .map(|p| CoreExpr::Var(self.syms.intern(p)))
+                .collect();
             let body = if name == "div" && arity == 2 {
                 CoreExpr::Prim {
                     op: PrimOp::Div,
@@ -85,7 +94,7 @@ impl LowerCtx {
                 }
             } else {
                 CoreExpr::BuiltinCall {
-                    name: name.to_owned(),
+                    name: self.syms.intern(name),
                     args,
                 }
             };
@@ -117,6 +126,7 @@ impl LowerCtx {
 
 pub fn lower_module_to_frontend_core(module: &Module) -> Result<FrontendCoreModule, LowerError> {
     let mut ctx = LowerCtx {
+        syms: SymTable::new(),
         ctors: emet_ctors(),
         builtins: emet_builtins(),
         data_names: BTreeSet::new(),
@@ -265,7 +275,10 @@ pub fn lower_module_to_frontend_core(module: &Module) -> Result<FrontendCoreModu
             kind: info.kind,
         })
         .collect();
-    let frontend_funcs = funcs.iter().map(core_func_to_frontend).collect();
+    let frontend_funcs = funcs
+        .iter()
+        .map(|f| core_func_to_frontend(f, &ctx.syms))
+        .collect();
 
     Ok(FrontendCoreModule {
         schema_version: MCORE_IR_SCHEMA_VERSION,
@@ -606,15 +619,16 @@ fn lower_equation_group_with_outer(
         let use_join = idx > 0 || matches!(eq.rhs, Rhs::Guarded(_));
         if use_join {
             let fail_j = ctx.fresh_name("arm_fail");
+            let fail_sym = ctx.intern(&fail_j);
             let fail_expr = CoreExpr::Jump {
-                name: fail_j.clone(),
+                name: fail_sym,
                 args: Vec::new(),
             };
             let branch_body =
                 lower_rhs_with_wheres(ctx, &eq.rhs, &eq.wheres, &eq_scope, true, Some(&fail_expr))?;
             let matched = wrap_pat_match(ctx, &params, &eq.pats, branch_body, fail_expr)?;
             body = CoreExpr::Join {
-                name: fail_j,
+                name: fail_sym,
                 params: Vec::new(),
                 body: Box::new(body),
                 cont: Box::new(matched),
@@ -796,15 +810,23 @@ fn lower_bindings_with_arities(
         let mut fv = BTreeSet::new();
         let mut app_fns = BTreeSet::new();
         collect_free_vars_and_calls(&lifted.body, &mut fv, &mut app_fns);
+        let fv_names: BTreeSet<String> = fv
+            .into_iter()
+            .map(|id| ctx.syms.resolve(id).to_owned())
+            .collect();
+        let app_fn_names: BTreeSet<String> = app_fns
+            .into_iter()
+            .map(|id| ctx.syms.resolve(id).to_owned())
+            .collect();
         let pset: BTreeSet<String> = lifted.params.iter().cloned().collect();
-        let caps: BTreeSet<String> = fv
+        let caps: BTreeSet<String> = fv_names
             .iter()
             .filter(|v| !pset.contains(*v) && outer_fn_scope.contains(*v))
             .cloned()
             .collect();
-        let deps: Vec<usize> = fv
+        let deps: Vec<usize> = fv_names
             .iter()
-            .chain(app_fns.iter())
+            .chain(app_fn_names.iter())
             .filter_map(|n| orig_to_idx.get(n).copied())
             .collect();
         lifted_funcs.push(lifted);
@@ -870,10 +892,11 @@ fn lower_bindings_with_arities(
     }
 
     if !rename_map.is_empty() {
-        body = rewrite_where_fn_refs(body, &rename_map);
+        body = rewrite_where_fn_refs(&mut ctx.syms, body, &rename_map);
         for f in &mut ctx.extra_funcs {
             if rename_map.values().any(|(l, _, _)| l == &f.name) {
                 f.body = rewrite_where_fn_refs(
+                    &mut ctx.syms,
                     std::mem::replace(&mut f.body, CoreExpr::UnitLit),
                     &rename_map,
                 );
@@ -887,23 +910,25 @@ fn lower_bindings_with_arities(
             && eq.pats.is_empty()
         {
             let val = lower_rhs_with_wheres(ctx, &eq.rhs, &eq.wheres, &val_scope, false, None)?;
-            let val = rewrite_where_fn_refs(val, &rename_map);
+            let val = rewrite_where_fn_refs(&mut ctx.syms, val, &rename_map);
             thunk_items.push((eq.name.clone(), val));
         }
     }
 
     // Order 0-arg where bindings topologically so references to bindings declared later stay in scope.
-    let ordered_thunks = topo_order_thunks(thunk_items);
+    let ordered_thunks = topo_order_thunks(&ctx.syms, thunk_items);
     for (tname, mut tval) in ordered_thunks.into_iter().rev() {
         for other_name in wheres.iter().filter_map(|b| match b {
             Binding::Eq(eq) if eq.pats.is_empty() && eq.name != tname => Some(eq.name.as_str()),
             _ => None,
         }) {
-            tval = replace_var_with_force(other_name, tval);
+            let other_sym = ctx.intern(other_name);
+            tval = replace_var_with_force(other_sym, tval);
         }
-        body = replace_var_with_force(&tname, body);
+        let t_sym = ctx.intern(&tname);
+        body = replace_var_with_force(t_sym, body);
         body = CoreExpr::LetThunk {
-            name: tname,
+            name: t_sym,
             cycle_mode: CycleMode::StrictCycleError,
             value: Box::new(tval),
             body: Box::new(body),
@@ -912,7 +937,7 @@ fn lower_bindings_with_arities(
     Ok(body)
 }
 
-fn topo_order_thunks(items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> {
+fn topo_order_thunks(syms: &SymTable, items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> {
     let names: BTreeSet<String> = items.iter().map(|(n, _)| n.clone()).collect();
     let mut deps: Vec<BTreeSet<String>> = items
         .iter()
@@ -920,6 +945,7 @@ fn topo_order_thunks(items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> 
             let mut fv = BTreeSet::new();
             collect_free_vars(val, &mut fv);
             fv.into_iter()
+                .map(|id| syms.resolve(id).to_owned())
                 .filter(|v| v != n && names.contains(v))
                 .collect()
         })
@@ -955,7 +981,7 @@ fn topo_order_thunks(items: Vec<(String, CoreExpr)>) -> Vec<(String, CoreExpr)> 
 /// Lowers a direct call into exact-arity `App`, partial `Closure`, or
 /// over-applied `CallClosure` wrapping a non-tail exact-arity `App`.
 fn build_saturated_call(
-    func: String,
+    func: SymId,
     mut args: Vec<CoreExpr>,
     expected_arity: usize,
     is_tail: bool,
@@ -986,6 +1012,7 @@ fn build_saturated_call(
 }
 
 fn rewrite_where_fn_refs(
+    syms: &mut SymTable,
     expr: CoreExpr,
     renames: &BTreeMap<String, (String, usize, Vec<String>)>,
 ) -> CoreExpr {
@@ -995,10 +1022,12 @@ fn rewrite_where_fn_refs(
             args,
             is_tail,
         } => {
-            if let Some((lifted, orig_arity, caps)) = renames.get(&func) {
-                let mut all_args: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+            if let Some((lifted, orig_arity, caps)) = renames.get(syms.resolve(func)) {
+                let mut all_args: Vec<CoreExpr> =
+                    caps.iter().map(|c| CoreExpr::Var(syms.intern(c))).collect();
                 all_args.extend(args);
-                build_saturated_call(lifted.clone(), all_args, *orig_arity + caps.len(), is_tail)
+                let lifted_sym = syms.intern(lifted);
+                build_saturated_call(lifted_sym, all_args, *orig_arity + caps.len(), is_tail)
             } else {
                 CoreExpr::App {
                     func,
@@ -1007,23 +1036,23 @@ fn rewrite_where_fn_refs(
                 }
             }
         }
-        CoreExpr::Var(ref n) => {
-            if let Some((lifted, _, caps)) = renames.get(n) {
+        CoreExpr::Var(n) => {
+            if let Some((lifted, _, caps)) = renames.get(syms.resolve(n)) {
                 CoreExpr::Closure {
-                    func: lifted.clone(),
-                    captures: caps.iter().cloned().map(CoreExpr::Var).collect(),
+                    func: syms.intern(lifted),
+                    captures: caps.iter().map(|c| CoreExpr::Var(syms.intern(c))).collect(),
                 }
             } else {
-                CoreExpr::Var(n.clone())
+                CoreExpr::Var(n)
             }
         }
         other => other,
     })
 }
 
-fn replace_var_with_force(target: &str, expr: CoreExpr) -> CoreExpr {
+fn replace_var_with_force(target: SymId, expr: CoreExpr) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
-        CoreExpr::Var(ref n) if n == target => CoreExpr::Force(Box::new(CoreExpr::Var(n.clone()))),
+        CoreExpr::Var(n) if n == target => CoreExpr::Force(Box::new(CoreExpr::Var(n))),
         other => other,
     })
 }
@@ -1095,20 +1124,23 @@ fn wrap_single_pat(
             if v == scrut_var {
                 Ok(success)
             } else {
+                let name = ctx.intern(v);
+                let scrut = ctx.intern(scrut_var);
                 Ok(CoreExpr::Let {
-                    name: v.clone(),
-                    value: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                    name,
+                    value: Box::new(CoreExpr::Var(scrut)),
                     body: Box::new(success),
                     purity: Purity::TotalPure,
                 })
             }
         }
         Pat::Num(n) => {
+            let scrut = ctx.intern(scrut_var);
             if let Ok(val) = n.parse::<i64>() {
                 Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
-                        args: vec![CoreExpr::Var(scrut_var.to_owned()), CoreExpr::IntLit(val)],
+                        args: vec![CoreExpr::Var(scrut), CoreExpr::IntLit(val)],
                     }),
                     then_br: Box::new(success),
                     else_br: Box::new(fallback),
@@ -1117,10 +1149,7 @@ fn wrap_single_pat(
                 Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::StrEq,
-                        args: vec![
-                            CoreExpr::Var(scrut_var.to_owned()),
-                            CoreExpr::StrLit(n.clone()),
-                        ],
+                        args: vec![CoreExpr::Var(scrut), CoreExpr::StrLit(n.clone())],
                     }),
                     then_br: Box::new(success),
                     else_br: Box::new(fallback),
@@ -1128,37 +1157,36 @@ fn wrap_single_pat(
             }
         }
         Pat::Char(c) => {
+            let scrut = ctx.intern(scrut_var);
             let code = c.chars().next().map_or(0, |ch| ch as u32 as i64);
             Ok(CoreExpr::If {
                 cond: Box::new(CoreExpr::Prim {
                     op: PrimOp::Eq,
-                    args: vec![CoreExpr::Var(scrut_var.to_owned()), CoreExpr::IntLit(code)],
+                    args: vec![CoreExpr::Var(scrut), CoreExpr::IntLit(code)],
                 }),
                 then_br: Box::new(success),
                 else_br: Box::new(fallback),
             })
         }
-        Pat::Str(s) => Ok(CoreExpr::If {
-            cond: Box::new(CoreExpr::Prim {
-                op: PrimOp::StrEq,
-                args: vec![
-                    CoreExpr::Var(scrut_var.to_owned()),
-                    CoreExpr::StrLit(s.clone()),
-                ],
-            }),
-            then_br: Box::new(success),
-            else_br: Box::new(fallback),
-        }),
+        Pat::Str(s) => {
+            let scrut = ctx.intern(scrut_var);
+            Ok(CoreExpr::If {
+                cond: Box::new(CoreExpr::Prim {
+                    op: PrimOp::StrEq,
+                    args: vec![CoreExpr::Var(scrut), CoreExpr::StrLit(s.clone())],
+                }),
+                then_br: Box::new(success),
+                else_br: Box::new(fallback),
+            })
+        }
         Pat::Con { module, name, args } => {
             if name == "True" || name == "False" {
+                let scrut = ctx.intern(scrut_var);
                 let expected = name == "True";
                 return Ok(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
-                        args: vec![
-                            CoreExpr::Var(scrut_var.to_owned()),
-                            CoreExpr::BoolLit(expected),
-                        ],
+                        args: vec![CoreExpr::Var(scrut), CoreExpr::BoolLit(expected)],
                     }),
                     then_br: Box::new(success),
                     else_br: Box::new(fallback),
@@ -1175,12 +1203,12 @@ fn wrap_single_pat(
             for a in args {
                 match a {
                     Pat::Var(v) => {
-                        bindings.push(v.clone());
+                        bindings.push(ctx.intern(v));
                         nested.push((v.clone(), a.clone()));
                     }
                     _ => {
                         let tmp = ctx.fresh_name("pat");
-                        bindings.push(tmp.clone());
+                        bindings.push(ctx.intern(&tmp));
                         nested.push((tmp, a.clone()));
                     }
                 }
@@ -1191,11 +1219,13 @@ fn wrap_single_pat(
                     inner = wrap_single_pat(ctx, &v, &p, inner, fallback.clone())?;
                 }
             }
+            let scrut = ctx.intern(scrut_var);
+            let ctor_sym = ctx.intern(name);
             Ok(CoreExpr::Case {
-                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                scrutinee: Box::new(CoreExpr::Var(scrut)),
                 alts: vec![CoreAlt {
                     tag: info.tag,
-                    ctor_name: name.clone(),
+                    ctor_name: ctor_sym,
                     bindings,
                     body: inner,
                 }],
@@ -1207,12 +1237,16 @@ fn wrap_single_pat(
             let t_var = ctx.fresh_name("tl");
             let tail_body = wrap_single_pat(ctx, &t_var, t, success, fallback.clone())?;
             let body = wrap_single_pat(ctx, &h_var, h, tail_body, fallback.clone())?;
+            let scrut = ctx.intern(scrut_var);
+            let cons_sym = ctx.intern("Cons");
+            let h_sym = ctx.intern(&h_var);
+            let t_sym = ctx.intern(&t_var);
             Ok(CoreExpr::Case {
-                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                scrutinee: Box::new(CoreExpr::Var(scrut)),
                 alts: vec![CoreAlt {
                     tag: 1,
-                    ctor_name: "Cons".to_owned(),
-                    bindings: vec![h_var, t_var],
+                    ctor_name: cons_sym,
+                    bindings: vec![h_sym, t_sym],
                     body,
                 }],
                 default: Some(Box::new(fallback)),
@@ -1223,18 +1257,20 @@ fn wrap_single_pat(
             let mut pairs = Vec::with_capacity(elems.len());
             for _ in elems {
                 let v = ctx.fresh_name("tup");
-                bindings.push(v.clone());
+                bindings.push(ctx.intern(&v));
                 pairs.push(v);
             }
             let mut inner = success;
             for (v, p) in pairs.into_iter().zip(elems.iter()).rev() {
                 inner = wrap_single_pat(ctx, &v, p, inner, fallback.clone())?;
             }
+            let scrut = ctx.intern(scrut_var);
+            let tup_sym = ctx.intern(&format!("Tuple{}", elems.len()));
             Ok(CoreExpr::Case {
-                scrutinee: Box::new(CoreExpr::Var(scrut_var.to_owned())),
+                scrutinee: Box::new(CoreExpr::Var(scrut)),
                 alts: vec![CoreAlt {
                     tag: 0,
-                    ctor_name: format!("Tuple{}", elems.len()),
+                    ctor_name: tup_sym,
                     bindings,
                     body: inner,
                 }],
@@ -1263,12 +1299,12 @@ fn lower_expr(
         Expr::Var { module, name } => {
             let q = qname_str(module.as_deref(), name);
             if module.is_none() && scope.contains(name) {
-                return Ok(CoreExpr::Var(name.clone()));
+                return Ok(CoreExpr::Var(ctx.intern(name)));
             }
             if let Some(binfo) = ctx.builtins.get(&q).cloned() {
                 let wrapper = ctx.ensure_builtin_wrapper(&q, binfo.arity);
                 return Ok(CoreExpr::Closure {
-                    func: wrapper,
+                    func: ctx.intern(&wrapper),
                     captures: Vec::new(),
                 });
             }
@@ -1276,11 +1312,11 @@ fn lower_expr(
                 && arity > 0
             {
                 return Ok(CoreExpr::Closure {
-                    func: q,
+                    func: ctx.intern(&q),
                     captures: Vec::new(),
                 });
             }
-            Ok(CoreExpr::Var(q))
+            Ok(CoreExpr::Var(ctx.intern(&q)))
         }
         Expr::Con { module, name } => match name.as_str() {
             "True" if module.is_none() => Ok(CoreExpr::BoolLit(true)),
@@ -1292,7 +1328,7 @@ fn lower_expr(
                     .ok_or_else(|| LowerError::new(format!("unknown constructor '{name}'")))?;
                 Ok(CoreExpr::MakeCon {
                     tag: info.tag,
-                    ctor_name: name.clone(),
+                    ctor_name: ctx.intern(name),
                     fields: Vec::new(),
                 })
             }
@@ -1345,7 +1381,7 @@ fn lower_expr(
                 let t = lower_expr(ctx, right, scope, false)?;
                 return Ok(CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Cons".to_owned(),
+                    ctor_name: ctx.intern("Cons"),
                     fields: vec![h, t],
                 });
             }
@@ -1420,7 +1456,7 @@ fn lower_expr(
                         .ok_or_else(|| LowerError::new(format!("unknown constructor '{name}'")))?;
                     Ok(CoreExpr::MakeCon {
                         tag: info.tag,
-                        ctor_name: name.clone(),
+                        ctor_name: ctx.intern(name),
                         fields: lowered_args,
                     })
                 }
@@ -1428,7 +1464,7 @@ fn lower_expr(
                     let q = qname_str(module.as_deref(), name);
                     if module.is_none() && scope.contains(name) {
                         return Ok(CoreExpr::CallClosure {
-                            closure: Box::new(CoreExpr::Var(name.clone())),
+                            closure: Box::new(CoreExpr::Var(ctx.intern(name))),
                             args: lowered_args,
                             is_tail,
                         });
@@ -1443,20 +1479,21 @@ fn lower_expr(
                         if lowered_args.len() < binfo.arity {
                             let wrapper = ctx.ensure_builtin_wrapper(&q, binfo.arity);
                             return Ok(CoreExpr::Closure {
-                                func: wrapper,
+                                func: ctx.intern(&wrapper),
                                 captures: lowered_args,
                             });
                         }
                         return Ok(CoreExpr::BuiltinCall {
-                            name: q,
+                            name: ctx.intern(&q),
                             args: lowered_args,
                         });
                     }
                     if let Some(&arity) = ctx.func_arities.get(&q) {
-                        return Ok(build_saturated_call(q, lowered_args, arity, is_tail));
+                        let q_sym = ctx.intern(&q);
+                        return Ok(build_saturated_call(q_sym, lowered_args, arity, is_tail));
                     }
                     Ok(CoreExpr::App {
-                        func: q,
+                        func: ctx.intern(&q),
                         args: lowered_args,
                         is_tail,
                     })
@@ -1474,6 +1511,7 @@ fn lower_expr(
         Expr::Case { scrutinee, alts } => {
             let s_expr = lower_expr(ctx, scrutinee, scope, false)?;
             let s_var = ctx.fresh_name("scrut");
+            let s_sym = ctx.intern(&s_var);
 
             let all_simple = alts
                 .iter()
@@ -1499,8 +1537,8 @@ fn lower_expr(
                         }
                         Pat::Var(v) => {
                             fallback = Some(CoreExpr::Let {
-                                name: v.clone(),
-                                value: Box::new(CoreExpr::Var(s_var.clone())),
+                                name: ctx.intern(v),
+                                value: Box::new(CoreExpr::Var(s_sym)),
                                 body: Box::new(raw_alt_body),
                                 purity: Purity::TotalPure,
                             });
@@ -1512,14 +1550,20 @@ fn lower_expr(
                             let mut bindings = Vec::new();
                             for (idx, p) in args.iter().enumerate() {
                                 match p {
-                                    Pat::Var(v) => bindings.push(v.clone()),
-                                    Pat::Wild => bindings.push(ctx.fresh_name("wild")),
-                                    _ => bindings.push(ctx.fresh_name(&format!("f{idx}"))),
+                                    Pat::Var(v) => bindings.push(ctx.intern(v)),
+                                    Pat::Wild => {
+                                        let w = ctx.fresh_name("wild");
+                                        bindings.push(ctx.intern(&w));
+                                    }
+                                    _ => {
+                                        let f = ctx.fresh_name(&format!("f{idx}"));
+                                        bindings.push(ctx.intern(&f));
+                                    }
                                 }
                             }
                             case_alts.push(CoreAlt {
                                 tag: info.tag,
-                                ctor_name: name.clone(),
+                                ctor_name: ctx.intern(name),
                                 bindings,
                                 body: raw_alt_body,
                             });
@@ -1529,17 +1573,17 @@ fn lower_expr(
                 }
                 if case_alts.is_empty() {
                     return Ok(CoreExpr::Let {
-                        name: s_var,
+                        name: s_sym,
                         value: Box::new(s_expr),
                         body: Box::new(fallback.unwrap_or(CoreExpr::IntLit(0))),
                         purity: Purity::TotalPure,
                     });
                 }
                 return Ok(CoreExpr::Let {
-                    name: s_var.clone(),
+                    name: s_sym,
                     value: Box::new(s_expr),
                     body: Box::new(CoreExpr::Case {
-                        scrutinee: Box::new(CoreExpr::Var(s_var)),
+                        scrutinee: Box::new(CoreExpr::Var(s_sym)),
                         alts: case_alts,
                         default: fallback.map(Box::new),
                     }),
@@ -1553,8 +1597,9 @@ fn lower_expr(
                 collect_pat_vars(&alt.pat, &mut alt_scope);
                 if idx > 0 || matches!(alt.rhs, Rhs::Guarded(_)) {
                     let fail_j = ctx.fresh_name("case_fail");
+                    let fail_sym = ctx.intern(&fail_j);
                     let fail_expr = CoreExpr::Jump {
-                        name: fail_j.clone(),
+                        name: fail_sym,
                         args: Vec::new(),
                     };
                     let alt_body = lower_rhs_with_wheres(
@@ -1567,7 +1612,7 @@ fn lower_expr(
                     )?;
                     let matched = wrap_single_pat(ctx, &s_var, &alt.pat, alt_body, fail_expr)?;
                     acc = CoreExpr::Join {
-                        name: fail_j,
+                        name: fail_sym,
                         params: Vec::new(),
                         body: Box::new(acc),
                         cont: Box::new(matched),
@@ -1585,22 +1630,24 @@ fn lower_expr(
                 }
             }
             Ok(CoreExpr::Let {
-                name: s_var,
+                name: s_sym,
                 value: Box::new(s_expr),
                 body: Box::new(acc),
                 purity: Purity::TotalPure,
             })
         }
         Expr::List(elems) => {
+            let nil_sym = ctx.intern("Nil");
+            let cons_sym = ctx.intern("Cons");
             let mut acc = CoreExpr::MakeCon {
                 tag: 0,
-                ctor_name: "Nil".to_owned(),
+                ctor_name: nil_sym,
                 fields: Vec::new(),
             };
             for e in elems.iter().rev() {
                 acc = CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Cons".to_owned(),
+                    ctor_name: cons_sym,
                     fields: vec![lower_expr(ctx, e, scope, false)?, acc],
                 };
             }
@@ -1613,7 +1660,7 @@ fn lower_expr(
             }
             Ok(CoreExpr::MakeCon {
                 tag: 0,
-                ctor_name: format!("Tuple{}", elems.len()),
+                ctor_name: ctx.intern(&format!("Tuple{}", elems.len())),
                 fields,
             })
         }
@@ -1635,7 +1682,7 @@ fn lower_expr(
             }
             Ok(CoreExpr::MakeCon {
                 tag: info.tag,
-                ctor_name: name.clone(),
+                ctor_name: ctx.intern(name),
                 fields: ordered,
             })
         }
@@ -1645,8 +1692,8 @@ fn lower_expr(
                 lowered.push(lower_expr(ctx, a, scope, false)?);
             }
             Ok(CoreExpr::Perform {
-                eff: eff.clone(),
-                op: op.clone(),
+                eff: eff.as_deref().map(|e| ctx.intern(e)),
+                op: ctx.intern(op),
                 args: lowered,
             })
         }
@@ -1665,8 +1712,11 @@ fn lower_expr(
                     let mut rscope = scope.clone();
                     collect_pat_vars(&r.pat, &mut rscope);
                     let v = match &r.pat {
-                        Pat::Var(n) => n.clone(),
-                        _ => ctx.fresh_name("ret"),
+                        Pat::Var(n) => ctx.intern(n),
+                        _ => {
+                            let tmp = ctx.fresh_name("ret");
+                            ctx.intern(&tmp)
+                        }
                     };
                     Some((v, Box::new(lower_expr(ctx, &r.body, &rscope, is_tail)?)))
                 }
@@ -1706,19 +1756,19 @@ fn lower_handler(
         match p {
             Pat::Var(v) => {
                 hscope.insert(v.clone());
-                params.push(v.clone());
+                params.push(ctx.intern(v));
             }
             _ => {
                 let tmp = ctx.fresh_name("hp");
                 hscope.insert(tmp.clone());
-                params.push(tmp);
+                params.push(ctx.intern(&tmp));
             }
         }
     }
     let body = lower_expr(ctx, &h.body, &hscope, false)?;
     let kind = classify_handler_body(&body);
     Ok(CoreHandler {
-        op: h.op.clone(),
+        op: ctx.intern(&h.op),
         params,
         kind,
         body,

@@ -190,13 +190,13 @@ fn adr0006_i1_data_ctor_field_types_and_type_alias_fallback() {
     };
 
     let (core, _) = elaborate_and_optimize(&module, true).expect("elaborate");
-    assert!(core.ctors["INil"].field_types.is_empty());
+    assert!(core.ctor_by_name("INil").unwrap().field_types.is_empty());
     assert_eq!(
-        core.ctors["ICons"].field_types,
+        core.ctor_by_name("ICons").unwrap().field_types,
         vec![ValType::Scalar, ValType::HeapPtr]
     );
     assert_eq!(
-        core.ctors["MkMixed"].field_types,
+        core.ctor_by_name("MkMixed").unwrap().field_types,
         vec![
             ValType::Scalar,   // MyInt -> Int
             ValType::Scalar,   // Bool

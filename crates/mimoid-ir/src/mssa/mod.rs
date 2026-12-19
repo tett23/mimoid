@@ -120,6 +120,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     } else {
         core
     };
+    let ctor_map = core.ctor_map_named();
     let mut env = SsaFuncEnv::with_capacity(core.funcs.len());
     let mut existing_fn_names = SymTable::with_capacity(core.funcs.len());
     for f in &core.funcs {
@@ -140,9 +141,10 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
             || {
                 lower_func(
                     func,
+                    &core.syms,
                     &[],
                     &[],
-                    &core.ctors,
+                    &ctor_map,
                     &core.host_effects,
                     &env,
                     &exc_analysis,
@@ -181,9 +183,10 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
             || {
                 lower_func(
                     &lifted.func,
+                    &core.syms,
                     &lifted.captures,
                     &lifted.cap_exc_facts,
-                    &core.ctors,
+                    &ctor_map,
                     &core.host_effects,
                     &env,
                     &exc_analysis,
@@ -214,7 +217,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     }
     let mut program = SsaProgram {
         funcs: ssa_funcs,
-        ctors: core.ctors.clone(),
+        ctors: ctor_map,
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };

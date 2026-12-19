@@ -145,42 +145,48 @@ fn adr0149_i1_hlir_llir_boundary_and_phase_order() {
 
     // End-to-end Core -> SSA must run closed ctor analysis once and record local_allocs
     // via analyze_local_allocs only once.
-    let core = CoreProgram {
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-        funcs: vec![simple_func(
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let (x, pair, pair_c, a, b) = (
+        syms.intern("x"),
+        syms.intern("pair"),
+        syms.intern("Pair"),
+        syms.intern("a"),
+        syms.intern("b"),
+    );
+    let core = CoreProgram::from_parts(
+        syms,
+        vec![simple_func(
             "main",
             true,
             vec!["x".to_owned()],
             vec![ValType::Scalar],
             ValType::Scalar,
             CoreExpr::Let {
-                name: "pair".to_owned(),
+                name: pair,
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::MakeCon {
-                    ctor_name: "Pair".to_owned(),
+                    ctor_name: pair_c,
                     tag: 50,
-                    fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(3)],
+                    fields: vec![CoreExpr::Var(x), CoreExpr::IntLit(3)],
                 }),
                 body: Box::new(CoreExpr::Case {
-                    scrutinee: Box::new(CoreExpr::Var("pair".to_owned())),
+                    scrutinee: Box::new(CoreExpr::Var(pair)),
                     alts: vec![CoreAlt {
                         tag: 50,
-                        ctor_name: "Pair".to_owned(),
-                        bindings: vec!["a".to_owned(), "b".to_owned()],
+                        ctor_name: pair_c,
+                        bindings: vec![a, b],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![
-                                CoreExpr::Var("a".to_owned()),
-                                CoreExpr::Var("b".to_owned()),
-                            ],
+                            args: vec![CoreExpr::Var(a), CoreExpr::Var(b)],
                         },
                     }],
                     default: None,
                 }),
             },
         )],
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
     let mut stats = OptimizationStats::default();
     let ssa =
         lower_to_ssa_profiled_with_worklist_and_simd(&core, true, &mut stats, None, true, None)
@@ -319,10 +325,16 @@ fn adr0149_i2_single_closed_ctor_analysis_and_alloc_ctor_fields_seed() {
 
 #[test]
 fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
-    let core = CoreProgram {
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let (n, acc, true_c, scalar_loop) = (
+        syms.intern("n"),
+        syms.intern("acc"),
+        syms.intern("True"),
+        syms.intern("scalar_loop"),
+    );
+    let core = CoreProgram::from_parts(
+        syms,
+        vec![
             simple_func(
                 "mk_heap_thunk",
                 false,
@@ -340,27 +352,24 @@ fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
                 CoreExpr::Case {
                     scrutinee: Box::new(CoreExpr::Prim {
                         op: PrimOp::Le,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                        args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
                     }),
                     alts: vec![CoreAlt {
                         tag: 1,
-                        ctor_name: "True".to_owned(),
+                        ctor_name: true_c,
                         bindings: vec![],
-                        body: CoreExpr::Var("acc".to_owned()),
+                        body: CoreExpr::Var(acc),
                     }],
                     default: Some(Box::new(CoreExpr::App {
-                        func: "scalar_loop".to_owned(),
+                        func: scalar_loop,
                         args: vec![
                             CoreExpr::Prim {
                                 op: PrimOp::Sub,
-                                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                                args: vec![CoreExpr::Var(n), CoreExpr::IntLit(1)],
                             },
                             CoreExpr::Prim {
                                 op: PrimOp::Add,
-                                args: vec![
-                                    CoreExpr::Var("acc".to_owned()),
-                                    CoreExpr::Var("n".to_owned()),
-                                ],
+                                args: vec![CoreExpr::Var(acc), CoreExpr::Var(n)],
                             },
                         ],
                         is_tail: true,
@@ -374,13 +383,15 @@ fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
                 vec![ValType::Scalar],
                 ValType::Scalar,
                 CoreExpr::App {
-                    func: "scalar_loop".to_owned(),
-                    args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                    func: scalar_loop,
+                    args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
                     is_tail: true,
                 },
             ),
         ],
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");

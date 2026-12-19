@@ -84,6 +84,15 @@ impl SymTable {
         self.names.is_empty()
     }
 
+    /// Iterates `(SymId, &str)` pairs in allocation order.
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = (SymId, &str)> {
+        self.names
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (SymId(i as u32), s.as_str()))
+    }
+
     /// Clears all interned symbols while retaining allocated backing buffers.
     pub fn clear(&mut self) {
         self.names.clear();
@@ -394,6 +403,115 @@ impl<V> SymMap<V> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
+    }
+}
+
+/// Dense [`SymId`]-indexed side table providing O(1) array lookups without hashing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SymIdMap<V> {
+    slots: Vec<Option<V>>,
+}
+
+impl<V> Default for SymIdMap<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> SymIdMap<V> {
+    /// Creates an empty map without initial allocation.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { slots: Vec::new() }
+    }
+
+    /// Creates a map pre-allocated for at least `cap` symbol indices.
+    #[must_use]
+    pub fn with_capacity(cap: usize) -> Self {
+        Self {
+            slots: Vec::with_capacity(cap),
+        }
+    }
+
+    /// Inserts or replaces the value stored at `id`, returning the previous value.
+    pub fn insert(&mut self, id: SymId, val: V) -> Option<V> {
+        let idx = id.as_usize();
+        if idx >= self.slots.len() {
+            self.slots.resize_with(idx + 1, || None);
+        }
+        self.slots[idx].replace(val)
+    }
+
+    /// Returns a reference to the value stored at `id`.
+    #[inline]
+    #[must_use]
+    pub fn get(&self, id: SymId) -> Option<&V> {
+        self.slots.get(id.as_usize()).and_then(Option::as_ref)
+    }
+
+    /// Returns a mutable reference to the value stored at `id`.
+    #[inline]
+    pub fn get_mut(&mut self, id: SymId) -> Option<&mut V> {
+        self.slots.get_mut(id.as_usize()).and_then(Option::as_mut)
+    }
+
+    /// Removes and returns the value stored at `id`.
+    pub fn remove(&mut self, id: SymId) -> Option<V> {
+        self.slots.get_mut(id.as_usize()).and_then(Option::take)
+    }
+
+    /// Returns `true` if `id` has a value stored.
+    #[inline]
+    #[must_use]
+    pub fn contains_key(&self, id: SymId) -> bool {
+        self.get(id).is_some()
+    }
+
+    /// Clears all stored values while retaining allocated backing storage.
+    pub fn clear(&mut self) {
+        self.slots.clear();
+    }
+
+    /// Returns the number of populated entries.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.slots.iter().filter(|s| s.is_some()).count()
+    }
+
+    /// Returns `true` if no entries are populated.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.slots.iter().all(Option::is_none)
+    }
+
+    /// Iterates `(SymId, &V)` over all populated entries in ascending `SymId` order.
+    pub fn iter(&self) -> impl Iterator<Item = (SymId, &V)> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.as_ref().map(|val| (SymId(i as u32), val)))
+    }
+
+    /// Iterates `&V` over all populated entries.
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.slots.iter().filter_map(Option::as_ref)
+    }
+
+    /// Iterates `SymId` over all populated entries.
+    pub fn keys(&self) -> impl Iterator<Item = SymId> {
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.is_some().then_some(SymId(i as u32)))
+    }
+}
+
+impl<V> std::ops::Index<SymId> for SymIdMap<V> {
+    type Output = V;
+
+    #[inline]
+    fn index(&self, id: SymId) -> &Self::Output {
+        self.get(id).expect("no entry found for SymId")
     }
 }
 

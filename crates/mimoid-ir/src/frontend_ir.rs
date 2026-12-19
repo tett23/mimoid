@@ -3,6 +3,7 @@ use crate::mcore::{
     CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, collect_free_vars,
     infer_expr_purity,
 };
+use crate::sym::SymId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub use crate::builtins::BuiltinKind;
@@ -789,7 +790,7 @@ pub fn wrap_strict_to_lazy_call(
 
 /// Wraps a non-atomic `CoreExpr` in a `CoreExpr::LetThunk` boundary using `cycle_mode`.
 pub fn core_wrap_thunk_boundary(
-    thunk_name: impl Into<String>,
+    thunk_name: SymId,
     cycle_mode: CycleMode,
     expr: CoreExpr,
 ) -> CoreExpr {
@@ -808,12 +809,11 @@ pub fn core_wrap_thunk_boundary(
     ) {
         return expr;
     }
-    let name = thunk_name.into();
     CoreExpr::LetThunk {
-        name: name.clone(),
+        name: thunk_name,
         cycle_mode,
         value: Box::new(expr),
-        body: Box::new(CoreExpr::Var(name)),
+        body: Box::new(CoreExpr::Var(thunk_name)),
     }
 }
 
@@ -838,9 +838,11 @@ pub fn core_force_boundary(expr: CoreExpr) -> CoreExpr {
     CoreExpr::Force(Box::new(expr))
 }
 
-pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
+use crate::sym::{SymIdMap, SymTable};
+
+pub fn core_expr_to_frontend(expr: &CoreExpr, syms: &SymTable) -> FrontendExpr {
     match expr {
-        CoreExpr::Var(v) => FrontendExpr::Var(v.clone()),
+        CoreExpr::Var(v) => FrontendExpr::Var(syms.resolve(*v).to_owned()),
         CoreExpr::IntLit(n) => FrontendExpr::IntLit(*n),
         CoreExpr::BoolLit(b) => FrontendExpr::BoolLit(*b),
         CoreExpr::StrLit(s) => FrontendExpr::StrLit(s.clone()),
@@ -861,9 +863,9 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             body,
             purity,
         } => FrontendExpr::Let {
-            name: name.clone(),
-            value: Box::new(core_expr_to_frontend(value)),
-            body: Box::new(core_expr_to_frontend(body)),
+            name: syms.resolve(*name).to_owned(),
+            value: Box::new(core_expr_to_frontend(value, syms)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
             purity: Some(*purity),
         },
         CoreExpr::LetThunk {
@@ -872,41 +874,47 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             value,
             body,
         } => FrontendExpr::LetThunk {
-            name: name.clone(),
+            name: syms.resolve(*name).to_owned(),
             cycle_mode: *cycle_mode,
-            value: Box::new(core_expr_to_frontend(value)),
-            body: Box::new(core_expr_to_frontend(body)),
+            value: Box::new(core_expr_to_frontend(value, syms)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
         },
         CoreExpr::LetRec { bindings, body } => FrontendExpr::LetRec {
             bindings: bindings
                 .iter()
                 .map(|b| FrontendRecBinding {
-                    name: b.name.clone(),
+                    name: syms.resolve(b.name).to_owned(),
                     cycle_mode: b.cycle_mode,
-                    value: Box::new(core_expr_to_frontend(&b.value)),
+                    value: Box::new(core_expr_to_frontend(&b.value, syms)),
                 })
                 .collect(),
-            body: Box::new(core_expr_to_frontend(body)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
         },
-        CoreExpr::Force(e) => FrontendExpr::Force(Box::new(core_expr_to_frontend(e))),
+        CoreExpr::Force(e) => FrontendExpr::Force(Box::new(core_expr_to_frontend(e, syms))),
         CoreExpr::Join {
             name,
             params,
             body,
             cont,
         } => FrontendExpr::Join {
-            name: name.clone(),
-            params: params.clone(),
-            body: Box::new(core_expr_to_frontend(body)),
-            cont: Box::new(core_expr_to_frontend(cont)),
+            name: syms.resolve(*name).to_owned(),
+            params: params.iter().map(|p| syms.resolve(*p).to_owned()).collect(),
+            body: Box::new(core_expr_to_frontend(body, syms)),
+            cont: Box::new(core_expr_to_frontend(cont, syms)),
         },
         CoreExpr::Jump { name, args } => FrontendExpr::Jump {
-            name: name.clone(),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            name: syms.resolve(*name).to_owned(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::Prim { op, args } => FrontendExpr::Prim {
             op: *op,
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::MakeCon {
             tag,
@@ -914,132 +922,166 @@ pub fn core_expr_to_frontend(expr: &CoreExpr) -> FrontendExpr {
             fields,
         } => FrontendExpr::MakeCon {
             tag: *tag,
-            ctor_name: ctor_name.clone(),
-            fields: fields.iter().map(core_expr_to_frontend).collect(),
+            ctor_name: syms.resolve(*ctor_name).to_owned(),
+            fields: fields
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => FrontendExpr::Case {
-            scrutinee: Box::new(core_expr_to_frontend(scrutinee)),
+            scrutinee: Box::new(core_expr_to_frontend(scrutinee, syms)),
             alts: alts
                 .iter()
                 .map(|a| FrontendAlt {
                     tag: a.tag,
-                    ctor_name: a.ctor_name.clone(),
-                    bindings: a.bindings.clone(),
-                    body: core_expr_to_frontend(&a.body),
+                    ctor_name: syms.resolve(a.ctor_name).to_owned(),
+                    bindings: a
+                        .bindings
+                        .iter()
+                        .map(|b| syms.resolve(*b).to_owned())
+                        .collect(),
+                    body: core_expr_to_frontend(&a.body, syms),
                 })
                 .collect(),
-            default: default.as_ref().map(|d| Box::new(core_expr_to_frontend(d))),
+            default: default
+                .as_ref()
+                .map(|d| Box::new(core_expr_to_frontend(d, syms))),
         },
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => FrontendExpr::If {
-            cond: Box::new(core_expr_to_frontend(cond)),
-            then_br: Box::new(core_expr_to_frontend(then_br)),
-            else_br: Box::new(core_expr_to_frontend(else_br)),
+            cond: Box::new(core_expr_to_frontend(cond, syms)),
+            then_br: Box::new(core_expr_to_frontend(then_br, syms)),
+            else_br: Box::new(core_expr_to_frontend(else_br, syms)),
         },
         CoreExpr::App {
             func,
             args,
             is_tail,
         } => FrontendExpr::App {
-            func: func.clone(),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            func: syms.resolve(*func).to_owned(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
             is_tail: *is_tail,
         },
         CoreExpr::BuiltinCall { name, args } => FrontendExpr::BuiltinCall {
-            name: name.clone(),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            name: syms.resolve(*name).to_owned(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::Closure { func, captures } => FrontendExpr::Closure {
-            func: func.clone(),
-            captures: captures.iter().map(core_expr_to_frontend).collect(),
+            func: syms.resolve(*func).to_owned(),
+            captures: captures
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::CallClosure {
             closure,
             args,
             is_tail,
         } => FrontendExpr::CallClosure {
-            closure: Box::new(core_expr_to_frontend(closure)),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            closure: Box::new(core_expr_to_frontend(closure, syms)),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
             is_tail: *is_tail,
         },
         CoreExpr::HostCall { eff, op, args } => FrontendExpr::HostCall {
-            eff: eff.clone(),
-            op: op.clone(),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            eff: eff.map(|e| syms.resolve(e).to_owned()),
+            op: syms.resolve(*op).to_owned(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::Perform { eff, op, args } => FrontendExpr::Perform {
-            eff: eff.clone(),
-            op: op.clone(),
-            args: args.iter().map(core_expr_to_frontend).collect(),
+            eff: eff.map(|e| syms.resolve(e).to_owned()),
+            op: syms.resolve(*op).to_owned(),
+            args: args
+                .iter()
+                .map(|a| core_expr_to_frontend(a, syms))
+                .collect(),
         },
         CoreExpr::Handle {
             body,
             handlers,
             ret,
         } => FrontendExpr::Handle {
-            body: Box::new(core_expr_to_frontend(body)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
             handlers: handlers
                 .iter()
                 .map(|h| FrontendHandler {
-                    op: h.op.clone(),
-                    params: h.params.clone(),
+                    op: syms.resolve(h.op).to_owned(),
+                    params: h
+                        .params
+                        .iter()
+                        .map(|p| syms.resolve(*p).to_owned())
+                        .collect(),
                     kind: h.kind,
-                    body: core_expr_to_frontend(&h.body),
+                    body: core_expr_to_frontend(&h.body, syms),
                 })
                 .collect(),
-            ret: ret
-                .as_ref()
-                .map(|(v, b)| (v.clone(), Box::new(core_expr_to_frontend(b)))),
+            ret: ret.as_ref().map(|(v, b)| {
+                (
+                    syms.resolve(*v).to_owned(),
+                    Box::new(core_expr_to_frontend(b, syms)),
+                )
+            }),
         },
-        CoreExpr::Resume(e) => FrontendExpr::Resume(Box::new(core_expr_to_frontend(e))),
+        CoreExpr::Resume(e) => FrontendExpr::Resume(Box::new(core_expr_to_frontend(e, syms))),
         CoreExpr::Assume { pred, body } => FrontendExpr::Assume {
             pred: pred.clone(),
-            body: Box::new(core_expr_to_frontend(body)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
         },
         CoreExpr::While { cond, body } => FrontendExpr::While {
-            cond: Box::new(core_expr_to_frontend(cond)),
-            body: Box::new(core_expr_to_frontend(body)),
+            cond: Box::new(core_expr_to_frontend(cond, syms)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
         },
-        CoreExpr::Throw(e) => FrontendExpr::Throw(Box::new(core_expr_to_frontend(e))),
+        CoreExpr::Throw(e) => FrontendExpr::Throw(Box::new(core_expr_to_frontend(e, syms))),
         CoreExpr::TryCatch {
             body,
             catch_var,
             handler,
         } => FrontendExpr::TryCatch {
-            body: Box::new(core_expr_to_frontend(body)),
-            catch_var: catch_var.clone(),
-            handler: Box::new(core_expr_to_frontend(handler)),
+            body: Box::new(core_expr_to_frontend(body, syms)),
+            catch_var: syms.resolve(*catch_var).to_owned(),
+            handler: Box::new(core_expr_to_frontend(handler, syms)),
         },
         CoreExpr::RecordMake { fields } => FrontendExpr::RecordMake {
             fields: fields
                 .iter()
-                .map(|(l, v)| (l.clone(), core_expr_to_frontend(v)))
+                .map(|(l, v)| (syms.resolve(*l).to_owned(), core_expr_to_frontend(v, syms)))
                 .collect(),
         },
         CoreExpr::RecordGet { record, label } => FrontendExpr::RecordGet {
-            record: Box::new(core_expr_to_frontend(record)),
-            label: label.clone(),
+            record: Box::new(core_expr_to_frontend(record, syms)),
+            label: syms.resolve(*label).to_owned(),
         },
         CoreExpr::RecordSet {
             record,
             label,
             value,
         } => FrontendExpr::RecordSet {
-            record: Box::new(core_expr_to_frontend(record)),
-            label: label.clone(),
-            value: Box::new(core_expr_to_frontend(value)),
+            record: Box::new(core_expr_to_frontend(record, syms)),
+            label: syms.resolve(*label).to_owned(),
+            value: Box::new(core_expr_to_frontend(value, syms)),
         },
     }
 }
 
-pub fn core_func_to_frontend(func: &CoreFunc) -> FrontendFunc {
+pub fn core_func_to_frontend(func: &CoreFunc, syms: &SymTable) -> FrontendFunc {
     FrontendFunc {
         name: func.name.clone(),
         is_pub: func.is_pub,
@@ -1051,16 +1093,17 @@ pub fn core_func_to_frontend(func: &CoreFunc) -> FrontendFunc {
         unique_params: func.unique_params.clone(),
         assumes: func.assumes.clone(),
         inline_hint: func.inline_hint,
-        body: core_expr_to_frontend(&func.body),
+        body: core_expr_to_frontend(&func.body, syms),
     }
 }
 
 pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, LowerError> {
     module.validate().map_err(LowerError::new)?;
 
-    let mut ctors = default_ctors();
+    let mut syms = SymTable::with_capacity(module.funcs.len() * 4 + module.ctors.len() + 32);
+    let mut raw_ctors = default_ctors();
     for c in &module.ctors {
-        ctors.insert(
+        raw_ctors.insert(
             c.name.clone(),
             CtorInfo {
                 tag: c.tag,
@@ -1069,6 +1112,11 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
                 field_types: c.field_types.clone(),
             },
         );
+    }
+    let mut ctors = SymIdMap::with_capacity(raw_ctors.len());
+    for (name, info) in raw_ctors {
+        let id = syms.intern_owned(name);
+        ctors.insert(id, info);
     }
 
     let mut builtins = default_builtins();
@@ -1105,10 +1153,11 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
     };
 
     let mut funcs = Vec::with_capacity(module.funcs.len());
+    let mut func_by_sym = SymIdMap::with_capacity(module.funcs.len());
     for f in &module.funcs {
-        let body = lower_frontend_expr(&f.body, &builtins)?;
+        let body = lower_frontend_expr(&f.body, &builtins, &mut syms)?;
         let body = if legacy_ctx.has_any_host_effect() {
-            normalize_legacy_performs(body, &legacy_ctx)
+            normalize_legacy_performs(body, &legacy_ctx, &syms)
         } else {
             body
         };
@@ -1117,7 +1166,8 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
             collect_free_vars(&body, &mut fv);
             for &idx in &f.erased_params {
                 if let Some(param_name) = f.params.get(idx)
-                    && fv.contains(param_name)
+                    && let Some(param_id) = syms.get(param_name)
+                    && fv.contains(&param_id)
                 {
                     return Err(LowerError::new(format!(
                         "func '{}' erased parameter '{}' (index {}) is referenced in body",
@@ -1127,6 +1177,8 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
             }
         }
         let purity = infer_expr_purity(&body);
+        let func_id = syms.intern(&f.name);
+        func_by_sym.insert(func_id, funcs.len());
         funcs.push(CoreFunc {
             name: f.name.clone(),
             is_pub: f.is_pub,
@@ -1144,7 +1196,9 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
     }
 
     Ok(CoreProgram {
+        syms,
         funcs,
+        func_by_sym,
         ctors,
         host_effects,
     })
@@ -1283,10 +1337,14 @@ fn collect_module_handled_ops(module: &FrontendCoreModule) -> (bool, BTreeSet<St
     (has_handle, ops)
 }
 
-fn normalize_legacy_performs(expr: CoreExpr, ctx: &LegacyHostCallCtx<'_>) -> CoreExpr {
+fn normalize_legacy_performs(
+    expr: CoreExpr,
+    ctx: &LegacyHostCallCtx<'_>,
+    syms: &SymTable,
+) -> CoreExpr {
     crate::mcore::rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::Perform { eff, op, args }
-            if ctx.should_normalize_perform(eff.as_deref(), &op) =>
+            if ctx.should_normalize_perform(eff.map(|s| syms.resolve(s)), syms.resolve(op)) =>
         {
             CoreExpr::HostCall { eff, op, args }
         }
@@ -1297,9 +1355,10 @@ fn normalize_legacy_performs(expr: CoreExpr, ctx: &LegacyHostCallCtx<'_>) -> Cor
 fn lower_frontend_expr(
     expr: &FrontendExpr,
     builtins: &BTreeMap<String, BuiltinFnInfo>,
+    syms: &mut SymTable,
 ) -> Result<CoreExpr, LowerError> {
     match expr {
-        FrontendExpr::Var(v) => Ok(CoreExpr::Var(v.clone())),
+        FrontendExpr::Var(v) => Ok(CoreExpr::Var(syms.intern(v))),
         FrontendExpr::IntLit(n) => Ok(CoreExpr::IntLit(*n)),
         FrontendExpr::BoolLit(b) => Ok(CoreExpr::BoolLit(*b)),
         FrontendExpr::StrLit(s) => Ok(CoreExpr::StrLit(s.clone())),
@@ -1320,11 +1379,11 @@ fn lower_frontend_expr(
             body,
             purity,
         } => {
-            let v = lower_frontend_expr(value, builtins)?;
-            let b = lower_frontend_expr(body, builtins)?;
+            let v = lower_frontend_expr(value, builtins, syms)?;
+            let b = lower_frontend_expr(body, builtins, syms)?;
             let p = purity.unwrap_or_else(|| infer_expr_purity(&v));
             Ok(CoreExpr::Let {
-                name: name.clone(),
+                name: syms.intern(name),
                 value: Box::new(v),
                 body: Box::new(b),
                 purity: p,
@@ -1336,10 +1395,10 @@ fn lower_frontend_expr(
             value,
             body,
         } => Ok(CoreExpr::LetThunk {
-            name: name.clone(),
+            name: syms.intern(name),
             cycle_mode: *cycle_mode,
-            value: Box::new(lower_frontend_expr(value, builtins)?),
-            body: Box::new(lower_frontend_expr(body, builtins)?),
+            value: Box::new(lower_frontend_expr(value, builtins, syms)?),
+            body: Box::new(lower_frontend_expr(body, builtins, syms)?),
         }),
         FrontendExpr::LetRec { bindings, body } => {
             let mut seen = BTreeSet::new();
@@ -1348,42 +1407,45 @@ fn lower_frontend_expr(
                 if b.name.is_empty() {
                     return Err(LowerError::new("empty binding name in LetRec"));
                 }
-                if !seen.insert(b.name.clone()) {
+                let name_id = syms.intern(&b.name);
+                if !seen.insert(name_id) {
                     return Err(LowerError::new(format!(
                         "duplicate binding '{}' in LetRec",
                         b.name
                     )));
                 }
                 core_bindings.push(crate::mcore::CoreRecBinding {
-                    name: b.name.clone(),
+                    name: name_id,
                     cycle_mode: b.cycle_mode,
-                    value: lower_frontend_expr(&b.value, builtins)?,
+                    value: lower_frontend_expr(&b.value, builtins, syms)?,
                 });
             }
             Ok(CoreExpr::LetRec {
                 bindings: core_bindings,
-                body: Box::new(lower_frontend_expr(body, builtins)?),
+                body: Box::new(lower_frontend_expr(body, builtins, syms)?),
             })
         }
-        FrontendExpr::Force(e) => Ok(CoreExpr::Force(Box::new(lower_frontend_expr(e, builtins)?))),
+        FrontendExpr::Force(e) => Ok(CoreExpr::Force(Box::new(lower_frontend_expr(
+            e, builtins, syms,
+        )?))),
         FrontendExpr::Join {
             name,
             params,
             body,
             cont,
         } => Ok(CoreExpr::Join {
-            name: name.clone(),
-            params: params.clone(),
-            body: Box::new(lower_frontend_expr(body, builtins)?),
-            cont: Box::new(lower_frontend_expr(cont, builtins)?),
+            name: syms.intern(name),
+            params: params.iter().map(|p| syms.intern(p)).collect(),
+            body: Box::new(lower_frontend_expr(body, builtins, syms)?),
+            cont: Box::new(lower_frontend_expr(cont, builtins, syms)?),
         }),
         FrontendExpr::Jump { name, args } => Ok(CoreExpr::Jump {
-            name: name.clone(),
-            args: lower_frontend_exprs(args, builtins)?,
+            name: syms.intern(name),
+            args: lower_frontend_exprs(args, builtins, syms)?,
         }),
         FrontendExpr::Prim { op, args } => Ok(CoreExpr::Prim {
             op: *op,
-            args: lower_frontend_exprs(args, builtins)?,
+            args: lower_frontend_exprs(args, builtins, syms)?,
         }),
         FrontendExpr::MakeCon {
             tag,
@@ -1391,8 +1453,8 @@ fn lower_frontend_expr(
             fields,
         } => Ok(CoreExpr::MakeCon {
             tag: *tag,
-            ctor_name: ctor_name.clone(),
-            fields: lower_frontend_exprs(fields, builtins)?,
+            ctor_name: syms.intern(ctor_name),
+            fields: lower_frontend_exprs(fields, builtins, syms)?,
         }),
         FrontendExpr::Case {
             scrutinee,
@@ -1403,17 +1465,17 @@ fn lower_frontend_expr(
             for a in alts {
                 out_alts.push(CoreAlt {
                     tag: a.tag,
-                    ctor_name: a.ctor_name.clone(),
-                    bindings: a.bindings.clone(),
-                    body: lower_frontend_expr(&a.body, builtins)?,
+                    ctor_name: syms.intern(&a.ctor_name),
+                    bindings: a.bindings.iter().map(|b| syms.intern(b)).collect(),
+                    body: lower_frontend_expr(&a.body, builtins, syms)?,
                 });
             }
             let out_def = match default {
-                Some(d) => Some(Box::new(lower_frontend_expr(d, builtins)?)),
+                Some(d) => Some(Box::new(lower_frontend_expr(d, builtins, syms)?)),
                 None => None,
             };
             Ok(CoreExpr::Case {
-                scrutinee: Box::new(lower_frontend_expr(scrutinee, builtins)?),
+                scrutinee: Box::new(lower_frontend_expr(scrutinee, builtins, syms)?),
                 alts: out_alts,
                 default: out_def,
             })
@@ -1423,21 +1485,21 @@ fn lower_frontend_expr(
             then_br,
             else_br,
         } => Ok(CoreExpr::If {
-            cond: Box::new(lower_frontend_expr(cond, builtins)?),
-            then_br: Box::new(lower_frontend_expr(then_br, builtins)?),
-            else_br: Box::new(lower_frontend_expr(else_br, builtins)?),
+            cond: Box::new(lower_frontend_expr(cond, builtins, syms)?),
+            then_br: Box::new(lower_frontend_expr(then_br, builtins, syms)?),
+            else_br: Box::new(lower_frontend_expr(else_br, builtins, syms)?),
         }),
         FrontendExpr::App {
             func,
             args,
             is_tail,
         } => Ok(CoreExpr::App {
-            func: func.clone(),
-            args: lower_frontend_exprs(args, builtins)?,
+            func: syms.intern(func),
+            args: lower_frontend_exprs(args, builtins, syms)?,
             is_tail: *is_tail,
         }),
         FrontendExpr::BuiltinCall { name, args } => {
-            let lowered_args = lower_frontend_exprs(args, builtins)?;
+            let lowered_args = lower_frontend_exprs(args, builtins, syms)?;
             if let Some(binfo) = builtins.get(name) {
                 if binfo.arity != lowered_args.len() {
                     return Err(LowerError::new(format!(
@@ -1455,32 +1517,32 @@ fn lower_frontend_expr(
                 }
             }
             Ok(CoreExpr::BuiltinCall {
-                name: name.clone(),
+                name: syms.intern(name),
                 args: lowered_args,
             })
         }
         FrontendExpr::Closure { func, captures } => Ok(CoreExpr::Closure {
-            func: func.clone(),
-            captures: lower_frontend_exprs(captures, builtins)?,
+            func: syms.intern(func),
+            captures: lower_frontend_exprs(captures, builtins, syms)?,
         }),
         FrontendExpr::CallClosure {
             closure,
             args,
             is_tail,
         } => Ok(CoreExpr::CallClosure {
-            closure: Box::new(lower_frontend_expr(closure, builtins)?),
-            args: lower_frontend_exprs(args, builtins)?,
+            closure: Box::new(lower_frontend_expr(closure, builtins, syms)?),
+            args: lower_frontend_exprs(args, builtins, syms)?,
             is_tail: *is_tail,
         }),
         FrontendExpr::HostCall { eff, op, args } => Ok(CoreExpr::HostCall {
-            eff: eff.clone(),
-            op: op.clone(),
-            args: lower_frontend_exprs(args, builtins)?,
+            eff: eff.as_deref().map(|e| syms.intern(e)),
+            op: syms.intern(op),
+            args: lower_frontend_exprs(args, builtins, syms)?,
         }),
         FrontendExpr::Perform { eff, op, args } => Ok(CoreExpr::Perform {
-            eff: eff.clone(),
-            op: op.clone(),
-            args: lower_frontend_exprs(args, builtins)?,
+            eff: eff.as_deref().map(|e| syms.intern(e)),
+            op: syms.intern(op),
+            args: lower_frontend_exprs(args, builtins, syms)?,
         }),
         FrontendExpr::Handle {
             body,
@@ -1490,62 +1552,67 @@ fn lower_frontend_expr(
             let mut out_handlers = Vec::with_capacity(handlers.len());
             for h in handlers {
                 out_handlers.push(CoreHandler {
-                    op: h.op.clone(),
-                    params: h.params.clone(),
+                    op: syms.intern(&h.op),
+                    params: h.params.iter().map(|p| syms.intern(p)).collect(),
                     kind: h.kind,
-                    body: lower_frontend_expr(&h.body, builtins)?,
+                    body: lower_frontend_expr(&h.body, builtins, syms)?,
                 });
             }
             let out_ret = match ret {
-                Some((v, b)) => Some((v.clone(), Box::new(lower_frontend_expr(b, builtins)?))),
+                Some((v, b)) => Some((
+                    syms.intern(v),
+                    Box::new(lower_frontend_expr(b, builtins, syms)?),
+                )),
                 None => None,
             };
             Ok(CoreExpr::Handle {
-                body: Box::new(lower_frontend_expr(body, builtins)?),
+                body: Box::new(lower_frontend_expr(body, builtins, syms)?),
                 handlers: out_handlers,
                 ret: out_ret,
             })
         }
         FrontendExpr::Resume(e) => Ok(CoreExpr::Resume(Box::new(lower_frontend_expr(
-            e, builtins,
+            e, builtins, syms,
         )?))),
         FrontendExpr::Assume { pred, body } => Ok(CoreExpr::Assume {
             pred: pred.clone(),
-            body: Box::new(lower_frontend_expr(body, builtins)?),
+            body: Box::new(lower_frontend_expr(body, builtins, syms)?),
         }),
         FrontendExpr::While { cond, body } => Ok(CoreExpr::While {
-            cond: Box::new(lower_frontend_expr(cond, builtins)?),
-            body: Box::new(lower_frontend_expr(body, builtins)?),
+            cond: Box::new(lower_frontend_expr(cond, builtins, syms)?),
+            body: Box::new(lower_frontend_expr(body, builtins, syms)?),
         }),
-        FrontendExpr::Throw(e) => Ok(CoreExpr::Throw(Box::new(lower_frontend_expr(e, builtins)?))),
+        FrontendExpr::Throw(e) => Ok(CoreExpr::Throw(Box::new(lower_frontend_expr(
+            e, builtins, syms,
+        )?))),
         FrontendExpr::TryCatch {
             body,
             catch_var,
             handler,
         } => Ok(CoreExpr::TryCatch {
-            body: Box::new(lower_frontend_expr(body, builtins)?),
-            catch_var: catch_var.clone(),
-            handler: Box::new(lower_frontend_expr(handler, builtins)?),
+            body: Box::new(lower_frontend_expr(body, builtins, syms)?),
+            catch_var: syms.intern(catch_var),
+            handler: Box::new(lower_frontend_expr(handler, builtins, syms)?),
         }),
         FrontendExpr::RecordMake { fields } => {
             let mut out_fields = Vec::with_capacity(fields.len());
             for (l, v) in fields {
-                out_fields.push((l.clone(), lower_frontend_expr(v, builtins)?));
+                out_fields.push((syms.intern(l), lower_frontend_expr(v, builtins, syms)?));
             }
             Ok(CoreExpr::RecordMake { fields: out_fields })
         }
         FrontendExpr::RecordGet { record, label } => Ok(CoreExpr::RecordGet {
-            record: Box::new(lower_frontend_expr(record, builtins)?),
-            label: label.clone(),
+            record: Box::new(lower_frontend_expr(record, builtins, syms)?),
+            label: syms.intern(label),
         }),
         FrontendExpr::RecordSet {
             record,
             label,
             value,
         } => Ok(CoreExpr::RecordSet {
-            record: Box::new(lower_frontend_expr(record, builtins)?),
-            label: label.clone(),
-            value: Box::new(lower_frontend_expr(value, builtins)?),
+            record: Box::new(lower_frontend_expr(record, builtins, syms)?),
+            label: syms.intern(label),
+            value: Box::new(lower_frontend_expr(value, builtins, syms)?),
         }),
     }
 }
@@ -1553,10 +1620,11 @@ fn lower_frontend_expr(
 fn lower_frontend_exprs(
     exprs: &[FrontendExpr],
     builtins: &BTreeMap<String, BuiltinFnInfo>,
+    syms: &mut SymTable,
 ) -> Result<Vec<CoreExpr>, LowerError> {
     let mut out = Vec::with_capacity(exprs.len());
     for e in exprs {
-        out.push(lower_frontend_expr(e, builtins)?);
+        out.push(lower_frontend_expr(e, builtins, syms)?);
     }
     Ok(out)
 }

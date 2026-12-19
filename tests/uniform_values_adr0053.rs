@@ -499,10 +499,12 @@ fn adr0053_i4_pure_scalar_float_has_no_boxing() {
             ],
         },
     );
-    let core = CoreProgram {
-        ctors,
-        host_effects: Vec::new(),
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_x = syms.intern("x");
+    let s_y = syms.intern("y");
+    let core = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "pure_sf".to_owned(),
             is_pub: true,
             params: vec!["x".to_owned(), "y".to_owned()],
@@ -520,21 +522,20 @@ fn adr0053_i4_pure_scalar_float_has_no_boxing() {
             body: CoreExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![
-                    CoreExpr::Var("x".to_owned()),
+                    CoreExpr::Var(s_x),
                     CoreExpr::Prim {
                         op: PrimOp::FloatToInt,
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::FMul,
-                            args: vec![
-                                CoreExpr::Var("y".to_owned()),
-                                CoreExpr::FloatLit(2.0_f64.to_bits()),
-                            ],
+                            args: vec![CoreExpr::Var(s_y), CoreExpr::FloatLit(2.0_f64.to_bits())],
                         }],
                     },
                 ],
             },
         }],
-    };
+        ctors,
+        Vec::new(),
+    );
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
     for f in &ssa.funcs {

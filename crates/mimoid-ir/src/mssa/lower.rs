@@ -1,4 +1,5 @@
 use super::*;
+use crate::sym::SymId;
 
 pub(super) struct SsaFuncEnv {
     syms: SymTable,
@@ -154,6 +155,7 @@ pub(super) struct LiftedThunk {
 
 pub(super) struct FuncBuilder<'a> {
     func_name: &'a str,
+    syms: &'a SymTable,
     ctors: &'a BTreeMap<String, CtorInfo>,
     host_effects: &'a [CoreHostEffect],
     fn_env: &'a SsaFuncEnv,
@@ -237,6 +239,7 @@ impl<'a> FuncBuilder<'a> {
             .collect();
         eval_expr_exc_fact(
             expr,
+            self.syms,
             &self.exc_analysis.func_may_throw,
             &self.fn_env.syms,
             &self.fn_env.zero_arity,
@@ -260,6 +263,7 @@ impl<'a> FuncBuilder<'a> {
             .collect();
         eval_expr_exc_fact(
             expr,
+            self.syms,
             &self.exc_analysis.func_may_throw,
             &self.fn_env.syms,
             &self.fn_env.zero_arity,
@@ -291,6 +295,7 @@ impl<'a> FuncBuilder<'a> {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn lower_func(
     func: &CoreFunc,
+    syms: &SymTable,
     thunk_captures: &[(String, ValType)],
     cap_exc_facts: &[LocalExcFact],
     ctors: &BTreeMap<String, CtorInfo>,
@@ -304,9 +309,10 @@ pub(super) fn lower_func(
     existing_fn_names: &mut SymTable,
     stats: &mut OptimizationStats,
 ) -> Result<(SsaFunc, BTreeMap<VReg, Vec<ValType>>), LowerError> {
-    let has_self_tail = contains_self_tail_call(&func.body, &func.name, func.params.len());
+    let has_self_tail = contains_self_tail_call(&func.body, syms, &func.name, func.params.len());
     let mut builder = FuncBuilder {
         func_name: &func.name,
+        syms,
         ctors,
         host_effects,
         fn_env,
@@ -521,7 +527,13 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
             locals.insert(p.as_str());
         }
         let mut refs = BTreeSet::new();
-        collect_func_refs_for_exc(&core.funcs[idx].body, &name_to_idx, &mut locals, &mut refs);
+        collect_func_refs_for_exc(
+            &core.funcs[idx].body,
+            &core.syms,
+            &name_to_idx,
+            &mut locals,
+            &mut refs,
+        );
         for target in refs {
             adj[idx].push(target);
             if !seen_entry[target] {
@@ -542,7 +554,7 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
         for p in &f.params {
             locals.insert(p.as_str());
         }
-        if has_direct_throw_source(&f.body, &name_to_idx, &mut locals) {
+        if has_direct_throw_source(&f.body, &core.syms, &name_to_idx, &mut locals) {
             any_reachable_throw = true;
             break;
         }
@@ -595,6 +607,7 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
             .collect();
         let (may_throw, _) = eval_expr_exc_fact(
             &f.body,
+            &core.syms,
             &func_may_throw,
             &syms,
             &zero_arity,
@@ -627,6 +640,7 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
         let mut seeds = BTreeSet::new();
         collect_try_catch_seeds(
             &f.body,
+            &core.syms,
             &name_to_idx,
             &func_may_throw,
             &syms,
@@ -667,32 +681,34 @@ pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
 
 pub(super) fn collect_func_refs_for_exc<'a>(
     expr: &'a CoreExpr,
+    syms: &'a SymTable,
     name_to_idx: &BTreeMap<&str, usize>,
     locals: &mut BTreeSet<&'a str>,
     refs: &mut BTreeSet<usize>,
 ) {
     match expr {
         CoreExpr::Var(name) => {
-            if !locals.contains(name.as_str())
-                && let Some(&idx) = name_to_idx.get(name.as_str())
+            let s = syms.resolve(*name);
+            if !locals.contains(s)
+                && let Some(&idx) = name_to_idx.get(s)
             {
                 refs.insert(idx);
             }
         }
         CoreExpr::App { func, args, .. } => {
-            if let Some(&idx) = name_to_idx.get(func.as_str()) {
+            if let Some(&idx) = name_to_idx.get(syms.resolve(*func)) {
                 refs.insert(idx);
             }
             for a in args {
-                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(a, syms, name_to_idx, locals, refs);
             }
         }
         CoreExpr::Closure { func, captures } => {
-            if let Some(&idx) = name_to_idx.get(func.as_str()) {
+            if let Some(&idx) = name_to_idx.get(syms.resolve(*func)) {
                 refs.insert(idx);
             }
             for c in captures {
-                collect_func_refs_for_exc(c, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(c, syms, name_to_idx, locals, refs);
             }
         }
         CoreExpr::Let {
@@ -701,24 +717,26 @@ pub(super) fn collect_func_refs_for_exc<'a>(
         | CoreExpr::LetThunk {
             name, value, body, ..
         } => {
-            collect_func_refs_for_exc(value, name_to_idx, locals, refs);
-            let inserted = locals.insert(name.as_str());
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(value, syms, name_to_idx, locals, refs);
+            let s = syms.resolve(*name);
+            let inserted = locals.insert(s);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
             if inserted {
-                locals.remove(name.as_str());
+                locals.remove(s);
             }
         }
         CoreExpr::LetRec { bindings, body } => {
             let mut inserted = Vec::with_capacity(bindings.len());
             for b in bindings {
-                if locals.insert(b.name.as_str()) {
-                    inserted.push(b.name.as_str());
+                let s = syms.resolve(b.name);
+                if locals.insert(s) {
+                    inserted.push(s);
                 }
             }
             for b in bindings {
-                collect_func_refs_for_exc(&b.value, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(&b.value, syms, name_to_idx, locals, refs);
             }
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
             for n in inserted {
                 locals.remove(n);
             }
@@ -728,25 +746,26 @@ pub(super) fn collect_func_refs_for_exc<'a>(
         } => {
             let mut inserted = Vec::with_capacity(params.len());
             for p in params {
-                if locals.insert(p.as_str()) {
-                    inserted.push(p.as_str());
+                let s = syms.resolve(*p);
+                if locals.insert(s) {
+                    inserted.push(s);
                 }
             }
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
             for n in inserted {
                 locals.remove(n);
             }
-            collect_func_refs_for_exc(cont, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(cont, syms, name_to_idx, locals, refs);
         }
         CoreExpr::Force(e)
         | CoreExpr::Resume(e)
         | CoreExpr::Throw(e)
         | CoreExpr::Assume { body: e, .. } => {
-            collect_func_refs_for_exc(e, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(e, syms, name_to_idx, locals, refs);
         }
         CoreExpr::While { cond, body } => {
-            collect_func_refs_for_exc(cond, name_to_idx, locals, refs);
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(cond, syms, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -755,13 +774,13 @@ pub(super) fn collect_func_refs_for_exc<'a>(
         | CoreExpr::HostCall { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
-                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(a, syms, name_to_idx, locals, refs);
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            collect_func_refs_for_exc(closure, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(closure, syms, name_to_idx, locals, refs);
             for a in args {
-                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(a, syms, name_to_idx, locals, refs);
             }
         }
         CoreExpr::If {
@@ -769,30 +788,31 @@ pub(super) fn collect_func_refs_for_exc<'a>(
             then_br,
             else_br,
         } => {
-            collect_func_refs_for_exc(cond, name_to_idx, locals, refs);
-            collect_func_refs_for_exc(then_br, name_to_idx, locals, refs);
-            collect_func_refs_for_exc(else_br, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(cond, syms, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(then_br, syms, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(else_br, syms, name_to_idx, locals, refs);
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            collect_func_refs_for_exc(scrutinee, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(scrutinee, syms, name_to_idx, locals, refs);
             for alt in alts {
                 let mut inserted = Vec::with_capacity(alt.bindings.len());
                 for b in &alt.bindings {
-                    if locals.insert(b.as_str()) {
-                        inserted.push(b.as_str());
+                    let s = syms.resolve(*b);
+                    if locals.insert(s) {
+                        inserted.push(s);
                     }
                 }
-                collect_func_refs_for_exc(&alt.body, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(&alt.body, syms, name_to_idx, locals, refs);
                 for n in inserted {
                     locals.remove(n);
                 }
             }
             if let Some(d) = default {
-                collect_func_refs_for_exc(d, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(d, syms, name_to_idx, locals, refs);
             }
         }
         CoreExpr::TryCatch {
@@ -800,11 +820,12 @@ pub(super) fn collect_func_refs_for_exc<'a>(
             catch_var,
             handler,
         } => {
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
-            let inserted = locals.insert(catch_var.as_str());
-            collect_func_refs_for_exc(handler, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
+            let s = syms.resolve(*catch_var);
+            let inserted = locals.insert(s);
+            collect_func_refs_for_exc(handler, syms, name_to_idx, locals, refs);
             if inserted {
-                locals.remove(catch_var.as_str());
+                locals.remove(s);
             }
         }
         CoreExpr::Handle {
@@ -812,24 +833,26 @@ pub(super) fn collect_func_refs_for_exc<'a>(
             handlers,
             ret,
         } => {
-            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, syms, name_to_idx, locals, refs);
             for h in handlers {
                 let mut inserted = Vec::with_capacity(h.params.len());
                 for p in &h.params {
-                    if locals.insert(p.as_str()) {
-                        inserted.push(p.as_str());
+                    let s = syms.resolve(*p);
+                    if locals.insert(s) {
+                        inserted.push(s);
                     }
                 }
-                collect_func_refs_for_exc(&h.body, name_to_idx, locals, refs);
+                collect_func_refs_for_exc(&h.body, syms, name_to_idx, locals, refs);
                 for n in inserted {
                     locals.remove(n);
                 }
             }
             if let Some((rname, rbody)) = ret {
-                let inserted = locals.insert(rname.as_str());
-                collect_func_refs_for_exc(rbody, name_to_idx, locals, refs);
+                let s = syms.resolve(*rname);
+                let inserted = locals.insert(s);
+                collect_func_refs_for_exc(rbody, syms, name_to_idx, locals, refs);
                 if inserted {
-                    locals.remove(rname.as_str());
+                    locals.remove(s);
                 }
             }
         }
@@ -839,6 +862,7 @@ pub(super) fn collect_func_refs_for_exc<'a>(
 
 pub(super) fn has_direct_throw_source<'a>(
     expr: &'a CoreExpr,
+    syms: &'a SymTable,
     name_to_idx: &BTreeMap<&str, usize>,
     locals: &mut BTreeSet<&'a str>,
 ) -> bool {
@@ -848,10 +872,10 @@ pub(super) fn has_direct_throw_source<'a>(
         | CoreExpr::HostCall { .. }
         | CoreExpr::BuiltinCall { .. } => true,
         CoreExpr::App { func, args, .. } => {
-            !name_to_idx.contains_key(func.as_str())
+            !name_to_idx.contains_key(syms.resolve(*func))
                 || args
                     .iter()
-                    .any(|a| has_direct_throw_source(a, name_to_idx, locals))
+                    .any(|a| has_direct_throw_source(a, syms, name_to_idx, locals))
         }
         CoreExpr::Let {
             name, value, body, ..
@@ -859,27 +883,29 @@ pub(super) fn has_direct_throw_source<'a>(
         | CoreExpr::LetThunk {
             name, value, body, ..
         } => {
-            if has_direct_throw_source(value, name_to_idx, locals) {
+            if has_direct_throw_source(value, syms, name_to_idx, locals) {
                 return true;
             }
-            let inserted = locals.insert(name.as_str());
-            let res = has_direct_throw_source(body, name_to_idx, locals);
+            let s = syms.resolve(*name);
+            let inserted = locals.insert(s);
+            let res = has_direct_throw_source(body, syms, name_to_idx, locals);
             if inserted {
-                locals.remove(name.as_str());
+                locals.remove(s);
             }
             res
         }
         CoreExpr::LetRec { bindings, body } => {
             let mut inserted = Vec::with_capacity(bindings.len());
             for b in bindings {
-                if locals.insert(b.name.as_str()) {
-                    inserted.push(b.name.as_str());
+                let s = syms.resolve(b.name);
+                if locals.insert(s) {
+                    inserted.push(s);
                 }
             }
             let res = bindings
                 .iter()
-                .any(|b| has_direct_throw_source(&b.value, name_to_idx, locals))
-                || has_direct_throw_source(body, name_to_idx, locals);
+                .any(|b| has_direct_throw_source(&b.value, syms, name_to_idx, locals))
+                || has_direct_throw_source(body, syms, name_to_idx, locals);
             for n in inserted {
                 locals.remove(n);
             }
@@ -890,60 +916,62 @@ pub(super) fn has_direct_throw_source<'a>(
         } => {
             let mut inserted = Vec::with_capacity(params.len());
             for p in params {
-                if locals.insert(p.as_str()) {
-                    inserted.push(p.as_str());
+                let s = syms.resolve(*p);
+                if locals.insert(s) {
+                    inserted.push(s);
                 }
             }
-            let b_res = has_direct_throw_source(body, name_to_idx, locals);
+            let b_res = has_direct_throw_source(body, syms, name_to_idx, locals);
             for n in inserted {
                 locals.remove(n);
             }
-            b_res || has_direct_throw_source(cont, name_to_idx, locals)
+            b_res || has_direct_throw_source(cont, syms, name_to_idx, locals)
         }
         CoreExpr::While { cond, body } => {
-            has_direct_throw_source(cond, name_to_idx, locals)
-                || has_direct_throw_source(body, name_to_idx, locals)
+            has_direct_throw_source(cond, syms, name_to_idx, locals)
+                || has_direct_throw_source(body, syms, name_to_idx, locals)
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            has_direct_throw_source(e, name_to_idx, locals)
+            has_direct_throw_source(e, syms, name_to_idx, locals)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. } => args
             .iter()
-            .any(|a| has_direct_throw_source(a, name_to_idx, locals)),
+            .any(|a| has_direct_throw_source(a, syms, name_to_idx, locals)),
         CoreExpr::CallClosure { closure, args, .. } => {
-            has_direct_throw_source(closure, name_to_idx, locals)
+            has_direct_throw_source(closure, syms, name_to_idx, locals)
                 || args
                     .iter()
-                    .any(|a| has_direct_throw_source(a, name_to_idx, locals))
+                    .any(|a| has_direct_throw_source(a, syms, name_to_idx, locals))
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => {
-            has_direct_throw_source(cond, name_to_idx, locals)
-                || has_direct_throw_source(then_br, name_to_idx, locals)
-                || has_direct_throw_source(else_br, name_to_idx, locals)
+            has_direct_throw_source(cond, syms, name_to_idx, locals)
+                || has_direct_throw_source(then_br, syms, name_to_idx, locals)
+                || has_direct_throw_source(else_br, syms, name_to_idx, locals)
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            if has_direct_throw_source(scrutinee, name_to_idx, locals) {
+            if has_direct_throw_source(scrutinee, syms, name_to_idx, locals) {
                 return true;
             }
             for alt in alts {
                 let mut inserted = Vec::with_capacity(alt.bindings.len());
                 for b in &alt.bindings {
-                    if locals.insert(b.as_str()) {
-                        inserted.push(b.as_str());
+                    let s = syms.resolve(*b);
+                    if locals.insert(s) {
+                        inserted.push(s);
                     }
                 }
-                let res = has_direct_throw_source(&alt.body, name_to_idx, locals);
+                let res = has_direct_throw_source(&alt.body, syms, name_to_idx, locals);
                 for n in inserted {
                     locals.remove(n);
                 }
@@ -953,20 +981,21 @@ pub(super) fn has_direct_throw_source<'a>(
             }
             default
                 .as_deref()
-                .is_some_and(|d| has_direct_throw_source(d, name_to_idx, locals))
+                .is_some_and(|d| has_direct_throw_source(d, syms, name_to_idx, locals))
         }
         CoreExpr::TryCatch {
             body,
             catch_var,
             handler,
         } => {
-            if has_direct_throw_source(body, name_to_idx, locals) {
+            if has_direct_throw_source(body, syms, name_to_idx, locals) {
                 return true;
             }
-            let inserted = locals.insert(catch_var.as_str());
-            let res = has_direct_throw_source(handler, name_to_idx, locals);
+            let s = syms.resolve(*catch_var);
+            let inserted = locals.insert(s);
+            let res = has_direct_throw_source(handler, syms, name_to_idx, locals);
             if inserted {
-                locals.remove(catch_var.as_str());
+                locals.remove(s);
             }
             res
         }
@@ -975,17 +1004,18 @@ pub(super) fn has_direct_throw_source<'a>(
             handlers,
             ret,
         } => {
-            if has_direct_throw_source(body, name_to_idx, locals) {
+            if has_direct_throw_source(body, syms, name_to_idx, locals) {
                 return true;
             }
             for h in handlers {
                 let mut inserted = Vec::with_capacity(h.params.len());
                 for p in &h.params {
-                    if locals.insert(p.as_str()) {
-                        inserted.push(p.as_str());
+                    let s = syms.resolve(*p);
+                    if locals.insert(s) {
+                        inserted.push(s);
                     }
                 }
-                let res = has_direct_throw_source(&h.body, name_to_idx, locals);
+                let res = has_direct_throw_source(&h.body, syms, name_to_idx, locals);
                 for n in inserted {
                     locals.remove(n);
                 }
@@ -994,10 +1024,11 @@ pub(super) fn has_direct_throw_source<'a>(
                 }
             }
             if let Some((rname, rbody)) = ret {
-                let inserted = locals.insert(rname.as_str());
-                let res = has_direct_throw_source(rbody, name_to_idx, locals);
+                let s = syms.resolve(*rname);
+                let inserted = locals.insert(s);
+                let res = has_direct_throw_source(rbody, syms, name_to_idx, locals);
                 if inserted {
-                    locals.remove(rname.as_str());
+                    locals.remove(s);
                 }
                 if res {
                     return true;
@@ -1011,6 +1042,7 @@ pub(super) fn has_direct_throw_source<'a>(
 
 pub(super) fn eval_expr_exc_fact<'a>(
     expr: &'a CoreExpr,
+    core_syms: &'a SymTable,
     func_may_throw: &BTreeMap<String, bool>,
     syms: &SymTable,
     zero_arity: &BitSet,
@@ -1030,53 +1062,105 @@ pub(super) fn eval_expr_exc_fact<'a>(
         | CoreExpr::UnitLit
         | CoreExpr::Erased => (false, LocalExcFact::whnf()),
         CoreExpr::Var(name) => {
-            if let Some(fact) = locals.get(name.as_str()) {
+            let s = core_syms.resolve(*name);
+            if let Some(fact) = locals.get(s) {
                 (false, fact.clone())
-            } else if let Some(id) = syms.get(name) {
+            } else if let Some(id) = syms.get(s) {
                 if zero_arity.contains(id.as_usize()) {
-                    let throws = func_may_throw.get(name).copied().unwrap_or(true);
+                    let throws = func_may_throw.get(s).copied().unwrap_or(true);
                     (throws, LocalExcFact::unknown())
                 } else {
-                    (false, LocalExcFact::closure(name.clone()))
+                    (false, LocalExcFact::closure(s.to_owned()))
                 }
             } else {
                 (true, LocalExcFact::unknown())
             }
         }
         CoreExpr::Throw(inner) => {
-            let _ = eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
+            let _ = eval_expr_exc_fact(
+                inner,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             (true, LocalExcFact::unknown())
         }
         CoreExpr::Perform { args, .. }
         | CoreExpr::HostCall { args, .. }
         | CoreExpr::BuiltinCall { args, .. } => {
             for a in args {
-                let _ = eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals);
+                let _ = eval_expr_exc_fact(
+                    a,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                );
             }
             (true, LocalExcFact::unknown())
         }
         CoreExpr::App { func, args, .. } => {
-            let mut throws = func_may_throw.get(func).copied().unwrap_or(true);
+            let mut throws = func_may_throw
+                .get(core_syms.resolve(*func))
+                .copied()
+                .unwrap_or(true);
             for a in args {
-                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    a,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
             }
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            let (mut throws, c_fact) =
-                eval_expr_exc_fact(closure, func_may_throw, syms, zero_arity, true, locals);
+            let (mut throws, c_fact) = eval_expr_exc_fact(
+                closure,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             throws |= match c_fact.closure_target.as_deref() {
                 Some(target) => func_may_throw.get(target).copied().unwrap_or(true),
                 None => true,
             };
             for a in args {
-                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    a,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
             }
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::Force(inner) => {
-            let (inner_throws, fact) =
-                eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
+            let (inner_throws, fact) = eval_expr_exc_fact(
+                inner,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             let throws = inner_throws || !fact.force_non_throwing;
             let res_fact = if let Some(target) = fact.closure_target {
                 LocalExcFact::closure(target)
@@ -1090,34 +1174,76 @@ pub(super) fn eval_expr_exc_fact<'a>(
         CoreExpr::Prim { args, .. } | CoreExpr::MakeCon { fields: args, .. } => {
             let mut throws = false;
             for a in args {
-                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    a,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
             }
             (throws, LocalExcFact::whnf())
         }
         CoreExpr::Closure { func, captures } => {
             let mut throws = false;
             for c in captures {
-                throws |= eval_expr_exc_fact(c, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    c,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
             }
-            (throws, LocalExcFact::closure(func.clone()))
+            (
+                throws,
+                LocalExcFact::closure(core_syms.resolve(*func).to_owned()),
+            )
         }
-        CoreExpr::Assume { body, .. } => {
-            eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals)
-        }
+        CoreExpr::Assume { body, .. } => eval_expr_exc_fact(
+            body,
+            core_syms,
+            func_may_throw,
+            syms,
+            zero_arity,
+            true,
+            locals,
+        ),
         CoreExpr::Let {
             name, value, body, ..
         } => {
-            let (v_throws, v_fact) =
-                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
-            let prev = locals.insert(name.as_str(), v_fact);
-            let (b_throws, b_fact) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let (v_throws, v_fact) = eval_expr_exc_fact(
+                value,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
+            let s = core_syms.resolve(*name);
+            let prev = locals.insert(s, v_fact);
+            let (b_throws, b_fact) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             match prev {
                 Some(old) => {
-                    locals.insert(name.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(name.as_str());
+                    locals.remove(s);
                 }
             }
             (v_throws || b_throws, b_fact)
@@ -1125,22 +1251,37 @@ pub(super) fn eval_expr_exc_fact<'a>(
         CoreExpr::LetThunk {
             name, value, body, ..
         } => {
-            let (v_throws, v_fact) =
-                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let (v_throws, v_fact) = eval_expr_exc_fact(
+                value,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             let thunk_fact = if !v_throws {
                 LocalExcFact::non_throwing_thunk(v_fact.closure_target)
             } else {
                 LocalExcFact::unknown()
             };
-            let prev = locals.insert(name.as_str(), thunk_fact);
-            let (b_throws, b_fact) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let s = core_syms.resolve(*name);
+            let prev = locals.insert(s, thunk_fact);
+            let (b_throws, b_fact) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             match prev {
                 Some(old) => {
-                    locals.insert(name.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(name.as_str());
+                    locals.remove(s);
                 }
             }
             (b_throws, b_fact)
@@ -1149,14 +1290,24 @@ pub(super) fn eval_expr_exc_fact<'a>(
             let mut prevs = Vec::with_capacity(bindings.len());
             for b in bindings {
                 let init = match &b.value {
-                    CoreExpr::Closure { func, .. } => LocalExcFact::closure(func.clone()),
+                    CoreExpr::Closure { func, .. } => {
+                        LocalExcFact::closure(core_syms.resolve(*func).to_owned())
+                    }
                     CoreExpr::MakeCon { .. } => LocalExcFact::whnf(),
                     _ => LocalExcFact::unknown(),
                 };
-                prevs.push((b.name.as_str(), locals.insert(b.name.as_str(), init)));
+                let s = core_syms.resolve(b.name);
+                prevs.push((s, locals.insert(s, init)));
             }
-            let (b_throws, b_fact) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let (b_throws, b_fact) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             // Any MakeCon/Closure initializer itself evaluates its fields/captures eagerly at allocation time.
             let mut init_throws = false;
             for b in bindings {
@@ -1165,6 +1316,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                         for f in fields {
                             init_throws |= eval_expr_exc_fact(
                                 f,
+                                core_syms,
                                 func_may_throw,
                                 syms,
                                 zero_arity,
@@ -1178,6 +1330,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
                         for c in captures {
                             init_throws |= eval_expr_exc_fact(
                                 c,
+                                core_syms,
                                 func_may_throw,
                                 syms,
                                 zero_arity,
@@ -1207,12 +1360,34 @@ pub(super) fn eval_expr_exc_fact<'a>(
             then_br,
             else_br,
         } => {
-            let c_throws =
-                eval_expr_exc_fact(cond, func_may_throw, syms, zero_arity, true, locals).0;
-            let (t_throws, t_fact) =
-                eval_expr_exc_fact(then_br, func_may_throw, syms, zero_arity, true, locals);
-            let (e_throws, e_fact) =
-                eval_expr_exc_fact(else_br, func_may_throw, syms, zero_arity, true, locals);
+            let c_throws = eval_expr_exc_fact(
+                cond,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            )
+            .0;
+            let (t_throws, t_fact) = eval_expr_exc_fact(
+                then_br,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
+            let (e_throws, e_fact) = eval_expr_exc_fact(
+                else_br,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             (c_throws || t_throws || e_throws, t_fact.merge(&e_fact))
         }
         CoreExpr::Case {
@@ -1220,19 +1395,32 @@ pub(super) fn eval_expr_exc_fact<'a>(
             alts,
             default,
         } => {
-            let mut throws =
-                eval_expr_exc_fact(scrutinee, func_may_throw, syms, zero_arity, true, locals).0;
+            let mut throws = eval_expr_exc_fact(
+                scrutinee,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            )
+            .0;
             let mut merged: Option<LocalExcFact> = None;
             for alt in alts {
                 let mut prevs = Vec::with_capacity(alt.bindings.len());
                 for b in &alt.bindings {
-                    prevs.push((
-                        b.as_str(),
-                        locals.insert(b.as_str(), LocalExcFact::unknown()),
-                    ));
+                    let s = core_syms.resolve(*b);
+                    prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
                 }
-                let (a_throws, a_fact) =
-                    eval_expr_exc_fact(&alt.body, func_may_throw, syms, zero_arity, true, locals);
+                let (a_throws, a_fact) = eval_expr_exc_fact(
+                    &alt.body,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                );
                 throws |= a_throws;
                 merged = Some(match merged {
                     Some(m) => m.merge(&a_fact),
@@ -1250,8 +1438,15 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 }
             }
             if let Some(d) = default {
-                let (d_throws, d_fact) =
-                    eval_expr_exc_fact(d, func_may_throw, syms, zero_arity, true, locals);
+                let (d_throws, d_fact) = eval_expr_exc_fact(
+                    d,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                );
                 throws |= d_throws;
                 merged = Some(match merged {
                     Some(m) => m.merge(&d_fact),
@@ -1265,13 +1460,18 @@ pub(super) fn eval_expr_exc_fact<'a>(
         } => {
             let mut prevs = Vec::with_capacity(params.len());
             for p in params {
-                prevs.push((
-                    p.as_str(),
-                    locals.insert(p.as_str(), LocalExcFact::unknown()),
-                ));
+                let s = core_syms.resolve(*p);
+                prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
             }
-            let (b_throws, b_fact) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let (b_throws, b_fact) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             for (name, prev) in prevs.into_iter().rev() {
                 match prev {
                     Some(old) => {
@@ -1282,22 +1482,54 @@ pub(super) fn eval_expr_exc_fact<'a>(
                     }
                 }
             }
-            let (c_throws, c_fact) =
-                eval_expr_exc_fact(cont, func_may_throw, syms, zero_arity, true, locals);
+            let (c_throws, c_fact) = eval_expr_exc_fact(
+                cont,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             (b_throws || c_throws, b_fact.merge(&c_fact))
         }
         CoreExpr::Jump { args, .. } => {
             let mut throws = false;
             for a in args {
-                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    a,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
             }
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::While { cond, body } => {
-            let c_throws =
-                eval_expr_exc_fact(cond, func_may_throw, syms, zero_arity, true, locals).0;
-            let b_throws =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals).0;
+            let c_throws = eval_expr_exc_fact(
+                cond,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            )
+            .0;
+            let b_throws = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            )
+            .0;
             (c_throws || b_throws, LocalExcFact::whnf())
         }
         CoreExpr::TryCatch {
@@ -1305,20 +1537,35 @@ pub(super) fn eval_expr_exc_fact<'a>(
             catch_var,
             handler,
         } => {
-            let (body_throws, body_fact) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let (body_throws, body_fact) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             if !body_throws {
                 return (false, body_fact);
             }
-            let prev = locals.insert(catch_var.as_str(), LocalExcFact::unknown());
-            let (h_throws, h_fact) =
-                eval_expr_exc_fact(handler, func_may_throw, syms, zero_arity, true, locals);
+            let s = core_syms.resolve(*catch_var);
+            let prev = locals.insert(s, LocalExcFact::unknown());
+            let (h_throws, h_fact) = eval_expr_exc_fact(
+                handler,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             match prev {
                 Some(old) => {
-                    locals.insert(catch_var.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(catch_var.as_str());
+                    locals.remove(s);
                 }
             }
             (h_throws, body_fact.merge(&h_fact))
@@ -1328,18 +1575,32 @@ pub(super) fn eval_expr_exc_fact<'a>(
             handlers,
             ret,
         } => {
-            let mut throws =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals).0;
+            let mut throws = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            )
+            .0;
             for h in handlers {
                 let mut prevs = Vec::with_capacity(h.params.len());
                 for p in &h.params {
-                    prevs.push((
-                        p.as_str(),
-                        locals.insert(p.as_str(), LocalExcFact::unknown()),
-                    ));
+                    let s = core_syms.resolve(*p);
+                    prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
                 }
-                throws |=
-                    eval_expr_exc_fact(&h.body, func_may_throw, syms, zero_arity, true, locals).0;
+                throws |= eval_expr_exc_fact(
+                    &h.body,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
                 for (name, prev) in prevs.into_iter().rev() {
                     match prev {
                         Some(old) => {
@@ -1352,22 +1613,32 @@ pub(super) fn eval_expr_exc_fact<'a>(
                 }
             }
             if let Some((rname, rbody)) = ret {
-                let prev = locals.insert(rname.as_str(), LocalExcFact::unknown());
-                throws |=
-                    eval_expr_exc_fact(rbody, func_may_throw, syms, zero_arity, true, locals).0;
+                let s = core_syms.resolve(*rname);
+                let prev = locals.insert(s, LocalExcFact::unknown());
+                throws |= eval_expr_exc_fact(
+                    rbody,
+                    core_syms,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    true,
+                    locals,
+                )
+                .0;
                 match prev {
                     Some(old) => {
-                        locals.insert(rname.as_str(), old);
+                        locals.insert(s, old);
                     }
                     None => {
-                        locals.remove(rname.as_str());
+                        locals.remove(s);
                     }
                 }
             }
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::Resume(e) => {
-            let throws = eval_expr_exc_fact(e, func_may_throw, syms, zero_arity, true, locals).0;
+            let throws =
+                eval_expr_exc_fact(e, core_syms, func_may_throw, syms, zero_arity, true, locals).0;
             (throws, LocalExcFact::unknown())
         }
         CoreExpr::RecordMake { .. } | CoreExpr::RecordGet { .. } | CoreExpr::RecordSet { .. } => {
@@ -1379,6 +1650,7 @@ pub(super) fn eval_expr_exc_fact<'a>(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_try_catch_seeds<'a>(
     expr: &'a CoreExpr,
+    core_syms: &'a SymTable,
     name_to_idx: &BTreeMap<&str, usize>,
     func_may_throw: &BTreeMap<String, bool>,
     syms: &SymTable,
@@ -1392,14 +1664,22 @@ pub(super) fn collect_try_catch_seeds<'a>(
             catch_var,
             handler,
         } => {
-            let (body_throws, _) =
-                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            let (body_throws, _) = eval_expr_exc_fact(
+                body,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             if body_throws {
                 let mut local_names: BTreeSet<&str> = locals.keys().copied().collect();
-                collect_func_refs_for_exc(body, name_to_idx, &mut local_names, seeds);
+                collect_func_refs_for_exc(body, core_syms, name_to_idx, &mut local_names, seeds);
             }
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1407,9 +1687,11 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 locals,
                 seeds,
             );
-            let prev = locals.insert(catch_var.as_str(), LocalExcFact::unknown());
+            let s = core_syms.resolve(*catch_var);
+            let prev = locals.insert(s, LocalExcFact::unknown());
             collect_try_catch_seeds(
                 handler,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1419,10 +1701,10 @@ pub(super) fn collect_try_catch_seeds<'a>(
             );
             match prev {
                 Some(old) => {
-                    locals.insert(catch_var.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(catch_var.as_str());
+                    locals.remove(s);
                 }
             }
         }
@@ -1431,6 +1713,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         } => {
             collect_try_catch_seeds(
                 value,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1438,11 +1721,20 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 locals,
                 seeds,
             );
-            let (_, v_fact) =
-                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
-            let prev = locals.insert(name.as_str(), v_fact);
+            let (_, v_fact) = eval_expr_exc_fact(
+                value,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
+            let s = core_syms.resolve(*name);
+            let prev = locals.insert(s, v_fact);
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1452,10 +1744,10 @@ pub(super) fn collect_try_catch_seeds<'a>(
             );
             match prev {
                 Some(old) => {
-                    locals.insert(name.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(name.as_str());
+                    locals.remove(s);
                 }
             }
         }
@@ -1464,6 +1756,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         } => {
             collect_try_catch_seeds(
                 value,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1471,16 +1764,25 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 locals,
                 seeds,
             );
-            let (v_throws, v_fact) =
-                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let (v_throws, v_fact) = eval_expr_exc_fact(
+                value,
+                core_syms,
+                func_may_throw,
+                syms,
+                zero_arity,
+                true,
+                locals,
+            );
             let fact = if !v_throws {
                 LocalExcFact::non_throwing_thunk(v_fact.closure_target)
             } else {
                 LocalExcFact::unknown()
             };
-            let prev = locals.insert(name.as_str(), fact);
+            let s = core_syms.resolve(*name);
+            let prev = locals.insert(s, fact);
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1490,10 +1792,10 @@ pub(super) fn collect_try_catch_seeds<'a>(
             );
             match prev {
                 Some(old) => {
-                    locals.insert(name.as_str(), old);
+                    locals.insert(s, old);
                 }
                 None => {
-                    locals.remove(name.as_str());
+                    locals.remove(s);
                 }
             }
         }
@@ -1501,15 +1803,19 @@ pub(super) fn collect_try_catch_seeds<'a>(
             let mut prevs = Vec::with_capacity(bindings.len());
             for b in bindings {
                 let init = match &b.value {
-                    CoreExpr::Closure { func, .. } => LocalExcFact::closure(func.clone()),
+                    CoreExpr::Closure { func, .. } => {
+                        LocalExcFact::closure(core_syms.resolve(*func).to_owned())
+                    }
                     CoreExpr::MakeCon { .. } => LocalExcFact::whnf(),
                     _ => LocalExcFact::unknown(),
                 };
-                prevs.push((b.name.as_str(), locals.insert(b.name.as_str(), init)));
+                let s = core_syms.resolve(b.name);
+                prevs.push((s, locals.insert(s, init)));
             }
             for b in bindings {
                 collect_try_catch_seeds(
                     &b.value,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1520,6 +1826,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             }
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1546,6 +1853,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             for e in [cond, then_br, else_br] {
                 collect_try_catch_seeds(
                     e,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1562,6 +1870,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         } => {
             collect_try_catch_seeds(
                 scrutinee,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1572,13 +1881,12 @@ pub(super) fn collect_try_catch_seeds<'a>(
             for alt in alts {
                 let mut prevs = Vec::with_capacity(alt.bindings.len());
                 for b in &alt.bindings {
-                    prevs.push((
-                        b.as_str(),
-                        locals.insert(b.as_str(), LocalExcFact::unknown()),
-                    ));
+                    let s = core_syms.resolve(*b);
+                    prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
                 }
                 collect_try_catch_seeds(
                     &alt.body,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1600,6 +1908,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             if let Some(d) = default {
                 collect_try_catch_seeds(
                     d,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1614,13 +1923,12 @@ pub(super) fn collect_try_catch_seeds<'a>(
         } => {
             let mut prevs = Vec::with_capacity(params.len());
             for p in params {
-                prevs.push((
-                    p.as_str(),
-                    locals.insert(p.as_str(), LocalExcFact::unknown()),
-                ));
+                let s = core_syms.resolve(*p);
+                prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
             }
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1640,6 +1948,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             }
             collect_try_catch_seeds(
                 cont,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1651,6 +1960,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         CoreExpr::While { cond, body } => {
             collect_try_catch_seeds(
                 cond,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1660,6 +1970,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             );
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1674,6 +1985,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         | CoreExpr::Assume { body: e, .. } => {
             collect_try_catch_seeds(
                 e,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1693,6 +2005,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             for a in args {
                 collect_try_catch_seeds(
                     a,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1705,6 +2018,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         CoreExpr::CallClosure { closure, args, .. } => {
             collect_try_catch_seeds(
                 closure,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1715,6 +2029,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
             for a in args {
                 collect_try_catch_seeds(
                     a,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1731,6 +2046,7 @@ pub(super) fn collect_try_catch_seeds<'a>(
         } => {
             collect_try_catch_seeds(
                 body,
+                core_syms,
                 name_to_idx,
                 func_may_throw,
                 syms,
@@ -1741,13 +2057,12 @@ pub(super) fn collect_try_catch_seeds<'a>(
             for h in handlers {
                 let mut prevs = Vec::with_capacity(h.params.len());
                 for p in &h.params {
-                    prevs.push((
-                        p.as_str(),
-                        locals.insert(p.as_str(), LocalExcFact::unknown()),
-                    ));
+                    let s = core_syms.resolve(*p);
+                    prevs.push((s, locals.insert(s, LocalExcFact::unknown())));
                 }
                 collect_try_catch_seeds(
                     &h.body,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1767,9 +2082,11 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 }
             }
             if let Some((rname, rbody)) = ret {
-                let prev = locals.insert(rname.as_str(), LocalExcFact::unknown());
+                let s = core_syms.resolve(*rname);
+                let prev = locals.insert(s, LocalExcFact::unknown());
                 collect_try_catch_seeds(
                     rbody,
+                    core_syms,
                     name_to_idx,
                     func_may_throw,
                     syms,
@@ -1779,10 +2096,10 @@ pub(super) fn collect_try_catch_seeds<'a>(
                 );
                 match prev {
                     Some(old) => {
-                        locals.insert(rname.as_str(), old);
+                        locals.insert(s, old);
                     }
                     None => {
-                        locals.remove(rname.as_str());
+                        locals.remove(s);
                     }
                 }
             }
@@ -1866,6 +2183,7 @@ pub(super) fn cleanup_dead_exc_checks(program: &mut SsaProgram) {
 
 pub(super) fn contains_self_tail_call(
     expr: &CoreExpr,
+    syms: &SymTable,
     func_name: &str,
     expected_arity: usize,
 ) -> bool {
@@ -1874,30 +2192,32 @@ pub(super) fn contains_self_tail_call(
             func,
             args,
             is_tail,
-        } => *is_tail && func == func_name && args.len() == expected_arity,
+        } => *is_tail && syms.resolve(*func) == func_name && args.len() == expected_arity,
         CoreExpr::Let { body, .. }
         | CoreExpr::LetThunk { body, .. }
         | CoreExpr::LetRec { body, .. }
-        | CoreExpr::Assume { body, .. } => contains_self_tail_call(body, func_name, expected_arity),
+        | CoreExpr::Assume { body, .. } => {
+            contains_self_tail_call(body, syms, func_name, expected_arity)
+        }
         CoreExpr::If {
             then_br, else_br, ..
         } => {
-            contains_self_tail_call(then_br, func_name, expected_arity)
-                || contains_self_tail_call(else_br, func_name, expected_arity)
+            contains_self_tail_call(then_br, syms, func_name, expected_arity)
+                || contains_self_tail_call(else_br, syms, func_name, expected_arity)
         }
         CoreExpr::Case { alts, default, .. } => {
             alts.iter()
-                .any(|a| contains_self_tail_call(&a.body, func_name, expected_arity))
+                .any(|a| contains_self_tail_call(&a.body, syms, func_name, expected_arity))
                 || default
                     .as_ref()
-                    .is_some_and(|d| contains_self_tail_call(d, func_name, expected_arity))
+                    .is_some_and(|d| contains_self_tail_call(d, syms, func_name, expected_arity))
         }
         CoreExpr::Join { body, cont, .. } => {
-            contains_self_tail_call(body, func_name, expected_arity)
-                || contains_self_tail_call(cont, func_name, expected_arity)
+            contains_self_tail_call(body, syms, func_name, expected_arity)
+                || contains_self_tail_call(cont, syms, func_name, expected_arity)
         }
         CoreExpr::TryCatch { handler, .. } => {
-            contains_self_tail_call(handler, func_name, expected_arity)
+            contains_self_tail_call(handler, syms, func_name, expected_arity)
         }
         _ => false,
     }
@@ -1920,7 +2240,8 @@ pub(super) fn lower_tail_expr(
                 let tok = take_matching_reuse(&mut reuse_token, a);
                 arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
-            if func == b.func_name
+            let func_name = b.syms.resolve(*func);
+            if func_name == b.func_name
                 && let Some(header) = b.loop_header
                 && arg_regs.len() == b.blocks[header].params.len()
             {
@@ -1932,7 +2253,7 @@ pub(super) fn lower_tail_expr(
             }
             b.stats.tail_calls_emitted += 1;
             b.set_term(SsaTerm::TailCall {
-                func: func.clone(),
+                func: func_name.to_owned(),
                 args: arg_regs,
             });
             Ok(())
@@ -1981,7 +2302,7 @@ pub(super) fn lower_tail_expr(
             let val_tok = take_matching_reuse(&mut reuse_token, value);
             let v_reg = lower_val_expr(b, value, env, val_tok)?;
             let mut next_env = env.clone();
-            next_env.insert(name.clone(), v_reg);
+            next_env.insert(b.syms.resolve(*name).to_owned(), v_reg);
             lower_tail_expr(b, body, &next_env, reuse_token)
         }
         CoreExpr::LetThunk {
@@ -1990,8 +2311,14 @@ pub(super) fn lower_tail_expr(
             value,
             body,
         } => {
-            let next_env =
-                lower_let_thunk_binding(b, name, *cycle_mode, value, env, &mut reuse_token)?;
+            let next_env = lower_let_thunk_binding(
+                b,
+                b.syms.resolve(*name),
+                *cycle_mode,
+                value,
+                env,
+                &mut reuse_token,
+            )?;
             lower_tail_expr(b, body, &next_env, reuse_token)
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -2010,10 +2337,10 @@ pub(super) fn lower_tail_expr(
             for p in params {
                 let r = b.fresh_vreg();
                 j_regs.push(r);
-                j_env.insert(p.clone(), r);
+                j_env.insert(b.syms.resolve(*p).to_owned(), r);
             }
             let j_bb = b.new_block(j_regs);
-            b.joins.insert(name.clone(), j_bb);
+            b.joins.insert(b.syms.resolve(*name).to_owned(), j_bb);
             let saved = b.cur_bb;
             b.cur_bb = j_bb;
             lower_tail_expr(b, body, &j_env, None)?;
@@ -2021,8 +2348,9 @@ pub(super) fn lower_tail_expr(
             lower_tail_expr(b, cont, env, reuse_token)
         }
         CoreExpr::Jump { name, args } => {
-            let Some(j_bb) = b.joins.get(name).copied() else {
-                return Err(LowerError::new(format!("unknown join point '{name}'")));
+            let jname = b.syms.resolve(*name);
+            let Some(j_bb) = b.joins.get(jname).copied() else {
+                return Err(LowerError::new(format!("unknown join point '{jname}'")));
             };
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
@@ -2072,7 +2400,10 @@ pub(super) fn lower_tail_expr(
 
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
-                let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
+                let ctor_fields = b
+                    .ctors
+                    .get(b.syms.resolve(alt.ctor_name))
+                    .map(|c| &c.field_types);
                 let loaded_fields: Vec<VReg> = alt
                     .bindings
                     .iter()
@@ -2090,11 +2421,13 @@ pub(super) fn lower_tail_expr(
                             index: idx,
                         });
                         b.field_from.insert(f_reg, s_reg);
-                        alt_env.insert(binding.clone(), f_reg);
-                        occurs_in(binding, &alt.body).then_some(f_reg)
+                        let bname = b.syms.resolve(*binding);
+                        alt_env.insert(bname.to_owned(), f_reg);
+                        occurs_in(b.syms, bname, &alt.body).then_some(f_reg)
                     })
                     .collect();
                 let scrut_reused = is_scrutinee_reused(
+                    b.syms,
                     s_reg,
                     env,
                     &alt.bindings,
@@ -2139,7 +2472,7 @@ pub(super) fn lower_tail_expr(
             let exc_reg = b.fresh_vreg();
             b.emit(SsaInst::ExcTake { dst: exc_reg });
             let mut h_env = env.clone();
-            h_env.insert(catch_var.clone(), exc_reg);
+            h_env.insert(b.syms.resolve(*catch_var).to_owned(), exc_reg);
             lower_tail_expr(b, handler, &h_env, reuse_token)
         }
         other => {
@@ -2164,9 +2497,10 @@ pub(super) fn take_matching_reuse(
 }
 
 pub(super) fn is_scrutinee_reused(
+    syms: &SymTable,
     s_reg: VReg,
     env: &BTreeMap<String, VReg>,
-    bindings: &[String],
+    bindings: &[SymId],
     body: &CoreExpr,
     forced_from: &BTreeMap<VReg, VReg>,
     _field_from: &BTreeMap<VReg, VReg>,
@@ -2175,32 +2509,39 @@ pub(super) fn is_scrutinee_reused(
     env.iter().any(|(name, &reg)| {
         let orig_reg = forced_from.get(&reg).copied().unwrap_or(reg);
         (reg == s_reg || reg == orig_s_reg || orig_reg == orig_s_reg)
-            && !bindings.iter().any(|b| b == name)
-            && occurs_in(name, body)
+            && !bindings.iter().any(|b| syms.resolve(*b) == name)
+            && occurs_in(syms, name, body)
     })
 }
 
-pub(super) fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
+pub(super) fn occurs_in(syms: &SymTable, target: &str, expr: &CoreExpr) -> bool {
     match expr {
-        CoreExpr::Var(n) => n == target,
+        CoreExpr::Var(n) => syms.resolve(*n) == target,
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            occurs_in(target, e)
+            occurs_in(syms, target, e)
         }
         CoreExpr::Let {
             name, value, body, ..
-        } => occurs_in(target, value) || (name != target && occurs_in(target, body)),
+        } => {
+            occurs_in(syms, target, value)
+                || (syms.resolve(*name) != target && occurs_in(syms, target, body))
+        }
         CoreExpr::LetThunk {
             name, value, body, ..
-        } => name != target && (occurs_in(target, value) || occurs_in(target, body)),
+        } => {
+            syms.resolve(*name) != target
+                && (occurs_in(syms, target, value) || occurs_in(syms, target, body))
+        }
         CoreExpr::LetRec { bindings, body } => {
-            !bindings.iter().any(|b| b.name == target)
-                && (bindings.iter().any(|b| occurs_in(target, &b.value)) || occurs_in(target, body))
+            !bindings.iter().any(|b| syms.resolve(b.name) == target)
+                && (bindings.iter().any(|b| occurs_in(syms, target, &b.value))
+                    || occurs_in(syms, target, body))
         }
         CoreExpr::Join {
             params, body, cont, ..
         } => {
-            (!params.iter().any(|p| p == target) && occurs_in(target, body))
-                || occurs_in(target, cont)
+            (!params.iter().any(|p| syms.resolve(*p) == target) && occurs_in(syms, target, body))
+                || occurs_in(syms, target, cont)
         }
         CoreExpr::Jump { args, .. }
         | CoreExpr::Prim { args, .. }
@@ -2209,46 +2550,59 @@ pub(super) fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::HostCall { args, .. }
-        | CoreExpr::Perform { args, .. } => args.iter().any(|a| occurs_in(target, a)),
+        | CoreExpr::Perform { args, .. } => args.iter().any(|a| occurs_in(syms, target, a)),
         CoreExpr::CallClosure { closure, args, .. } => {
-            occurs_in(target, closure) || args.iter().any(|a| occurs_in(target, a))
+            occurs_in(syms, target, closure) || args.iter().any(|a| occurs_in(syms, target, a))
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
-        } => occurs_in(target, cond) || occurs_in(target, then_br) || occurs_in(target, else_br),
+        } => {
+            occurs_in(syms, target, cond)
+                || occurs_in(syms, target, then_br)
+                || occurs_in(syms, target, else_br)
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            occurs_in(target, scrutinee)
-                || alts
-                    .iter()
-                    .any(|a| !a.bindings.iter().any(|b| b == target) && occurs_in(target, &a.body))
-                || default.as_deref().is_some_and(|d| occurs_in(target, d))
+            occurs_in(syms, target, scrutinee)
+                || alts.iter().any(|a| {
+                    !a.bindings.iter().any(|b| syms.resolve(*b) == target)
+                        && occurs_in(syms, target, &a.body)
+                })
+                || default
+                    .as_deref()
+                    .is_some_and(|d| occurs_in(syms, target, d))
         }
         CoreExpr::Handle {
             body,
             handlers,
             ret,
         } => {
-            occurs_in(target, body)
-                || handlers
-                    .iter()
-                    .any(|h| !h.params.iter().any(|p| p == target) && occurs_in(target, &h.body))
+            occurs_in(syms, target, body)
+                || handlers.iter().any(|h| {
+                    !h.params.iter().any(|p| syms.resolve(*p) == target)
+                        && occurs_in(syms, target, &h.body)
+                })
                 || ret
                     .as_ref()
-                    .is_some_and(|(v, r)| v != target && occurs_in(target, r))
+                    .is_some_and(|(v, r)| syms.resolve(*v) != target && occurs_in(syms, target, r))
         }
-        CoreExpr::Throw(e) => occurs_in(target, e),
-        CoreExpr::While { cond, body } => occurs_in(target, cond) || occurs_in(target, body),
+        CoreExpr::Throw(e) => occurs_in(syms, target, e),
+        CoreExpr::While { cond, body } => {
+            occurs_in(syms, target, cond) || occurs_in(syms, target, body)
+        }
         CoreExpr::TryCatch {
             body,
             catch_var,
             handler,
-        } => occurs_in(target, body) || (catch_var != target && occurs_in(target, handler)),
+        } => {
+            occurs_in(syms, target, body)
+                || (syms.resolve(*catch_var) != target && occurs_in(syms, target, handler))
+        }
         _ => false,
     }
 }
@@ -2269,12 +2623,17 @@ pub(super) fn try_lower_cyclic_thunk(
             16usize,
             true,
             *tag,
-            ctor_name.as_str(),
+            b.syms.resolve(*ctor_name),
             "",
         ),
-        CoreExpr::Closure { func, captures } => {
-            (captures.as_slice(), 32usize, false, 0, "", func.as_str())
-        }
+        CoreExpr::Closure { func, captures } => (
+            captures.as_slice(),
+            32usize,
+            false,
+            0,
+            "",
+            b.syms.resolve(*func),
+        ),
         _ => return Ok(None),
     };
 
@@ -2318,10 +2677,11 @@ pub(super) fn try_lower_cyclic_thunk(
 pub(super) use crate::mcore::expr_result_val_type;
 
 pub(super) fn con_fields_safe_for_direct_patch(
+    syms: &SymTable,
     fields: &[CoreExpr],
     group_names: &BTreeSet<&str>,
 ) -> bool {
-    fn check(e: &CoreExpr, group_names: &BTreeSet<&str>) -> bool {
+    fn check(syms: &SymTable, e: &CoreExpr, group_names: &BTreeSet<&str>) -> bool {
         match e {
             CoreExpr::Var(_)
             | CoreExpr::IntLit(_)
@@ -2333,15 +2693,15 @@ pub(super) fn con_fields_safe_for_direct_patch(
             | CoreExpr::BigIntLit { .. }
             | CoreExpr::FloatLit(_)
             | CoreExpr::Closure { .. } => true,
-            CoreExpr::MakeCon { fields, .. } => fields.iter().all(|f| check(f, group_names)),
-            CoreExpr::Assume { body, .. } => check(body, group_names),
-            _ => !group_names.iter().any(|n| occurs_in(n, e)),
+            CoreExpr::MakeCon { fields, .. } => fields.iter().all(|f| check(syms, f, group_names)),
+            CoreExpr::Assume { body, .. } => check(syms, body, group_names),
+            _ => !group_names.iter().any(|n| occurs_in(syms, n, e)),
         }
     }
-    fields.iter().all(|f| check(f, group_names))
+    fields.iter().all(|f| check(syms, f, group_names))
 }
 
-pub(super) fn is_direct_whnf_non_computed(expr: &CoreExpr) -> bool {
+pub(super) fn is_direct_whnf_non_computed(syms: &SymTable, expr: &CoreExpr) -> bool {
     match expr {
         CoreExpr::Var(_)
         | CoreExpr::IntLit(_)
@@ -2354,10 +2714,10 @@ pub(super) fn is_direct_whnf_non_computed(expr: &CoreExpr) -> bool {
         | CoreExpr::Erased
         | CoreExpr::Closure { .. } => true,
         CoreExpr::MakeCon { fields, .. } => {
-            con_fields_safe_for_direct_patch(fields, &BTreeSet::new())
-                && fields.iter().all(is_direct_whnf_non_computed)
+            con_fields_safe_for_direct_patch(syms, fields, &BTreeSet::new())
+                && fields.iter().all(|f| is_direct_whnf_non_computed(syms, f))
         }
-        CoreExpr::Assume { body, .. } => is_direct_whnf_non_computed(body),
+        CoreExpr::Assume { body, .. } => is_direct_whnf_non_computed(syms, body),
         _ => false,
     }
 }
@@ -2410,7 +2770,10 @@ pub(super) fn outline_blackhole_thunk(
     let mut cap_regs = Vec::new();
     let mut captures = Vec::new();
     let mut cap_exc_facts = Vec::new();
-    for name in fv {
+    let mut fv_ids: Vec<SymId> = fv.into_iter().collect();
+    fv_ids.sort_by_key(|&id| b.syms.resolve(id));
+    for name_id in fv_ids {
+        let name = b.syms.resolve(name_id).to_owned();
         if let Some(&reg) = env.get(&name) {
             let raw_ty = b
                 .seed_vreg_types
@@ -2500,7 +2863,7 @@ pub(super) fn lower_let_thunk_binding(
     env: &BTreeMap<String, VReg>,
     reuse_token: &mut Option<(VReg, usize)>,
 ) -> Result<BTreeMap<String, VReg>, LowerError> {
-    if occurs_in(name, value) {
+    if occurs_in(b.syms, name, value) {
         if let Some(next_env) = try_lower_cyclic_thunk(b, name, value, env)? {
             return Ok(next_env);
         }
@@ -2536,7 +2899,9 @@ pub(super) fn lower_let_thunk_binding(
         return Ok(next_env);
     }
 
-    if cycle_mode == crate::mcore::CycleMode::Blackhole && !is_direct_whnf_non_computed(value) {
+    if cycle_mode == crate::mcore::CycleMode::Blackhole
+        && !is_direct_whnf_non_computed(b.syms, value)
+    {
         let thunk_reg = emit_alloc_blackhole_thunk(b, value, env, false);
         let mut next_env = env.clone();
         next_env.insert(name.to_owned(), thunk_reg);
@@ -2560,13 +2925,14 @@ pub(super) fn lower_letrec_bindings(
     }
     let mut name_to_idx = BTreeMap::new();
     for (idx, bind) in bindings.iter().enumerate() {
-        if bind.name.is_empty() {
+        let bname = b.syms.resolve(bind.name);
+        if bname.is_empty() {
             return Err(LowerError::new("empty binding name in LetRec"));
         }
-        if name_to_idx.insert(bind.name.as_str(), idx).is_some() {
+        if name_to_idx.insert(bname, idx).is_some() {
             return Err(LowerError::new(format!(
                 "duplicate binding '{}' in LetRec",
-                bind.name
+                bname
             )));
         }
     }
@@ -2576,7 +2942,7 @@ pub(super) fn lower_letrec_bindings(
         let mut fv = BTreeSet::new();
         crate::mcore::collect_free_vars(&bind.value, &mut fv);
         for v in &fv {
-            if let Some(&dep) = name_to_idx.get(v.as_str()) {
+            if let Some(&dep) = name_to_idx.get(b.syms.resolve(*v)) {
                 adj[idx].push(dep);
             }
         }
@@ -2593,7 +2959,7 @@ pub(super) fn lower_letrec_bindings(
             let mut no_reuse = None;
             cur_env = lower_let_thunk_binding(
                 b,
-                &bind.name,
+                b.syms.resolve(bind.name),
                 bind.cycle_mode,
                 &bind.value,
                 &cur_env,
@@ -2602,7 +2968,10 @@ pub(super) fn lower_letrec_bindings(
             continue;
         }
 
-        let scc_names: BTreeSet<&str> = scc.iter().map(|&i| bindings[i].name.as_str()).collect();
+        let scc_names: BTreeSet<&str> = scc
+            .iter()
+            .map(|&i| b.syms.resolve(bindings[i].name))
+            .collect();
         enum PatchSlot<'a> {
             Con {
                 cell: VReg,
@@ -2623,16 +2992,17 @@ pub(super) fn lower_letrec_bindings(
 
         for &idx in &scc {
             let bind = &bindings[idx];
+            let bname = b.syms.resolve(bind.name).to_owned();
             match &bind.value {
                 CoreExpr::MakeCon {
                     tag,
                     ctor_name,
                     fields,
-                } if con_fields_safe_for_direct_patch(fields, &scc_names) => {
+                } if con_fields_safe_for_direct_patch(b.syms, fields, &scc_names) => {
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
                     b.set_exc_fact(cell, LocalExcFact::whnf());
-                    if let Some(info) = b.ctors.get(ctor_name) {
+                    if let Some(info) = b.ctors.get(b.syms.resolve(*ctor_name)) {
                         b.alloc_ctor_fields.insert(cell, info.field_types.clone());
                     }
                     b.emit(SsaInst::AllocCon {
@@ -2642,27 +3012,28 @@ pub(super) fn lower_letrec_bindings(
                         is_local: false,
                     });
                     b.emit(SsaInst::MakeImmortal { obj: cell });
-                    cur_env.insert(bind.name.clone(), cell);
+                    cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Con { cell, fields });
                 }
                 CoreExpr::Closure { func, captures } => {
+                    let fname = b.syms.resolve(*func).to_owned();
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
-                    b.set_exc_fact(cell, LocalExcFact::closure(func.clone()));
+                    b.set_exc_fact(cell, LocalExcFact::closure(fname.clone()));
                     b.emit(SsaInst::MakeClosure {
                         dst: cell,
-                        func: func.clone(),
+                        func: fname,
                         captures: vec![zero; captures.len()],
                     });
                     b.emit(SsaInst::MakeImmortal { obj: cell });
-                    cur_env.insert(bind.name.clone(), cell);
+                    cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Closure { cell, captures });
                 }
                 other => {
                     if bind.cycle_mode == crate::mcore::CycleMode::StrictCycleError {
                         return Err(LowerError::new(format!(
                             "unbound variable '{}' in strict cyclic LetRec",
-                            bind.name
+                            bname
                         )));
                     }
                     let cell = b.fresh_vreg();
@@ -2676,7 +3047,7 @@ pub(super) fn lower_letrec_bindings(
                         result_traced: thunk_result_traced(other),
                     });
                     b.emit(SsaInst::MakeImmortal { obj: cell });
-                    cur_env.insert(bind.name.clone(), cell);
+                    cur_env.insert(bname, cell);
                     slots.push(PatchSlot::Thunk { cell, cap_names });
                 }
             }
@@ -2796,14 +3167,15 @@ pub(super) fn lower_val_expr(
     reuse_token: Option<(VReg, usize)>,
 ) -> Result<VReg, LowerError> {
     match expr {
-        CoreExpr::Var(name) => {
+        CoreExpr::Var(name_id) => {
+            let name = b.syms.resolve(*name_id);
             if let Some(&r) = env.get(name) {
                 Ok(r)
             } else if b.fn_env.is_zero_arity(name) {
                 let dst = b.fresh_vreg();
                 b.emit(SsaInst::Call {
                     dst,
-                    func: name.clone(),
+                    func: name.to_owned(),
                     args: Vec::new(),
                 });
                 if b.exc_should_check_func(name) {
@@ -2812,10 +3184,10 @@ pub(super) fn lower_val_expr(
                 Ok(dst)
             } else if b.fn_env.arity(name).is_some_and(|a| a > 0) {
                 let dst = b.fresh_vreg();
-                b.set_exc_fact(dst, LocalExcFact::closure(name.clone()));
+                b.set_exc_fact(dst, LocalExcFact::closure(name.to_owned()));
                 b.emit(SsaInst::MakeClosure {
                     dst,
-                    func: name.clone(),
+                    func: name.to_owned(),
                     captures: Vec::new(),
                 });
                 Ok(dst)
@@ -2914,7 +3286,7 @@ pub(super) fn lower_val_expr(
             let val_tok = take_matching_reuse(&mut rt, value);
             let v_reg = lower_val_expr(b, value, env, val_tok)?;
             let mut next_env = env.clone();
-            next_env.insert(name.clone(), v_reg);
+            next_env.insert(b.syms.resolve(*name).to_owned(), v_reg);
             lower_val_expr(b, body, &next_env, rt)
         }
         CoreExpr::LetThunk {
@@ -2924,7 +3296,14 @@ pub(super) fn lower_val_expr(
             body,
         } => {
             let mut rt = reuse_token;
-            let next_env = lower_let_thunk_binding(b, name, *cycle_mode, value, env, &mut rt)?;
+            let next_env = lower_let_thunk_binding(
+                b,
+                b.syms.resolve(*name),
+                *cycle_mode,
+                value,
+                env,
+                &mut rt,
+            )?;
             lower_val_expr(b, body, &next_env, rt)
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -3054,7 +3433,7 @@ pub(super) fn lower_val_expr(
             }
             let dst = b.fresh_vreg();
             b.set_exc_fact(dst, LocalExcFact::whnf());
-            if let Some(info) = b.ctors.get(ctor_name) {
+            if let Some(info) = b.ctors.get(b.syms.resolve(*ctor_name)) {
                 b.alloc_ctor_fields.insert(dst, info.field_types.clone());
             }
             if let Some((tok, max_arity)) = reuse_token
@@ -3086,13 +3465,14 @@ pub(super) fn lower_val_expr(
                 let tok = take_matching_reuse(&mut rt, a);
                 arg_regs.push(lower_val_expr(b, a, env, tok)?);
             }
+            let func_name = b.syms.resolve(*func);
             let dst = b.fresh_vreg();
             b.emit(SsaInst::Call {
                 dst,
-                func: func.clone(),
+                func: func_name.to_owned(),
                 args: arg_regs,
             });
-            if b.exc_should_check_func(func) {
+            if b.exc_should_check_func(func_name) {
                 emit_exc_unwind_check(b);
             }
             Ok(dst)
@@ -3105,7 +3485,7 @@ pub(super) fn lower_val_expr(
             let dst = b.fresh_vreg();
             b.emit(SsaInst::Builtin {
                 dst,
-                name: name.clone(),
+                name: b.syms.resolve(*name).to_owned(),
                 args: arg_regs,
             });
             if b.in_checked_context {
@@ -3118,11 +3498,12 @@ pub(super) fn lower_val_expr(
             for c in captures {
                 cap_regs.push(lower_val_expr(b, c, env, None)?);
             }
+            let func_name = b.syms.resolve(*func).to_owned();
             let dst = b.fresh_vreg();
-            b.set_exc_fact(dst, LocalExcFact::closure(func.clone()));
+            b.set_exc_fact(dst, LocalExcFact::closure(func_name.clone()));
             b.emit(SsaInst::MakeClosure {
                 dst,
-                func: func.clone(),
+                func: func_name,
                 captures: cap_regs,
             });
             Ok(dst)
@@ -3226,7 +3607,10 @@ pub(super) fn lower_val_expr(
 
                 b.cur_bb = alt_bb;
                 let mut alt_env = env.clone();
-                let ctor_fields = b.ctors.get(&alt.ctor_name).map(|c| &c.field_types);
+                let ctor_fields = b
+                    .ctors
+                    .get(b.syms.resolve(alt.ctor_name))
+                    .map(|c| &c.field_types);
                 let loaded_fields: Vec<VReg> = alt
                     .bindings
                     .iter()
@@ -3244,11 +3628,13 @@ pub(super) fn lower_val_expr(
                             index: idx,
                         });
                         b.field_from.insert(f_reg, s_reg);
-                        alt_env.insert(binding.clone(), f_reg);
-                        occurs_in(binding, &alt.body).then_some(f_reg)
+                        let bname = b.syms.resolve(*binding);
+                        alt_env.insert(bname.to_owned(), f_reg);
+                        occurs_in(b.syms, bname, &alt.body).then_some(f_reg)
                     })
                     .collect();
                 let scrut_reused = is_scrutinee_reused(
+                    b.syms,
                     s_reg,
                     env,
                     &alt.bindings,
@@ -3307,12 +3693,12 @@ pub(super) fn lower_val_expr(
             for p in params {
                 let r = b.fresh_vreg();
                 j_regs.push(r);
-                j_env.insert(p.clone(), r);
+                j_env.insert(b.syms.resolve(*p).to_owned(), r);
             }
             let j_bb = b.new_block(j_regs);
             let res_reg = b.fresh_vreg();
             let after_bb = b.new_block(vec![res_reg]);
-            b.joins.insert(name.clone(), j_bb);
+            b.joins.insert(b.syms.resolve(*name).to_owned(), j_bb);
 
             let saved = b.cur_bb;
             b.cur_bb = j_bb;
@@ -3333,8 +3719,9 @@ pub(super) fn lower_val_expr(
             Ok(res_reg)
         }
         CoreExpr::Jump { name, args } => {
-            let Some(j_bb) = b.joins.get(name).copied() else {
-                return Err(LowerError::new(format!("unknown join point '{name}'")));
+            let jname = b.syms.resolve(*name);
+            let Some(j_bb) = b.joins.get(jname).copied() else {
+                return Err(LowerError::new(format!("unknown join point '{jname}'")));
             };
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
@@ -3349,15 +3736,17 @@ pub(super) fn lower_val_expr(
             Ok(b.fresh_vreg())
         }
         CoreExpr::HostCall { eff, op, args } => {
-            let decl = find_host_effect(b.host_effects, eff.as_deref(), op).ok_or_else(|| {
+            let eff_name = eff.map(|id| b.syms.resolve(id));
+            let op_name = b.syms.resolve(*op);
+            let decl = find_host_effect(b.host_effects, eff_name, op_name).ok_or_else(|| {
                 LowerError::new(format!(
-                    "undeclared host effect operation '{op}' in '{}'",
+                    "undeclared host effect operation '{op_name}' in '{}'",
                     b.func_name
                 ))
             })?;
             if args.len() != decl.params.len() {
                 return Err(LowerError::new(format!(
-                    "host effect '{op}' expected {} argument(s), got {}",
+                    "host effect '{op_name}' expected {} argument(s), got {}",
                     decl.params.len(),
                     args.len()
                 )));
@@ -3386,7 +3775,8 @@ pub(super) fn lower_val_expr(
             Ok(dst)
         }
         CoreExpr::Perform { op, .. } => Err(LowerError::new(format!(
-            "unhandled algebraic effect operation '{op}' in '{}'",
+            "unhandled algebraic effect operation '{}' in '{}'",
+            b.syms.resolve(*op),
             b.func_name
         ))),
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
@@ -3468,7 +3858,7 @@ pub(super) fn lower_val_expr(
             let exc_reg = b.fresh_vreg();
             b.emit(SsaInst::ExcTake { dst: exc_reg });
             let mut h_env = env.clone();
-            h_env.insert(catch_var.clone(), exc_reg);
+            h_env.insert(b.syms.resolve(*catch_var).to_owned(), exc_reg);
             let h_val = lower_val_expr(b, handler, &h_env, reuse_token)?;
             b.set_term(SsaTerm::Br {
                 target: join_bb,

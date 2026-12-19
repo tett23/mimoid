@@ -7543,11 +7543,7 @@ mod tests {
             host_effects: vec![],
             reachable_ctors: None,
         };
-        let _ = CoreProgram {
-            funcs: vec![],
-            ctors: Default::default(),
-            host_effects: vec![],
-        };
+        let _ = CoreProgram::new();
         assert!(emit_aarch64_program(&p, NativeOsKind::LinuxGnu, true).is_ok());
     }
 }

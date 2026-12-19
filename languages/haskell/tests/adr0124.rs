@@ -176,24 +176,24 @@ fn count_core_nodes(e: &CoreExpr) -> usize {
     }
 }
 
-fn core_expr_calls_func(e: &CoreExpr, target_suffix: &str) -> bool {
+fn core_expr_calls_func(e: &CoreExpr, syms: &mimoid::sym::SymTable, target_suffix: &str) -> bool {
     match e {
         CoreExpr::App { func, args, .. } => {
-            func.ends_with(target_suffix)
-                || args.iter().any(|a| core_expr_calls_func(a, target_suffix))
+            syms.resolve(*func).ends_with(target_suffix)
+                || args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
         }
         CoreExpr::Force(x)
         | CoreExpr::Throw(x)
         | CoreExpr::Assume { body: x, .. }
-        | CoreExpr::RecordGet { record: x, .. } => core_expr_calls_func(x, target_suffix),
+        | CoreExpr::RecordGet { record: x, .. } => core_expr_calls_func(x, syms, target_suffix),
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            core_expr_calls_func(value, target_suffix) || core_expr_calls_func(body, target_suffix)
+            core_expr_calls_func(value, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings
                 .iter()
-                .any(|b| core_expr_calls_func(&b.value, target_suffix))
-                || core_expr_calls_func(body, target_suffix)
+                .any(|b| core_expr_calls_func(&b.value, syms, target_suffix))
+                || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -202,43 +202,43 @@ fn core_expr_calls_func(e: &CoreExpr, target_suffix: &str) -> bool {
         | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
-            args.iter().any(|a| core_expr_calls_func(a, target_suffix))
+            args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            core_expr_calls_func(closure, target_suffix)
-                || args.iter().any(|a| core_expr_calls_func(a, target_suffix))
+            core_expr_calls_func(closure, syms, target_suffix)
+                || args.iter().any(|a| core_expr_calls_func(a, syms, target_suffix))
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => {
-            core_expr_calls_func(cond, target_suffix)
-                || core_expr_calls_func(then_br, target_suffix)
-                || core_expr_calls_func(else_br, target_suffix)
+            core_expr_calls_func(cond, syms, target_suffix)
+                || core_expr_calls_func(then_br, syms, target_suffix)
+                || core_expr_calls_func(else_br, syms, target_suffix)
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            core_expr_calls_func(scrutinee, target_suffix)
+            core_expr_calls_func(scrutinee, syms, target_suffix)
                 || alts
                     .iter()
-                    .any(|a| core_expr_calls_func(&a.body, target_suffix))
+                    .any(|a| core_expr_calls_func(&a.body, syms, target_suffix))
                 || default
                     .as_deref()
-                    .is_some_and(|d| core_expr_calls_func(d, target_suffix))
+                    .is_some_and(|d| core_expr_calls_func(d, syms, target_suffix))
         }
         CoreExpr::Join { cont, body, .. } => {
-            core_expr_calls_func(cont, target_suffix) || core_expr_calls_func(body, target_suffix)
+            core_expr_calls_func(cont, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::While { cond, body } => {
-            core_expr_calls_func(cond, target_suffix) || core_expr_calls_func(body, target_suffix)
+            core_expr_calls_func(cond, syms, target_suffix) || core_expr_calls_func(body, syms, target_suffix)
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            core_expr_calls_func(body, target_suffix)
-                || core_expr_calls_func(handler, target_suffix)
+            core_expr_calls_func(body, syms, target_suffix)
+                || core_expr_calls_func(handler, syms, target_suffix)
         }
         CoreExpr::Handle {
             body,
@@ -246,20 +246,20 @@ fn core_expr_calls_func(e: &CoreExpr, target_suffix: &str) -> bool {
             handlers,
             ..
         } => {
-            core_expr_calls_func(body, target_suffix)
+            core_expr_calls_func(body, syms, target_suffix)
                 || ret
                     .as_ref()
-                    .is_some_and(|(_, r)| core_expr_calls_func(r, target_suffix))
+                    .is_some_and(|(_, r)| core_expr_calls_func(r, syms, target_suffix))
                 || handlers
                     .iter()
-                    .any(|h| core_expr_calls_func(&h.body, target_suffix))
+                    .any(|h| core_expr_calls_func(&h.body, syms, target_suffix))
         }
         CoreExpr::RecordMake { fields } => fields
             .iter()
-            .any(|(_, v)| core_expr_calls_func(v, target_suffix)),
+            .any(|(_, v)| core_expr_calls_func(v, syms, target_suffix)),
         CoreExpr::RecordSet { record, value, .. } => {
-            core_expr_calls_func(record, target_suffix)
-                || core_expr_calls_func(value, target_suffix)
+            core_expr_calls_func(record, syms, target_suffix)
+                || core_expr_calls_func(value, syms, target_suffix)
         }
         _ => false,
     }
@@ -318,7 +318,7 @@ main = print (callSite 1 + callViaInline 2)
     assert!(stats.inlined_calls > 0, "expected inlined_calls > 0");
     for f in &opt_core.funcs {
         assert!(
-            !core_expr_calls_func(&f.body, "addChain"),
+            !core_expr_calls_func(&f.body, &opt_core.syms, "addChain"),
             "addChain should be inlined out of {}",
             f.name
         );
@@ -353,7 +353,7 @@ main = print (useNoInline 41)
         .find(|f| f.name.ends_with("useNoInline"))
         .expect("useNoInline in opt_core");
     assert!(
-        core_expr_calls_func(&caller.body, "idSmall"),
+        core_expr_calls_func(&caller.body, &opt_core.syms, "idSmall"),
         "NOINLINE function idSmall must remain an App call in useNoInline"
     );
     assert_e2e_wasm_and_native(&[fmod], "42\n");
@@ -481,7 +481,7 @@ main = do
         .find(|f| f.name == "Main__main" || f.name == "main")
         .expect("main in opt_core");
     assert!(
-        !core_expr_calls_func(&main_fn.body, "evalStep_hash"),
+        !core_expr_calls_func(&main_fn.body, &opt_core.syms, "evalStep_hash"),
         "evalStep# should be inlined in opt_core"
     );
     assert!(

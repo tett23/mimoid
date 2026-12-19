@@ -15,40 +15,40 @@ fn compile_unoptimized_core(src: &str) -> CoreProgram {
     lower_frontend_core(&fmod).expect("lower_frontend_core")
 }
 
-fn is_unlifted_con_core(e: &CoreExpr) -> bool {
+fn is_unlifted_con_core(e: &CoreExpr, syms: &mimoid::sym::SymTable) -> bool {
     match e {
         CoreExpr::MakeCon { ctor_name, .. } => {
-            ctor_name.starts_with("_UTuple") || ctor_name.starts_with("_USum")
+            syms.resolve(*ctor_name).starts_with("_UTuple") || syms.resolve(*ctor_name).starts_with("_USum")
         }
         CoreExpr::Let { body, .. }
         | CoreExpr::LetThunk { body, .. }
-        | CoreExpr::LetRec { body, .. } => is_unlifted_con_core(body),
-        CoreExpr::Force(inner) => is_unlifted_con_core(inner),
+        | CoreExpr::LetRec { body, .. } => is_unlifted_con_core(body, syms),
+        CoreExpr::Force(inner) => is_unlifted_con_core(inner, syms),
         _ => false,
     }
 }
 
-fn has_thunk_wrapping_unlifted_con(e: &CoreExpr) -> bool {
+fn has_thunk_wrapping_unlifted_con(e: &CoreExpr, syms: &mimoid::sym::SymTable) -> bool {
     match e {
         CoreExpr::LetThunk { value, body, .. } => {
-            is_unlifted_con_core(value)
-                || has_thunk_wrapping_unlifted_con(value)
-                || has_thunk_wrapping_unlifted_con(body)
+            is_unlifted_con_core(value, syms)
+                || has_thunk_wrapping_unlifted_con(value, syms)
+                || has_thunk_wrapping_unlifted_con(body, syms)
         }
         CoreExpr::Let { value, body, .. } => {
-            has_thunk_wrapping_unlifted_con(value) || has_thunk_wrapping_unlifted_con(body)
+            has_thunk_wrapping_unlifted_con(value, syms) || has_thunk_wrapping_unlifted_con(body, syms)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings
                 .iter()
-                .any(|b| has_thunk_wrapping_unlifted_con(&b.value))
-                || has_thunk_wrapping_unlifted_con(body)
+                .any(|b| has_thunk_wrapping_unlifted_con(&b.value, syms))
+                || has_thunk_wrapping_unlifted_con(body, syms)
         }
         CoreExpr::Force(x)
         | CoreExpr::Throw(x)
         | CoreExpr::Assume { body: x, .. }
         | CoreExpr::RecordGet { record: x, .. }
-        | CoreExpr::Resume(x) => has_thunk_wrapping_unlifted_con(x),
+        | CoreExpr::Resume(x) => has_thunk_wrapping_unlifted_con(x, syms),
         CoreExpr::MakeCon { fields, .. }
         | CoreExpr::Prim { args: fields, .. }
         | CoreExpr::App { args: fields, .. }
@@ -58,41 +58,43 @@ fn has_thunk_wrapping_unlifted_con(e: &CoreExpr) -> bool {
         }
         | CoreExpr::HostCall { args: fields, .. }
         | CoreExpr::Perform { args: fields, .. }
-        | CoreExpr::Jump { args: fields, .. } => fields.iter().any(has_thunk_wrapping_unlifted_con),
+        | CoreExpr::Jump { args: fields, .. } => fields.iter().any(|x| has_thunk_wrapping_unlifted_con(x, syms)),
         CoreExpr::CallClosure { closure, args, .. } => {
-            has_thunk_wrapping_unlifted_con(closure)
-                || args.iter().any(has_thunk_wrapping_unlifted_con)
+            has_thunk_wrapping_unlifted_con(closure, syms)
+                || args
+                    .iter()
+                    .any(|x| has_thunk_wrapping_unlifted_con(x, syms))
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => {
-            has_thunk_wrapping_unlifted_con(cond)
-                || has_thunk_wrapping_unlifted_con(then_br)
-                || has_thunk_wrapping_unlifted_con(else_br)
+            has_thunk_wrapping_unlifted_con(cond, syms)
+                || has_thunk_wrapping_unlifted_con(then_br, syms)
+                || has_thunk_wrapping_unlifted_con(else_br, syms)
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            has_thunk_wrapping_unlifted_con(scrutinee)
+            has_thunk_wrapping_unlifted_con(scrutinee, syms)
                 || alts
                     .iter()
-                    .any(|a| has_thunk_wrapping_unlifted_con(&a.body))
+                    .any(|a| has_thunk_wrapping_unlifted_con(&a.body, syms))
                 || default
                     .as_deref()
-                    .is_some_and(has_thunk_wrapping_unlifted_con)
+                    .is_some_and(|x| has_thunk_wrapping_unlifted_con(x, syms))
         }
         CoreExpr::Join { cont, body, .. } => {
-            has_thunk_wrapping_unlifted_con(cont) || has_thunk_wrapping_unlifted_con(body)
+            has_thunk_wrapping_unlifted_con(cont, syms) || has_thunk_wrapping_unlifted_con(body, syms)
         }
         CoreExpr::While { cond, body } => {
-            has_thunk_wrapping_unlifted_con(cond) || has_thunk_wrapping_unlifted_con(body)
+            has_thunk_wrapping_unlifted_con(cond, syms) || has_thunk_wrapping_unlifted_con(body, syms)
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            has_thunk_wrapping_unlifted_con(body) || has_thunk_wrapping_unlifted_con(handler)
+            has_thunk_wrapping_unlifted_con(body, syms) || has_thunk_wrapping_unlifted_con(handler, syms)
         }
         CoreExpr::Handle {
             body,
@@ -100,19 +102,19 @@ fn has_thunk_wrapping_unlifted_con(e: &CoreExpr) -> bool {
             handlers,
             ..
         } => {
-            has_thunk_wrapping_unlifted_con(body)
+            has_thunk_wrapping_unlifted_con(body, syms)
                 || ret
                     .as_ref()
-                    .is_some_and(|(_, r)| has_thunk_wrapping_unlifted_con(r))
+                    .is_some_and(|(_, r)| has_thunk_wrapping_unlifted_con(r, syms))
                 || handlers
                     .iter()
-                    .any(|h| has_thunk_wrapping_unlifted_con(&h.body))
+                    .any(|h| has_thunk_wrapping_unlifted_con(&h.body, syms))
         }
         CoreExpr::RecordMake { fields } => fields
             .iter()
-            .any(|(_, v)| has_thunk_wrapping_unlifted_con(v)),
+            .any(|(_, v)| has_thunk_wrapping_unlifted_con(v, syms)),
         CoreExpr::RecordSet { record, value, .. } => {
-            has_thunk_wrapping_unlifted_con(record) || has_thunk_wrapping_unlifted_con(value)
+            has_thunk_wrapping_unlifted_con(record, syms) || has_thunk_wrapping_unlifted_con(value, syms)
         }
         _ => false,
     }
@@ -195,7 +197,7 @@ main =
             panic!("mkNested not found in CoreProgram: {names:?}");
         });
     assert!(
-        !has_thunk_wrapping_unlifted_con(&mk_nested.body),
+        !has_thunk_wrapping_unlifted_con(&mk_nested.body, &core.syms),
         "expected no LetThunk wrapping _UTuple/_USum in Main__mkNested: {:?}",
         mk_nested.body
     );

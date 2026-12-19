@@ -2,8 +2,9 @@ use super::*;
 
 pub(super) fn strip_erased_call_args(
     expr: CoreExpr,
-    erased_map: &BTreeMap<String, BTreeSet<usize>>,
-    orig_sigs: &BTreeMap<String, (Vec<String>, Vec<ValType>, ValType)>,
+    syms: &mut SymTable,
+    erased_map: &BTreeMap<SymId, BTreeSet<usize>>,
+    orig_sigs: &BTreeMap<SymId, (Vec<String>, Vec<ValType>, ValType)>,
     fresh: &mut usize,
     wrappers: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
@@ -46,7 +47,8 @@ pub(super) fn strip_erased_call_args(
                 {
                     let id = *fresh;
                     *fresh += 1;
-                    let wrap_name = format!("__erased_clo_wrap_{func}_{id}");
+                    let wrap_name = format!("__erased_clo_wrap_{}_{id}", syms.resolve(func));
+                    let wrap_sym = syms.intern(&wrap_name);
                     let mut wrap_params = Vec::new();
                     let mut wrap_ptypes = Vec::new();
                     let mut call_args = Vec::new();
@@ -55,27 +57,29 @@ pub(super) fn strip_erased_call_args(
                         if i < cap_len {
                             if !erased.contains(&i) {
                                 let wp = format!("__ewc_{id}_{i}_{p}");
-                                wrap_params.push(wp.clone());
+                                let wp_sym = syms.intern(&wp);
+                                wrap_params.push(wp);
                                 wrap_ptypes.push(pty);
-                                call_args.push(CoreExpr::Var(wp));
+                                call_args.push(CoreExpr::Var(wp_sym));
                             }
                         } else {
                             let wp = format!("__ewa_{id}_{i}_{p}");
-                            wrap_params.push(wp.clone());
+                            let wp_sym = syms.intern(&wp);
+                            wrap_params.push(wp);
                             wrap_ptypes.push(pty);
                             if !erased.contains(&i) {
-                                call_args.push(CoreExpr::Var(wp));
+                                call_args.push(CoreExpr::Var(wp_sym));
                             }
                         }
                     }
                     let body = CoreExpr::App {
-                        func: func.clone(),
+                        func,
                         args: call_args,
                         is_tail: true,
                     };
                     let purity = infer_expr_purity(&body);
                     wrappers.push(CoreFunc {
-                        name: wrap_name.clone(),
+                        name: wrap_name,
                         is_pub: false,
                         params: wrap_params,
                         param_types: wrap_ptypes,
@@ -89,7 +93,7 @@ pub(super) fn strip_erased_call_args(
                         body,
                     });
                     return CoreExpr::Closure {
-                        func: wrap_name,
+                        func: wrap_sym,
                         captures: filtered_captures,
                     };
                 }
@@ -117,17 +121,21 @@ pub(super) struct IntFact {
 }
 
 pub(super) struct SimplifyCtx<'a> {
-    pub(super) vars: SymTable,
+    pub(super) vars: &'a mut SymTable,
     consumed_linear: BitSet,
     fresh: &'a mut usize,
-    stats: &'a mut OptimizationStats,
+    pub(super) stats: &'a mut OptimizationStats,
     pub(super) changed: bool,
 }
 
 impl<'a> SimplifyCtx<'a> {
-    pub(super) fn new(fresh: &'a mut usize, stats: &'a mut OptimizationStats) -> Self {
+    pub(super) fn new(
+        vars: &'a mut SymTable,
+        fresh: &'a mut usize,
+        stats: &'a mut OptimizationStats,
+    ) -> Self {
         Self {
-            vars: SymTable::new(),
+            vars,
             consumed_linear: BitSet::new(),
             fresh,
             stats,
@@ -136,8 +144,8 @@ impl<'a> SimplifyCtx<'a> {
     }
 }
 
-pub(super) type ClosureScopeMap = Rc<BTreeMap<SymId, (String, Vec<CoreExpr>)>>;
-pub(super) type CtorScopeMap = Rc<BTreeMap<SymId, (u32, String, Vec<CoreExpr>)>>;
+pub(super) type ClosureScopeMap = Rc<BTreeMap<SymId, (SymId, Vec<CoreExpr>)>>;
+pub(super) type CtorScopeMap = Rc<BTreeMap<SymId, (u32, SymId, Vec<CoreExpr>)>>;
 
 #[derive(Debug, Clone)]
 pub(super) struct SimplifyScope<'a> {
@@ -175,8 +183,7 @@ impl<'a> SimplifyScope<'a> {
     }
 
     #[inline]
-    fn resolve_var_id(&self, name: &str, vars: &mut SymTable) -> SymId {
-        let id = vars.intern(name);
+    fn resolve_var_id(&self, id: SymId) -> SymId {
         if let Some(ref subst) = self.copy_subst
             && let Some(&target_id) = subst.get(&id)
         {
@@ -186,16 +193,9 @@ impl<'a> SimplifyScope<'a> {
     }
 
     #[inline]
-    fn resolve_var<'b>(&self, name: &'b str, vars: &'b SymTable) -> &'b str {
-        let Some(ref subst) = self.copy_subst else {
-            return name;
-        };
-        let Some(id) = vars.get(name) else {
-            return name;
-        };
-        subst
-            .get(&id)
-            .map_or(name, |&target_id| vars.resolve(target_id))
+    fn resolve_var_name(&self, name: &str, vars: &mut SymTable) -> SymId {
+        let id = vars.intern(name);
+        self.resolve_var_id(id)
     }
 
     #[inline]
@@ -218,7 +218,7 @@ impl<'a> SimplifyScope<'a> {
         }
     }
 
-    fn invalidate_var(&mut self, bound: SymId, bound_name: &str) {
+    fn invalidate_var(&mut self, bound: SymId) {
         if let Some(ref rc) = self.facts
             && rc.contains_key(&bound)
         {
@@ -242,11 +242,11 @@ impl<'a> SimplifyScope<'a> {
             && (rc.contains_key(&bound)
                 || rc
                     .values()
-                    .any(|(_, caps)| caps.iter().any(|c| occurs_in_expr(bound_name, c))))
+                    .any(|(_, caps)| caps.iter().any(|c| occurs_in_expr(bound, c))))
         {
             let m = Rc::make_mut(self.closures.as_mut().unwrap());
             m.remove(&bound);
-            m.retain(|_, (_, caps)| !caps.iter().any(|c| occurs_in_expr(bound_name, c)));
+            m.retain(|_, (_, caps)| !caps.iter().any(|c| occurs_in_expr(bound, c)));
             if m.is_empty() {
                 self.closures = None;
             }
@@ -255,21 +255,21 @@ impl<'a> SimplifyScope<'a> {
             && (rc.contains_key(&bound)
                 || rc
                     .values()
-                    .any(|(_, _, fields)| fields.iter().any(|f| occurs_in_expr(bound_name, f))))
+                    .any(|(_, _, fields)| fields.iter().any(|f| occurs_in_expr(bound, f))))
         {
             let m = Rc::make_mut(self.ctors.as_mut().unwrap());
             m.remove(&bound);
-            m.retain(|_, (_, _, fields)| !fields.iter().any(|f| occurs_in_expr(bound_name, f)));
+            m.retain(|_, (_, _, fields)| !fields.iter().any(|f| occurs_in_expr(bound, f)));
             if m.is_empty() {
                 self.ctors = None;
             }
         }
         if let Some(ref rc) = self.linear_scruts
-            && (rc.contains_key(&bound) || rc.values().any(|expr| occurs_in_expr(bound_name, expr)))
+            && (rc.contains_key(&bound) || rc.values().any(|expr| occurs_in_expr(bound, expr)))
         {
             let m = Rc::make_mut(self.linear_scruts.as_mut().unwrap());
             m.remove(&bound);
-            m.retain(|_, expr| !occurs_in_expr(bound_name, expr));
+            m.retain(|_, expr| !occurs_in_expr(bound, expr));
             if m.is_empty() {
                 self.linear_scruts = None;
             }
@@ -404,26 +404,26 @@ pub(super) fn contains_builtin_call(expr: &CoreExpr) -> bool {
     }
 }
 
-pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
+pub(super) fn count_var_uses(target: SymId, expr: &CoreExpr, syms: &SymTable) -> usize {
     match expr {
-        CoreExpr::Var(v) => usize::from(v == target),
+        CoreExpr::Var(v) => usize::from(*v == target),
         CoreExpr::Let {
             name, value, body, ..
         } => {
-            count_var_uses(target, value)
-                + if name == target {
+            count_var_uses(target, value, syms)
+                + if *name == target {
                     0
                 } else {
-                    count_var_uses(target, body)
+                    count_var_uses(target, body, syms)
                 }
         }
         CoreExpr::LetThunk {
             name, value, body, ..
         } => {
-            if name == target {
+            if *name == target {
                 0
             } else {
-                count_var_uses(target, value) + count_var_uses(target, body)
+                count_var_uses(target, value, syms) + count_var_uses(target, body, syms)
             }
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -432,52 +432,54 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
             } else {
                 bindings
                     .iter()
-                    .map(|b| count_var_uses(target, &b.value))
+                    .map(|b| count_var_uses(target, &b.value, syms))
                     .sum::<usize>()
-                    + count_var_uses(target, body)
+                    + count_var_uses(target, body, syms)
             }
         }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) => count_var_uses(target, e),
-        CoreExpr::Throw(e) => count_var_uses(target, e),
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => count_var_uses(target, e, syms),
+        CoreExpr::Throw(e) => count_var_uses(target, e, syms),
         CoreExpr::While { cond, body } => {
-            count_var_uses(target, cond) + count_var_uses(target, body)
+            count_var_uses(target, cond, syms) + count_var_uses(target, body, syms)
         }
-        CoreExpr::RecordMake { fields } => {
-            fields.iter().map(|(_, v)| count_var_uses(target, v)).sum()
-        }
-        CoreExpr::RecordGet { record, .. } => count_var_uses(target, record),
+        CoreExpr::RecordMake { fields } => fields
+            .iter()
+            .map(|(_, v)| count_var_uses(target, v, syms))
+            .sum(),
+        CoreExpr::RecordGet { record, .. } => count_var_uses(target, record, syms),
         CoreExpr::RecordSet { record, value, .. } => {
-            count_var_uses(target, record) + count_var_uses(target, value)
+            count_var_uses(target, record, syms) + count_var_uses(target, value, syms)
         }
         CoreExpr::TryCatch {
             body,
             catch_var,
             handler,
         } => {
-            let h_uses = if catch_var == target {
+            let h_uses = if *catch_var == target {
                 0
             } else {
-                count_var_uses(target, handler)
+                count_var_uses(target, handler, syms)
             };
-            count_var_uses(target, body) + h_uses
+            count_var_uses(target, body, syms) + h_uses
         }
         CoreExpr::Assume { pred, body } => {
+            let target_name = syms.resolve(target);
             let pred_hit = match pred {
                 ConstraintPred::GtZero(v)
                 | ConstraintPred::GeZero(v)
-                | ConstraintPred::NeZero(v) => usize::from(v == target),
+                | ConstraintPred::NeZero(v) => usize::from(v == target_name),
             };
-            pred_hit + count_var_uses(target, body)
+            pred_hit + count_var_uses(target, body, syms)
         }
         CoreExpr::Join {
             params, body, cont, ..
         } => {
-            let body_uses = if params.iter().any(|p| p == target) {
+            let body_uses = if params.contains(&target) {
                 0
             } else {
-                count_var_uses(target, body)
+                count_var_uses(target, body, syms)
             };
-            body_uses + count_var_uses(target, cont)
+            body_uses + count_var_uses(target, cont, syms)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -486,12 +488,14 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. }
         | CoreExpr::HostCall { args, .. }
-        | CoreExpr::Perform { args, .. } => args.iter().map(|a| count_var_uses(target, a)).sum(),
+        | CoreExpr::Perform { args, .. } => {
+            args.iter().map(|a| count_var_uses(target, a, syms)).sum()
+        }
         CoreExpr::CallClosure { closure, args, .. } => {
-            count_var_uses(target, closure)
+            count_var_uses(target, closure, syms)
                 + args
                     .iter()
-                    .map(|a| count_var_uses(target, a))
+                    .map(|a| count_var_uses(target, a, syms))
                     .sum::<usize>()
         }
         CoreExpr::If {
@@ -499,9 +503,9 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
             then_br,
             else_br,
         } => {
-            count_var_uses(target, cond)
-                + count_var_uses(target, then_br)
-                + count_var_uses(target, else_br)
+            count_var_uses(target, cond, syms)
+                + count_var_uses(target, then_br, syms)
+                + count_var_uses(target, else_br, syms)
         }
         CoreExpr::Case {
             scrutinee,
@@ -511,16 +515,18 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
             let alt_uses: usize = alts
                 .iter()
                 .map(|a| {
-                    if a.bindings.iter().any(|b| b == target) {
+                    if a.bindings.contains(&target) {
                         0
                     } else {
-                        count_var_uses(target, &a.body)
+                        count_var_uses(target, &a.body, syms)
                     }
                 })
                 .sum();
-            count_var_uses(target, scrutinee)
+            count_var_uses(target, scrutinee, syms)
                 + alt_uses
-                + default.as_deref().map_or(0, |d| count_var_uses(target, d))
+                + default
+                    .as_deref()
+                    .map_or(0, |d| count_var_uses(target, d, syms))
         }
         CoreExpr::Handle {
             body,
@@ -530,21 +536,21 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
             let h_uses: usize = handlers
                 .iter()
                 .map(|h| {
-                    if h.params.iter().any(|p| p == target) {
+                    if h.params.contains(&target) {
                         0
                     } else {
-                        count_var_uses(target, &h.body)
+                        count_var_uses(target, &h.body, syms)
                     }
                 })
                 .sum();
             let r_uses = ret.as_ref().map_or(0, |(v, b)| {
-                if v == target {
+                if *v == target {
                     0
                 } else {
-                    count_var_uses(target, b)
+                    count_var_uses(target, b, syms)
                 }
             });
-            count_var_uses(target, body) + h_uses + r_uses
+            count_var_uses(target, body, syms) + h_uses + r_uses
         }
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)
@@ -560,8 +566,9 @@ pub(super) fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
 pub(super) fn extract_non_atomic_exprs(
     exprs: Vec<CoreExpr>,
     prefix: &str,
+    syms: &mut SymTable,
     fresh: &mut usize,
-) -> (Vec<(String, CoreExpr, Purity)>, Vec<CoreExpr>) {
+) -> (Vec<(SymId, CoreExpr, Purity)>, Vec<CoreExpr>) {
     let mut lets = Vec::new();
     let mut atomics = Vec::with_capacity(exprs.len());
     for expr in exprs {
@@ -569,16 +576,16 @@ pub(super) fn extract_non_atomic_exprs(
             atomics.push(expr);
         } else {
             *fresh += 1;
-            let name = format!("{prefix}__s{}", *fresh);
+            let name = syms.intern_owned(format!("{prefix}__s{}", *fresh));
             let purity = infer_expr_purity(&expr);
-            lets.push((name.clone(), expr, purity));
+            lets.push((name, expr, purity));
             atomics.push(CoreExpr::Var(name));
         }
     }
     (lets, atomics)
 }
 
-pub(super) fn wrap_lets(lets: Vec<(String, CoreExpr, Purity)>, mut body: CoreExpr) -> CoreExpr {
+pub(super) fn wrap_lets(lets: Vec<(SymId, CoreExpr, Purity)>, mut body: CoreExpr) -> CoreExpr {
     for (name, value, purity) in lets.into_iter().rev() {
         body = CoreExpr::Let {
             name,
@@ -616,7 +623,7 @@ pub(super) fn case_cont_node_count(alts: &[CoreAlt], default: Option<&CoreExpr>)
 pub(super) fn collect_case_cont_free_vars(
     alts: &[CoreAlt],
     default: Option<&CoreExpr>,
-) -> BTreeSet<String> {
+) -> BTreeSet<SymId> {
     let mut fv = BTreeSet::new();
     for alt in alts {
         let mut afv = BTreeSet::new();
@@ -634,13 +641,14 @@ pub(super) fn collect_case_cont_free_vars(
 
 pub(super) fn rename_single_var(
     expr: CoreExpr,
-    old: &str,
-    new_name: &str,
+    syms: &mut SymTable,
+    old: SymId,
+    new_name: SymId,
     fresh: &mut usize,
 ) -> CoreExpr {
     let mut renames = BTreeMap::new();
-    renames.insert(old.to_owned(), new_name.to_owned());
-    rename_bound_vars(expr, &mut renames, fresh)
+    renames.insert(old, new_name);
+    rename_bound_vars(expr, syms, &mut renames, fresh)
 }
 
 pub(super) fn simplify_call_closure(
@@ -657,18 +665,19 @@ pub(super) fn simplify_call_closure(
         purity,
     } = closure
     {
-        let (name, body) = if args.iter().any(|a| occurs_in_expr(&name, a)) {
+        let (name, body) = if args.iter().any(|a| occurs_in_expr(name, a)) {
             *ctx.fresh += 1;
-            let nn = format!("{name}__s{}", *ctx.fresh);
-            let renamed = rename_single_var(*body, &name, &nn, ctx.fresh);
+            let nn = ctx
+                .vars
+                .intern_owned(format!("{}__s{}", ctx.vars.resolve(name), *ctx.fresh));
+            let renamed = rename_single_var(*body, ctx.vars, name, nn, ctx.fresh);
             (nn, renamed)
         } else {
             (name, *body)
         };
         let mut inner_scope = scope.without_linear();
-        let name_id = ctx.vars.intern(&name);
-        inner_scope.invalidate_var(name_id, &name);
-        inner_scope.bind_local(name_id);
+        inner_scope.invalidate_var(name);
+        inner_scope.bind_local(name);
         ctx.changed = true;
         return CoreExpr::Let {
             name,
@@ -685,20 +694,18 @@ pub(super) fn simplify_call_closure(
     }
 
     let resolved = match &closure {
-        CoreExpr::Closure { func, captures } => Some((func.clone(), captures.clone())),
+        CoreExpr::Closure { func, captures } => Some((*func, captures.clone())),
         CoreExpr::Var(v) => {
-            let from_scope = scope
-                .closures
-                .as_ref()
-                .and_then(|m| ctx.vars.get(v).and_then(|id| m.get(&id)))
-                .cloned();
+            let from_scope = scope.closures.as_ref().and_then(|m| m.get(v)).cloned();
             from_scope.or_else(|| {
-                let is_local = ctx
-                    .vars
-                    .get(v)
-                    .is_some_and(|id| scope.local_vars.contains(id.as_usize()));
-                if !is_local && scope.func_arities.get(v).is_some_and(|&a| a > 0) {
-                    Some((v.clone(), Vec::new()))
+                let is_local = scope.local_vars.contains(v.as_usize());
+                if !is_local
+                    && scope
+                        .func_arities
+                        .get(ctx.vars.resolve(*v))
+                        .is_some_and(|&a| a > 0)
+                {
+                    Some((*v, Vec::new()))
                 } else {
                     None
                 }
@@ -708,7 +715,7 @@ pub(super) fn simplify_call_closure(
     };
 
     if let Some((func, captures)) = resolved
-        && let Some(&arity) = scope.func_arities.get(&func)
+        && let Some(&arity) = scope.func_arities.get(ctx.vars.resolve(func))
     {
         let total = captures.len() + args.len();
         if total == arity {
@@ -725,7 +732,8 @@ pub(super) fn simplify_call_closure(
             ctx.changed = true;
             let mut all_caps = captures;
             all_caps.extend(args);
-            let (pre_lets, atomic_caps) = extract_non_atomic_exprs(all_caps, "cap", ctx.fresh);
+            let (pre_lets, atomic_caps) =
+                extract_non_atomic_exprs(all_caps, "cap", ctx.vars, ctx.fresh);
             return wrap_lets(
                 pre_lets,
                 CoreExpr::Closure {
@@ -774,12 +782,12 @@ pub(super) fn fold_case_with_ctor(
     {
         ctx.changed = true;
         ctx.stats.branches_eliminated += 1;
-        let binding_set: BTreeSet<String> = alt.bindings.iter().cloned().collect();
+        let binding_set: BTreeSet<SymId> = alt.bindings.iter().copied().collect();
         let needs_temps = fields.iter().enumerate().any(|(i, f)| {
-            alt.bindings[..i].iter().any(|b| occurs_in_expr(b, f))
+            alt.bindings[..i].iter().any(|&b| occurs_in_expr(b, f))
                 || binding_set
                     .iter()
-                    .any(|b| b != &alt.bindings[i] && occurs_in_expr(b, f))
+                    .any(|&b| b != alt.bindings[i] && occurs_in_expr(b, f))
         });
 
         let mut expr = alt.body;
@@ -787,18 +795,20 @@ pub(super) fn fold_case_with_ctor(
             let mut temps = Vec::with_capacity(fields.len());
             for (b, f) in alt.bindings.into_iter().zip(fields) {
                 *ctx.fresh += 1;
-                let t = format!("{b}__s{}", *ctx.fresh);
+                let t = ctx
+                    .vars
+                    .intern_owned(format!("{}__s{}", ctx.vars.resolve(b), *ctx.fresh));
                 temps.push((t, b, f));
             }
-            for (_, b, _) in temps.iter().rev() {
-                let t = &temps
+            for &(_, b, _) in temps.iter().rev() {
+                let t = temps
                     .iter()
-                    .find(|(_, bb, _)| bb == b)
+                    .find(|&&(_, bb, _)| bb == b)
                     .expect("temp exists")
                     .0;
                 expr = CoreExpr::Let {
-                    name: b.clone(),
-                    value: Box::new(CoreExpr::Var(t.clone())),
+                    name: b,
+                    value: Box::new(CoreExpr::Var(t)),
                     body: Box::new(expr),
                     purity: Purity::TotalPure,
                 };
@@ -842,21 +852,20 @@ pub(super) fn simplify_case(
     scope: &mut SimplifyScope<'_>,
     ctx: &mut SimplifyCtx<'_>,
 ) -> CoreExpr {
-    let s_scrut = if let CoreExpr::Var(ref v) = scrutinee {
-        let resolved = scope.resolve_var(v, &ctx.vars).to_owned();
-        if resolved != *v {
+    let s_scrut = if let CoreExpr::Var(v) = scrutinee {
+        let resolved = scope.resolve_var_id(v);
+        if resolved != v {
             ctx.changed = true;
         }
         let lin_match = if let Some(ref mut lin) = scope.linear_scruts
-            && let Some(rid) = ctx.vars.get(&resolved)
-            && lin.contains_key(&rid)
+            && lin.contains_key(&resolved)
         {
             let m = Rc::make_mut(lin);
-            let lin_val = m.remove(&rid).expect("checked");
+            let lin_val = m.remove(&resolved).expect("checked");
             if m.is_empty() {
                 scope.linear_scruts = None;
             }
-            ctx.consumed_linear.insert(rid.as_usize());
+            ctx.consumed_linear.insert(resolved.as_usize());
             ctx.changed = true;
             Some(lin_val)
         } else {
@@ -884,14 +893,8 @@ pub(super) fn simplify_case(
                 return folded;
             }
         }
-        CoreExpr::Var(ref v)
-            if scope
-                .ctors
-                .as_ref()
-                .is_some_and(|m| ctx.vars.get(v).is_some_and(|id| m.contains_key(&id))) =>
-        {
-            let id = ctx.vars.get(v).expect("checked");
-            let (tag, _, fields) = scope.ctors.as_ref().expect("checked")[&id].clone();
+        CoreExpr::Var(v) if scope.ctors.as_ref().is_some_and(|m| m.contains_key(&v)) => {
+            let (tag, _, fields) = scope.ctors.as_ref().expect("checked")[&v].clone();
             let mut branch_scope = scope.without_linear();
             if let Some(folded) = fold_case_with_ctor(
                 tag,
@@ -913,8 +916,10 @@ pub(super) fn simplify_case(
             let cont_fv = collect_case_cont_free_vars(&alts, default.as_deref());
             let (name, body) = if cont_fv.contains(&name) {
                 *ctx.fresh += 1;
-                let nn = format!("{name}__s{}", *ctx.fresh);
-                let renamed = rename_single_var(*body, &name, &nn, ctx.fresh);
+                let nn =
+                    ctx.vars
+                        .intern_owned(format!("{}__s{}", ctx.vars.resolve(name), *ctx.fresh));
+                let renamed = rename_single_var(*body, ctx.vars, name, nn, ctx.fresh);
                 (nn, renamed)
             } else {
                 (name, *body)
@@ -996,8 +1001,12 @@ pub(super) fn simplify_case(
                     for b in ia.bindings {
                         if cont_fv.contains(&b) {
                             *ctx.fresh += 1;
-                            let nb = format!("{b}__s{}", *ctx.fresh);
-                            renames.insert(b, nb.clone());
+                            let nb = ctx.vars.intern_owned(format!(
+                                "{}__s{}",
+                                ctx.vars.resolve(b),
+                                *ctx.fresh
+                            ));
+                            renames.insert(b, nb);
                             new_bindings.push(nb);
                         } else {
                             new_bindings.push(b);
@@ -1006,7 +1015,7 @@ pub(super) fn simplify_case(
                     let ibody = if renames.is_empty() {
                         ia.body
                     } else {
-                        rename_bound_vars(ia.body, &mut renames, ctx.fresh)
+                        rename_bound_vars(ia.body, ctx.vars, &mut renames, ctx.fresh)
                     };
                     CoreAlt {
                         tag: ia.tag,
@@ -1053,10 +1062,9 @@ pub(super) fn simplify_case_branches(
         .into_iter()
         .map(|alt| {
             let mut alt_scope = scope.without_linear();
-            for b in &alt.bindings {
-                let bid = ctx.vars.intern(b);
-                alt_scope.invalidate_var(bid, b);
-                alt_scope.bind_local(bid);
+            for &b in &alt.bindings {
+                alt_scope.invalidate_var(b);
+                alt_scope.bind_local(b);
             }
             CoreAlt {
                 tag: alt.tag,
@@ -1085,14 +1093,12 @@ pub(super) fn simplify_core(
     match expr {
         CoreExpr::Var(v) => {
             if let Some(ref subst) = scope.copy_subst
-                && let Some(id) = ctx.vars.get(&v)
-                && let Some(&target_id) = subst.get(&id)
+                && let Some(&target_id) = subst.get(&v)
             {
-                let target = ctx.vars.resolve(target_id);
-                if target != v {
+                if target_id != v {
                     ctx.changed = true;
                 }
-                return CoreExpr::Var(target.to_owned());
+                return CoreExpr::Var(target_id);
             }
             CoreExpr::Var(v)
         }
@@ -1100,7 +1106,7 @@ pub(super) fn simplify_core(
             ctx.changed = true;
             match &pred {
                 ConstraintPred::GtZero(v) => {
-                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let rv_id = scope.resolve_var_name(v, ctx.vars);
                     let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
                     facts.insert(
                         rv_id,
@@ -1113,7 +1119,7 @@ pub(super) fn simplify_core(
                     );
                 }
                 ConstraintPred::GeZero(v) => {
-                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let rv_id = scope.resolve_var_name(v, ctx.vars);
                     let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
                     facts.insert(
                         rv_id,
@@ -1126,7 +1132,7 @@ pub(super) fn simplify_core(
                     );
                 }
                 ConstraintPred::NeZero(v) => {
-                    let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
+                    let rv_id = scope.resolve_var_name(v, ctx.vars);
                     let facts = Rc::make_mut(scope.facts.get_or_insert_with(Default::default));
                     facts.insert(
                         rv_id,
@@ -1156,7 +1162,8 @@ pub(super) fn simplify_core(
                     ctor_name,
                     fields,
                 } => {
-                    let (lets, atomics) = extract_non_atomic_exprs(fields, "fld", ctx.fresh);
+                    let (lets, atomics) =
+                        extract_non_atomic_exprs(fields, "fld", ctx.vars, ctx.fresh);
                     if !lets.is_empty() {
                         ctx.changed = true;
                     }
@@ -1170,7 +1177,8 @@ pub(super) fn simplify_core(
                     )
                 }
                 CoreExpr::Closure { func, captures } => {
-                    let (lets, atomics) = extract_non_atomic_exprs(captures, "cap", ctx.fresh);
+                    let (lets, atomics) =
+                        extract_non_atomic_exprs(captures, "cap", ctx.vars, ctx.fresh);
                     if !lets.is_empty() {
                         ctx.changed = true;
                     }
@@ -1192,14 +1200,12 @@ pub(super) fn simplify_core(
                 let mut s = scope.clone();
                 if let Some(ref lin) = s.linear_scruts {
                     let any_drop = lin.iter().any(|(&k_id, expr)| {
-                        occurs_in_expr(ctx.vars.resolve(k_id), &val) || occurs_in_expr(&name, expr)
+                        occurs_in_expr(k_id, &val) || occurs_in_expr(name, expr)
                     });
                     if any_drop {
                         let m = Rc::make_mut(s.linear_scruts.as_mut().unwrap());
-                        let vars = &ctx.vars;
                         m.retain(|&k_id, expr| {
-                            !occurs_in_expr(vars.resolve(k_id), &val)
-                                && !occurs_in_expr(&name, expr)
+                            !occurs_in_expr(k_id, &val) && !occurs_in_expr(name, expr)
                         });
                         if m.is_empty() {
                             s.linear_scruts = None;
@@ -1211,26 +1217,25 @@ pub(super) fn simplify_core(
                 scope.without_linear()
             };
 
-            let copy_target = if let CoreExpr::Var(ref src) = val {
-                let resolved = scope.resolve_var(src, &ctx.vars);
-                if let Some(rid) = ctx.vars.get(resolved)
-                    && scope.local_vars.contains(rid.as_usize())
-                    && resolved != name
-                {
-                    Some(rid)
+            let copy_target = if let CoreExpr::Var(src) = val {
+                let resolved = scope.resolve_var_id(src);
+                if scope.local_vars.contains(resolved.as_usize()) && resolved != name {
+                    Some(resolved)
                 } else {
                     None
                 }
             } else {
                 None
             };
-            let fn_target = if let CoreExpr::Var(ref src) = val {
-                let is_local = ctx
-                    .vars
-                    .get(src)
-                    .is_some_and(|id| scope.local_vars.contains(id.as_usize()));
-                if !is_local && scope.func_arities.get(src).is_some_and(|&a| a > 0) {
-                    Some(src.clone())
+            let fn_target = if let CoreExpr::Var(src) = val {
+                let is_local = scope.local_vars.contains(src.as_usize());
+                if !is_local
+                    && scope
+                        .func_arities
+                        .get(ctx.vars.resolve(src))
+                        .is_some_and(|&a| a > 0)
+                {
+                    Some(src)
                 } else {
                     None
                 }
@@ -1238,9 +1243,8 @@ pub(super) fn simplify_core(
                 None
             };
 
-            let name_id = ctx.vars.intern(&name);
-            body_scope.invalidate_var(name_id, &name);
-            body_scope.bind_local(name_id);
+            body_scope.invalidate_var(name);
+            body_scope.bind_local(name);
 
             let val_is_whnf = is_whnf_expr(&val)
                 || copy_target.is_some_and(|tid| {
@@ -1251,14 +1255,14 @@ pub(super) fn simplify_core(
                 });
             if val_is_whnf {
                 Rc::make_mut(body_scope.whnf_vars.get_or_insert_with(Default::default))
-                    .insert(name_id.as_usize());
+                    .insert(name.as_usize());
             }
 
             match &val {
                 CoreExpr::IntLit(c) => {
                     let facts = Rc::make_mut(body_scope.facts.get_or_insert_with(Default::default));
                     facts.insert(
-                        name_id,
+                        name,
                         IntFact {
                             gt_zero: *c > 0,
                             ge_zero: *c >= 0,
@@ -1270,7 +1274,7 @@ pub(super) fn simplify_core(
                 CoreExpr::Closure { func, captures } => {
                     let closures =
                         Rc::make_mut(body_scope.closures.get_or_insert_with(Default::default));
-                    closures.insert(name_id, (func.clone(), captures.clone()));
+                    closures.insert(name, (*func, captures.clone()));
                 }
                 CoreExpr::MakeCon {
                     tag,
@@ -1278,35 +1282,35 @@ pub(super) fn simplify_core(
                     fields,
                 } => {
                     let ctors = Rc::make_mut(body_scope.ctors.get_or_insert_with(Default::default));
-                    ctors.insert(name_id, (*tag, ctor_name.clone(), fields.clone()));
+                    ctors.insert(name, (*tag, *ctor_name, fields.clone()));
                 }
                 _ => {
                     if let Some(target_id) = copy_target {
                         let subst = Rc::make_mut(
                             body_scope.copy_subst.get_or_insert_with(Default::default),
                         );
-                        subst.insert(name_id, target_id);
+                        subst.insert(name, target_id);
                     } else if let Some(func) = fn_target {
                         let closures =
                             Rc::make_mut(body_scope.closures.get_or_insert_with(Default::default));
-                        closures.insert(name_id, (func, Vec::new()));
+                        closures.insert(name, (func, Vec::new()));
                     } else if pre_lets.is_empty()
                         && expr_produces_makecon(&val)
                         && expr_node_count(&val) <= CASE_OF_CASE_SCRUT_LIMIT
-                        && count_var_uses(&name, &body) == 1
+                        && count_var_uses(name, &body, ctx.vars) == 1
                     {
                         let lin = Rc::make_mut(
                             body_scope
                                 .linear_scruts
                                 .get_or_insert_with(Default::default),
                         );
-                        lin.insert(name_id, val.clone());
+                        lin.insert(name, val.clone());
                     }
                 }
             }
 
             let body = simplify_core(*body, &mut body_scope, ctx);
-            if ctx.consumed_linear.remove(name_id.as_usize()) {
+            if ctx.consumed_linear.remove(name.as_usize()) {
                 ctx.changed = true;
                 return wrap_lets(pre_lets, body);
             }
@@ -1319,7 +1323,7 @@ pub(super) fn simplify_core(
             } else {
                 inferred_p
             };
-            if eff_purity == Purity::TotalPure && !occurs_in_expr(&name, &body) {
+            if eff_purity == Purity::TotalPure && !occurs_in_expr(name, &body) {
                 ctx.changed = true;
                 return wrap_lets(pre_lets, body);
             }
@@ -1343,12 +1347,11 @@ pub(super) fn simplify_core(
             body,
         } => {
             let mut inner_scope = scope.without_linear();
-            let name_id = ctx.vars.intern(&name);
-            inner_scope.invalidate_var(name_id, &name);
-            inner_scope.bind_local(name_id);
+            inner_scope.invalidate_var(name);
+            inner_scope.bind_local(name);
             let val = simplify_core(*value, &mut inner_scope, ctx);
             let body = simplify_core(*body, &mut inner_scope, ctx);
-            if infer_expr_purity(&val) <= Purity::PartialPure && !occurs_in_expr(&name, &body) {
+            if infer_expr_purity(&val) <= Purity::PartialPure && !occurs_in_expr(name, &body) {
                 ctx.changed = true;
                 return body;
             }
@@ -1362,9 +1365,8 @@ pub(super) fn simplify_core(
         CoreExpr::LetRec { bindings, body } => {
             let mut inner_scope = scope.without_linear();
             for b in &bindings {
-                let bid = ctx.vars.intern(&b.name);
-                inner_scope.invalidate_var(bid, &b.name);
-                inner_scope.bind_local(bid);
+                inner_scope.invalidate_var(b.name);
+                inner_scope.bind_local(b.name);
             }
             let new_bindings: Vec<CoreRecBinding> = bindings
                 .into_iter()
@@ -1377,16 +1379,16 @@ pub(super) fn simplify_core(
             let sbody = simplify_core(*body, &mut inner_scope, ctx);
 
             // Dead LetRec binding elimination via reachability from body and impure roots.
-            let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut name_to_idx: BTreeMap<SymId, usize> = BTreeMap::new();
             for (i, b) in new_bindings.iter().enumerate() {
-                name_to_idx.insert(&b.name, i);
+                name_to_idx.insert(b.name, i);
             }
             let mut reachable = vec![false; new_bindings.len()];
             let mut worklist: Vec<usize> = Vec::new();
             let mut body_fv = BTreeSet::new();
             collect_free_vars(&sbody, &mut body_fv);
             for v in &body_fv {
-                if let Some(&idx) = name_to_idx.get(v.as_str())
+                if let Some(&idx) = name_to_idx.get(v)
                     && !reachable[idx]
                 {
                     reachable[idx] = true;
@@ -1403,7 +1405,7 @@ pub(super) fn simplify_core(
                 let mut bfv = BTreeSet::new();
                 collect_free_vars(&new_bindings[idx].value, &mut bfv);
                 for v in &bfv {
-                    if let Some(&dep) = name_to_idx.get(v.as_str())
+                    if let Some(&dep) = name_to_idx.get(v)
                         && !reachable[dep]
                     {
                         reachable[dep] = true;
@@ -1427,7 +1429,7 @@ pub(super) fn simplify_core(
                 ctx.changed = true;
                 return sbody;
             }
-            if kept.len() == 1 && !occurs_in_expr(&kept[0].name, &kept[0].value) {
+            if kept.len() == 1 && !occurs_in_expr(kept[0].name, &kept[0].value) {
                 let b = kept.pop().expect("len == 1");
                 ctx.changed = true;
                 if is_pure_demote_whnf(&b.value) {
@@ -1457,10 +1459,9 @@ pub(super) fn simplify_core(
             cont,
         } => {
             let mut body_scope = scope.without_linear();
-            for p in &params {
-                let pid = ctx.vars.intern(p);
-                body_scope.invalidate_var(pid, p);
-                body_scope.bind_local(pid);
+            for &p in &params {
+                body_scope.invalidate_var(p);
+                body_scope.bind_local(p);
             }
             let sbody = simplify_core(*body, &mut body_scope, ctx);
             let mut cont_scope = scope.without_linear();
@@ -1483,10 +1484,9 @@ pub(super) fn simplify_core(
                 .into_iter()
                 .map(|h| {
                     let mut h_scope = scope.without_linear();
-                    for p in &h.params {
-                        let pid = ctx.vars.intern(p);
-                        h_scope.invalidate_var(pid, p);
-                        h_scope.bind_local(pid);
+                    for &p in &h.params {
+                        h_scope.invalidate_var(p);
+                        h_scope.bind_local(p);
                     }
                     CoreHandler {
                         op: h.op,
@@ -1498,9 +1498,8 @@ pub(super) fn simplify_core(
                 .collect();
             let sret = ret.map(|(v, b)| {
                 let mut r_scope = scope.without_linear();
-                let vid = ctx.vars.intern(&v);
-                r_scope.invalidate_var(vid, &v);
-                r_scope.bind_local(vid);
+                r_scope.invalidate_var(v);
+                r_scope.bind_local(v);
                 (v, Box::new(simplify_core(*b, &mut r_scope, ctx)))
             });
             CoreExpr::Handle {
@@ -1517,20 +1516,18 @@ pub(super) fn simplify_core(
                 .collect();
             if op == PrimOp::Gt
                 && sargs.len() == 2
-                && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
+                && let (CoreExpr::Var(vid), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
                 && let Some(ref facts) = scope.facts
-                && let Some(vid) = ctx.vars.get(v)
-                && facts.get(&vid).is_some_and(|f| f.gt_zero)
+                && facts.get(vid).is_some_and(|f| f.gt_zero)
             {
                 ctx.changed = true;
                 return CoreExpr::BoolLit(true);
             }
             if op == PrimOp::Ge
                 && sargs.len() == 2
-                && let (CoreExpr::Var(v), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
+                && let (CoreExpr::Var(vid), CoreExpr::IntLit(0)) = (&sargs[0], &sargs[1])
                 && let Some(ref facts) = scope.facts
-                && let Some(vid) = ctx.vars.get(v)
-                && facts.get(&vid).is_some_and(|f| f.ge_zero)
+                && facts.get(vid).is_some_and(|f| f.ge_zero)
             {
                 ctx.changed = true;
                 return CoreExpr::BoolLit(true);
@@ -1626,9 +1623,8 @@ pub(super) fn simplify_core(
             let mut body_scope = scope.without_linear();
             let sbody = simplify_core(*body, &mut body_scope, ctx);
             let mut h_scope = scope.without_linear();
-            let cid = ctx.vars.intern(&catch_var);
-            h_scope.invalidate_var(cid, &catch_var);
-            h_scope.bind_local(cid);
+            h_scope.invalidate_var(catch_var);
+            h_scope.bind_local(catch_var);
             let shandler = simplify_core(*handler, &mut h_scope, ctx);
             CoreExpr::TryCatch {
                 body: Box::new(sbody),
@@ -1659,18 +1655,22 @@ pub(super) fn simplify_core(
                     inner
                 }
                 CoreExpr::Var(v) => {
-                    let resolved = scope.resolve_var(v, &ctx.vars);
-                    let is_known_val = ctx.vars.get(resolved).is_some_and(|id| {
-                        scope.ctors.as_ref().is_some_and(|m| m.contains_key(&id))
-                            || scope.closures.as_ref().is_some_and(|m| m.contains_key(&id))
-                            || scope
-                                .whnf_vars
-                                .as_ref()
-                                .is_some_and(|bs| bs.contains(id.as_usize()))
-                    });
+                    let resolved = scope.resolve_var_id(*v);
+                    let is_known_val = scope
+                        .ctors
+                        .as_ref()
+                        .is_some_and(|m| m.contains_key(&resolved))
+                        || scope
+                            .closures
+                            .as_ref()
+                            .is_some_and(|m| m.contains_key(&resolved))
+                        || scope
+                            .whnf_vars
+                            .as_ref()
+                            .is_some_and(|bs| bs.contains(resolved.as_usize()));
                     if is_known_val {
                         ctx.changed = true;
-                        CoreExpr::Var(resolved.to_owned())
+                        CoreExpr::Var(resolved)
                     } else {
                         CoreExpr::Force(Box::new(inner))
                     }
@@ -1687,14 +1687,19 @@ pub(super) fn simplify_core(
     }
 }
 
-pub(super) fn erase_unused_dependent_params(func: &mut CoreFunc, stats: &mut OptimizationStats) {
+pub(super) fn erase_unused_dependent_params(
+    func: &mut CoreFunc,
+    syms: &SymTable,
+    stats: &mut OptimizationStats,
+) {
     if func.assumes.is_empty() {
         return;
     }
     let mut fv = BTreeSet::new();
     collect_free_vars(&func.body, &mut fv);
     for (idx, p) in func.params.iter().enumerate() {
-        if !fv.contains(p)
+        let is_used = syms.get(p).is_some_and(|pid| fv.contains(&pid));
+        if !is_used
             && func.assumes.iter().any(|a| match a {
                 ConstraintPred::GtZero(v)
                 | ConstraintPred::GeZero(v)

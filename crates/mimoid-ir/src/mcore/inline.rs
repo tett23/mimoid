@@ -119,26 +119,30 @@ pub(super) fn has_control_ops(expr: &CoreExpr) -> bool {
 
 pub(super) fn rename_bound_vars(
     expr: CoreExpr,
-    renames: &mut BTreeMap<String, String>,
+    syms: &mut SymTable,
+    renames: &mut BTreeMap<SymId, SymId>,
     fresh: &mut usize,
 ) -> CoreExpr {
     match expr {
-        CoreExpr::Var(n) => CoreExpr::Var(renames.get(&n).cloned().unwrap_or(n)),
+        CoreExpr::Var(n) => CoreExpr::Var(renames.get(&n).copied().unwrap_or(n)),
         CoreExpr::Assume { pred, body } => {
+            let map_pred_name = |v: String| -> String {
+                if let Some(id) = syms.get(&v)
+                    && let Some(&new_id) = renames.get(&id)
+                {
+                    syms.resolve(new_id).to_owned()
+                } else {
+                    v
+                }
+            };
             let new_pred = match pred {
-                ConstraintPred::GtZero(v) => {
-                    ConstraintPred::GtZero(renames.get(&v).cloned().unwrap_or(v))
-                }
-                ConstraintPred::GeZero(v) => {
-                    ConstraintPred::GeZero(renames.get(&v).cloned().unwrap_or(v))
-                }
-                ConstraintPred::NeZero(v) => {
-                    ConstraintPred::NeZero(renames.get(&v).cloned().unwrap_or(v))
-                }
+                ConstraintPred::GtZero(v) => ConstraintPred::GtZero(map_pred_name(v)),
+                ConstraintPred::GeZero(v) => ConstraintPred::GeZero(map_pred_name(v)),
+                ConstraintPred::NeZero(v) => ConstraintPred::NeZero(map_pred_name(v)),
             };
             CoreExpr::Assume {
                 pred: new_pred,
-                body: Box::new(rename_bound_vars(*body, renames, fresh)),
+                body: Box::new(rename_bound_vars(*body, syms, renames, fresh)),
             }
         }
         CoreExpr::Let {
@@ -147,12 +151,13 @@ pub(super) fn rename_bound_vars(
             body,
             purity,
         } => {
-            let new_val = rename_bound_vars(*value, renames, fresh);
-            let old = renames.get(&name).cloned();
+            let new_val = rename_bound_vars(*value, syms, renames, fresh);
+            let old = renames.get(&name).copied();
             *fresh += 1;
-            let new_name = format!("{name}__inl{}", *fresh);
-            renames.insert(name.clone(), new_name.clone());
-            let new_body = rename_bound_vars(*body, renames, fresh);
+            let new_name_str = format!("{}__inl{}", syms.resolve(name), *fresh);
+            let new_name = syms.intern_owned(new_name_str);
+            renames.insert(name, new_name);
+            let new_body = rename_bound_vars(*body, syms, renames, fresh);
             if let Some(prev) = old {
                 renames.insert(name, prev);
             } else {
@@ -171,12 +176,13 @@ pub(super) fn rename_bound_vars(
             value,
             body,
         } => {
-            let old = renames.get(&name).cloned();
+            let old = renames.get(&name).copied();
             *fresh += 1;
-            let new_name = format!("{name}__inl{}", *fresh);
-            renames.insert(name.clone(), new_name.clone());
-            let new_val = rename_bound_vars(*value, renames, fresh);
-            let new_body = rename_bound_vars(*body, renames, fresh);
+            let new_name_str = format!("{}__inl{}", syms.resolve(name), *fresh);
+            let new_name = syms.intern_owned(new_name_str);
+            renames.insert(name, new_name);
+            let new_val = rename_bound_vars(*value, syms, renames, fresh);
+            let new_body = rename_bound_vars(*body, syms, renames, fresh);
             if let Some(prev) = old {
                 renames.insert(name, prev);
             } else {
@@ -193,10 +199,11 @@ pub(super) fn rename_bound_vars(
             let mut saved = Vec::with_capacity(bindings.len());
             let mut new_names = Vec::with_capacity(bindings.len());
             for b in &bindings {
-                saved.push((b.name.clone(), renames.get(&b.name).cloned()));
+                saved.push((b.name, renames.get(&b.name).copied()));
                 *fresh += 1;
-                let nn = format!("{}__inl{}", b.name, *fresh);
-                renames.insert(b.name.clone(), nn.clone());
+                let nn_str = format!("{}__inl{}", syms.resolve(b.name), *fresh);
+                let nn = syms.intern_owned(nn_str);
+                renames.insert(b.name, nn);
                 new_names.push(nn);
             }
             let new_bindings = bindings
@@ -205,10 +212,10 @@ pub(super) fn rename_bound_vars(
                 .map(|(b, nn)| CoreRecBinding {
                     name: nn,
                     cycle_mode: b.cycle_mode,
-                    value: rename_bound_vars(b.value, renames, fresh),
+                    value: rename_bound_vars(b.value, syms, renames, fresh),
                 })
                 .collect();
-            let new_body = rename_bound_vars(*body, renames, fresh);
+            let new_body = rename_bound_vars(*body, syms, renames, fresh);
             for (orig, prev) in saved {
                 if let Some(p) = prev {
                     renames.insert(orig, p);
@@ -226,19 +233,20 @@ pub(super) fn rename_bound_vars(
             alts,
             default,
         } => {
-            let new_scrut = rename_bound_vars(*scrutinee, renames, fresh);
+            let new_scrut = rename_bound_vars(*scrutinee, syms, renames, fresh);
             let mut new_alts = Vec::with_capacity(alts.len());
             for a in alts {
                 let mut saved = Vec::with_capacity(a.bindings.len());
                 let mut new_bindings = Vec::with_capacity(a.bindings.len());
                 for b in a.bindings {
-                    saved.push((b.clone(), renames.get(&b).cloned()));
+                    saved.push((b, renames.get(&b).copied()));
                     *fresh += 1;
-                    let nb = format!("{b}__inl{}", *fresh);
-                    renames.insert(b, nb.clone());
+                    let nb_str = format!("{}__inl{}", syms.resolve(b), *fresh);
+                    let nb = syms.intern_owned(nb_str);
+                    renames.insert(b, nb);
                     new_bindings.push(nb);
                 }
-                let nb = rename_bound_vars(a.body, renames, fresh);
+                let nb = rename_bound_vars(a.body, syms, renames, fresh);
                 for (b, prev) in saved {
                     if let Some(p) = prev {
                         renames.insert(b, p);
@@ -253,7 +261,7 @@ pub(super) fn rename_bound_vars(
                     body: nb,
                 });
             }
-            let new_def = default.map(|d| Box::new(rename_bound_vars(*d, renames, fresh)));
+            let new_def = default.map(|d| Box::new(rename_bound_vars(*d, syms, renames, fresh)));
             CoreExpr::Case {
                 scrutinee: Box::new(new_scrut),
                 alts: new_alts,
@@ -265,12 +273,13 @@ pub(super) fn rename_bound_vars(
             catch_var,
             handler,
         } => {
-            let new_body = rename_bound_vars(*body, renames, fresh);
-            let old = renames.get(&catch_var).cloned();
+            let new_body = rename_bound_vars(*body, syms, renames, fresh);
+            let old = renames.get(&catch_var).copied();
             *fresh += 1;
-            let new_cv = format!("{catch_var}__inl{}", *fresh);
-            renames.insert(catch_var.clone(), new_cv.clone());
-            let new_handler = rename_bound_vars(*handler, renames, fresh);
+            let new_cv_str = format!("{}__inl{}", syms.resolve(catch_var), *fresh);
+            let new_cv = syms.intern_owned(new_cv_str);
+            renames.insert(catch_var, new_cv);
+            let new_handler = rename_bound_vars(*handler, syms, renames, fresh);
             if let Some(prev) = old {
                 renames.insert(catch_var, prev);
             } else {
@@ -282,7 +291,7 @@ pub(super) fn rename_bound_vars(
                 handler: Box::new(new_handler),
             }
         }
-        other => map_expr_children(other, &mut |c| rename_bound_vars(c, renames, fresh)),
+        other => map_expr_children(other, &mut |c| rename_bound_vars(c, syms, renames, fresh)),
     }
 }
 
@@ -305,21 +314,25 @@ pub(super) fn propagate_tail_flag(expr: CoreExpr, allow_tail: bool) -> CoreExpr 
     })
 }
 
-pub(super) fn expr_produces_unboxed_con(expr: &CoreExpr) -> bool {
+pub(super) fn expr_produces_unboxed_con(expr: &CoreExpr, syms: &SymTable) -> bool {
     match expr {
         CoreExpr::MakeCon { ctor_name, .. } => {
-            ctor_name.starts_with("_UTuple") || ctor_name.starts_with("_USum")
+            let name = syms.resolve(*ctor_name);
+            name.starts_with("_UTuple") || name.starts_with("_USum")
         }
         CoreExpr::Let { body, .. }
         | CoreExpr::LetThunk { body, .. }
         | CoreExpr::LetRec { body, .. }
-        | CoreExpr::Assume { body, .. } => expr_produces_unboxed_con(body),
+        | CoreExpr::Assume { body, .. } => expr_produces_unboxed_con(body, syms),
         CoreExpr::If {
             then_br, else_br, ..
-        } => expr_produces_unboxed_con(then_br) || expr_produces_unboxed_con(else_br),
+        } => expr_produces_unboxed_con(then_br, syms) || expr_produces_unboxed_con(else_br, syms),
         CoreExpr::Case { alts, default, .. } => {
-            alts.iter().any(|a| expr_produces_unboxed_con(&a.body))
-                || default.as_deref().is_some_and(expr_produces_unboxed_con)
+            alts.iter()
+                .any(|a| expr_produces_unboxed_con(&a.body, syms))
+                || default
+                    .as_deref()
+                    .is_some_and(|d| expr_produces_unboxed_con(d, syms))
         }
         _ => false,
     }
@@ -360,6 +373,7 @@ impl InlineBudget {
 
 pub(super) fn count_static_fn_refs(
     expr: &CoreExpr,
+    syms: &SymTable,
     fn_syms: &RefSymTable<'_>,
     counts: &mut [usize],
 ) {
@@ -368,13 +382,13 @@ pub(super) fn count_static_fn_refs(
     while let Some(cur) = stack.pop() {
         match cur {
             CoreExpr::App { func, args, .. } => {
-                if let Some(id) = fn_syms.get(func) {
+                if let Some(id) = fn_syms.get(syms.resolve(*func)) {
                     counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
                 }
                 stack.extend(args);
             }
             CoreExpr::Closure { func, captures } => {
-                if let Some(id) = fn_syms.get(func) {
+                if let Some(id) = fn_syms.get(syms.resolve(*func)) {
                     counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
                 }
                 stack.extend(captures);
@@ -382,13 +396,13 @@ pub(super) fn count_static_fn_refs(
             CoreExpr::CallClosure { closure, args, .. } => {
                 match closure.as_ref() {
                     CoreExpr::Var(func) => {
-                        if let Some(id) = fn_syms.get(func) {
+                        if let Some(id) = fn_syms.get(syms.resolve(*func)) {
                             counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
                         }
                     }
                     CoreExpr::Force(inner) => {
                         if let CoreExpr::Var(func) = inner.as_ref()
-                            && let Some(id) = fn_syms.get(func)
+                            && let Some(id) = fn_syms.get(syms.resolve(*func))
                         {
                             counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
                         } else {
@@ -495,7 +509,7 @@ pub(super) fn count_static_fn_refs(
 
 #[derive(Clone)]
 pub(super) struct InlineCandidate {
-    params: Vec<String>,
+    params: Vec<SymId>,
     body: CoreExpr,
     nodes: usize,
     is_always: bool,
@@ -530,6 +544,7 @@ pub(super) fn inline_small_funcs_budget_tracked(
     if program.funcs.is_empty() {
         return (false, 0);
     }
+    program.rebuild_func_index();
     let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     for f in &program.funcs {
         fn_syms.intern(&f.name);
@@ -542,11 +557,17 @@ pub(super) fn inline_small_funcs_budget_tracked(
         let id = fn_syms.get(&f.name).expect("interned").as_usize();
         seen_edges.clear();
         adj[id].clear();
-        collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
-        count_static_fn_refs(&f.body, &fn_syms, &mut call_counts);
+        collect_app_target_ids(
+            &f.body,
+            &program.syms,
+            &fn_syms,
+            &mut seen_edges,
+            &mut adj[id],
+        );
+        count_static_fn_refs(&f.body, &program.syms, &fn_syms, &mut call_counts);
     }
 
-    let mut non_rec_candidates: SymMap<InlineCandidate> = SymMap::new();
+    let mut non_rec_candidates: SymIdMap<InlineCandidate> = SymIdMap::new();
     let mut visited = BitSet::with_bits(n);
     let mut stack = Vec::with_capacity(16);
     for f in &program.funcs {
@@ -564,7 +585,7 @@ pub(super) fn inline_small_funcs_budget_tracked(
             InlineHint::None => budget.default_max_nodes,
             InlineHint::Never => continue,
         };
-        if f.inline_hint == InlineHint::None && expr_produces_unboxed_con(&f.body) {
+        if f.inline_hint == InlineHint::None && expr_produces_unboxed_con(&f.body, &program.syms) {
             max_nodes = max_nodes.max(budget.inlinable_max_nodes);
         }
         let purity_ok = match f.inline_hint {
@@ -590,10 +611,12 @@ pub(super) fn inline_small_funcs_budget_tracked(
                 continue;
             }
         }
+        let fn_sym = program.syms.get(&f.name).expect("indexed");
+        let param_syms = f.params.iter().map(|p| program.syms.intern(p)).collect();
         non_rec_candidates.insert(
-            &f.name,
+            fn_sym,
             InlineCandidate {
-                params: f.params.clone(),
+                params: param_syms,
                 body: f.body.clone(),
                 nodes,
                 is_always,
@@ -601,26 +624,29 @@ pub(super) fn inline_small_funcs_budget_tracked(
             },
         );
     }
+    drop(fn_syms);
     if non_rec_candidates.is_empty() {
         return (false, 0);
     }
 
-    let instantiate_inline = |ps: Vec<String>,
+    let instantiate_inline = |ps: &[SymId],
                               tmpl: CoreExpr,
                               args: Vec<CoreExpr>,
                               is_tail: bool,
+                              syms: &mut SymTable,
                               fresh: &mut usize,
                               stats: &mut OptimizationStats|
      -> CoreExpr {
         let mut renames = BTreeMap::new();
         let mut bound_names = Vec::with_capacity(ps.len());
-        for p in &ps {
+        for &p in ps {
             *fresh += 1;
-            let np = format!("{p}__inl{}", *fresh);
-            renames.insert(p.clone(), np.clone());
+            let np_str = format!("{}__inl{}", syms.resolve(p), *fresh);
+            let np = syms.intern_owned(np_str);
+            renames.insert(p, np);
             bound_names.push(np);
         }
-        let mut inlined = rename_bound_vars(tmpl, &mut renames, fresh);
+        let mut inlined = rename_bound_vars(tmpl, syms, &mut renames, fresh);
         inlined = propagate_tail_flag(inlined, is_tail);
         for (pname, arg) in bound_names.into_iter().zip(args).rev() {
             let pur = infer_expr_purity(&arg);
@@ -637,8 +663,9 @@ pub(super) fn inline_small_funcs_budget_tracked(
 
     let mut changed = false;
     let mut added_nodes = 0usize;
+    let syms = &mut program.syms;
     for f in &mut program.funcs {
-        let fn_name = f.name.clone();
+        let fn_sym = syms.intern(&f.name);
         let caller_nodes = expr_node_count(&f.body);
         let caller_too_big = caller_nodes > budget.caller_max_nodes;
         let new_body = rewrite_bottom_up(
@@ -648,18 +675,25 @@ pub(super) fn inline_small_funcs_budget_tracked(
                     func,
                     args,
                     is_tail,
-                } if func != fn_name => {
-                    if let Some(cand) = non_rec_candidates.get(&func)
+                } if func != fn_sym => {
+                    if let Some(cand) = non_rec_candidates.get(func)
                         && cand.params.len() == args.len()
                         && (!caller_too_big || cand.is_always || cand.is_single_use)
                     {
                         let delta = cand.nodes.saturating_add(args.len()).saturating_sub(1);
                         if added_nodes.saturating_add(delta) <= budget.max_program_growth_nodes {
-                            let ps = cand.params.clone();
                             let tmpl = cand.body.clone();
                             added_nodes = added_nodes.saturating_add(delta);
                             changed = true;
-                            return instantiate_inline(ps, tmpl, args, is_tail, fresh, stats);
+                            return instantiate_inline(
+                                &cand.params,
+                                tmpl,
+                                args,
+                                is_tail,
+                                syms,
+                                fresh,
+                                stats,
+                            );
                         }
                     }
                     CoreExpr::App {
@@ -675,20 +709,20 @@ pub(super) fn inline_small_funcs_budget_tracked(
                 } => {
                     let target = match closure.as_ref() {
                         CoreExpr::Closure { func, captures } => {
-                            Some((func, captures.as_slice(), 2usize))
+                            Some((*func, captures.as_slice(), 2usize))
                         }
                         CoreExpr::Force(inner) => match inner.as_ref() {
                             CoreExpr::Closure { func, captures } => {
-                                Some((func, captures.as_slice(), 3usize))
+                                Some((*func, captures.as_slice(), 3usize))
                             }
-                            CoreExpr::Var(func) => Some((func, &[][..], 3usize)),
+                            CoreExpr::Var(func) => Some((*func, &[][..], 3usize)),
                             _ => None,
                         },
-                        CoreExpr::Var(func) => Some((func, &[][..], 2usize)),
+                        CoreExpr::Var(func) => Some((*func, &[][..], 2usize)),
                         _ => None,
                     };
                     if let Some((func, captures, overhead)) = target
-                        && func != &fn_name
+                        && func != fn_sym
                         && let Some(cand) = non_rec_candidates.get(func)
                         && cand.params.len() == captures.len() + args.len()
                         && (!caller_too_big || cand.is_always || cand.is_single_use)
@@ -699,13 +733,20 @@ pub(super) fn inline_small_funcs_budget_tracked(
                             .saturating_add(total_args)
                             .saturating_sub(overhead);
                         if added_nodes.saturating_add(delta) <= budget.max_program_growth_nodes {
-                            let ps = cand.params.clone();
                             let tmpl = cand.body.clone();
                             let mut full_args = captures.to_vec();
                             full_args.extend(args);
                             added_nodes = added_nodes.saturating_add(delta);
                             changed = true;
-                            return instantiate_inline(ps, tmpl, full_args, is_tail, fresh, stats);
+                            return instantiate_inline(
+                                &cand.params,
+                                tmpl,
+                                full_args,
+                                is_tail,
+                                syms,
+                                fresh,
+                                stats,
+                            );
                         }
                     }
                     CoreExpr::CallClosure {

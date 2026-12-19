@@ -1,6 +1,6 @@
 # ADR 0150: IR モジュール分割、共通解析マネージャ、および FrontendExpr と CoreExpr の表現整理
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

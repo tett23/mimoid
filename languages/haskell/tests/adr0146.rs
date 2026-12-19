@@ -145,48 +145,60 @@ fn has_hcon_frontend(e: &FrontendExpr) -> bool {
     }
 }
 
-fn has_hcon_core(e: &CoreExpr) -> bool {
+fn has_hcon_core(e: &CoreExpr, syms: &mimoid::sym::SymTable) -> bool {
     match e {
         CoreExpr::LetRec { bindings, body } => {
             bindings
                 .iter()
-                .any(|b| b.name == "_hcon" || has_hcon_core(&b.value))
-                || has_hcon_core(body)
+                .any(|b| syms.resolve(b.name) == "_hcon" || has_hcon_core(&b.value, syms))
+                || has_hcon_core(body, syms)
         }
         CoreExpr::Let {
             name, value, body, ..
-        } => name == "_hcon" || has_hcon_core(value) || has_hcon_core(body),
+        } => {
+            syms.resolve(*name) == "_hcon"
+                || has_hcon_core(value, syms)
+                || has_hcon_core(body, syms)
+        }
         CoreExpr::LetThunk {
             name, value, body, ..
-        } => name == "_hcon" || has_hcon_core(value) || has_hcon_core(body),
+        } => {
+            syms.resolve(*name) == "_hcon"
+                || has_hcon_core(value, syms)
+                || has_hcon_core(body, syms)
+        }
         CoreExpr::Force(x)
         | CoreExpr::Throw(x)
         | CoreExpr::Resume(x)
         | CoreExpr::Assume { body: x, .. }
-        | CoreExpr::RecordGet { record: x, .. } => has_hcon_core(x),
+        | CoreExpr::RecordGet { record: x, .. } => has_hcon_core(x, syms),
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. }
-        | CoreExpr::Perform { args, .. } => args.iter().any(has_hcon_core),
+        | CoreExpr::Perform { args, .. } => args.iter().any(|a| has_hcon_core(a, syms)),
         CoreExpr::CallClosure { closure, args, .. } => {
-            has_hcon_core(closure) || args.iter().any(has_hcon_core)
+            has_hcon_core(closure, syms) || args.iter().any(|a| has_hcon_core(a, syms))
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
-        } => has_hcon_core(cond) || has_hcon_core(then_br) || has_hcon_core(else_br),
+        } => {
+            has_hcon_core(cond, syms)
+                || has_hcon_core(then_br, syms)
+                || has_hcon_core(else_br, syms)
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            has_hcon_core(scrutinee)
-                || alts.iter().any(|a| has_hcon_core(&a.body))
-                || default.as_deref().is_some_and(has_hcon_core)
+            has_hcon_core(scrutinee, syms)
+                || alts.iter().any(|a| has_hcon_core(&a.body, syms))
+                || default.as_deref().is_some_and(|d| has_hcon_core(d, syms))
         }
         CoreExpr::Handle {
             body,
@@ -194,15 +206,19 @@ fn has_hcon_core(e: &CoreExpr) -> bool {
             handlers,
             ..
         } => {
-            has_hcon_core(body)
-                || ret.as_ref().is_some_and(|(_, r)| has_hcon_core(r))
-                || handlers.iter().any(|h| has_hcon_core(&h.body))
+            has_hcon_core(body, syms)
+                || ret.as_ref().is_some_and(|(_, r)| has_hcon_core(r, syms))
+                || handlers.iter().any(|h| has_hcon_core(&h.body, syms))
         }
-        CoreExpr::Join { cont, body, .. } => has_hcon_core(cont) || has_hcon_core(body),
-        CoreExpr::While { cond, body } => has_hcon_core(cond) || has_hcon_core(body),
-        CoreExpr::TryCatch { body, handler, .. } => has_hcon_core(body) || has_hcon_core(handler),
-        CoreExpr::RecordMake { fields } => fields.iter().any(|(_, v)| has_hcon_core(v)),
-        CoreExpr::RecordSet { record, value, .. } => has_hcon_core(record) || has_hcon_core(value),
+        CoreExpr::Join { cont, body, .. } => has_hcon_core(cont, syms) || has_hcon_core(body, syms),
+        CoreExpr::While { cond, body } => has_hcon_core(cond, syms) || has_hcon_core(body, syms),
+        CoreExpr::TryCatch { body, handler, .. } => {
+            has_hcon_core(body, syms) || has_hcon_core(handler, syms)
+        }
+        CoreExpr::RecordMake { fields } => fields.iter().any(|(_, v)| has_hcon_core(v, syms)),
+        CoreExpr::RecordSet { record, value, .. } => {
+            has_hcon_core(record, syms) || has_hcon_core(value, syms)
+        }
         _ => false,
     }
 }
@@ -268,7 +284,7 @@ main = do
     let core = lower_frontend_core(&mods[0]).expect("lower_frontend_core");
     for f in &core.funcs {
         assert!(
-            !has_hcon_core(&f.body),
+            !has_hcon_core(&f.body, &core.syms),
             "core function '{}' must not contain _hcon wrapper",
             f.name
         );
@@ -276,7 +292,7 @@ main = do
     let (core, _stats) = optimize_core_program(core, true);
     for f in &core.funcs {
         assert!(
-            !has_hcon_core(&f.body),
+            !has_hcon_core(&f.body, &core.syms),
             "optimized core function '{}' must not contain _hcon wrapper",
             f.name
         );
@@ -335,20 +351,20 @@ main = do
             assert!(
                 !has_force_of_var(&f.body) || {
                     // Wait: `a + 1` itself might force `a`; verify `PairS`'s fields are plain Vars.
-                    fn pair_fields_are_plain_vars(e: &CoreExpr) -> bool {
+                    fn pair_fields_are_plain_vars(e: &CoreExpr, syms: &mimoid::sym::SymTable) -> bool {
                         match e {
                             CoreExpr::MakeCon {
                                 ctor_name, fields, ..
-                            } if ctor_name.ends_with("PairS") => {
+                            } if syms.resolve(*ctor_name).ends_with("PairS") => {
                                 fields.iter().all(|fld| matches!(fld, CoreExpr::Var(_)))
                             }
                             CoreExpr::Let { body, .. } | CoreExpr::LetThunk { body, .. } => {
-                                pair_fields_are_plain_vars(body)
+                                pair_fields_are_plain_vars(body, syms)
                             }
                             _ => false,
                         }
                     }
-                    pair_fields_are_plain_vars(&f.body)
+                    pair_fields_are_plain_vars(&f.body, &core.syms)
                 },
                 "delay_strict on known WHNF variable must pass Var directly: {:?}",
                 f.body

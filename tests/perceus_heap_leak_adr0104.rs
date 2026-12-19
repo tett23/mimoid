@@ -132,10 +132,9 @@ fn count_drops(ssa: &SsaProgram, fn_name: &str) -> usize {
 
 #[test]
 fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
-    let core = CoreProgram {
-        ctors: pair_and_list_ctors(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let mut syms = mimoid::sym::SymTable::new();
+    let core = {
+        let __funcs = vec![
             CoreFunc {
                 name: "drop_bytes_len".to_owned(),
                 is_pub: true,
@@ -144,15 +143,15 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 ret_type: ValType::Scalar,
                 purity: Purity::TotalPure,
                 body: CoreExpr::Let {
-                    name: "b".to_owned(),
+                    name: syms.intern("b"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::BytesNew,
-                        args: vec![CoreExpr::Var("n".to_owned())],
+                        args: vec![CoreExpr::Var(syms.intern("n"))],
                     }),
                     body: Box::new(CoreExpr::Prim {
                         op: PrimOp::BytesLen,
-                        args: vec![CoreExpr::Var("b".to_owned())],
+                        args: vec![CoreExpr::Var(syms.intern("b"))],
                     }),
                 },
                 unique_params: BTreeSet::new(),
@@ -169,9 +168,9 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 ret_type: ValType::HeapPtr,
                 purity: Purity::TotalPure,
                 body: CoreExpr::MakeCon {
-                    ctor_name: "SPair".to_owned(),
+                    ctor_name: syms.intern("SPair"),
                     tag: 2,
-                    fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(42)],
+                    fields: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(42)],
                 },
                 unique_params: BTreeSet::new(),
                 erased_params: BTreeSet::new(),
@@ -187,22 +186,22 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 ret_type: ValType::Scalar,
                 purity: Purity::TotalPure,
                 body: CoreExpr::Let {
-                    name: "p".to_owned(),
+                    name: syms.intern("p"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::App {
-                        func: "make_pair".to_owned(),
-                        args: vec![CoreExpr::Var("x".to_owned())],
+                        func: syms.intern("make_pair"),
+                        args: vec![CoreExpr::Var(syms.intern("x"))],
                         is_tail: false,
                     }),
                     body: Box::new(CoreExpr::If {
-                        cond: Box::new(CoreExpr::Var("cond".to_owned())),
+                        cond: Box::new(CoreExpr::Var(syms.intern("cond"))),
                         then_br: Box::new(CoreExpr::Case {
-                            scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                            scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                             alts: vec![CoreAlt {
-                                ctor_name: "SPair".to_owned(),
+                                ctor_name: syms.intern("SPair"),
                                 tag: 2,
-                                bindings: vec!["a".to_owned(), "b".to_owned()],
-                                body: CoreExpr::Var("a".to_owned()),
+                                bindings: vec![syms.intern("a"), syms.intern("b")],
+                                body: CoreExpr::Var(syms.intern("a")),
                             }],
                             default: None,
                         }),
@@ -224,7 +223,10 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
-                    args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::Var("y".to_owned())],
+                    args: vec![
+                        CoreExpr::Var(syms.intern("x")),
+                        CoreExpr::Var(syms.intern("y")),
+                    ],
                 },
                 unique_params: BTreeSet::new(),
                 erased_params: BTreeSet::new(),
@@ -240,14 +242,14 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 ret_type: ValType::Scalar,
                 purity: Purity::TotalPure,
                 body: CoreExpr::Let {
-                    name: "f".to_owned(),
+                    name: syms.intern("f"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::Closure {
-                        func: "clo_fn".to_owned(),
-                        captures: vec![CoreExpr::Var("x".to_owned())],
+                        func: syms.intern("clo_fn"),
+                        captures: vec![CoreExpr::Var(syms.intern("x"))],
                     }),
                     body: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("f".to_owned())),
+                        closure: Box::new(CoreExpr::Var(syms.intern("f"))),
                         args: vec![CoreExpr::IntLit(10)],
                         is_tail: false,
                     }),
@@ -258,7 +260,10 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
                 assumes: vec![],
                 inline_hint: Default::default(),
             },
-        ],
+        ];
+        let __ctors = pair_and_list_ctors();
+        let __he = Vec::new();
+        CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
 
     let mut stats = OptimizationStats::default();
@@ -286,10 +291,9 @@ fn adr0104_i1_unused_heap_values_drop_on_all_paths() {
 
 #[test]
 fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
-    let core = CoreProgram {
-        ctors: pair_and_list_ctors(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let mut syms = mimoid::sym::SymTable::new();
+    let core = {
+        let __funcs = vec![
             CoreFunc {
                 name: "local_pair_sum".to_owned(),
                 is_pub: true,
@@ -298,24 +302,24 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                 ret_type: ValType::Scalar,
                 purity: Purity::TotalPure,
                 body: CoreExpr::Let {
-                    name: "p".to_owned(),
+                    name: syms.intern("p"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::MakeCon {
-                        ctor_name: "SPair".to_owned(),
+                        ctor_name: syms.intern("SPair"),
                         tag: 2,
-                        fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+                        fields: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(1)],
                     }),
                     body: Box::new(CoreExpr::Case {
-                        scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                        scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                         alts: vec![CoreAlt {
-                            ctor_name: "SPair".to_owned(),
+                            ctor_name: syms.intern("SPair"),
                             tag: 2,
-                            bindings: vec!["a".to_owned(), "b".to_owned()],
+                            bindings: vec![syms.intern("a"), syms.intern("b")],
                             body: CoreExpr::Prim {
                                 op: PrimOp::Add,
                                 args: vec![
-                                    CoreExpr::Var("a".to_owned()),
-                                    CoreExpr::Var("b".to_owned()),
+                                    CoreExpr::Var(syms.intern("a")),
+                                    CoreExpr::Var(syms.intern("b")),
                                 ],
                             },
                         }],
@@ -336,25 +340,25 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                 ret_type: ValType::HeapPtr,
                 purity: Purity::TotalPure,
                 body: CoreExpr::Let {
-                    name: "p".to_owned(),
+                    name: syms.intern("p"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::MakeCon {
-                        ctor_name: "SPair".to_owned(),
+                        ctor_name: syms.intern("SPair"),
                         tag: 2,
-                        fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+                        fields: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(1)],
                     }),
                     body: Box::new(CoreExpr::Case {
-                        scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                        scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                         alts: vec![CoreAlt {
-                            ctor_name: "SPair".to_owned(),
+                            ctor_name: syms.intern("SPair"),
                             tag: 2,
-                            bindings: vec!["a".to_owned(), "b".to_owned()],
+                            bindings: vec![syms.intern("a"), syms.intern("b")],
                             body: CoreExpr::MakeCon {
-                                ctor_name: "SPair".to_owned(),
+                                ctor_name: syms.intern("SPair"),
                                 tag: 2,
                                 fields: vec![
-                                    CoreExpr::Var("b".to_owned()),
-                                    CoreExpr::Var("a".to_owned()),
+                                    CoreExpr::Var(syms.intern("b")),
+                                    CoreExpr::Var(syms.intern("a")),
                                 ],
                             },
                         }],
@@ -367,7 +371,10 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
                 assumes: vec![],
                 inline_hint: Default::default(),
             },
-        ],
+        ];
+        let __ctors = pair_and_list_ctors();
+        let __he = Vec::new();
+        CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
 
     let mut stats = OptimizationStats::default();
