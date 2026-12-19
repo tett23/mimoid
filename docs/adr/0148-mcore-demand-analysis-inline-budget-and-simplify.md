@@ -1,6 +1,6 @@
 # ADR 0148: `mCore` の需要解析、予算付きインライン展開、および `simplify_core` 拡張
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
