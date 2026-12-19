@@ -199,6 +199,7 @@ pub fn lower_program_with_exports(
             inline_hints: m.inline_hints,
             out: &mut out,
             scopes: Vec::new(),
+            whnf_vars: BTreeSet::new(),
         };
         lw.lower_module(m.is_entry).map_err(|e| {
             if m.is_lib {
@@ -880,42 +881,12 @@ fn reachable_funcs(
 // Expression helpers
 // ---------------------------------------------------------------------------
 
-/// A constructor with fields. The allocation is wrapped in a `LetRec`, which keeps the
-/// backend from reusing the cell of a matched scrutinee for it: values are shared, and the
-/// backend's reuse assumes a unique cell (its reference counts do not count sharing).
+/// A constructor application emitted directly as `MakeCon`.
 fn con(tag: u32, name: impl Into<String>, fields: Vec<E>) -> E {
-    if fields.is_empty() {
-        return make_con(tag, name, fields);
-    }
-    let_rec(
-        vec![(
-            CON_TMP.to_owned(),
-            CycleMode::Blackhole,
-            make_con(tag, name, fields),
-        )],
-        var(CON_TMP),
-    )
-}
-
-const CON_TMP: &str = "_hcon";
-
-/// The constructor allocation that `con` wrapped.
-fn wrapped_con(e: &E) -> Option<&E> {
-    match e {
-        E::LetRec { bindings, body } if bindings.len() == 1 && bindings[0].name == CON_TMP => {
-            match (&*bindings[0].value, &**body) {
-                (v @ E::MakeCon { .. }, E::Var(n)) if n == CON_TMP => Some(v),
-                _ => None,
-            }
-        }
-        _ => None,
-    }
+    make_con(tag, name, fields)
 }
 
 fn force(e: E) -> E {
-    if wrapped_con(&e).is_some() {
-        return e;
-    }
     match e {
         E::Force(_)
         | E::IntLit(_)
@@ -936,7 +907,7 @@ fn is_atomic(e: &E) -> bool {
         }
         E::Closure { captures, .. } => captures.iter().all(is_atomic),
         E::MakeCon { fields, .. } => fields.iter().all(is_atomic),
-        other => wrapped_con(other).is_some_and(is_atomic),
+        _ => false,
     }
 }
 
@@ -1639,6 +1610,8 @@ struct Lw<'a> {
     out: &'a mut Out,
     /// Local names in scope: Haskell name to IR variable.
     scopes: Vec<BTreeMap<String, String>>,
+    /// IR variables known to already be in weak head normal form (ADR 0146).
+    whnf_vars: BTreeSet<String>,
 }
 
 impl Lw<'_> {
@@ -1748,6 +1721,7 @@ impl Lw<'_> {
                 strict: true,
                 pure: true,
             });
+            self.whnf_vars.insert(t.clone());
             var(t)
         } else {
             let t = self.fresh("_t");
@@ -1761,18 +1735,22 @@ impl Lw<'_> {
         }
     }
 
-    /// A strict atomic expression for `e`: `e` itself if non-var atomic, or a strict `Let`.
+    /// A strict atomic expression for `e`: `e` itself if non-var atomic or known WHNF var, or a strict `Let`.
     fn delay_strict(&mut self, e: E, binds: &mut Vec<Bind>) -> E {
-        if is_atomic(&e) && !matches!(e, E::Var(_)) {
+        if (is_atomic(&e) && !matches!(e, E::Var(_)))
+            || matches!(&e, E::Var(v) if self.whnf_vars.contains(v))
+        {
             e
         } else {
             let t = self.fresh("_s");
+            let pure = self.is_strict_scalar_or_unlifted(&e);
             binds.push(Bind {
                 name: t.clone(),
                 value: force(e),
                 strict: true,
-                pure: false,
+                pure,
             });
+            self.whnf_vars.insert(t.clone());
             var(t)
         }
     }
@@ -1790,6 +1768,9 @@ impl Lw<'_> {
                     strict,
                     pure: strict,
                 });
+                if strict {
+                    self.whnf_vars.insert(t.clone());
+                }
                 t
             }
         }
@@ -2788,8 +2769,12 @@ impl Lw<'_> {
             return self.case_alts(v, &alts);
         }
         let s = self.fresh("_sc");
-        let body = self.case_alts(&s, &alts)?;
-        Ok(let_strict(s, force(se), body))
+        let inserted = self.whnf_vars.insert(s.clone());
+        let body = self.case_alts(&s, &alts);
+        if inserted {
+            self.whnf_vars.remove(&s);
+        }
+        Ok(let_strict(s, force(se), body?))
     }
 
     fn case_alts(&mut self, s: &str, alts: &[&CstNode]) -> R<E> {
@@ -3428,9 +3413,13 @@ impl Lw<'_> {
                 self.pat(inner, v, fail, k)
             }
             Pat::Bang(inner) => {
-                let b = self.pat(inner, v, fail, k)?;
+                let inserted = self.whnf_vars.insert(v.to_owned());
+                let b = self.pat(inner, v, fail, k);
+                if inserted {
+                    self.whnf_vars.remove(v);
+                }
                 let t = self.fresh("_bang");
-                Ok(let_strict(t, force(var(v)), b))
+                Ok(let_strict(t, force(var(v)), b?))
             }
             Pat::View(view_node, inner) => {
                 let f = self.expr(view_node)?;
@@ -3718,7 +3707,22 @@ impl Lw<'_> {
                     let mut fvs = BTreeSet::new();
                     collect_free_vars(&e, &BTreeSet::new(), &mut fvs);
                     if !fvs.contains(&ir) {
-                        let b = body(s)?;
+                        let is_pure_strict = s.is_strict_scalar_or_unlifted(&e)
+                            || matches!(&e, E::Var(v) if s.whnf_vars.contains(v));
+                        let inserted = s.whnf_vars.insert(ir.clone());
+                        let b = body(s);
+                        if inserted {
+                            s.whnf_vars.remove(&ir);
+                        }
+                        let b = b?;
+                        if is_pure_strict {
+                            return Ok(E::Let {
+                                name: ir,
+                                value: Box::new(force(e)),
+                                body: Box::new(b),
+                                purity: None,
+                            });
+                        }
                         return Ok(let_strict(ir, force(e), b));
                     }
                 }
@@ -3782,7 +3786,7 @@ fn let_strict(name: String, value: E, body: E) -> E {
         name,
         value: Box::new(value),
         body: Box::new(body),
-        purity: Some(Purity::MutOrHostEffect),
+        purity: Some(Purity::PartialPure),
     }
 }
 
