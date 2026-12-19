@@ -579,6 +579,26 @@ impl X64Asm {
             .extend_from_slice(&[0x65, 0x48, 0x8B, 0x04, 0x25, 0x30, 0, 0, 0]);
     }
 
+    fn read_linux_tid_rax(&mut self) {
+        // Linux x86_64 sys_gettid (syscall 186). `syscall` clobbers RCX, R11, and RAX;
+        // preserve RCX and R11 and avoid fs:[0], which SIGSEGVs in standalone ET_EXEC
+        // binaries where fs_base is 0.
+        self.push_r(RCX);
+        self.push_r(R11);
+        self.code.extend_from_slice(&[0xB8, 0xBA, 0x00, 0x00, 0x00]); // mov eax, 186
+        self.syscall();
+        self.pop_r(R11);
+        self.pop_r(RCX);
+    }
+
+    fn read_thread_id_rax(&mut self, os: NativeOsKind) {
+        match os {
+            NativeOsKind::WindowsGnu | NativeOsKind::WindowsMsvc => self.read_gs_teb_rax(),
+            NativeOsKind::LinuxGnu | NativeOsKind::LinuxMusl => self.read_linux_tid_rax(),
+            NativeOsKind::Darwin => self.read_fs_zero_rax(),
+        }
+    }
+
     fn rt_enter(&mut self, win64: bool) {
         if win64 {
             self.push_r(RDI);
@@ -2266,11 +2286,7 @@ fn emit_rt_helpers(
             asm.cmp_ri32(RCX, THUNK_STATE_EVALUATING as i32);
             let do_eval = asm.new_label();
             asm.jcc_label(Cc::Ne, do_eval);
-            if is_win {
-                asm.read_gs_teb_rax();
-            } else {
-                asm.read_fs_zero_rax();
-            }
+            asm.read_thread_id_rax(os);
             asm.load_m64(RCX, RDI, 16);
             asm.cmp_rr(RCX, RAX);
             let cyclic_hit = asm.new_label();
@@ -2299,11 +2315,7 @@ fn emit_rt_helpers(
             asm.load_m32z_to_64(R10, RDI, 12); // saved_meta
             asm.store_m64(RBP, -16, R11);
             asm.store_m64(RBP, -24, R10);
-            if is_win {
-                asm.read_gs_teb_rax();
-            } else {
-                asm.read_fs_zero_rax();
-            }
+            asm.read_thread_id_rax(os);
             asm.store_m64(RDI, 16, RAX); // owner_tid
             if is_win {
                 asm.mov_rr(RCX, RDI);

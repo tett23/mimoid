@@ -69,18 +69,31 @@ fn prog(funcs: Vec<SsaFunc>) -> SsaProgram {
 
 fn run_wasm(wasm: &[u8]) -> std::process::Output {
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = std::env::temp_dir().join(format!(
-        "mimoid_wasm_adr0145_{}_{}.wasm",
+    let dir = std::env::temp_dir().join(format!(
+        "mimoid_wasm_adr0145_{}_{}",
         std::process::id(),
         seq
     ));
-    fs::write(&tmp, wasm).expect("write wasm");
-    let out = Command::new("wasmtime")
-        .args(["run", "--invoke", "main"])
-        .arg(&tmp)
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("create temp dir");
+    let wasm_path = dir.join("mod.wasm");
+    let js_path = dir.join("run.mjs");
+    fs::write(&wasm_path, wasm).expect("write wasm");
+    fs::write(
+        &js_path,
+        "import fs from 'node:fs';\n\
+         const wasmBytes = fs.readFileSync(process.argv[2]);\n\
+         const { instance } = await WebAssembly.instantiate(wasmBytes);\n\
+         const res = instance.exports.main();\n\
+         console.log(res.toString());\n",
+    )
+    .expect("write js");
+    let out = Command::new("node")
+        .arg(&js_path)
+        .arg(&wasm_path)
         .output()
-        .expect("run wasmtime");
-    let _ = fs::remove_file(&tmp);
+        .expect("run node");
+    let _ = fs::remove_dir_all(&dir);
     out
 }
 
@@ -267,7 +280,7 @@ fn adr0145_i1_scalar_thunk_force_skips_dup_and_drop() {
     let out = run_wasm(&wasm);
     assert!(
         out.status.success(),
-        "wasmtime failed: status={:?} stderr={}",
+        "node failed: status={:?} stderr={}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );
@@ -690,7 +703,7 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
     let out = run_wasm(&wasm);
     assert!(
         out.status.success(),
-        "wasmtime failed: status={:?} stderr={}",
+        "node failed: status={:?} stderr={}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
     );

@@ -71,26 +71,43 @@ fn empty_func(name: &str, params: Vec<usize>, blocks: Vec<SsaBlock>) -> SsaFunc 
 }
 
 fn run_exe(prog: &SsaProgram, opts: CompileOptions) -> std::process::Output {
+    use std::io::Write;
     let bin = emit_native_with_options(prog, &opts, &AbiManifest::default())
         .expect("emit_native_with_options");
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "mimoid_native_adr0145_{}_{}",
+        "mimoid_native_adr0145_{}_{}_{:?}",
         std::process::id(),
-        seq
+        seq,
+        opts.concurrency
     ));
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("mkdir");
     let exe = tmp.join("bin");
-    fs::write(&exe, &bin).expect("write exe");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&exe).expect("stat").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&exe, perms).expect("chmod");
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o755);
     }
-    let out = Command::new(&exe).output().expect("run exe");
+    let mut file = open.open(&exe).expect("create exe");
+    file.write_all(&bin).expect("write exe");
+    file.sync_all().expect("sync exe");
+    drop(file);
+    let mut attempts = 0usize;
+    let out = loop {
+        match Command::new(&exe).output() {
+            Ok(out) => break out,
+            // Parallel test threads calling fork/exec can briefly inherit an open
+            // write descriptor on Linux and trigger ETXTBSY.
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => panic!("run exe: {err:?}"),
+        }
+    };
     let _ = fs::remove_dir_all(&tmp);
     out
 }
@@ -858,4 +875,64 @@ fn adr0145_i6_profile_native_object_classifies_thunks() {
         + prof.categories.cps_tramp.bytes
         + prof.categories.user.bytes;
     assert_eq!(sum, prof.text_bytes);
+}
+
+#[test]
+fn adr0145_linux_x86_64_mt_uses_sys_gettid() {
+    let thunk_fn = empty_func(
+        "__mimoid_thunk_0",
+        vec![0],
+        vec![SsaBlock {
+            id: 0,
+            params: vec![],
+            insts: vec![SsaInst::ConstInt { dst: 1, val: 42 }],
+            term: SsaTerm::Return { val: 1 },
+        }],
+    );
+    let main_fn = empty_func(
+        "main",
+        vec![],
+        vec![SsaBlock {
+            id: 0,
+            params: vec![],
+            insts: vec![
+                SsaInst::AllocThunk {
+                    dst: 0,
+                    func: "__mimoid_thunk_0".to_owned(),
+                    captures: vec![],
+                    result_traced: false,
+                },
+                SsaInst::Force { dst: 1, src: 0 },
+                SsaInst::Drop { src: 0 },
+            ],
+            term: SsaTerm::Return { val: 1 },
+        }],
+    );
+    let opts = CompileOptions {
+        emit: EmitKind::Exe,
+        target: TargetTriple::X86_64UnknownLinuxGnu,
+        concurrency: ConcurrencyMode::MultiThread,
+        ..CompileOptions::default()
+    };
+    let bin = emit_native_with_options(
+        &prog(vec![thunk_fn, main_fn]),
+        &opts,
+        &AbiManifest::default(),
+    )
+    .expect("emit linux x86_64 MT exe");
+    // Standalone ET_EXEC binaries have fs_base == 0, so `mov rax, qword ptr fs:[0]` SIGSEGVs.
+    let fs_zero = [0x64, 0x48, 0x8B, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00];
+    assert!(
+        !bin.windows(fs_zero.len()).any(|w| w == fs_zero),
+        "Linux x86_64 MT binary must not emit fs:[0] read"
+    );
+    // push rcx; push r11; mov eax, 186 (sys_gettid); syscall; pop r11; pop rcx
+    let gettid = [
+        0x51, 0x41, 0x53, 0xB8, 0xBA, 0x00, 0x00, 0x00, 0x0F, 0x05, 0x41, 0x5B, 0x59,
+    ];
+    let count = bin.windows(gettid.len()).filter(|w| *w == gettid).count();
+    assert_eq!(
+        count, 2,
+        "expected sys_gettid helper in both blackhole check and eval paths"
+    );
 }
