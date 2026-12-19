@@ -1,6 +1,6 @@
 # ADR 0153: `Prelude` への `traverse` と `Functor ((,) a)` 追加、および `Data.Map` と `Data.Text` の不足要素補完
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -24,7 +24,7 @@ module Data.Set.Internal
   , foldl'
   ) where
 
-import Prelude hiding (null, foldl', map, filter)
+import Prelude hiding (null, foldl', map, filter, toList)
 import qualified Prelude as P
 
 data Set a = Tip | Bin Int a (Set a) (Set a)
