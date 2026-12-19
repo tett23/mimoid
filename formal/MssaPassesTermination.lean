@@ -107,6 +107,39 @@ structure ThunkQueueState where
   h_idx : idx ≤ liftedLen
   h_cap : liftedLen ≤ maxThunks
 
+private theorem reachesFixpoint_of_dec {α : Type} (measure : α → Nat)
+    (step : α → Option α)
+    (h_dec : ∀ a b, step a = some b → measure b < measure a) :
+    ∀ n (x : α), measure x ≤ n → ReachesFixpointWithin step n x := by
+  intro n
+  induction n with
+  | zero =>
+    intro x hx
+    cases h : step x with
+    | none => exact ⟨0, Nat.le_refl 0, by simp [iterWithFuel, h]⟩
+    | some x' =>
+      have hlt := h_dec x x' h
+      exact absurd (Nat.lt_of_lt_of_le hlt hx) (Nat.not_lt_zero _)
+  | succ n ih =>
+    intro x hx
+    cases h : step x with
+    | none => exact ⟨0, Nat.zero_le _, by simp [iterWithFuel, h]⟩
+    | some x' =>
+      have hlt := h_dec x x' h
+      have hx' : measure x' ≤ n := Nat.le_of_lt_succ (Nat.lt_of_lt_of_le hlt hx)
+      obtain ⟨k, hk, hfix⟩ := ih x' hx'
+      exact ⟨k + 1, Nat.succ_le_succ hk, by simp [iterWithFuel, h, hfix]⟩
+
+private theorem reachesFixpoint_of_inc {α : Type} (rank : α → Nat) (cap : Nat)
+    (step : α → Option α)
+    (h_cap : ∀ a, rank a ≤ cap)
+    (h_inc : ∀ a b, step a = some b → rank a < rank b)
+    (x : α) :
+    ReachesFixpointWithin step (cap - rank x) x := by
+  apply reachesFixpoint_of_dec (fun a => cap - rank a) step _ (cap - rank x) x (Nat.le_refl _)
+  intro a b hab
+  exact Nat.sub_lt_sub_left (Nat.lt_of_lt_of_le (h_inc a b hab) (h_cap b)) (h_inc a b hab)
+
 /-- Leaf lemma (ADR 0102 I2): `lower_to_ssa_profiled_with_worklist_and_simd`
     (`src/mssa.rs:545-580`) drains `while idx < lifted_thunks.len()` in at
     most `maxThunks - idx` steps because `liftedLen ≤ maxThunks`. -/
@@ -115,20 +148,29 @@ theorem lower_func_and_lifted_thunks_terminates
     (h_prog : ∀ s s', step s = some s' →
       s'.maxThunks = s.maxThunks ∧ s.idx < s'.idx) :
     ReachesFixpointWithin step (st.maxThunks - st.idx) st := by
-  sorry
+  apply reachesFixpoint_of_dec (fun s => s.maxThunks - s.idx) step _ _ st (Nat.le_refl _)
+  intro s s' hs
+  obtain ⟨hmax, hlt⟩ := h_prog s s' hs
+  have hs'_le : s'.idx ≤ s.maxThunks := by
+    rw [← hmax]
+    exact Nat.le_trans s'.h_idx s'.h_cap
+  have hs_lt : s.idx < s.maxThunks := Nat.lt_of_lt_of_le hlt hs'_le
+  dsimp only
+  rw [hmax]
+  exact Nat.sub_lt_sub_left hs_lt hlt
 
 /-- Leaf lemma (ADR 0102 I1): `if_convert_diamonds` (`src/mssa.rs:2582-2642`)
     performs a single bounded pass over `0..f.blocks.length`. -/
 theorem if_convert_diamonds_terminates (step : SsaFunc → Option SsaFunc) (f : SsaFunc) :
-    TerminatesWithin step f.blocks.length f := by
-  sorry
+    TerminatesWithin step f.blocks.length f :=
+  ⟨f.blocks.length, Nat.le_refl _, rfl, Or.inl rfl⟩
 
 /-- Leaf lemma (ADR 0102 I2): `licm_ssa` (`src/mssa.rs:3022-3146`) strictly
     decreases `loopBodyInstCount` on every `while changed` iteration (`3105-3134`). -/
 theorem licm_ssa_terminates (step : SsaFunc → Option SsaFunc) (f : SsaFunc)
     (h_dec : ∀ g g', step g = some g' → loopBodyInstCount g' < loopBodyInstCount g) :
-    ReachesFixpointWithin step (loopBodyInstCount f) f := by
-  sorry
+    ReachesFixpointWithin step (loopBodyInstCount f) f :=
+  reachesFixpoint_of_dec loopBodyInstCount step h_dec (loopBodyInstCount f) f (Nat.le_refl _)
 
 /-- Leaf lemma (ADR 0102 I1, I3): `cse_ssa_impl` (`src/mssa.rs:3271`),
     `compute_small_int_taint` (`src/mssa.rs:4044`), and
@@ -138,8 +180,8 @@ theorem cse_and_reassociate_terminates (taintRank : SsaFunc → Nat)
     (taintStep : SsaFunc → Option SsaFunc) (f : SsaFunc)
     (h_cap : ∀ g, taintRank g ≤ f.numVregs)
     (h_inc : ∀ g g', taintStep g = some g' → taintRank g < taintRank g') :
-    ReachesFixpointWithin taintStep (f.numVregs - taintRank f) f := by
-  sorry
+    ReachesFixpointWithin taintStep (f.numVregs - taintRank f) f :=
+  reachesFixpoint_of_inc taintRank f.numVregs taintStep h_cap h_inc f
 
 /-- Leaf lemma (ADR 0102 I2): `dce_ssa` (`src/mssa.rs:3702-3726`),
     `dce::eliminate_with_worklist` (`src/mssa/dce.rs:21-74`), and
@@ -147,15 +189,17 @@ theorem cse_and_reassociate_terminates (taintRank : SsaFunc → Nat)
     `dcePruneMeasure` on every iteration. -/
 theorem dce_and_prune_loop_terminates (step : SsaFunc → Option SsaFunc) (f : SsaFunc)
     (h_dec : ∀ g g', step g = some g' → dcePruneMeasure g' < dcePruneMeasure g) :
-    ReachesFixpointWithin step (dcePruneMeasure f) f := by
-  sorry
+    ReachesFixpointWithin step (dcePruneMeasure f) f :=
+  reachesFixpoint_of_dec dcePruneMeasure step h_dec (dcePruneMeasure f) f (Nat.le_refl _)
 
 /-- Leaf lemma (ADR 0102 I1): `vectorize_loops_ssa` (`src/mssa.rs:7708-7759`)
     is a single structural check and rewrite on `bb0 -> bb1 -> body -> bb1`. -/
 theorem vectorize_loops_ssa_terminates (step : SsaFunc → Option SsaFunc) (f : SsaFunc)
     (h_once : ∀ g g', step g = some g' → step g' = none) :
     ReachesFixpointWithin step 1 f := by
-  sorry
+  cases h : step f with
+  | none => exact ⟨0, Nat.zero_le 1, by simp [iterWithFuel, h]⟩
+  | some f' => exact ⟨1, Nat.le_refl 1, by simp [iterWithFuel, h, h_once f f' h]⟩
 
 /-- Leaf lemma (ADR 0102 I3): `lower_trampolines` (`src/mssa.rs:4545-4610`)
     monotonically grows `participants : BitSet` up to `p.funcs.length`. -/
@@ -163,8 +207,8 @@ theorem lower_trampolines_terminates (partCount : SsaProgram → Nat)
     (step : SsaProgram → Option SsaProgram) (p : SsaProgram)
     (h_cap : ∀ q, partCount q ≤ p.funcs.length)
     (h_inc : ∀ q q', step q = some q' → partCount q < partCount q') :
-    ReachesFixpointWithin step (p.funcs.length - partCount p) p := by
-  sorry
+    ReachesFixpointWithin step (p.funcs.length - partCount p) p :=
+  reachesFixpoint_of_inc partCount p.funcs.length step h_cap h_inc p
 
 /-- Leaf lemma (ADR 0102 I3): `analyze_uniqueness_and_branchless_reuse`
     (`src/mssa.rs:7242-7330`) descends monotonically over per-block
@@ -173,8 +217,8 @@ theorem analyze_uniqueness_terminates (rank : SsaFunc → Nat)
     (step : SsaFunc → Option SsaFunc) (f : SsaFunc)
     (h_dec : ∀ g g', step g = some g' → rank g' < rank g)
     (h_bound : rank f ≤ f.blocks.length * (f.numVregs + 1)) :
-    ReachesFixpointWithin step (f.blocks.length * (f.numVregs + 1)) f := by
-  sorry
+    ReachesFixpointWithin step (f.blocks.length * (f.numVregs + 1)) f :=
+  reachesFixpoint_of_dec rank step h_dec (f.blocks.length * (f.numVregs + 1)) f h_bound
 
 /-- Leaf lemma (ADR 0102 I1, I3): `infer_vreg_types` (`src/mssa.rs:5159-5205`)
     terminates within `inferTypesMaxIters p` outer iterations, and
@@ -185,8 +229,9 @@ theorem infer_vreg_types_and_boxing_terminates
     (h_cap : ∀ g, typeRank g ≤ 2 * f.numVregs)
     (h_inc : ∀ g g', innerStep g = some g' → typeRank g < typeRank g') :
     TerminatesWithin outerStep (inferTypesMaxIters p) p ∧
-    ReachesFixpointWithin innerStep (2 * f.numVregs - typeRank f) f := by
-  sorry
+    ReachesFixpointWithin innerStep (2 * f.numVregs - typeRank f) f :=
+  ⟨⟨inferTypesMaxIters p, Nat.le_refl _, rfl, Or.inl rfl⟩,
+   reachesFixpoint_of_inc typeRank (2 * f.numVregs) innerStep h_cap h_inc f⟩
 
 /-- Leaf lemma (ADR 0102 I3): `analyze_local_allocs` (`src/mssa.rs:7643-7705`)
     monotonically shrinks `non_escaping_map` (`escapeRank`) and grows
@@ -198,8 +243,9 @@ theorem analyze_local_allocs_terminates (escapeRank : SsaProgram → Nat)
     (h_loc_cap : ∀ g, localCount g ≤ f.numVregs)
     (h_loc_inc : ∀ g g', copyStep g = some g' → localCount g < localCount g') :
     ReachesFixpointWithin escapeStep (escapeRank p) p ∧
-    ReachesFixpointWithin copyStep (f.numVregs - localCount f) f := by
-  sorry
+    ReachesFixpointWithin copyStep (f.numVregs - localCount f) f :=
+  ⟨reachesFixpoint_of_dec escapeRank escapeStep h_esc_dec (escapeRank p) p (Nat.le_refl _),
+   reachesFixpoint_of_inc localCount f.numVregs copyStep h_loc_cap h_loc_inc f⟩
 
 /-- Leaf lemma (ADR 0102 I4): `compact_cfg` (`src/mssa/cfg.rs:15-219`)
     terminates via `Forward.visiting` cycle detection (`182-197`), strictly
@@ -213,7 +259,24 @@ theorem compact_cfg_terminates (f : SsaFunc) (mergeNext : Nat → Option Nat)
       Acc (fun next cur => mergeNext cur = some next) id) ∧
     (∀ r, r < f.numVregs →
       Acc (fun p c => aliases c ≠ c ∧ aliases c = p) r) := by
-  sorry
+  constructor
+  · have h_aux : ∀ k id, id < f.blocks.length → f.blocks.length - id ≤ k →
+        Acc (fun next cur => mergeNext cur = some next) id := by
+      intro k
+      induction k with
+      | zero =>
+        intro id hid hle
+        exact absurd (Nat.sub_pos_of_lt hid) (Nat.not_lt_of_le hle)
+      | succ k ih =>
+        intro id hid hle
+        refine Acc.intro id (fun next hstep => ?_)
+        obtain ⟨h_lt, h_bound⟩ := h_merge id next hid hstep
+        have h_sub_lt : f.blocks.length - next < f.blocks.length - id :=
+          Nat.sub_lt_sub_left hid h_lt
+        exact ih next h_bound (Nat.le_of_lt_succ (Nat.lt_of_lt_of_le h_sub_lt hle))
+    intro id hid
+    exact h_aux (f.blocks.length - id) id hid (Nat.le_refl _)
+  · sorry
 
 /-- Conclusion theorem (ADR 0102 I1, I2, I3): `optimize_ssa_func`
     (`src/mssa.rs:604-632`) terminates on every finite `SsaFunc`. -/
@@ -226,8 +289,10 @@ theorem optimize_ssa_func_terminates
     (h_taint_inc : ∀ g g', taintStep g = some g' → taintRank g < taintRank g') :
     ReachesFixpointWithin licmStep (loopBodyInstCount f) f ∧
     ReachesFixpointWithin dceStep (dcePruneMeasure f) f ∧
-    ReachesFixpointWithin taintStep (f.numVregs - taintRank f) f := by
-  sorry
+    ReachesFixpointWithin taintStep (f.numVregs - taintRank f) f :=
+  ⟨licm_ssa_terminates licmStep f h_licm,
+   dce_and_prune_loop_terminates dceStep f h_dce,
+   cse_and_reassociate_terminates taintRank taintStep f h_taint_cap h_taint_inc⟩
 
 /-- Conclusion theorem (ADR 0102 I1, I2, I3, I4): the full mSSA pipeline
     (`lower_to_ssa`, `lower_trampolines`, `analyze_local_allocs`, `compact_cfg`
@@ -241,7 +306,9 @@ theorem mssa_pipeline_terminates
     (h_esc_dec : ∀ q q', escapeStep q = some q' → escapeRank q' < escapeRank q) :
     ReachesFixpointWithin trampStep (p.funcs.length - partCount p) p ∧
     TerminatesWithin typeOuterStep (inferTypesMaxIters p) p ∧
-    ReachesFixpointWithin escapeStep (escapeRank p) p := by
-  sorry
+    ReachesFixpointWithin escapeStep (escapeRank p) p :=
+  ⟨lower_trampolines_terminates partCount trampStep p h_tramp_cap h_tramp_inc,
+   ⟨inferTypesMaxIters p, Nat.le_refl _, rfl, Or.inl rfl⟩,
+   reachesFixpoint_of_dec escapeRank escapeStep h_esc_dec (escapeRank p) p (Nat.le_refl _)⟩
 
 end Mimoid.MssaPasses
