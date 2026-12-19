@@ -19,6 +19,7 @@ module Data.Map.Internal
   , delete
   , union
   , map
+  , mapMaybe
   , mapWithKey
   , filter
   , elems
@@ -31,7 +32,7 @@ module Data.Map.Internal
   , fromSet
   ) where
 
-import Prelude hiding (filter, lookup, map, null)
+import Prelude hiding (filter, lookup, map, null, toList)
 import qualified Prelude as P
 import qualified Data.Set.Internal as S
 
@@ -159,6 +160,15 @@ filter p (Bin _ k x l r) =
       r' = filter p r
   in if p x then link k x l' r' else link2 l' r'
 
+mapMaybe :: (a -> Maybe b) -> Map k a -> Map k b
+mapMaybe _ Tip = Tip
+mapMaybe f (Bin _ k x l r) =
+  let l' = mapMaybe f l
+      r' = mapMaybe f r
+  in case f x of
+       Just y -> prim'seq y (link k y l' r')
+       Nothing -> link2 l' r'
+
 map :: (a -> b) -> Map k a -> Map k b
 map _ Tip = Tip
 map f (Bin n k x l r) =
@@ -176,6 +186,23 @@ instance (Eq k, Eq a) => Eq (Map k a) where
 
 instance (Show k, Show a) => Show (Map k a) where
   showsPrec d m = showParen (d > 10) (showString "fromList " . shows (toAscList m))
+
+instance Functor (Map k) where
+  fmap = map
+
+instance Foldable (Map k) where
+  foldr _ z Tip = z
+  foldr f z (Bin _ _ x l r) = foldr f (f x (foldr f z r)) l
+  foldl _ z Tip = z
+  foldl f z (Bin _ _ x l r) = foldl f (f (foldl f z l) x) r
+  null Tip = True
+  null _ = False
+  length = size
+
+instance Traversable (Map k) where
+  traverse _ Tip = pure Tip
+  traverse f (Bin n k x l r) =
+    (\l' x' r' -> prim'seq x' (Bin n k x' l' r')) <$> traverse f l <*> f x <*> traverse f r
 
 -- Balancing -----------------------------------------------------------------------
 

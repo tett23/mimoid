@@ -16,6 +16,7 @@ module Data.Map
   , delete
   , union
   , map
+  , mapMaybe
   , elems
   , keys
   , toList
@@ -23,5 +24,5 @@ module Data.Map
   , fromList
   ) where
 
-import Prelude hiding (lookup, map, null)
+import Prelude hiding (lookup, map, null, toList)
 import Data.Map.Internal

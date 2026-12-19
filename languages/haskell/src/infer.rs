@@ -3245,7 +3245,18 @@ impl<'p> Infer<'p> {
             .iter()
             .any(|i| i.child_rule("ModId").map(text).as_deref() == Some("Prelude"));
         if self.module != "Prelude" && self.module != "GHC.Prim" && !explicit_prelude {
-            self.import_one("Prelude", false, None, None)?;
+            // Match GHC base's Prelude export list: Foldable's `fold` and `toList` are
+            // re-exported from Data.Foldable, not brought into scope implicitly by Prelude,
+            // so `GHC.Exts.toList` / `Data.Map.toList` / `Data.Set.toList` do not collide.
+            self.import_one(
+                "Prelude",
+                false,
+                None,
+                Some((
+                    true,
+                    vec![("fold".to_owned(), None), ("toList".to_owned(), None)],
+                )),
+            )?;
         }
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).

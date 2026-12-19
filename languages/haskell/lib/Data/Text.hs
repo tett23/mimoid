@@ -38,6 +38,7 @@ module Data.Text
   , foldr
   , head
   , lines
+  , map
   , span
   , split
   , splitAt
@@ -54,7 +55,7 @@ module Data.Text
 
 import Prelude hiding
   ( null, length, break, concat, concatMap, replicate, unlines, foldl'
-  , all, any, drop, dropWhile, filter, foldr, head, lines, span, splitAt
+  , all, any, drop, dropWhile, filter, foldr, head, lines, map, span, splitAt
   , take, takeWhile, unwords, words
   )
 import qualified Prelude as P
@@ -186,6 +187,9 @@ toLower t = pack (P.map C.toLower (unpack t))
 
 toUpper :: Text -> Text
 toUpper t = pack (P.map C.toUpper (unpack t))
+
+map :: (Char -> Char) -> Text -> Text
+map f t = pack (P.map f (unpack t))
 
 cons :: Char -> Text -> Text
 cons c t = append (singleton c) t
