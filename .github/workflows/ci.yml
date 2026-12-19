@@ -155,7 +155,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        # peg-hs 7b924e0 build-peghs.sh only supports Linux (.so) and macOS (.dylib).
+        os: [ubuntu-latest, macos-15]
         lang: ${{ fromJSON(needs.changes.outputs.languages) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
