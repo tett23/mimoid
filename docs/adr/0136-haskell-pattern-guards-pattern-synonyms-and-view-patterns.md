@@ -1,6 +1,6 @@
 # ADR 0136: Haskell フロントエンドにおける PatternGuards、PatternSynonyms、ViewPatterns の対応
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
