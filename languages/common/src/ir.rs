@@ -143,6 +143,78 @@ pub fn rt_path_is_symlink_host_effect() -> FrontendHostEffect {
     }
 }
 
+/// Optional `golem_host.rt_file_size` declaration for `Data.ByteString.readFile` (ADR 0140).
+#[must_use]
+pub fn rt_file_size_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_file_size".to_owned(),
+        params: vec![FrontendValType::HeapPtr],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_file_size".to_owned()),
+        metered: false,
+    }
+}
+
+/// Optional `golem_host.rt_read_file_into` declaration for `Data.ByteString.readFile` (ADR 0140).
+#[must_use]
+pub fn rt_read_file_into_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_read_file_into".to_owned(),
+        params: vec![
+            FrontendValType::HeapPtr,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_read_file_into".to_owned()),
+        metered: false,
+    }
+}
+
+/// Optional `golem_host.rt_hget_some_into` declaration for `Data.ByteString.hGetSome` (ADR 0140).
+#[must_use]
+pub fn rt_hget_some_into_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_hget_some_into".to_owned(),
+        params: vec![
+            FrontendValType::Scalar,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_hget_some_into".to_owned()),
+        metered: false,
+    }
+}
+
+/// Optional `golem_host.rt_hput_bytes` declaration for `Data.ByteString.hPut` (ADR 0140).
+#[must_use]
+pub fn rt_hput_bytes_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_hput_bytes".to_owned(),
+        params: vec![
+            FrontendValType::Scalar,
+            FrontendValType::HeapPtr,
+            FrontendValType::Scalar,
+        ],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_hput_bytes".to_owned()),
+        metered: false,
+    }
+}
+
 /// Fresh temporary name generator.
 /// `Fresh::with_prefix` qualifies every name it makes (ADR 0052): pass
 /// `names::generated_symbol(module, input_index, "")`.

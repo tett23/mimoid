@@ -579,6 +579,11 @@ impl ArmAsm {
         self.emit(0xB940_0000 | (imm12 << 10) | (u32::from(rn) << 5) | u32::from(rt));
     }
 
+    fn ldrh_base(&mut self, rt: u8, rn: u8, byte_off: usize) {
+        let imm12 = ((byte_off / 2) as u32) & 0xFFF;
+        self.emit(0x7940_0000 | (imm12 << 10) | (u32::from(rn) << 5) | u32::from(rt));
+    }
+
     fn ldrsw_base(&mut self, rt: u8, rn: u8, byte_off: usize) {
         let imm12 = ((byte_off / 4) as u32) & 0xFFF;
         self.emit(0xB980_0000 | (imm12 << 10) | (u32::from(rn) << 5) | u32::from(rt));
@@ -796,6 +801,20 @@ pub fn emit_aarch64_program_with_options(
         emit_bounce_dispatch(&mut asm, fn_lookup.bounce_adapter_funcs.len());
     }
 
+    let emit_standalone_host = emit_entry
+        && !host_indices.is_empty()
+        && opts.host_dispatch == HostDispatchMode::ContextTable;
+    let standalone_darwin_imports = if emit_standalone_host {
+        symbols.push(NativeSymbol {
+            name: "__mimoid_standalone_host_dispatch".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_standalone_host_dispatch(&mut asm, &host_indices, os)
+    } else {
+        Vec::new()
+    };
+
     // Emit standalone executable entrypoint if requested.
     let mut extern_imports = Vec::new();
     let mut extern_set = SymTable::new();
@@ -819,16 +838,35 @@ pub fn emit_aarch64_program_with_options(
             offset: entry_off,
             is_global: true,
         });
+        let mimoid_entry_zero = program
+            .funcs
+            .iter()
+            .find(|f| f.name == "mimoid_entry" && f.params.is_empty())
+            .map(|f| user_sym(&f.name));
         let main_zero = program
             .funcs
             .iter()
             .find(|f| f.name == "main" && f.params.is_empty())
             .map(|f| user_sym(&f.name));
-        emit_exe_entry(&mut asm, main_zero.as_deref(), os, has_exceptions);
+        let (entry_sym, print_ret) = match (mimoid_entry_zero, main_zero) {
+            (Some(sym), _) => (Some(sym), false),
+            (None, main) => (main, true),
+        };
+        emit_exe_entry(
+            &mut asm,
+            entry_sym.as_deref(),
+            print_ret,
+            os,
+            has_exceptions,
+            emit_standalone_host,
+        );
         if os == NativeOsKind::Darwin {
             push_import("_exit".to_owned());
             push_import("_mmap".to_owned());
             push_import("_write".to_owned());
+            for imp in standalone_darwin_imports {
+                push_import(imp);
+            }
         }
         Some(entry_off)
     } else if as_exe {
@@ -4233,11 +4271,23 @@ fn emit_closure_dispatch(asm: &mut ArmAsm, count: usize) {
 fn emit_exe_entry(
     asm: &mut ArmAsm,
     main_sym: Option<&str>,
+    print_ret: bool,
     os: NativeOsKind,
     has_exceptions: bool,
+    has_standalone_host_dispatch: bool,
 ) {
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(64);
+    if has_standalone_host_dispatch {
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.mov_imm64(T1, 0);
+        asm.str_base(T1, T0, DATA_OFF_HOST_CTX);
+        asm.adrp_add(
+            T1,
+            RelocTarget::Func("__mimoid_standalone_host_dispatch".to_owned()),
+        );
+        asm.str_base(T1, T0, DATA_OFF_HOST_FN);
+    }
     if let Some(m) = main_sym {
         asm.bl_sym(m);
         asm.str_sp_off(0, 0); // save res
@@ -4250,6 +4300,10 @@ fn emit_exe_entry(
             emit_os_exit(asm, os);
             asm.bind(exc_ok);
             asm.ldr_sp_off(0, 0);
+        }
+        if !print_ret {
+            emit_os_exit(asm, os);
+            return;
         }
         asm.bl_sym("__mimoid_is_string");
         let int_branch = asm.new_label();
@@ -4343,6 +4397,522 @@ fn emit_os_exit(asm: &mut ArmAsm, os: NativeOsKind) {
             asm.svc(0);
         }
     }
+}
+
+/// Emits `__mimoid_standalone_host_dispatch` (ADR 0140) without libc startup or `malloc`.
+/// Returns any additional Darwin `libSystem.B.dylib` symbols required by emitted arms.
+fn emit_standalone_host_dispatch(
+    asm: &mut ArmAsm,
+    host_indices: &BTreeMap<(Option<String>, String), usize>,
+    os: NativeOsKind,
+) -> Vec<String> {
+    let mut darwin_imports = Vec::new();
+    let mut need_import = |sym: &str| {
+        if os == NativeOsKind::Darwin && !darwin_imports.iter().any(|s| s == sym) {
+            darwin_imports.push(sym.to_owned());
+        }
+    };
+    let is_darwin = os == NativeOsKind::Darwin;
+    let enametoolong: u32 = if is_darwin { 63 } else { 36 };
+    let stat_mode_off: usize = if is_darwin { 4 } else { 16 };
+    let stat_size_off: usize = if is_darwin { 96 } else { 48 };
+    const PATH_BUF_OFF: u32 = 256;
+    const FRAME_SIZE: u32 = 4352; // 144 stat + 112 pad + 4096 path_buf (16-byte aligned)
+
+    // C ABI: (x0=ctx, x1=op_id, x2=argv, x3=argc, x4=out_cost, x5=out_err)
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(64);
+    for (i, reg) in [19u8, 20, 21, 22, 23, 24, 25, 26].into_iter().enumerate() {
+        asm.str_base(reg, REG_SP, i * 8);
+    }
+    asm.sub_sp_imm(FRAME_SIZE);
+
+    asm.mov_reg(19, 1); // op_id
+    asm.mov_reg(20, 2); // argv
+    asm.mov_reg(21, 3); // argc
+    asm.mov_reg(22, 5); // out_err
+    asm.mov_imm64(T0, 0);
+    let no_cost = asm.new_label();
+    asm.cbz_label(4, no_cost);
+    asm.str_base(T0, 4, 0);
+    asm.bind(no_cost);
+    let no_err = asm.new_label();
+    asm.cbz_label(5, no_err);
+    asm.str_base(T0, 5, 0);
+    asm.bind(no_err);
+
+    let epilogue = asm.new_label();
+
+    let emit_get_errno = |asm: &mut ArmAsm, need_imp: &mut dyn FnMut(&str)| {
+        if is_darwin {
+            need_imp("___error");
+            asm.bl_sym("___error");
+            asm.ldrw_base(0, 0, 0);
+        } else {
+            asm.mov_imm64(T0, 0);
+            asm.sub_reg(0, T0, 0);
+        }
+    };
+
+    let emit_map_path_errno = |asm: &mut ArmAsm, epilogue: usize| {
+        // Expects positive errno in x0
+        let not_perm = asm.new_label();
+        let ret_neg2 = asm.new_label();
+        let ret_neg1 = asm.new_label();
+        asm.cmp_imm12(0, 13); // EACCES
+        asm.b_cond_label(Cond::Eq, ret_neg2);
+        asm.cmp_imm12(0, 1); // EPERM
+        asm.b_cond_label(Cond::Eq, ret_neg2);
+        asm.b_label(not_perm);
+        asm.bind(ret_neg2);
+        asm.mov_imm64(0, (-2i64) as u64);
+        asm.b_label(epilogue);
+        asm.bind(not_perm);
+        asm.cmp_imm12(0, 2); // ENOENT
+        asm.b_cond_label(Cond::Eq, ret_neg1);
+        asm.cmp_imm12(0, 20); // ENOTDIR
+        asm.b_cond_label(Cond::Eq, ret_neg1);
+        asm.cmp_imm12(0, enametoolong); // ENAMETOOLONG
+        asm.b_cond_label(Cond::Eq, ret_neg1);
+        asm.mov_imm64(0, (-3i64) as u64);
+        asm.b_label(epilogue);
+        asm.bind(ret_neg1);
+        asm.mov_imm64(0, (-1i64) as u64);
+        asm.b_label(epilogue);
+    };
+
+    let emit_map_fd_errno = |asm: &mut ArmAsm, epilogue: usize| {
+        // Expects positive errno in x0
+        let ret_neg1 = asm.new_label();
+        let ret_neg2 = asm.new_label();
+        asm.cmp_imm12(0, 9); // EBADF
+        asm.b_cond_label(Cond::Eq, ret_neg1);
+        asm.cmp_imm12(0, 13); // EACCES
+        asm.b_cond_label(Cond::Eq, ret_neg2);
+        asm.cmp_imm12(0, 1); // EPERM
+        asm.b_cond_label(Cond::Eq, ret_neg2);
+        asm.mov_imm64(0, (-3i64) as u64);
+        asm.b_label(epilogue);
+        asm.bind(ret_neg1);
+        asm.mov_imm64(0, (-1i64) as u64);
+        asm.b_label(epilogue);
+        asm.bind(ret_neg2);
+        asm.mov_imm64(0, (-2i64) as u64);
+        asm.b_label(epilogue);
+    };
+
+    let emit_copy_path = |asm: &mut ArmAsm, empty_or_nul: usize, too_long: usize| {
+        // Input: path HeapPtr in T0. Output: NUL-terminated path at [sp + PATH_BUF_OFF].
+        asm.cbz_label(T0, empty_or_nul);
+        asm.ldrw_base(T1, T0, 8);
+        asm.cbz_label(T1, empty_or_nul);
+        asm.cmp_imm12(T1, 4096);
+        asm.b_cond_label(Cond::Cs, too_long);
+        asm.add_imm12(T2, T0, 16);
+        asm.add_imm12(T3, REG_SP, PATH_BUF_OFF);
+        asm.mov_imm64(T4, 0);
+        let loop_lbl = asm.new_label();
+        let done_lbl = asm.new_label();
+        asm.bind(loop_lbl);
+        asm.cmp_reg(T4, T1);
+        asm.b_cond_label(Cond::Eq, done_lbl);
+        asm.ldrb_reg(T5, T2, T4);
+        asm.cbz_label(T5, empty_or_nul);
+        asm.strb_reg(T5, T3, T4);
+        asm.add_imm12(T4, T4, 1);
+        asm.b_label(loop_lbl);
+        asm.bind(done_lbl);
+        asm.mov_imm64(T5, 0);
+        asm.strb_reg(T5, T3, T1);
+    };
+
+    let emit_read_call = |asm: &mut ArmAsm, need_imp: &mut dyn FnMut(&str)| {
+        if is_darwin {
+            need_imp("_read");
+            asm.bl_sym("_read");
+        } else {
+            asm.mov_imm64(8, 63); // __NR_read
+            asm.svc(0);
+        }
+    };
+    let emit_write_call = |asm: &mut ArmAsm| {
+        emit_os_write(asm, os);
+    };
+    let emit_close_call = |asm: &mut ArmAsm, need_imp: &mut dyn FnMut(&str)| {
+        if is_darwin {
+            need_imp("_close");
+            asm.bl_sym("_close");
+        } else {
+            asm.mov_imm64(8, 57); // __NR_close
+            asm.svc(0);
+        }
+    };
+    let emit_open_rdonly = |asm: &mut ArmAsm, need_imp: &mut dyn FnMut(&str)| {
+        if is_darwin {
+            need_imp("_open");
+            asm.add_imm12(0, REG_SP, PATH_BUF_OFF);
+            asm.mov_imm64(1, 0); // O_RDONLY
+            asm.bl_sym("_open");
+        } else {
+            asm.mov_imm64(0, (-100i64) as u64); // AT_FDCWD
+            asm.add_imm12(1, REG_SP, PATH_BUF_OFF);
+            asm.mov_imm64(2, 0); // O_RDONLY
+            asm.mov_imm64(3, 0);
+            asm.mov_imm64(8, 56); // __NR_openat
+            asm.svc(0);
+        }
+    };
+    let emit_stat_call = |asm: &mut ArmAsm, nofollow: bool, need_imp: &mut dyn FnMut(&str)| {
+        if is_darwin {
+            let sym = if nofollow { "_lstat" } else { "_stat" };
+            need_imp(sym);
+            asm.add_imm12(0, REG_SP, PATH_BUF_OFF);
+            asm.add_imm12(1, REG_SP, 0);
+            asm.bl_sym(sym);
+        } else {
+            asm.mov_imm64(0, (-100i64) as u64); // AT_FDCWD
+            asm.add_imm12(1, REG_SP, PATH_BUF_OFF);
+            asm.add_imm12(2, REG_SP, 0);
+            asm.mov_imm64(3, if nofollow { 0x100 } else { 0 }); // AT_SYMLINK_NOFOLLOW
+            asm.mov_imm64(8, 79); // __NR_newfstatat
+            asm.svc(0);
+        }
+    };
+
+    for ((eff, op), &op_id) in host_indices {
+        if eff.is_some() {
+            continue;
+        }
+        let is_known = matches!(
+            op.as_str(),
+            "rt_putstr"
+                | "rt_does_file_exist"
+                | "rt_path_is_symlink"
+                | "rt_file_size"
+                | "rt_read_file_into"
+                | "rt_hget_some_into"
+                | "rt_hput_bytes"
+        );
+        if !is_known {
+            continue;
+        }
+        let next_arm = asm.new_label();
+        asm.mov_imm64(T0, op_id as u64);
+        asm.cmp_reg(19, T0);
+        asm.b_cond_label(Cond::Ne, next_arm);
+
+        match op.as_str() {
+            "rt_putstr" => {
+                let ret0 = asm.new_label();
+                asm.cmp_imm12(21, 1);
+                asm.b_cond_label(Cond::Lt, ret0);
+                asm.ldr_base(T0, 20, 0);
+                asm.cbz_label(T0, ret0);
+                asm.mov_imm64(23, 1); // fd = stdout
+                asm.add_imm12(24, T0, 16); // cur
+                asm.ldrw_base(25, T0, 8); // remaining
+                let wloop = asm.new_label();
+                asm.bind(wloop);
+                asm.cbz_label(25, ret0);
+                asm.mov_reg(0, 23);
+                asm.mov_reg(1, 24);
+                asm.mov_reg(2, 25);
+                emit_write_call(asm);
+                asm.cmp_imm12(0, 0);
+                let w_pos = asm.new_label();
+                asm.b_cond_label(Cond::Gt, w_pos);
+                asm.b_cond_label(Cond::Eq, ret0);
+                emit_get_errno(asm, &mut need_import);
+                asm.cmp_imm12(0, 4); // EINTR
+                asm.b_cond_label(Cond::Eq, wloop);
+                asm.b_label(ret0);
+                asm.bind(w_pos);
+                asm.add_reg(24, 24, 0);
+                asm.sub_reg(25, 25, 0);
+                asm.b_label(wloop);
+                asm.bind(ret0);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+            }
+            "rt_does_file_exist" => {
+                let ret0 = asm.new_label();
+                asm.cmp_imm12(21, 1);
+                asm.b_cond_label(Cond::Lt, ret0);
+                asm.ldr_base(T0, 20, 0);
+                emit_copy_path(asm, ret0, ret0);
+                emit_stat_call(asm, false, &mut need_import);
+                asm.cbnz_label(0, ret0);
+                if is_darwin {
+                    asm.ldrh_base(T0, REG_SP, stat_mode_off);
+                } else {
+                    asm.ldrw_base(T0, REG_SP, stat_mode_off);
+                }
+                asm.mov_imm64(T1, 0xF000);
+                asm.and_reg(T0, T0, T1);
+                asm.mov_imm64(T1, 0x8000); // S_IFREG
+                asm.cmp_reg(T0, T1);
+                asm.b_cond_label(Cond::Ne, ret0);
+                asm.mov_imm64(0, 1);
+                asm.b_label(epilogue);
+                asm.bind(ret0);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+            }
+            "rt_path_is_symlink" => {
+                let ret_neg1 = asm.new_label();
+                let ret_neg3 = asm.new_label();
+                let stat_ok = asm.new_label();
+                let ret_zero = asm.new_label();
+                asm.cmp_imm12(21, 1);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(T0, 20, 0);
+                emit_copy_path(asm, ret_neg1, ret_neg3);
+                emit_stat_call(asm, true, &mut need_import);
+                asm.cbz_label(0, stat_ok);
+                emit_get_errno(asm, &mut need_import);
+                emit_map_path_errno(asm, epilogue);
+                asm.bind(stat_ok);
+                if is_darwin {
+                    asm.ldrh_base(T0, REG_SP, stat_mode_off);
+                } else {
+                    asm.ldrw_base(T0, REG_SP, stat_mode_off);
+                }
+                asm.mov_imm64(T1, 0xF000);
+                asm.and_reg(T0, T0, T1);
+                asm.mov_imm64(T1, 0xA000); // S_IFLNK
+                asm.cmp_reg(T0, T1);
+                asm.b_cond_label(Cond::Ne, ret_zero);
+                asm.mov_imm64(0, 1);
+                asm.b_label(epilogue);
+                asm.bind(ret_zero);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg1);
+                asm.mov_imm64(0, (-1i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg3);
+                asm.mov_imm64(0, (-3i64) as u64);
+                asm.b_label(epilogue);
+            }
+            "rt_file_size" => {
+                let ret_neg1 = asm.new_label();
+                let ret_neg3 = asm.new_label();
+                let stat_ok = asm.new_label();
+                asm.cmp_imm12(21, 1);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(T0, 20, 0);
+                emit_copy_path(asm, ret_neg1, ret_neg3);
+                emit_stat_call(asm, false, &mut need_import);
+                asm.cbz_label(0, stat_ok);
+                emit_get_errno(asm, &mut need_import);
+                emit_map_path_errno(asm, epilogue);
+                asm.bind(stat_ok);
+                asm.ldr_base(0, REG_SP, stat_size_off);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Lt, ret_neg3);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg1);
+                asm.mov_imm64(0, (-1i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg3);
+                asm.mov_imm64(0, (-3i64) as u64);
+                asm.b_label(epilogue);
+            }
+            "rt_read_file_into" => {
+                let ret_neg1 = asm.new_label();
+                let ret_neg3 = asm.new_label();
+                let ret_zero = asm.new_label();
+                let open_ok = asm.new_label();
+                asm.cmp_imm12(21, 3);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(T0, 20, 0); // path
+                emit_copy_path(asm, ret_neg1, ret_neg3);
+                asm.ldr_base(24, 20, 8); // buf_ptr
+                asm.cbz_label(24, ret_neg1);
+                asm.ldr_base(25, 20, 16); // max_len
+                asm.cmp_imm12(25, 0);
+                asm.b_cond_label(Cond::Le, ret_zero);
+                asm.ldrw_base(T1, 24, 8); // buf_len
+                asm.cmp_reg(25, T1);
+                let len_ok = asm.new_label();
+                asm.b_cond_label(Cond::Le, len_ok);
+                asm.mov_reg(25, T1);
+                asm.bind(len_ok);
+                asm.cbz_label(25, ret_zero);
+                asm.add_imm12(24, 24, 16); // cur = buf_ptr + 16
+                emit_open_rdonly(asm, &mut need_import);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Ge, open_ok);
+                emit_get_errno(asm, &mut need_import);
+                emit_map_path_errno(asm, epilogue);
+                asm.bind(open_ok);
+                asm.mov_reg(23, 0); // fd
+                asm.mov_imm64(26, 0); // total
+                let rloop = asm.new_label();
+                let close_ok = asm.new_label();
+                let r_pos = asm.new_label();
+                let close_err = asm.new_label();
+                asm.bind(rloop);
+                asm.cbz_label(25, close_ok);
+                asm.mov_reg(0, 23);
+                asm.mov_reg(1, 24);
+                asm.mov_reg(2, 25);
+                emit_read_call(asm, &mut need_import);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Gt, r_pos);
+                asm.b_cond_label(Cond::Eq, close_ok);
+                emit_get_errno(asm, &mut need_import);
+                asm.cmp_imm12(0, 4); // EINTR
+                asm.b_cond_label(Cond::Eq, rloop);
+                // map fd errno into x26, close fd, return x26
+                asm.mov_imm64(26, (-1i64) as u64);
+                asm.cmp_imm12(0, 9); // EBADF
+                asm.b_cond_label(Cond::Eq, close_err);
+                asm.mov_imm64(26, (-2i64) as u64);
+                asm.cmp_imm12(0, 13); // EACCES
+                asm.b_cond_label(Cond::Eq, close_err);
+                asm.cmp_imm12(0, 1); // EPERM
+                asm.b_cond_label(Cond::Eq, close_err);
+                asm.mov_imm64(26, (-3i64) as u64);
+                asm.bind(close_err);
+                asm.mov_reg(0, 23);
+                emit_close_call(asm, &mut need_import);
+                asm.mov_reg(0, 26);
+                asm.b_label(epilogue);
+                asm.bind(r_pos);
+                asm.add_reg(24, 24, 0);
+                asm.add_reg(26, 26, 0);
+                asm.sub_reg(25, 25, 0);
+                asm.b_label(rloop);
+                asm.bind(close_ok);
+                asm.mov_reg(0, 23);
+                emit_close_call(asm, &mut need_import);
+                asm.mov_reg(0, 26);
+                asm.b_label(epilogue);
+                asm.bind(ret_zero);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg1);
+                asm.mov_imm64(0, (-1i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg3);
+                asm.mov_imm64(0, (-3i64) as u64);
+                asm.b_label(epilogue);
+            }
+            "rt_hget_some_into" => {
+                let ret_neg1 = asm.new_label();
+                let ret_zero = asm.new_label();
+                asm.cmp_imm12(21, 3);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(23, 20, 0); // fd
+                asm.cmp_imm12(23, 0);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(24, 20, 8); // buf_ptr
+                asm.cbz_label(24, ret_neg1);
+                asm.ldr_base(25, 20, 16); // max_len
+                asm.cmp_imm12(25, 0);
+                asm.b_cond_label(Cond::Le, ret_zero);
+                asm.ldrw_base(T1, 24, 8);
+                asm.cmp_reg(25, T1);
+                let len_ok = asm.new_label();
+                asm.b_cond_label(Cond::Le, len_ok);
+                asm.mov_reg(25, T1);
+                asm.bind(len_ok);
+                asm.cbz_label(25, ret_zero);
+                asm.add_imm12(24, 24, 16);
+                let rloop = asm.new_label();
+                asm.bind(rloop);
+                asm.mov_reg(0, 23);
+                asm.mov_reg(1, 24);
+                asm.mov_reg(2, 25);
+                emit_read_call(asm, &mut need_import);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Ge, epilogue);
+                emit_get_errno(asm, &mut need_import);
+                asm.cmp_imm12(0, 4); // EINTR
+                asm.b_cond_label(Cond::Eq, rloop);
+                emit_map_fd_errno(asm, epilogue);
+                asm.bind(ret_zero);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg1);
+                asm.mov_imm64(0, (-1i64) as u64);
+                asm.b_label(epilogue);
+            }
+            "rt_hput_bytes" => {
+                let ret_neg1 = asm.new_label();
+                let ret_neg3 = asm.new_label();
+                let ret_zero = asm.new_label();
+                asm.cmp_imm12(21, 3);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(23, 20, 0); // fd
+                asm.cmp_imm12(23, 0);
+                asm.b_cond_label(Cond::Lt, ret_neg1);
+                asm.ldr_base(24, 20, 8); // buf_ptr
+                asm.cbz_label(24, ret_neg1);
+                asm.ldr_base(25, 20, 16); // len
+                asm.cmp_imm12(25, 0);
+                asm.b_cond_label(Cond::Le, ret_zero);
+                asm.ldrw_base(T1, 24, 8);
+                asm.cmp_reg(25, T1);
+                let len_ok = asm.new_label();
+                asm.b_cond_label(Cond::Le, len_ok);
+                asm.mov_reg(25, T1);
+                asm.bind(len_ok);
+                asm.cbz_label(25, ret_zero);
+                asm.add_imm12(24, 24, 16);
+                let wloop = asm.new_label();
+                let w_pos = asm.new_label();
+                asm.bind(wloop);
+                asm.cbz_label(25, ret_zero);
+                asm.mov_reg(0, 23);
+                asm.mov_reg(1, 24);
+                asm.mov_reg(2, 25);
+                emit_write_call(asm);
+                asm.cmp_imm12(0, 0);
+                asm.b_cond_label(Cond::Gt, w_pos);
+                asm.b_cond_label(Cond::Eq, ret_neg3);
+                emit_get_errno(asm, &mut need_import);
+                asm.cmp_imm12(0, 4); // EINTR
+                asm.b_cond_label(Cond::Eq, wloop);
+                emit_map_fd_errno(asm, epilogue);
+                asm.bind(w_pos);
+                asm.add_reg(24, 24, 0);
+                asm.sub_reg(25, 25, 0);
+                asm.b_label(wloop);
+                asm.bind(ret_zero);
+                asm.mov_imm64(0, 0);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg1);
+                asm.mov_imm64(0, (-1i64) as u64);
+                asm.b_label(epilogue);
+                asm.bind(ret_neg3);
+                asm.mov_imm64(0, (-3i64) as u64);
+                asm.b_label(epilogue);
+            }
+            _ => unreachable!(),
+        }
+        asm.bind(next_arm);
+    }
+
+    // Unknown op_id: set *out_err = 1 and return 0 so caller traps with NATIVE_ERR_HOST_EFFECT.
+    let skip_err = asm.new_label();
+    asm.cbz_label(22, skip_err);
+    asm.mov_imm64(T0, 1);
+    asm.str_base(T0, 22, 0);
+    asm.bind(skip_err);
+    asm.mov_imm64(0, 0);
+
+    asm.bind(epilogue);
+    asm.add_sp_imm(FRAME_SIZE);
+    for (i, reg) in [19u8, 20, 21, 22, 23, 24, 25, 26].into_iter().enumerate() {
+        asm.ldr_base(reg, REG_SP, i * 8);
+    }
+    asm.add_sp_imm(64);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+
+    darwin_imports
 }
 
 struct ArmEmitEnv<'a, F> {

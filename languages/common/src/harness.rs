@@ -158,6 +158,29 @@ const imports = {{
     }},
     rt_path_is_symlink(_pPtr) {{
       return -3n;
+    }},
+    rt_file_size(_pPtr) {{
+      return -3n;
+    }},
+    rt_read_file_into(_pPtr, _bPtr, _maxLen) {{
+      return -3n;
+    }},
+    rt_hget_some_into(fdBig, _bPtr, _maxLen) {{
+      return Number(fdBig) === 0 ? 0n : -1n;
+    }},
+    rt_hput_bytes(fdBig, bPtr, lenBig) {{
+      const fd = Number(fdBig);
+      if (fd !== 1 && fd !== 2) return -1n;
+      const len = Number(lenBig);
+      if (len <= 0) return 0n;
+      const p = Number(bPtr & 0xffffffffn);
+      if (!p) return -1n;
+      const dv = new DataView(mem.buffer);
+      const bufLen = dv.getUint32(p + 8, true);
+      const chunk = new Uint8Array(mem.buffer, p + 16, Math.min(len, bufLen));
+      if (fd === 1) process.stdout.write(chunk);
+      else process.stderr.write(chunk);
+      return 0n;
     }}
   }}
 }};

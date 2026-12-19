@@ -625,6 +625,87 @@ struct LoadedProgram {
 
 type ParseModuleFn<'a> = dyn FnMut(&str, Option<&Path>) -> Result<CstNode, String> + 'a;
 
+fn load_transitive_library_imports(
+    loaded: &mut Vec<Loaded>,
+    ext: &mut BTreeMap<String, bool>,
+    external_modules: &BTreeSet<String>,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<(), String> {
+    let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
+    if ext.values().any(|b| *b) {
+        queue.push("Data.String".to_owned());
+    }
+    while let Some(m) = queue.pop() {
+        if loaded.iter().any(|l| l.name == m) {
+            continue;
+        }
+        if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
+            let root =
+                parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::derived_instances_with(&root, &mut |gen_src| {
+                parse_fn(gen_src, None)
+            })
+            .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
+            let inline_hints = collect_inline_pragmas(src);
+            queue.extend(imports_of(&root));
+            loaded.push(Loaded {
+                name: m.clone(),
+                stem: m.clone(),
+                root,
+                is_lib: true,
+                inline_hints,
+            });
+        } else if external_modules.contains(&m) {
+            continue;
+        } else {
+            return Err(format!("unknown module '{m}'"));
+        }
+    }
+    Ok(())
+}
+
+fn load_base_library_module(
+    module_name: &str,
+    options: &HaskellCompileOptions,
+    parse_fn: &mut ParseModuleFn<'_>,
+) -> Result<LoadedProgram, String> {
+    let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == module_name) else {
+        return Err(format!("unknown base library module '{module_name}'"));
+    };
+    let root = parse_fn(src, None)
+        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let root = crate::derive::derived_instances_with(&root, &mut |gen_src| parse_fn(gen_src, None))
+        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let mut ext: BTreeMap<String, bool> = BTreeMap::new();
+    ext.insert(module_name.to_owned(), has_pragma(src, "OverloadedStrings"));
+    let inline_hints = collect_inline_pragmas(src);
+    let mut loaded = vec![Loaded {
+        name: module_name.to_owned(),
+        stem: module_name.to_owned(),
+        root,
+        is_lib: true,
+        inline_hints,
+    }];
+    let external_modules: BTreeSet<String> = options
+        .external_symbols
+        .iter()
+        .map(|s| {
+            if s.module_name.is_empty() {
+                "Prelude".to_owned()
+            } else {
+                s.module_name.clone()
+            }
+        })
+        .collect();
+    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, parse_fn)?;
+    Ok(LoadedProgram {
+        loaded,
+        ext,
+        external_modules,
+    })
+}
+
 fn load_sources(
     files: &[SourceText],
     options: &HaskellCompileOptions,
@@ -673,38 +754,7 @@ fn load_sources(
             }
         })
         .collect();
-    // Load imported library modules.
-    let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
-    if ext.values().any(|b| *b) {
-        queue.push("Data.String".to_owned());
-    }
-    while let Some(m) = queue.pop() {
-        if loaded.iter().any(|l| l.name == m) {
-            continue;
-        }
-        if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
-            let root =
-                parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::derived_instances_with(&root, &mut |gen_src| {
-                parse_fn(gen_src, None)
-            })
-            .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
-            let inline_hints = collect_inline_pragmas(src);
-            queue.extend(imports_of(&root));
-            loaded.push(Loaded {
-                name: m.clone(),
-                stem: m.clone(),
-                root,
-                is_lib: true,
-                inline_hints,
-            });
-        } else if external_modules.contains(&m) {
-            continue;
-        } else {
-            return Err(format!("unknown module '{m}'"));
-        }
-    }
+    load_transitive_library_imports(&mut loaded, &mut ext, &external_modules, parse_fn)?;
     Ok(LoadedProgram {
         loaded,
         ext,
@@ -897,6 +947,22 @@ pub fn compile_program_with_parser_and_options<I: ToSourceText>(
 ) -> Result<HaskellCompileOutput, String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
     let loaded = load_sources(&sources, options, &mut |text, path| {
+        parse_module_with_parser(text, path, parser)
+    })?;
+    let options = options.clone();
+    with_compile_stack(move || compile_loaded_with_options(loaded, &options))
+}
+
+/// Compiles a named module from the embedded `BASE_LIBRARY` together with its transitive
+/// `BASE_LIBRARY` imports with `is_lib: true` (ADR 0140), skipping `validate_strict_haskell2010`
+/// and `check_reserved_names` while leaving user-source APIs strict.
+#[allow(clippy::type_complexity)]
+pub fn compile_base_library_module_with_parser_and_options(
+    module_name: &str,
+    options: &HaskellCompileOptions,
+    parser: &crate::lower::CborParserFn,
+) -> Result<HaskellCompileOutput, String> {
+    let loaded = load_base_library_module(module_name, options, &mut |text, path| {
         parse_module_with_parser(text, path, parser)
     })?;
     let options = options.clone();
