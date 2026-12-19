@@ -13,7 +13,6 @@ use mimoid_lang_common::peghs::CstNode;
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Minimal `Format` module for mimoid (ADR 0089).
 /// Formatting functions with static `format4` strings (`fprintf`, `printf`, `eprintf`, `sprintf`,
@@ -152,7 +151,7 @@ pub(crate) fn is_library_index(input_index: usize) -> bool {
 }
 
 /// Maximum number of worker threads spawned by `load` (ADR 0114).
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) const MAX_LOAD_WORKERS: usize = 4;
 
 /// Pre-parsed metadata for one embedded library module (ADR 0114).
@@ -465,7 +464,7 @@ fn visit(
 }
 
 /// Parse the modules `idxs` that are not parsed yet, in parallel (capped at `MAX_LOAD_WORKERS`).
-#[cfg_attr(not(test), allow(dead_code))]
+#[allow(dead_code)]
 pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
     let pending: Vec<usize> = idxs
         .iter()
@@ -474,13 +473,15 @@ pub(crate) fn load(idxs: &[usize]) -> Result<Vec<&'static LibModule>, String> {
         .collect();
     if pending.len() > 1 {
         let workers = pending.len().min(MAX_LOAD_WORKERS);
-        let next = AtomicUsize::new(0);
+        let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|s| {
             for _ in 0..workers {
                 let _ = std::thread::Builder::new()
                     .stack_size(256 * 1024 * 1024)
                     .spawn_scoped(s, || {
-                        while let Some(&i) = pending.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        while let Some(&i) =
+                            pending.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
                             let _ = module(i);
                         }
                     });
@@ -517,68 +518,6 @@ pub(crate) fn with_library_meta(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn write_u8(buf: &mut Vec<u8>, v: u8) {
-        buf.push(v);
-    }
-
-    fn write_u32(buf: &mut Vec<u8>, v: u32) {
-        buf.extend_from_slice(&v.to_le_bytes());
-    }
-
-    fn write_str(buf: &mut Vec<u8>, s: &str) {
-        write_u32(buf, s.len() as u32);
-        buf.extend_from_slice(s.as_bytes());
-    }
-
-    fn write_module_path(buf: &mut Vec<u8>, p: &ModulePath) {
-        write_u32(buf, p.0.len() as u32);
-        for part in &p.0 {
-            write_str(buf, part);
-        }
-    }
-
-    fn encode_meta_table(mods: &[&LibModule]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        write_u32(&mut buf, mods.len() as u32);
-        for m in mods {
-            write_u32(&mut buf, m.iface.modules.len() as u32);
-            for entry in &m.iface.modules {
-                write_module_path(&mut buf, &entry.path);
-                write_u32(&mut buf, entry.names.len() as u32);
-                for n in &entry.names {
-                    write_str(&mut buf, &n.name);
-                    write_str(&mut buf, &n.symbol);
-                    match n.kind {
-                        NameKind::Function { arity } => {
-                            write_u8(&mut buf, 0);
-                            write_u32(&mut buf, arity as u32);
-                        }
-                        NameKind::Value => write_u8(&mut buf, 1),
-                        NameKind::Constructor { tag, arity } => {
-                            write_u8(&mut buf, 2);
-                            write_u32(&mut buf, tag);
-                            write_u32(&mut buf, arity as u32);
-                        }
-                        NameKind::Module => write_u8(&mut buf, 3),
-                    }
-                    write_u8(&mut buf, u8::from(n.public));
-                }
-                write_u32(&mut buf, entry.includes.len() as u32);
-                for inc in &entry.includes {
-                    write_module_path(&mut buf, inc);
-                }
-            }
-            write_u32(&mut buf, m.externs.len() as u32);
-            for (sym, info) in &m.externs {
-                write_str(&mut buf, sym);
-                write_str(&mut buf, &info.prim);
-                write_u32(&mut buf, info.arity as u32);
-                write_u8(&mut buf, u8::from(info.ret_float));
-            }
-        }
-        buf
-    }
 
     #[test]
     fn stdlib_meta_cache_decodes_all_modules() {
