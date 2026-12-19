@@ -359,7 +359,15 @@ fn build_map_program() -> CoreProgram {
 fn adr0092_i1_unique_param_branchless_reuse_and_shared_non_destructive() {
     let core = build_map_program();
     let mut stats = OptimizationStats::default();
-    let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+    let mut ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+    mimoid::mssa::lower_trampolines(
+        &mut ssa,
+        mimoid::TargetTriple::Wasm32UnknownUnknown,
+        mimoid::TailCallMode::ReturnCall,
+        false,
+        &mut stats,
+    );
+    mimoid::mssa::analyze_local_allocs(&mut ssa, &mut stats);
 
     let map_u = ssa.funcs.iter().find(|f| f.name == "map_unique").unwrap();
     let map_s = ssa.funcs.iter().find(|f| f.name == "map_shared").unwrap();
@@ -638,7 +646,15 @@ fn build_local_pair_program() -> CoreProgram {
 fn adr0092_i2_local_alloc_non_escaping_vs_escaping() {
     let core = build_local_pair_program();
     let mut stats = OptimizationStats::default();
-    let ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+    let mut ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
+    mimoid::mssa::lower_trampolines(
+        &mut ssa,
+        mimoid::TargetTriple::Wasm32UnknownUnknown,
+        mimoid::TailCallMode::ReturnCall,
+        false,
+        &mut stats,
+    );
+    mimoid::mssa::analyze_local_allocs(&mut ssa, &mut stats);
 
     let local_fn = ssa
         .funcs

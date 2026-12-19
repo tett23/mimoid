@@ -15,11 +15,10 @@ use super::{
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock,
-    SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY,
-    TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
-    VReg,
+    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock, SsaFunc, SsaInst,
+    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE,
+    TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE,
+    THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -7449,27 +7448,9 @@ fn simd_vreg_of(v: VReg) -> u8 {
     (v % 6) as u8
 }
 
+#[inline]
 fn simd_block_lane_cost(bb: &SsaBlock) -> u64 {
-    for inst in &bb.insts {
-        match inst {
-            SsaInst::SimdLoad { width, elem, .. }
-            | SsaInst::SimdStore { width, elem, .. }
-            | SsaInst::SimdBinOp { width, elem, .. }
-            | SsaInst::SimdSplat { width, elem, .. }
-            | SsaInst::SimdIota { width, elem, .. } => {
-                return match (width, elem) {
-                    (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
-                    (SimdWidth::W128, SimdElem::I32) => 4,
-                    (SimdWidth::W128, SimdElem::I8) => 16,
-                    (SimdWidth::W256, SimdElem::I64 | SimdElem::F64) => 4,
-                    (SimdWidth::W256, SimdElem::I32) => 8,
-                    (SimdWidth::W256, SimdElem::I8) => 32,
-                };
-            }
-            _ => {}
-        }
-    }
-    1
+    mimoid_ir::mssa::simd_block_lane_cost(bb) as u64
 }
 
 fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
@@ -7500,13 +7481,7 @@ fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
     emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }
 
-fn max_block_arg_count(func: &SsaFunc) -> usize {
-    func.blocks
-        .iter()
-        .map(|b| b.params.len())
-        .max()
-        .unwrap_or(0)
-}
+use mimoid_ir::mssa::max_block_arg_count;
 
 fn max_call_extra_args(func: &SsaFunc) -> usize {
     let mut best = 0usize;

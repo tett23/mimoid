@@ -1,0 +1,268 @@
+use super::*;
+
+pub fn classify_handler_body(body: &CoreExpr) -> HandlerKind {
+    let count = count_resumes(body);
+    if count == 0 {
+        HandlerKind::Abortive
+    } else if count == 1 && matches!(body, CoreExpr::Resume(_)) {
+        HandlerKind::TailResumptive
+    } else {
+        HandlerKind::GeneralCont
+    }
+}
+
+pub(super) fn count_resumes(expr: &CoreExpr) -> usize {
+    match expr {
+        CoreExpr::Resume(e) => 1 + count_resumes(e),
+        CoreExpr::Let { value, body, .. }
+        | CoreExpr::LetThunk { value, body, .. }
+        | CoreExpr::Join {
+            body, cont: value, ..
+        } => count_resumes(value) + count_resumes(body),
+        CoreExpr::LetRec { bindings, body } => {
+            bindings
+                .iter()
+                .map(|b| count_resumes(&b.value))
+                .sum::<usize>()
+                + count_resumes(body)
+        }
+        CoreExpr::Force(e) | CoreExpr::Assume { body: e, .. } => count_resumes(e),
+        CoreExpr::Throw(e) => count_resumes(e),
+        CoreExpr::While { cond, body } => count_resumes(cond) + count_resumes(body),
+        CoreExpr::TryCatch { body, handler, .. } => count_resumes(body) + count_resumes(handler),
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => args.iter().map(count_resumes).sum(),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            count_resumes(closure) + args.iter().map(count_resumes).sum::<usize>()
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => count_resumes(cond) + count_resumes(then_br).max(count_resumes(else_br)),
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            count_resumes(scrutinee)
+                + alts
+                    .iter()
+                    .map(|a| count_resumes(&a.body))
+                    .chain(default.as_ref().map(|d| count_resumes(d)))
+                    .max()
+                    .unwrap_or(0)
+        }
+        CoreExpr::Handle { body, ret, .. } => {
+            count_resumes(body) + ret.as_ref().map_or(0, |(_, r)| count_resumes(r))
+        }
+        _ => 0,
+    }
+}
+
+pub fn infer_expr_purity(expr: &CoreExpr) -> Purity {
+    infer_expr_purity_with_funcs(expr, None)
+}
+
+pub(super) fn infer_expr_purity_with_funcs(
+    expr: &CoreExpr,
+    ctx: Option<(&RefSymTable<'_>, &[Purity], &BitSet)>,
+) -> Purity {
+    match expr {
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Closure { .. } => Purity::TotalPure,
+        CoreExpr::Prim { op, args } => {
+            let mut p = if matches!(
+                op,
+                PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::RefSet
+                    | PrimOp::ArrayNew
+                    | PrimOp::ArrayGet
+                    | PrimOp::ArraySet
+                    | PrimOp::BytesNew
+                    | PrimOp::BytesGet
+                    | PrimOp::BytesSet
+                    | PrimOp::BytesCopy
+                    | PrimOp::BytesGetU32
+                    | PrimOp::BytesSetU32
+                    | PrimOp::BytesFill
+            ) {
+                Purity::MutOrHostEffect
+            } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod) {
+                Purity::PartialPure
+            } else {
+                Purity::TotalPure
+            };
+            for a in args {
+                p = p.max(infer_expr_purity_with_funcs(a, ctx));
+            }
+            p
+        }
+        CoreExpr::Let { value, body, .. } => {
+            infer_expr_purity_with_funcs(value, ctx).max(infer_expr_purity_with_funcs(body, ctx))
+        }
+        CoreExpr::LetThunk { value, body, .. } => Purity::PartialPure
+            .max(infer_expr_purity_with_funcs(value, ctx))
+            .max(infer_expr_purity_with_funcs(body, ctx)),
+        CoreExpr::LetRec { bindings, body } => {
+            let mut p = Purity::PartialPure;
+            for b in bindings {
+                p = p.max(infer_expr_purity_with_funcs(&b.value, ctx));
+            }
+            p.max(infer_expr_purity_with_funcs(body, ctx))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => infer_expr_purity_with_funcs(e, ctx),
+        CoreExpr::While { .. } | CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => {
+            Purity::MutOrHostEffect
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => infer_expr_purity_with_funcs(cond, ctx)
+            .max(infer_expr_purity_with_funcs(then_br, ctx))
+            .max(infer_expr_purity_with_funcs(else_br, ctx)),
+        CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => {
+            fields.iter().fold(Purity::TotalPure, |acc, f| {
+                acc.max(infer_expr_purity_with_funcs(f, ctx))
+            })
+        }
+        CoreExpr::RecordMake { fields } => fields.iter().fold(Purity::TotalPure, |acc, (_, f)| {
+            acc.max(infer_expr_purity_with_funcs(f, ctx))
+        }),
+        CoreExpr::RecordGet { record, .. } => infer_expr_purity_with_funcs(record, ctx),
+        CoreExpr::RecordSet { record, value, .. } => {
+            infer_expr_purity_with_funcs(record, ctx).max(infer_expr_purity_with_funcs(value, ctx))
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let mut p = infer_expr_purity_with_funcs(scrutinee, ctx);
+            for a in alts {
+                p = p.max(infer_expr_purity_with_funcs(&a.body, ctx));
+            }
+            if let Some(d) = default {
+                p = p.max(infer_expr_purity_with_funcs(d, ctx));
+            }
+            p
+        }
+        CoreExpr::App { func, args, .. } => {
+            let mut p = args.iter().fold(Purity::TotalPure, |acc, a| {
+                acc.max(infer_expr_purity_with_funcs(a, ctx))
+            });
+            let callee_p = if let Some((syms, purities, non_rec_funcs)) = ctx
+                && let Some(id) = syms.get(func)
+            {
+                let idx = id.as_usize();
+                if non_rec_funcs.contains(idx) && purities[idx] == Purity::TotalPure {
+                    Purity::TotalPure
+                } else {
+                    Purity::PartialPure.max(purities[idx])
+                }
+            } else {
+                Purity::PartialPure
+            };
+            p = p.max(callee_p);
+            p
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            let mut p = Purity::PartialPure.max(infer_expr_purity_with_funcs(closure, ctx));
+            for a in args {
+                p = p.max(infer_expr_purity_with_funcs(a, ctx));
+            }
+            p
+        }
+        CoreExpr::HostCall { .. } | CoreExpr::Perform { .. } => Purity::MutOrHostEffect,
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let mut p = infer_expr_purity_with_funcs(body, ctx);
+            for h in handlers {
+                p = p.max(infer_expr_purity_with_funcs(&h.body, ctx));
+            }
+            if let Some((_, r)) = ret {
+                p = p.max(infer_expr_purity_with_funcs(r, ctx));
+            }
+            p
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            infer_expr_purity_with_funcs(body, ctx).max(infer_expr_purity_with_funcs(cont, ctx))
+        }
+        CoreExpr::Jump { args, .. } => args.iter().fold(Purity::TotalPure, |acc, a| {
+            acc.max(infer_expr_purity_with_funcs(a, ctx))
+        }),
+        CoreExpr::Assume { body, .. } => infer_expr_purity_with_funcs(body, ctx),
+    }
+}
+
+pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
+    if program.funcs.is_empty() {
+        return;
+    }
+    let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        fn_syms.intern(&f.name);
+    }
+    let n = fn_syms.len();
+    let mut adj = vec![Vec::new(); n];
+    let mut purities = vec![Purity::TotalPure; n];
+    let mut seen_edges = BitSet::with_bits(n);
+    let mut func_ids = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let id = fn_syms.get(&f.name).expect("interned").as_usize();
+        func_ids.push(id);
+        seen_edges.clear();
+        adj[id].clear();
+        collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
+        purities[id] = infer_expr_purity(&f.body);
+    }
+
+    let mut non_rec_funcs = BitSet::with_bits(n);
+    let mut visited = BitSet::with_bits(n);
+    let mut stack = Vec::with_capacity(16);
+    for &id in &func_ids {
+        if !is_recursive_in_graph_id(id, &adj, &mut visited, &mut stack) {
+            non_rec_funcs.insert(id);
+        }
+    }
+
+    loop {
+        let mut changed = false;
+        for (idx, f) in program.funcs.iter().enumerate() {
+            let id = func_ids[idx];
+            let next_p =
+                infer_expr_purity_with_funcs(&f.body, Some((&fn_syms, &purities, &non_rec_funcs)));
+            if purities[id] != next_p {
+                purities[id] = next_p;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    drop(fn_syms);
+
+    for (idx, f) in program.funcs.iter_mut().enumerate() {
+        f.purity = purities[func_ids[idx]];
+    }
+}

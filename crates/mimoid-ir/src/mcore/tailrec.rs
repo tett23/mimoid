@@ -1,0 +1,1508 @@
+use super::*;
+
+/// Marks `is_tail` on all `App` and `CallClosure` expressions according to whether they
+/// occupy a strict tail position that does not cross exception or effect handler boundaries.
+pub(super) fn mark_tail_positions(program: &mut CoreProgram) {
+    for func in &mut program.funcs {
+        mark_tail_positions_expr(&mut func.body, true);
+    }
+}
+
+pub(super) fn mark_tail_positions_expr(expr: &mut CoreExpr, in_tail: bool) {
+    match expr {
+        CoreExpr::App { args, is_tail, .. } => {
+            *is_tail = in_tail;
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } => {
+            *is_tail = in_tail;
+            mark_tail_positions_expr(closure, false);
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            mark_tail_positions_expr(value, false);
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                mark_tail_positions_expr(&mut b.value, false);
+            }
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            mark_tail_positions_expr(cond, false);
+            mark_tail_positions_expr(then_br, in_tail);
+            mark_tail_positions_expr(else_br, in_tail);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            mark_tail_positions_expr(scrutinee, false);
+            for alt in alts {
+                mark_tail_positions_expr(&mut alt.body, in_tail);
+            }
+            if let Some(def) = default {
+                mark_tail_positions_expr(def, in_tail);
+            }
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            mark_tail_positions_expr(body, in_tail);
+            mark_tail_positions_expr(cont, in_tail);
+        }
+        CoreExpr::Assume { body, .. } => {
+            mark_tail_positions_expr(body, in_tail);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            mark_tail_positions_expr(body, false);
+            mark_tail_positions_expr(handler, in_tail);
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Throw(e) => {
+            mark_tail_positions_expr(e, false);
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. } => {
+            for arg in args {
+                mark_tail_positions_expr(arg, false);
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            mark_tail_positions_expr(body, false);
+            for h in handlers {
+                mark_tail_positions_expr(&mut h.body, false);
+            }
+            if let Some((_, ret_body)) = ret {
+                mark_tail_positions_expr(ret_body, false);
+            }
+        }
+        CoreExpr::While { cond, body } => {
+            mark_tail_positions_expr(cond, false);
+            mark_tail_positions_expr(body, false);
+        }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                mark_tail_positions_expr(v, false);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            mark_tail_positions_expr(record, false);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            mark_tail_positions_expr(record, false);
+            mark_tail_positions_expr(value, false);
+        }
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => {}
+    }
+}
+
+pub(super) const DIRECT_DEPTH_LIMIT: i64 = 64;
+
+pub(super) fn rewrite_non_tail_recursion(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+    stats: &mut OptimizationStats,
+) {
+    let cps_targets = find_non_tail_recursive_targets(program);
+    if cps_targets.is_empty() {
+        return;
+    }
+
+    ensure_trampoline_id_cont(program);
+
+    let direct_targets: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| cps_targets.contains(&f.name) && !contains_non_tail_closure(&f.body))
+        .map(|f| f.name.clone())
+        .collect();
+
+    let mut direct_bodies: BTreeMap<String, CoreExpr> = BTreeMap::new();
+    for func in &program.funcs {
+        if direct_targets.contains(&func.name) {
+            direct_bodies.insert(func.name.clone(), func.body.clone());
+        }
+    }
+
+    let mut lifted_joins = Vec::new();
+    let mut lifted_conts = Vec::new();
+    let mut direct_funcs = Vec::new();
+    let mut cps_funcs = Vec::new();
+    let mut joined_targets = cps_targets.clone();
+
+    // Lift any Join/Jump inside CPS target functions so continuations never cross block-local jumps.
+    for func in &mut program.funcs {
+        if cps_targets.contains(&func.name) && contains_join(&func.body) {
+            let mut scope: BTreeSet<String> = func.params.iter().cloned().collect();
+            let lifted_body = lift_joins_for_cps(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                &mut scope,
+                fresh,
+                &mut lifted_joins,
+            );
+            func.body = lifted_body;
+        }
+    }
+    for jf in &lifted_joins {
+        joined_targets.insert(jf.name.clone());
+    }
+    program.funcs.extend(lifted_joins);
+
+    if !direct_targets.is_empty() {
+        ensure_trampoline_id_closure(program);
+    }
+
+    let mut known_top_fns: BTreeSet<String> =
+        program.funcs.iter().map(|f| f.name.clone()).collect();
+    for t in &joined_targets {
+        known_top_fns.insert(format!("{t}__cps"));
+    }
+    for t in &direct_targets {
+        known_top_fns.insert(format!("{t}__direct"));
+    }
+
+    for func in &mut program.funcs {
+        if !joined_targets.contains(&func.name) {
+            continue;
+        }
+        let cps_name = format!("{name}__cps", name = func.name);
+        let k_var = format!("__tramp_k_{}", *fresh);
+        *fresh += 1;
+
+        let orig_body = std::mem::replace(&mut func.body, CoreExpr::UnitLit);
+        let cps_body = cps_transform_expr(
+            orig_body,
+            &k_var,
+            &joined_targets,
+            &known_top_fns,
+            fresh,
+            &mut lifted_conts,
+        );
+
+        let mut cps_params = func.params.clone();
+        cps_params.push(k_var);
+        let mut cps_param_types = func.param_types.clone();
+        cps_param_types.push(ValType::HeapPtr);
+        cps_funcs.push(CoreFunc {
+            name: cps_name.clone(),
+            is_pub: false,
+            params: cps_params,
+            param_types: cps_param_types,
+            ret_type: func.ret_type,
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            constraints: Vec::new(),
+            assumes: Vec::new(),
+            inline_hint: InlineHint::None,
+            purity: func.purity,
+            body: cps_body,
+        });
+
+        if let Some(raw_direct_body) = direct_bodies.remove(&func.name) {
+            let direct_name = format!("{name}__direct", name = func.name);
+            let depth_var = format!("__depth_rem_{}", *fresh);
+            *fresh += 1;
+            let rewritten_direct =
+                rewrite_calls_for_direct(raw_direct_body, &direct_targets, &depth_var);
+
+            let mut fallback_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            fallback_args.push(CoreExpr::App {
+                func: "__tramp_id_closure".to_owned(),
+                args: Vec::new(),
+                is_tail: false,
+            });
+            let direct_res = format!("__direct_res_{}", *fresh);
+            *fresh += 1;
+            let direct_body = CoreExpr::Let {
+                name: direct_res.clone(),
+                value: Box::new(CoreExpr::If {
+                    cond: Box::new(CoreExpr::Prim {
+                        op: PrimOp::Lt,
+                        args: vec![CoreExpr::Var(depth_var.clone()), CoreExpr::IntLit(1)],
+                    }),
+                    then_br: Box::new(CoreExpr::App {
+                        func: cps_name,
+                        args: fallback_args,
+                        is_tail: true,
+                    }),
+                    else_br: Box::new(rewritten_direct),
+                }),
+                body: Box::new(CoreExpr::Var(direct_res)),
+                purity: func.purity,
+            };
+
+            let mut direct_params = func.params.clone();
+            direct_params.push(depth_var);
+            let mut direct_param_types = func.param_types.clone();
+            direct_param_types.push(ValType::Scalar);
+            direct_funcs.push(CoreFunc {
+                name: direct_name.clone(),
+                is_pub: false,
+                params: direct_params,
+                param_types: direct_param_types,
+                ret_type: func.ret_type,
+                erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                inline_hint: InlineHint::None,
+                purity: func.purity,
+                body: direct_body,
+            });
+
+            let mut wrapper_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            wrapper_args.push(CoreExpr::IntLit(DIRECT_DEPTH_LIMIT));
+            func.body = CoreExpr::App {
+                func: direct_name,
+                args: wrapper_args,
+                is_tail: true,
+            };
+        } else {
+            let mut wrapper_args: Vec<CoreExpr> =
+                func.params.iter().cloned().map(CoreExpr::Var).collect();
+            wrapper_args.push(CoreExpr::Closure {
+                func: "__tramp_id".to_owned(),
+                captures: Vec::new(),
+            });
+            func.body = CoreExpr::App {
+                func: cps_name,
+                args: wrapper_args,
+                is_tail: true,
+            };
+        }
+        stats.cps_functions_converted += 1;
+    }
+
+    program.funcs.extend(direct_funcs);
+    program.funcs.extend(cps_funcs);
+    program.funcs.extend(lifted_conts);
+}
+
+pub(super) fn rewrite_calls_for_direct(
+    expr: CoreExpr,
+    direct_targets: &BTreeSet<String>,
+    depth_var: &str,
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::App {
+            func,
+            mut args,
+            is_tail,
+        } if direct_targets.contains(&func) => {
+            args.push(CoreExpr::Prim {
+                op: PrimOp::Sub,
+                args: vec![CoreExpr::Var(depth_var.to_owned()), CoreExpr::IntLit(1)],
+            });
+            CoreExpr::App {
+                func: format!("{func}__direct"),
+                args,
+                is_tail,
+            }
+        }
+        other => other,
+    })
+}
+
+pub(super) fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
+    if program.funcs.iter().any(|f| f.name == "__tramp_id_closure") {
+        return;
+    }
+    program.funcs.push(CoreFunc {
+        name: "__tramp_id_closure".to_owned(),
+        is_pub: false,
+        params: Vec::new(),
+        param_types: Vec::new(),
+        ret_type: ValType::HeapPtr,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        inline_hint: InlineHint::None,
+        purity: Purity::TotalPure,
+        body: CoreExpr::Closure {
+            func: "__tramp_id".to_owned(),
+            captures: Vec::new(),
+        },
+    });
+}
+
+pub(super) fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
+    if program.funcs.iter().any(|f| f.name == "__tramp_id") {
+        return;
+    }
+    program.funcs.push(CoreFunc {
+        name: "__tramp_id".to_owned(),
+        is_pub: false,
+        params: vec!["__tramp_x".to_owned()],
+        param_types: vec![ValType::Unknown],
+        ret_type: ValType::Unknown,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        inline_hint: InlineHint::None,
+        purity: Purity::TotalPure,
+        body: CoreExpr::Var("__tramp_x".to_owned()),
+    });
+}
+
+pub(super) fn find_non_tail_recursive_targets(program: &CoreProgram) -> BTreeSet<String> {
+    let n = program.funcs.len();
+    if n == 0 {
+        return BTreeSet::new();
+    }
+    let idx_of: BTreeMap<&str, usize> = program
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
+        .collect();
+    let mut adj = vec![Vec::<usize>::new(); n];
+    for (i, f) in program.funcs.iter().enumerate() {
+        let mut callees = BTreeSet::new();
+        collect_referenced_funcs(&f.body, &mut callees);
+        for c in callees {
+            if let Some(&j) = idx_of.get(c.as_str()) {
+                adj[i].push(j);
+            }
+        }
+    }
+
+    let sccs = crate::sym::tarjan_sccs(&adj);
+
+    let mut result = BTreeSet::new();
+    for scc in sccs {
+        let is_recursive = scc.len() > 1 || (scc.len() == 1 && adj[scc[0]].contains(&scc[0]));
+        if !is_recursive {
+            continue;
+        }
+        let scc_names: BTreeSet<String> =
+            scc.iter().map(|&i| program.funcs[i].name.clone()).collect();
+        let needs_cps = scc
+            .iter()
+            .any(|&i| has_non_tail_recursive_call(&program.funcs[i].body, &scc_names, true));
+        if needs_cps {
+            result.extend(scc_names);
+        }
+    }
+    result
+}
+
+pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
+    match expr {
+        CoreExpr::App { func, args, .. } => {
+            out.insert(func.clone());
+            for a in args {
+                collect_referenced_funcs(a, out);
+            }
+        }
+        CoreExpr::Closure { func, captures } => {
+            out.insert(func.clone());
+            for c in captures {
+                collect_referenced_funcs(c, out);
+            }
+        }
+        CoreExpr::Var(name) => {
+            out.insert(name.clone());
+        }
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            collect_referenced_funcs(value, out);
+            collect_referenced_funcs(body, out);
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            for b in bindings {
+                collect_referenced_funcs(&b.value, out);
+            }
+            collect_referenced_funcs(body, out);
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            collect_referenced_funcs(body, out);
+            collect_referenced_funcs(cont, out);
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. } => {
+            for a in args {
+                collect_referenced_funcs(a, out);
+            }
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            collect_referenced_funcs(closure, out);
+            for a in args {
+                collect_referenced_funcs(a, out);
+            }
+        }
+        CoreExpr::RecordMake { fields } => {
+            for (_, v) in fields {
+                collect_referenced_funcs(v, out);
+            }
+        }
+        CoreExpr::RecordGet { record, .. } => {
+            collect_referenced_funcs(record, out);
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            collect_referenced_funcs(record, out);
+            collect_referenced_funcs(value, out);
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_referenced_funcs(cond, out);
+            collect_referenced_funcs(then_br, out);
+            collect_referenced_funcs(else_br, out);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_referenced_funcs(scrutinee, out);
+            for a in alts {
+                collect_referenced_funcs(&a.body, out);
+            }
+            if let Some(d) = default {
+                collect_referenced_funcs(d, out);
+            }
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            collect_referenced_funcs(e, out);
+        }
+        CoreExpr::Throw(e) => collect_referenced_funcs(e, out),
+        CoreExpr::While { cond, body } => {
+            collect_referenced_funcs(cond, out);
+            collect_referenced_funcs(body, out);
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            collect_referenced_funcs(body, out);
+            collect_referenced_funcs(handler, out);
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_referenced_funcs(body, out);
+            for h in handlers {
+                collect_referenced_funcs(&h.body, out);
+            }
+            if let Some((_, r)) = ret {
+                collect_referenced_funcs(r, out);
+            }
+        }
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => {}
+    }
+}
+
+pub(super) fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
+    match expr {
+        CoreExpr::App { func, args, .. } => {
+            targets.contains(func) || args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            contains_eager_call_in_set(closure, targets)
+                || args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::Let { value, body, .. } => {
+            contains_eager_call_in_set(value, targets) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, targets))
+                || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole
+                    && contains_eager_call_in_set(&b.value, targets)
+            }) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            contains_eager_call_in_set(body, targets) || contains_eager_call_in_set(cont, targets)
+        }
+        CoreExpr::Jump { args, .. }
+        | CoreExpr::Prim { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Closure { captures: args, .. } => {
+            args.iter().any(|a| contains_eager_call_in_set(a, targets))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            contains_eager_call_in_set(cond, targets)
+                || contains_eager_call_in_set(then_br, targets)
+                || contains_eager_call_in_set(else_br, targets)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_eager_call_in_set(scrutinee, targets)
+                || alts
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(&a.body, targets))
+                || default
+                    .as_ref()
+                    .is_some_and(|d| contains_eager_call_in_set(d, targets))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            contains_eager_call_in_set(e, targets)
+        }
+        CoreExpr::Throw(e) => contains_eager_call_in_set(e, targets),
+        CoreExpr::While { cond, body } => {
+            contains_eager_call_in_set(cond, targets) || contains_eager_call_in_set(body, targets)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_eager_call_in_set(body, targets)
+                || contains_eager_call_in_set(handler, targets)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn has_non_tail_recursive_call(
+    expr: &CoreExpr,
+    scc_names: &BTreeSet<String>,
+    in_tail_pos: bool,
+) -> bool {
+    match expr {
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => {
+            let effective_tail = in_tail_pos && *is_tail;
+            (!effective_tail && scc_names.contains(func))
+                || args
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(a, scc_names))
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } => {
+            let effective_tail = in_tail_pos && *is_tail;
+            !effective_tail
+                || contains_eager_call_in_set(closure, scc_names)
+                || args
+                    .iter()
+                    .any(|a| contains_eager_call_in_set(a, scc_names))
+        }
+        CoreExpr::Let { value, body, .. } => {
+            contains_eager_call_in_set(value, scc_names)
+                || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, scc_names))
+                || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole
+                    && contains_eager_call_in_set(&b.value, scc_names)
+            }) || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+        }
+        CoreExpr::Assume { body, .. } => has_non_tail_recursive_call(body, scc_names, in_tail_pos),
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            contains_eager_call_in_set(cond, scc_names)
+                || has_non_tail_recursive_call(then_br, scc_names, in_tail_pos)
+                || has_non_tail_recursive_call(else_br, scc_names, in_tail_pos)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_eager_call_in_set(scrutinee, scc_names)
+                || alts
+                    .iter()
+                    .any(|a| has_non_tail_recursive_call(&a.body, scc_names, in_tail_pos))
+                || default
+                    .as_ref()
+                    .is_some_and(|d| has_non_tail_recursive_call(d, scc_names, in_tail_pos))
+        }
+        CoreExpr::Join { body, cont, .. } => {
+            has_non_tail_recursive_call(body, scc_names, in_tail_pos)
+                || has_non_tail_recursive_call(cont, scc_names, in_tail_pos)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| contains_eager_call_in_set(a, scc_names)),
+        CoreExpr::Force(e) | CoreExpr::Resume(e) => contains_eager_call_in_set(e, scc_names),
+        CoreExpr::Throw(e) => contains_eager_call_in_set(e, scc_names),
+        CoreExpr::While { cond, body } => {
+            contains_eager_call_in_set(cond, scc_names)
+                || contains_eager_call_in_set(body, scc_names)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_eager_call_in_set(body, scc_names)
+                || has_non_tail_recursive_call(handler, scc_names, in_tail_pos)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn contains_join(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::Join { .. } | CoreExpr::Jump { .. } => true,
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            contains_join(value) || contains_join(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| contains_join(&b.value)) || contains_join(body)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => contains_join(cond) || contains_join(then_br) || contains_join(else_br),
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_join(scrutinee)
+                || alts.iter().any(|a| contains_join(&a.body))
+                || default.as_ref().is_some_and(|d| contains_join(d))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            contains_join(e)
+        }
+        CoreExpr::Throw(e) => contains_join(e),
+        CoreExpr::While { cond, body } => contains_join(cond) || contains_join(body),
+        CoreExpr::TryCatch { body, handler, .. } => contains_join(body) || contains_join(handler),
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Closure { captures: args, .. } => args.iter().any(contains_join),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            contains_join(closure) || args.iter().any(contains_join)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn lift_joins_for_cps(
+    expr: CoreExpr,
+    scope: &mut BTreeSet<String>,
+    fresh: &mut usize,
+    out_funcs: &mut Vec<CoreFunc>,
+) -> CoreExpr {
+    match expr {
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => {
+            let mut j_scope = scope.clone();
+            for p in &params {
+                j_scope.insert(p.clone());
+            }
+            let lifted_body = lift_joins_for_cps(*body, &mut j_scope, fresh, out_funcs);
+            let lifted_cont = lift_joins_for_cps(*cont, scope, fresh, out_funcs);
+
+            let mut free = BTreeSet::new();
+            collect_free_vars(&lifted_body, &mut free);
+            for p in &params {
+                free.remove(p);
+            }
+            let caps: Vec<String> = free.into_iter().filter(|v| scope.contains(v)).collect();
+
+            let fn_name = format!("__tr_join_{}", *fresh);
+            *fresh += 1;
+            let mut fn_params = caps.clone();
+            fn_params.extend(params);
+            let fn_param_types = vec![ValType::Unknown; fn_params.len()];
+            out_funcs.push(CoreFunc {
+                name: fn_name.clone(),
+                is_pub: false,
+                params: fn_params,
+                param_types: fn_param_types,
+                ret_type: ValType::Unknown,
+                erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                inline_hint: InlineHint::None,
+                purity: infer_expr_purity(&lifted_body),
+                body: lifted_body,
+            });
+
+            rewrite_jump_to_app(lifted_cont, &name, &fn_name, &caps)
+        }
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            let v = lift_joins_for_cps(*value, scope, fresh, out_funcs);
+            let inserted = scope.insert(name.clone());
+            let b = lift_joins_for_cps(*body, scope, fresh, out_funcs);
+            if inserted {
+                scope.remove(&name);
+            }
+            CoreExpr::Let {
+                name,
+                value: Box::new(v),
+                body: Box::new(b),
+                purity,
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => CoreExpr::If {
+            cond: Box::new(lift_joins_for_cps(*cond, scope, fresh, out_funcs)),
+            then_br: Box::new(lift_joins_for_cps(*then_br, scope, fresh, out_funcs)),
+            else_br: Box::new(lift_joins_for_cps(*else_br, scope, fresh, out_funcs)),
+        },
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let s = lift_joins_for_cps(*scrutinee, scope, fresh, out_funcs);
+            let new_alts = alts
+                .into_iter()
+                .map(|a| {
+                    let mut ascope = scope.clone();
+                    for b in &a.bindings {
+                        ascope.insert(b.clone());
+                    }
+                    CoreAlt {
+                        tag: a.tag,
+                        ctor_name: a.ctor_name,
+                        bindings: a.bindings,
+                        body: lift_joins_for_cps(a.body, &mut ascope, fresh, out_funcs),
+                    }
+                })
+                .collect();
+            let new_def =
+                default.map(|d| Box::new(lift_joins_for_cps(*d, scope, fresh, out_funcs)));
+            CoreExpr::Case {
+                scrutinee: Box::new(s),
+                alts: new_alts,
+                default: new_def,
+            }
+        }
+        CoreExpr::Assume { pred, body } => CoreExpr::Assume {
+            pred,
+            body: Box::new(lift_joins_for_cps(*body, scope, fresh, out_funcs)),
+        },
+        other => other,
+    }
+}
+
+pub(super) fn rewrite_jump_to_app(
+    expr: CoreExpr,
+    join_name: &str,
+    fn_name: &str,
+    caps: &[String],
+) -> CoreExpr {
+    rewrite_bottom_up(expr, &mut |e| match e {
+        CoreExpr::Jump { name, args } if name == join_name => {
+            let mut full_args: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+            full_args.extend(args);
+            CoreExpr::App {
+                func: fn_name.to_owned(),
+                args: full_args,
+                is_tail: true,
+            }
+        }
+        other => other,
+    })
+}
+
+pub(super) fn expr_needs_cps(expr: &CoreExpr, cps_targets: &BTreeSet<String>) -> bool {
+    contains_eager_call_in_set(expr, cps_targets) || contains_non_tail_closure(expr)
+}
+
+pub(super) fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } => {
+            !is_tail
+                || contains_non_tail_closure(closure)
+                || args.iter().any(contains_non_tail_closure)
+        }
+        CoreExpr::Let { value, body, .. } => {
+            contains_non_tail_closure(value) || contains_non_tail_closure(body)
+        }
+        CoreExpr::LetThunk {
+            cycle_mode,
+            value,
+            body,
+            ..
+        } => {
+            (*cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(value))
+                || contains_non_tail_closure(body)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            bindings.iter().any(|b| {
+                b.cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(&b.value)
+            }) || contains_non_tail_closure(body)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::App { args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Closure { captures: args, .. } => args.iter().any(contains_non_tail_closure),
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            contains_non_tail_closure(cond)
+                || contains_non_tail_closure(then_br)
+                || contains_non_tail_closure(else_br)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            contains_non_tail_closure(scrutinee)
+                || alts.iter().any(|a| contains_non_tail_closure(&a.body))
+                || default
+                    .as_ref()
+                    .is_some_and(|d| contains_non_tail_closure(d))
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            contains_non_tail_closure(e)
+        }
+        CoreExpr::Throw(e) => contains_non_tail_closure(e),
+        CoreExpr::While { cond, body } => {
+            contains_non_tail_closure(cond) || contains_non_tail_closure(body)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            contains_non_tail_closure(body) || contains_non_tail_closure(handler)
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn cps_transform_expr(
+    expr: CoreExpr,
+    k_var: &str,
+    cps_targets: &BTreeSet<String>,
+    known_top_fns: &BTreeSet<String>,
+    fresh: &mut usize,
+    lifted_conts: &mut Vec<CoreFunc>,
+) -> CoreExpr {
+    if !expr_needs_cps(&expr, cps_targets) {
+        return CoreExpr::CallClosure {
+            closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+            args: vec![expr],
+            is_tail: true,
+        };
+    }
+
+    match expr {
+        CoreExpr::Assume { pred, body } => CoreExpr::Assume {
+            pred,
+            body: Box::new(cps_transform_expr(
+                *body,
+                k_var,
+                cps_targets,
+                known_top_fns,
+                fresh,
+                lifted_conts,
+            )),
+        },
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            if !expr_needs_cps(&value, cps_targets) {
+                CoreExpr::Let {
+                    name,
+                    value,
+                    body: Box::new(cps_transform_expr(
+                        *body,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity,
+                }
+            } else {
+                let k_next = make_cps_cont(
+                    &name,
+                    *body,
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *value,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => {
+            if cycle_mode == CycleMode::Blackhole || !expr_needs_cps(&value, cps_targets) {
+                CoreExpr::LetThunk {
+                    name,
+                    cycle_mode,
+                    value,
+                    body: Box::new(cps_transform_expr(
+                        *body,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                }
+            } else {
+                let k_next = make_cps_cont(
+                    &name,
+                    *body,
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *value,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::LetRec { bindings, body } => CoreExpr::LetRec {
+            bindings,
+            body: Box::new(cps_transform_expr(
+                *body,
+                k_var,
+                cps_targets,
+                known_top_fns,
+                fresh,
+                lifted_conts,
+            )),
+        },
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            if !expr_needs_cps(&cond, cps_targets) {
+                CoreExpr::If {
+                    cond,
+                    then_br: Box::new(cps_transform_expr(
+                        *then_br,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    else_br: Box::new(cps_transform_expr(
+                        *else_br,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                }
+            } else {
+                let hole = format!("__tramp_h_{}", *fresh);
+                *fresh += 1;
+                let k_next = make_cps_cont(
+                    &hole,
+                    CoreExpr::If {
+                        cond: Box::new(CoreExpr::Var(hole.clone())),
+                        then_br,
+                        else_br,
+                    },
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *cond,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            if !expr_needs_cps(&scrutinee, cps_targets) {
+                let new_alts = alts
+                    .into_iter()
+                    .map(|a| CoreAlt {
+                        tag: a.tag,
+                        ctor_name: a.ctor_name,
+                        bindings: a.bindings,
+                        body: cps_transform_expr(
+                            a.body,
+                            k_var,
+                            cps_targets,
+                            known_top_fns,
+                            fresh,
+                            lifted_conts,
+                        ),
+                    })
+                    .collect();
+                let new_def = default.map(|d| {
+                    Box::new(cps_transform_expr(
+                        *d,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    ))
+                });
+                CoreExpr::Case {
+                    scrutinee,
+                    alts: new_alts,
+                    default: new_def,
+                }
+            } else {
+                let hole = format!("__tramp_h_{}", *fresh);
+                *fresh += 1;
+                let k_next = make_cps_cont(
+                    &hole,
+                    CoreExpr::Case {
+                        scrutinee: Box::new(CoreExpr::Var(hole.clone())),
+                        alts,
+                        default,
+                    },
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *scrutinee,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::App {
+            func,
+            args,
+            is_tail: _,
+        } if cps_targets.contains(&func)
+            && !args.iter().any(|a| expr_needs_cps(a, cps_targets)) =>
+        {
+            let mut cps_args = args;
+            cps_args.push(CoreExpr::Var(k_var.to_owned()));
+            CoreExpr::App {
+                func: format!("{func}__cps"),
+                args: cps_args,
+                is_tail: true,
+            }
+        }
+        CoreExpr::Throw(inner) => {
+            if !expr_needs_cps(&inner, cps_targets) {
+                CoreExpr::Throw(inner)
+            } else {
+                let hole = format!("__tramp_h_{}", *fresh);
+                *fresh += 1;
+                let k_next = make_cps_cont(
+                    &hole,
+                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole.clone()))),
+                    k_var,
+                    cps_targets,
+                    known_top_fns,
+                    fresh,
+                    lifted_conts,
+                );
+                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: k_next_var.clone(),
+                    value: Box::new(k_next),
+                    body: Box::new(cps_transform_expr(
+                        *inner,
+                        &k_next_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    )),
+                    purity: Purity::TotalPure,
+                }
+            }
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail: _,
+        } if !expr_needs_cps(&closure, cps_targets)
+            && !args.iter().any(|a| expr_needs_cps(a, cps_targets)) =>
+        {
+            // Non-tail CallClosure evaluated here, then pass result into k_var.
+            let hole = format!("__tramp_h_{}", *fresh);
+            *fresh += 1;
+            CoreExpr::Let {
+                name: hole.clone(),
+                value: Box::new(CoreExpr::CallClosure {
+                    closure,
+                    args,
+                    is_tail: false,
+                }),
+                body: Box::new(CoreExpr::CallClosure {
+                    closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+                    args: vec![CoreExpr::Var(hole)],
+                    is_tail: true,
+                }),
+                purity: Purity::PartialPure,
+            }
+        }
+        other => {
+            let hole = format!("__tramp_h_{}", *fresh);
+            *fresh += 1;
+            match split_first_cps_expr(other, &hole, cps_targets) {
+                Ok((first_sub, residual)) => {
+                    let k_next = make_cps_cont(
+                        &hole,
+                        residual,
+                        k_var,
+                        cps_targets,
+                        known_top_fns,
+                        fresh,
+                        lifted_conts,
+                    );
+                    let k_next_var = format!("__tramp_kn_{}", *fresh);
+                    *fresh += 1;
+                    CoreExpr::Let {
+                        name: k_next_var.clone(),
+                        value: Box::new(k_next),
+                        body: Box::new(cps_transform_expr(
+                            first_sub,
+                            &k_next_var,
+                            cps_targets,
+                            known_top_fns,
+                            fresh,
+                            lifted_conts,
+                        )),
+                        purity: Purity::TotalPure,
+                    }
+                }
+                Err(unsplit) => CoreExpr::CallClosure {
+                    closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+                    args: vec![unsplit],
+                    is_tail: true,
+                },
+            }
+        }
+    }
+}
+
+pub(super) fn make_cps_cont(
+    hole_var: &str,
+    residual: CoreExpr,
+    outer_k: &str,
+    cps_targets: &BTreeSet<String>,
+    known_top_fns: &BTreeSet<String>,
+    fresh: &mut usize,
+    lifted_conts: &mut Vec<CoreFunc>,
+) -> CoreExpr {
+    let cont_body = cps_transform_expr(
+        residual,
+        outer_k,
+        cps_targets,
+        known_top_fns,
+        fresh,
+        lifted_conts,
+    );
+    let mut fv = BTreeSet::new();
+    collect_free_vars(&cont_body, &mut fv);
+    fv.remove(hole_var);
+    let caps: Vec<String> = fv
+        .into_iter()
+        .filter(|v| !known_top_fns.contains(v))
+        .collect();
+
+    let cont_fn_name = format!("__tramp_k_{}", *fresh);
+    *fresh += 1;
+
+    let mut params = caps.clone();
+    params.push(hole_var.to_owned());
+    let param_types = vec![ValType::Unknown; params.len()];
+    lifted_conts.push(CoreFunc {
+        name: cont_fn_name.clone(),
+        is_pub: false,
+        params,
+        param_types,
+        ret_type: ValType::Unknown,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        inline_hint: InlineHint::None,
+        purity: infer_expr_purity(&cont_body),
+        body: cont_body,
+    });
+    CoreExpr::Closure {
+        func: cont_fn_name,
+        captures: caps.into_iter().map(CoreExpr::Var).collect(),
+    }
+}
+
+pub(super) fn split_first_cps_expr(
+    expr: CoreExpr,
+    hole_var: &str,
+    cps_targets: &BTreeSet<String>,
+) -> Result<(CoreExpr, CoreExpr), CoreExpr> {
+    match expr {
+        CoreExpr::Prim { op, mut args } => {
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::Prim { op, args }));
+            }
+            Err(CoreExpr::Prim { op, args })
+        }
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            mut fields,
+        } => {
+            if let Some(i) = fields.iter().position(|f| expr_needs_cps(f, cps_targets)) {
+                let sub = std::mem::replace(&mut fields[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::MakeCon {
+                        tag,
+                        ctor_name,
+                        fields,
+                    },
+                ));
+            }
+            Err(CoreExpr::MakeCon {
+                tag,
+                ctor_name,
+                fields,
+            })
+        }
+        CoreExpr::BuiltinCall { name, mut args } => {
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::BuiltinCall { name, args }));
+            }
+            Err(CoreExpr::BuiltinCall { name, args })
+        }
+        CoreExpr::Closure { func, mut captures } => {
+            if let Some(i) = captures.iter().position(|c| expr_needs_cps(c, cps_targets)) {
+                let sub = std::mem::replace(&mut captures[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((sub, CoreExpr::Closure { func, captures }));
+            }
+            Err(CoreExpr::Closure { func, captures })
+        }
+        CoreExpr::App {
+            func,
+            mut args,
+            is_tail,
+        } => {
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::App {
+                        func,
+                        args,
+                        is_tail,
+                    },
+                ));
+            }
+            Err(CoreExpr::App {
+                func,
+                args,
+                is_tail,
+            })
+        }
+        CoreExpr::CallClosure {
+            closure,
+            mut args,
+            is_tail,
+        } => {
+            if expr_needs_cps(&closure, cps_targets) {
+                return Ok((
+                    *closure,
+                    CoreExpr::CallClosure {
+                        closure: Box::new(CoreExpr::Var(hole_var.to_owned())),
+                        args,
+                        is_tail,
+                    },
+                ));
+            }
+            if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                return Ok((
+                    sub,
+                    CoreExpr::CallClosure {
+                        closure,
+                        args,
+                        is_tail,
+                    },
+                ));
+            }
+            Err(CoreExpr::CallClosure {
+                closure,
+                args,
+                is_tail,
+            })
+        }
+        CoreExpr::Force(inner) => {
+            if expr_needs_cps(&inner, cps_targets) {
+                Ok((
+                    *inner,
+                    CoreExpr::Force(Box::new(CoreExpr::Var(hole_var.to_owned()))),
+                ))
+            } else {
+                Err(CoreExpr::Force(inner))
+            }
+        }
+        CoreExpr::Throw(inner) => {
+            if expr_needs_cps(&inner, cps_targets) {
+                Ok((
+                    *inner,
+                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole_var.to_owned()))),
+                ))
+            } else {
+                Err(CoreExpr::Throw(inner))
+            }
+        }
+        other => Err(other),
+    }
+}

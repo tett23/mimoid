@@ -74,7 +74,7 @@ if dep_doc.is_file() and lean_file.is_file():
 # 3. Check #[test] fn adrNNNN_... naming convention (ADR 0151 I5)
 # Legacy tests not yet renamed (crates/mimoid-ir/ is owned by ADRs 0144/0145; remaining common/idris2/fsharp tests await invariant mapping).
 ALLOWLIST = {
-    ("crates/mimoid-ir/src/mcore.rs", "adr0124_mcore_inline_hint_and_closure_saturation"),
+    ("crates/mimoid-ir/src/mcore/mod.rs", "adr0124_mcore_inline_hint_and_closure_saturation"),
     ("crates/mimoid-ir/tests/adr0125.rs", "adr0125_ir_force_stripped_and_utuple_usum_fused"),
     ("languages/common/tests/adr0051.rs", "adr0051_unsupported_declaration_message_uses_span_start_and_kind"),
     ("languages/common/tests/adr0051.rs", "adr0051_cli_prefixes_compile_errors_with_the_source_path"),

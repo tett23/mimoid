@@ -118,129 +118,18 @@ pub struct FrontendRecBinding {
     pub value: Box<FrontendExpr>,
 }
 
-#[derive(Debug, Clone)]
-pub enum FrontendExpr {
-    Var(String),
-    IntLit(i64),
-    BoolLit(bool),
-    StrLit(String),
-    HostOpaqueLit {
-        type_tag: String,
-        handle: u64,
-    },
-    BigIntLit {
-        neg: bool,
-        words: Vec<u64>,
-    },
-    FloatLit(f64),
-    UnitLit,
-    Erased,
-    Let {
-        name: String,
-        value: Box<FrontendExpr>,
-        body: Box<FrontendExpr>,
-        purity: Option<Purity>,
-    },
-    LetThunk {
-        name: String,
-        cycle_mode: CycleMode,
-        value: Box<FrontendExpr>,
-        body: Box<FrontendExpr>,
-    },
-    LetRec {
-        bindings: Vec<FrontendRecBinding>,
-        body: Box<FrontendExpr>,
-    },
-    Force(Box<FrontendExpr>),
-    Join {
-        name: String,
-        params: Vec<String>,
-        body: Box<FrontendExpr>,
-        cont: Box<FrontendExpr>,
-    },
-    Jump {
-        name: String,
-        args: Vec<FrontendExpr>,
-    },
-    Prim {
-        op: PrimOp,
-        args: Vec<FrontendExpr>,
-    },
-    MakeCon {
-        tag: u32,
-        ctor_name: String,
-        fields: Vec<FrontendExpr>,
-    },
-    Case {
-        scrutinee: Box<FrontendExpr>,
-        alts: Vec<FrontendAlt>,
-        default: Option<Box<FrontendExpr>>,
-    },
-    If {
-        cond: Box<FrontendExpr>,
-        then_br: Box<FrontendExpr>,
-        else_br: Box<FrontendExpr>,
-    },
-    App {
-        func: String,
-        args: Vec<FrontendExpr>,
-        is_tail: bool,
-    },
-    BuiltinCall {
-        name: String,
-        args: Vec<FrontendExpr>,
-    },
-    Closure {
-        func: String,
-        captures: Vec<FrontendExpr>,
-    },
-    CallClosure {
-        closure: Box<FrontendExpr>,
-        args: Vec<FrontendExpr>,
-        is_tail: bool,
-    },
-    HostCall {
-        eff: Option<String>,
-        op: String,
-        args: Vec<FrontendExpr>,
-    },
-    Perform {
-        eff: Option<String>,
-        op: String,
-        args: Vec<FrontendExpr>,
-    },
-    Handle {
-        body: Box<FrontendExpr>,
-        handlers: Vec<FrontendHandler>,
-        ret: Option<(String, Box<FrontendExpr>)>,
-    },
-    Resume(Box<FrontendExpr>),
-    Assume {
-        pred: ConstraintPred,
-        body: Box<FrontendExpr>,
-    },
-    While {
-        cond: Box<FrontendExpr>,
-        body: Box<FrontendExpr>,
-    },
-    Throw(Box<FrontendExpr>),
-    TryCatch {
-        body: Box<FrontendExpr>,
-        catch_var: String,
-        handler: Box<FrontendExpr>,
-    },
-    RecordMake {
-        fields: Vec<(String, FrontendExpr)>,
-    },
-    RecordGet {
-        record: Box<FrontendExpr>,
-        label: String,
-    },
-    RecordSet {
-        record: Box<FrontendExpr>,
-        label: String,
-        value: Box<FrontendExpr>,
-    },
+crate::define_expr_node! {
+    /// Frontend expression AST sharing the 33-variant body of [`crate::define_expr_node!`]
+    /// while preserving `.mcor` v1/v2 wire compatibility (`f64` floats, `Option<Purity>`).
+    #[derive(Debug, Clone)]
+    pub enum FrontendExpr {
+        id: String,
+        float: f64,
+        let_purity: Option<Purity>,
+        rec_binding: FrontendRecBinding,
+        alt: FrontendAlt,
+        handler: FrontendHandler,
+    }
 }
 
 impl PartialEq for FrontendExpr {
@@ -3655,6 +3544,11 @@ impl<'a> BinaryCursor<'a> {
     }
 
     fn read_u32(&mut self) -> Result<u32, String> {
+        let start = self.pos;
+        if let Some(v) = crate::sym::read_uleb128_u32_slice(self.bytes, &mut self.pos) {
+            return Ok(v);
+        }
+        self.pos = start;
         let v = self.read_uleb128()?;
         u32::try_from(v).map_err(|_| format!("integer {v} exceeds u32 range"))
     }
