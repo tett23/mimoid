@@ -510,9 +510,9 @@ fn adr0106_i4_closed_monomorphic_ctor_elides_boxing_and_ptr_mask() {
         layout.get(&11),
         Some(&vec![
             ClosedCtorFieldKind::RawScalar,
-            ClosedCtorFieldKind::Uniform,
+            ClosedCtorFieldKind::Exact(ValType::HeapPtr),
         ]),
-        "ICons(Int, IList) should have RawScalar head and Uniform tail"
+        "ICons(Int, IList) should have RawScalar head and Exact(HeapPtr) tail"
     );
 
     let rev_inc = ssa
@@ -650,13 +650,15 @@ fn adr0106_i5_escaping_or_mixed_ctor_keeps_uniform_boxing() {
     );
     infer_vreg_types(&mut mixed_ssa, &mut stats);
     insert_uniform_boxing(&mut mixed_ssa, &BTreeMap::new(), &mut stats);
-    let has_box_int = mixed_ssa.funcs[0].blocks[0]
-        .insts
-        .iter()
-        .any(|i| matches!(i, SsaInst::BoxInt { .. }));
+    let has_boxed_or_tagged = mixed_ssa.funcs[0].blocks[0].insts.iter().any(|i| {
+        matches!(
+            i,
+            SsaInst::BoxInt { .. } | SsaInst::ConstTaggedInt { .. } | SsaInst::TagImm63 { .. }
+        )
+    });
     assert!(
-        has_box_int,
-        "Mixed constructor must still insert BoxInt for Scalar field"
+        has_boxed_or_tagged,
+        "Mixed constructor must still box/tag Scalar field into uniform representation"
     );
 }
 

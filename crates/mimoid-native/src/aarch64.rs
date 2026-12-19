@@ -44,6 +44,7 @@ enum Cond {
     Cs = 0x2,
     Cc = 0x3,
     Mi = 0x4,
+    Vs = 0x6,
     Hi = 0x8,
     Ls = 0x9,
     Ge = 0xA,
@@ -66,6 +67,7 @@ enum BranchPatch {
     B26,
     BCond19,
     Cbz19,
+    Tbnz14,
     Adr21,
 }
 
@@ -107,6 +109,9 @@ impl ArmAsm {
                 }
                 BranchPatch::BCond19 | BranchPatch::Cbz19 => {
                     insn = (insn & 0xFF00_001F) | (((diff_words as u32) & 0x7_FFFF) << 5);
+                }
+                BranchPatch::Tbnz14 => {
+                    insn = (insn & 0xFFF8_001F) | (((diff_words as u32) & 0x3FFF) << 5);
                 }
                 BranchPatch::Adr21 => {
                     let diff = (target as isize - *off as isize) as i32;
@@ -628,6 +633,17 @@ impl ArmAsm {
         let off = self.pos();
         self.emit(0xB500_0000 | u32::from(rt));
         self.fixups.push((off, label, BranchPatch::Cbz19));
+    }
+
+    /// `ADDS WZR, Wn, #1` — sets `V=1` if and only if `Wn == i32::MAX`.
+    fn cmn_w_imm1_overflow(&mut self, rn: u8) {
+        self.emit(0x3100_041F | (u32::from(rn) << 5));
+    }
+
+    fn tbnz_bit0_label(&mut self, rt: u8, label: usize) {
+        let off = self.pos();
+        self.emit(0x3700_0000 | u32::from(rt));
+        self.fixups.push((off, label, BranchPatch::Tbnz14));
     }
 
     fn bl_sym(&mut self, sym: &str) {
@@ -5245,6 +5261,7 @@ fn invert_cond(c: Cond) -> Cond {
         Cond::Gt => Cond::Le,
         Cond::Le => Cond::Gt,
         Cond::Mi => unreachable!("float Mi is not fused"),
+        Cond::Vs => unreachable!("overflow Vs is not fused"),
     }
 }
 
@@ -5261,6 +5278,7 @@ fn swap_cmp_cond(c: Cond) -> Cond {
         Cond::Hi => Cond::Cc,
         Cond::Cs => Cond::Ls,
         Cond::Mi => unreachable!("float Mi is not swapped"),
+        Cond::Vs => unreachable!("overflow Vs is not swapped"),
     }
 }
 
@@ -6060,29 +6078,85 @@ where
             store_loc(asm, loc_of(*dst), 0, slot_off);
         }
         SsaInst::Dup { src } => {
-            if func
-                .vreg_types
-                .get(*src)
-                .is_none_or(|t| t.may_be_heap_ptr())
-            {
-                let rs = load_loc(asm, loc_of(*src), 0, slot_off);
-                if rs != 0 {
-                    asm.mov_reg(0, rs);
+            let src_ty = func.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                if env.opts.concurrency == ConcurrencyMode::MultiThread {
+                    let rs = load_loc(asm, loc_of(*src), 0, slot_off);
+                    if rs != 0 {
+                        asm.mov_reg(0, rs);
+                    }
+                    asm.bl_sym("__mimoid_dup");
+                } else {
+                    let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+                    let done = asm.new_label();
+                    let known_heap_ptr = matches!(
+                        src_ty,
+                        Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                    );
+                    if known_heap_ptr {
+                        asm.cbz_label(rs, done);
+                    } else {
+                        asm.tbnz_bit0_label(rs, done);
+                        asm.cmp_imm12(rs, 0xFFF);
+                        asm.b_cond_label(Cond::Le, done);
+                        asm.mov_imm64(T1, 7);
+                        asm.and_reg(T2, rs, T1);
+                        asm.cbnz_label(T2, done);
+                    }
+                    asm.ldrsw_base(T1, rs, 0);
+                    asm.cmp_imm12(T1, 0);
+                    asm.b_cond_label(Cond::Le, done);
+                    asm.cmn_w_imm1_overflow(T1);
+                    asm.b_cond_label(Cond::Vs, done);
+                    asm.add_imm12(T1, T1, 1);
+                    asm.strw_base(T1, rs, 0);
+                    asm.bind(done);
                 }
-                asm.bl_sym("__mimoid_dup");
             }
         }
         SsaInst::Drop { src } => {
-            if func
-                .vreg_types
-                .get(*src)
-                .is_none_or(|t| t.may_be_heap_ptr())
-            {
-                let rs = load_loc(asm, loc_of(*src), 0, slot_off);
-                if rs != 0 {
-                    asm.mov_reg(0, rs);
+            let src_ty = func.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                if env.opts.concurrency == ConcurrencyMode::MultiThread {
+                    let rs = load_loc(asm, loc_of(*src), 0, slot_off);
+                    if rs != 0 {
+                        asm.mov_reg(0, rs);
+                    }
+                    asm.bl_sym("__mimoid_drop");
+                } else {
+                    let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+                    let do_free = asm.new_label();
+                    let done = asm.new_label();
+                    let known_heap_ptr = matches!(
+                        src_ty,
+                        Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                    );
+                    if known_heap_ptr {
+                        asm.cbz_label(rs, done);
+                    } else {
+                        asm.tbnz_bit0_label(rs, done);
+                        asm.cmp_imm12(rs, 0xFFF);
+                        asm.b_cond_label(Cond::Le, done);
+                        asm.mov_imm64(T1, 7);
+                        asm.and_reg(T2, rs, T1);
+                        asm.cbnz_label(T2, done);
+                    }
+                    asm.ldrsw_base(T1, rs, 0);
+                    asm.cmp_imm12(T1, 1);
+                    asm.b_cond_label(Cond::Eq, do_free);
+                    asm.b_cond_label(Cond::Lt, done);
+                    asm.cmn_w_imm1_overflow(T1);
+                    asm.b_cond_label(Cond::Vs, done);
+                    asm.sub_imm12(T1, T1, 1);
+                    asm.strw_base(T1, rs, 0);
+                    asm.b_label(done);
+                    asm.bind(do_free);
+                    if rs != 0 {
+                        asm.mov_reg(0, rs);
+                    }
+                    asm.bl_sym("__mimoid_drop");
+                    asm.bind(done);
                 }
-                asm.bl_sym("__mimoid_drop");
             }
         }
         SsaInst::LoadTag { dst, src } => {
@@ -6638,6 +6712,28 @@ where
                     }
                 }
             }
+        }
+        SsaInst::ConstTaggedInt { dst, raw_bits } => {
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.mov_imm64(rd, *raw_bits as u64);
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::TagImm63 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.lsl_imm(T1, rs, 1);
+            asm.mov_imm64(T2, 1);
+            asm.orr_reg(rd, T1, T2);
+            store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::UntagImm63 { dst, src } => {
+            let rs = load_loc(asm, loc_of(*src), T0, slot_off);
+            let dl = loc_of(*dst);
+            let rd = dst_loc_reg(dl, T0);
+            asm.asr_imm(rd, rs, 1);
+            store_loc(asm, dl, rd, slot_off);
         }
         SsaInst::BoxInt { dst, src } => {
             let rs = load_loc(asm, loc_of(*src), T0, slot_off);
