@@ -19,15 +19,21 @@ module Data.Map.Internal
   , delete
   , union
   , map
+  , mapWithKey
+  , filter
   , elems
   , keys
+  , keysSet
   , toList
   , toAscList
   , fromList
+  , fromListWith
+  , fromSet
   ) where
 
-import Prelude hiding (lookup, map, null)
+import Prelude hiding (filter, lookup, map, null)
 import qualified Prelude as P
+import qualified Data.Set.Internal as S
 
 infixl 9 !
 
@@ -126,9 +132,44 @@ keys m = P.map fst (toAscList m)
 fromList :: Ord k => [(k, a)] -> Map k a
 fromList = P.foldl (\m (k, v) -> insert k v m) empty
 
+fromListWith :: Ord k => (a -> a -> a) -> [(k, a)] -> Map k a
+fromListWith f xs = go empty xs
+  where
+    go m [] = m
+    go m ((k, v):rest) =
+      let m' = insertWith f k v m
+      in prim'seq m' (go m' rest)
+
+fromSet :: (k -> a) -> S.Set k -> Map k a
+fromSet _ S.Tip = Tip
+fromSet f (S.Bin n k l r) =
+  let v = f k
+      l' = fromSet f l
+      r' = fromSet f r
+  in prim'seq v (prim'seq l' (prim'seq r' (Bin n k v l' r')))
+
+keysSet :: Map k a -> S.Set k
+keysSet Tip = S.Tip
+keysSet (Bin n k _ l r) = S.Bin n k (keysSet l) (keysSet r)
+
+filter :: (a -> Bool) -> Map k a -> Map k a
+filter _ Tip = Tip
+filter p (Bin _ k x l r) =
+  let l' = filter p l
+      r' = filter p r
+  in if p x then link k x l' r' else link2 l' r'
+
 map :: (a -> b) -> Map k a -> Map k b
 map _ Tip = Tip
-map f (Bin n k x l r) = Bin n k (f x) (map f l) (map f r)
+map f (Bin n k x l r) =
+  let v = f x
+  in prim'seq v (Bin n k v (map f l) (map f r))
+
+mapWithKey :: (k -> a -> b) -> Map k a -> Map k b
+mapWithKey _ Tip = Tip
+mapWithKey f (Bin n k x l r) =
+  let v = f k x
+  in prim'seq v (Bin n k v (mapWithKey f l) (mapWithKey f r))
 
 instance (Eq k, Eq a) => Eq (Map k a) where
   a == b = size a == size b && toAscList a == toAscList b
@@ -145,6 +186,30 @@ glue l r =
   if size l > size r
     then case maxView l of (k, x, l') -> balance k x l' r
     else case minView r of (k, x, r') -> balance k x l r'
+
+insertMin :: k -> a -> Map k a -> Map k a
+insertMin k x Tip = Bin 1 k x Tip Tip
+insertMin k x (Bin _ ky y l r) = balance ky y (insertMin k x l) r
+
+insertMax :: k -> a -> Map k a -> Map k a
+insertMax k x Tip = Bin 1 k x Tip Tip
+insertMax k x (Bin _ ky y l r) = balance ky y l (insertMax k x r)
+
+link :: k -> a -> Map k a -> Map k a -> Map k a
+link k x Tip r = insertMin k x r
+link k x l Tip = insertMax k x l
+link k x l@(Bin sl kl xl ll lr) r@(Bin sr kr xr rl rr)
+  | 3 * sl < sr = balance kr xr (link k x l rl) rr
+  | 3 * sr < sl = balance kl xl ll (link k x lr r)
+  | otherwise = bin k x l r
+
+link2 :: Map k a -> Map k a -> Map k a
+link2 Tip r = r
+link2 l Tip = l
+link2 l@(Bin sl kl xl ll lr) r@(Bin sr kr xr rl rr)
+  | 3 * sl < sr = balance kr xr (link2 l rl) rr
+  | 3 * sr < sl = balance kl xl ll (link2 lr r)
+  | otherwise = glue l r
 
 minView :: Map k a -> (k, a, Map k a)
 minView (Bin _ k x Tip r) = (k, x, r)

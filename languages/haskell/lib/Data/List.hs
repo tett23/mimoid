@@ -20,6 +20,8 @@ module Data.List
   , takeWhile
   , dropWhile
   , unzip
+  , inits
+  , mapAccumL
   ) where
 
 import Prelude
@@ -101,3 +103,14 @@ unfoldr :: (b -> Maybe (a, b)) -> b -> [a]
 unfoldr f b = case f b of
   Just (a, b') -> a : unfoldr f b'
   Nothing -> []
+
+inits :: [a] -> [[a]]
+inits [] = [[]]
+inits (x:xs) = [] : map (x :) (inits xs)
+
+mapAccumL :: (s -> a -> (s, b)) -> s -> [a] -> (s, [b])
+mapAccumL _ s [] = (s, [])
+mapAccumL f s (x:xs) =
+  let (s', y) = f s x
+      (s'', ys) = mapAccumL f s' xs
+  in (s'', y : ys)
