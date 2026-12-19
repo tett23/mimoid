@@ -2,6 +2,7 @@ use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
 use mimoid::native::NativeOsKind;
+#[cfg(target_arch = "aarch64")]
 use mimoid::native::aarch64::emit_aarch64_program;
 use mimoid::native::x86_64::emit_x86_64_program;
 use mimoid::wasm::emit_wasm;
