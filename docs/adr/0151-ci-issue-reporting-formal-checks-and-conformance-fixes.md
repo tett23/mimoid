@@ -1,6 +1,6 @@
 # ADR 0151: CI 失敗および予算違反の Issue 起票接続、形式検証の自動化、および適合性監査指摘の是正
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
