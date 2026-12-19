@@ -259,11 +259,13 @@ jobs:
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/7b924e0" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
           elif [ "${{ matrix.lang }}" = "koka" ]; then
-            # Run e2e.rs in koka-e2e to stay within the 300s CI budget on macOS/Linux.
+            # Run heavy test targets (adr0065, adr0115, e2e) in koka-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/koka/tests/*.rs; do
               name=$(basename "$f" .rs)
-              [ "$name" = "e2e" ] && continue
+              case "$name" in
+                adr0065|adr0115|e2e) continue ;;
+              esac
               args+=(--test "$name")
             done
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/7b924e0" CARGO_INCREMENTAL=0 \
@@ -418,6 +420,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
+        target: [adr0065, adr0115, e2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -450,11 +453,11 @@ jobs:
       - name: Fetch Koka stdlib
         if: steps.cache-koka-lib.outputs.cache-hit != 'true'
         run: sh scripts/fetch-lang-libs.sh koka
-      - name: Run Koka e2e tests
+      - name: Run Koka test target
         shell: bash
         run: |
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/7b924e0" CARGO_INCREMENTAL=0 \
-            cargo +stable test --manifest-path "languages/koka/Cargo.toml" --test e2e
+            cargo +stable test --manifest-path "languages/koka/Cargo.toml" --test "${{ matrix.target }}"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
