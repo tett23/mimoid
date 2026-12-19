@@ -18,7 +18,7 @@ pub fn compact_cfg(program: &mut SsaProgram) {
     }
 }
 
-fn compact_func(func: &mut SsaFunc) {
+pub(crate) fn compact_func(func: &mut SsaFunc) {
     if func.blocks.len() < 2 {
         return;
     }

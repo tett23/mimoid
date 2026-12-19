@@ -572,36 +572,36 @@ fn adr0044_i2_i3_modes_and_abi() {
         },
     });
 
-    // These goldens come from the iterative DCE in 85d2d9f.
+    // These goldens reflect ADR 0147 conservative `may_throw = true` on `HostCall` (no `CoreHostEffect.may_throw` yet).
     // The module hash also covers the host imports and their signatures.
     for (label, optimize, metering, size, hash) in [
         (
             "opt",
             true,
             MeteringMode::Disabled,
-            7622,
-            "4a61900b8f9b971f1a60f42fbada9b60249d15c3c2700f2b64ea4d3a0bc63e3d",
+            8572,
+            "711a701cf683bbbb8f67e22515d451ca4a2439a2e9a42cb4eed3a00b61f1d679",
         ),
         (
             "no-opt",
             false,
             MeteringMode::Disabled,
-            7856,
-            "22a411349d8674f0c7d84fd3d209592744ae7e44920466c8d21f14bef47db598",
+            8695,
+            "11e7e9d58f00a2bb94d812c705396b70c757640d1a6e68d8ae9cbd79045b65ef",
         ),
         (
             "aggregated",
             true,
             MeteringMode::Aggregated,
-            10922,
-            "f72c6ffb124f2808e378198df8d2a00909716543d62cdc3266cd6fdf0743d45c",
+            11782,
+            "224d47c84bf8f8e553bfa1fc011dc050290870878722df2221a302187338af63",
         ),
         (
             "exact",
             true,
             MeteringMode::Exact,
-            10983,
-            "985527d998194f4089fc174e98a916fad5fc9b3f1b9f39d57d774886dd1825e5",
+            11847,
+            "b1a7a8ae8febe923d5f9acebeeb6814f63be7406fb5fd305f73785f70df3e770",
         ),
     ] {
         let options = CompileOptions {

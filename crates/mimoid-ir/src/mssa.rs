@@ -526,22 +526,27 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         existing_fn_names.intern(&f.name);
     }
 
-    let has_exceptions = core.funcs.iter().any(|f| core_expr_has_exceptions(&f.body));
+    let exc_analysis = analyze_exceptions(core);
     let mut lifted_thunks: Vec<LiftedThunk> = Vec::new();
     let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     let mut alloc_ctor_fields: BTreeMap<(String, VReg), Vec<ValType>> = BTreeMap::new();
     for func in &core.funcs {
+        let is_reachable = exc_analysis.is_func_reachable(&func.name);
+        let in_checked_context = exc_analysis.any_reachable_throw && is_reachable;
         let (mut ssa, mut ctor_fields) = measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
             || {
                 lower_func(
                     func,
                     &[],
+                    &[],
                     &core.ctors,
                     &core.host_effects,
                     &env,
-                    has_exceptions,
+                    &exc_analysis,
+                    is_reachable,
+                    in_checked_context,
                     &mut lifted_thunks,
                     &mut thunk_counter,
                     &mut existing_fn_names,
@@ -576,10 +581,13 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
                 lower_func(
                     &lifted.func,
                     &lifted.captures,
+                    &lifted.cap_exc_facts,
                     &core.ctors,
                     &core.host_effects,
                     &env,
-                    has_exceptions,
+                    &exc_analysis,
+                    lifted.parent_is_reachable,
+                    lifted.parent_in_checked_context,
                     &mut lifted_thunks,
                     &mut thunk_counter,
                     &mut existing_fn_names,
@@ -609,6 +617,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
+    cleanup_dead_exc_checks(&mut program);
     measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
         || insert_shared_dups(&mut program),
@@ -669,10 +678,95 @@ fn optimize_ssa_func(
     }
 }
 
+/// Interprocedural `may_throw` and `TryCatch` reachability analysis result (root ADR 0147).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExceptionAnalysis {
+    /// Function name -> whether calling this function may exit with an uncaught exception.
+    pub func_may_throw: BTreeMap<String, bool>,
+    /// Function name -> whether transitively reachable from the `body` of a reachable `TryCatch`.
+    pub reachable_from_try_catch: BTreeSet<String>,
+    /// Function name -> whether reachable from program entry points (`main`, `mimoid_entry`, `is_pub`).
+    pub reachable_from_entry: BTreeSet<String>,
+    /// Whether any reachable function contains a `Throw` or a conservatively throwing host/builtin call.
+    pub any_reachable_throw: bool,
+}
+
+impl ExceptionAnalysis {
+    #[inline]
+    fn is_func_reachable(&self, name: &str) -> bool {
+        self.reachable_from_entry.contains(name) || self.reachable_from_try_catch.contains(name)
+    }
+
+    #[inline]
+    fn func_may_throw(&self, name: &str) -> bool {
+        if !self.any_reachable_throw {
+            return false;
+        }
+        self.func_may_throw.get(name).copied().unwrap_or(true)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LocalExcFact {
+    force_non_throwing: bool,
+    whnf: bool,
+    closure_target: Option<String>,
+}
+
+impl LocalExcFact {
+    const fn unknown() -> Self {
+        Self {
+            force_non_throwing: false,
+            whnf: false,
+            closure_target: None,
+        }
+    }
+
+    const fn whnf() -> Self {
+        Self {
+            force_non_throwing: true,
+            whnf: true,
+            closure_target: None,
+        }
+    }
+
+    fn closure(func: String) -> Self {
+        Self {
+            force_non_throwing: true,
+            whnf: true,
+            closure_target: Some(func),
+        }
+    }
+
+    fn non_throwing_thunk(closure_target: Option<String>) -> Self {
+        let is_closure = closure_target.is_some();
+        Self {
+            force_non_throwing: true,
+            whnf: is_closure,
+            closure_target,
+        }
+    }
+
+    fn merge(&self, other: &Self) -> Self {
+        Self {
+            force_non_throwing: self.force_non_throwing && other.force_non_throwing,
+            whnf: self.whnf && other.whnf,
+            closure_target: if self.closure_target == other.closure_target {
+                self.closure_target.clone()
+            } else {
+                None
+            },
+        }
+    }
+}
+
 #[derive(Clone)]
 struct LiftedThunk {
     func: CoreFunc,
     captures: Vec<(String, ValType)>,
+    cap_exc_facts: Vec<LocalExcFact>,
+    parent_is_reachable: bool,
+    parent_in_checked_context: bool,
 }
 
 struct FuncBuilder<'a> {
@@ -680,10 +774,13 @@ struct FuncBuilder<'a> {
     ctors: &'a BTreeMap<String, CtorInfo>,
     host_effects: &'a [CoreHostEffect],
     fn_env: &'a SsaFuncEnv,
-    has_exceptions: bool,
+    exc_analysis: &'a ExceptionAnalysis,
+    is_reachable_func: bool,
+    in_checked_context: bool,
     catch_stack: Vec<BlockId>,
     next_vreg: usize,
     seed_vreg_types: Vec<Option<ValType>>,
+    vreg_exc_facts: Vec<LocalExcFact>,
     blocks: Vec<SsaBlock>,
     cur_bb: BlockId,
     loop_header: Option<BlockId>,
@@ -702,6 +799,7 @@ impl<'a> FuncBuilder<'a> {
         let r = self.next_vreg;
         self.next_vreg += 1;
         self.seed_vreg_types.push(None);
+        self.vreg_exc_facts.push(LocalExcFact::unknown());
         r
     }
 
@@ -710,6 +808,81 @@ impl<'a> FuncBuilder<'a> {
             self.seed_vreg_types.resize(reg + 1, None);
         }
         self.seed_vreg_types[reg] = Some(ty);
+    }
+
+    fn set_exc_fact(&mut self, reg: VReg, fact: LocalExcFact) {
+        if reg >= self.vreg_exc_facts.len() {
+            self.vreg_exc_facts.resize(reg + 1, LocalExcFact::unknown());
+        }
+        self.vreg_exc_facts[reg] = fact;
+    }
+
+    #[inline]
+    fn exc_fact(&self, reg: VReg) -> &LocalExcFact {
+        static UNKNOWN: LocalExcFact = LocalExcFact::unknown();
+        self.vreg_exc_facts.get(reg).unwrap_or(&UNKNOWN)
+    }
+
+    #[inline]
+    fn exc_should_check_func(&self, func: &str) -> bool {
+        self.in_checked_context && self.exc_analysis.func_may_throw(func)
+    }
+
+    #[inline]
+    fn exc_force_may_throw(&self, src: VReg) -> bool {
+        self.in_checked_context && !self.exc_fact(src).force_non_throwing
+    }
+
+    #[inline]
+    fn exc_call_closure_may_throw(&self, closure: VReg) -> bool {
+        if !self.in_checked_context {
+            return false;
+        }
+        match self.exc_fact(closure).closure_target.as_deref() {
+            Some(target) => self.exc_analysis.func_may_throw(target),
+            None => true,
+        }
+    }
+
+    fn exc_expr_may_throw(&self, expr: &CoreExpr, env: &BTreeMap<String, VReg>) -> bool {
+        if !self.in_checked_context {
+            return false;
+        }
+        let mut locals: BTreeMap<&str, LocalExcFact> = env
+            .iter()
+            .map(|(k, &r)| (k.as_str(), self.exc_fact(r).clone()))
+            .collect();
+        eval_expr_exc_fact(
+            expr,
+            &self.exc_analysis.func_may_throw,
+            &self.fn_env.syms,
+            &self.fn_env.zero_arity,
+            true,
+            &mut locals,
+        )
+        .0
+    }
+
+    fn exc_expr_may_throw_and_fact(
+        &self,
+        expr: &CoreExpr,
+        env: &BTreeMap<String, VReg>,
+    ) -> (bool, LocalExcFact) {
+        if !self.in_checked_context {
+            return (false, LocalExcFact::unknown());
+        }
+        let mut locals: BTreeMap<&str, LocalExcFact> = env
+            .iter()
+            .map(|(k, &r)| (k.as_str(), self.exc_fact(r).clone()))
+            .collect();
+        eval_expr_exc_fact(
+            expr,
+            &self.exc_analysis.func_may_throw,
+            &self.fn_env.syms,
+            &self.fn_env.zero_arity,
+            true,
+            &mut locals,
+        )
     }
 
     fn new_block(&mut self, params: Vec<VReg>) -> BlockId {
@@ -736,10 +909,13 @@ impl<'a> FuncBuilder<'a> {
 fn lower_func(
     func: &CoreFunc,
     thunk_captures: &[(String, ValType)],
+    cap_exc_facts: &[LocalExcFact],
     ctors: &BTreeMap<String, CtorInfo>,
     host_effects: &[CoreHostEffect],
     fn_env: &SsaFuncEnv,
-    has_exceptions: bool,
+    exc_analysis: &ExceptionAnalysis,
+    is_reachable_func: bool,
+    in_checked_context: bool,
     lifted_thunks: &mut Vec<LiftedThunk>,
     thunk_counter: &mut usize,
     existing_fn_names: &mut SymTable,
@@ -751,10 +927,13 @@ fn lower_func(
         ctors,
         host_effects,
         fn_env,
-        has_exceptions,
+        exc_analysis,
+        is_reachable_func,
+        in_checked_context,
         catch_stack: Vec::new(),
         next_vreg: 0,
         seed_vreg_types: Vec::new(),
+        vreg_exc_facts: Vec::new(),
         blocks: Vec::new(),
         cur_bb: 0,
         loop_header: None,
@@ -790,6 +969,9 @@ fn lower_func(
         for (i, (cname, cty)) in thunk_captures.iter().enumerate() {
             let cr = builder.fresh_vreg();
             builder.set_seed_type(cr, *cty);
+            if let Some(fact) = cap_exc_facts.get(i) {
+                builder.set_exc_fact(cr, fact.clone());
+            }
             builder.emit(SsaInst::LoadField {
                 dst: cr,
                 src: self_reg,
@@ -911,24 +1093,1205 @@ fn is_vreg_reused(blocks: &[SsaBlock], reg: VReg) -> bool {
     false
 }
 
-fn core_expr_has_exceptions(expr: &CoreExpr) -> bool {
+/// Computes interprocedural `may_throw` and `TryCatch` reachability for a `CoreProgram` (root ADR 0147).
+#[must_use]
+pub fn analyze_exceptions(core: &CoreProgram) -> ExceptionAnalysis {
+    if core.funcs.is_empty() {
+        return ExceptionAnalysis::default();
+    }
+
+    let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut syms = SymTable::with_capacity(core.funcs.len());
+    let mut zero_arity = BitSet::with_bits(core.funcs.len());
+    for (idx, f) in core.funcs.iter().enumerate() {
+        name_to_idx.insert(f.name.as_str(), idx);
+        let id = syms.intern(&f.name);
+        if f.params.is_empty() {
+            zero_arity.insert(id.as_usize());
+        }
+    }
+
+    // 1. Entry roots (main / mimoid_entry / is_pub); if none exist, conservatively treat all funcs as roots.
+    let mut reachable_entry = vec![false; core.funcs.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (idx, f) in core.funcs.iter().enumerate() {
+        if f.is_pub || f.name == "main" || f.name == "mimoid_entry" {
+            reachable_entry[idx] = true;
+            queue.push_back(idx);
+        }
+    }
+    if queue.is_empty() {
+        for (idx, flag) in reachable_entry.iter_mut().enumerate() {
+            *flag = true;
+            queue.push_back(idx);
+        }
+    }
+
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); core.funcs.len()];
+    let mut seen_entry = vec![false; core.funcs.len()];
+    for &idx in &queue {
+        seen_entry[idx] = true;
+    }
+    while let Some(idx) = queue.pop_front() {
+        let mut locals = BTreeSet::new();
+        for p in &core.funcs[idx].params {
+            locals.insert(p.as_str());
+        }
+        let mut refs = BTreeSet::new();
+        collect_func_refs_for_exc(&core.funcs[idx].body, &name_to_idx, &mut locals, &mut refs);
+        for target in refs {
+            adj[idx].push(target);
+            if !seen_entry[target] {
+                seen_entry[target] = true;
+                reachable_entry[target] = true;
+                queue.push_back(target);
+            }
+        }
+    }
+
+    // 2. Check if any reachable function contains a direct throw source (Throw / Perform / BuiltinCall / unknown App).
+    let mut any_reachable_throw = false;
+    for (idx, f) in core.funcs.iter().enumerate() {
+        if !reachable_entry[idx] {
+            continue;
+        }
+        let mut locals = BTreeSet::new();
+        for p in &f.params {
+            locals.insert(p.as_str());
+        }
+        if has_direct_throw_source(&f.body, &name_to_idx, &mut locals) {
+            any_reachable_throw = true;
+            break;
+        }
+    }
+
+    let reachable_from_entry: BTreeSet<String> = core
+        .funcs
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| reachable_entry[*idx])
+        .map(|(_, f)| f.name.clone())
+        .collect();
+
+    if !any_reachable_throw {
+        let func_may_throw = core.funcs.iter().map(|f| (f.name.clone(), false)).collect();
+        return ExceptionAnalysis {
+            func_may_throw,
+            reachable_from_try_catch: BTreeSet::new(),
+            reachable_from_entry,
+            any_reachable_throw: false,
+        };
+    }
+
+    // 3. Least fixed-point for func_may_throw (starting from false for every defined function).
+    // Build reverse adjacency so worklist only re-evaluates callers whose callee flipped to true.
+    let mut rev_adj: Vec<Vec<usize>> = vec![Vec::new(); core.funcs.len()];
+    for (caller, callees) in adj.iter().enumerate() {
+        for &callee in callees {
+            rev_adj[callee].push(caller);
+        }
+    }
+
+    let mut func_may_throw: BTreeMap<String, bool> =
+        core.funcs.iter().map(|f| (f.name.clone(), false)).collect();
+    let mut in_work = vec![false; core.funcs.len()];
+    let mut work = std::collections::VecDeque::new();
+    for (idx, &is_reach) in reachable_entry.iter().enumerate() {
+        if is_reach {
+            in_work[idx] = true;
+            work.push_back(idx);
+        }
+    }
+    while let Some(idx) = work.pop_front() {
+        in_work[idx] = false;
+        let f = &core.funcs[idx];
+        let mut locals: BTreeMap<&str, LocalExcFact> = f
+            .params
+            .iter()
+            .map(|p| (p.as_str(), LocalExcFact::unknown()))
+            .collect();
+        let (may_throw, _) = eval_expr_exc_fact(
+            &f.body,
+            &func_may_throw,
+            &syms,
+            &zero_arity,
+            true,
+            &mut locals,
+        );
+        if may_throw && !func_may_throw.get(&f.name).copied().unwrap_or(false) {
+            func_may_throw.insert(f.name.clone(), true);
+            for &caller in &rev_adj[idx] {
+                if reachable_entry[caller] && !in_work[caller] {
+                    in_work[caller] = true;
+                    work.push_back(caller);
+                }
+            }
+        }
+    }
+
+    // 4. Compute reachable_from_try_catch (seeded only from non-pruned TryCatch bodies in reachable funcs).
+    let mut catch_reach = vec![false; core.funcs.len()];
+    let mut catch_queue = std::collections::VecDeque::new();
+    for (idx, f) in core.funcs.iter().enumerate() {
+        if !reachable_entry[idx] {
+            continue;
+        }
+        let mut locals: BTreeMap<&str, LocalExcFact> = f
+            .params
+            .iter()
+            .map(|p| (p.as_str(), LocalExcFact::unknown()))
+            .collect();
+        let mut seeds = BTreeSet::new();
+        collect_try_catch_seeds(
+            &f.body,
+            &name_to_idx,
+            &func_may_throw,
+            &syms,
+            &zero_arity,
+            &mut locals,
+            &mut seeds,
+        );
+        for target in seeds {
+            if !catch_reach[target] {
+                catch_reach[target] = true;
+                catch_queue.push_back(target);
+            }
+        }
+    }
+    while let Some(idx) = catch_queue.pop_front() {
+        for &target in &adj[idx] {
+            if !catch_reach[target] {
+                catch_reach[target] = true;
+                catch_queue.push_back(target);
+            }
+        }
+    }
+    let reachable_from_try_catch: BTreeSet<String> = core
+        .funcs
+        .iter()
+        .enumerate()
+        .filter(|(idx, _)| catch_reach[*idx])
+        .map(|(_, f)| f.name.clone())
+        .collect();
+
+    ExceptionAnalysis {
+        func_may_throw,
+        reachable_from_try_catch,
+        reachable_from_entry,
+        any_reachable_throw: true,
+    }
+}
+
+fn collect_func_refs_for_exc<'a>(
+    expr: &'a CoreExpr,
+    name_to_idx: &BTreeMap<&str, usize>,
+    locals: &mut BTreeSet<&'a str>,
+    refs: &mut BTreeSet<usize>,
+) {
     match expr {
-        CoreExpr::Throw(_) | CoreExpr::TryCatch { .. } => true,
-        CoreExpr::While { cond, body } => {
-            core_expr_has_exceptions(cond) || core_expr_has_exceptions(body)
+        CoreExpr::Var(name) => {
+            if !locals.contains(name.as_str())
+                && let Some(&idx) = name_to_idx.get(name.as_str())
+            {
+                refs.insert(idx);
+            }
         }
-        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            core_expr_has_exceptions(e)
+        CoreExpr::App { func, args, .. } => {
+            if let Some(&idx) = name_to_idx.get(func.as_str()) {
+                refs.insert(idx);
+            }
+            for a in args {
+                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+            }
         }
-        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            core_expr_has_exceptions(value) || core_expr_has_exceptions(body)
+        CoreExpr::Closure { func, captures } => {
+            if let Some(&idx) = name_to_idx.get(func.as_str()) {
+                refs.insert(idx);
+            }
+            for c in captures {
+                collect_func_refs_for_exc(c, name_to_idx, locals, refs);
+            }
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            collect_func_refs_for_exc(value, name_to_idx, locals, refs);
+            let inserted = locals.insert(name.as_str());
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            if inserted {
+                locals.remove(name.as_str());
+            }
         }
         CoreExpr::LetRec { bindings, body } => {
-            bindings.iter().any(|b| core_expr_has_exceptions(&b.value))
-                || core_expr_has_exceptions(body)
+            let mut inserted = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                if locals.insert(b.name.as_str()) {
+                    inserted.push(b.name.as_str());
+                }
+            }
+            for b in bindings {
+                collect_func_refs_for_exc(&b.value, name_to_idx, locals, refs);
+            }
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            for n in inserted {
+                locals.remove(n);
+            }
         }
-        CoreExpr::Join { body, cont, .. } => {
-            core_expr_has_exceptions(body) || core_expr_has_exceptions(cont)
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let mut inserted = Vec::with_capacity(params.len());
+            for p in params {
+                if locals.insert(p.as_str()) {
+                    inserted.push(p.as_str());
+                }
+            }
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            for n in inserted {
+                locals.remove(n);
+            }
+            collect_func_refs_for_exc(cont, name_to_idx, locals, refs);
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Throw(e)
+        | CoreExpr::Assume { body: e, .. } => {
+            collect_func_refs_for_exc(e, name_to_idx, locals, refs);
+        }
+        CoreExpr::While { cond, body } => {
+            collect_func_refs_for_exc(cond, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::Perform { args, .. }
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+            }
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            collect_func_refs_for_exc(closure, name_to_idx, locals, refs);
+            for a in args {
+                collect_func_refs_for_exc(a, name_to_idx, locals, refs);
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            collect_func_refs_for_exc(cond, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(then_br, name_to_idx, locals, refs);
+            collect_func_refs_for_exc(else_br, name_to_idx, locals, refs);
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_func_refs_for_exc(scrutinee, name_to_idx, locals, refs);
+            for alt in alts {
+                let mut inserted = Vec::with_capacity(alt.bindings.len());
+                for b in &alt.bindings {
+                    if locals.insert(b.as_str()) {
+                        inserted.push(b.as_str());
+                    }
+                }
+                collect_func_refs_for_exc(&alt.body, name_to_idx, locals, refs);
+                for n in inserted {
+                    locals.remove(n);
+                }
+            }
+            if let Some(d) = default {
+                collect_func_refs_for_exc(d, name_to_idx, locals, refs);
+            }
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            let inserted = locals.insert(catch_var.as_str());
+            collect_func_refs_for_exc(handler, name_to_idx, locals, refs);
+            if inserted {
+                locals.remove(catch_var.as_str());
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            collect_func_refs_for_exc(body, name_to_idx, locals, refs);
+            for h in handlers {
+                let mut inserted = Vec::with_capacity(h.params.len());
+                for p in &h.params {
+                    if locals.insert(p.as_str()) {
+                        inserted.push(p.as_str());
+                    }
+                }
+                collect_func_refs_for_exc(&h.body, name_to_idx, locals, refs);
+                for n in inserted {
+                    locals.remove(n);
+                }
+            }
+            if let Some((rname, rbody)) = ret {
+                let inserted = locals.insert(rname.as_str());
+                collect_func_refs_for_exc(rbody, name_to_idx, locals, refs);
+                if inserted {
+                    locals.remove(rname.as_str());
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn has_direct_throw_source<'a>(
+    expr: &'a CoreExpr,
+    name_to_idx: &BTreeMap<&str, usize>,
+    locals: &mut BTreeSet<&'a str>,
+) -> bool {
+    match expr {
+        CoreExpr::Throw(_) | CoreExpr::Perform { .. } | CoreExpr::BuiltinCall { .. } => true,
+        CoreExpr::App { func, args, .. } => {
+            !name_to_idx.contains_key(func.as_str())
+                || args
+                    .iter()
+                    .any(|a| has_direct_throw_source(a, name_to_idx, locals))
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        }
+        | CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            if has_direct_throw_source(value, name_to_idx, locals) {
+                return true;
+            }
+            let inserted = locals.insert(name.as_str());
+            let res = has_direct_throw_source(body, name_to_idx, locals);
+            if inserted {
+                locals.remove(name.as_str());
+            }
+            res
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut inserted = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                if locals.insert(b.name.as_str()) {
+                    inserted.push(b.name.as_str());
+                }
+            }
+            let res = bindings
+                .iter()
+                .any(|b| has_direct_throw_source(&b.value, name_to_idx, locals))
+                || has_direct_throw_source(body, name_to_idx, locals);
+            for n in inserted {
+                locals.remove(n);
+            }
+            res
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let mut inserted = Vec::with_capacity(params.len());
+            for p in params {
+                if locals.insert(p.as_str()) {
+                    inserted.push(p.as_str());
+                }
+            }
+            let b_res = has_direct_throw_source(body, name_to_idx, locals);
+            for n in inserted {
+                locals.remove(n);
+            }
+            b_res || has_direct_throw_source(cont, name_to_idx, locals)
+        }
+        CoreExpr::While { cond, body } => {
+            has_direct_throw_source(cond, name_to_idx, locals)
+                || has_direct_throw_source(body, name_to_idx, locals)
+        }
+        CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
+            has_direct_throw_source(e, name_to_idx, locals)
+        }
+        CoreExpr::Prim { args, .. }
+        | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::Jump { args, .. } => args
+            .iter()
+            .any(|a| has_direct_throw_source(a, name_to_idx, locals)),
+        CoreExpr::CallClosure { closure, args, .. } => {
+            has_direct_throw_source(closure, name_to_idx, locals)
+                || args
+                    .iter()
+                    .any(|a| has_direct_throw_source(a, name_to_idx, locals))
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            has_direct_throw_source(cond, name_to_idx, locals)
+                || has_direct_throw_source(then_br, name_to_idx, locals)
+                || has_direct_throw_source(else_br, name_to_idx, locals)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            if has_direct_throw_source(scrutinee, name_to_idx, locals) {
+                return true;
+            }
+            for alt in alts {
+                let mut inserted = Vec::with_capacity(alt.bindings.len());
+                for b in &alt.bindings {
+                    if locals.insert(b.as_str()) {
+                        inserted.push(b.as_str());
+                    }
+                }
+                let res = has_direct_throw_source(&alt.body, name_to_idx, locals);
+                for n in inserted {
+                    locals.remove(n);
+                }
+                if res {
+                    return true;
+                }
+            }
+            default
+                .as_deref()
+                .is_some_and(|d| has_direct_throw_source(d, name_to_idx, locals))
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            if has_direct_throw_source(body, name_to_idx, locals) {
+                return true;
+            }
+            let inserted = locals.insert(catch_var.as_str());
+            let res = has_direct_throw_source(handler, name_to_idx, locals);
+            if inserted {
+                locals.remove(catch_var.as_str());
+            }
+            res
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            if has_direct_throw_source(body, name_to_idx, locals) {
+                return true;
+            }
+            for h in handlers {
+                let mut inserted = Vec::with_capacity(h.params.len());
+                for p in &h.params {
+                    if locals.insert(p.as_str()) {
+                        inserted.push(p.as_str());
+                    }
+                }
+                let res = has_direct_throw_source(&h.body, name_to_idx, locals);
+                for n in inserted {
+                    locals.remove(n);
+                }
+                if res {
+                    return true;
+                }
+            }
+            if let Some((rname, rbody)) = ret {
+                let inserted = locals.insert(rname.as_str());
+                let res = has_direct_throw_source(rbody, name_to_idx, locals);
+                if inserted {
+                    locals.remove(rname.as_str());
+                }
+                if res {
+                    return true;
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn eval_expr_exc_fact<'a>(
+    expr: &'a CoreExpr,
+    func_may_throw: &BTreeMap<String, bool>,
+    syms: &SymTable,
+    zero_arity: &BitSet,
+    any_reachable_throw: bool,
+    locals: &mut BTreeMap<&'a str, LocalExcFact>,
+) -> (bool, LocalExcFact) {
+    if !any_reachable_throw {
+        return (false, LocalExcFact::unknown());
+    }
+    match expr {
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => (false, LocalExcFact::whnf()),
+        CoreExpr::Var(name) => {
+            if let Some(fact) = locals.get(name.as_str()) {
+                (false, fact.clone())
+            } else if let Some(id) = syms.get(name) {
+                if zero_arity.contains(id.as_usize()) {
+                    let throws = func_may_throw.get(name).copied().unwrap_or(true);
+                    (throws, LocalExcFact::unknown())
+                } else {
+                    (false, LocalExcFact::closure(name.clone()))
+                }
+            } else {
+                (true, LocalExcFact::unknown())
+            }
+        }
+        CoreExpr::Throw(inner) => {
+            let _ = eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
+            (true, LocalExcFact::unknown())
+        }
+        CoreExpr::Perform { args, .. } | CoreExpr::BuiltinCall { args, .. } => {
+            for a in args {
+                let _ = eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals);
+            }
+            (true, LocalExcFact::unknown())
+        }
+        CoreExpr::App { func, args, .. } => {
+            let mut throws = func_may_throw.get(func).copied().unwrap_or(true);
+            for a in args {
+                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+            }
+            (throws, LocalExcFact::unknown())
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            let (mut throws, c_fact) =
+                eval_expr_exc_fact(closure, func_may_throw, syms, zero_arity, true, locals);
+            throws |= match c_fact.closure_target.as_deref() {
+                Some(target) => func_may_throw.get(target).copied().unwrap_or(true),
+                None => true,
+            };
+            for a in args {
+                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+            }
+            (throws, LocalExcFact::unknown())
+        }
+        CoreExpr::Force(inner) => {
+            let (inner_throws, fact) =
+                eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
+            let throws = inner_throws || !fact.force_non_throwing;
+            let res_fact = if let Some(target) = fact.closure_target {
+                LocalExcFact::closure(target)
+            } else if fact.whnf {
+                LocalExcFact::whnf()
+            } else {
+                LocalExcFact::unknown()
+            };
+            (throws, res_fact)
+        }
+        CoreExpr::Prim { args, .. } | CoreExpr::MakeCon { fields: args, .. } => {
+            let mut throws = false;
+            for a in args {
+                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+            }
+            (throws, LocalExcFact::whnf())
+        }
+        CoreExpr::Closure { func, captures } => {
+            let mut throws = false;
+            for c in captures {
+                throws |= eval_expr_exc_fact(c, func_may_throw, syms, zero_arity, true, locals).0;
+            }
+            (throws, LocalExcFact::closure(func.clone()))
+        }
+        CoreExpr::Assume { body, .. } => {
+            eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals)
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        } => {
+            let (v_throws, v_fact) =
+                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let prev = locals.insert(name.as_str(), v_fact);
+            let (b_throws, b_fact) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            match prev {
+                Some(old) => {
+                    locals.insert(name.as_str(), old);
+                }
+                None => {
+                    locals.remove(name.as_str());
+                }
+            }
+            (v_throws || b_throws, b_fact)
+        }
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            let (v_throws, v_fact) =
+                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let thunk_fact = if !v_throws {
+                LocalExcFact::non_throwing_thunk(v_fact.closure_target)
+            } else {
+                LocalExcFact::unknown()
+            };
+            let prev = locals.insert(name.as_str(), thunk_fact);
+            let (b_throws, b_fact) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            match prev {
+                Some(old) => {
+                    locals.insert(name.as_str(), old);
+                }
+                None => {
+                    locals.remove(name.as_str());
+                }
+            }
+            (b_throws, b_fact)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut prevs = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                let init = match &b.value {
+                    CoreExpr::Closure { func, .. } => LocalExcFact::closure(func.clone()),
+                    CoreExpr::MakeCon { .. } => LocalExcFact::whnf(),
+                    _ => LocalExcFact::unknown(),
+                };
+                prevs.push((b.name.as_str(), locals.insert(b.name.as_str(), init)));
+            }
+            let (b_throws, b_fact) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            // Any MakeCon/Closure initializer itself evaluates its fields/captures eagerly at allocation time.
+            let mut init_throws = false;
+            for b in bindings {
+                match &b.value {
+                    CoreExpr::MakeCon { fields, .. } => {
+                        for f in fields {
+                            init_throws |= eval_expr_exc_fact(
+                                f,
+                                func_may_throw,
+                                syms,
+                                zero_arity,
+                                true,
+                                locals,
+                            )
+                            .0;
+                        }
+                    }
+                    CoreExpr::Closure { captures, .. } => {
+                        for c in captures {
+                            init_throws |= eval_expr_exc_fact(
+                                c,
+                                func_may_throw,
+                                syms,
+                                zero_arity,
+                                true,
+                                locals,
+                            )
+                            .0;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            for (name, prev) in prevs.into_iter().rev() {
+                match prev {
+                    Some(old) => {
+                        locals.insert(name, old);
+                    }
+                    None => {
+                        locals.remove(name);
+                    }
+                }
+            }
+            (init_throws || b_throws, b_fact)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let c_throws =
+                eval_expr_exc_fact(cond, func_may_throw, syms, zero_arity, true, locals).0;
+            let (t_throws, t_fact) =
+                eval_expr_exc_fact(then_br, func_may_throw, syms, zero_arity, true, locals);
+            let (e_throws, e_fact) =
+                eval_expr_exc_fact(else_br, func_may_throw, syms, zero_arity, true, locals);
+            (c_throws || t_throws || e_throws, t_fact.merge(&e_fact))
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let mut throws =
+                eval_expr_exc_fact(scrutinee, func_may_throw, syms, zero_arity, true, locals).0;
+            let mut merged: Option<LocalExcFact> = None;
+            for alt in alts {
+                let mut prevs = Vec::with_capacity(alt.bindings.len());
+                for b in &alt.bindings {
+                    prevs.push((
+                        b.as_str(),
+                        locals.insert(b.as_str(), LocalExcFact::unknown()),
+                    ));
+                }
+                let (a_throws, a_fact) =
+                    eval_expr_exc_fact(&alt.body, func_may_throw, syms, zero_arity, true, locals);
+                throws |= a_throws;
+                merged = Some(match merged {
+                    Some(m) => m.merge(&a_fact),
+                    None => a_fact,
+                });
+                for (name, prev) in prevs.into_iter().rev() {
+                    match prev {
+                        Some(old) => {
+                            locals.insert(name, old);
+                        }
+                        None => {
+                            locals.remove(name);
+                        }
+                    }
+                }
+            }
+            if let Some(d) = default {
+                let (d_throws, d_fact) =
+                    eval_expr_exc_fact(d, func_may_throw, syms, zero_arity, true, locals);
+                throws |= d_throws;
+                merged = Some(match merged {
+                    Some(m) => m.merge(&d_fact),
+                    None => d_fact,
+                });
+            }
+            (throws, merged.unwrap_or_else(LocalExcFact::whnf))
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let mut prevs = Vec::with_capacity(params.len());
+            for p in params {
+                prevs.push((
+                    p.as_str(),
+                    locals.insert(p.as_str(), LocalExcFact::unknown()),
+                ));
+            }
+            let (b_throws, b_fact) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            for (name, prev) in prevs.into_iter().rev() {
+                match prev {
+                    Some(old) => {
+                        locals.insert(name, old);
+                    }
+                    None => {
+                        locals.remove(name);
+                    }
+                }
+            }
+            let (c_throws, c_fact) =
+                eval_expr_exc_fact(cont, func_may_throw, syms, zero_arity, true, locals);
+            (b_throws || c_throws, b_fact.merge(&c_fact))
+        }
+        CoreExpr::Jump { args, .. } => {
+            let mut throws = false;
+            for a in args {
+                throws |= eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals).0;
+            }
+            (throws, LocalExcFact::unknown())
+        }
+        CoreExpr::While { cond, body } => {
+            let c_throws =
+                eval_expr_exc_fact(cond, func_may_throw, syms, zero_arity, true, locals).0;
+            let b_throws =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals).0;
+            (c_throws || b_throws, LocalExcFact::whnf())
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let (body_throws, body_fact) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            if !body_throws {
+                return (false, body_fact);
+            }
+            let prev = locals.insert(catch_var.as_str(), LocalExcFact::unknown());
+            let (h_throws, h_fact) =
+                eval_expr_exc_fact(handler, func_may_throw, syms, zero_arity, true, locals);
+            match prev {
+                Some(old) => {
+                    locals.insert(catch_var.as_str(), old);
+                }
+                None => {
+                    locals.remove(catch_var.as_str());
+                }
+            }
+            (h_throws, body_fact.merge(&h_fact))
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let mut throws =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals).0;
+            for h in handlers {
+                let mut prevs = Vec::with_capacity(h.params.len());
+                for p in &h.params {
+                    prevs.push((
+                        p.as_str(),
+                        locals.insert(p.as_str(), LocalExcFact::unknown()),
+                    ));
+                }
+                throws |=
+                    eval_expr_exc_fact(&h.body, func_may_throw, syms, zero_arity, true, locals).0;
+                for (name, prev) in prevs.into_iter().rev() {
+                    match prev {
+                        Some(old) => {
+                            locals.insert(name, old);
+                        }
+                        None => {
+                            locals.remove(name);
+                        }
+                    }
+                }
+            }
+            if let Some((rname, rbody)) = ret {
+                let prev = locals.insert(rname.as_str(), LocalExcFact::unknown());
+                throws |=
+                    eval_expr_exc_fact(rbody, func_may_throw, syms, zero_arity, true, locals).0;
+                match prev {
+                    Some(old) => {
+                        locals.insert(rname.as_str(), old);
+                    }
+                    None => {
+                        locals.remove(rname.as_str());
+                    }
+                }
+            }
+            (throws, LocalExcFact::unknown())
+        }
+        CoreExpr::Resume(e) => {
+            let throws = eval_expr_exc_fact(e, func_may_throw, syms, zero_arity, true, locals).0;
+            (throws, LocalExcFact::unknown())
+        }
+        CoreExpr::RecordMake { .. } | CoreExpr::RecordGet { .. } | CoreExpr::RecordSet { .. } => {
+            (false, LocalExcFact::unknown())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_try_catch_seeds<'a>(
+    expr: &'a CoreExpr,
+    name_to_idx: &BTreeMap<&str, usize>,
+    func_may_throw: &BTreeMap<String, bool>,
+    syms: &SymTable,
+    zero_arity: &BitSet,
+    locals: &mut BTreeMap<&'a str, LocalExcFact>,
+    seeds: &mut BTreeSet<usize>,
+) {
+    match expr {
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let (body_throws, _) =
+                eval_expr_exc_fact(body, func_may_throw, syms, zero_arity, true, locals);
+            if body_throws {
+                let mut local_names: BTreeSet<&str> = locals.keys().copied().collect();
+                collect_func_refs_for_exc(body, name_to_idx, &mut local_names, seeds);
+            }
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            let prev = locals.insert(catch_var.as_str(), LocalExcFact::unknown());
+            collect_try_catch_seeds(
+                handler,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            match prev {
+                Some(old) => {
+                    locals.insert(catch_var.as_str(), old);
+                }
+                None => {
+                    locals.remove(catch_var.as_str());
+                }
+            }
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        } => {
+            collect_try_catch_seeds(
+                value,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            let (_, v_fact) =
+                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let prev = locals.insert(name.as_str(), v_fact);
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            match prev {
+                Some(old) => {
+                    locals.insert(name.as_str(), old);
+                }
+                None => {
+                    locals.remove(name.as_str());
+                }
+            }
+        }
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            collect_try_catch_seeds(
+                value,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            let (v_throws, v_fact) =
+                eval_expr_exc_fact(value, func_may_throw, syms, zero_arity, true, locals);
+            let fact = if !v_throws {
+                LocalExcFact::non_throwing_thunk(v_fact.closure_target)
+            } else {
+                LocalExcFact::unknown()
+            };
+            let prev = locals.insert(name.as_str(), fact);
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            match prev {
+                Some(old) => {
+                    locals.insert(name.as_str(), old);
+                }
+                None => {
+                    locals.remove(name.as_str());
+                }
+            }
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            let mut prevs = Vec::with_capacity(bindings.len());
+            for b in bindings {
+                let init = match &b.value {
+                    CoreExpr::Closure { func, .. } => LocalExcFact::closure(func.clone()),
+                    CoreExpr::MakeCon { .. } => LocalExcFact::whnf(),
+                    _ => LocalExcFact::unknown(),
+                };
+                prevs.push((b.name.as_str(), locals.insert(b.name.as_str(), init)));
+            }
+            for b in bindings {
+                collect_try_catch_seeds(
+                    &b.value,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+            }
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            for (name, prev) in prevs.into_iter().rev() {
+                match prev {
+                    Some(old) => {
+                        locals.insert(name, old);
+                    }
+                    None => {
+                        locals.remove(name);
+                    }
+                }
+            }
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            for e in [cond, then_br, else_br] {
+                collect_try_catch_seeds(
+                    e,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+            }
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            collect_try_catch_seeds(
+                scrutinee,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            for alt in alts {
+                let mut prevs = Vec::with_capacity(alt.bindings.len());
+                for b in &alt.bindings {
+                    prevs.push((
+                        b.as_str(),
+                        locals.insert(b.as_str(), LocalExcFact::unknown()),
+                    ));
+                }
+                collect_try_catch_seeds(
+                    &alt.body,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+                for (name, prev) in prevs.into_iter().rev() {
+                    match prev {
+                        Some(old) => {
+                            locals.insert(name, old);
+                        }
+                        None => {
+                            locals.remove(name);
+                        }
+                    }
+                }
+            }
+            if let Some(d) = default {
+                collect_try_catch_seeds(
+                    d,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+            }
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let mut prevs = Vec::with_capacity(params.len());
+            for p in params {
+                prevs.push((
+                    p.as_str(),
+                    locals.insert(p.as_str(), LocalExcFact::unknown()),
+                ));
+            }
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            for (name, prev) in prevs.into_iter().rev() {
+                match prev {
+                    Some(old) => {
+                        locals.insert(name, old);
+                    }
+                    None => {
+                        locals.remove(name);
+                    }
+                }
+            }
+            collect_try_catch_seeds(
+                cont,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+        }
+        CoreExpr::While { cond, body } => {
+            collect_try_catch_seeds(
+                cond,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+        }
+        CoreExpr::Force(e)
+        | CoreExpr::Resume(e)
+        | CoreExpr::Throw(e)
+        | CoreExpr::Assume { body: e, .. } => {
+            collect_try_catch_seeds(
+                e,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
@@ -936,40 +2299,178 @@ fn core_expr_has_exceptions(expr: &CoreExpr) -> bool {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => args.iter().any(core_expr_has_exceptions),
+        | CoreExpr::Jump { args, .. } => {
+            for a in args {
+                collect_try_catch_seeds(
+                    a,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+            }
+        }
         CoreExpr::CallClosure { closure, args, .. } => {
-            core_expr_has_exceptions(closure) || args.iter().any(core_expr_has_exceptions)
-        }
-        CoreExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            core_expr_has_exceptions(cond)
-                || core_expr_has_exceptions(then_br)
-                || core_expr_has_exceptions(else_br)
-        }
-        CoreExpr::Case {
-            scrutinee,
-            alts,
-            default,
-        } => {
-            core_expr_has_exceptions(scrutinee)
-                || alts.iter().any(|a| core_expr_has_exceptions(&a.body))
-                || default.as_deref().is_some_and(core_expr_has_exceptions)
+            collect_try_catch_seeds(
+                closure,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            for a in args {
+                collect_try_catch_seeds(
+                    a,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+            }
         }
         CoreExpr::Handle {
             body,
             handlers,
             ret,
         } => {
-            core_expr_has_exceptions(body)
-                || handlers.iter().any(|h| core_expr_has_exceptions(&h.body))
-                || ret
-                    .as_ref()
-                    .is_some_and(|(_, r)| core_expr_has_exceptions(r))
+            collect_try_catch_seeds(
+                body,
+                name_to_idx,
+                func_may_throw,
+                syms,
+                zero_arity,
+                locals,
+                seeds,
+            );
+            for h in handlers {
+                let mut prevs = Vec::with_capacity(h.params.len());
+                for p in &h.params {
+                    prevs.push((
+                        p.as_str(),
+                        locals.insert(p.as_str(), LocalExcFact::unknown()),
+                    ));
+                }
+                collect_try_catch_seeds(
+                    &h.body,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+                for (name, prev) in prevs.into_iter().rev() {
+                    match prev {
+                        Some(old) => {
+                            locals.insert(name, old);
+                        }
+                        None => {
+                            locals.remove(name);
+                        }
+                    }
+                }
+            }
+            if let Some((rname, rbody)) = ret {
+                let prev = locals.insert(rname.as_str(), LocalExcFact::unknown());
+                collect_try_catch_seeds(
+                    rbody,
+                    name_to_idx,
+                    func_may_throw,
+                    syms,
+                    zero_arity,
+                    locals,
+                    seeds,
+                );
+                match prev {
+                    Some(old) => {
+                        locals.insert(rname.as_str(), old);
+                    }
+                    None => {
+                        locals.remove(rname.as_str());
+                    }
+                }
+            }
         }
-        _ => false,
+        _ => {}
+    }
+}
+
+fn cleanup_dead_exc_checks(program: &mut SsaProgram) {
+    let may_set_exc = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::ExcThrow { .. } | SsaInst::HostCall { .. } | SsaInst::Builtin { .. }
+                )
+            })
+        })
+    });
+    if !may_set_exc {
+        for f in &mut program.funcs {
+            let mut fn_changed = false;
+            for b in &mut f.blocks {
+                let mut exc_flags = BTreeSet::new();
+                b.insts.retain(|i| match i {
+                    SsaInst::ExcCheck { dst } => {
+                        exc_flags.insert(*dst);
+                        fn_changed = true;
+                        false
+                    }
+                    SsaInst::ExcTake { .. } => {
+                        fn_changed = true;
+                        false
+                    }
+                    _ => true,
+                });
+                if !exc_flags.is_empty()
+                    && let SsaTerm::CondBr {
+                        cond,
+                        else_target,
+                        else_args,
+                        ..
+                    } = &b.term
+                    && exc_flags.contains(cond)
+                {
+                    b.term = SsaTerm::Br {
+                        target: *else_target,
+                        args: else_args.clone(),
+                    };
+                    fn_changed = true;
+                }
+            }
+            if fn_changed {
+                cfg::compact_func(f);
+            }
+        }
+        return;
+    }
+
+    for f in &mut program.funcs {
+        if f.blocks.len() < 2 {
+            continue;
+        }
+        let live = compute_reachable_blocks(&f.blocks);
+        let has_dead_exc = f.blocks.iter().enumerate().any(|(idx, b)| {
+            !live[idx]
+                && b.insts.iter().any(|i| {
+                    matches!(
+                        i,
+                        SsaInst::ExcCheck { .. }
+                            | SsaInst::ExcTake { .. }
+                            | SsaInst::ExcThrow { .. }
+                    )
+                })
+        });
+        if has_dead_exc {
+            cfg::compact_func(f);
+        }
     }
 }
 
@@ -1231,6 +2732,9 @@ fn lower_tail_expr(
             catch_var,
             handler,
         } => {
+            if !b.exc_expr_may_throw(body, env) {
+                return lower_tail_expr(b, body, env, reuse_token);
+            }
             let catch_bb = b.new_block(Vec::new());
             b.catch_stack.push(catch_bb);
             let try_val = lower_val_expr(b, body, env, None)?;
@@ -1547,6 +3051,7 @@ fn outline_blackhole_thunk(
     let mut cap_names = Vec::new();
     let mut cap_regs = Vec::new();
     let mut captures = Vec::new();
+    let mut cap_exc_facts = Vec::new();
     for name in fv {
         if let Some(&reg) = env.get(&name) {
             let raw_ty = b
@@ -1562,9 +3067,11 @@ fn outline_blackhole_thunk(
             cap_names.push(name.clone());
             cap_regs.push(reg);
             captures.push((name, cap_ty));
+            cap_exc_facts.push(b.exc_fact(reg).clone());
         } else if extra_names.contains(name.as_str()) {
             cap_names.push(name.clone());
             captures.push((name, ValType::HeapPtr));
+            cap_exc_facts.push(LocalExcFact::unknown());
         }
     }
     let fn_name = loop {
@@ -1591,6 +3098,9 @@ fn outline_blackhole_thunk(
             body: value.clone(),
         },
         captures,
+        cap_exc_facts,
+        parent_is_reachable: b.is_reachable_func,
+        parent_in_checked_context: b.in_checked_context,
     });
     (fn_name, cap_names, cap_regs)
 }
@@ -1601,10 +3111,17 @@ fn emit_alloc_blackhole_thunk(
     env: &BTreeMap<String, VReg>,
     immortal: bool,
 ) -> VReg {
+    let (val_throws, val_fact) = b.exc_expr_may_throw_and_fact(value, env);
     let empty_extra = BTreeSet::new();
     let (fn_name, _cap_names, cap_regs) = outline_blackhole_thunk(b, value, env, &empty_extra);
     let thunk_reg = b.fresh_vreg();
     b.set_seed_type(thunk_reg, ValType::HeapPtr);
+    if !val_throws {
+        b.set_exc_fact(
+            thunk_reg,
+            LocalExcFact::non_throwing_thunk(val_fact.closure_target),
+        );
+    }
     b.emit(SsaInst::AllocThunk {
         dst: thunk_reg,
         func: fn_name,
@@ -2200,6 +3717,7 @@ fn lower_letrec_bindings(
                 } if con_fields_safe_for_direct_patch(fields, &scc_names) => {
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
+                    b.set_exc_fact(cell, LocalExcFact::whnf());
                     if let Some(info) = b.ctors.get(ctor_name) {
                         b.alloc_ctor_fields.insert(cell, info.field_types.clone());
                     }
@@ -2216,6 +3734,7 @@ fn lower_letrec_bindings(
                 CoreExpr::Closure { func, captures } => {
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
+                    b.set_exc_fact(cell, LocalExcFact::closure(func.clone()));
                     b.emit(SsaInst::MakeClosure {
                         dst: cell,
                         func: func.clone(),
@@ -2519,9 +4038,13 @@ fn lower_val_expr(
                     func: name.clone(),
                     args: Vec::new(),
                 });
+                if b.exc_should_check_func(name) {
+                    emit_exc_unwind_check(b);
+                }
                 Ok(dst)
             } else if b.fn_env.arity(name).is_some_and(|a| a > 0) {
                 let dst = b.fresh_vreg();
+                b.set_exc_fact(dst, LocalExcFact::closure(name.clone()));
                 b.emit(SsaInst::MakeClosure {
                     dst,
                     func: name.clone(),
@@ -2534,16 +4057,19 @@ fn lower_val_expr(
         }
         CoreExpr::IntLit(v) => {
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::ConstInt { dst, val: *v });
             Ok(dst)
         }
         CoreExpr::BoolLit(v) => {
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::ConstBool { dst, val: *v });
             Ok(dst)
         }
         CoreExpr::StrLit(s) => {
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::ConstStr {
                 dst,
                 text: s.clone(),
@@ -2553,6 +4079,7 @@ fn lower_val_expr(
         CoreExpr::HostOpaqueLit { type_tag, handle } => {
             let dst = b.fresh_vreg();
             b.set_seed_type(dst, ValType::HostOpaque);
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::HostOpaqueLit {
                 dst,
                 type_tag: type_tag.clone(),
@@ -2569,6 +4096,7 @@ fn lower_val_expr(
             }
             let dst = b.fresh_vreg();
             b.set_seed_type(dst, ValType::SmallInt);
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::BigIntLit {
                 dst,
                 neg: *neg,
@@ -2579,21 +4107,35 @@ fn lower_val_expr(
         CoreExpr::FloatLit(bits) => {
             let dst = b.fresh_vreg();
             b.set_seed_type(dst, ValType::Float64);
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::ConstFloat { dst, bits: *bits });
             Ok(dst)
         }
         CoreExpr::UnitLit | CoreExpr::Erased => {
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::ConstInt { dst, val: 0 });
             Ok(dst)
         }
         CoreExpr::Force(inner) => {
             let src = lower_val_expr(b, inner, env, reuse_token)?;
+            let src_fact = b.exc_fact(src).clone();
+            let may_throw = b.exc_force_may_throw(src);
             let dst = b.fresh_vreg();
+            let dst_fact = if let Some(target) = src_fact.closure_target {
+                LocalExcFact::closure(target)
+            } else if src_fact.whnf {
+                LocalExcFact::whnf()
+            } else {
+                LocalExcFact::unknown()
+            };
+            b.set_exc_fact(dst, dst_fact);
             b.emit(SsaInst::Force { dst, src });
             let root = b.forced_from.get(&src).copied().unwrap_or(src);
             b.forced_from.insert(dst, root);
-            emit_exc_unwind_check(b);
+            if may_throw {
+                emit_exc_unwind_check(b);
+            }
             Ok(dst)
         }
         CoreExpr::Assume { body: inner, .. } => lower_val_expr(b, inner, env, reuse_token),
@@ -2649,6 +4191,7 @@ fn lower_val_expr(
                 }
                 let a = lower_val_expr(b, &args[0], env, None)?;
                 let dst = b.fresh_vreg();
+                b.set_exc_fact(dst, LocalExcFact::whnf());
                 b.emit(SsaInst::UnOp {
                     dst,
                     op: *op,
@@ -2666,6 +4209,7 @@ fn lower_val_expr(
                 let src_off = lower_val_expr(b, &args[3], env, None)?;
                 let len = lower_val_expr(b, &args[4], env, None)?;
                 let dst = b.fresh_vreg();
+                b.set_exc_fact(dst, LocalExcFact::whnf());
                 b.emit(SsaInst::BytesCopy {
                     dst,
                     dst_bytes,
@@ -2685,6 +4229,7 @@ fn lower_val_expr(
                 let len = lower_val_expr(b, &args[2], env, None)?;
                 let byte_val = lower_val_expr(b, &args[3], env, None)?;
                 let dst = b.fresh_vreg();
+                b.set_exc_fact(dst, LocalExcFact::whnf());
                 b.emit(SsaInst::BytesFill {
                     dst,
                     dst_bytes,
@@ -2705,6 +4250,7 @@ fn lower_val_expr(
                 let arg1 = lower_val_expr(b, &args[1], env, None)?;
                 let arg2 = lower_val_expr(b, &args[2], env, None)?;
                 let dst = b.fresh_vreg();
+                b.set_exc_fact(dst, LocalExcFact::whnf());
                 b.emit(SsaInst::TriOp {
                     dst,
                     op: *op,
@@ -2720,6 +4266,7 @@ fn lower_val_expr(
             let lhs = lower_val_expr(b, &args[0], env, None)?;
             let rhs = lower_val_expr(b, &args[1], env, None)?;
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             b.emit(SsaInst::BinOp {
                 dst,
                 op: *op,
@@ -2738,6 +4285,7 @@ fn lower_val_expr(
                 fregs.push(lower_val_expr(b, f, env, None)?);
             }
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::whnf());
             if let Some(info) = b.ctors.get(ctor_name) {
                 b.alloc_ctor_fields.insert(dst, info.field_types.clone());
             }
@@ -2776,7 +4324,7 @@ fn lower_val_expr(
                 func: func.clone(),
                 args: arg_regs,
             });
-            if b.fn_env.purity(func) != Some(Purity::TotalPure) {
+            if b.exc_should_check_func(func) {
                 emit_exc_unwind_check(b);
             }
             Ok(dst)
@@ -2792,6 +4340,9 @@ fn lower_val_expr(
                 name: name.clone(),
                 args: arg_regs,
             });
+            if b.in_checked_context {
+                emit_exc_unwind_check(b);
+            }
             Ok(dst)
         }
         CoreExpr::Closure { func, captures } => {
@@ -2800,6 +4351,7 @@ fn lower_val_expr(
                 cap_regs.push(lower_val_expr(b, c, env, None)?);
             }
             let dst = b.fresh_vreg();
+            b.set_exc_fact(dst, LocalExcFact::closure(func.clone()));
             b.emit(SsaInst::MakeClosure {
                 dst,
                 func: func.clone(),
@@ -2821,7 +4373,9 @@ fn lower_val_expr(
                 closure: c_reg,
                 args: arg_regs,
             });
-            emit_exc_unwind_check(b);
+            if b.exc_call_closure_may_throw(c_reg) {
+                emit_exc_unwind_check(b);
+            }
             Ok(dst)
         }
         CoreExpr::If {
@@ -2857,6 +4411,8 @@ fn lower_val_expr(
                 args: vec![e_reg],
             });
 
+            let merged = b.exc_fact(t_reg).merge(b.exc_fact(e_reg));
+            b.set_exc_fact(res_reg, merged);
             b.cur_bb = join_bb;
             Ok(res_reg)
         }
@@ -2875,6 +4431,7 @@ fn lower_val_expr(
             let join_bb = b.new_block(vec![res_reg]);
             let mut cur_bb = b.cur_bb;
 
+            let mut merged_fact: Option<LocalExcFact> = None;
             for alt in alts {
                 let alt_bb = b.new_block(Vec::new());
                 let next_bb = b.new_block(Vec::new());
@@ -2937,6 +4494,11 @@ fn lower_val_expr(
                     maybe_emit_reuse(b, s_reg, alt.bindings.len(), &alt.body, &loaded_fields)
                 };
                 let val = lower_val_expr(b, &alt.body, &alt_env, reuse)?;
+                let v_fact = b.exc_fact(val).clone();
+                merged_fact = Some(match merged_fact {
+                    Some(m) => m.merge(&v_fact),
+                    None => v_fact,
+                });
                 b.set_term(SsaTerm::Br {
                     target: join_bb,
                     args: vec![val],
@@ -2949,9 +4511,16 @@ fn lower_val_expr(
                 lower_val_expr(b, d, env, reuse_token)?
             } else {
                 let z = b.fresh_vreg();
+                b.set_exc_fact(z, LocalExcFact::whnf());
                 b.emit(SsaInst::ConstInt { dst: z, val: 0 });
                 z
             };
+            let d_fact = b.exc_fact(def_val).clone();
+            merged_fact = Some(match merged_fact {
+                Some(m) => m.merge(&d_fact),
+                None => d_fact,
+            });
+            b.set_exc_fact(res_reg, merged_fact.unwrap_or_else(LocalExcFact::unknown));
             b.set_term(SsaTerm::Br {
                 target: join_bb,
                 args: vec![def_val],
@@ -3043,6 +4612,9 @@ fn lower_val_expr(
                 purity: decl.purity,
                 metered: decl.metered,
             });
+            if b.in_checked_context {
+                emit_exc_unwind_check(b);
+            }
             Ok(dst)
         }
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
@@ -3076,21 +4648,26 @@ fn lower_val_expr(
 
             b.cur_bb = exit_bb;
             let unit = b.fresh_vreg();
+            b.set_exc_fact(unit, LocalExcFact::whnf());
             b.emit(SsaInst::ConstInt { dst: unit, val: 0 });
             Ok(unit)
         }
         CoreExpr::Throw(inner) => {
             let exc_reg = lower_val_expr(b, inner, env, None)?;
-            b.emit(SsaInst::ExcThrow { val: exc_reg });
-            if let Some(&catch_bb) = b.catch_stack.last() {
-                b.set_term(SsaTerm::Br {
-                    target: catch_bb,
-                    args: Vec::new(),
-                });
+            if !b.is_reachable_func {
+                b.set_term(SsaTerm::Trap);
             } else {
-                let z = b.fresh_vreg();
-                b.emit(SsaInst::ConstInt { dst: z, val: 0 });
-                b.set_term(SsaTerm::Return { val: z });
+                b.emit(SsaInst::ExcThrow { val: exc_reg });
+                if let Some(&catch_bb) = b.catch_stack.last() {
+                    b.set_term(SsaTerm::Br {
+                        target: catch_bb,
+                        args: Vec::new(),
+                    });
+                } else {
+                    let z = b.fresh_vreg();
+                    b.emit(SsaInst::ConstInt { dst: z, val: 0 });
+                    b.set_term(SsaTerm::Return { val: z });
+                }
             }
             let dead_bb = b.new_block(Vec::new());
             b.cur_bb = dead_bb;
@@ -3101,6 +4678,9 @@ fn lower_val_expr(
             catch_var,
             handler,
         } => {
+            if !b.exc_expr_may_throw(body, env) {
+                return lower_val_expr(b, body, env, reuse_token);
+            }
             let catch_bb = b.new_block(Vec::new());
             let res_reg = b.fresh_vreg();
             let join_bb = b.new_block(vec![res_reg]);
@@ -3123,6 +4703,8 @@ fn lower_val_expr(
                 args: vec![h_val],
             });
 
+            let merged = b.exc_fact(try_val).merge(b.exc_fact(h_val));
+            b.set_exc_fact(res_reg, merged);
             b.cur_bb = join_bb;
             Ok(res_reg)
         }
@@ -3135,9 +4717,6 @@ fn lower_val_expr(
 }
 
 fn emit_exc_unwind_check(b: &mut FuncBuilder<'_>) {
-    if !b.has_exceptions {
-        return;
-    }
     let flag = b.fresh_vreg();
     b.set_seed_type(flag, ValType::Scalar);
     b.emit(SsaInst::ExcCheck { dst: flag });
