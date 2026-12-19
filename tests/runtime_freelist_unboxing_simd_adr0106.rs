@@ -11,18 +11,21 @@ use mimoid::mssa::{
 use mimoid::native::aarch64::emit_aarch64_program_with_options;
 use mimoid::native::{NativeOsKind, RelocTarget};
 use mimoid::{
-    CompileOptions, EmitKind, MeteringMode, OptimizationStats, TargetTriple, TrapMode, ValType,
-    compile_ast_json, compile_frontend_core,
+    CompileOptions, EmitKind, OptimizationStats, TargetTriple, ValType, compile_ast_json,
 };
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid::{MeteringMode, TrapMode, compile_frontend_core};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::process::Command;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn temp_file(name: &str) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -66,6 +69,7 @@ fn sample_alloc_ssa_program() -> SsaProgram {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn minimal_echo_module() -> FrontendCoreModule {
     FrontendCoreModule {
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,

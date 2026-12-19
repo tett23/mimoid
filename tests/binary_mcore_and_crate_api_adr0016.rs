@@ -560,7 +560,9 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
         "[dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
-    let lib_rs = fs::read_to_string(root.join("src/lib.rs")).expect("read src/lib.rs");
+    let lib_rs = fs::read_to_string(root.join("src/lib.rs"))
+        .expect("read src/lib.rs")
+        .replace("\r\n", "\n");
     assert!(
         !lib_rs.contains("compile_mcore_json"),
         "src/lib.rs must not expose compile_mcore_json"
