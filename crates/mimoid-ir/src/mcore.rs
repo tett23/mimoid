@@ -1008,8 +1008,14 @@ fn run_phase1_passes(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                     stats,
                 );
-                func.body =
-                    strictify_thunks(std::mem::replace(&mut func.body, CoreExpr::UnitLit), stats);
+            }
+            let strict_params = compute_strict_params(program);
+            for func in &mut program.funcs {
+                func.body = strictify_thunks_with_demand(
+                    std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                    &strict_params,
+                    stats,
+                );
             }
         },
     );
@@ -1100,12 +1106,17 @@ fn run_phase1_passes(
     }
 
     measure_slot_us(timings.map(|t| &mut t.simplify_core_us), || {
+        let initial_total_nodes: usize =
+            program.funcs.iter().map(|f| expr_node_count(&f.body)).sum();
+        let mut remaining_growth = (initial_total_nodes / 2).max(4096);
         for _ in 0..4 {
-            let inlined = inline_small_funcs(program, fresh, stats);
+            let mut budget = InlineBudget::for_total_nodes(initial_total_nodes);
+            budget.max_program_growth_nodes = remaining_growth;
+            let (inlined, grown) = inline_small_funcs_budget_tracked(program, fresh, stats, budget);
+            remaining_growth = remaining_growth.saturating_sub(grown);
             let func_arities = collect_func_arities(program);
             let mut simplified = false;
             for func in &mut program.funcs {
-                let prev = func.body.clone();
                 let mut ctx = SimplifyCtx::new(fresh, stats);
                 let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
                 func.body = simplify_core(
@@ -1113,7 +1124,7 @@ fn run_phase1_passes(
                     &mut scope,
                     &mut ctx,
                 );
-                if func.body != prev {
+                if ctx.changed {
                     simplified = true;
                 }
                 func.purity = infer_expr_purity(&func.body);
@@ -1121,6 +1132,34 @@ fn run_phase1_passes(
             if !inlined && !simplified {
                 break;
             }
+        }
+
+        // Re-run conditional thunk sinking and demand-based strictification after inlining,
+        // followed by a final simplify_core pass to fold newly exposed Force/dead bindings.
+        for func in &mut program.funcs {
+            func.body = sink_conditional_thunks(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                stats,
+            );
+        }
+        let strict_params = compute_strict_params(program);
+        for func in &mut program.funcs {
+            func.body = strictify_thunks_with_demand(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                &strict_params,
+                stats,
+            );
+        }
+        let func_arities = collect_func_arities(program);
+        for func in &mut program.funcs {
+            let mut ctx = SimplifyCtx::new(fresh, stats);
+            let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
+            func.body = simplify_core(
+                std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                &mut scope,
+                &mut ctx,
+            );
+            func.purity = infer_expr_purity(&func.body);
         }
 
         propagate_interprocedural_purity(program);
@@ -1270,8 +1309,13 @@ fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut OptimizationSta
     }
 
     for func in &mut program.funcs {
-        func.body = rewrite_constrained_calls(func.body.clone(), &constrained_names);
-        func.body = rewrite_method_calls(func.body.clone(), &instance_methods);
+        let body = std::mem::replace(&mut func.body, CoreExpr::UnitLit);
+        let body = if constrained_names.is_empty() {
+            body
+        } else {
+            rewrite_constrained_calls(body, &constrained_names)
+        };
+        func.body = rewrite_method_calls(body, &instance_methods);
     }
 
     program
@@ -8237,13 +8281,213 @@ fn expr_produces_unboxed_con(expr: &CoreExpr) -> bool {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Demand {
+    Absent,
+    Lazy,
+    Strict,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlineBudget {
+    pub default_max_nodes: usize,
+    pub inlinable_max_nodes: usize,
+    pub always_max_nodes: usize,
+    pub multi_use_max_calls: usize,
+    pub callsite_cost_budget: usize,
+    pub caller_max_nodes: usize,
+    pub max_program_growth_nodes: usize,
+}
+
+impl InlineBudget {
+    pub const DEFAULT_MAX_NODES: usize = 32;
+    pub const INLINABLE_MAX_NODES: usize = 128;
+    pub const ALWAYS_MAX_NODES: usize = 256;
+    pub const MULTI_USE_MAX_CALLS: usize = 8;
+    pub const CALLSITE_COST_BUDGET: usize = 128;
+    pub const CALLER_MAX_NODES: usize = 2048;
+
+    #[must_use]
+    pub fn for_total_nodes(initial_total_nodes: usize) -> Self {
+        Self {
+            default_max_nodes: Self::DEFAULT_MAX_NODES,
+            inlinable_max_nodes: Self::INLINABLE_MAX_NODES,
+            always_max_nodes: Self::ALWAYS_MAX_NODES,
+            multi_use_max_calls: Self::MULTI_USE_MAX_CALLS,
+            callsite_cost_budget: Self::CALLSITE_COST_BUDGET,
+            caller_max_nodes: Self::CALLER_MAX_NODES,
+            max_program_growth_nodes: (initial_total_nodes / 2).max(4096),
+        }
+    }
+}
+
+fn count_static_fn_refs(expr: &CoreExpr, fn_syms: &RefSymTable<'_>, counts: &mut [usize]) {
+    let mut stack = Vec::with_capacity(64);
+    stack.push(expr);
+    while let Some(cur) = stack.pop() {
+        match cur {
+            CoreExpr::App { func, args, .. } => {
+                if let Some(id) = fn_syms.get(func) {
+                    counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
+                }
+                stack.extend(args);
+            }
+            CoreExpr::Closure { func, captures } => {
+                if let Some(id) = fn_syms.get(func) {
+                    counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
+                }
+                stack.extend(captures);
+            }
+            CoreExpr::CallClosure { closure, args, .. } => {
+                match closure.as_ref() {
+                    CoreExpr::Var(func) => {
+                        if let Some(id) = fn_syms.get(func) {
+                            counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
+                        }
+                    }
+                    CoreExpr::Force(inner) => {
+                        if let CoreExpr::Var(func) = inner.as_ref()
+                            && let Some(id) = fn_syms.get(func)
+                        {
+                            counts[id.as_usize()] = counts[id.as_usize()].saturating_add(1);
+                        } else {
+                            stack.push(inner);
+                        }
+                    }
+                    other => stack.push(other),
+                }
+                stack.extend(args);
+            }
+            CoreExpr::Let { value, body, .. }
+            | CoreExpr::LetThunk { value, body, .. }
+            | CoreExpr::Join {
+                body, cont: value, ..
+            } => {
+                stack.push(value);
+                stack.push(body);
+            }
+            CoreExpr::LetRec { bindings, body } => {
+                for b in bindings {
+                    stack.push(&b.value);
+                }
+                stack.push(body);
+            }
+            CoreExpr::Force(e)
+            | CoreExpr::Resume(e)
+            | CoreExpr::Assume { body: e, .. }
+            | CoreExpr::Throw(e)
+            | CoreExpr::RecordGet { record: e, .. } => {
+                stack.push(e);
+            }
+            CoreExpr::While { cond, body } => {
+                stack.push(cond);
+                stack.push(body);
+            }
+            CoreExpr::TryCatch { body, handler, .. } => {
+                stack.push(body);
+                stack.push(handler);
+            }
+            CoreExpr::RecordMake { fields } => {
+                for (_, v) in fields {
+                    stack.push(v);
+                }
+            }
+            CoreExpr::RecordSet { record, value, .. } => {
+                stack.push(record);
+                stack.push(value);
+            }
+            CoreExpr::Prim { args, .. }
+            | CoreExpr::MakeCon { fields: args, .. }
+            | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::Jump { args, .. }
+            | CoreExpr::HostCall { args, .. }
+            | CoreExpr::Perform { args, .. } => {
+                stack.extend(args);
+            }
+            CoreExpr::If {
+                cond,
+                then_br,
+                else_br,
+            } => {
+                stack.push(cond);
+                stack.push(then_br);
+                stack.push(else_br);
+            }
+            CoreExpr::Case {
+                scrutinee,
+                alts,
+                default,
+            } => {
+                stack.push(scrutinee);
+                for alt in alts {
+                    stack.push(&alt.body);
+                }
+                if let Some(d) = default {
+                    stack.push(d);
+                }
+            }
+            CoreExpr::Handle {
+                body,
+                handlers,
+                ret,
+            } => {
+                stack.push(body);
+                for h in handlers {
+                    stack.push(&h.body);
+                }
+                if let Some((_, ret_body)) = ret {
+                    stack.push(ret_body);
+                }
+            }
+            CoreExpr::Var(_)
+            | CoreExpr::IntLit(_)
+            | CoreExpr::BoolLit(_)
+            | CoreExpr::StrLit(_)
+            | CoreExpr::HostOpaqueLit { .. }
+            | CoreExpr::BigIntLit { .. }
+            | CoreExpr::FloatLit(_)
+            | CoreExpr::UnitLit
+            | CoreExpr::Erased => {}
+        }
+    }
+}
+
+#[derive(Clone)]
+struct InlineCandidate {
+    params: Vec<String>,
+    body: CoreExpr,
+    nodes: usize,
+    is_always: bool,
+    is_single_use: bool,
+}
+
 pub fn inline_small_funcs(
     program: &mut CoreProgram,
     fresh: &mut usize,
     stats: &mut OptimizationStats,
 ) -> bool {
+    let initial_total_nodes: usize = program.funcs.iter().map(|f| expr_node_count(&f.body)).sum();
+    let budget = InlineBudget::for_total_nodes(initial_total_nodes);
+    inline_small_funcs_with_budget(program, fresh, stats, budget)
+}
+
+pub fn inline_small_funcs_with_budget(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+    stats: &mut OptimizationStats,
+    budget: InlineBudget,
+) -> bool {
+    inline_small_funcs_budget_tracked(program, fresh, stats, budget).0
+}
+
+fn inline_small_funcs_budget_tracked(
+    program: &mut CoreProgram,
+    fresh: &mut usize,
+    stats: &mut OptimizationStats,
+    budget: InlineBudget,
+) -> (bool, usize) {
     if program.funcs.is_empty() {
-        return false;
+        return (false, 0);
     }
     let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     for f in &program.funcs {
@@ -8252,18 +8496,16 @@ pub fn inline_small_funcs(
     let n = fn_syms.len();
     let mut adj = vec![Vec::new(); n];
     let mut seen_edges = BitSet::with_bits(n);
+    let mut call_counts = vec![0usize; n];
     for f in &program.funcs {
         let id = fn_syms.get(&f.name).expect("interned").as_usize();
         seen_edges.clear();
         adj[id].clear();
         collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
+        count_static_fn_refs(&f.body, &fn_syms, &mut call_counts);
     }
 
-    const INLINE_DEFAULT_MAX_NODES: usize = 32;
-    const INLINE_INLINABLE_MAX_NODES: usize = 128;
-    const INLINE_ALWAYS_MAX_NODES: usize = 256;
-
-    let mut non_rec_candidates: SymMap<(Vec<String>, CoreExpr)> = SymMap::new();
+    let mut non_rec_candidates: SymMap<InlineCandidate> = SymMap::new();
     let mut visited = BitSet::with_bits(n);
     let mut stack = Vec::with_capacity(16);
     for f in &program.funcs {
@@ -8276,25 +8518,50 @@ pub fn inline_small_funcs(
             continue;
         }
         let mut max_nodes = match f.inline_hint {
-            InlineHint::Always => INLINE_ALWAYS_MAX_NODES,
-            InlineHint::Inlinable => INLINE_INLINABLE_MAX_NODES,
-            InlineHint::None => INLINE_DEFAULT_MAX_NODES,
+            InlineHint::Always => budget.always_max_nodes,
+            InlineHint::Inlinable => budget.inlinable_max_nodes,
+            InlineHint::None => budget.default_max_nodes,
             InlineHint::Never => continue,
         };
         if f.inline_hint == InlineHint::None && expr_produces_unboxed_con(&f.body) {
-            max_nodes = max_nodes.max(INLINE_INLINABLE_MAX_NODES);
+            max_nodes = max_nodes.max(budget.inlinable_max_nodes);
         }
         let purity_ok = match f.inline_hint {
             InlineHint::Always => f.purity <= Purity::MutOrHostEffect,
             InlineHint::Inlinable | InlineHint::None => f.purity <= Purity::PartialPure,
             InlineHint::Never => false,
         };
-        if purity_ok && expr_node_count(&f.body) <= max_nodes && !has_control_ops(&f.body) {
-            non_rec_candidates.insert(&f.name, (f.params.clone(), f.body.clone()));
+        let nodes = expr_node_count(&f.body);
+        if !purity_ok || nodes > max_nodes || has_control_ops(&f.body) {
+            continue;
         }
+        let count = call_counts[id];
+        let is_always = f.inline_hint == InlineHint::Always;
+        let is_single_use = count == 1;
+        if count == 0 {
+            continue;
+        }
+        if !is_always && !is_single_use {
+            if count > budget.multi_use_max_calls {
+                continue;
+            }
+            if nodes > 16 && count.saturating_mul(nodes) > budget.callsite_cost_budget {
+                continue;
+            }
+        }
+        non_rec_candidates.insert(
+            &f.name,
+            InlineCandidate {
+                params: f.params.clone(),
+                body: f.body.clone(),
+                nodes,
+                is_always,
+                is_single_use,
+            },
+        );
     }
     if non_rec_candidates.is_empty() {
-        return false;
+        return (false, 0);
     }
 
     let instantiate_inline = |ps: Vec<String>,
@@ -8328,8 +8595,11 @@ pub fn inline_small_funcs(
     };
 
     let mut changed = false;
+    let mut added_nodes = 0usize;
     for f in &mut program.funcs {
         let fn_name = f.name.clone();
+        let caller_nodes = expr_node_count(&f.body);
+        let caller_too_big = caller_nodes > budget.caller_max_nodes;
         let new_body = rewrite_bottom_up(
             std::mem::replace(&mut f.body, CoreExpr::UnitLit),
             &mut |e| match e {
@@ -8337,14 +8607,25 @@ pub fn inline_small_funcs(
                     func,
                     args,
                     is_tail,
-                } if func != fn_name
-                    && non_rec_candidates
-                        .get(&func)
-                        .is_some_and(|(ps, _)| ps.len() == args.len()) =>
-                {
-                    let (ps, tmpl) = non_rec_candidates.get(&func).cloned().expect("checked");
-                    changed = true;
-                    instantiate_inline(ps, tmpl, args, is_tail, fresh, stats)
+                } if func != fn_name => {
+                    if let Some(cand) = non_rec_candidates.get(&func)
+                        && cand.params.len() == args.len()
+                        && (!caller_too_big || cand.is_always || cand.is_single_use)
+                    {
+                        let delta = cand.nodes.saturating_add(args.len()).saturating_sub(1);
+                        if added_nodes.saturating_add(delta) <= budget.max_program_growth_nodes {
+                            let ps = cand.params.clone();
+                            let tmpl = cand.body.clone();
+                            added_nodes = added_nodes.saturating_add(delta);
+                            changed = true;
+                            return instantiate_inline(ps, tmpl, args, is_tail, fresh, stats);
+                        }
+                    }
+                    CoreExpr::App {
+                        func,
+                        args,
+                        is_tail,
+                    }
                 }
                 CoreExpr::CallClosure {
                     closure,
@@ -8352,32 +8633,44 @@ pub fn inline_small_funcs(
                     is_tail,
                 } => {
                     let target = match closure.as_ref() {
-                        CoreExpr::Closure { func, captures } => Some((func, captures.as_slice())),
+                        CoreExpr::Closure { func, captures } => {
+                            Some((func, captures.as_slice(), 2usize))
+                        }
                         CoreExpr::Force(inner) => match inner.as_ref() {
                             CoreExpr::Closure { func, captures } => {
-                                Some((func, captures.as_slice()))
+                                Some((func, captures.as_slice(), 3usize))
                             }
-                            CoreExpr::Var(func) => Some((func, &[][..])),
+                            CoreExpr::Var(func) => Some((func, &[][..], 3usize)),
                             _ => None,
                         },
-                        CoreExpr::Var(func) => Some((func, &[][..])),
+                        CoreExpr::Var(func) => Some((func, &[][..], 2usize)),
                         _ => None,
                     };
-                    if let Some((func, captures)) = target
+                    if let Some((func, captures, overhead)) = target
                         && func != &fn_name
-                        && let Some((ps, tmpl)) = non_rec_candidates.get(func).cloned()
-                        && ps.len() == captures.len() + args.len()
+                        && let Some(cand) = non_rec_candidates.get(func)
+                        && cand.params.len() == captures.len() + args.len()
+                        && (!caller_too_big || cand.is_always || cand.is_single_use)
                     {
-                        let mut full_args = captures.to_vec();
-                        full_args.extend(args);
-                        changed = true;
-                        instantiate_inline(ps, tmpl, full_args, is_tail, fresh, stats)
-                    } else {
-                        CoreExpr::CallClosure {
-                            closure,
-                            args,
-                            is_tail,
+                        let total_args = captures.len() + args.len();
+                        let delta = cand
+                            .nodes
+                            .saturating_add(total_args)
+                            .saturating_sub(overhead);
+                        if added_nodes.saturating_add(delta) <= budget.max_program_growth_nodes {
+                            let ps = cand.params.clone();
+                            let tmpl = cand.body.clone();
+                            let mut full_args = captures.to_vec();
+                            full_args.extend(args);
+                            added_nodes = added_nodes.saturating_add(delta);
+                            changed = true;
+                            return instantiate_inline(ps, tmpl, full_args, is_tail, fresh, stats);
                         }
+                    }
+                    CoreExpr::CallClosure {
+                        closure,
+                        args,
+                        is_tail,
                     }
                 }
                 other => other,
@@ -8385,7 +8678,7 @@ pub fn inline_small_funcs(
         );
         f.body = new_body;
     }
-    changed
+    (changed, added_nodes)
 }
 
 fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
@@ -8488,6 +8781,11 @@ fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
     }
 }
 
+enum SinkResult {
+    Sunk(CoreExpr),
+    Unchanged(CoreExpr, CoreExpr),
+}
+
 pub fn sink_conditional_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::LetThunk {
@@ -8495,86 +8793,101 @@ pub fn sink_conditional_thunks(expr: CoreExpr, stats: &mut OptimizationStats) ->
             cycle_mode,
             value,
             body,
-        } => sink_single_thunk(name, cycle_mode, *value, *body, stats).0,
-        other => other,
-    })
-}
-
-fn sink_single_thunk(
-    name: String,
-    cycle_mode: CycleMode,
-    value: CoreExpr,
-    body: CoreExpr,
-    stats: &mut OptimizationStats,
-) -> (CoreExpr, bool) {
-    let mut fv = BTreeSet::new();
-    collect_free_vars(&value, &mut fv);
-    if fv.contains(&name) || infer_expr_purity(&value) > Purity::PartialPure {
-        return (
-            CoreExpr::LetThunk {
+        } => match sink_single_thunk(&name, cycle_mode, *value, *body, stats) {
+            SinkResult::Sunk(sunk) => sunk,
+            SinkResult::Unchanged(value, body) => CoreExpr::LetThunk {
                 name,
                 cycle_mode,
                 value: Box::new(value),
                 body: Box::new(body),
             },
-            false,
-        );
+        },
+        other => other,
+    })
+}
+
+fn sink_single_thunk(
+    name: &str,
+    cycle_mode: CycleMode,
+    value: CoreExpr,
+    body: CoreExpr,
+    stats: &mut OptimizationStats,
+) -> SinkResult {
+    let mut fv = BTreeSet::new();
+    collect_free_vars(&value, &mut fv);
+    if fv.contains(name) || infer_expr_purity(&value) > Purity::PartialPure {
+        return SinkResult::Unchanged(value, body);
     }
+    sink_single_thunk_inner(name, cycle_mode, value, body, &fv, stats)
+}
+
+fn sink_single_thunk_inner(
+    name: &str,
+    cycle_mode: CycleMode,
+    value: CoreExpr,
+    body: CoreExpr,
+    fv: &BTreeSet<String>,
+    stats: &mut OptimizationStats,
+) -> SinkResult {
     match body {
         CoreExpr::If {
             cond,
             then_br,
             else_br,
         } => {
-            let in_c = occurs_in_expr(&name, &cond);
-            let in_t = occurs_in_expr(&name, &then_br);
-            let in_e = occurs_in_expr(&name, &else_br);
+            let in_c = occurs_in_expr(name, &cond);
+            let in_t = occurs_in_expr(name, &then_br);
+            let in_e = occurs_in_expr(name, &else_br);
             if !in_c && in_t && !in_e {
                 stats.thunks_sunk += 1;
-                let (new_then, _) = sink_single_thunk(name, cycle_mode, value, *then_br, stats);
-                return (
-                    CoreExpr::If {
-                        cond,
-                        then_br: Box::new(new_then),
-                        else_br,
-                    },
-                    true,
-                );
+                let new_then =
+                    match sink_single_thunk_inner(name, cycle_mode, value, *then_br, fv, stats) {
+                        SinkResult::Sunk(sunk) => sunk,
+                        SinkResult::Unchanged(value, then_br) => CoreExpr::LetThunk {
+                            name: name.to_owned(),
+                            cycle_mode,
+                            value: Box::new(value),
+                            body: Box::new(then_br),
+                        },
+                    };
+                return SinkResult::Sunk(CoreExpr::If {
+                    cond,
+                    then_br: Box::new(new_then),
+                    else_br,
+                });
             }
             if !in_c && !in_t && in_e {
                 stats.thunks_sunk += 1;
-                let (new_else, _) = sink_single_thunk(name, cycle_mode, value, *else_br, stats);
-                return (
-                    CoreExpr::If {
-                        cond,
-                        then_br,
-                        else_br: Box::new(new_else),
-                    },
-                    true,
-                );
+                let new_else =
+                    match sink_single_thunk_inner(name, cycle_mode, value, *else_br, fv, stats) {
+                        SinkResult::Sunk(sunk) => sunk,
+                        SinkResult::Unchanged(value, else_br) => CoreExpr::LetThunk {
+                            name: name.to_owned(),
+                            cycle_mode,
+                            value: Box::new(value),
+                            body: Box::new(else_br),
+                        },
+                    };
+                return SinkResult::Sunk(CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br: Box::new(new_else),
+                });
             }
             if !in_c && !in_t && !in_e {
-                return (
-                    CoreExpr::If {
-                        cond,
-                        then_br,
-                        else_br,
-                    },
-                    true,
-                );
+                return SinkResult::Sunk(CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                });
             }
-            (
-                CoreExpr::LetThunk {
-                    name,
-                    cycle_mode,
-                    value: Box::new(value),
-                    body: Box::new(CoreExpr::If {
-                        cond,
-                        then_br,
-                        else_br,
-                    }),
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
                 },
-                false,
             )
         }
         CoreExpr::Case {
@@ -8582,73 +8895,78 @@ fn sink_single_thunk(
             mut alts,
             mut default,
         } => {
-            if !occurs_in_expr(&name, &scrutinee) {
+            if !occurs_in_expr(name, &scrutinee) {
                 let alt_uses: Vec<bool> = alts
                     .iter()
-                    .map(|a| !a.bindings.contains(&name) && occurs_in_expr(&name, &a.body))
+                    .map(|a| !a.bindings.iter().any(|b| b == name) && occurs_in_expr(name, &a.body))
                     .collect();
-                let def_uses = default.as_deref().is_some_and(|d| occurs_in_expr(&name, d));
+                let def_uses = default.as_deref().is_some_and(|d| occurs_in_expr(name, d));
                 let use_count = alt_uses.iter().filter(|&&u| u).count() + usize::from(def_uses);
                 if use_count == 0 {
-                    return (
-                        CoreExpr::Case {
-                            scrutinee,
-                            alts,
-                            default,
-                        },
-                        true,
-                    );
+                    return SinkResult::Sunk(CoreExpr::Case {
+                        scrutinee,
+                        alts,
+                        default,
+                    });
                 }
                 if use_count == 1 {
                     if def_uses {
                         if let Some(d) = default.take() {
                             stats.thunks_sunk += 1;
-                            let (new_d, _) = sink_single_thunk(name, cycle_mode, value, *d, stats);
-                            return (
-                                CoreExpr::Case {
-                                    scrutinee,
-                                    alts,
-                                    default: Some(Box::new(new_d)),
+                            let new_d = match sink_single_thunk_inner(
+                                name, cycle_mode, value, *d, fv, stats,
+                            ) {
+                                SinkResult::Sunk(sunk) => sunk,
+                                SinkResult::Unchanged(value, d) => CoreExpr::LetThunk {
+                                    name: name.to_owned(),
+                                    cycle_mode,
+                                    value: Box::new(value),
+                                    body: Box::new(d),
                                 },
-                                true,
-                            );
+                            };
+                            return SinkResult::Sunk(CoreExpr::Case {
+                                scrutinee,
+                                alts,
+                                default: Some(Box::new(new_d)),
+                            });
                         }
                     } else if let Some(idx) = alt_uses.iter().position(|&u| u) {
                         let conflicts = alts[idx]
                             .bindings
                             .iter()
-                            .any(|b| b == &name || fv.contains(b));
+                            .any(|b| b == name || fv.contains(b));
                         if !conflicts {
                             stats.thunks_sunk += 1;
                             let old_body =
                                 std::mem::replace(&mut alts[idx].body, CoreExpr::UnitLit);
-                            let (new_body, _) =
-                                sink_single_thunk(name, cycle_mode, value, old_body, stats);
-                            alts[idx].body = new_body;
-                            return (
-                                CoreExpr::Case {
-                                    scrutinee,
-                                    alts,
-                                    default,
+                            let new_body = match sink_single_thunk_inner(
+                                name, cycle_mode, value, old_body, fv, stats,
+                            ) {
+                                SinkResult::Sunk(sunk) => sunk,
+                                SinkResult::Unchanged(value, old_body) => CoreExpr::LetThunk {
+                                    name: name.to_owned(),
+                                    cycle_mode,
+                                    value: Box::new(value),
+                                    body: Box::new(old_body),
                                 },
-                                true,
-                            );
+                            };
+                            alts[idx].body = new_body;
+                            return SinkResult::Sunk(CoreExpr::Case {
+                                scrutinee,
+                                alts,
+                                default,
+                            });
                         }
                     }
                 }
             }
-            (
-                CoreExpr::LetThunk {
-                    name,
-                    cycle_mode,
-                    value: Box::new(value),
-                    body: Box::new(CoreExpr::Case {
-                        scrutinee,
-                        alts,
-                        default,
-                    }),
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
                 },
-                false,
             )
         }
         CoreExpr::Let {
@@ -8659,69 +8977,545 @@ fn sink_single_thunk(
         } => {
             if b != name
                 && purity <= Purity::PartialPure
-                && !occurs_in_expr(&name, &bv)
+                && !occurs_in_expr(name, &bv)
                 && !fv.contains(&b)
             {
-                let (new_inner, did_sink) =
-                    sink_single_thunk(name.clone(), cycle_mode, value.clone(), *inner, stats);
-                if did_sink {
-                    return (
+                return match sink_single_thunk_inner(name, cycle_mode, value, *inner, fv, stats) {
+                    SinkResult::Sunk(new_inner) => SinkResult::Sunk(CoreExpr::Let {
+                        name: b,
+                        value: bv,
+                        body: Box::new(new_inner),
+                        purity,
+                    }),
+                    SinkResult::Unchanged(value, orig_inner) => SinkResult::Unchanged(
+                        value,
                         CoreExpr::Let {
                             name: b,
                             value: bv,
-                            body: Box::new(new_inner),
+                            body: Box::new(orig_inner),
                             purity,
                         },
-                        true,
-                    );
-                }
-                let orig_inner = match new_inner {
-                    CoreExpr::LetThunk { body, .. } => body,
-                    other => Box::new(other),
+                    ),
                 };
-                return (
-                    CoreExpr::LetThunk {
-                        name,
-                        cycle_mode,
-                        value: Box::new(value),
-                        body: Box::new(CoreExpr::Let {
-                            name: b,
-                            value: bv,
-                            body: orig_inner,
-                            purity,
-                        }),
-                    },
-                    false,
-                );
             }
-            (
-                CoreExpr::LetThunk {
-                    name,
-                    cycle_mode,
-                    value: Box::new(value),
-                    body: Box::new(CoreExpr::Let {
-                        name: b,
-                        value: bv,
-                        body: inner,
-                        purity,
-                    }),
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::Let {
+                    name: b,
+                    value: bv,
+                    body: inner,
+                    purity,
                 },
-                false,
             )
         }
-        other => (
-            CoreExpr::LetThunk {
-                name,
-                cycle_mode,
-                value: Box::new(value),
-                body: Box::new(other),
-            },
-            false,
-        ),
+        CoreExpr::LetThunk {
+            name: b,
+            cycle_mode: b_mode,
+            value: bv,
+            body: inner,
+        } => {
+            if b != name
+                && infer_expr_purity(&bv) <= Purity::PartialPure
+                && !occurs_in_expr(name, &bv)
+                && !fv.contains(&b)
+            {
+                return match sink_single_thunk_inner(name, cycle_mode, value, *inner, fv, stats) {
+                    SinkResult::Sunk(new_inner) => SinkResult::Sunk(CoreExpr::LetThunk {
+                        name: b,
+                        cycle_mode: b_mode,
+                        value: bv,
+                        body: Box::new(new_inner),
+                    }),
+                    SinkResult::Unchanged(value, orig_inner) => SinkResult::Unchanged(
+                        value,
+                        CoreExpr::LetThunk {
+                            name: b,
+                            cycle_mode: b_mode,
+                            value: bv,
+                            body: Box::new(orig_inner),
+                        },
+                    ),
+                };
+            }
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::LetThunk {
+                    name: b,
+                    cycle_mode: b_mode,
+                    value: bv,
+                    body: inner,
+                },
+            )
+        }
+        CoreExpr::LetRec {
+            bindings,
+            body: inner,
+        } => {
+            let can_cross = !bindings.iter().any(|b| {
+                b.name == name
+                    || fv.contains(&b.name)
+                    || occurs_in_expr(name, &b.value)
+                    || infer_expr_purity(&b.value) > Purity::PartialPure
+            });
+            if can_cross {
+                return match sink_single_thunk_inner(name, cycle_mode, value, *inner, fv, stats) {
+                    SinkResult::Sunk(new_inner) => SinkResult::Sunk(CoreExpr::LetRec {
+                        bindings,
+                        body: Box::new(new_inner),
+                    }),
+                    SinkResult::Unchanged(value, orig_inner) => SinkResult::Unchanged(
+                        value,
+                        CoreExpr::LetRec {
+                            bindings,
+                            body: Box::new(orig_inner),
+                        },
+                    ),
+                };
+            }
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::LetRec {
+                    bindings,
+                    body: inner,
+                },
+            )
+        }
+        CoreExpr::Join {
+            name: jname,
+            params,
+            body: jbody,
+            cont,
+        } => {
+            if !occurs_in_expr(name, &jbody) {
+                return match sink_single_thunk_inner(name, cycle_mode, value, *cont, fv, stats) {
+                    SinkResult::Sunk(new_cont) => SinkResult::Sunk(CoreExpr::Join {
+                        name: jname,
+                        params,
+                        body: jbody,
+                        cont: Box::new(new_cont),
+                    }),
+                    SinkResult::Unchanged(value, orig_cont) => SinkResult::Unchanged(
+                        value,
+                        CoreExpr::Join {
+                            name: jname,
+                            params,
+                            body: jbody,
+                            cont: Box::new(orig_cont),
+                        },
+                    ),
+                };
+            }
+            SinkResult::Unchanged(
+                value,
+                CoreExpr::Join {
+                    name: jname,
+                    params,
+                    body: jbody,
+                    cont,
+                },
+            )
+        }
+        other => SinkResult::Unchanged(value, other),
     }
 }
 
+fn join_branch_demand(a: Demand, b: Demand) -> Demand {
+    match (a, b) {
+        (Demand::Absent, Demand::Absent) => Demand::Absent,
+        (Demand::Strict, Demand::Strict) => Demand::Strict,
+        _ => Demand::Lazy,
+    }
+}
+
+fn seq_demand(before: Demand, before_may_effect: bool, after: Demand) -> Demand {
+    match (before, after) {
+        (Demand::Strict, _) => Demand::Strict,
+        (Demand::Lazy, Demand::Strict) if !before_may_effect => Demand::Strict,
+        (Demand::Absent, Demand::Strict) if !before_may_effect => Demand::Strict,
+        (Demand::Absent, Demand::Absent) => Demand::Absent,
+        _ => Demand::Lazy,
+    }
+}
+
+fn prim_arg_is_strict(op: PrimOp, arg_idx: usize) -> bool {
+    match op {
+        PrimOp::RefNew => false,
+        PrimOp::RefSet => arg_idx == 0,
+        PrimOp::ArrayNew => arg_idx == 0,
+        PrimOp::ArraySet => arg_idx < 2,
+        _ => true,
+    }
+}
+
+fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::Var(_)
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Closure { .. } => false,
+        CoreExpr::Force(_)
+        | CoreExpr::HostCall { .. }
+        | CoreExpr::Perform { .. }
+        | CoreExpr::Throw(_)
+        | CoreExpr::TryCatch { .. }
+        | CoreExpr::Handle { .. }
+        | CoreExpr::While { .. }
+        | CoreExpr::BuiltinCall { .. }
+        | CoreExpr::Resume(_)
+        | CoreExpr::Jump { .. }
+        | CoreExpr::Join { .. }
+        | CoreExpr::CallClosure { .. }
+        | CoreExpr::App { .. } => true,
+        CoreExpr::Prim { op, args } => {
+            matches!(
+                op,
+                PrimOp::Div
+                    | PrimOp::Mod
+                    | PrimOp::UDiv
+                    | PrimOp::UMod
+                    | PrimOp::RefNew
+                    | PrimOp::RefGet
+                    | PrimOp::RefSet
+                    | PrimOp::ArrayNew
+                    | PrimOp::ArrayGet
+                    | PrimOp::ArraySet
+                    | PrimOp::BytesNew
+                    | PrimOp::BytesGet
+                    | PrimOp::BytesSet
+                    | PrimOp::BytesCopy
+                    | PrimOp::BytesGetU32
+                    | PrimOp::BytesSetU32
+                    | PrimOp::BytesFill
+            ) || args.iter().any(expr_may_effect_or_force)
+        }
+        CoreExpr::MakeCon { fields, .. } => fields.iter().any(expr_may_effect_or_force),
+        CoreExpr::Let { value, body, .. } => {
+            expr_may_effect_or_force(value) || expr_may_effect_or_force(body)
+        }
+        CoreExpr::LetThunk { body, .. } | CoreExpr::LetRec { body, .. } => {
+            expr_may_effect_or_force(body)
+        }
+        CoreExpr::Assume { body, .. } | CoreExpr::RecordGet { record: body, .. } => {
+            expr_may_effect_or_force(body)
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            expr_may_effect_or_force(cond)
+                || expr_may_effect_or_force(then_br)
+                || expr_may_effect_or_force(else_br)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            expr_may_effect_or_force(scrutinee)
+                || alts.iter().any(|a| expr_may_effect_or_force(&a.body))
+                || default.as_deref().is_some_and(expr_may_effect_or_force)
+        }
+        CoreExpr::RecordMake { fields } => fields.iter().any(|(_, v)| expr_may_effect_or_force(v)),
+        CoreExpr::RecordSet { record, value, .. } => {
+            expr_may_effect_or_force(record) || expr_may_effect_or_force(value)
+        }
+    }
+}
+
+fn is_terminating_small_pure(expr: &CoreExpr) -> bool {
+    !expr_may_effect_or_force(expr)
+        && infer_expr_purity(expr) == Purity::TotalPure
+        && expr_node_count(expr) <= 8
+}
+
+fn demand_of_var(target: &str, expr: &CoreExpr, strict_params: &SymMap<BitSet>) -> Demand {
+    match expr {
+        CoreExpr::Var(v) => {
+            if v == target {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased => Demand::Absent,
+        CoreExpr::Force(inner) => match inner.as_ref() {
+            CoreExpr::Var(v) if v == target => Demand::Strict,
+            other => demand_of_var(target, other, strict_params),
+        },
+        CoreExpr::Prim { op, args } => {
+            let mut acc = Demand::Absent;
+            let mut seen_eff = false;
+            for (i, a) in args.iter().enumerate() {
+                let d =
+                    if prim_arg_is_strict(*op, i) && matches!(a, CoreExpr::Var(v) if v == target) {
+                        Demand::Strict
+                    } else {
+                        demand_of_var(target, a, strict_params)
+                    };
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(a);
+            }
+            acc
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            let cond_d = if matches!(cond.as_ref(), CoreExpr::Var(v) if v == target) {
+                Demand::Strict
+            } else {
+                demand_of_var(target, cond, strict_params)
+            };
+            if cond_d == Demand::Strict {
+                return Demand::Strict;
+            }
+            let br_d = join_branch_demand(
+                demand_of_var(target, then_br, strict_params),
+                demand_of_var(target, else_br, strict_params),
+            );
+            seq_demand(cond_d, expr_may_effect_or_force(cond), br_d)
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let scrut_d = if matches!(scrutinee.as_ref(), CoreExpr::Var(v) if v == target) {
+                Demand::Strict
+            } else {
+                demand_of_var(target, scrutinee, strict_params)
+            };
+            if scrut_d == Demand::Strict {
+                return Demand::Strict;
+            }
+            let mut br_d: Option<Demand> = None;
+            for alt in alts {
+                let ad = if alt.bindings.iter().any(|b| b == target) {
+                    Demand::Absent
+                } else {
+                    demand_of_var(target, &alt.body, strict_params)
+                };
+                br_d = Some(br_d.map_or(ad, |prev| join_branch_demand(prev, ad)));
+            }
+            if let Some(d) = default {
+                let dd = demand_of_var(target, d, strict_params);
+                br_d = Some(br_d.map_or(dd, |prev| join_branch_demand(prev, dd)));
+            }
+            let br_d = br_d.unwrap_or(Demand::Absent);
+            seq_demand(scrut_d, expr_may_effect_or_force(scrutinee), br_d)
+        }
+        CoreExpr::Let {
+            name, value, body, ..
+        } => {
+            let val_d = demand_of_var(target, value, strict_params);
+            if val_d == Demand::Strict {
+                return Demand::Strict;
+            }
+            let body_d = if name == target {
+                Demand::Absent
+            } else {
+                demand_of_var(target, body, strict_params)
+            };
+            seq_demand(val_d, expr_may_effect_or_force(value), body_d)
+        }
+        CoreExpr::LetThunk {
+            name, value, body, ..
+        } => {
+            let val_d = if occurs_in_expr(target, value) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            };
+            let body_d = if name == target {
+                Demand::Absent
+            } else {
+                demand_of_var(target, body, strict_params)
+            };
+            seq_demand(val_d, false, body_d)
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            if bindings.iter().any(|b| b.name == target) {
+                return Demand::Absent;
+            }
+            let val_d = if bindings.iter().any(|b| occurs_in_expr(target, &b.value)) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            };
+            let body_d = demand_of_var(target, body, strict_params);
+            seq_demand(val_d, false, body_d)
+        }
+        CoreExpr::Join {
+            params, body, cont, ..
+        } => {
+            let cont_d = demand_of_var(target, cont, strict_params);
+            let body_used = !params.iter().any(|p| p == target) && occurs_in_expr(target, body);
+            if cont_d == Demand::Strict && !body_used {
+                Demand::Strict
+            } else if cont_d != Demand::Absent || body_used {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::Jump { args, .. } => {
+            if args.iter().any(|a| occurs_in_expr(target, a)) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::App { func, args, .. } => {
+            let mask = strict_params.get(func);
+            let mut acc = Demand::Absent;
+            let mut seen_eff = false;
+            for (i, a) in args.iter().enumerate() {
+                let d = if mask.is_some_and(|m| m.contains(i))
+                    && matches!(a, CoreExpr::Var(v) if v == target)
+                {
+                    Demand::Strict
+                } else {
+                    demand_of_var(target, a, strict_params)
+                };
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(a);
+            }
+            acc
+        }
+        CoreExpr::CallClosure { closure, args, .. } => {
+            let mut acc = demand_of_var(target, closure, strict_params);
+            let mut seen_eff = expr_may_effect_or_force(closure);
+            for a in args {
+                let d = demand_of_var(target, a, strict_params);
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(a);
+            }
+            acc
+        }
+        CoreExpr::Closure { captures, .. } => {
+            if captures.iter().any(|c| occurs_in_expr(target, c)) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::MakeCon { fields, .. } => {
+            let mut acc = Demand::Absent;
+            let mut seen_eff = false;
+            for f in fields {
+                let d = demand_of_var(target, f, strict_params);
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(f);
+            }
+            acc
+        }
+        CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. } => {
+            let mut acc = Demand::Absent;
+            let mut seen_eff = false;
+            for a in args {
+                let d = demand_of_var(target, a, strict_params);
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(a);
+            }
+            acc
+        }
+        CoreExpr::Handle { .. }
+        | CoreExpr::TryCatch { .. }
+        | CoreExpr::Throw(_)
+        | CoreExpr::Resume(_) => {
+            if occurs_in_expr(target, expr) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::Assume { body, .. } | CoreExpr::RecordGet { record: body, .. } => {
+            demand_of_var(target, body, strict_params)
+        }
+        CoreExpr::While { cond, body } => {
+            let cd = demand_of_var(target, cond, strict_params);
+            if cd == Demand::Strict {
+                Demand::Strict
+            } else if cd != Demand::Absent || occurs_in_expr(target, body) {
+                Demand::Lazy
+            } else {
+                Demand::Absent
+            }
+        }
+        CoreExpr::RecordMake { fields } => {
+            let mut acc = Demand::Absent;
+            let mut seen_eff = false;
+            for (_, v) in fields {
+                let d = demand_of_var(target, v, strict_params);
+                acc = seq_demand(acc, seen_eff, d);
+                seen_eff |= expr_may_effect_or_force(v);
+            }
+            acc
+        }
+        CoreExpr::RecordSet { record, value, .. } => {
+            let rd = demand_of_var(target, record, strict_params);
+            let vd = demand_of_var(target, value, strict_params);
+            seq_demand(rd, expr_may_effect_or_force(record), vd)
+        }
+    }
+}
+
+fn compute_strict_params(program: &CoreProgram) -> SymMap<BitSet> {
+    let mut map: SymMap<BitSet> = SymMap::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        if f.purity <= Purity::PartialPure && !f.params.is_empty() {
+            map.insert(&f.name, BitSet::with_bits(f.params.len()));
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for f in &program.funcs {
+            if f.purity > Purity::PartialPure || f.params.is_empty() {
+                continue;
+            }
+            for (idx, param) in f.params.iter().enumerate() {
+                let already = map.get(&f.name).is_some_and(|bs| bs.contains(idx));
+                if already {
+                    continue;
+                }
+                if demand_of_var(param, &f.body, &map) == Demand::Strict {
+                    let bs = map.get_mut(&f.name).expect("inserted above");
+                    bs.insert(idx);
+                    changed = true;
+                }
+            }
+        }
+    }
+    map
+}
+
 pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
+    strictify_thunks_with_demand(expr, &SymMap::new(), stats)
+}
+
+fn strictify_thunks_with_demand(
+    expr: CoreExpr,
+    strict_params: &SymMap<BitSet>,
+    stats: &mut OptimizationStats,
+) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::LetThunk {
             name,
@@ -8732,9 +9526,16 @@ pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreEx
             let mut fv = BTreeSet::new();
             collect_free_vars(&value, &mut fv);
             let val_purity = infer_expr_purity(&value);
-            if cycle_mode == CycleMode::StrictCycleError
+            let mode_ok = matches!(
+                cycle_mode,
+                CycleMode::StrictCycleError | CycleMode::Blackhole
+            );
+            let demand_strict = demand_of_var(&name, &body, strict_params) == Demand::Strict;
+            let safe_pure = is_terminating_small_pure(&value);
+            if mode_ok
                 && !fv.contains(&name)
                 && val_purity <= Purity::PartialPure
+                && (demand_strict || safe_pure)
             {
                 stats.thunks_strictified += 1;
                 let unforced_body = unforce_var(&name, *body);
@@ -8758,13 +9559,172 @@ pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreEx
 }
 
 fn unforce_var(target: &str, expr: CoreExpr) -> CoreExpr {
-    rewrite_bottom_up(expr, &mut |e| match e {
-        CoreExpr::Force(inner) => match *inner {
-            CoreExpr::Var(ref n) if n == target => CoreExpr::Var(n.clone()),
-            other => CoreExpr::Force(Box::new(other)),
-        },
-        other => other,
-    })
+    match expr {
+        CoreExpr::Force(inner) => {
+            let rewritten = unforce_var(target, *inner);
+            match rewritten {
+                CoreExpr::Var(ref n) if n == target => rewritten,
+                other => CoreExpr::Force(Box::new(other)),
+            }
+        }
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            let new_val = Box::new(unforce_var(target, *value));
+            let new_body = if name == target {
+                body
+            } else {
+                Box::new(unforce_var(target, *body))
+            };
+            CoreExpr::Let {
+                name,
+                value: new_val,
+                body: new_body,
+                purity,
+            }
+        }
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => {
+            let new_val = Box::new(unforce_var(target, *value));
+            let new_body = if name == target {
+                body
+            } else {
+                Box::new(unforce_var(target, *body))
+            };
+            CoreExpr::LetThunk {
+                name,
+                cycle_mode,
+                value: new_val,
+                body: new_body,
+            }
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            if bindings.iter().any(|b| b.name == target) {
+                CoreExpr::LetRec { bindings, body }
+            } else {
+                CoreExpr::LetRec {
+                    bindings: bindings
+                        .into_iter()
+                        .map(|b| CoreRecBinding {
+                            name: b.name,
+                            cycle_mode: b.cycle_mode,
+                            value: unforce_var(target, b.value),
+                        })
+                        .collect(),
+                    body: Box::new(unforce_var(target, *body)),
+                }
+            }
+        }
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => {
+            let new_body = if params.iter().any(|p| p == target) {
+                body
+            } else {
+                Box::new(unforce_var(target, *body))
+            };
+            let new_cont = Box::new(unforce_var(target, *cont));
+            CoreExpr::Join {
+                name,
+                params,
+                body: new_body,
+                cont: new_cont,
+            }
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            let new_scrut = Box::new(unforce_var(target, *scrutinee));
+            let new_alts = alts
+                .into_iter()
+                .map(|a| {
+                    let body = if a.bindings.iter().any(|b| b == target) {
+                        a.body
+                    } else {
+                        unforce_var(target, a.body)
+                    };
+                    CoreAlt {
+                        tag: a.tag,
+                        ctor_name: a.ctor_name,
+                        bindings: a.bindings,
+                        body,
+                    }
+                })
+                .collect();
+            let new_def = default.map(|d| Box::new(unforce_var(target, *d)));
+            CoreExpr::Case {
+                scrutinee: new_scrut,
+                alts: new_alts,
+                default: new_def,
+            }
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            let new_body = Box::new(unforce_var(target, *body));
+            let new_handlers = handlers
+                .into_iter()
+                .map(|h| {
+                    let body = if h.params.iter().any(|p| p == target) {
+                        h.body
+                    } else {
+                        unforce_var(target, h.body)
+                    };
+                    CoreHandler {
+                        op: h.op,
+                        params: h.params,
+                        kind: h.kind,
+                        body,
+                    }
+                })
+                .collect();
+            let new_ret = ret.map(|(v, b)| {
+                let nb = if v == target {
+                    b
+                } else {
+                    Box::new(unforce_var(target, *b))
+                };
+                (v, nb)
+            });
+            CoreExpr::Handle {
+                body: new_body,
+                handlers: new_handlers,
+                ret: new_ret,
+            }
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            let new_body = Box::new(unforce_var(target, *body));
+            let new_handler = if catch_var == target {
+                handler
+            } else {
+                Box::new(unforce_var(target, *handler))
+            };
+            CoreExpr::TryCatch {
+                body: new_body,
+                catch_var,
+                handler: new_handler,
+            }
+        }
+        other => map_expr_children(other, &mut |child| unforce_var(target, child)),
+    }
 }
 
 const CASE_OF_CASE_CONT_LIMIT: usize = 64;
@@ -8783,6 +9743,7 @@ struct SimplifyCtx<'a> {
     consumed_linear: BitSet,
     fresh: &'a mut usize,
     stats: &'a mut OptimizationStats,
+    changed: bool,
 }
 
 impl<'a> SimplifyCtx<'a> {
@@ -8792,6 +9753,7 @@ impl<'a> SimplifyCtx<'a> {
             consumed_linear: BitSet::new(),
             fresh,
             stats,
+            changed: false,
         }
     }
 }
@@ -8808,6 +9770,7 @@ struct SimplifyScope<'a> {
     closures: Option<ClosureScopeMap>,
     ctors: Option<CtorScopeMap>,
     linear_scruts: Option<Rc<BTreeMap<SymId, CoreExpr>>>,
+    whnf_vars: Option<Rc<BitSet>>,
 }
 
 impl<'a> SimplifyScope<'a> {
@@ -8825,6 +9788,7 @@ impl<'a> SimplifyScope<'a> {
             closures: None,
             ctors: None,
             linear_scruts: None,
+            whnf_vars: None,
         }
     }
 
@@ -8862,6 +9826,7 @@ impl<'a> SimplifyScope<'a> {
             closures: self.closures.clone(),
             ctors: self.ctors.clone(),
             linear_scruts: None,
+            whnf_vars: self.whnf_vars.clone(),
         }
     }
 
@@ -8927,7 +9892,44 @@ impl<'a> SimplifyScope<'a> {
                 self.linear_scruts = None;
             }
         }
+        if let Some(ref rc) = self.whnf_vars
+            && rc.contains(bound.as_usize())
+        {
+            let bs = Rc::make_mut(self.whnf_vars.as_mut().unwrap());
+            bs.remove(bound.as_usize());
+            if bs.is_empty() {
+                self.whnf_vars = None;
+            }
+        }
     }
+}
+
+fn is_prim_whnf(op: PrimOp) -> bool {
+    !matches!(op, PrimOp::RefGet | PrimOp::ArrayGet)
+}
+
+fn is_whnf_expr(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::MakeCon { .. }
+        | CoreExpr::IntLit(_)
+        | CoreExpr::BoolLit(_)
+        | CoreExpr::FloatLit(_)
+        | CoreExpr::StrLit(_)
+        | CoreExpr::BigIntLit { .. }
+        | CoreExpr::HostOpaqueLit { .. }
+        | CoreExpr::UnitLit
+        | CoreExpr::Erased
+        | CoreExpr::Closure { .. }
+        | CoreExpr::Force(_) => true,
+        CoreExpr::Prim { op, .. } => is_prim_whnf(*op),
+        _ => false,
+    }
+}
+
+fn is_pure_demote_whnf(expr: &CoreExpr) -> bool {
+    !matches!(expr, CoreExpr::Force(_))
+        && is_whnf_expr(expr)
+        && infer_expr_purity(expr) == Purity::TotalPure
 }
 
 fn is_atomic_pure(expr: &CoreExpr) -> bool {
@@ -9277,6 +10279,7 @@ fn simplify_call_closure(
         let name_id = ctx.vars.intern(&name);
         inner_scope.invalidate_var(name_id, &name);
         inner_scope.bind_local(name_id);
+        ctx.changed = true;
         return CoreExpr::Let {
             name,
             value,
@@ -9319,6 +10322,7 @@ fn simplify_call_closure(
     {
         let total = captures.len() + args.len();
         if total == arity {
+            ctx.changed = true;
             let mut all_args = captures;
             all_args.extend(args);
             return CoreExpr::App {
@@ -9328,6 +10332,7 @@ fn simplify_call_closure(
             };
         }
         if total < arity {
+            ctx.changed = true;
             let mut all_caps = captures;
             all_caps.extend(args);
             let (pre_lets, atomic_caps) = extract_non_atomic_exprs(all_caps, "cap", ctx.fresh);
@@ -9340,6 +10345,7 @@ fn simplify_call_closure(
             );
         }
         if arity > captures.len() {
+            ctx.changed = true;
             let split = arity - captures.len();
             let mut iter = args.into_iter();
             let mut first_args = captures;
@@ -9376,6 +10382,7 @@ fn fold_case_with_ctor(
         .into_iter()
         .find(|a| a.tag == tag && a.bindings.len() == fields.len())
     {
+        ctx.changed = true;
         ctx.stats.branches_eliminated += 1;
         let binding_set: BTreeSet<String> = alt.bindings.iter().cloned().collect();
         let needs_temps = fields.iter().enumerate().any(|(i, f)| {
@@ -9430,6 +10437,7 @@ fn fold_case_with_ctor(
     }
 
     if let Some(def) = default {
+        ctx.changed = true;
         ctx.stats.branches_eliminated += 1;
         return Some(simplify_core(*def, scope, ctx));
     }
@@ -9446,6 +10454,9 @@ fn simplify_case(
 ) -> CoreExpr {
     let s_scrut = if let CoreExpr::Var(ref v) = scrutinee {
         let resolved = scope.resolve_var(v, &ctx.vars).to_owned();
+        if resolved != *v {
+            ctx.changed = true;
+        }
         let lin_match = if let Some(ref mut lin) = scope.linear_scruts
             && let Some(rid) = ctx.vars.get(&resolved)
             && lin.contains_key(&rid)
@@ -9456,6 +10467,7 @@ fn simplify_case(
                 scope.linear_scruts = None;
             }
             ctx.consumed_linear.insert(rid.as_usize());
+            ctx.changed = true;
             Some(lin_val)
         } else {
             None
@@ -9528,6 +10540,7 @@ fn simplify_case(
                 purity,
             };
             let mut next_scope = scope.without_linear();
+            ctx.changed = true;
             return simplify_core(lifted, &mut next_scope, ctx);
         }
         CoreExpr::Assume { pred, body } => {
@@ -9540,6 +10553,7 @@ fn simplify_case(
                 }),
             };
             let mut next_scope = scope.without_linear();
+            ctx.changed = true;
             return simplify_core(lifted, &mut next_scope, ctx);
         }
         CoreExpr::If {
@@ -9568,6 +10582,7 @@ fn simplify_case(
                 }),
             };
             let mut next_scope = scope.without_linear();
+            ctx.changed = true;
             return simplify_core(pushed, &mut next_scope, ctx);
         }
         CoreExpr::Case {
@@ -9628,6 +10643,7 @@ fn simplify_case(
                 default: new_inner_def,
             };
             let mut next_scope = scope.without_linear();
+            ctx.changed = true;
             return simplify_core(pushed, &mut next_scope, ctx);
         }
         _ => {}
@@ -9682,11 +10698,16 @@ fn simplify_core(
                 && let Some(id) = ctx.vars.get(&v)
                 && let Some(&target_id) = subst.get(&id)
             {
-                return CoreExpr::Var(ctx.vars.resolve(target_id).to_owned());
+                let target = ctx.vars.resolve(target_id);
+                if target != v {
+                    ctx.changed = true;
+                }
+                return CoreExpr::Var(target.to_owned());
             }
             CoreExpr::Var(v)
         }
         CoreExpr::Assume { pred, body } => {
+            ctx.changed = true;
             match &pred {
                 ConstraintPred::GtZero(v) => {
                     let rv_id = scope.resolve_var_id(v, &mut ctx.vars);
@@ -9746,6 +10767,9 @@ fn simplify_core(
                     fields,
                 } => {
                     let (lets, atomics) = extract_non_atomic_exprs(fields, "fld", ctx.fresh);
+                    if !lets.is_empty() {
+                        ctx.changed = true;
+                    }
                     (
                         lets,
                         CoreExpr::MakeCon {
@@ -9757,6 +10781,9 @@ fn simplify_core(
                 }
                 CoreExpr::Closure { func, captures } => {
                     let (lets, atomics) = extract_non_atomic_exprs(captures, "cap", ctx.fresh);
+                    if !lets.is_empty() {
+                        ctx.changed = true;
+                    }
                     (
                         lets,
                         CoreExpr::Closure {
@@ -9825,6 +10852,18 @@ fn simplify_core(
             body_scope.invalidate_var(name_id, &name);
             body_scope.bind_local(name_id);
 
+            let val_is_whnf = is_whnf_expr(&val)
+                || copy_target.is_some_and(|tid| {
+                    scope
+                        .whnf_vars
+                        .as_ref()
+                        .is_some_and(|bs| bs.contains(tid.as_usize()))
+                });
+            if val_is_whnf {
+                Rc::make_mut(body_scope.whnf_vars.get_or_insert_with(Default::default))
+                    .insert(name_id.as_usize());
+            }
+
             match &val {
                 CoreExpr::IntLit(c) => {
                     let facts = Rc::make_mut(body_scope.facts.get_or_insert_with(Default::default));
@@ -9878,6 +10917,7 @@ fn simplify_core(
 
             let body = simplify_core(*body, &mut body_scope, ctx);
             if ctx.consumed_linear.remove(name_id.as_usize()) {
+                ctx.changed = true;
                 return wrap_lets(pre_lets, body);
             }
             let inferred_p = infer_expr_purity(&val);
@@ -9887,7 +10927,11 @@ fn simplify_core(
                 inferred_p
             };
             if eff_purity == Purity::TotalPure && !occurs_in_expr(&name, &body) {
+                ctx.changed = true;
                 return wrap_lets(pre_lets, body);
+            }
+            if eff_purity != purity {
+                ctx.changed = true;
             }
             wrap_lets(
                 pre_lets,
@@ -9911,6 +10955,10 @@ fn simplify_core(
             inner_scope.bind_local(name_id);
             let val = simplify_core(*value, &mut inner_scope, ctx);
             let body = simplify_core(*body, &mut inner_scope, ctx);
+            if infer_expr_purity(&val) <= Purity::PartialPure && !occurs_in_expr(&name, &body) {
+                ctx.changed = true;
+                return body;
+            }
             CoreExpr::LetThunk {
                 name,
                 cycle_mode,
@@ -9925,7 +10973,7 @@ fn simplify_core(
                 inner_scope.invalidate_var(bid, &b.name);
                 inner_scope.bind_local(bid);
             }
-            let new_bindings = bindings
+            let new_bindings: Vec<CoreRecBinding> = bindings
                 .into_iter()
                 .map(|b| CoreRecBinding {
                     name: b.name,
@@ -9934,8 +10982,78 @@ fn simplify_core(
                 })
                 .collect();
             let sbody = simplify_core(*body, &mut inner_scope, ctx);
+
+            // Dead LetRec binding elimination via reachability from body and impure roots.
+            let mut name_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+            for (i, b) in new_bindings.iter().enumerate() {
+                name_to_idx.insert(&b.name, i);
+            }
+            let mut reachable = vec![false; new_bindings.len()];
+            let mut worklist: Vec<usize> = Vec::new();
+            let mut body_fv = BTreeSet::new();
+            collect_free_vars(&sbody, &mut body_fv);
+            for v in &body_fv {
+                if let Some(&idx) = name_to_idx.get(v.as_str())
+                    && !reachable[idx]
+                {
+                    reachable[idx] = true;
+                    worklist.push(idx);
+                }
+            }
+            for (i, b) in new_bindings.iter().enumerate() {
+                if infer_expr_purity(&b.value) > Purity::PartialPure && !reachable[i] {
+                    reachable[i] = true;
+                    worklist.push(i);
+                }
+            }
+            while let Some(idx) = worklist.pop() {
+                let mut bfv = BTreeSet::new();
+                collect_free_vars(&new_bindings[idx].value, &mut bfv);
+                for v in &bfv {
+                    if let Some(&dep) = name_to_idx.get(v.as_str())
+                        && !reachable[dep]
+                    {
+                        reachable[dep] = true;
+                        worklist.push(dep);
+                    }
+                }
+            }
+            let mut kept: Vec<CoreRecBinding> = new_bindings
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, b)| {
+                    if reachable[i] {
+                        Some(b)
+                    } else {
+                        ctx.changed = true;
+                        None
+                    }
+                })
+                .collect();
+            if kept.is_empty() {
+                ctx.changed = true;
+                return sbody;
+            }
+            if kept.len() == 1 && !occurs_in_expr(&kept[0].name, &kept[0].value) {
+                let b = kept.pop().expect("len == 1");
+                ctx.changed = true;
+                if is_pure_demote_whnf(&b.value) {
+                    return CoreExpr::Let {
+                        name: b.name,
+                        value: Box::new(b.value),
+                        body: Box::new(sbody),
+                        purity: Purity::TotalPure,
+                    };
+                }
+                return CoreExpr::LetThunk {
+                    name: b.name,
+                    cycle_mode: b.cycle_mode,
+                    value: Box::new(b.value),
+                    body: Box::new(sbody),
+                };
+            }
             CoreExpr::LetRec {
-                bindings: new_bindings,
+                bindings: kept,
                 body: Box::new(sbody),
             }
         }
@@ -10011,6 +11129,7 @@ fn simplify_core(
                 && let Some(vid) = ctx.vars.get(v)
                 && facts.get(&vid).is_some_and(|f| f.gt_zero)
             {
+                ctx.changed = true;
                 return CoreExpr::BoolLit(true);
             }
             if op == PrimOp::Ge
@@ -10020,35 +11139,40 @@ fn simplify_core(
                 && let Some(vid) = ctx.vars.get(v)
                 && facts.get(&vid).is_some_and(|f| f.ge_zero)
             {
+                ctx.changed = true;
                 return CoreExpr::BoolLit(true);
             }
             if sargs.len() == 2
                 && let (CoreExpr::IntLit(l), CoreExpr::IntLit(r)) = (&sargs[0], &sargs[1])
             {
-                return match op {
-                    PrimOp::Add => CoreExpr::IntLit(l.wrapping_add(*r)),
-                    PrimOp::Sub => CoreExpr::IntLit(l.wrapping_sub(*r)),
-                    PrimOp::Mul => CoreExpr::IntLit(l.wrapping_mul(*r)),
-                    PrimOp::Eq => CoreExpr::BoolLit(l == r),
-                    PrimOp::Ne => CoreExpr::BoolLit(l != r),
-                    PrimOp::Lt => CoreExpr::BoolLit(l < r),
-                    PrimOp::Le => CoreExpr::BoolLit(l <= r),
-                    PrimOp::Gt => CoreExpr::BoolLit(l > r),
-                    PrimOp::Ge => CoreExpr::BoolLit(l >= r),
-                    PrimOp::BitAnd => CoreExpr::IntLit(l & r),
-                    PrimOp::BitOr => CoreExpr::IntLit(l | r),
-                    PrimOp::BitXor => CoreExpr::IntLit(l ^ r),
-                    PrimOp::Shl => CoreExpr::IntLit(l.wrapping_shl((*r & 63) as u32)),
-                    PrimOp::AShr => CoreExpr::IntLit(l.wrapping_shr((*r & 63) as u32)),
-                    PrimOp::LShr => {
-                        CoreExpr::IntLit(((*l as u64).wrapping_shr((*r & 63) as u32)) as i64)
-                    }
-                    PrimOp::ULt => CoreExpr::BoolLit((*l as u64) < (*r as u64)),
-                    PrimOp::ULe => CoreExpr::BoolLit((*l as u64) <= (*r as u64)),
-                    PrimOp::UGt => CoreExpr::BoolLit((*l as u64) > (*r as u64)),
-                    PrimOp::UGe => CoreExpr::BoolLit((*l as u64) >= (*r as u64)),
-                    _ => CoreExpr::Prim { op, args: sargs },
+                let folded = match op {
+                    PrimOp::Add => Some(CoreExpr::IntLit(l.wrapping_add(*r))),
+                    PrimOp::Sub => Some(CoreExpr::IntLit(l.wrapping_sub(*r))),
+                    PrimOp::Mul => Some(CoreExpr::IntLit(l.wrapping_mul(*r))),
+                    PrimOp::Eq => Some(CoreExpr::BoolLit(l == r)),
+                    PrimOp::Ne => Some(CoreExpr::BoolLit(l != r)),
+                    PrimOp::Lt => Some(CoreExpr::BoolLit(l < r)),
+                    PrimOp::Le => Some(CoreExpr::BoolLit(l <= r)),
+                    PrimOp::Gt => Some(CoreExpr::BoolLit(l > r)),
+                    PrimOp::Ge => Some(CoreExpr::BoolLit(l >= r)),
+                    PrimOp::BitAnd => Some(CoreExpr::IntLit(l & r)),
+                    PrimOp::BitOr => Some(CoreExpr::IntLit(l | r)),
+                    PrimOp::BitXor => Some(CoreExpr::IntLit(l ^ r)),
+                    PrimOp::Shl => Some(CoreExpr::IntLit(l.wrapping_shl((*r & 63) as u32))),
+                    PrimOp::AShr => Some(CoreExpr::IntLit(l.wrapping_shr((*r & 63) as u32))),
+                    PrimOp::LShr => Some(CoreExpr::IntLit(
+                        ((*l as u64).wrapping_shr((*r & 63) as u32)) as i64,
+                    )),
+                    PrimOp::ULt => Some(CoreExpr::BoolLit((*l as u64) < (*r as u64))),
+                    PrimOp::ULe => Some(CoreExpr::BoolLit((*l as u64) <= (*r as u64))),
+                    PrimOp::UGt => Some(CoreExpr::BoolLit((*l as u64) > (*r as u64))),
+                    PrimOp::UGe => Some(CoreExpr::BoolLit((*l as u64) >= (*r as u64))),
+                    _ => None,
                 };
+                if let Some(res) = folded {
+                    ctx.changed = true;
+                    return res;
+                }
             }
             CoreExpr::Prim { op, args: sargs }
         }
@@ -10061,11 +11185,13 @@ fn simplify_core(
             let scond = simplify_core(*cond, &mut cond_scope, ctx);
             match scond {
                 CoreExpr::BoolLit(true) => {
+                    ctx.changed = true;
                     ctx.stats.branches_eliminated += 1;
                     let mut then_scope = scope.without_linear();
                     simplify_core(*then_br, &mut then_scope, ctx)
                 }
                 CoreExpr::BoolLit(false) => {
+                    ctx.changed = true;
                     ctx.stats.branches_eliminated += 1;
                     let mut else_scope = scope.without_linear();
                     simplify_core(*else_br, &mut else_scope, ctx)
@@ -10121,20 +11247,36 @@ fn simplify_core(
             let mut sub_scope = scope.without_linear();
             let inner = simplify_core(*e, &mut sub_scope, ctx);
             match &inner {
-                CoreExpr::MakeCon { .. }
+                CoreExpr::Force(_)
+                | CoreExpr::MakeCon { .. }
                 | CoreExpr::IntLit(_)
                 | CoreExpr::BoolLit(_)
                 | CoreExpr::FloatLit(_)
                 | CoreExpr::StrLit(_)
+                | CoreExpr::BigIntLit { .. }
+                | CoreExpr::HostOpaqueLit { .. }
                 | CoreExpr::UnitLit
-                | CoreExpr::Closure { .. } => inner,
+                | CoreExpr::Erased
+                | CoreExpr::Closure { .. } => {
+                    ctx.changed = true;
+                    inner
+                }
+                CoreExpr::Prim { op, .. } if is_prim_whnf(*op) => {
+                    ctx.changed = true;
+                    inner
+                }
                 CoreExpr::Var(v) => {
                     let resolved = scope.resolve_var(v, &ctx.vars);
                     let is_known_val = ctx.vars.get(resolved).is_some_and(|id| {
                         scope.ctors.as_ref().is_some_and(|m| m.contains_key(&id))
                             || scope.closures.as_ref().is_some_and(|m| m.contains_key(&id))
+                            || scope
+                                .whnf_vars
+                                .as_ref()
+                                .is_some_and(|bs| bs.contains(id.as_usize()))
                     });
                     if is_known_val {
+                        ctx.changed = true;
                         CoreExpr::Var(resolved.to_owned())
                     } else {
                         CoreExpr::Force(Box::new(inner))
@@ -13267,6 +14409,122 @@ mod tests {
             caller_body,
             CoreExpr::Prim { args, .. }
                 if matches!(&args[1], CoreExpr::App { func, .. } if func == "small_never")
+        ));
+    }
+
+    #[test]
+    fn adr0148_i2_simplify_ctx_changed_matches_structural_diff() {
+        let func_arities = SymMap::new();
+        let params = vec!["x".to_owned()];
+
+        let unchanged = CoreExpr::Prim {
+            op: PrimOp::Add,
+            args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+        };
+        let mut fresh = 0usize;
+        let mut stats = OptimizationStats::default();
+        let mut ctx = SimplifyCtx::new(&mut fresh, &mut stats);
+        let mut scope = SimplifyScope::new(&params, &func_arities, &mut ctx.vars);
+        let out = simplify_core(unchanged.clone(), &mut scope, &mut ctx);
+        assert_eq!(out, unchanged);
+        assert!(
+            !ctx.changed,
+            "unchanged expr must keep ctx.changed == false"
+        );
+
+        let with_dead_thunk = CoreExpr::LetThunk {
+            name: "dead".to_owned(),
+            cycle_mode: CycleMode::Blackhole,
+            value: Box::new(CoreExpr::IntLit(99)),
+            body: Box::new(unchanged.clone()),
+        };
+        let mut ctx2 = SimplifyCtx::new(&mut fresh, &mut stats);
+        let mut scope2 = SimplifyScope::new(&params, &func_arities, &mut ctx2.vars);
+        let out2 = simplify_core(with_dead_thunk.clone(), &mut scope2, &mut ctx2);
+        assert_ne!(out2, with_dead_thunk);
+        assert_eq!(out2, unchanged);
+        assert!(ctx2.changed, "dead LetThunk removal must set ctx.changed");
+
+        let with_force_prim = CoreExpr::Force(Box::new(unchanged.clone()));
+        let mut ctx3 = SimplifyCtx::new(&mut fresh, &mut stats);
+        let mut scope3 = SimplifyScope::new(&params, &func_arities, &mut ctx3.vars);
+        let out3 = simplify_core(with_force_prim.clone(), &mut scope3, &mut ctx3);
+        assert_ne!(out3, with_force_prim);
+        assert!(ctx3.changed, "Force(Prim) fold must set ctx.changed");
+    }
+
+    #[test]
+    fn adr0148_i4_unforce_var_all_shadow_constructs() {
+        let fx = || CoreExpr::Force(Box::new(CoreExpr::Var("x".to_owned())));
+        // Let
+        let e_let = CoreExpr::Let {
+            name: "x".to_owned(),
+            value: Box::new(fx()),
+            body: Box::new(fx()),
+            purity: Purity::TotalPure,
+        };
+        let r_let = unforce_var("x", e_let);
+        assert!(matches!(
+            r_let,
+            CoreExpr::Let { value, body, .. }
+                if *value == CoreExpr::Var("x".to_owned()) && *body == fx()
+        ));
+        // LetRec
+        let e_rec = CoreExpr::LetRec {
+            bindings: vec![CoreRecBinding {
+                name: "x".to_owned(),
+                cycle_mode: CycleMode::Blackhole,
+                value: fx(),
+            }],
+            body: Box::new(fx()),
+        };
+        let r_rec = unforce_var("x", e_rec);
+        assert!(matches!(
+            r_rec,
+            CoreExpr::LetRec { bindings, body }
+                if bindings[0].value == fx() && *body == fx()
+        ));
+        // Join
+        let e_join = CoreExpr::Join {
+            name: "j".to_owned(),
+            params: vec!["x".to_owned()],
+            body: Box::new(fx()),
+            cont: Box::new(fx()),
+        };
+        let r_join = unforce_var("x", e_join);
+        assert!(matches!(
+            r_join,
+            CoreExpr::Join { body, cont, .. }
+                if *body == fx() && *cont == CoreExpr::Var("x".to_owned())
+        ));
+        // Case
+        let e_case = CoreExpr::Case {
+            scrutinee: Box::new(fx()),
+            alts: vec![CoreAlt {
+                tag: 0,
+                ctor_name: "C".to_owned(),
+                bindings: vec!["x".to_owned()],
+                body: fx(),
+            }],
+            default: Some(Box::new(fx())),
+        };
+        let r_case = unforce_var("x", e_case);
+        assert!(matches!(
+            r_case,
+            CoreExpr::Case { scrutinee, alts, default }
+                if *scrutinee == CoreExpr::Var("x".to_owned())
+                    && alts[0].body == fx()
+                    && default.as_deref() == Some(&CoreExpr::Var("x".to_owned()))
+        ));
+        // Closure captures are outer-scope references and MUST be rewritten.
+        let e_clo = CoreExpr::Closure {
+            func: "f".to_owned(),
+            captures: vec![fx()],
+        };
+        let r_clo = unforce_var("x", e_clo);
+        assert!(matches!(
+            r_clo,
+            CoreExpr::Closure { captures, .. } if captures[0] == CoreExpr::Var("x".to_owned())
         ));
     }
 }
