@@ -23,6 +23,7 @@ jobs:
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: project
@@ -98,6 +99,7 @@ jobs:
       MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: project
@@ -143,6 +145,7 @@ jobs:
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        shell: bash
         run: sh bin/check-ci-budget
 
   languages:
@@ -159,6 +162,7 @@ jobs:
       MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
     steps:
       - name: Start CI timer
+        shell: bash
         run: printf 'MIMOID_CI_STARTED_AT=%s\n' "$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         id: project
@@ -293,6 +297,7 @@ jobs:
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
+        shell: bash
         run: sh bin/check-ci-budget
 
   ci:
