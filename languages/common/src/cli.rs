@@ -99,10 +99,17 @@ pub fn compile_to_host_native_exe(
     let shim_c = tmp.join("shim.c");
     fs::write(&lib_a, &out.artifact).map_err(|e| format!("write libmod.a failed: {e}"))?;
     let mut dispatch_arms = String::new();
-    let needs_fs = module
-        .host_effects
-        .iter()
-        .any(|he| matches!(he.op.as_str(), "rt_does_file_exist" | "rt_path_is_symlink"));
+    let needs_fs = module.host_effects.iter().any(|he| {
+        matches!(
+            he.op.as_str(),
+            "rt_does_file_exist"
+                | "rt_path_is_symlink"
+                | "rt_file_size"
+                | "rt_read_file_into"
+                | "rt_hget_some_into"
+                | "rt_hput_bytes"
+        )
+    });
     for (idx, he) in module.host_effects.iter().enumerate() {
         match he.op.as_str() {
             "rt_putstr" => {
@@ -112,6 +119,7 @@ pub fn compile_to_host_native_exe(
             const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
             uint32_t len = *(const uint32_t *)(p + 8);
             fwrite(p + 16, 1, len, stdout);
+            fflush(stdout);
         }}
         return 0;
     }}
@@ -171,11 +179,149 @@ pub fn compile_to_host_native_exe(
 "#
                 ));
             }
+            "rt_file_size" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+#ifdef _WIN32
+        return -3;
+#else
+        if (argc < 1 || argv[0] == 0) return -1;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
+        uint32_t len = *(const uint32_t *)(p + 8);
+        if (len == 0 || memchr(p + 16, 0, len) != NULL) return -1;
+        if (len >= 4096) return -3;
+        char buf[4096];
+        memcpy(buf, p + 16, len);
+        buf[len] = '\0';
+        struct stat st;
+        if (stat(buf, &st) == 0) {{
+            return st.st_size >= 0 ? (int64_t)st.st_size : -3;
+        }}
+        if (errno == EACCES || errno == EPERM) return -2;
+        if (errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG) return -1;
+        return -3;
+#endif
+    }}
+"#
+                ));
+            }
+            "rt_read_file_into" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+#ifdef _WIN32
+        return -3;
+#else
+        if (argc < 3 || argv[0] == 0 || argv[1] == 0) return -1;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
+        uint32_t plen = *(const uint32_t *)(p + 8);
+        if (plen == 0 || memchr(p + 16, 0, plen) != NULL) return -1;
+        if (plen >= 4096) return -3;
+        char path_buf[4096];
+        memcpy(path_buf, p + 16, plen);
+        path_buf[plen] = '\0';
+        uint8_t *dst = (uint8_t *)(uintptr_t)argv[1];
+        uint32_t buf_len = *(const uint32_t *)(dst + 8);
+        int64_t max_len = argv[2];
+        if (max_len <= 0) return 0;
+        if ((uint64_t)max_len > (uint64_t)buf_len) max_len = (int64_t)buf_len;
+        if (max_len == 0) return 0;
+        int fd = open(path_buf, O_RDONLY);
+        if (fd < 0) {{
+            if (errno == EACCES || errno == EPERM) return -2;
+            if (errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG) return -1;
+            return -3;
+        }}
+        int64_t total = 0;
+        while (total < max_len) {{
+            ssize_t n = read(fd, dst + 16 + total, (size_t)(max_len - total));
+            if (n > 0) {{
+                total += (int64_t)n;
+            }} else if (n == 0) {{
+                break;
+            }} else if (errno != EINTR) {{
+                int err = errno;
+                close(fd);
+                if (err == EBADF) return -1;
+                if (err == EACCES || err == EPERM) return -2;
+                return -3;
+            }}
+        }}
+        close(fd);
+        return total;
+#endif
+    }}
+"#
+                ));
+            }
+            "rt_hget_some_into" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+#ifdef _WIN32
+        return -3;
+#else
+        if (argc < 3 || argv[1] == 0) return -1;
+        int64_t fd = argv[0];
+        if (fd < 0) return -1;
+        uint8_t *dst = (uint8_t *)(uintptr_t)argv[1];
+        uint32_t buf_len = *(const uint32_t *)(dst + 8);
+        int64_t max_len = argv[2];
+        if (max_len <= 0) return 0;
+        if ((uint64_t)max_len > (uint64_t)buf_len) max_len = (int64_t)buf_len;
+        if (max_len == 0) return 0;
+        for (;;) {{
+            ssize_t n = read((int)fd, dst + 16, (size_t)max_len);
+            if (n >= 0) return (int64_t)n;
+            if (errno != EINTR) {{
+                if (errno == EBADF) return -1;
+                if (errno == EACCES || errno == EPERM) return -2;
+                return -3;
+            }}
+        }}
+#endif
+    }}
+"#
+                ));
+            }
+            "rt_hput_bytes" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+#ifdef _WIN32
+        return -3;
+#else
+        if (argc < 3 || argv[1] == 0) return -1;
+        int64_t fd = argv[0];
+        if (fd < 0) return -1;
+        const uint8_t *src = (const uint8_t *)(uintptr_t)argv[1];
+        uint32_t buf_len = *(const uint32_t *)(src + 8);
+        int64_t len = argv[2];
+        if (len <= 0) return 0;
+        if ((uint64_t)len > (uint64_t)buf_len) len = (int64_t)buf_len;
+        if (fd == 1) fflush(stdout);
+        else if (fd == 2) fflush(stderr);
+        int64_t written = 0;
+        while (written < len) {{
+            ssize_t n = write((int)fd, src + 16 + written, (size_t)(len - written));
+            if (n > 0) {{
+                written += (int64_t)n;
+            }} else if (n == 0) {{
+                return -3;
+            }} else if (errno != EINTR) {{
+                if (errno == EBADF) return -1;
+                if (errno == EACCES || errno == EPERM) return -2;
+                return -3;
+            }}
+        }}
+        return 0;
+#endif
+    }}
+"#
+                ));
+            }
             _ => {}
         }
     }
     let extra_headers = if needs_fs {
-        "#include <errno.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n"
+        "#include <errno.h>\n#include <fcntl.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n"
     } else {
         ""
     };

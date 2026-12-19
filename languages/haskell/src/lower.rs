@@ -37,8 +37,10 @@ use mimoid_lang_common::ast_kit::collect_free_vars;
 use mimoid_lang_common::ir::{
     CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, if_else,
     int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, perform,
-    prim, rt_does_file_exist_host_effect, rt_path_is_symlink_host_effect, rt_putstr, simple_fn,
-    str_lit, throw_expr, try_catch, unescape_haskell_string, unit, var,
+    prim, rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
+    rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
+    rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
+    unescape_haskell_string, unit, var,
 };
 use mimoid_lang_common::peghs::CstNode;
 #[cfg(feature = "peghs")]
@@ -236,21 +238,123 @@ pub fn lower_program_with_exports(
             ),
         ));
     }
+    if out.uses_file_size {
+        out.funcs.push(simple_fn(
+            "_hs_io_file_size",
+            false,
+            p("s,w"),
+            perform(
+                None,
+                "rt_file_size",
+                vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
+            ),
+        ));
+    }
+    if out.uses_read_file_into {
+        out.funcs.push(simple_fn(
+            "_hs_io_read_file_into",
+            false,
+            p("s,buf,n,w"),
+            perform(
+                None,
+                "rt_read_file_into",
+                vec![
+                    app("_hs_list_to_str", vec![str_lit(""), var("s")]),
+                    force(var("buf")),
+                    force(var("n")),
+                ],
+            ),
+        ));
+    }
+    if out.uses_hget_some_into {
+        out.funcs.push(simple_fn(
+            "_hs_io_hget_some_into",
+            false,
+            p("fd,buf,n,w"),
+            perform(
+                None,
+                "rt_hget_some_into",
+                vec![force(var("fd")), force(var("buf")), force(var("n"))],
+            ),
+        ));
+    }
+    if out.uses_hput_bytes {
+        out.funcs.push(simple_fn(
+            "_hs_io_hput_bytes",
+            false,
+            p("fd,buf,n,w"),
+            perform(
+                None,
+                "rt_hput_bytes",
+                vec![force(var("fd")), force(var("buf")), force(var("n"))],
+            ),
+        ));
+    }
     let mut core = make_module("haskell", out.ctors, out.funcs);
     apply_exports(&mut core, prog, exports)?;
-    if out.uses_does_file_exist || out.uses_path_is_symlink {
+    let any_optional_io = out.uses_does_file_exist
+        || out.uses_path_is_symlink
+        || out.uses_file_size
+        || out.uses_read_file_into
+        || out.uses_hget_some_into
+        || out.uses_hput_bytes;
+    if any_optional_io {
         let reachable = reachable_funcs(&core, &out.user_funcs, !exports.is_empty());
-        let keep_exist = out.uses_does_file_exist && reachable.contains("_hs_io_does_file_exist");
-        let keep_sym = out.uses_path_is_symlink && reachable.contains("_hs_io_path_is_symlink");
-        if keep_exist {
-            core.host_effects.push(rt_does_file_exist_host_effect());
-        } else if out.uses_does_file_exist {
-            core.funcs.retain(|f| f.name != "_hs_io_does_file_exist");
-        }
-        if keep_sym {
-            core.host_effects.push(rt_path_is_symlink_host_effect());
-        } else if out.uses_path_is_symlink {
-            core.funcs.retain(|f| f.name != "_hs_io_path_is_symlink");
+        type OptionalEffect = (
+            bool,
+            &'static str,
+            i64,
+            fn() -> mimoid::frontend_ir::FrontendHostEffect,
+        );
+        let optional_effects: [OptionalEffect; 6] = [
+            (
+                out.uses_does_file_exist,
+                "_hs_io_does_file_exist",
+                0,
+                rt_does_file_exist_host_effect,
+            ),
+            (
+                out.uses_path_is_symlink,
+                "_hs_io_path_is_symlink",
+                -3,
+                rt_path_is_symlink_host_effect,
+            ),
+            (
+                out.uses_file_size,
+                "_hs_io_file_size",
+                -3,
+                rt_file_size_host_effect,
+            ),
+            (
+                out.uses_read_file_into,
+                "_hs_io_read_file_into",
+                -3,
+                rt_read_file_into_host_effect,
+            ),
+            (
+                out.uses_hget_some_into,
+                "_hs_io_hget_some_into",
+                -3,
+                rt_hget_some_into_host_effect,
+            ),
+            (
+                out.uses_hput_bytes,
+                "_hs_io_hput_bytes",
+                -3,
+                rt_hput_bytes_host_effect,
+            ),
+        ];
+        for (used, fn_name, fallback, mk_effect) in optional_effects {
+            if used && reachable.contains(fn_name) {
+                core.host_effects.push(mk_effect());
+            } else if used {
+                // Keep a pure stub so unreachable library wrappers (e.g. Data.ByteString.readFile)
+                // still pass closure-target validation before dead-code elimination without emitting
+                // the host effect or Wasm import.
+                if let Some(f) = core.funcs.iter_mut().find(|f| f.name == fn_name) {
+                    f.body = E::IntLit(fallback);
+                }
+            }
         }
     }
     Ok(core)
@@ -601,6 +705,14 @@ struct Out {
     uses_does_file_exist: bool,
     /// Whether `System.Directory.pathIsSymbolicLink` (`prim'pathIsSymbolicLink`) was referenced (ADR 0137).
     uses_path_is_symlink: bool,
+    /// Whether `Data.ByteString.readFile` (`prim'fileSize`) was referenced (ADR 0140).
+    uses_file_size: bool,
+    /// Whether `Data.ByteString.readFile` (`prim'readFileInto`) was referenced (ADR 0140).
+    uses_read_file_into: bool,
+    /// Whether `Data.ByteString.hGetSome` (`prim'hGetSomeInto`) was referenced (ADR 0140).
+    uses_hget_some_into: bool,
+    /// Whether `Data.ByteString.hPut` (`prim'hPutBytes`) was referenced (ADR 0140).
+    uses_hput_bytes: bool,
     /// Top-level function names emitted from non-library (user) modules.
     user_funcs: BTreeSet<String>,
 }
@@ -1225,13 +1337,15 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "seq" | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
         | "shiftRInt" | "lshrWord" | "ultWord" | "bytesGet" | "bytesGetU32" | "arrayGet"
         | "arrayNew" => 2,
-        "bytesSet" | "bytesSetU32" | "arraySet" => 3,
+        "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
+            3
+        }
         "bytesFill" => 4,
         "bytesCopy" => 5,
         "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
         | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO"
         | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist"
-        | "pathIsSymbolicLink" => 1,
+        | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return None,
     })
 }
@@ -1303,6 +1417,10 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "arraySet" => "_hs_io_arrayset",
         "doesFileExist" => "_hs_io_does_file_exist",
         "pathIsSymbolicLink" => "_hs_io_path_is_symlink",
+        "fileSize" => "_hs_io_file_size",
+        "readFileInto" => "_hs_io_read_file_into",
+        "hGetSomeInto" => "_hs_io_hget_some_into",
+        "hPutBytes" => "_hs_io_hput_bytes",
         _ => return None,
     })
 }
@@ -1960,10 +2078,14 @@ impl Lw<'_> {
             return Ok(prim(op, vec![force(next())]));
         }
         if let Some(h) = io_helper(name) {
-            if h == "_hs_io_does_file_exist" {
-                self.out.uses_does_file_exist = true;
-            } else if h == "_hs_io_path_is_symlink" {
-                self.out.uses_path_is_symlink = true;
+            match h {
+                "_hs_io_does_file_exist" => self.out.uses_does_file_exist = true,
+                "_hs_io_path_is_symlink" => self.out.uses_path_is_symlink = true,
+                "_hs_io_file_size" => self.out.uses_file_size = true,
+                "_hs_io_read_file_into" => self.out.uses_read_file_into = true,
+                "_hs_io_hget_some_into" => self.out.uses_hget_some_into = true,
+                "_hs_io_hput_bytes" => self.out.uses_hput_bytes = true,
+                _ => {}
             }
             let ar = prim_arity(name).unwrap_or(0);
             let mut binds = Vec::new();

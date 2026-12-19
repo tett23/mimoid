@@ -8,6 +8,7 @@ pub mod types;
 pub use lower::HASKELL_GRAMMAR;
 pub use program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellCtorSig, HaskellDataSig, HaskellExportSig,
-    HaskellExternalSymbol, HaskellInterface, HaskellSubsetPolicy, compile_program_with_options,
+    HaskellExternalSymbol, HaskellInterface, HaskellSubsetPolicy,
+    compile_base_library_module_with_parser_and_options, compile_program_with_options,
     compile_program_with_parser_and_options, validate_strict_haskell2010,
 };

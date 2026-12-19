@@ -1,7 +1,8 @@
--- System.IO (ADR 0069, ADR 0135).
+-- System.IO (ADR 0069, ADR 0135, ADR 0140).
 module System.IO
   ( IO
-  , Handle
+  , Handle (..)
+  , stdin
   , stdout
   , stderr
   , putStr
@@ -13,7 +14,10 @@ module System.IO
 
 import Prelude (Eq, IO, Show, String, print, putStr, putStrLn)
 
-data Handle = Stdout | Stderr deriving (Eq, Show)
+data Handle = Stdin | Stdout | Stderr deriving (Eq, Show)
+
+stdin :: Handle
+stdin = Stdin
 
 stdout :: Handle
 stdout = Stdout
