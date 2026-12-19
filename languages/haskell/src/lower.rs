@@ -1263,6 +1263,8 @@ enum Pat {
     UnboxedInt(i64),
     /// A numeric literal: its value and the key of its `Literal` node.
     Num(NumLit, crate::infer::Key),
+    /// An overloaded string literal pattern: its decoded text and the key of its `Literal` node.
+    Str(String, crate::infer::Key),
     /// Erased `State#` pattern variables alongside the remaining inner pattern.
     ErasedStateVars(Vec<String>, Box<Pat>),
     /// View pattern `(expr -> pat)` (ADR 0136).
@@ -1289,7 +1291,7 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
             out.extend(vars.iter().cloned());
             collect_pat_vars(inner, out);
         }
-        Pat::Wild | Pat::Char(_) | Pat::UnboxedInt(_) | Pat::Num(_, _) => {}
+        Pat::Wild | Pat::Char(_) | Pat::UnboxedInt(_) | Pat::Num(_, _) | Pat::Str(_, _) => {}
     }
 }
 
@@ -2520,6 +2522,14 @@ impl Lw<'_> {
         Ok(app(fn_name, Vec::new()))
     }
 
+    fn str_lit_expr(&mut self, s: &str, is_string: &Dict) -> R<E> {
+        if self.is_text_isstring_dict(is_string) {
+            self.static_text_lit(s)
+        } else {
+            self.method("IsString", "fromString", is_string, vec![str_list(s)])
+        }
+    }
+
     fn literal(&mut self, lit: &CstNode) -> R<E> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
@@ -3364,7 +3374,12 @@ impl Lw<'_> {
             return Ok(Pat::Char(parse_hs_char(&text(c))?));
         }
         if let Some(s) = lit.child_rule("StrLit") {
-            return Ok(str_pat(&str_lit_text(s)?));
+            let k = key(lit);
+            let text_val = str_lit_text(s)?;
+            if self.info.str_lit_pats.contains_key(&k) {
+                return Ok(Pat::Str(text_val, k));
+            }
+            return Ok(str_pat(&text_val));
         }
         Err(format!("unsupported literal pattern '{}'", text(lit)))
     }
@@ -3542,6 +3557,18 @@ impl Lw<'_> {
                         force(self.method("Eq", "==", &eq, vec![var(v), lit])?)
                     }
                 };
+                let yes = k(self)?;
+                Ok(if_else(test, yes, fail.clone()))
+            }
+            Pat::Str(s, lk) => {
+                let (is_string, eq) = self
+                    .info
+                    .str_lit_pats
+                    .get(lk)
+                    .cloned()
+                    .ok_or("internal: no type for a string literal pattern")?;
+                let lit_expr = self.str_lit_expr(s, &is_string)?;
+                let test = force(self.method("Eq", "==", &eq, vec![var(v), lit_expr])?);
                 let yes = k(self)?;
                 Ok(if_else(test, yes, fail.clone()))
             }
@@ -3982,6 +4009,15 @@ impl Lw<'_> {
                     }
                     (LitTy::Int, NumLit::Float(f)) => Ok(float_lit(f)),
                 }
+            }
+            Pat::Str(s, lk) => {
+                let (is_string, _) = self
+                    .info
+                    .str_lit_pats
+                    .get(lk)
+                    .cloned()
+                    .ok_or("internal: no type for a string literal pattern")?;
+                self.str_lit_expr(s, &is_string)
             }
             Pat::Wild | Pat::As(_, _) | Pat::View(_, _) | Pat::ErasedStateVars(_, _) => {
                 Err("pattern cannot be used in an implicit bidirectional builder".to_owned())

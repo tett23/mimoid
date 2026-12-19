@@ -124,6 +124,28 @@ foldl' :: (b -> a -> b) -> b -> [a] -> b
 foldl' _ z [] = z
 foldl' f z (x:xs) = let z' = f z x in prim'seq z' (foldl' f z' xs)
 
+scanl :: (b -> a -> b) -> b -> [a] -> [b]
+scanl f q ls = q : (case ls of
+  [] -> []
+  x:xs -> scanl f (f q x) xs)
+
+scanl1 :: (a -> a -> a) -> [a] -> [a]
+scanl1 f (x:xs) = scanl f x xs
+scanl1 _ [] = []
+
+scanr :: (a -> b -> b) -> b -> [a] -> [b]
+scanr _ q0 [] = [q0]
+scanr f q0 (x:xs) = case scanr f q0 xs of
+  qs@(q:_) -> f x q : qs
+  [] -> []
+
+scanr1 :: (a -> a -> a) -> [a] -> [a]
+scanr1 _ [] = []
+scanr1 _ [x] = [x]
+scanr1 f (x:xs) = case scanr1 f xs of
+  qs@(q:_) -> f x q : qs
+  [] -> []
+
 length :: [a] -> Int
 length xs = lengthFrom 0 xs
 
