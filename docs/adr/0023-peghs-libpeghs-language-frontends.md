@@ -7,7 +7,7 @@ Status: superseded [{"part":"3. `mimoid-lang-common` の共通 CST・IR 補助�
 [ADR 0019](0019-general-letrec-and-updatable-thunks.md)–[ADR 0022](0022-multi-module-linking-and-six-language-e2e.md) の採択実装により、`mimoid` 本体は Emet に加え Haskell・Scala 3・OCaml 5・F# 8・Koka 3・Idris 2 の 6 言語について代表ワークロード E2E 12/12 PASS を実証した（[6 言語 E2E 通過率報告](../research/six-language-e2e-pass-rates.md)）。
 しかし、これまでの 6 言語検証はリポジトリ外の作業用 Python スクリプト群および外部の各言語公式コンパイラ（GHC、`scalac`、`ocamlc`、`dotnet`、`koka`、`idris2`）へ依存しており、リポジトリ単体での再現可能なコンパイラビルドを提供できていなかった。
 
-一方、`tett23/peg-hs` の `v0.1.0-rc10`（`tett23/peg-hs` ADR 0113）により、GHC や `peg-hs` サブプロセス起動なしで `.hpeg` 文法をロードして具象構文木（CST）を返す C ライブラリ `libpeghs` が公開され、さらに同リポジトリの各適合性ブランチに `Scala3.hpeg`・`OCaml.hpeg`・`FSharp.hpeg`・`Koka.hpeg`・`Idris2.hpeg` が整備された。
+一方、`tett23/peg-hs` の `v0.1.0-rc10`（`tett23/peg-hs` [ADR 0113](0113-zero-skipped-tests-budget.md)）により、GHC や `peg-hs` サブプロセス起動なしで `.hpeg` 文法をロードして具象構文木（CST）を返す C ライブラリ `libpeghs` が公開され、さらに同リポジトリの各適合性ブランチに `Scala3.hpeg`・`OCaml.hpeg`・`FSharp.hpeg`・`Koka.hpeg`・`Idris2.hpeg` が整備された。
 
 本 ADR は、`Cargo.toml` の `[dependencies]` 空制約および `--no-default-features` 互換（[ADR 0011](0011-frontend-core-ir-boundary.md)、[ADR 0016](0016-binary-mcore-ir-and-crate-api.md)）を一切崩さずに、`languages/` 配下へ言語ごとの独立 Rust プロジェクトディレクトリを切り、`libpeghs v0.1.0-rc10` を C ライブラリとして組み込んだパーサおよびコンパイラを言語別に再現可能ビルドできる構造を定める。
 
@@ -47,7 +47,7 @@ Status: superseded [{"part":"3. `mimoid-lang-common` の共通 CST・IR 補助�
 
 ### 4. `.hpeg` 内蔵と 6 言語 AST → `FrontendCoreModule` ローワー
 
-- `Scala3.hpeg`、`OCaml.hpeg`、`FSharp.hpeg`、`Koka.hpeg`、`Idris2.hpeg` は `peg-hs` conformance ブランチから取り込み、`Haskell.hpeg` は ADR 0114 形式（`_col` 述語と `%syntax`）で実装して `languages/haskell/grammar/Haskell.hpeg` へ配置する。各バイナリは `include_str!` で自身の文法を内蔵する。
+- `Scala3.hpeg`、`OCaml.hpeg`、`FSharp.hpeg`、`Koka.hpeg`、`Idris2.hpeg` は `peg-hs` conformance ブランチから取り込み、`Haskell.hpeg` は [ADR 0114](0114-ocaml-stdlib-100-percent-compilation.md) 形式（`_col` 述語と `%syntax`）で実装して `languages/haskell/grammar/Haskell.hpeg` へ配置する。各バイナリは `include_str!` で自身の文法を内蔵する。
 - 各言語プロジェクトの CST ローワーは、先行 [6 言語 E2E 通過率報告](../research/six-language-e2e-pass-rates.md) で定義した全 12 スイート（モジュール定義、分割ファイル `import`/`--link-mcor` 結合、ADT/Enum/DU/Record、パターンマッチ、相互再帰/高階関数、遅延/State/コンテナ、`Float64`、可変配列/参照/`while`/`for`、同期例外、および代数的エフェクト）を含む対象言語構文を外部公式コンパイラなしに直接 `FrontendCoreModule` へ変換して実行できる水準まで実装する。
 
 ## 実装しないこと
