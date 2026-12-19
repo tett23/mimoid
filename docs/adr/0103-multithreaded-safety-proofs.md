@@ -1,6 +1,6 @@
 # ADR 0103: マルチスレッド動作保障の形式検証設計（TLA+ モデルおよび Lean 4 骨格）
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
