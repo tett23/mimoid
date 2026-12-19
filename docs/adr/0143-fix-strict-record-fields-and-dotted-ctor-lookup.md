@@ -1,6 +1,6 @@
 # ADR 0143: レコード正格フィールド判定とドット付きモジュール構築子参照の修正
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
