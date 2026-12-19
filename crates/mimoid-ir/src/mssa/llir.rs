@@ -1,0 +1,466 @@
+use super::*;
+
+/// Compile-time and runtime concurrency mode (ADR 0095).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConcurrencyMode {
+    #[default]
+    SingleThread,
+    MultiThread,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsaProgram {
+    pub funcs: Vec<SsaFunc>,
+    pub ctors: BTreeMap<String, CtorInfo>,
+    pub host_effects: Vec<CoreHostEffect>,
+    pub reachable_ctors: Option<BTreeSet<String>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsaFunc {
+    pub name: String,
+    pub is_pub: bool,
+    pub params: Vec<VReg>,
+    pub borrowed_params: BTreeSet<usize>,
+    pub unique_params: BTreeSet<usize>,
+    pub returns_bounce: bool,
+    pub step_func: Option<String>,
+    pub blocks: Vec<SsaBlock>,
+    pub num_vregs: usize,
+    pub vreg_types: Vec<ValType>,
+    pub ret_type: ValType,
+    pub purity: Purity,
+}
+
+/// Summary computed by the unified ownership and borrowing analysis (root ADR 0146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnershipSummary {
+    /// Parameter positions callers may pass without transferring ownership.
+    pub borrowed_params: BTreeSet<usize>,
+    /// Parameter positions guaranteed to have RC == 1 (uniquely owned) on entry.
+    pub unique_params: BTreeSet<usize>,
+    /// Parameter positions consumed (e.g. reused or forwarded to non-expanded `TailCall`).
+    pub consumed_params: BTreeSet<usize>,
+}
+
+/// Metadata required to validate `DropReuse` safety and emit compensating RC ops (root ADR 0146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReuseSiteInfo {
+    pub drop_reuse_bb: BlockId,
+    pub drop_reuse_inst: usize,
+    pub scrut_reg: VReg,
+    /// Parent constructor cell `VReg` when `scrut_reg` comes from `LoadField`.
+    pub parent_scrut: Option<VReg>,
+    /// `LoadField` `VReg`s moved from `scrut_reg` that need `Dup` on the `rc > 1` fallback path.
+    pub fallback_dup_fields: Vec<VReg>,
+    /// Unused RC-managed `LoadField` `VReg`s dropped on the `rc == 1` reuse path before `AllocReuse`.
+    pub unused_rc_fields: Vec<VReg>,
+    /// Whether forward uniqueness analysis statically proved `rc == 1` at this site.
+    pub guaranteed_unique: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct SsaBlock {
+    pub id: BlockId,
+    pub params: Vec<VReg>,
+    pub insts: Vec<SsaInst>,
+    pub term: SsaTerm,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdWidth {
+    W128,
+    W256,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdElem {
+    I8,
+    I32,
+    I64,
+    F64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdBinOpKind {
+    Add,
+    Sub,
+    Mul,
+    BitAnd,
+    BitOr,
+    BitXor,
+    FAdd,
+    FSub,
+    FMul,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SimdReduceKind {
+    Add,
+    BitAnd,
+    BitOr,
+    BitXor,
+}
+
+#[derive(Debug, Clone)]
+pub enum SsaInst {
+    ConstInt {
+        dst: VReg,
+        val: i64,
+    },
+    ConstBool {
+        dst: VReg,
+        val: bool,
+    },
+    ConstStr {
+        dst: VReg,
+        text: String,
+    },
+    HostOpaqueLit {
+        dst: VReg,
+        type_tag: String,
+        handle: u64,
+    },
+    BigIntLit {
+        dst: VReg,
+        neg: bool,
+        words: Vec<u64>,
+    },
+    ConstFloat {
+        dst: VReg,
+        bits: u64,
+    },
+    TriOp {
+        dst: VReg,
+        op: PrimOp,
+        arg0: VReg,
+        arg1: VReg,
+        arg2: VReg,
+    },
+    BytesCopy {
+        dst: VReg,
+        dst_bytes: VReg,
+        dst_off: VReg,
+        src_bytes: VReg,
+        src_off: VReg,
+        len: VReg,
+    },
+    BytesFill {
+        dst: VReg,
+        dst_bytes: VReg,
+        off: VReg,
+        len: VReg,
+        byte_val: VReg,
+    },
+    BinOp {
+        dst: VReg,
+        op: PrimOp,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    UnOp {
+        dst: VReg,
+        op: PrimOp,
+        arg: VReg,
+    },
+    Select {
+        dst: VReg,
+        cond: VReg,
+        then_val: VReg,
+        else_val: VReg,
+    },
+    AllocCon {
+        dst: VReg,
+        tag: u32,
+        fields: Vec<VReg>,
+        is_local: bool,
+    },
+    DropReuse {
+        dst_token: VReg,
+        src: VReg,
+        arity: usize,
+    },
+    AllocReuse {
+        dst: VReg,
+        token: VReg,
+        tag: u32,
+        fields: Vec<VReg>,
+        guaranteed_unique: bool,
+    },
+    Dup {
+        src: VReg,
+    },
+    Drop {
+        src: VReg,
+    },
+    LoadTag {
+        dst: VReg,
+        src: VReg,
+    },
+    LoadField {
+        dst: VReg,
+        src: VReg,
+        index: usize,
+    },
+    StoreField {
+        obj: VReg,
+        byte_offset: usize,
+        val: VReg,
+    },
+    MakeImmortal {
+        obj: VReg,
+    },
+    AllocThunk {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+        result_traced: bool,
+    },
+    Force {
+        dst: VReg,
+        src: VReg,
+    },
+    ExcThrow {
+        val: VReg,
+    },
+    ExcCheck {
+        dst: VReg,
+    },
+    ExcTake {
+        dst: VReg,
+    },
+    Call {
+        dst: VReg,
+        func: String,
+        args: Vec<VReg>,
+    },
+    MakeClosure {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+    },
+    MakeBounceClosure {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+    },
+    ClosureFlags {
+        dst: VReg,
+        closure: VReg,
+    },
+    ApplyClosure {
+        dst: VReg,
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    ApplyClosureStep {
+        dst: VReg,
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    ApplyBounce {
+        dst: VReg,
+        bounce: VReg,
+    },
+    Builtin {
+        dst: VReg,
+        name: String,
+        args: Vec<VReg>,
+    },
+    HostCall {
+        dst: VReg,
+        eff: Option<String>,
+        op: String,
+        import_module: Option<String>,
+        import_name: Option<String>,
+        args: Vec<VReg>,
+        arg_types: Vec<ValType>,
+        ret_type: ValType,
+        purity: Purity,
+        metered: bool,
+    },
+    Copy {
+        dst: VReg,
+        src: VReg,
+    },
+    BoxInt {
+        dst: VReg,
+        src: VReg,
+    },
+    BoxF64 {
+        dst: VReg,
+        src: VReg,
+    },
+    UnboxInt {
+        dst: VReg,
+        src: VReg,
+    },
+    UnboxF64 {
+        dst: VReg,
+        src: VReg,
+    },
+    DecodeBits {
+        dst: VReg,
+        src: VReg,
+    },
+    ConstTaggedInt {
+        dst: VReg,
+        raw_bits: i64,
+    },
+    TagImm63 {
+        dst: VReg,
+        src: VReg,
+    },
+    UntagImm63 {
+        dst: VReg,
+        src: VReg,
+    },
+    SimdSplat {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        scalar: VReg,
+    },
+    SimdIota {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+    },
+    SimdLoad {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+    },
+    SimdStore {
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+        val: VReg,
+    },
+    SimdBinOp {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdBinOpKind,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    SimdReduce {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdReduceKind,
+        vec: VReg,
+    },
+    SimdExtractLane {
+        dst: VReg,
+        elem: SimdElem,
+        vec: VReg,
+        lane: u8,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum SsaTerm {
+    Br {
+        target: BlockId,
+        args: Vec<VReg>,
+    },
+    CondBr {
+        cond: VReg,
+        then_target: BlockId,
+        then_args: Vec<VReg>,
+        else_target: BlockId,
+        else_args: Vec<VReg>,
+    },
+    TailCall {
+        func: String,
+        args: Vec<VReg>,
+    },
+    TailApplyClosure {
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    Return {
+        val: VReg,
+    },
+    Trap,
+}
+
+/// Low-level representation SSA aliases (root ADR 0149).
+pub type LlirProgram = SsaProgram;
+pub type LlirFunc = SsaFunc;
+pub type LlirBlock = SsaBlock;
+pub type LlirInst = SsaInst;
+
+impl fmt::Display for SsaProgram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for func in &self.funcs {
+            let params: Vec<String> = func.params.iter().map(|r| format!("v{r}")).collect();
+            let vtypes: Vec<String> = func
+                .vreg_types
+                .iter()
+                .enumerate()
+                .map(|(i, t)| format!("v{i}:{t:?}"))
+                .collect();
+            writeln!(
+                f,
+                "ssa fn {}({}) -> {:?} [{}] {{",
+                func.name,
+                params.join(", "),
+                func.ret_type,
+                vtypes.join(", ")
+            )?;
+            for bb in &func.blocks {
+                let bparams: Vec<String> = bb.params.iter().map(|r| format!("v{r}")).collect();
+                writeln!(f, "  bb{}({}):", bb.id, bparams.join(", "))?;
+                for inst in &bb.insts {
+                    writeln!(f, "    {inst:?}")?;
+                }
+                writeln!(f, "    {:?}", bb.term)?;
+            }
+            writeln!(f, "}}")?;
+        }
+        Ok(())
+    }
+}
+
+/// Returns the maximum number of block arguments across all basic blocks in `func`.
+#[must_use]
+pub fn max_block_arg_count(func: &SsaFunc) -> usize {
+    func.blocks
+        .iter()
+        .map(|b| b.params.len())
+        .max()
+        .unwrap_or(0)
+}
+
+/// Returns the SIMD lane count for the first vector operation in `bb`, or `1` if scalar.
+#[must_use]
+pub fn simd_block_lane_cost(bb: &SsaBlock) -> usize {
+    for inst in &bb.insts {
+        match inst {
+            SsaInst::SimdLoad { width, elem, .. }
+            | SsaInst::SimdStore { width, elem, .. }
+            | SsaInst::SimdBinOp { width, elem, .. }
+            | SsaInst::SimdSplat { width, elem, .. }
+            | SsaInst::SimdIota { width, elem, .. } => {
+                return match (width, elem) {
+                    (SimdWidth::W128, SimdElem::I64 | SimdElem::F64) => 2,
+                    (SimdWidth::W128, SimdElem::I32) => 4,
+                    (SimdWidth::W128, SimdElem::I8) => 16,
+                    (SimdWidth::W256, SimdElem::I64 | SimdElem::F64) => 4,
+                    (SimdWidth::W256, SimdElem::I32) => 8,
+                    (SimdWidth::W256, SimdElem::I8) => 32,
+                };
+            }
+            _ => {}
+        }
+    }
+    1
+}

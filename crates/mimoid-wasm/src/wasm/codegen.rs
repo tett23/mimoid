@@ -1,0 +1,2700 @@
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(super) struct WasmFuncMeta {
+    pub(super) wasm_idx: u32,
+    pub(super) arity: usize,
+    pub(super) adapter_idx: Option<u32>,
+    pub(super) bounce_adapter_idx: Option<u32>,
+    pub(super) thunk_table_idx: Option<u32>,
+    pub(super) step_id: i32,
+}
+
+pub(super) struct WasmFuncLookup<'a> {
+    pub(super) syms: RefSymTable<'a>,
+    pub(super) meta: Vec<WasmFuncMeta>,
+}
+
+impl<'a> WasmFuncLookup<'a> {
+    #[inline]
+    pub(super) fn get(&self, name: &str) -> Option<WasmFuncMeta> {
+        self.syms.get(name).map(|id| self.meta[id.as_usize()])
+    }
+}
+
+pub(super) struct WasmEmitEnv<'a> {
+    pub(super) direct_control_flow: bool,
+    pub(super) is_mt: bool,
+    pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
+    pub(super) string_addrs: &'a SymMap<i32>,
+    pub(super) bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    pub(super) closure_addrs: &'a SymMap<i32>,
+    pub(super) host_import_indices: &'a BTreeMap<(String, String), u32>,
+    pub(super) opaque_type_ids: &'a BTreeMap<String, u32>,
+    pub(super) default_host_module: &'a str,
+    pub(super) rt: RtFns,
+    pub(super) extra_rt: ExtraRtFns,
+    pub(super) ty_bounce_adapter: u32,
+    pub(super) tail_mode: TailCallMode,
+    pub(super) metering_active: bool,
+    pub(super) exc_active_gl: Option<u32>,
+    pub(super) exc_val_gl: Option<u32>,
+    pub(super) gl_local_sp: Option<u32>,
+    pub(super) heap_init: i32,
+}
+
+struct EmitCtx<'a> {
+    is_mt: bool,
+    pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
+    string_addrs: &'a SymMap<i32>,
+    bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
+    closure_addrs: &'a SymMap<i32>,
+    host_import_indices: &'a BTreeMap<(String, String), u32>,
+    opaque_type_ids: &'a BTreeMap<String, u32>,
+    default_host_module: &'a str,
+    pub(super) rt: RtFns,
+    extra_rt: ExtraRtFns,
+    ty_bounce_adapter: u32,
+    pub(super) tail_mode: TailCallMode,
+    metering_active: bool,
+    exc_active_gl: Option<u32>,
+    exc_val_gl: Option<u32>,
+    gl_local_sp: Option<u32>,
+    local_sp_save: Option<u32>,
+    local_base: Option<u32>,
+    local_alloc_offsets: BTreeMap<VReg, i32>,
+    vreg_types: &'a [ValType],
+    vreg_to_local: Vec<u32>,
+    pc_local: u32,
+    tmp_i32_local: u32,
+    tmp_i64_base: u32,
+    tmp_v128_base: u32,
+    heap_init: i32,
+}
+
+impl<'a> EmitCtx<'a> {
+    #[inline]
+    fn local_of(&self, v: VReg) -> u32 {
+        self.vreg_to_local[v]
+    }
+}
+
+pub(super) fn build_ssa_func_body(
+    func: &SsaFunc,
+    env: &WasmEmitEnv<'_>,
+) -> Result<Vec<u8>, LowerError> {
+    let mut vreg_to_local = vec![u32::MAX; func.num_vregs];
+    let mut next_local = 0u32;
+    for &p in &func.params {
+        if p >= vreg_to_local.len() {
+            vreg_to_local.resize(p + 1, u32::MAX);
+        }
+        vreg_to_local[p] = next_local;
+        next_local += 1;
+    }
+    let non_param_start = next_local;
+    let mut simd_vregs = Vec::new();
+    for (v, slot) in vreg_to_local.iter_mut().enumerate().take(func.num_vregs) {
+        if *slot == u32::MAX {
+            let is_simd = matches!(
+                func.vreg_types.get(v),
+                Some(ValType::Simd128 | ValType::Simd256)
+            );
+            if is_simd {
+                simd_vregs.push(v);
+            } else {
+                *slot = next_local;
+                next_local += 1;
+            }
+        }
+    }
+    let extra_i64_temps = max_block_arg_count(func).max(2) as u32;
+    let tmp_i64_base = next_local;
+    next_local += extra_i64_temps;
+    let i64_locals_count = next_local - non_param_start;
+
+    let pc_local = next_local;
+    let tmp_i32_local = next_local + 1;
+
+    let mut local_alloc_offsets = BTreeMap::new();
+    let mut total_local_bytes: i32 = 0;
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocCon {
+                dst,
+                fields,
+                is_local: true,
+                ..
+            } = inst
+            {
+                let sz = 16 + (fields.len() as i32) * 8;
+                local_alloc_offsets.insert(*dst, total_local_bytes);
+                total_local_bytes += sz;
+            }
+        }
+    }
+    let has_locals = !local_alloc_offsets.is_empty() && env.gl_local_sp.is_some();
+    let (local_sp_save, local_base, i32_locals_count) = if has_locals {
+        (Some(next_local + 2), Some(next_local + 3), 4u32)
+    } else {
+        (None, None, 2u32)
+    };
+    let v128_start = next_local + i32_locals_count;
+    for (idx, v) in simd_vregs.iter().enumerate() {
+        vreg_to_local[*v] = v128_start + idx as u32;
+    }
+    let extra_v128_temps = if simd_vregs.is_empty() {
+        0
+    } else {
+        max_block_arg_count(func).max(1) as u32
+    };
+    let tmp_v128_base = v128_start + simd_vregs.len() as u32;
+    let v128_locals_count = simd_vregs.len() as u32 + extra_v128_temps;
+
+    let ctx = EmitCtx {
+        is_mt: env.is_mt,
+        fn_lookup: env.fn_lookup,
+        string_addrs: env.string_addrs,
+        bigint_addrs: env.bigint_addrs,
+        closure_addrs: env.closure_addrs,
+        host_import_indices: env.host_import_indices,
+        opaque_type_ids: env.opaque_type_ids,
+        default_host_module: env.default_host_module,
+        rt: env.rt,
+        extra_rt: env.extra_rt,
+        ty_bounce_adapter: env.ty_bounce_adapter,
+        tail_mode: env.tail_mode,
+        metering_active: env.metering_active,
+        exc_active_gl: env.exc_active_gl,
+        exc_val_gl: env.exc_val_gl,
+        gl_local_sp: env.gl_local_sp,
+        local_sp_save,
+        local_base,
+        local_alloc_offsets,
+        vreg_types: &func.vreg_types,
+        vreg_to_local,
+        pc_local,
+        tmp_i32_local,
+        tmp_i64_base,
+        tmp_v128_base,
+        heap_init: env.heap_init,
+    };
+
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, if v128_locals_count > 0 { 3 } else { 2 });
+    write_u32_leb(&mut b, i64_locals_count);
+    b.push(VALTYPE_I64);
+    write_u32_leb(&mut b, i32_locals_count);
+    b.push(VALTYPE_I32);
+    if v128_locals_count > 0 {
+        write_u32_leb(&mut b, v128_locals_count);
+        b.push(VALTYPE_V128);
+    }
+
+    if let (Some(gl_sp), Some(sp_save), Some(lbase)) = (env.gl_local_sp, local_sp_save, local_base)
+    {
+        // sp_save = global.get $local_sp
+        b.push(0x23);
+        write_u32_leb(&mut b, gl_sp);
+        b.push(0x22);
+        write_u32_leb(&mut b, sp_save);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x6A); // i32.add
+        b.push(0x41);
+        write_i32_leb(&mut b, DATA_BASE);
+        b.push(0x4D); // i32.le_u
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, sp_save);
+        b.push(0x22);
+        write_u32_leb(&mut b, lbase);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x6A);
+        b.push(0x24);
+        write_u32_leb(&mut b, gl_sp);
+        b.push(0x05);
+        b.push(0x41);
+        write_i32_leb(&mut b, total_local_bytes);
+        b.push(0x10);
+        write_u32_leb(&mut b, env.rt.alloc);
+        b.push(0x21);
+        write_u32_leb(&mut b, lbase);
+        b.push(0x0B);
+    }
+
+    if let Some(consume_fn) = env.extra_rt.consume_fuel {
+        b.push(0x42);
+        write_i64_leb(&mut b, 1);
+        b.push(0x10);
+        write_u32_leb(&mut b, consume_fn);
+    }
+
+    if func.blocks.len() == 1
+        && !matches!(
+            func.blocks[0].term,
+            SsaTerm::Br { .. } | SsaTerm::CondBr { .. }
+        )
+    {
+        for inst in &func.blocks[0].insts {
+            emit_inst(&ctx, &mut b, inst)?;
+        }
+        emit_term(&ctx, &mut b, func, 0, &func.blocks[0].term, None)?;
+        b.push(0x0B);
+        return Ok(b);
+    }
+
+    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func)? {
+        b.push(0x0B);
+        return Ok(b);
+    }
+
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, ctx.pc_local);
+
+    let n = func.blocks.len();
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    for _ in 0..n {
+        b.push(0x02);
+        b.push(BLOCKTYPE_EMPTY);
+    }
+    b.push(0x20);
+    write_u32_leb(&mut b, ctx.pc_local);
+    b.push(0x0E);
+    write_u32_leb(&mut b, n as u32);
+    for idx in 0..n {
+        write_u32_leb(&mut b, idx as u32);
+    }
+    write_u32_leb(&mut b, 0);
+
+    for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        b.push(0x0B);
+        for inst in &bb.insts {
+            emit_inst(&ctx, &mut b, inst)?;
+        }
+        let loop_depth = (n - 1 - bb_idx) as u32;
+        emit_term(&ctx, &mut b, func, bb_idx, &bb.term, Some(loop_depth))?;
+    }
+    b.push(0x0B);
+    b.push(0x00);
+    b.push(0x0B);
+    Ok(b)
+}
+
+/// Direct emission for shapes whose complete CFG is recognized up front.
+fn emit_structured_control_flow(
+    ctx: &EmitCtx<'_>,
+    bytes: &mut Vec<u8>,
+    func: &SsaFunc,
+) -> Result<bool, LowerError> {
+    let blocks = &func.blocks;
+    let terminal =
+        |id: BlockId| !matches!(blocks[id].term, SsaTerm::Br { .. } | SsaTerm::CondBr { .. });
+    let emit_block = |out: &mut Vec<u8>, id: BlockId| -> Result<(), LowerError> {
+        for inst in &blocks[id].insts {
+            emit_inst(ctx, out, inst)?;
+        }
+        Ok(())
+    };
+    let emit_terminal =
+        |out: &mut Vec<u8>, id: BlockId| emit_term(ctx, out, func, id, &blocks[id].term, None);
+    let test = |out: &mut Vec<u8>, cond: VReg, invert: bool| {
+        out.push(0x20); // local.get
+        write_u32_leb(out, ctx.local_of(cond));
+        out.push(0x50); // i64.eqz
+        if !invert {
+            out.push(0x45); // i32.eqz
+        }
+    };
+    if let SsaTerm::CondBr {
+        cond,
+        then_target,
+        then_args,
+        else_target,
+        else_args,
+    } = &blocks[0].term
+        && *then_target != 0
+        && *else_target != 0
+        && then_target != else_target
+    {
+        let left = *then_target;
+        let right = *else_target;
+        let join = match (&blocks[left].term, &blocks[right].term) {
+            (SsaTerm::Br { target: a, .. }, SsaTerm::Br { target: b, .. })
+                if blocks.len() == 4 && a == b && ![0, left, right].contains(a) && terminal(*a) =>
+            {
+                Some(*a)
+            }
+            _ if blocks.len() == 3 && terminal(left) && terminal(right) => None,
+            _ => return Ok(false),
+        };
+        emit_block(bytes, 0)?;
+        test(bytes, *cond, false);
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        for (arm_index, (id, args)) in [(left, then_args), (right, else_args)]
+            .into_iter()
+            .enumerate()
+        {
+            if arm_index == 1 {
+                bytes.push(0x05); // else
+            }
+            emit_edge_args(ctx, bytes, func, id, args);
+            emit_block(bytes, id)?;
+            if let SsaTerm::Br { target, args } = &blocks[id].term {
+                emit_edge_args(ctx, bytes, func, *target, args);
+            } else {
+                emit_terminal(bytes, id)?;
+            }
+        }
+        bytes.push(0x0B);
+        if let Some(join) = join {
+            emit_block(bytes, join)?;
+            emit_terminal(bytes, join)?;
+        } else {
+            bytes.push(0x00); // both arms terminate
+        }
+        return Ok(true);
+    }
+    if blocks.len() == 4
+        && let SsaTerm::Br {
+            target: header,
+            args: enter_args,
+        } = &blocks[0].term
+        && *header != 0
+        && let SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } = &blocks[*header].term
+        && ![0, *header].contains(then_target)
+        && ![0, *header].contains(else_target)
+        && then_target != else_target
+    {
+        let side_is_backedge = |id: BlockId| matches!(&blocks[id].term, SsaTerm::Br { target, .. } if target == header);
+        let (body, body_args, exit, exit_args, exit_on_false) =
+            if side_is_backedge(*then_target) && terminal(*else_target) {
+                (*then_target, then_args, *else_target, else_args, true)
+            } else if side_is_backedge(*else_target) && terminal(*then_target) {
+                (*else_target, else_args, *then_target, then_args, false)
+            } else {
+                return Ok(false);
+            };
+        emit_block(bytes, 0)?;
+        emit_edge_args(ctx, bytes, func, *header, enter_args);
+        bytes.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
+        emit_block(bytes, *header)?;
+        test(bytes, *cond, exit_on_false);
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        emit_edge_args(ctx, bytes, func, exit, exit_args);
+        bytes.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
+        emit_edge_args(ctx, bytes, func, body, body_args);
+        emit_block(bytes, body)?;
+        let SsaTerm::Br { args, .. } = &blocks[body].term else {
+            unreachable!()
+        };
+        emit_edge_args(ctx, bytes, func, *header, args);
+        bytes.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]); // br loop; end loop; end block
+        emit_block(bytes, exit)?;
+        emit_terminal(bytes, exit)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+use mimoid_ir::mssa::max_block_arg_count;
+
+fn emit_apply_closure_seq(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    dst: VReg,
+    closure: VReg,
+    args: &[VReg],
+    last_is_step: bool,
+) {
+    if args.is_empty() {
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(closure));
+        b.push(0x21);
+        write_u32_leb(b, ctx.local_of(dst));
+        return;
+    }
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(closure));
+    let last = args.len() - 1;
+    for (idx, a) in args.iter().enumerate() {
+        if idx > 0 {
+            b.push(0x22); // local.tee dst (save prev closure)
+            write_u32_leb(b, ctx.local_of(dst));
+        }
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(*a));
+        b.push(0x10);
+        write_u32_leb(
+            b,
+            if last_is_step && idx == last {
+                ctx.rt.apply1_step
+            } else {
+                ctx.rt.apply1
+            },
+        );
+        if idx > 0 {
+            b.push(0x20); // local.get dst (prev closure)
+            write_u32_leb(b, ctx.local_of(dst));
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.drop);
+        }
+    }
+    b.push(0x21);
+    write_u32_leb(b, ctx.local_of(dst));
+}
+
+fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), LowerError> {
+    match inst {
+        SsaInst::ConstInt { dst, val } => {
+            b.push(0x42);
+            write_i64_leb(b, *val);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ConstBool { dst, val } => {
+            b.push(0x42);
+            write_i64_leb(b, i64::from(*val));
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ConstStr { dst, text } => {
+            let addr = *ctx.string_addrs.get(text).expect("string literal address");
+            b.push(0x42);
+            write_i64_leb(b, addr as i64);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::HostOpaqueLit {
+            dst,
+            type_tag,
+            handle,
+        } => {
+            let box_fn = ctx
+                .extra_rt
+                .box_opaque
+                .ok_or_else(|| LowerError::new("missing box_opaque helper"))?;
+            let tid = *ctx.opaque_type_ids.get(type_tag).unwrap_or(&0) as i32;
+            b.push(0x41);
+            write_i32_leb(b, tid);
+            b.push(0x42);
+            write_i64_leb(b, *handle as i64);
+            b.push(0x10);
+            write_u32_leb(b, box_fn);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BigIntLit { dst, neg, words } => {
+            let mut trimmed = words.clone();
+            while let Some(&0) = trimmed.last() {
+                trimmed.pop();
+            }
+            let val = if let Some(imm) = small_int_imm_encoding(*neg, &trimmed) {
+                imm
+            } else {
+                let key = (*neg, trimmed);
+                ctx.bigint_addrs[&key] as i64
+            };
+            b.push(0x42);
+            write_i64_leb(b, val);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ConstFloat { dst, bits } => {
+            b.push(0x42);
+            write_i64_leb(b, *bits as i64);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UnOp { dst, op, arg } => {
+            match op {
+                PrimOp::Neg => {
+                    if ctx.vreg_types.get(*arg).copied() == Some(ValType::SmallInt)
+                        || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt)
+                    {
+                        let neg_fn = ctx
+                            .extra_rt
+                            .exact_neg
+                            .ok_or_else(|| LowerError::new("missing exact_neg helper"))?;
+                        b.push(0x20);
+                        write_u32_leb(b, ctx.local_of(*arg));
+                        b.push(0x10);
+                        write_u32_leb(b, neg_fn);
+                    } else {
+                        b.push(0x42);
+                        write_i64_leb(b, 0);
+                        b.push(0x20);
+                        write_u32_leb(b, ctx.local_of(*arg));
+                        b.push(0x7D);
+                    }
+                }
+                PrimOp::BitNot => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x42);
+                    write_i64_leb(b, -1);
+                    b.push(0x85); // i64.xor
+                }
+                PrimOp::FNeg | PrimOp::FSqrt | PrimOp::FAbs | PrimOp::FRound32 => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xBF); // f64.reinterpret_i64
+                    match op {
+                        PrimOp::FNeg => b.push(0x9A),
+                        PrimOp::FAbs => b.push(0x99),
+                        PrimOp::FSqrt => b.push(0x9F),
+                        PrimOp::FRound32 => {
+                            b.push(0xB6); // f32.demote_f64
+                            b.push(0xBB); // f64.promote_f32
+                        }
+                        _ => unreachable!(),
+                    }
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+                PrimOp::IntToFloat => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xB9); // f64.convert_i64_s
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+                PrimOp::FloatToInt => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xBF); // f64.reinterpret_i64
+                    b.push(0xB0); // i64.trunc_f64_s
+                }
+                PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x22);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x45); // == 0
+                    b.push(0x04);
+                    b.push(VALTYPE_I64);
+                    b.push(0x42);
+                    write_i64_leb(b, 0);
+                    b.push(0x05);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x28); // i32.load
+                    write_u32_leb(b, 2);
+                    write_u32_leb(b, 8);
+                    b.push(0xAD); // i64.extend_i32_u
+                    b.push(0x0B);
+                }
+                PrimOp::RefNew => {
+                    let f = ctx
+                        .extra_rt
+                        .ref_new
+                        .ok_or_else(|| LowerError::new("missing ref_new helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::RefGet => {
+                    let f = ctx
+                        .extra_rt
+                        .ref_get
+                        .ok_or_else(|| LowerError::new("missing ref_get helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::BytesNew => {
+                    let f = ctx
+                        .extra_rt
+                        .bytes_new
+                        .ok_or_else(|| LowerError::new("missing bytes_new helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::CharToStr => {
+                    let f = ctx
+                        .extra_rt
+                        .char_to_str
+                        .ok_or_else(|| LowerError::new("missing char_to_str helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::IntToStr => {
+                    let f = ctx
+                        .extra_rt
+                        .int_to_str
+                        .ok_or_else(|| LowerError::new("missing int_to_str helper"))?;
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x10);
+                    write_u32_leb(b, f);
+                }
+                PrimOp::ExactIsSmall => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x83); // i64.and
+                }
+                PrimOp::ExactSmallVal => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x87); // i64.shr_s
+                }
+                PrimOp::ExactFromSmall => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x86); // i64.shl
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x84); // i64.or
+                }
+                _ => return Err(LowerError::new("unsupported unary op")),
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::TriOp {
+            dst,
+            op,
+            arg0,
+            arg1,
+            arg2,
+        } => match op {
+            PrimOp::StrSlice | PrimOp::ArraySet | PrimOp::BytesSet | PrimOp::BytesSetU32 => {
+                let f = match op {
+                    PrimOp::StrSlice => ctx
+                        .extra_rt
+                        .str_slice
+                        .ok_or_else(|| LowerError::new("missing str_slice helper"))?,
+                    PrimOp::ArraySet => ctx
+                        .extra_rt
+                        .array_set
+                        .ok_or_else(|| LowerError::new("missing array_set helper"))?,
+                    PrimOp::BytesSet => ctx
+                        .extra_rt
+                        .bytes_set
+                        .ok_or_else(|| LowerError::new("missing bytes_set helper"))?,
+                    PrimOp::BytesSetU32 => ctx
+                        .extra_rt
+                        .bytes_set_u32
+                        .ok_or_else(|| LowerError::new("missing bytes_set_u32 helper"))?,
+                    _ => unreachable!(),
+                };
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg0));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg1));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*arg2));
+                b.push(0x10);
+                write_u32_leb(b, f);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            _ => return Err(LowerError::new("unsupported ternary op")),
+        },
+        SsaInst::BytesCopy {
+            dst,
+            dst_bytes,
+            dst_off,
+            src_bytes,
+            src_off,
+            len,
+        } => {
+            let f = ctx
+                .extra_rt
+                .bytes_copy
+                .ok_or_else(|| LowerError::new("missing bytes_copy helper"))?;
+            for r in [*dst_bytes, *dst_off, *src_bytes, *src_off, *len] {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(r));
+            }
+            b.push(0x10);
+            write_u32_leb(b, f);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BytesFill {
+            dst,
+            dst_bytes,
+            off,
+            len,
+            byte_val,
+        } => {
+            let f = ctx
+                .extra_rt
+                .bytes_fill
+                .ok_or_else(|| LowerError::new("missing bytes_fill helper"))?;
+            for r in [*dst_bytes, *off, *len, *byte_val] {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(r));
+            }
+            b.push(0x10);
+            write_u32_leb(b, f);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BinOp { dst, op, lhs, rhs } => {
+            if matches!(op, PrimOp::UDiv | PrimOp::UMod) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x51); // i64.eq
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(if *op == PrimOp::UDiv { 0x80 } else { 0x82 });
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            if *op == PrimOp::BytesGetU32 {
+                // If ba==0 || idx < 0 || idx >=_u 0x4000_0000 || (idx << 2) + 4 >_u [ba+8] -> 0 else u32[ba+16+idx*4]
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0xA7);
+                b.push(0x22);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x45);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x53); // idx < 0
+                b.push(0x72);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0x4000_0000);
+                b.push(0x59); // idx >=_u 0x4000_0000
+                b.push(0x72);
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 2);
+                b.push(0x86); // i64.shl
+                b.push(0x42);
+                write_i64_leb(b, 4);
+                b.push(0x7C); // i64.add
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 8);
+                b.push(0xAD);
+                b.push(0x56); // (idx*4)+4 >_u len
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0xA7);
+                b.push(0x41);
+                write_i32_leb(b, 2);
+                b.push(0x74); // i32.shl
+                b.push(0x6A); // i32.add
+                b.push(0x28); // i32.load
+                write_u32_leb(b, 0);
+                write_u32_leb(b, 16);
+                b.push(0xAD); // i64.extend_i32_u
+                b.push(0x0B);
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            if matches!(op, PrimOp::StrByteAt | PrimOp::BytesGet) {
+                // If s==0 || idx < 0 || idx >= [s+8] -> -1 else byte[s+16+idx]
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0xA7);
+                b.push(0x22);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x45);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x53); // idx < 0
+                b.push(0x72);
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, -1);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 8);
+                b.push(0xAD);
+                b.push(0x5A); // idx >= len
+                b.push(0x04);
+                b.push(VALTYPE_I64);
+                b.push(0x42);
+                write_i64_leb(b, -1);
+                b.push(0x05);
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0xA7);
+                b.push(0x6A);
+                b.push(0x2D); // i32.load8_u
+                write_u32_leb(b, 0);
+                write_u32_leb(b, 16);
+                b.push(0xAD);
+                b.push(0x0B);
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            if matches!(op, PrimOp::RefSet | PrimOp::ArrayNew | PrimOp::ArrayGet) {
+                let f = match op {
+                    PrimOp::RefSet => ctx
+                        .extra_rt
+                        .ref_set
+                        .ok_or_else(|| LowerError::new("missing ref_set helper"))?,
+                    PrimOp::ArrayNew => ctx
+                        .extra_rt
+                        .array_new
+                        .ok_or_else(|| LowerError::new("missing array_new helper"))?,
+                    PrimOp::ArrayGet => ctx
+                        .extra_rt
+                        .array_get
+                        .ok_or_else(|| LowerError::new("missing array_get helper"))?,
+                    _ => unreachable!(),
+                };
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                b.push(0x10);
+                write_u32_leb(b, f);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            let is_exact = (ctx.vreg_types.get(*lhs).copied() == Some(ValType::SmallInt)
+                || ctx.vreg_types.get(*rhs).copied() == Some(ValType::SmallInt)
+                || ctx.vreg_types.get(*dst).copied() == Some(ValType::SmallInt))
+                && matches!(
+                    op,
+                    PrimOp::Add
+                        | PrimOp::Sub
+                        | PrimOp::Mul
+                        | PrimOp::Eq
+                        | PrimOp::Ne
+                        | PrimOp::Lt
+                        | PrimOp::Le
+                        | PrimOp::Gt
+                        | PrimOp::Ge
+                );
+            if is_exact {
+                let arith_fn = ctx
+                    .extra_rt
+                    .exact_arith
+                    .ok_or_else(|| LowerError::new("missing exact_arith helper"))?;
+                let cmp_fn = ctx
+                    .extra_rt
+                    .exact_cmp
+                    .ok_or_else(|| LowerError::new("missing exact_cmp helper"))?;
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*lhs));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*rhs));
+                match op {
+                    PrimOp::Add => {
+                        b.push(0x41);
+                        write_i32_leb(b, 0);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Sub => {
+                        b.push(0x41);
+                        write_i32_leb(b, 1);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Mul => {
+                        b.push(0x41);
+                        write_i32_leb(b, 2);
+                        b.push(0x10);
+                        write_u32_leb(b, arith_fn);
+                    }
+                    PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Gt | PrimOp::Le | PrimOp::Ge => {
+                        b.push(0x10);
+                        write_u32_leb(b, cmp_fn);
+                        b.push(0x42);
+                        write_i64_leb(b, 0);
+                        b.push(match op {
+                            PrimOp::Eq => 0x51,
+                            PrimOp::Ne => 0x52,
+                            PrimOp::Lt => 0x53,
+                            PrimOp::Gt => 0x55,
+                            PrimOp::Le => 0x57,
+                            PrimOp::Ge => 0x59,
+                            _ => unreachable!(),
+                        });
+                        b.push(0xAC); // i64.extend_i32_s
+                    }
+                    _ => unreachable!(),
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*lhs));
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*rhs));
+            match op {
+                PrimOp::Add => b.push(0x7C),
+                PrimOp::Sub => b.push(0x7D),
+                PrimOp::Mul => b.push(0x7E),
+                PrimOp::Div => b.push(0x7F),
+                PrimOp::Mod => b.push(0x81),
+                PrimOp::Eq => {
+                    b.push(0x51);
+                    b.push(0xAC);
+                }
+                PrimOp::Ne => {
+                    b.push(0x52);
+                    b.push(0xAC);
+                }
+                PrimOp::Lt => {
+                    b.push(0x53);
+                    b.push(0xAC);
+                }
+                PrimOp::Gt => {
+                    b.push(0x55);
+                    b.push(0xAC);
+                }
+                PrimOp::Le => {
+                    b.push(0x57);
+                    b.push(0xAC);
+                }
+                PrimOp::Ge => {
+                    b.push(0x59);
+                    b.push(0xAC);
+                }
+                PrimOp::Append => {
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.append);
+                }
+                PrimOp::StrEq => {
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.str_eq);
+                }
+                PrimOp::BitAnd => b.push(0x83),
+                PrimOp::BitOr => b.push(0x84),
+                PrimOp::BitXor => b.push(0x85),
+                PrimOp::Shl => b.push(0x86),
+                PrimOp::AShr => b.push(0x87),
+                PrimOp::LShr => b.push(0x88),
+                PrimOp::ULt => {
+                    b.push(0x54);
+                    b.push(0xAC);
+                }
+                PrimOp::ULe => {
+                    b.push(0x58);
+                    b.push(0xAC);
+                }
+                PrimOp::UGt => {
+                    b.push(0x56);
+                    b.push(0xAC);
+                }
+                PrimOp::UGe => {
+                    b.push(0x5A);
+                    b.push(0xAC);
+                }
+                PrimOp::FAdd | PrimOp::FSub | PrimOp::FMul | PrimOp::FDiv => {
+                    // Convert both i64 bit operands on stack to f64 via drop+repush or scratch:
+                    // Pop rhs/lhs? Wait: rhs is on top of stack; simplest is emit clean local reloads!
+                    b.push(0x1A); // drop rhs
+                    b.push(0x1A); // drop lhs
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*lhs));
+                    b.push(0xBF);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*rhs));
+                    b.push(0xBF);
+                    b.push(match op {
+                        PrimOp::FAdd => 0xA0,
+                        PrimOp::FSub => 0xA1,
+                        PrimOp::FMul => 0xA2,
+                        PrimOp::FDiv => 0xA3,
+                        _ => unreachable!(),
+                    });
+                    b.push(0xBD);
+                }
+                PrimOp::FEq
+                | PrimOp::FNe
+                | PrimOp::FLt
+                | PrimOp::FLe
+                | PrimOp::FGt
+                | PrimOp::FGe => {
+                    b.push(0x1A);
+                    b.push(0x1A);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*lhs));
+                    b.push(0xBF);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*rhs));
+                    b.push(0xBF);
+                    b.push(match op {
+                        PrimOp::FEq => 0x61,
+                        PrimOp::FNe => 0x62,
+                        PrimOp::FLt => 0x63,
+                        PrimOp::FGt => 0x64,
+                        PrimOp::FLe => 0x65,
+                        PrimOp::FGe => 0x66,
+                        _ => unreachable!(),
+                    });
+                    b.push(0xAC);
+                }
+                _ => return Err(LowerError::new("unsupported binary op")),
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::Select {
+            dst,
+            cond,
+            then_val,
+            else_val,
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*then_val));
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*else_val));
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*cond));
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x52);
+            b.push(0x1B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::AllocCon {
+            dst,
+            tag,
+            fields,
+            is_local,
+        } => {
+            if *is_local
+                && let (Some(lbase), Some(&off)) =
+                    (ctx.local_base, ctx.local_alloc_offsets.get(dst))
+            {
+                b.push(0x20);
+                write_u32_leb(b, lbase);
+                if off != 0 {
+                    b.push(0x41);
+                    write_i32_leb(b, off);
+                    b.push(0x6A);
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            } else {
+                let byte_size = 16 + (fields.len() as i32) * 8;
+                b.push(0x41);
+                write_i32_leb(b, byte_size);
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.alloc);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            }
+            emit_init_con_fields(ctx, b, *tag, fields);
+            if *is_local && ctx.local_base.is_some() && ctx.local_alloc_offsets.contains_key(dst) {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x41);
+                write_i32_leb(b, i32::MAX);
+                b.push(0x36);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::DropReuse { dst_token, src, .. } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0xA7);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            if ctx.is_mt {
+                push_atomic_load_i32(b, 0);
+            } else {
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x46);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.drop_reuse);
+            b.push(0x0B);
+            b.push(0x05);
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst_token));
+        }
+        SsaInst::AllocReuse {
+            dst,
+            token,
+            tag,
+            fields,
+            guaranteed_unique,
+        } => {
+            if *guaranteed_unique {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0xA7);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+            } else {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x52);
+                b.push(0x04);
+                b.push(BLOCKTYPE_EMPTY);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*token));
+                b.push(0xA7);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x05);
+                let byte_size = 16 + (fields.len() as i32) * 8;
+                b.push(0x41);
+                write_i32_leb(b, byte_size);
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.alloc);
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x0B);
+            }
+            emit_init_con_fields(ctx, b, *tag, fields);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::Dup { src } => {
+            let src_ty = ctx.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                let s = ctx.local_of(*src);
+                let known_heap_ptr = matches!(
+                    src_ty,
+                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                );
+                if known_heap_ptr {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.dup);
+                } else {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x83); // i64.and
+                    b.push(0x50); // i64.eqz
+                    b.push(0x04); // if
+                    b.push(0x40); // void
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.dup);
+                    b.push(0x0B); // end
+                }
+            }
+        }
+        SsaInst::Drop { src } => {
+            let src_ty = ctx.vreg_types.get(*src).copied();
+            if src_ty.is_none_or(ValType::may_be_heap_ptr) {
+                let s = ctx.local_of(*src);
+                let known_heap_ptr = matches!(
+                    src_ty,
+                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
+                );
+                if known_heap_ptr {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.drop);
+                } else {
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x42);
+                    write_i64_leb(b, 1);
+                    b.push(0x83); // i64.and
+                    b.push(0x50); // i64.eqz
+                    b.push(0x04); // if
+                    b.push(0x40); // void
+                    b.push(0x20);
+                    write_u32_leb(b, s);
+                    b.push(0x10);
+                    write_u32_leb(b, ctx.rt.drop);
+                    b.push(0x0B); // end
+                }
+            }
+        }
+        SsaInst::LoadTag { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0xA7);
+            b.push(0x28);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0xAC);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::LoadField { dst, src, index } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0xA7);
+            b.push(0x29);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, (16 + index * 8) as u32);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::StoreField {
+            obj,
+            byte_offset,
+            val,
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*obj));
+            b.push(0xA7);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, *byte_offset as u32);
+        }
+        SsaInst::MakeImmortal { obj } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*obj));
+            b.push(0xA7);
+            b.push(0x41);
+            write_i32_leb(b, i32::MAX);
+            if ctx.is_mt {
+                push_atomic_store_i32(b, 0);
+            } else {
+                b.push(0x36);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 0);
+            }
+        }
+        SsaInst::Call { dst, func, args } => {
+            let idx = ctx
+                .fn_lookup
+                .get(func)
+                .map(|m| m.wasm_idx)
+                .ok_or_else(|| LowerError::new(format!("unknown function '{func}'")))?;
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            for a in args {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+            }
+            b.push(0x10);
+            write_u32_leb(b, idx);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+        }
+        SsaInst::MakeClosure {
+            dst,
+            func,
+            captures,
+        } => {
+            if captures.is_empty()
+                && let Some(&addr) = ctx.closure_addrs.get(func)
+            {
+                b.push(0x42);
+                write_i64_leb(b, i64::from(addr));
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            let meta = ctx
+                .fn_lookup
+                .get(func)
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let fn_id = meta
+                .adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let total_arity = meta.arity as i32;
+            let byte_size = 32 + (captures.len() as i32) * 8;
+            b.push(0x41);
+            write_i32_leb(b, byte_size);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            // rc=1, tag=TAG_CLOSURE, cap_count, total_arity, fn_id
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_CLOSURE);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, captures.len() as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, total_arity);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, fn_id as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 16);
+            let step_fn_id = if func.starts_with("__tramp_k_") && meta.step_id >= 0 {
+                meta.step_id | 0x4000_0000
+            } else {
+                meta.step_id
+            };
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, step_fn_id);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
+            for (idx, c) in captures.iter().enumerate() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*c));
+                b.push(0x37);
+                write_u32_leb(b, 3);
+                write_u32_leb(b, (32 + idx * 8) as u32);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::MakeBounceClosure {
+            dst,
+            func,
+            captures,
+        } => {
+            let meta = ctx
+                .fn_lookup
+                .get(func)
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+            let bounce_id = meta
+                .bounce_adapter_idx
+                .ok_or_else(|| LowerError::new(format!("unknown bounce target '{func}'")))?;
+            let mut non_ptr_mask: i32 = 0;
+            for (i, c) in captures.iter().enumerate() {
+                if i < 32
+                    && ctx
+                        .vreg_types
+                        .get(*c)
+                        .copied()
+                        .is_some_and(|t| !t.may_be_heap_ptr())
+                {
+                    non_ptr_mask |= 1 << i;
+                }
+            }
+            let total_arity = non_ptr_mask;
+            let byte_size = 24 + (captures.len() as i32) * 8;
+            b.push(0x41);
+            write_i32_leb(b, byte_size);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            // rc=1, tag=TAG_TRAMP_MORE, cap_count, total_arity, fn_id=bounce_id, step_fn_id=-1
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_TRAMP_MORE as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, captures.len() as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, total_arity);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, bounce_id as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, -1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
+            for (idx, c) in captures.iter().enumerate() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*c));
+                b.push(0x37);
+                write_u32_leb(b, 3);
+                write_u32_leb(b, (24 + idx * 8) as u32);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::AllocThunk {
+            dst,
+            func: thunk_fn,
+            captures,
+            result_traced,
+        } => {
+            // Single-cell layout: max(32, 24 + caps*8)
+            // [0: rc=1, 4: TAG_THUNK, 8: UNFORCED(0), 12: (result_traced<<31)|cap_count, 16: table_idx(i64), 24+: caps/result]
+            let meta = ctx
+                .fn_lookup
+                .get(thunk_fn)
+                .ok_or_else(|| LowerError::new(format!("unknown thunk target '{thunk_fn}'")))?;
+            let table_idx = meta.thunk_table_idx.ok_or_else(|| {
+                LowerError::new(format!("missing thunk table entry for '{thunk_fn}'"))
+            })?;
+            let size = 32i32.max(24 + (captures.len() as i32) * 8);
+            let meta_word = (u32::from(*result_traced) << 31) | (captures.len() as u32);
+            b.push(0x41);
+            write_i32_leb(b, size);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_THUNK as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, meta_word as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x42);
+            write_i64_leb(b, i64::from(table_idx));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            if captures.is_empty() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x37);
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 24);
+            } else {
+                for (idx, c) in captures.iter().enumerate() {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*c));
+                    b.push(0x37);
+                    write_u32_leb(b, 3);
+                    write_u32_leb(b, (24 + idx * 8) as u32);
+                }
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::Force { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            if ctx
+                .vreg_types
+                .get(*src)
+                .copied()
+                .is_none_or(ValType::may_be_heap_ptr)
+                && let Some(force_fn) = ctx.extra_rt.force
+            {
+                b.push(0x10);
+                write_u32_leb(b, force_fn);
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ExcThrow { val } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            let ev = ctx
+                .exc_val_gl
+                .ok_or_else(|| LowerError::new("missing exc_val global"))?;
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            b.push(0x24);
+            write_u32_leb(b, ev);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x24);
+            write_u32_leb(b, ea);
+        }
+        SsaInst::ExcCheck { dst } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            b.push(0x23);
+            write_u32_leb(b, ea);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ExcTake { dst } => {
+            let ea = ctx
+                .exc_active_gl
+                .ok_or_else(|| LowerError::new("missing exc_active global"))?;
+            let ev = ctx
+                .exc_val_gl
+                .ok_or_else(|| LowerError::new("missing exc_val global"))?;
+            b.push(0x41);
+            write_i32_leb(b, 0);
+            b.push(0x24);
+            write_u32_leb(b, ea);
+            b.push(0x23);
+            write_u32_leb(b, ev);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x24);
+            write_u32_leb(b, ev);
+        }
+        SsaInst::ClosureFlags { dst, closure } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*closure));
+            b.push(0xA7);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x45);
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x42);
+            write_i64_leb(b, -1);
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 20);
+            b.push(0xAC); // i64.extend_i32_s
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ApplyClosure { dst, closure, args } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, false);
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+        }
+        SsaInst::ApplyClosureStep { dst, closure, args } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, true);
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+        }
+        SsaInst::ApplyBounce { dst, bounce } => {
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*bounce));
+            b.push(0xA7); // i32.wrap_i64
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28); // i32.load offset=16 (bounce_id)
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 16);
+            b.push(0x11); // call_indirect
+            write_u32_leb(b, ctx.ty_bounce_adapter);
+            write_u32_leb(b, 0);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+        }
+        SsaInst::Builtin { dst, name, args } => match (name.as_str(), args.as_slice()) {
+            ("List.length", [xs]) => {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*xs));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.list_length);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            ("List.reverse", [xs]) => {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*xs));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.list_reverse);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            ("List.range", [a0, a1]) => {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a0));
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a1));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.list_range);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            ("List.isEmpty", [xs]) => {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*xs));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.list_length);
+                b.push(0x50); // i64.eqz
+                b.push(0xAC); // i64.extend_i32_s
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            ("String.length", [s]) => {
+                // [ptr + 8] as i64
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*s));
+                b.push(0xA7);
+                b.push(0x28);
+                write_u32_leb(b, 2);
+                write_u32_leb(b, 8);
+                b.push(0xAD);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+            _ => {
+                // Stub for host/golem-doc IR builtins (returns 0)
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
+        },
+        SsaInst::HostCall {
+            dst,
+            eff,
+            op,
+            import_module,
+            import_name,
+            args,
+            arg_types,
+            ret_type,
+            metered,
+            ..
+        } => {
+            let m = import_module
+                .as_deref()
+                .unwrap_or(ctx.default_host_module)
+                .to_owned();
+            let n = import_name.clone().unwrap_or_else(|| op.replace('.', "_"));
+            let import_idx = ctx.host_import_indices[&(m, n)];
+            if let Some(enter_fn) = ctx.extra_rt.enter_call {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, enter_fn);
+            }
+            for (idx, a) in args.iter().enumerate() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+                if arg_types.get(idx).copied() == Some(ValType::HostOpaque) {
+                    // Unbox [ptr + 16] raw handle (i64) when crossing host ABI
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0x29); // i64.load
+                    write_u32_leb(b, 3);
+                    write_u32_leb(b, 16);
+                }
+            }
+            if *metered && ctx.metering_active {
+                b.push(0x41);
+                write_i32_leb(b, SCRATCH_HOST_COST_ADDR);
+            }
+            b.push(0x10);
+            write_u32_leb(b, import_idx);
+            if *ret_type == ValType::HostOpaque {
+                let box_fn = ctx
+                    .extra_rt
+                    .box_opaque
+                    .ok_or_else(|| LowerError::new("missing box_opaque helper"))?;
+                let type_id = eff
+                    .as_ref()
+                    .and_then(|e| ctx.opaque_type_ids.get(e).copied())
+                    .unwrap_or(0) as i32;
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                b.push(0x41);
+                write_i32_leb(b, type_id);
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                b.push(0x10);
+                write_u32_leb(b, box_fn);
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+            if let Some(exit_fn) = ctx.extra_rt.exit_call {
+                b.push(0x10);
+                write_u32_leb(b, exit_fn);
+            }
+            if *metered
+                && ctx.metering_active
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x41);
+                write_i32_leb(b, SCRATCH_HOST_COST_ADDR);
+                b.push(0x29); // i64.load
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 0);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+        }
+        SsaInst::Copy { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ConstTaggedInt { dst, raw_bits } => {
+            b.push(0x42);
+            write_i64_leb(b, *raw_bits);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::TagImm63 { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x86); // i64.shl
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x84); // i64.or
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UntagImm63 { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x87); // i64.shr_s
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BoxInt { dst, src } => {
+            let s = ctx.local_of(*src);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x86); // i64.shl
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x87); // i64.shr_s
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x51); // i64.eq
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x86); // i64.shl
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x84); // i64.or
+            b.push(0x05);
+            b.push(0x41);
+            write_i32_leb(b, 24);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_BOXED_I64 as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 0);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD); // i64.extend_i32_u
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::BoxF64 { dst, src } => {
+            b.push(0x41);
+            write_i32_leb(b, 24);
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.alloc);
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, TAG_BOXED_F64 as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 0);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0xAD); // i64.extend_i32_u
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UnboxInt { dst, src } => {
+            let s = ctx.local_of(*src);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x83); // i64.and
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x52); // i64.ne
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x87); // i64.shr_s
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0xA7); // i32.wrap_i64
+            b.push(0x29); // i64.load
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::UnboxF64 { dst, src } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*src));
+            b.push(0xA7); // i32.wrap_i64
+            b.push(0x29); // i64.load
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::DecodeBits { dst, src } => {
+            let s = ctx.local_of(*src);
+            // if (src & 1) != 0 -> src >> 1
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x83); // i64.and
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x52); // i64.ne
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 1);
+            b.push(0x87); // i64.shr_s
+            b.push(0x05);
+            // else if src < 0x1_0000_0000 && (ptr = i32.wrap(src)) >= heap_init + 8 && (ptr & 7) == 0
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x42);
+            write_i64_leb(b, 0x1_0000_0000);
+            b.push(0x53); // i64.lt_u
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0xA7); // i32.wrap_i64
+            b.push(0x22);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, ctx.heap_init + 8);
+            b.push(0x4F); // i32.ge_u
+            b.push(0x71); // i32.and
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x41);
+            write_i32_leb(b, 7);
+            b.push(0x71);
+            b.push(0x45); // (ptr & 7) == 0
+            b.push(0x71); // i32.and
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            // tag = [ptr + 4]
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28); // i32.load
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x41);
+            write_i32_leb(b, TAG_BOXED_I64 as i32);
+            b.push(0x46); // i32.eq
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x28);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 4);
+            b.push(0x41);
+            write_i32_leb(b, TAG_BOXED_F64 as i32);
+            b.push(0x46); // i32.eq
+            b.push(0x72); // i32.or
+            b.push(0x04);
+            b.push(VALTYPE_I64);
+            b.push(0x20);
+            write_u32_leb(b, ctx.tmp_i32_local);
+            b.push(0x29); // i64.load
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x0B);
+            b.push(0x05);
+            b.push(0x20);
+            write_u32_leb(b, s);
+            b.push(0x0B);
+            b.push(0x0B);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdSplat {
+            dst, elem, scalar, ..
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*scalar));
+            match elem {
+                SimdElem::I8 => {
+                    b.push(0xA7); // i32.wrap_i64
+                    b.push(0xFD);
+                    write_u32_leb(b, 15); // i8x16.splat
+                }
+                SimdElem::I32 => {
+                    b.push(0xA7);
+                    b.push(0xFD);
+                    write_u32_leb(b, 17); // i32x4.splat
+                }
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 18); // i64x2.splat
+                }
+                SimdElem::F64 => {
+                    b.push(0xBF); // f64.reinterpret_i64
+                    b.push(0xFD);
+                    write_u32_leb(b, 20); // f64x2.splat
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdIota { dst, elem, .. } => {
+            match elem {
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 12); // v128.const
+                    b.extend_from_slice(&0i64.to_le_bytes());
+                    b.extend_from_slice(&1i64.to_le_bytes());
+                }
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported wasm SimdIota {elem:?}"
+                    )));
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdLoad {
+            dst,
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            ..
+        } => {
+            emit_simd_elem_addr(ctx, b, *base_ptr, *index, *elem);
+            b.push(0xFD);
+            write_u32_leb(b, 0); // v128.load
+            write_u32_leb(b, 0); // align=1
+            write_u32_leb(b, *header_bytes);
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                // Untag BoxInt elements: (lane >> 1)
+                b.push(0x41);
+                write_i32_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 204); // i64x2.shr_s
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdStore {
+            elem,
+            base_ptr,
+            index,
+            header_bytes,
+            val,
+            ..
+        } => {
+            emit_simd_elem_addr(ctx, b, *base_ptr, *index, *elem);
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            if *elem == SimdElem::I64 && *header_bytes == 16 {
+                // Tag BoxInt elements: (lane << 1) | 1
+                b.push(0x41);
+                write_i32_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 203); // i64x2.shl
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0xFD);
+                write_u32_leb(b, 18); // i64x2.splat
+                b.push(0xFD);
+                write_u32_leb(b, 80); // v128.or
+            }
+            b.push(0xFD);
+            write_u32_leb(b, 11); // v128.store
+            write_u32_leb(b, 0); // align=1
+            write_u32_leb(b, *header_bytes);
+        }
+        SsaInst::SimdBinOp {
+            dst,
+            elem,
+            op,
+            lhs,
+            rhs,
+            ..
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*lhs));
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*rhs));
+            let opcode: u32 = match (elem, op) {
+                (_, SimdBinOpKind::BitAnd) => 78, // v128.and
+                (_, SimdBinOpKind::BitOr) => 80,  // v128.or
+                (_, SimdBinOpKind::BitXor) => 81, // v128.xor
+                (SimdElem::I8, SimdBinOpKind::Add) => 110,
+                (SimdElem::I8, SimdBinOpKind::Sub) => 113,
+                (SimdElem::I32, SimdBinOpKind::Add) => 174,
+                (SimdElem::I32, SimdBinOpKind::Sub) => 177,
+                (SimdElem::I32, SimdBinOpKind::Mul) => 181,
+                (SimdElem::I64, SimdBinOpKind::Add) => 206,
+                (SimdElem::I64, SimdBinOpKind::Sub) => 209,
+                (SimdElem::I64, SimdBinOpKind::Mul) => 213,
+                (SimdElem::F64, SimdBinOpKind::FAdd) => 240,
+                (SimdElem::F64, SimdBinOpKind::FSub) => 241,
+                (SimdElem::F64, SimdBinOpKind::FMul) => 242,
+                _ => {
+                    return Err(LowerError::new(format!(
+                        "unsupported wasm SimdBinOp {elem:?} {op:?}"
+                    )));
+                }
+            };
+            b.push(0xFD);
+            write_u32_leb(b, opcode);
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdReduce {
+            dst, elem, op, vec, ..
+        } => {
+            let vloc = ctx.local_of(*vec);
+            match elem {
+                SimdElem::I64 => {
+                    b.push(0x20);
+                    write_u32_leb(b, vloc);
+                    b.push(0xFD);
+                    write_u32_leb(b, 29); // i64x2.extract_lane
+                    b.push(0);
+                    b.push(0x20);
+                    write_u32_leb(b, vloc);
+                    b.push(0xFD);
+                    write_u32_leb(b, 29);
+                    b.push(1);
+                    b.push(match op {
+                        SimdReduceKind::Add => 0x7C,    // i64.add
+                        SimdReduceKind::BitAnd => 0x83, // i64.and
+                        SimdReduceKind::BitOr => 0x84,  // i64.or
+                        SimdReduceKind::BitXor => 0x85, // i64.xor
+                    });
+                }
+                SimdElem::I32 => {
+                    for lane in 0u8..4 {
+                        b.push(0x20);
+                        write_u32_leb(b, vloc);
+                        b.push(0xFD);
+                        write_u32_leb(b, 27); // i32x4.extract_lane
+                        b.push(lane);
+                        if lane > 0 {
+                            b.push(match op {
+                                SimdReduceKind::Add => 0x6A,
+                                SimdReduceKind::BitAnd => 0x71,
+                                SimdReduceKind::BitOr => 0x72,
+                                SimdReduceKind::BitXor => 0x73,
+                            });
+                        }
+                    }
+                    b.push(0xAC); // i64.extend_i32_s
+                }
+                SimdElem::I8 => {
+                    for lane in 0u8..16 {
+                        b.push(0x20);
+                        write_u32_leb(b, vloc);
+                        b.push(0xFD);
+                        write_u32_leb(b, 22); // i8x16.extract_lane_u
+                        b.push(lane);
+                        if lane > 0 {
+                            b.push(match op {
+                                SimdReduceKind::Add => 0x6A,
+                                SimdReduceKind::BitAnd => 0x71,
+                                SimdReduceKind::BitOr => 0x72,
+                                SimdReduceKind::BitXor => 0x73,
+                            });
+                        }
+                    }
+                    if *op == SimdReduceKind::Add {
+                        b.push(0x41);
+                        write_i32_leb(b, 0xFF);
+                        b.push(0x71);
+                    }
+                    b.push(0xAD); // i64.extend_i32_u
+                }
+                SimdElem::F64 => {
+                    return Err(LowerError::new("unsupported wasm SimdReduce for F64"));
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::SimdExtractLane {
+            dst,
+            elem,
+            vec,
+            lane,
+        } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*vec));
+            match elem {
+                SimdElem::I8 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 22);
+                    b.push(*lane);
+                    b.push(0xAD);
+                }
+                SimdElem::I32 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 27);
+                    b.push(*lane);
+                    b.push(0xAC);
+                }
+                SimdElem::I64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 29);
+                    b.push(*lane);
+                }
+                SimdElem::F64 => {
+                    b.push(0xFD);
+                    write_u32_leb(b, 33);
+                    b.push(*lane);
+                    b.push(0xBD); // i64.reinterpret_f64
+                }
+            }
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+    }
+    Ok(())
+}
+
+fn emit_simd_elem_addr(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    base_ptr: VReg,
+    index: VReg,
+    elem: SimdElem,
+) {
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(base_ptr));
+    b.push(0xA7); // i32.wrap_i64
+    b.push(0x20);
+    write_u32_leb(b, ctx.local_of(index));
+    b.push(0xA7);
+    match elem {
+        SimdElem::I64 | SimdElem::F64 => {
+            b.push(0x41);
+            write_i32_leb(b, 3);
+            b.push(0x74); // i32.shl
+        }
+        SimdElem::I32 => {
+            b.push(0x41);
+            write_i32_leb(b, 2);
+            b.push(0x74);
+        }
+        SimdElem::I8 => {}
+    }
+    b.push(0x6A); // i32.add
+}
+
+#[inline]
+fn simd_block_lane_cost(bb: &mimoid_ir::mssa::SsaBlock) -> i64 {
+    mimoid_ir::mssa::simd_block_lane_cost(bb) as i64
+}
+
+fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[VReg]) {
+    b.push(0x20);
+    write_u32_leb(b, ctx.tmp_i32_local);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 0);
+    b.push(0x20);
+    write_u32_leb(b, ctx.tmp_i32_local);
+    b.push(0x41);
+    write_i32_leb(b, tag as i32);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 4);
+    b.push(0x20);
+    write_u32_leb(b, ctx.tmp_i32_local);
+    b.push(0x41);
+    write_i32_leb(b, fields.len() as i32);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 8);
+    let mut ptr_mask: u32 = 0;
+    if tag != TAG_TRAMP_MORE && tag != TAG_TRAMP_DONE {
+        for (idx, f) in fields.iter().enumerate() {
+            if idx < 32
+                && ctx
+                    .vreg_types
+                    .get(*f)
+                    .copied()
+                    .is_some_and(ValType::trace_in_ptr_mask)
+            {
+                ptr_mask |= 1u32 << idx;
+            }
+        }
+    }
+    b.push(0x20);
+    write_u32_leb(b, ctx.tmp_i32_local);
+    b.push(0x41);
+    write_i32_leb(b, ptr_mask as i32);
+    b.push(0x36);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
+    for (idx, f) in fields.iter().enumerate() {
+        b.push(0x20);
+        write_u32_leb(b, ctx.tmp_i32_local);
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(*f));
+        b.push(0x37);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, (16 + idx * 8) as u32);
+    }
+}
+
+fn emit_term(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    func: &SsaFunc,
+    cur_bb: usize,
+    term: &SsaTerm,
+    loop_depth: Option<u32>,
+) -> Result<(), LowerError> {
+    match term {
+        SsaTerm::Return { val } => {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*val));
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
+            }
+            b.push(0x0F);
+        }
+        SsaTerm::TailCall { func: callee, args } => {
+            let idx = ctx
+                .fn_lookup
+                .get(callee)
+                .map(|m| m.wasm_idx)
+                .ok_or_else(|| LowerError::new(format!("unknown tail callee '{callee}'")))?;
+            if let Some(consume_fn) = ctx.extra_rt.consume_fuel {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
+            }
+            for a in args {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+            }
+            match ctx.tail_mode {
+                TailCallMode::ReturnCall => {
+                    b.push(0x12);
+                    write_u32_leb(b, idx);
+                }
+                TailCallMode::PlainCall => {
+                    b.push(0x10);
+                    write_u32_leb(b, idx);
+                    b.push(0x0F);
+                }
+            }
+        }
+        SsaTerm::TailApplyClosure { closure, args } => {
+            if let Some(consume_fn) = ctx.extra_rt.consume_fuel {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*closure));
+            for a in args {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*a));
+                b.push(0x10);
+                write_u32_leb(b, ctx.rt.apply1);
+            }
+            if let (Some(gl_sp), Some(sp_save)) = (ctx.gl_local_sp, ctx.local_sp_save) {
+                b.push(0x20);
+                write_u32_leb(b, sp_save);
+                b.push(0x24);
+                write_u32_leb(b, gl_sp);
+            }
+            b.push(0x0F);
+        }
+        SsaTerm::Br { target, args } => {
+            let depth = loop_depth.ok_or_else(|| LowerError::new("Br in single-block fn"))?;
+            if *target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                let cost = simd_block_lane_cost(&func.blocks[cur_bb]);
+                b.push(0x42);
+                write_i64_leb(b, cost);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+            emit_branch_assign(ctx, b, func, *target, args);
+            b.push(0x0C);
+            write_u32_leb(b, depth);
+        }
+        SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } => {
+            let depth = loop_depth.ok_or_else(|| LowerError::new("CondBr in single-block fn"))?;
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(*cond));
+            b.push(0x42);
+            write_i64_leb(b, 0);
+            b.push(0x52);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            if *then_target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+            emit_branch_assign(ctx, b, func, *then_target, then_args);
+            b.push(0x05);
+            if *else_target <= cur_bb
+                && let Some(consume_fn) = ctx.extra_rt.consume_fuel
+            {
+                b.push(0x42);
+                write_i64_leb(b, 1);
+                b.push(0x10);
+                write_u32_leb(b, consume_fn);
+            }
+            emit_branch_assign(ctx, b, func, *else_target, else_args);
+            b.push(0x0B);
+            b.push(0x0C);
+            write_u32_leb(b, depth);
+        }
+        SsaTerm::Trap => {
+            b.push(0x00);
+        }
+    }
+    Ok(())
+}
+
+fn emit_branch_assign(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    func: &SsaFunc,
+    target: BlockId,
+    args: &[VReg],
+) {
+    emit_edge_args(ctx, b, func, target, args);
+    b.push(0x41);
+    write_i32_leb(b, target as i32);
+    b.push(0x21);
+    write_u32_leb(b, ctx.pc_local);
+}
+
+fn emit_edge_args(
+    ctx: &EmitCtx<'_>,
+    b: &mut Vec<u8>,
+    func: &SsaFunc,
+    target: BlockId,
+    args: &[VReg],
+) {
+    let target_params = &func.blocks[target].params;
+    for (i, a) in args.iter().enumerate() {
+        let is_simd = matches!(
+            func.vreg_types.get(target_params[i]),
+            Some(ValType::Simd128 | ValType::Simd256)
+        );
+        let tmp = if is_simd {
+            ctx.tmp_v128_base + i as u32
+        } else {
+            ctx.tmp_i64_base + i as u32
+        };
+        b.push(0x20);
+        write_u32_leb(b, ctx.local_of(*a));
+        b.push(0x21);
+        write_u32_leb(b, tmp);
+    }
+    for (i, param) in target_params.iter().enumerate() {
+        let is_simd = matches!(
+            func.vreg_types.get(*param),
+            Some(ValType::Simd128 | ValType::Simd256)
+        );
+        let tmp = if is_simd {
+            ctx.tmp_v128_base + i as u32
+        } else {
+            ctx.tmp_i64_base + i as u32
+        };
+        b.push(0x20);
+        write_u32_leb(b, tmp);
+        b.push(0x21);
+        write_u32_leb(b, ctx.local_of(*param));
+    }
+}

@@ -234,20 +234,37 @@ fn adr0011_i1_cargo_and_core_boundary_without_emet_dependency() {
         "[dependencies] must have no external dependencies: {ext_deps:?}"
     );
 
-    for rel in [
-        "crates/mimoid-ir/src/mcore.rs",
-        "crates/mimoid-ir/src/mssa.rs",
-        "crates/mimoid-wasm/src/wasm.rs",
-        "crates/mimoid-wasm/src/component.rs",
-        "crates/mimoid-ir/src/frontend_ir.rs",
-        "crates/mimoid-native/src/lib.rs",
-        "crates/mimoid-native/src/aarch64.rs",
-        "crates/mimoid-native/src/x86_64.rs",
+    let mut check_paths = vec![
+        root.join("crates/mimoid-wasm/src/component.rs"),
+        root.join("crates/mimoid-ir/src/expr.rs"),
+        root.join("crates/mimoid-ir/src/frontend_ir.rs"),
+        root.join("crates/mimoid-native/src/lib.rs"),
+        root.join("crates/mimoid-native/src/aarch64.rs"),
+        root.join("crates/mimoid-native/src/x86_64.rs"),
+    ];
+    for dir in [
+        "crates/mimoid-ir/src/mcore",
+        "crates/mimoid-ir/src/mssa",
+        "crates/mimoid-wasm/src/wasm",
     ] {
-        let content = fs::read_to_string(root.join(rel)).expect(rel);
+        fn collect_rs(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in fs::read_dir(dir).expect("read_dir") {
+                let p = entry.expect("dir entry").path();
+                if p.is_dir() {
+                    collect_rs(&p, out);
+                } else if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                    out.push(p);
+                }
+            }
+        }
+        collect_rs(&root.join(dir), &mut check_paths);
+    }
+    for path in check_paths {
+        let content = fs::read_to_string(&path).expect("read source file");
         assert!(
             !content.contains("crate::ast") && !content.contains("crate::emet"),
-            "{rel} must not depend on crate::ast or crate::emet"
+            "{} must not depend on crate::ast or crate::emet",
+            path.display()
         );
     }
 

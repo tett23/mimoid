@@ -595,3 +595,89 @@ impl Iterator for BitSetIter<'_> {
         Some((self.word_idx << 6) + bit)
     }
 }
+
+/// Computes strongly connected components of a directed graph using Tarjan's algorithm.
+///
+/// Each returned component is in reverse topological order of the condensation DAG
+/// (sinks appear first). Self-loops appear as single-element components whose node
+/// satisfies `adj[v].contains(&v)`.
+#[must_use]
+pub fn tarjan_sccs(adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct State {
+        index: usize,
+        indices: Vec<Option<usize>>,
+        lowlink: Vec<usize>,
+        on_stack: Vec<bool>,
+        stack: Vec<usize>,
+        sccs: Vec<Vec<usize>>,
+    }
+    fn strongconnect(v: usize, adj: &[Vec<usize>], st: &mut State) {
+        st.indices[v] = Some(st.index);
+        st.lowlink[v] = st.index;
+        st.index += 1;
+        st.stack.push(v);
+        st.on_stack[v] = true;
+        for &w in &adj[v] {
+            if st.indices[w].is_none() {
+                strongconnect(w, adj, st);
+                if st.lowlink[w] < st.lowlink[v] {
+                    st.lowlink[v] = st.lowlink[w];
+                }
+            } else if st.on_stack[w]
+                && let Some(idx_w) = st.indices[w]
+                && idx_w < st.lowlink[v]
+            {
+                st.lowlink[v] = idx_w;
+            }
+        }
+        if Some(st.lowlink[v]) == st.indices[v] {
+            let mut scc = Vec::new();
+            while let Some(w) = st.stack.pop() {
+                st.on_stack[w] = false;
+                scc.push(w);
+                if w == v {
+                    break;
+                }
+            }
+            st.sccs.push(scc);
+        }
+    }
+    let n = adj.len();
+    let mut st = State {
+        index: 0,
+        indices: vec![None; n],
+        lowlink: vec![0; n],
+        on_stack: vec![false; n],
+        stack: Vec::new(),
+        sccs: Vec::new(),
+    };
+    for v in 0..n {
+        if st.indices[v].is_none() {
+            strongconnect(v, adj, &mut st);
+        }
+    }
+    st.sccs
+}
+
+/// Decodes an unsigned LEB128-encoded `u32` from `bytes` starting at `*pos`.
+///
+/// Advances `*pos` past the consumed bytes on success. Returns `None` on
+/// premature EOF, values exceeding `u32::MAX` (including a 5th byte above `0x0F`),
+/// or encodings spanning more than 5 bytes.
+#[must_use]
+pub fn read_uleb128_u32_slice(bytes: &[u8], pos: &mut usize) -> Option<u32> {
+    let mut res = 0u32;
+    let mut shift = 0u32;
+    loop {
+        let b = *bytes.get(*pos)?;
+        *pos += 1;
+        if shift >= 35 || (shift == 28 && b > 0x0f) {
+            return None;
+        }
+        res |= u32::from(b & 0x7f) << shift;
+        if (b & 0x80) == 0 {
+            return Some(res);
+        }
+        shift += 7;
+    }
+}

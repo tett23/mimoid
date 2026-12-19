@@ -303,29 +303,8 @@ pub(crate) fn allocate_linear_scan_excluding(
         blk_succs[bi] = succs;
     }
 
-    let mut live_in: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
-    let mut live_out: Vec<BitSet> = vec![BitSet::with_bits(n); nb];
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for bi in (0..nb).rev() {
-            let mut out = BitSet::with_bits(n);
-            for &s in &blk_succs[bi] {
-                out.union_with(&live_in[s]);
-            }
-            let mut lin = blk_uses[bi].clone();
-            for v in out.iter() {
-                if !blk_defs[bi].contains(v) {
-                    lin.insert(v);
-                }
-            }
-            if out != live_out[bi] || lin != live_in[bi] {
-                live_out[bi] = out;
-                live_in[bi] = lin;
-                changed = true;
-            }
-        }
-    }
+    let (live_in, live_out) =
+        mimoid_ir::mssa::compute_liveness_bitsets(n, &blk_uses, &blk_defs, &blk_succs);
 
     let mut pos = 0usize;
     let mut blk_start = vec![0usize; nb];
