@@ -2298,6 +2298,7 @@ fn collect_try_catch_seeds<'a>(
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -2817,6 +2818,7 @@ fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => args.iter().any(|a| occurs_in(target, a)),
         CoreExpr::CallClosure { closure, args, .. } => {
             occurs_in(target, closure) || args.iter().any(|a| occurs_in(target, a))
@@ -4580,10 +4582,10 @@ fn lower_val_expr(
             b.cur_bb = dead_bb;
             Ok(b.fresh_vreg())
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::HostCall { eff, op, args } => {
             let decl = find_host_effect(b.host_effects, eff.as_deref(), op).ok_or_else(|| {
                 LowerError::new(format!(
-                    "unhandled algebraic effect operation '{op}' in '{}'",
+                    "undeclared host effect operation '{op}' in '{}'",
                     b.func_name
                 ))
             })?;
@@ -4617,6 +4619,10 @@ fn lower_val_expr(
             }
             Ok(dst)
         }
+        CoreExpr::Perform { op, .. } => Err(LowerError::new(format!(
+            "unhandled algebraic effect operation '{op}' in '{}'",
+            b.func_name
+        ))),
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
             "unlowered algebraic effect handle/resume reached mSSA",
         )),

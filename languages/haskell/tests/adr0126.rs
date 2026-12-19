@@ -39,7 +39,9 @@ fn expr_calls_any(expr: &FrontendExpr, substrs: &[&str]) -> bool {
         FrontendExpr::TryCatch { body, handler, .. } => {
             expr_calls_any(body, substrs) || expr_calls_any(handler, substrs)
         }
-        FrontendExpr::Perform { args, .. } => args.iter().any(|a| expr_calls_any(a, substrs)),
+        FrontendExpr::HostCall { args, .. } | FrontendExpr::Perform { args, .. } => {
+            args.iter().any(|a| expr_calls_any(a, substrs))
+        }
         FrontendExpr::Handle { body, handlers, .. } => {
             expr_calls_any(body, substrs)
                 || handlers.iter().any(|h| expr_calls_any(&h.body, substrs))

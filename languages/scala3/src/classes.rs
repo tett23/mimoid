@@ -790,6 +790,9 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut BTreeSet<String>) {
             out.insert(func.clone());
             captures.iter().for_each(|a| collect_expr_refs(a, out));
         }
+        FrontendExpr::HostCall { args, .. } => {
+            args.iter().for_each(|a| collect_expr_refs(a, out));
+        }
         FrontendExpr::Perform { op, args, .. } => {
             out.insert(op.clone());
             args.iter().for_each(|a| collect_expr_refs(a, out));

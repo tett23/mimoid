@@ -56,6 +56,7 @@ fn has_thunk_wrapping_unlifted_con(e: &CoreExpr) -> bool {
         | CoreExpr::Closure {
             captures: fields, ..
         }
+        | CoreExpr::HostCall { args: fields, .. }
         | CoreExpr::Perform { args: fields, .. }
         | CoreExpr::Jump { args: fields, .. } => fields.iter().any(has_thunk_wrapping_unlifted_con),
         CoreExpr::CallClosure { closure, args, .. } => {

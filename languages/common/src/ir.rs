@@ -385,6 +385,19 @@ pub fn jump_expr(name: impl Into<String>, args: Vec<FrontendExpr>) -> FrontendEx
 }
 
 #[must_use]
+pub fn host_call(
+    eff: Option<String>,
+    op: impl Into<String>,
+    args: Vec<FrontendExpr>,
+) -> FrontendExpr {
+    FrontendExpr::HostCall {
+        eff,
+        op: op.into(),
+        args,
+    }
+}
+
+#[must_use]
 pub fn perform(
     eff: Option<String>,
     op: impl Into<String>,
@@ -399,7 +412,7 @@ pub fn perform(
 
 #[must_use]
 pub fn rt_putstr(expr: FrontendExpr) -> FrontendExpr {
-    perform(None, "rt_putstr", vec![expr])
+    host_call(None, "rt_putstr", vec![expr])
 }
 
 #[must_use]
