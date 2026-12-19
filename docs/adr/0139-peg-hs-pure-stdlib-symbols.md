@@ -1,6 +1,6 @@
 # ADR 0139: peg-hs 向け純粋標準ライブラリ不足シンボルと Data.Map.Strict 再エクスポートの追加
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
