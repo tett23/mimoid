@@ -1,6 +1,6 @@
 # ADR 0137: peg-grammar 向け System.Directory と System.IO.Error および IOException 最小対応
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
