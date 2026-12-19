@@ -384,6 +384,78 @@ fn adr0092_i1_unique_param_branchless_reuse_and_shared_non_destructive() {
         u_has_guaranteed && !u_has_drop_reuse,
         "map_unique must emit guaranteed_unique: true AllocReuse without DropReuse"
     );
+    let mut u_defined: BTreeSet<usize> = map_u.params.iter().copied().collect();
+    for b in &map_u.blocks {
+        for &p in &b.params {
+            u_defined.insert(p);
+        }
+        for i in &b.insts {
+            match i {
+                SsaInst::ConstInt { dst, .. }
+                | SsaInst::ConstFloat { dst, .. }
+                | SsaInst::ConstBool { dst, .. }
+                | SsaInst::ConstStr { dst, .. }
+                | SsaInst::Copy { dst, .. }
+                | SsaInst::BoxInt { dst, .. }
+                | SsaInst::UnboxInt { dst, .. }
+                | SsaInst::DecodeBits { dst, .. }
+                | SsaInst::BinOp { dst, .. }
+                | SsaInst::TriOp { dst, .. }
+                | SsaInst::Select { dst, .. }
+                | SsaInst::AllocCon { dst, .. }
+                | SsaInst::AllocReuse { dst, .. }
+                | SsaInst::DropReuse { dst_token: dst, .. }
+                | SsaInst::LoadTag { dst, .. }
+                | SsaInst::LoadField { dst, .. }
+                | SsaInst::Call { dst, .. }
+                | SsaInst::MakeClosure { dst, .. }
+                | SsaInst::MakeBounceClosure { dst, .. }
+                | SsaInst::ApplyClosure { dst, .. }
+                | SsaInst::ApplyClosureStep { dst, .. }
+                | SsaInst::ApplyBounce { dst, .. }
+                | SsaInst::Builtin { dst, .. }
+                | SsaInst::AllocThunk { dst, .. }
+                | SsaInst::Force { dst, .. } => {
+                    u_defined.insert(*dst);
+                }
+                SsaInst::Dup { .. }
+                | SsaInst::Drop { .. }
+                | SsaInst::StoreField { .. }
+                | SsaInst::MakeImmortal { .. } => {}
+                other => panic!("unexpected inst in map_unique: {other:?}"),
+            }
+        }
+    }
+    for b in &map_u.blocks {
+        for i in &b.insts {
+            match i {
+                SsaInst::Drop { src }
+                | SsaInst::Dup { src }
+                | SsaInst::BoxInt { src, .. }
+                | SsaInst::UnboxInt { src, .. }
+                | SsaInst::DecodeBits { src, .. }
+                | SsaInst::LoadTag { src, .. } => {
+                    assert!(
+                        u_defined.contains(src),
+                        "map_unique references undefined vreg {src} in {i:?}"
+                    );
+                }
+                SsaInst::BinOp { lhs, rhs, .. } => {
+                    assert!(
+                        u_defined.contains(lhs) && u_defined.contains(rhs),
+                        "map_unique references undefined vreg in {i:?}"
+                    );
+                }
+                SsaInst::AllocReuse { token, fields, .. } => {
+                    assert!(
+                        u_defined.contains(token) && fields.iter().all(|f| u_defined.contains(f)),
+                        "map_unique references undefined vreg in {i:?}"
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
     assert!(
         stats.branchless_reuse_allocs >= 1,
         "stats.branchless_reuse_allocs must be >= 1"
