@@ -948,6 +948,10 @@ enum Pat {
     Num(NumLit, crate::infer::Key),
     /// Erased `State#` pattern variables alongside the remaining inner pattern.
     ErasedStateVars(Vec<String>, Box<Pat>),
+    /// View pattern `(expr -> pat)` (ADR 0136).
+    View(CstNode, Box<Pat>),
+    /// Pattern synonym match `P p1 ... pk` lowered via matcher symbol (ADR 0136).
+    Syn(String, usize, Vec<Pat>),
 }
 
 fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
@@ -958,7 +962,8 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
             collect_pat_vars(inner, out);
         }
         Pat::Bang(inner) => collect_pat_vars(inner, out),
-        Pat::Con(_, args) => {
+        Pat::View(_, inner) => collect_pat_vars(inner, out),
+        Pat::Con(_, args) | Pat::Syn(_, _, args) => {
             for a in args {
                 collect_pat_vars(a, out);
             }
@@ -1576,11 +1581,6 @@ impl Lw<'_> {
             arity: ci.arity,
             many: ci.siblings.len() > 1,
         })
-    }
-
-    fn ctor_occ(&self, n: &CstNode) -> R<Ctor> {
-        let o = self.occ(n)?;
-        self.ctor(&o.module, &o.name)
     }
 
     fn build_con(&mut self, c: &Ctor, fields: Vec<E>) -> E {
@@ -2360,22 +2360,53 @@ impl Lw<'_> {
         Ok(if_else(force(c), a, b))
     }
 
-    /// Guards `| c = e` tried in order, then `fail`.
+    /// Guards `| g1, g2, ... = e` tried in order, then `fail` (ADR 0136).
     fn guards(&mut self, gs: &[&CstNode], fail: &E) -> R<E> {
-        let parts = gs
-            .iter()
-            .map(|g| {
-                let es = g.child_rules("Expr");
-                Ok((self.expr(es[0])?, self.expr(es[1])?))
-            })
-            .collect::<R<Vec<_>>>()?;
-        Ok(parts
-            .into_iter()
-            .rev()
-            .fold(fail.clone(), |acc, (c, b)| match c {
-                E::BoolLit(true) => b,
-                c => if_else(force(c), b, acc),
-            }))
+        let Some((g, rest)) = gs.split_first() else {
+            return Ok(fail.clone());
+        };
+        let list = g
+            .child_rule("GuardList")
+            .map(|gl| gl.child_rules("Guard"))
+            .unwrap_or_default();
+        let body = g.child_rule("Expr").ok_or("bad guard")?;
+        if rest.is_empty() {
+            return self.lower_guard_list(&list, body, fail);
+        }
+        let next = self.guards(rest, fail)?;
+        let label = self.fresh("_gnext");
+        let jump = jump_expr(label.clone(), Vec::new());
+        let this = self.lower_guard_list(&list, body, &jump)?;
+        Ok(join_expr(label, Vec::new(), next, this))
+    }
+
+    fn lower_guard_list(&mut self, guards: &[&CstNode], body: &CstNode, fail: &E) -> R<E> {
+        let Some((g, rest)) = guards.split_first() else {
+            return self.expr(body);
+        };
+        if let Some(blk) = g.child_rule("Block") {
+            let decls = blk.child_rules("LetDecl");
+            return self.local_group(&decls, |s| s.lower_guard_list(rest, body, fail));
+        }
+        let es = g.child_rules("Expr");
+        if es.len() == 2 {
+            let src = self.expr(es[1])?;
+            let pat = self.pat_expr(es[0])?;
+            let mut binds = Vec::new();
+            let v = self.delay_var(src, &mut binds);
+            let matched = self.with_scope(|s| {
+                s.pat(&pat, &v, fail, &mut |s| {
+                    s.lower_guard_list(rest, body, fail)
+                })
+            })?;
+            return Ok(wrap(binds, matched));
+        }
+        let c = self.expr(es[0])?;
+        let yes = self.lower_guard_list(rest, body, fail)?;
+        Ok(match c {
+            E::BoolLit(true) => yes,
+            c => if_else(force(c), yes, fail.clone()),
+        })
     }
 
     fn lam_expr(&mut self, l: &CstNode) -> R<E> {
@@ -2435,53 +2466,107 @@ impl Lw<'_> {
         let (mut cur, updates) = match head {
             Some(qn) if is_conname(&name_of(qn)) => {
                 let o = self.occ(qn)?.clone();
-                let ci = self
+                if let Some(ci) = self
                     .prog
                     .ctors
                     .get(&(o.module.clone(), o.name.clone()))
                     .cloned()
-                    .ok_or("internal: unknown record constructor")?;
-                let mut fields: Vec<Option<E>> = vec![None; ci.arity];
-                let mut has_dots = false;
-                for fb in recs[0].child_rules("FieldBind") {
-                    if fb.has_token("..") {
-                        has_dots = true;
-                        continue;
-                    }
-                    let f = field_name(fb);
-                    let idx =
-                        ci.fields.iter().position(|x| *x == f).ok_or_else(|| {
+                {
+                    let mut fields: Vec<Option<E>> = vec![None; ci.arity];
+                    let mut has_dots = false;
+                    for fb in recs[0].child_rules("FieldBind") {
+                        if fb.has_token("..") {
+                            has_dots = true;
+                            continue;
+                        }
+                        let f = field_name(fb);
+                        let idx = ci.fields.iter().position(|x| *x == f).ok_or_else(|| {
                             format!("constructor '{}' has no field '{f}'", ci.name)
                         })?;
-                    let val = if let Some(e) = fb.child_rule("Expr") {
-                        self.expr(e)?
-                    } else {
-                        self.occ_apply(fb, Vec::new())?
-                    };
-                    fields[idx] = Some(val);
-                }
-                if has_dots && let Some(wilds) = self.info.wild_records.get(&key(recs[0])).cloned()
-                {
-                    for (f, occ) in wilds {
-                        if let Some(idx) = ci.fields.iter().position(|x| *x == f) {
-                            fields[idx] = Some(self.occ_apply_occ(&occ, Vec::new())?);
+                        let val = if let Some(e) = fb.child_rule("Expr") {
+                            self.expr(e)?
+                        } else {
+                            self.occ_apply(fb, Vec::new())?
+                        };
+                        fields[idx] = Some(val);
+                    }
+                    if has_dots
+                        && let Some(wilds) = self.info.wild_records.get(&key(recs[0])).cloned()
+                    {
+                        for (f, occ) in wilds {
+                            if let Some(idx) = ci.fields.iter().position(|x| *x == f) {
+                                fields[idx] = Some(self.occ_apply_occ(&occ, Vec::new())?);
+                            }
                         }
                     }
-                }
-                let fs: Vec<E> = fields
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, f)| {
-                        f.unwrap_or_else(|| {
-                            hs_error(&format!(
-                                "Missing field in record construction {}",
-                                ci.fields.get(i).cloned().unwrap_or_default()
-                            ))
+                    let fs: Vec<E> = fields
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            f.unwrap_or_else(|| {
+                                hs_error(&format!(
+                                    "Missing field in record construction {}",
+                                    ci.fields.get(i).cloned().unwrap_or_default()
+                                ))
+                            })
                         })
-                    })
-                    .collect();
-                let c = self.ctor(&o.module, &o.name)?;
-                (self.build_con(&c, fs), &recs[1..])
+                        .collect();
+                    let c = self.ctor(&o.module, &o.name)?;
+                    (self.build_con(&c, fs), &recs[1..])
+                } else if let Some(ps) = self
+                    .prog
+                    .pat_syns
+                    .get(&(o.module.clone(), o.name.clone()))
+                    .cloned()
+                {
+                    let mut fields: Vec<Option<E>> = vec![None; ps.params.len()];
+                    let mut has_dots = false;
+                    for fb in recs[0].child_rules("FieldBind") {
+                        if fb.has_token("..") {
+                            has_dots = true;
+                            continue;
+                        }
+                        let f = field_name(fb);
+                        let idx = ps.params.iter().position(|x| *x == f).ok_or_else(|| {
+                            format!("pattern synonym '{}' has no field '{f}'", ps.name)
+                        })?;
+                        let val = if let Some(e) = fb.child_rule("Expr") {
+                            self.expr(e)?
+                        } else {
+                            self.occ_apply(fb, Vec::new())?
+                        };
+                        fields[idx] = Some(val);
+                    }
+                    if has_dots
+                        && let Some(wilds) = self.info.wild_records.get(&key(recs[0])).cloned()
+                    {
+                        for (f, occ) in wilds {
+                            if let Some(idx) = ps.params.iter().position(|x| *x == f) {
+                                fields[idx] = Some(self.occ_apply_occ(&occ, Vec::new())?);
+                            }
+                        }
+                    }
+                    let mut binds = Vec::new();
+                    let fs: Vec<E> = fields
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            let e = f.unwrap_or_else(|| {
+                                hs_error(&format!(
+                                    "Missing field in record construction {}",
+                                    ps.params.get(i).cloned().unwrap_or_default()
+                                ))
+                            });
+                            var(self.delay_var(e, &mut binds))
+                        })
+                        .collect();
+                    let sym = ps
+                        .builder_sym
+                        .ok_or("internal: unidirectional record pattern synonym")?;
+                    (wrap(binds, app(sym, fs)), &recs[1..])
+                } else {
+                    return Err("internal: unknown record constructor".to_owned());
+                }
             }
             _ => (self.simple_atom(se)?, recs),
         };
@@ -2717,12 +2802,21 @@ impl Lw<'_> {
         let qn = head
             .child_rule("QName")
             .ok_or_else(|| format!("bad constructor pattern '{}'", text(ae)))?;
-        let c = self.ctor_occ(qn)?;
         let args = ses[1..]
             .iter()
             .map(|s| self.pat_simple(s))
             .collect::<R<Vec<_>>>()?;
-        Ok(Pat::Con(c, args))
+        self.con_or_syn_pat(qn, args)
+    }
+
+    fn con_or_syn_pat(&self, qn: &CstNode, args: Vec<Pat>) -> R<Pat> {
+        let o = self.occ(qn)?;
+        if let crate::infer::Resolved::Global(crate::infer::ValKind::Fn { sym, arity }) =
+            &o.resolved
+        {
+            return Ok(Pat::Syn(sym.clone(), *arity, args));
+        }
+        Ok(Pat::Con(self.ctor(&o.module, &o.name)?, args))
     }
 
     fn pat_simple(&mut self, se: &CstNode) -> R<Pat> {
@@ -2738,13 +2832,35 @@ impl Lw<'_> {
         if let Some(rb) = se.child_rule("RecordBraces") {
             let qn = se.child_rule("QName").ok_or("bad record pattern")?;
             let o = self.occ(qn)?.clone();
-            let ci = self
+            let (fields, arity, label, syn_info) = if let Some(ci) = self
                 .prog
                 .ctors
                 .get(&(o.module.clone(), o.name.clone()))
                 .cloned()
-                .ok_or("internal: unknown record constructor")?;
-            let mut args = vec![Pat::Wild; ci.arity];
+            {
+                (
+                    ci.fields,
+                    ci.arity,
+                    format!("constructor '{}'", ci.name),
+                    None,
+                )
+            } else if let Some(ps) = self
+                .prog
+                .pat_syns
+                .get(&(o.module.clone(), o.name.clone()))
+                .cloned()
+            {
+                let ar = ps.params.len();
+                (
+                    ps.params,
+                    ar,
+                    format!("pattern synonym '{}'", ps.name),
+                    Some(ps.match_sym),
+                )
+            } else {
+                return Err("internal: unknown record constructor".to_owned());
+            };
+            let mut args = vec![Pat::Wild; arity];
             let mut seen = BTreeSet::new();
             let mut has_dots = false;
             for fb in rb.child_rules("FieldBind") {
@@ -2754,11 +2870,10 @@ impl Lw<'_> {
                 }
                 let f = field_name(fb);
                 seen.insert(f.clone());
-                let idx = ci
-                    .fields
+                let idx = fields
                     .iter()
                     .position(|x| *x == f)
-                    .ok_or_else(|| format!("constructor '{}' has no field '{f}'", ci.name))?;
+                    .ok_or_else(|| format!("{label} has no field '{f}'"))?;
                 args[idx] = if let Some(e) = fb.child_rule("Expr") {
                     self.pat_expr(e)?
                 } else {
@@ -2766,11 +2881,14 @@ impl Lw<'_> {
                 };
             }
             if has_dots {
-                for (idx, f) in ci.fields.iter().enumerate() {
+                for (idx, f) in fields.iter().enumerate() {
                     if !seen.contains(f) {
                         args[idx] = Pat::Var(f.clone());
                     }
                 }
+            }
+            if let Some(match_sym) = syn_info {
+                return Ok(Pat::Syn(match_sym, arity, args));
             }
             return Ok(Pat::Con(self.ctor(&o.module, &o.name)?, args));
         }
@@ -2802,13 +2920,20 @@ impl Lw<'_> {
             return self.unboxed_pat(ue);
         }
         if let Some(be) = n.child_rule("BracketedExpr") {
-            let es = be.child_rules("Expr");
-            return match es.len() {
-                0 => Ok(Pat::Con(Ctor::Unit, Vec::new())),
-                1 => self.pat_expr(es[0]),
-                k => {
-                    let ps = es.iter().map(|e| self.pat_expr(e)).collect::<R<Vec<_>>>()?;
-                    Ok(Pat::Con(Ctor::Tuple(k), ps))
+            let items: Vec<&CstNode> = be
+                .children
+                .iter()
+                .filter(|c| !c.is_token && (c.kind == "ViewPat" || c.kind == "Expr"))
+                .collect();
+            return match items.as_slice() {
+                [] => Ok(Pat::Con(Ctor::Unit, Vec::new())),
+                [one] => self.pat_view_or_expr(one),
+                many => {
+                    let ps = many
+                        .iter()
+                        .map(|item| self.pat_view_or_expr(item))
+                        .collect::<R<Vec<_>>>()?;
+                    Ok(Pat::Con(Ctor::Tuple(ps.len()), ps))
                 }
             };
         }
@@ -2828,11 +2953,23 @@ impl Lw<'_> {
         if let Some(qn) = n.child_rule("QName") {
             let name = name_of(qn);
             if is_conname(&name) {
-                return Ok(Pat::Con(self.ctor_occ(qn)?, Vec::new()));
+                return self.con_or_syn_pat(qn, Vec::new());
             }
             return Ok(Pat::Var(name));
         }
         Err(format!("unsupported pattern '{}'", text(n)))
+    }
+
+    fn pat_view_or_expr(&mut self, n: &CstNode) -> R<Pat> {
+        if n.kind == "ViewPat" {
+            let es = n.child_rules("Expr");
+            if es.len() != 2 {
+                return Err("bad view pattern".to_owned());
+            }
+            let inner = self.pat_expr(es[1])?;
+            return Ok(Pat::View(es[0].clone(), Box::new(inner)));
+        }
+        self.pat_expr(n)
     }
 
     fn unboxed_pat(&mut self, ue: &CstNode) -> R<Pat> {
@@ -2938,6 +3075,35 @@ impl Lw<'_> {
                 let b = self.pat(inner, v, fail, k)?;
                 let t = self.fresh("_bang");
                 Ok(let_strict(t, force(var(v)), b))
+            }
+            Pat::View(view_node, inner) => {
+                let f = self.expr(view_node)?;
+                let applied = self.call_value(f, vec![var(v)]);
+                let mut binds = Vec::new();
+                let tmp = self.delay_var(applied, &mut binds);
+                let body = self.pat(inner, &tmp, fail, k)?;
+                Ok(wrap(binds, body))
+            }
+            Pat::Syn(match_sym, arity, args) => {
+                let called = app(match_sym.clone(), vec![var(v)]);
+                if *arity == 0 {
+                    let yes = k(self)?;
+                    return Ok(if_else(force(called), yes, fail.clone()));
+                }
+                let just_ctor = self.ctor("Prelude", "Just")?;
+                let (just_tag, just_name) = just_ctor.heap().unwrap_or((0, String::new()));
+                let inner_var = self.fresh("_ps_v");
+                let body = if *arity == 1 {
+                    self.pat(&args[0], &inner_var, fail, k)?
+                } else {
+                    let tup = Pat::Con(Ctor::Tuple(*arity), args.clone());
+                    self.pat(&tup, &inner_var, fail, k)?
+                };
+                Ok(case_expr(
+                    force(called),
+                    vec![alt(just_tag, &just_name, vec![inner_var], body)],
+                    Some(fail.clone()),
+                ))
             }
             Pat::Con(Ctor::Bool(b), _) => {
                 let yes = k(self)?;
@@ -3349,6 +3515,7 @@ impl Lw<'_> {
             }
         }
         self.field_selectors(&decls)?;
+        self.lower_pat_syns()?;
         let mut inst_i = 0;
         for td in &decls {
             if let Some(cd) = td.child_rule("ClassDecl") {
@@ -3414,6 +3581,174 @@ impl Lw<'_> {
                 );
                 let sym = self.top_sym(&f);
                 self.push_fn(sym, vec!["_r".to_owned()], body);
+            }
+        }
+        Ok(())
+    }
+
+    fn pat_to_expr(&mut self, p: &Pat) -> R<E> {
+        match p {
+            Pat::Var(x) => Ok(var(self.lookup_local(x)?)),
+            Pat::Bang(inner) => Ok(force(self.pat_to_expr(inner)?)),
+            Pat::Con(c, args) => {
+                let es = args
+                    .iter()
+                    .map(|a| self.pat_to_expr(a))
+                    .collect::<R<Vec<_>>>()?;
+                Ok(self.build_con(c, es))
+            }
+            Pat::Syn(match_sym, _, args) => {
+                let ps = self
+                    .prog
+                    .pat_syns
+                    .values()
+                    .find(|p| p.match_sym == *match_sym)
+                    .cloned()
+                    .ok_or_else(|| {
+                        format!("internal: unknown pattern synonym matcher '{match_sym}'")
+                    })?;
+                let sym = ps.builder_sym.ok_or_else(|| {
+                    format!(
+                        "unidirectional pattern synonym '{}' cannot be used in a builder",
+                        ps.name
+                    )
+                })?;
+                let mut binds = Vec::new();
+                let mut es = Vec::new();
+                for a in args {
+                    let e = self.pat_to_expr(a)?;
+                    es.push(var(self.delay_var(e, &mut binds)));
+                }
+                Ok(wrap(binds, app(sym, es)))
+            }
+            Pat::Char(c) | Pat::UnboxedInt(c) => Ok(int(*c)),
+            Pat::Num(n, lk) => {
+                let (lt, _) = self
+                    .info
+                    .lit_pats
+                    .get(lk)
+                    .cloned()
+                    .ok_or("internal: no type for a literal pattern")?;
+                match (lt, *n) {
+                    (LitTy::Int, NumLit::Int(i)) => Ok(int(i)),
+                    (LitTy::Double, NumLit::Int(i)) => Ok(float_lit(i as f64)),
+                    (LitTy::Double, NumLit::Float(f)) => Ok(float_lit(f)),
+                    (LitTy::Dict(d), NumLit::Int(i)) => {
+                        self.method("Num", "fromInteger", &d, vec![int(i)])
+                    }
+                    (LitTy::Dict(d), NumLit::Float(f)) => {
+                        self.method("Fractional", "fromRational", &d, vec![float_lit(f)])
+                    }
+                    (LitTy::Int, NumLit::Float(f)) => Ok(float_lit(f)),
+                }
+            }
+            Pat::Wild | Pat::As(_, _) | Pat::View(_, _) | Pat::ErasedStateVars(_, _) => {
+                Err("pattern cannot be used in an implicit bidirectional builder".to_owned())
+            }
+        }
+    }
+
+    fn lower_pat_syns(&mut self) -> R<()> {
+        let syns = self.info.pat_syns.clone();
+        for ps in syns {
+            let rhs_pat = self.pat_expr(&ps.pat_rhs)?;
+            let scrut_var = "_ps_scrut".to_owned();
+            let fail_expr = if ps.params.is_empty() {
+                bool_lit(false)
+            } else {
+                let nothing_ctor = self.ctor("Prelude", "Nothing")?;
+                self.build_con(&nothing_ctor, Vec::new())
+            };
+            let just_ctor = self.ctor("Prelude", "Just")?;
+            let match_body = self.with_scope(|s| {
+                s.pat(
+                    &rhs_pat,
+                    &scrut_var,
+                    &fail_expr,
+                    &mut |s| match ps.params.as_slice() {
+                        [] => Ok(bool_lit(true)),
+                        [p] => {
+                            let pv = s.lookup_local(p)?;
+                            Ok(s.build_con(&just_ctor, vec![var(pv)]))
+                        }
+                        many => {
+                            let elems = many
+                                .iter()
+                                .map(|p| Ok(var(s.lookup_local(p)?)))
+                                .collect::<R<Vec<_>>>()?;
+                            let tup = s.build_con(&Ctor::Tuple(elems.len()), elems);
+                            Ok(s.build_con(&just_ctor, vec![tup]))
+                        }
+                    },
+                )
+            })?;
+            self.push_fn(ps.match_sym.clone(), vec![scrut_var], match_body);
+
+            if let Some(builder_sym) = &ps.builder_sym {
+                let (b_params, body) = if let Some((bp, be)) = &ps.builder_expr {
+                    let body = self.with_scope(|s| {
+                        for p in bp {
+                            s.bind_local(p, p);
+                        }
+                        s.expr(be)
+                    })?;
+                    (bp.clone(), body)
+                } else {
+                    let bp = ps.params.clone();
+                    let body = self.with_scope(|s| {
+                        for p in &bp {
+                            s.bind_local(p, p);
+                        }
+                        s.pat_to_expr(&rhs_pat)
+                    })?;
+                    (bp, body)
+                };
+                self.push_fn(builder_sym.clone(), b_params, body);
+            }
+
+            if ps.is_record {
+                let (just_tag, just_name) = just_ctor.heap().unwrap_or((0, String::new()));
+                for (i, f) in ps.params.iter().enumerate() {
+                    let r_var = "_r".to_owned();
+                    let called = app(ps.match_sym.clone(), vec![var(&r_var)]);
+                    let inner = self.fresh("_ps_v");
+                    let err_expr = hs_error(&format!("No match in record selector {f}"));
+                    let body = if ps.params.len() == 1 {
+                        case_expr(
+                            force(called),
+                            vec![alt(
+                                just_tag,
+                                &just_name,
+                                vec![inner.clone()],
+                                force(var(inner)),
+                            )],
+                            Some(err_expr),
+                        )
+                    } else {
+                        let fs: Vec<String> =
+                            (0..ps.params.len()).map(|j| format!("_sf{j}")).collect();
+                        let picked = force(var(fs[i].clone()));
+                        let (t_tag, t_name) = Ctor::Tuple(ps.params.len())
+                            .heap()
+                            .unwrap_or((0, String::new()));
+                        case_expr(
+                            force(called),
+                            vec![alt(
+                                just_tag,
+                                &just_name,
+                                vec![inner.clone()],
+                                case_expr(
+                                    force(var(inner)),
+                                    vec![alt(t_tag, &t_name, fs, picked)],
+                                    None,
+                                ),
+                            )],
+                            Some(err_expr),
+                        )
+                    };
+                    let sym = self.top_sym(f);
+                    self.push_fn(sym, vec![r_var], body);
+                }
             }
         }
         Ok(())
