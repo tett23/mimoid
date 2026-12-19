@@ -335,7 +335,7 @@ fn adr0147_i4_uncaught_throw_aborts_before_trailing_side_effects() {
                 args: Vec::new(),
                 is_tail: false,
             }),
-            body: Box::new(CoreExpr::Perform {
+            body: Box::new(CoreExpr::HostCall {
                 eff: Some("IO".to_owned()),
                 op: "after".to_owned(),
                 args: vec![CoreExpr::IntLit(1)],
@@ -442,7 +442,7 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         vec!["x"],
         Purity::MutOrHostEffect,
         CoreExpr::TryCatch {
-            body: Box::new(CoreExpr::Perform {
+            body: Box::new(CoreExpr::HostCall {
                 eff: Some("IO".to_owned()),
                 op: "may_fail".to_owned(),
                 args: vec![CoreExpr::Var("x".to_owned())],
