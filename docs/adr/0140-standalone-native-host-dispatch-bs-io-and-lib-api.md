@@ -1,6 +1,6 @@
 # ADR 0140: ネイティブ単独実行の libc 非依存ホストディスパッチ、Data.ByteString 入出力、および BASE_LIBRARY is_lib ローダ API
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
