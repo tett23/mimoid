@@ -1,6 +1,6 @@
 # ADR 0122: Windows ターゲット（x86_64-pc-windows-gnu / x86_64-pc-windows-msvc）と CI・リリース・夜間検証の追加
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md"],"part":"A3 の Windows 配布物の同梱範囲（上流 peg-hs / libpeghs の Windows 対応まで mimoid.exe・mimoid.wasm のみ）"}]
 
 ## 文脈
 

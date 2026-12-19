@@ -2,6 +2,7 @@
 # Classify changed paths on stdin:
 #   default: print "true" if root Rust build/tests are needed, "false" otherwise
 #   --languages: print JSON array of independent languages/ crates affected
+#   --formal: print "true" if formal/ or lean-toolchain changed (ADR 0151)
 #   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
@@ -16,6 +17,8 @@ fi
 mode=root
 if [ "${1-}" = "--languages" ]; then
   mode=languages
+elif [ "${1-}" = "--formal" ]; then
+  mode=formal
 fi
 
 is_build_input() {
@@ -27,6 +30,7 @@ is_build_input() {
 
 files=0
 need_root=false
+need_formal=false
 need_common=false
 need_haskell=false
 need_scala3=false
@@ -59,6 +63,9 @@ while IFS= read -r path || [ -n "$path" ]; do
   case "$path" in
     README | README.* | CONTRIBUTING | CONTRIBUTING.* | LICENSE | LICENSE.*) ;;
     docs/?*) ;;
+    formal/?* | lean-toolchain)
+      need_formal=true
+      ;;
     fuzz/?*) ;;
     languages/*/README | languages/*/README.* | languages/*/docs/?* | languages/*/*.md) ;;
     languages/common/?*)
@@ -102,6 +109,11 @@ done
 if [ "$files" -eq 0 ]; then
   need_root=true
   mark_all_languages
+fi
+
+if [ "$mode" = "formal" ]; then
+  printf '%s\n' "$need_formal"
+  exit 0
 fi
 
 if [ "$mode" = "languages" ]; then

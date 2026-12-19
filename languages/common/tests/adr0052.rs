@@ -88,7 +88,7 @@ fn adr0052_i3_unresolved_name_message_has_line_column_and_name() {
 }
 
 #[test]
-fn adr0052_unknown_module_message_has_line_column_and_name() {
+fn adr0052_i3_unknown_module_message_has_line_column_and_name() {
     assert_eq!(
         unknown_module(&node_at(1, 1, "open"), "Nope"),
         "1:1: unknown module `Nope`"

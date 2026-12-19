@@ -684,7 +684,7 @@ fn adr0052_i3_cli_reports_unresolved_name_with_file() {
 }
 
 #[test]
-fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
+fn adr0052_i3_unknown_module_is_reported_and_stdlib_is_skipped() {
     let main = adr0052_main("open Nope\n", "    printfn \"%d\" 1\n");
     adr0052_assert_error(&[("Main.fs", &main)], "Main.fs:2:1: unknown module `Nope`");
     let main = adr0052_main(

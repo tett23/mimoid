@@ -183,7 +183,7 @@ object Main {
 }
 
 #[test]
-fn adr0071_companion_implicit_scope_and_implicit_val_def() {
+fn adr0071_i1_companion_implicit_scope_and_implicit_val_def() {
     let src = r#"trait Monoid[A] {
   def combine(x: A, y: A): A
 }

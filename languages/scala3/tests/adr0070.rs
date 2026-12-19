@@ -186,7 +186,7 @@ object Main {
 }
 
 #[test]
-fn adr0070_cross_file_class_inheritance_and_var_field() {
+fn adr0070_i1_i5_cross_file_class_inheritance_and_var_field() {
     let lib = r#"class Counter(start: Int) {
   var count: Int = start
   def inc(by: Int): Unit = {

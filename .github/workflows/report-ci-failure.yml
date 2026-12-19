@@ -1,0 +1,44 @@
+name: Report CI failure
+
+on:
+  workflow_run:
+    workflows:
+      - Nightly verification
+      - Official Tests (Full)
+    types:
+      - completed
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Completed Actions run ID to inspect and report
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  issues: write
+  actions: read
+
+jobs:
+  report:
+    if: >-
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event.workflow_run.conclusion != 'cancelled' &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+       (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out pinned dotfiles
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
+          path: .dotfiles
+          persist-credentials: false
+      - name: Report failed jobs to GitHub Issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || inputs.run_id }}
+        run: sh .dotfiles/bin/report-ci-failure --run "$RUN_ID" scheduled

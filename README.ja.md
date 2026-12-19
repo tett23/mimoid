@@ -10,7 +10,7 @@ README.ja.md はその日本語訳である。
 
 ## 状態
 
-現在は `Cargo.toml` の外部依存を持たない純粋 Rust 製の組み込み可能なコンパイラバックエンドとして、`mcore-ir v1/v2`（`MCOR`）入力と拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）を第 1 級ターゲット全 7 環境向けにコンパイルできる。
+現在は `Cargo.toml` の外部依存を持たない純粋 Rust 製の組み込み可能なコンパイラバックエンドとして、`mcore-ir v1/v2`（`MCOR`）入力と拡張 Emet（型クラス、依存型、ユーザー定義 Algebraic Effect）を第 1 級ターゲット全 9 環境向けにコンパイルできる。
 最適化および実行基盤として、`mCore` と `mSSA` の最適化（DCE、制御フローの圧縮、整数算術再結合、およびコンパイラ全体のシンボル ID インターン高速化）、単一バウンスクロージャ統合による自動 CPS とトランポリン変換、一般 `LetRec` と更新可能サンク（`TAG_THUNK`）、非ボックス化 `Float64`、ビット演算、拡張文字列演算、可変プリミティブ、`While`、同期例外（`Throw` と `TryCatch`）、決定論的燃料および再帰深さ計量、到達可能コンストラクタ選別 `AbiManifest` とライブラリ出力、組み込みコンパイル/IR/サイズプロファイラ（`--profile`、`--profile-json`）、ならびに複数 `MCOR` 静的リンク（`mimoid link`、`--link-mcor`）を備えている。
 設計判断と不変条件は `docs/adr/`、現在の仕様は [docs/specifications.md](docs/specifications.md)、今後の課題は [docs/roadmap.md](docs/roadmap.md) に置く。
 
@@ -45,12 +45,14 @@ README.ja.md はその日本語訳である。
 
 ## 第 1 級ターゲット
 
-`mimoid` は、次の 7 つのターゲットを第 1 級として扱う。
+`mimoid` は、次の 9 つのターゲットを第 1 級として扱う。
 
 - `x86_64-unknown-linux-gnu`
 - `x86_64-unknown-linux-musl`
 - `aarch64-unknown-linux-gnu`
 - `aarch64-apple-darwin`
+- `x86_64-pc-windows-gnu`
+- `x86_64-pc-windows-msvc`
 - `wasm32-unknown-unknown`
 - `wasm32-wasip1`
 - `wasm32-wasip2`
@@ -66,7 +68,7 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 git config core.hooksPath .githooks
 ```
 
-pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。CI では [adr-guard v0.14.0](https://github.com/tett23/adr-guard/releases/tag/v0.14.0) を使う。
+pre-commit フックは [adr-guard](https://github.com/tett23/adr-guard) を使い、コミット済みの ADR が書き換えられていないかを検査する。CI では [adr-guard v0.18.0](https://github.com/tett23/adr-guard/releases/tag/v0.18.0) を使う。
 CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検査（`.github/workflows/ci.yml` の `changes`、`rust`、`languages` 各ジョブと `ci` ゲート）を分離し、ビルド入力外の文書ファイル（`docs/` 配下、ルート直下の文書ファイル、および `languages/*/` 直下の `README*` や `*.md` や `docs/` 配下）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` のビルドとテストを省略する。
 また `languages/<lang>/` 配下の非文書ファイルだけを変更した場合は変更された言語クレートのみをテストし、触れていない言語およびルート `rust` ジョブは実行しない。
 通常 CI の実行時間予算は 300 秒であり、[docs/budgets.md](docs/budgets.md) に定義している。
@@ -96,8 +98,9 @@ cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm 
 
 ## 配布パッケージ
 
-[GitHub Releases](https://github.com/tett23/mimoid/releases) では Apple Silicon macOS と x86-64 Linux 向けのアーカイブを配布する。
-各アーカイブの `bin/` に、Emet、Haskell、Scala 3、OCaml、F#、Koka、Idris 2 のコンパイラを収録する。
+[GitHub Releases](https://github.com/tett23/mimoid/releases) では Apple Silicon macOS（`.tar.gz`）、x86-64 Linux（`.tar.gz`）、および x86-64 Windows（`.zip`）向けのアーカイブを配布する。
+macOS と Linux の各アーカイブの `bin/` には、Emet、Haskell、Scala 3、OCaml、F#、Koka、Idris 2 のコンパイラを収録する。
+Windows アーカイブには、上流 `peg-hs` / `libpeghs` が Windows に対応するまで `mimoid.exe` と `mimoid.wasm` を収録する。
 アーカイブは `SHA256SUMS` と照合し、同梱の文書で実行時依存を確認できる。
 
 ## License

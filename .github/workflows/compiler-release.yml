@@ -124,16 +124,28 @@ jobs:
           cargo build --locked --release --target wasm32-wasip1
           Copy-Item "target/wasm32-wasip1/release/mimoid.wasm" (Join-Path $binDir "mimoid.wasm")
 
-          # The six non-Emet frontends link libpeghs, whose upstream build-peghs.sh
-          # currently supports only Linux (.so) and macOS (.dylib).
+          # Upstream peg-hs v0.1.0-rc10 and libpeghs build-peghs.sh currently publish/support
+          # only Linux and macOS, so the Windows bundle ships mimoid.exe and mimoid.wasm only
+          # (see ADR 0122 Status and ADR 0151).
 
+          $commit = (git rev-parse HEAD).Trim()
           Copy-Item "LICENSE" (Join-Path $stage "LICENSE")
-          (git rev-parse HEAD) | Out-File -Encoding ascii (Join-Path $stage "BUILD-COMMIT")
+          [System.IO.File]::WriteAllText((Join-Path $stage "BUILD-COMMIT"), "$commit`n")
+          $req = @(
+            "# Running the mimoid compiler (Windows x86-64)",
+            "",
+            "Distribution host: ``x86_64-pc-windows-msvc``.",
+            "",
+            "This bundle contains ``bin/mimoid.exe`` and ``bin/mimoid.wasm``.",
+            "The Emet parser driver (``emet-parse.exe`` / ``emetc``) and the six non-Emet frontends",
+            "are awaiting upstream ``peg-hs`` / ``libpeghs`` Windows support (see ADR 0122 Status and ADR 0151)."
+          ) -join "`n"
+          [System.IO.File]::WriteAllText((Join-Path $stage "RUN-REQUIREMENTS.md"), "$req`n")
 
           $zipPath = Join-Path $outDir "$bundleName.zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force
           $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLower()
-          "$hash  $bundleName.zip" | Out-File -Encoding ascii "$zipPath.sha256"
+          [System.IO.File]::WriteAllText("$zipPath.sha256", "$hash  $bundleName.zip`n")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: compilers-${{ matrix.host }}
@@ -164,3 +176,41 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           sh scripts/attach-compiler-release.sh "$TAG" "$commit" "$RUNNER_TEMP/out"
+
+  report-release-failure:
+    if: ${{ !cancelled() && (needs.bundle.result == 'failure' || needs.attach.result == 'failure') && github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v') }}
+    needs: [bundle, attach]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out pinned dotfiles
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
+          path: .dotfiles
+          persist-credentials: false
+      - name: Report release bundle verification failure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          BUNDLE_RESULT: ${{ needs.bundle.result }}
+          ATTACH_RESULT: ${{ needs.attach.result }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_SERVER_URL: ${{ github.server_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          failures="$RUNNER_TEMP/release-failures.txt"
+          : > "$failures"
+          if [ "$BUNDLE_RESULT" = "failure" ]; then
+            echo "bundle job failed" >> "$failures"
+          fi
+          if [ "$ATTACH_RESULT" = "failure" ]; then
+            echo "attach job failed" >> "$failures"
+          fi
+          sh .dotfiles/bin/report-ci-failure release "$TAG" "$failures"
