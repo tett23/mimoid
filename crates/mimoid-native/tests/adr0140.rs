@@ -5,6 +5,7 @@ use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
 use mimoid_native::emit_native_with_options;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -53,15 +54,28 @@ fn write_and_run_exe(prog: &SsaProgram, target: TargetTriple) -> std::process::O
     let _ = fs::remove_dir_all(&tmp);
     fs::create_dir_all(&tmp).expect("mkdir tmp");
     let exe = tmp.join("bin");
-    fs::write(&exe, &out).expect("write exe");
+    let mut open = fs::OpenOptions::new();
+    open.write(true).create_new(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&exe).expect("stat exe").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&exe, perms).expect("chmod exe");
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o755);
     }
-    let output = Command::new(&exe).output().expect("run standalone exe");
+    let mut file = open.open(&exe).expect("create exe");
+    file.write_all(&out).expect("write exe");
+    file.sync_all().expect("sync exe");
+    drop(file);
+    let mut attempts = 0usize;
+    let output = loop {
+        match Command::new(&exe).output() {
+            Ok(output) => break output,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(err) => panic!("run standalone exe: {err:?}"),
+        }
+    };
     let _ = fs::remove_dir_all(&tmp);
     output
 }
