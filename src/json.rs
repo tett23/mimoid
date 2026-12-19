@@ -61,6 +61,123 @@ impl JsonValue {
     pub fn is_null(&self) -> bool {
         matches!(self, JsonValue::Null)
     }
+
+    /// Serializes this JSON value into a compact valid JSON string.
+    #[must_use]
+    pub fn to_json_string(&self) -> String {
+        let mut out = String::new();
+        self.write_compact(&mut out);
+        out
+    }
+
+    /// Serializes this JSON value into a pretty-printed valid JSON string.
+    #[must_use]
+    pub fn to_json_pretty(&self) -> String {
+        let mut out = String::new();
+        self.write_pretty(&mut out, 0);
+        out
+    }
+
+    fn write_compact(&self, out: &mut String) {
+        match self {
+            JsonValue::Null => out.push_str("null"),
+            JsonValue::Bool(true) => out.push_str("true"),
+            JsonValue::Bool(false) => out.push_str("false"),
+            JsonValue::Num(n) => out.push_str(n),
+            JsonValue::Str(s) => write_escaped_json_str(s, out),
+            JsonValue::Array(items) => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    item.write_compact(out);
+                }
+                out.push(']');
+            }
+            JsonValue::Object(fields) => {
+                out.push('{');
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    write_escaped_json_str(k, out);
+                    out.push(':');
+                    v.write_compact(out);
+                }
+                out.push('}');
+            }
+        }
+    }
+
+    fn write_pretty(&self, out: &mut String, indent: usize) {
+        match self {
+            JsonValue::Array(items) => {
+                if items.is_empty() {
+                    out.push_str("[]");
+                    return;
+                }
+                out.push_str("[\n");
+                for (i, item) in items.iter().enumerate() {
+                    push_indent(out, indent + 2);
+                    item.write_pretty(out, indent + 2);
+                    if i + 1 < items.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                push_indent(out, indent);
+                out.push(']');
+            }
+            JsonValue::Object(fields) => {
+                if fields.is_empty() {
+                    out.push_str("{}");
+                    return;
+                }
+                out.push_str("{\n");
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    push_indent(out, indent + 2);
+                    write_escaped_json_str(k, out);
+                    out.push_str(": ");
+                    v.write_pretty(out, indent + 2);
+                    if i + 1 < fields.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                push_indent(out, indent);
+                out.push('}');
+            }
+            _ => self.write_compact(out),
+        }
+    }
+}
+
+fn push_indent(out: &mut String, spaces: usize) {
+    for _ in 0..spaces {
+        out.push(' ');
+    }
+}
+
+fn write_escaped_json_str(s: &str, out: &mut String) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{0008}' => out.push_str("\\b"),
+            '\u{000C}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
 }
 
 pub const JSON_MAX_DEPTH: usize = 512;
@@ -327,5 +444,37 @@ impl<'a> Parser<'a> {
                 _ => return Err(self.err("expected ',' or '}' in object")),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_serialize_roundtrip_and_escapes() {
+        let val = JsonValue::Object(vec![
+            ("null".to_owned(), JsonValue::Null),
+            ("flag".to_owned(), JsonValue::Bool(true)),
+            ("count".to_owned(), JsonValue::Num("42".to_owned())),
+            (
+                "escaped".to_owned(),
+                JsonValue::Str("a\"b\\c\nd\re\tf\u{0008}g\u{000C}h\u{0001}".to_owned()),
+            ),
+            (
+                "arr".to_owned(),
+                JsonValue::Array(vec![JsonValue::Str("x".to_owned()), JsonValue::Bool(false)]),
+            ),
+            ("empty_arr".to_owned(), JsonValue::Array(vec![])),
+            ("empty_obj".to_owned(), JsonValue::Object(vec![])),
+        ]);
+
+        let compact = val.to_json_string();
+        let parsed_compact = parse_json(&compact).expect("compact JSON must parse");
+        assert_eq!(parsed_compact, val);
+
+        let pretty = val.to_json_pretty();
+        let parsed_pretty = parse_json(&pretty).expect("pretty JSON must parse");
+        assert_eq!(parsed_pretty, val);
     }
 }
