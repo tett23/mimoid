@@ -120,7 +120,14 @@ list_test_files > "$work/fs_paths"
 awk -F '\t' 'NR > 1 && NF >= 1 && $1 != "" { print $1 }' "$manifest" | LC_ALL=C sort -u > "$work/tsv_paths"
 
 # I2: verify 1-to-1 correspondence (no unclassified test files on disk)
-comm -23 "$work/fs_paths" "$work/tsv_paths" > "$work/unclassified"
+if [ "$(uname -s)" = "Darwin" ]; then
+  # Case-insensitive APFS folds sibling dirs differing only by case (e.g. fsharp Fsc/ and fsc/).
+  awk '{ print tolower($0) }' "$work/fs_paths" | LC_ALL=C sort -u > "$work/fs_paths_cmp"
+  awk '{ print tolower($0) }' "$work/tsv_paths" | LC_ALL=C sort -u > "$work/tsv_paths_cmp"
+  comm -23 "$work/fs_paths_cmp" "$work/tsv_paths_cmp" > "$work/unclassified"
+else
+  comm -23 "$work/fs_paths" "$work/tsv_paths" > "$work/unclassified"
+fi
 unclassified=$(wc -l < "$work/unclassified" | tr -d ' ')
 if [ "$unclassified" -gt 0 ]; then
   echo "error: found $unclassified unclassified official test(s) in $tests_dir:" >&2

@@ -299,7 +299,7 @@ jobs:
         run: sh scripts/fetch-popular-libs.sh --mode sample --seed "${{ github.run_id }}" "${{ matrix.lang }}"
       - name: Run popular libraries (sample)
         if: matrix.lang != 'common' && matrix.lang != 'emet'
-        run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode sample --seed "${{ github.run_id }}" --timeout 5
+        run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode sample --seed "${{ github.run_id }}" --timeout 5 --max-seconds 60
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
