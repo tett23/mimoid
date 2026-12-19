@@ -3866,6 +3866,7 @@ fn collect_refs(e: &FrontendExpr, out: &mut Vec<String>) {
         | E::Prim { args, .. }
         | E::MakeCon { fields: args, .. }
         | E::BuiltinCall { args, .. }
+        | E::HostCall { args, .. }
         | E::Perform { args, .. } => args.iter().for_each(|a| collect_refs(a, out)),
         E::App { func, args, .. } => {
             out.push(func.clone());

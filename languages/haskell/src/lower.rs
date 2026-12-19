@@ -35,8 +35,8 @@ use mimoid::frontend_ir::{
 use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::collect_free_vars;
 use mimoid_lang_common::ir::{
-    CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, if_else,
-    int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module, perform,
+    CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, host_call,
+    if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module,
     prim, rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
     rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
     rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
@@ -220,7 +220,7 @@ pub fn lower_program_with_exports(
             "_hs_io_does_file_exist",
             false,
             p("s,w"),
-            perform(
+            host_call(
                 None,
                 "rt_does_file_exist",
                 vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
@@ -232,7 +232,7 @@ pub fn lower_program_with_exports(
             "_hs_io_path_is_symlink",
             false,
             p("s,w"),
-            perform(
+            host_call(
                 None,
                 "rt_path_is_symlink",
                 vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
@@ -244,7 +244,7 @@ pub fn lower_program_with_exports(
             "_hs_io_file_size",
             false,
             p("s,w"),
-            perform(
+            host_call(
                 None,
                 "rt_file_size",
                 vec![app("_hs_list_to_str", vec![str_lit(""), var("s")])],
@@ -256,7 +256,7 @@ pub fn lower_program_with_exports(
             "_hs_io_read_file_into",
             false,
             p("s,buf,n,w"),
-            perform(
+            host_call(
                 None,
                 "rt_read_file_into",
                 vec![
@@ -272,7 +272,7 @@ pub fn lower_program_with_exports(
             "_hs_io_hget_some_into",
             false,
             p("fd,buf,n,w"),
-            perform(
+            host_call(
                 None,
                 "rt_hget_some_into",
                 vec![force(var("fd")), force(var("buf")), force(var("n"))],
@@ -284,7 +284,7 @@ pub fn lower_program_with_exports(
             "_hs_io_hput_bytes",
             false,
             p("fd,buf,n,w"),
-            perform(
+            host_call(
                 None,
                 "rt_hput_bytes",
                 vec![force(var("fd")), force(var("buf")), force(var("n"))],
@@ -497,7 +497,7 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
                 rename_func_refs_map(a, renames);
             }
         }
-        E::Perform { args, .. } => {
+        E::HostCall { args, .. } | E::Perform { args, .. } => {
             for a in args {
                 rename_func_refs_map(a, renames);
             }
@@ -787,7 +787,7 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
                 collect_expr_refs(a, out);
             }
         }
-        E::Perform { args, .. } => {
+        E::HostCall { args, .. } | E::Perform { args, .. } => {
             for a in args {
                 collect_expr_refs(a, out);
             }

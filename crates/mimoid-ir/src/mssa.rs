@@ -1401,6 +1401,7 @@ fn collect_func_refs_for_exc<'a>(
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Perform { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
                 collect_func_refs_for_exc(a, name_to_idx, locals, refs);
@@ -1491,7 +1492,10 @@ fn has_direct_throw_source<'a>(
     locals: &mut BTreeSet<&'a str>,
 ) -> bool {
     match expr {
-        CoreExpr::Throw(_) | CoreExpr::Perform { .. } | CoreExpr::BuiltinCall { .. } => true,
+        CoreExpr::Throw(_)
+        | CoreExpr::Perform { .. }
+        | CoreExpr::HostCall { .. }
+        | CoreExpr::BuiltinCall { .. } => true,
         CoreExpr::App { func, args, .. } => {
             !name_to_idx.contains_key(func.as_str())
                 || args
@@ -1692,7 +1696,9 @@ fn eval_expr_exc_fact<'a>(
             let _ = eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
             (true, LocalExcFact::unknown())
         }
-        CoreExpr::Perform { args, .. } | CoreExpr::BuiltinCall { args, .. } => {
+        CoreExpr::Perform { args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::BuiltinCall { args, .. } => {
             for a in args {
                 let _ = eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals);
             }
@@ -2330,6 +2336,7 @@ fn collect_try_catch_seeds<'a>(
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -2846,6 +2853,7 @@ fn occurs_in(target: &str, expr: &CoreExpr) -> bool {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => args.iter().any(|a| occurs_in(target, a)),
         CoreExpr::CallClosure { closure, args, .. } => {
             occurs_in(target, closure) || args.iter().any(|a| occurs_in(target, a))
@@ -4463,10 +4471,10 @@ fn lower_val_expr(
             b.cur_bb = dead_bb;
             Ok(b.fresh_vreg())
         }
-        CoreExpr::Perform { eff, op, args } => {
+        CoreExpr::HostCall { eff, op, args } => {
             let decl = find_host_effect(b.host_effects, eff.as_deref(), op).ok_or_else(|| {
                 LowerError::new(format!(
-                    "unhandled algebraic effect operation '{op}' in '{}'",
+                    "undeclared host effect operation '{op}' in '{}'",
                     b.func_name
                 ))
             })?;
@@ -4500,6 +4508,10 @@ fn lower_val_expr(
             }
             Ok(dst)
         }
+        CoreExpr::Perform { op, .. } => Err(LowerError::new(format!(
+            "unhandled algebraic effect operation '{op}' in '{}'",
+            b.func_name
+        ))),
         CoreExpr::Handle { .. } | CoreExpr::Resume(_) => Err(LowerError::new(
             "unlowered algebraic effect handle/resume reached mSSA",
         )),

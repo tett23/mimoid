@@ -47,6 +47,7 @@ fn count_makecon_prefix(e: &CoreExpr, prefix: &str) -> usize {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args
             .iter()

@@ -62,7 +62,9 @@ fn count_frontend_let_thunks(e: &FrontendExpr) -> usize {
                     .sum::<usize>()
                 + default.as_deref().map_or(0, count_frontend_let_thunks)
         }
-        FrontendExpr::Perform { args, .. } => args.iter().map(count_frontend_let_thunks).sum(),
+        FrontendExpr::HostCall { args, .. } | FrontendExpr::Perform { args, .. } => {
+            args.iter().map(count_frontend_let_thunks).sum()
+        }
         FrontendExpr::Handle {
             body,
             ret,
@@ -120,6 +122,7 @@ fn count_core_nodes(e: &CoreExpr) -> usize {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => 1 + args.iter().map(count_core_nodes).sum::<usize>(),
         CoreExpr::CallClosure { closure, args, .. } => {
@@ -196,6 +199,7 @@ fn core_expr_calls_func(e: &CoreExpr, target_suffix: &str) -> bool {
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             args.iter().any(|a| core_expr_calls_func(a, target_suffix))

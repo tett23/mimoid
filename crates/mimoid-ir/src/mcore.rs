@@ -185,6 +185,11 @@ pub enum CoreExpr {
         args: Vec<CoreExpr>,
         is_tail: bool,
     },
+    HostCall {
+        eff: Option<String>,
+        op: String,
+        args: Vec<CoreExpr>,
+    },
     Perform {
         eff: Option<String>,
         op: String,
@@ -481,6 +486,7 @@ fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet<String>) {
             | CoreExpr::App { args, .. }
             | CoreExpr::BuiltinCall { args, .. }
             | CoreExpr::Closure { captures: args, .. }
+            | CoreExpr::HostCall { args, .. }
             | CoreExpr::Perform { args, .. }
             | CoreExpr::Jump { args, .. } => stack.extend(args),
             CoreExpr::CallClosure { closure, args, .. } => {
@@ -646,6 +652,7 @@ fn collect_func_refs_iter<'a>(
             CoreExpr::Prim { args, .. }
             | CoreExpr::BuiltinCall { args, .. }
             | CoreExpr::MakeCon { fields: args, .. }
+            | CoreExpr::HostCall { args, .. }
             | CoreExpr::Perform { args, .. }
             | CoreExpr::Jump { args, .. } => stack.extend(args),
             CoreExpr::CallClosure { closure, args, .. } => {
@@ -734,6 +741,7 @@ fn count_resumes(expr: &CoreExpr) -> usize {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args.iter().map(count_resumes).sum(),
         CoreExpr::CallClosure { closure, args, .. } => {
@@ -887,7 +895,7 @@ fn infer_expr_purity_with_funcs(
             }
             p
         }
-        CoreExpr::Perform { .. } => Purity::MutOrHostEffect,
+        CoreExpr::HostCall { .. } | CoreExpr::Perform { .. } => Purity::MutOrHostEffect,
         CoreExpr::Handle {
             body,
             handlers,
@@ -1361,14 +1369,16 @@ impl EffectProgramInfo {
     }
 }
 
-fn program_has_effects(program: &CoreProgram) -> bool {
+/// Returns `true` if any function body in `program` contains a `CoreExpr::Handle`.
+#[must_use]
+pub fn program_has_effects(program: &CoreProgram) -> bool {
     let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
     for f in &program.funcs {
         stack.clear();
         stack.push(&f.body);
         while let Some(expr) = stack.pop() {
             match expr {
-                CoreExpr::Perform { .. } | CoreExpr::Handle { .. } => return true,
+                CoreExpr::Handle { .. } => return true,
                 CoreExpr::Let { value, body, .. }
                 | CoreExpr::LetThunk { value, body, .. }
                 | CoreExpr::Join {
@@ -1410,6 +1420,8 @@ fn program_has_effects(program: &CoreProgram) -> bool {
                 | CoreExpr::BuiltinCall { args, .. }
                 | CoreExpr::MakeCon { fields: args, .. }
                 | CoreExpr::Closure { captures: args, .. }
+                | CoreExpr::HostCall { args, .. }
+                | CoreExpr::Perform { args, .. }
                 | CoreExpr::Jump { args, .. } => stack.extend(args),
                 CoreExpr::CallClosure { closure, args, .. } => {
                     stack.push(closure);
@@ -1679,6 +1691,7 @@ fn collect_local_closure_flow(
         | CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -1756,21 +1769,50 @@ fn collect_local_closure_flow(
     }
 }
 
+fn build_closure_call_edge(
+    callee: &str,
+    args: &[CoreExpr],
+    fn_syms: &SymTable,
+) -> Option<ClosureCallEdge> {
+    let cid = fn_syms.get(callee)?.as_usize();
+    let mut direct_clos = Vec::new();
+    let mut has_opaque_arg = false;
+    for a in args {
+        if let CoreExpr::Closure { func, .. } = a {
+            if let Some(tid) = fn_syms.get(func) {
+                direct_clos.push(tid.as_usize());
+            }
+        } else if !is_scalar_non_closure_expr(a) {
+            has_opaque_arg = true;
+        }
+    }
+    Some(ClosureCallEdge {
+        cid,
+        direct_clos,
+        has_opaque_arg,
+    })
+}
+
 fn collect_call_edges_for_closures(
     expr: &CoreExpr,
-    direct_calls: &mut Vec<(String, Vec<CoreExpr>)>,
+    fn_syms: &SymTable,
+    edges: &mut Vec<ClosureCallEdge>,
 ) {
     match expr {
         CoreExpr::App { func, args, .. } => {
-            direct_calls.push((func.clone(), args.clone()));
+            if let Some(edge) = build_closure_call_edge(func, args, fn_syms) {
+                edges.push(edge);
+            }
             for a in args {
-                collect_call_edges_for_closures(a, direct_calls);
+                collect_call_edges_for_closures(a, fn_syms, edges);
             }
         }
         CoreExpr::Closure { func, captures } => {
-            direct_calls.push((func.clone(), captures.clone()));
+            if let Some(edge) = build_closure_call_edge(func, captures, fn_syms) {
+                edges.push(edge);
+            }
             for c in captures {
-                collect_call_edges_for_closures(c, direct_calls);
+                collect_call_edges_for_closures(c, fn_syms, edges);
             }
         }
         CoreExpr::Let { value, body, .. }
@@ -1778,40 +1820,41 @@ fn collect_call_edges_for_closures(
         | CoreExpr::Join {
             body, cont: value, ..
         } => {
-            collect_call_edges_for_closures(value, direct_calls);
-            collect_call_edges_for_closures(body, direct_calls);
+            collect_call_edges_for_closures(value, fn_syms, edges);
+            collect_call_edges_for_closures(body, fn_syms, edges);
         }
         CoreExpr::LetRec { bindings, body } => {
             for b in bindings {
-                collect_call_edges_for_closures(&b.value, direct_calls);
+                collect_call_edges_for_closures(&b.value, fn_syms, edges);
             }
-            collect_call_edges_for_closures(body, direct_calls);
+            collect_call_edges_for_closures(body, fn_syms, edges);
         }
         CoreExpr::Force(e)
         | CoreExpr::Resume(e)
         | CoreExpr::Assume { body: e, .. }
-        | CoreExpr::Throw(e) => collect_call_edges_for_closures(e, direct_calls),
+        | CoreExpr::Throw(e) => collect_call_edges_for_closures(e, fn_syms, edges),
         CoreExpr::While { cond, body } => {
-            collect_call_edges_for_closures(cond, direct_calls);
-            collect_call_edges_for_closures(body, direct_calls);
+            collect_call_edges_for_closures(cond, fn_syms, edges);
+            collect_call_edges_for_closures(body, fn_syms, edges);
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            collect_call_edges_for_closures(body, direct_calls);
-            collect_call_edges_for_closures(handler, direct_calls);
+            collect_call_edges_for_closures(body, fn_syms, edges);
+            collect_call_edges_for_closures(handler, fn_syms, edges);
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
-                collect_call_edges_for_closures(a, direct_calls);
+                collect_call_edges_for_closures(a, fn_syms, edges);
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            collect_call_edges_for_closures(closure, direct_calls);
+            collect_call_edges_for_closures(closure, fn_syms, edges);
             for a in args {
-                collect_call_edges_for_closures(a, direct_calls);
+                collect_call_edges_for_closures(a, fn_syms, edges);
             }
         }
         CoreExpr::If {
@@ -1819,21 +1862,21 @@ fn collect_call_edges_for_closures(
             then_br,
             else_br,
         } => {
-            collect_call_edges_for_closures(cond, direct_calls);
-            collect_call_edges_for_closures(then_br, direct_calls);
-            collect_call_edges_for_closures(else_br, direct_calls);
+            collect_call_edges_for_closures(cond, fn_syms, edges);
+            collect_call_edges_for_closures(then_br, fn_syms, edges);
+            collect_call_edges_for_closures(else_br, fn_syms, edges);
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            collect_call_edges_for_closures(scrutinee, direct_calls);
+            collect_call_edges_for_closures(scrutinee, fn_syms, edges);
             for a in alts {
-                collect_call_edges_for_closures(&a.body, direct_calls);
+                collect_call_edges_for_closures(&a.body, fn_syms, edges);
             }
             if let Some(d) = default {
-                collect_call_edges_for_closures(d, direct_calls);
+                collect_call_edges_for_closures(d, fn_syms, edges);
             }
         }
         CoreExpr::Handle {
@@ -1841,12 +1884,12 @@ fn collect_call_edges_for_closures(
             handlers,
             ret,
         } => {
-            collect_call_edges_for_closures(body, direct_calls);
+            collect_call_edges_for_closures(body, fn_syms, edges);
             for h in handlers {
-                collect_call_edges_for_closures(&h.body, direct_calls);
+                collect_call_edges_for_closures(&h.body, fn_syms, edges);
             }
             if let Some((_, r)) = ret {
-                collect_call_edges_for_closures(r, direct_calls);
+                collect_call_edges_for_closures(r, fn_syms, edges);
             }
         }
         _ => {}
@@ -1908,30 +1951,9 @@ fn compute_fn_closure_targets_with_metrics(
             }
         }
 
-        let mut raw_calls = Vec::new();
-        collect_call_edges_for_closures(&f.body, &mut raw_calls);
-        fn_calls[fid] = raw_calls
-            .into_iter()
-            .filter_map(|(callee, args)| {
-                let cid = fn_syms.get(&callee)?.as_usize();
-                let mut direct_clos = Vec::new();
-                let mut has_opaque_arg = false;
-                for a in &args {
-                    if let CoreExpr::Closure { func, .. } = a {
-                        if let Some(tid) = fn_syms.get(func) {
-                            direct_clos.push(tid.as_usize());
-                        }
-                    } else if !is_scalar_non_closure_expr(a) {
-                        has_opaque_arg = true;
-                    }
-                }
-                Some(ClosureCallEdge {
-                    cid,
-                    direct_clos,
-                    has_opaque_arg,
-                })
-            })
-            .collect();
+        let mut edges = Vec::new();
+        collect_call_edges_for_closures(&f.body, fn_syms, &mut edges);
+        fn_calls[fid] = edges;
     }
 
     let mut callers_of: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -2035,12 +2057,141 @@ fn compute_fn_closure_targets_with_metrics(
     (env_closures, pops, t_ret_union_merges)
 }
 
-fn closure_ops_for_targets(targets: &BitSet, can_perform: &[BTreeSet<String>]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
-    for tid in targets.iter() {
-        out.extend(can_perform[tid].iter().cloned());
+struct EffectSetTable {
+    op_syms: SymTable,
+    can_perform: Vec<BitSet>, // fid -> BitSet<OpId>
+    reachable: Vec<BitSet>,   // fid -> BitSet<OpId>
+    eff_ops: Vec<BitSet>,     // fid -> BitSet<OpId>
+}
+
+impl EffectSetTable {
+    fn new(n_funcs: usize) -> Self {
+        Self {
+            op_syms: SymTable::new(),
+            can_perform: vec![BitSet::new(); n_funcs],
+            reachable: vec![BitSet::new(); n_funcs],
+            eff_ops: vec![BitSet::new(); n_funcs],
+        }
     }
-    out
+
+    #[inline]
+    fn bitset_to_names(&self, bs: &BitSet) -> BTreeSet<String> {
+        bs.iter()
+            .map(|id| self.op_syms.resolve(SymId(id as u32)).to_owned())
+            .collect()
+    }
+}
+
+fn intern_all_effect_ops(program: &CoreProgram, op_syms: &mut SymTable) {
+    let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
+    for f in &program.funcs {
+        stack.push(&f.body);
+        while let Some(expr) = stack.pop() {
+            match expr {
+                CoreExpr::Perform { op, args, .. } => {
+                    op_syms.intern(op);
+                    stack.extend(args);
+                }
+                CoreExpr::Handle {
+                    body,
+                    handlers,
+                    ret,
+                } => {
+                    stack.push(body);
+                    for h in handlers {
+                        op_syms.intern(&h.op);
+                        stack.push(&h.body);
+                    }
+                    if let Some((_, r)) = ret {
+                        stack.push(r);
+                    }
+                }
+                CoreExpr::Let { value, body, .. }
+                | CoreExpr::LetThunk { value, body, .. }
+                | CoreExpr::Join {
+                    body, cont: value, ..
+                }
+                | CoreExpr::While { cond: value, body }
+                | CoreExpr::TryCatch {
+                    body: value,
+                    handler: body,
+                    ..
+                } => {
+                    stack.push(value);
+                    stack.push(body);
+                }
+                CoreExpr::LetRec { bindings, body } => {
+                    for b in bindings {
+                        stack.push(&b.value);
+                    }
+                    stack.push(body);
+                }
+                CoreExpr::Force(e)
+                | CoreExpr::Resume(e)
+                | CoreExpr::Throw(e)
+                | CoreExpr::Assume { body: e, .. }
+                | CoreExpr::RecordGet { record: e, .. } => stack.push(e),
+                CoreExpr::RecordMake { fields } => {
+                    for (_, v) in fields {
+                        stack.push(v);
+                    }
+                }
+                CoreExpr::RecordSet { record, value, .. } => {
+                    stack.push(record);
+                    stack.push(value);
+                }
+                CoreExpr::Prim { args, .. }
+                | CoreExpr::App { args, .. }
+                | CoreExpr::BuiltinCall { args, .. }
+                | CoreExpr::MakeCon { fields: args, .. }
+                | CoreExpr::Closure { captures: args, .. }
+                | CoreExpr::HostCall { args, .. }
+                | CoreExpr::Jump { args, .. } => stack.extend(args),
+                CoreExpr::CallClosure { closure, args, .. } => {
+                    stack.push(closure);
+                    stack.extend(args);
+                }
+                CoreExpr::If {
+                    cond,
+                    then_br,
+                    else_br,
+                } => {
+                    stack.push(cond);
+                    stack.push(then_br);
+                    stack.push(else_br);
+                }
+                CoreExpr::Case {
+                    scrutinee,
+                    alts,
+                    default,
+                } => {
+                    stack.push(scrutinee);
+                    for a in alts {
+                        stack.push(&a.body);
+                    }
+                    if let Some(d) = default {
+                        stack.push(d);
+                    }
+                }
+                CoreExpr::Var(_)
+                | CoreExpr::IntLit(_)
+                | CoreExpr::BoolLit(_)
+                | CoreExpr::StrLit(_)
+                | CoreExpr::HostOpaqueLit { .. }
+                | CoreExpr::BigIntLit { .. }
+                | CoreExpr::FloatLit(_)
+                | CoreExpr::UnitLit
+                | CoreExpr::Erased => {}
+            }
+        }
+    }
+}
+
+fn fill_closure_ops_for_targets(targets: &BitSet, can_perform: &[BitSet], out: &mut BitSet) {
+    out.clear();
+    for tid in targets.iter() {
+        out.union_with(&can_perform[tid]);
+    }
 }
 
 fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
@@ -2052,19 +2203,33 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     let n = fn_syms.len();
     let fn_closure_targets = compute_fn_closure_targets(program, &fn_syms);
 
-    let mut can_perform: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
+    let mut sets = EffectSetTable::new(n);
+    intern_all_effect_ops(program, &mut sets.op_syms);
+    let n_ops = sets.op_syms.len();
+    let mut closure_ops = BitSet::with_bits(n_ops);
+    let mut next_ops = BitSet::with_bits(n_ops);
+    let mut scratch: Vec<BitSet> = Vec::new();
+
     loop {
         let mut changed = false;
         for (fi, f) in program.funcs.iter().enumerate() {
             let fid = func_ids[fi];
-            let closure_ops = closure_ops_for_targets(&fn_closure_targets[fid], &can_perform);
-            let next = uncaught_ops_in_expr(
-                &f.body,
-                FuncOps::Indexed(&fn_syms, &can_perform),
-                &closure_ops,
+            fill_closure_ops_for_targets(
+                &fn_closure_targets[fid],
+                &sets.can_perform,
+                &mut closure_ops,
             );
-            if can_perform[fid] != next {
-                can_perform[fid] = next;
+            next_ops.clear();
+            uncaught_ops_in_expr(
+                &f.body,
+                &sets.op_syms,
+                FuncOps::Indexed(&fn_syms, &sets.can_perform),
+                &closure_ops,
+                &mut next_ops,
+                &mut scratch,
+            );
+            if sets.can_perform[fid] != next_ops {
+                sets.can_perform[fid].copy_from(&next_ops);
                 changed = true;
             }
         }
@@ -2073,49 +2238,55 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let mut reachable: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
-    let mut op_kinds: BTreeMap<String, BTreeSet<HandlerKind>> = BTreeMap::new();
-    let mut op_arities: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    let mut all_handled_ops = BTreeSet::new();
-    let empty_caught = BTreeSet::new();
+    let mut op_kind_masks = vec![0u8; n_ops];
+    let mut op_arities: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n_ops];
+    let mut all_handled_ops = BitSet::with_bits(n_ops);
+    let empty_caught = BitSet::with_bits(n_ops);
+    let mut caught_scratch = Vec::new();
 
     for (fi, f) in program.funcs.iter().enumerate() {
         let fid = func_ids[fi];
         let fn_targets = &fn_closure_targets[fid];
-        let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
+        fill_closure_ops_for_targets(fn_targets, &sets.can_perform, &mut closure_ops);
         collect_handle_reachability(
             &f.body,
             &empty_caught,
             &fn_syms,
-            &can_perform,
+            &sets.op_syms,
+            &sets.can_perform,
             fn_targets,
             &closure_ops,
-            &mut reachable,
-            &mut op_kinds,
+            &mut sets.reachable,
+            &mut op_kind_masks,
             &mut op_arities,
             &mut all_handled_ops,
+            &mut caught_scratch,
         );
     }
 
+    let mut caller_reach = BitSet::with_bits(n_ops);
+    let mut reach_scratch = Vec::new();
     // Propagate handled op reachability across callees inside effectful functions.
     loop {
         let mut changed = false;
         for (fi, f) in program.funcs.iter().enumerate() {
             let fid = func_ids[fi];
-            if reachable[fid].is_empty() {
+            if sets.reachable[fid].is_empty() {
                 continue;
             }
-            let caller_reach = reachable[fid].clone();
+            caller_reach.copy_from(&sets.reachable[fid]);
             let fn_targets = &fn_closure_targets[fid];
-            let closure_ops = closure_ops_for_targets(fn_targets, &can_perform);
+            fill_closure_ops_for_targets(fn_targets, &sets.can_perform, &mut closure_ops);
             changed |= propagate_reachability_in_expr(
                 &f.body,
                 &caller_reach,
                 &fn_syms,
-                &can_perform,
+                &sets.op_syms,
+                &sets.can_perform,
                 fn_targets,
                 &closure_ops,
-                &mut reachable,
+                &mut sets.reachable,
+                &mut reach_scratch,
             );
         }
         if !changed {
@@ -2123,27 +2294,22 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
 
-    let mut eff_ops: Vec<BTreeSet<String>> = vec![BTreeSet::new(); n];
     for &fid in &func_ids {
-        if can_perform[fid].is_empty() || reachable[fid].is_empty() {
+        if sets.can_perform[fid].is_empty() || sets.reachable[fid].is_empty() {
             continue;
         }
-        eff_ops[fid] = can_perform[fid]
-            .intersection(&reachable[fid])
-            .cloned()
-            .collect();
+        sets.eff_ops[fid].copy_from(&sets.can_perform[fid]);
+        sets.eff_ops[fid].intersect_with(&sets.reachable[fid]);
     }
 
     let mut bounce_funcs = BitSet::with_bits(n);
-    for (fid, ops) in eff_ops.iter().enumerate() {
+    for (fid, ops) in sets.eff_ops.iter().enumerate() {
         if ops.is_empty() {
             continue;
         }
-        let needs_bounce = ops.iter().any(|op| {
-            op_kinds
-                .get(op)
-                .is_some_and(|ks| ks.iter().any(|k| *k != HandlerKind::TailResumptive))
-                || op_arities.get(op).is_some_and(|arities| arities.len() > 1)
+        let needs_bounce = ops.iter().any(|op_id| {
+            let has_non_tr = (op_kind_masks[op_id] & OP_KIND_NON_TR_BIT) != 0;
+            has_non_tr || op_arities[op_id].len() > 1
         });
         if needs_bounce {
             bounce_funcs.insert(fid);
@@ -2157,15 +2323,17 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
             let has_bounce_closures = fn_closure_targets[fid]
                 .iter()
                 .any(|t| bounce_funcs.contains(t));
-            if !eff_ops[fid].is_empty()
+            if !sets.eff_ops[fid].is_empty()
                 && !bounce_funcs.contains(fid)
                 && expr_calls_bounce_uncaught(
                     &f.body,
                     &empty_caught,
                     &fn_syms,
+                    &sets.op_syms,
                     &bounce_funcs,
-                    &eff_ops,
+                    &sets.eff_ops,
                     has_bounce_closures,
+                    &mut caught_scratch,
                 )
             {
                 bounce_funcs.insert(fid);
@@ -2184,44 +2352,51 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
         }
     }
     let mut tail_resumptive_funcs = BitSet::with_bits(n);
-    for (fid, ops) in eff_ops.iter().enumerate() {
+    for (fid, ops) in sets.eff_ops.iter().enumerate() {
         if !ops.is_empty() && !bounce_funcs.contains(fid) {
             tail_resumptive_funcs.insert(fid);
         }
     }
 
-    let mut evidence_slots = Vec::with_capacity(all_handled_ops.len());
+    // Sort handled op names lexicographically to preserve legacy evidence slot & op_id ordering.
+    let mut sorted_handled: Vec<(String, usize)> = all_handled_ops
+        .iter()
+        .map(|op_id| (sets.op_syms.resolve(SymId(op_id as u32)).to_owned(), op_id))
+        .collect();
+    sorted_handled.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut evidence_slots = Vec::with_capacity(sorted_handled.len());
     let mut op_to_slot = BTreeMap::new();
-    for (slot_index, op_name) in all_handled_ops.iter().enumerate() {
-        let is_tail_resumptive = !op_kinds
-            .get(op_name)
-            .is_some_and(|ks| ks.iter().any(|k| *k != HandlerKind::TailResumptive))
-            && op_arities
-                .get(op_name)
-                .is_none_or(|arities| arities.len() <= 1);
+    let mut op_ids = BTreeMap::new();
+    for (slot_index, (op_name, op_id)) in sorted_handled.into_iter().enumerate() {
+        let is_tail_resumptive =
+            (op_kind_masks[op_id] & OP_KIND_NON_TR_BIT) == 0 && op_arities[op_id].len() <= 1;
         evidence_slots.push(EvidenceSlot {
             op_name: op_name.clone(),
             slot_index,
             is_tail_resumptive,
         });
         op_to_slot.insert(op_name.clone(), slot_index);
+        op_ids.insert(op_name, slot_index as i64);
     }
-
-    let op_ids: BTreeMap<String, i64> = all_handled_ops
-        .into_iter()
-        .enumerate()
-        .map(|(i, op)| (op, i as i64))
-        .collect();
 
     let tr_op_arities: BTreeMap<String, usize> = op_arities
         .into_iter()
-        .filter_map(|(op, arities)| {
+        .enumerate()
+        .filter_map(|(op_id, arities)| {
             if arities.len() == 1 {
-                arities.into_iter().next().map(|arity| (op, arity))
+                let name = sets.op_syms.resolve(SymId(op_id as u32)).to_owned();
+                arities.into_iter().next().map(|arity| (name, arity))
             } else {
                 None
             }
         })
+        .collect();
+
+    let eff_ops: Vec<BTreeSet<String>> = sets
+        .eff_ops
+        .iter()
+        .map(|bs| sets.bitset_to_names(bs))
         .collect();
 
     EffectProgramInfo {
@@ -2237,15 +2412,17 @@ fn analyze_program_effects(program: &CoreProgram) -> EffectProgramInfo {
     }
 }
 
+const OP_KIND_NON_TR_BIT: u8 = 1 << 0;
+
 #[derive(Clone, Copy)]
 enum FuncOps<'a> {
-    Map(&'a BTreeMap<String, BTreeSet<String>>),
-    Indexed(&'a SymTable, &'a [BTreeSet<String>]),
+    Map(&'a BTreeMap<String, BitSet>),
+    Indexed(&'a SymTable, &'a [BitSet]),
 }
 
 impl<'a> FuncOps<'a> {
     #[inline]
-    fn get(self, name: &str) -> Option<&'a BTreeSet<String>> {
+    fn get(self, name: &str) -> Option<&'a BitSet> {
         match self {
             Self::Map(m) => m.get(name),
             Self::Indexed(syms, ops) => syms.get(name).map(|id| &ops[id.as_usize()]),
@@ -2253,38 +2430,76 @@ impl<'a> FuncOps<'a> {
     }
 }
 
-fn uncaught_ops_in_expr(
+fn uncaught_ops_in_expr_names(
     expr: &CoreExpr,
-    func_ops: FuncOps<'_>,
+    func_ops: &BTreeMap<String, BTreeSet<String>>,
     closure_ops: &BTreeSet<String>,
 ) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+    let mut op_syms = SymTable::new();
+    let mut fn_ops_bs = BTreeMap::new();
+    for (fname, ops) in func_ops {
+        let mut bs = BitSet::new();
+        for op in ops {
+            bs.insert(op_syms.intern(op).as_usize());
+        }
+        fn_ops_bs.insert(fname.clone(), bs);
+    }
+    let mut clos_bs = BitSet::new();
+    for op in closure_ops {
+        clos_bs.insert(op_syms.intern(op).as_usize());
+    }
+    let mut out = BitSet::new();
+    let mut scratch = Vec::new();
+    uncaught_ops_in_expr(
+        expr,
+        &op_syms,
+        FuncOps::Map(&fn_ops_bs),
+        &clos_bs,
+        &mut out,
+        &mut scratch,
+    );
+    out.iter()
+        .filter(|&id| id < op_syms.len())
+        .map(|id| op_syms.resolve(SymId(id as u32)).to_owned())
+        .collect()
+}
+
+fn uncaught_ops_in_expr(
+    expr: &CoreExpr,
+    op_syms: &SymTable,
+    func_ops: FuncOps<'_>,
+    closure_ops: &BitSet,
+    out: &mut BitSet,
+    scratch: &mut Vec<BitSet>,
+) {
     match expr {
         CoreExpr::Perform { op, args, .. } => {
-            out.insert(op.clone());
+            if let Some(id) = op_syms.get(op) {
+                out.insert(id.as_usize());
+            }
             for a in args {
-                out.extend(uncaught_ops_in_expr(a, func_ops, closure_ops));
+                uncaught_ops_in_expr(a, op_syms, func_ops, closure_ops, out, scratch);
             }
         }
         CoreExpr::App { func, args, .. } => {
             if let Some(ops) = func_ops.get(func) {
-                out.extend(ops.iter().cloned());
+                out.union_with(ops);
             }
             for a in args {
-                out.extend(uncaught_ops_in_expr(a, func_ops, closure_ops));
+                uncaught_ops_in_expr(a, op_syms, func_ops, closure_ops, out, scratch);
             }
         }
         CoreExpr::Closure { captures, .. } => {
             for c in captures {
-                out.extend(uncaught_ops_in_expr(c, func_ops, closure_ops));
+                uncaught_ops_in_expr(c, op_syms, func_ops, closure_ops, out, scratch);
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
-            out.extend(uncaught_ops_in_expr(closure, func_ops, closure_ops));
+            uncaught_ops_in_expr(closure, op_syms, func_ops, closure_ops, out, scratch);
             for a in args {
-                out.extend(uncaught_ops_in_expr(a, func_ops, closure_ops));
+                uncaught_ops_in_expr(a, op_syms, func_ops, closure_ops, out, scratch);
             }
-            out.extend(closure_ops.iter().cloned());
+            out.union_with(closure_ops);
         }
         CoreExpr::Handle {
             body,
@@ -2292,14 +2507,19 @@ fn uncaught_ops_in_expr(
             ret,
         } => {
             if is_valid_single_shot_handle(handlers) {
-                let mut body_ops = uncaught_ops_in_expr(body, func_ops, closure_ops);
+                let mut body_ops = scratch.pop().unwrap_or_default();
+                body_ops.clear();
+                uncaught_ops_in_expr(body, op_syms, func_ops, closure_ops, &mut body_ops, scratch);
                 for h in handlers {
-                    body_ops.remove(&h.op);
-                    out.extend(uncaught_ops_in_expr(&h.body, func_ops, closure_ops));
+                    if let Some(id) = op_syms.get(&h.op) {
+                        body_ops.remove(id.as_usize());
+                    }
+                    uncaught_ops_in_expr(&h.body, op_syms, func_ops, closure_ops, out, scratch);
                 }
-                out.extend(body_ops);
+                out.union_with(&body_ops);
+                scratch.push(body_ops);
                 if let Some((_, r)) = ret {
-                    out.extend(uncaught_ops_in_expr(r, func_ops, closure_ops));
+                    uncaught_ops_in_expr(r, op_syms, func_ops, closure_ops, out, scratch);
                 }
             }
         }
@@ -2308,33 +2528,36 @@ fn uncaught_ops_in_expr(
         | CoreExpr::Join {
             body, cont: value, ..
         } => {
-            out.extend(uncaught_ops_in_expr(value, func_ops, closure_ops));
-            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+            uncaught_ops_in_expr(value, op_syms, func_ops, closure_ops, out, scratch);
+            uncaught_ops_in_expr(body, op_syms, func_ops, closure_ops, out, scratch);
         }
         CoreExpr::LetRec { bindings, body } => {
             for b in bindings {
-                out.extend(uncaught_ops_in_expr(&b.value, func_ops, closure_ops));
+                uncaught_ops_in_expr(&b.value, op_syms, func_ops, closure_ops, out, scratch);
             }
-            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+            uncaught_ops_in_expr(body, op_syms, func_ops, closure_ops, out, scratch);
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
-            out.extend(uncaught_ops_in_expr(e, func_ops, closure_ops));
+            uncaught_ops_in_expr(e, op_syms, func_ops, closure_ops, out, scratch);
         }
-        CoreExpr::Throw(e) => out.extend(uncaught_ops_in_expr(e, func_ops, closure_ops)),
+        CoreExpr::Throw(e) => {
+            uncaught_ops_in_expr(e, op_syms, func_ops, closure_ops, out, scratch);
+        }
         CoreExpr::While { cond, body } => {
-            out.extend(uncaught_ops_in_expr(cond, func_ops, closure_ops));
-            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
+            uncaught_ops_in_expr(cond, op_syms, func_ops, closure_ops, out, scratch);
+            uncaught_ops_in_expr(body, op_syms, func_ops, closure_ops, out, scratch);
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            out.extend(uncaught_ops_in_expr(body, func_ops, closure_ops));
-            out.extend(uncaught_ops_in_expr(handler, func_ops, closure_ops));
+            uncaught_ops_in_expr(body, op_syms, func_ops, closure_ops, out, scratch);
+            uncaught_ops_in_expr(handler, op_syms, func_ops, closure_ops, out, scratch);
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
-                out.extend(uncaught_ops_in_expr(a, func_ops, closure_ops));
+                uncaught_ops_in_expr(a, op_syms, func_ops, closure_ops, out, scratch);
             }
         }
         CoreExpr::If {
@@ -2342,40 +2565,41 @@ fn uncaught_ops_in_expr(
             then_br,
             else_br,
         } => {
-            out.extend(uncaught_ops_in_expr(cond, func_ops, closure_ops));
-            out.extend(uncaught_ops_in_expr(then_br, func_ops, closure_ops));
-            out.extend(uncaught_ops_in_expr(else_br, func_ops, closure_ops));
+            uncaught_ops_in_expr(cond, op_syms, func_ops, closure_ops, out, scratch);
+            uncaught_ops_in_expr(then_br, op_syms, func_ops, closure_ops, out, scratch);
+            uncaught_ops_in_expr(else_br, op_syms, func_ops, closure_ops, out, scratch);
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            out.extend(uncaught_ops_in_expr(scrutinee, func_ops, closure_ops));
+            uncaught_ops_in_expr(scrutinee, op_syms, func_ops, closure_ops, out, scratch);
             for a in alts {
-                out.extend(uncaught_ops_in_expr(&a.body, func_ops, closure_ops));
+                uncaught_ops_in_expr(&a.body, op_syms, func_ops, closure_ops, out, scratch);
             }
             if let Some(d) = default {
-                out.extend(uncaught_ops_in_expr(d, func_ops, closure_ops));
+                uncaught_ops_in_expr(d, op_syms, func_ops, closure_ops, out, scratch);
             }
         }
         _ => {}
     }
-    out
 }
 
 #[allow(clippy::too_many_arguments)]
 fn collect_handle_reachability(
     expr: &CoreExpr,
-    caught: &BTreeSet<String>,
+    caught: &BitSet,
     fn_syms: &SymTable,
-    can_perform: &[BTreeSet<String>],
+    op_syms: &SymTable,
+    can_perform: &[BitSet],
     closure_targets: &BitSet,
-    closure_ops: &BTreeSet<String>,
-    reachable: &mut [BTreeSet<String>],
-    op_kinds: &mut BTreeMap<String, BTreeSet<HandlerKind>>,
-    op_arities: &mut BTreeMap<String, BTreeSet<usize>>,
-    all_handled_ops: &mut BTreeSet<String>,
+    closure_ops: &BitSet,
+    reachable: &mut [BitSet],
+    op_kind_masks: &mut [u8],
+    op_arities: &mut [BTreeSet<usize>],
+    all_handled_ops: &mut BitSet,
+    caught_scratch: &mut Vec<BitSet>,
 ) {
     match expr {
         CoreExpr::Handle {
@@ -2386,57 +2610,66 @@ fn collect_handle_reachability(
             if !is_valid_single_shot_handle(handlers) {
                 return;
             }
-            let mut inner_caught = caught.clone();
+            let mut inner_caught = caught_scratch.pop().unwrap_or_default();
+            inner_caught.copy_from(caught);
             for h in handlers {
-                all_handled_ops.insert(h.op.clone());
-                inner_caught.insert(h.op.clone());
-                let eff_kind = if is_single_shot_tr_handler(h) {
-                    op_arities
-                        .entry(h.op.clone())
-                        .or_default()
-                        .insert(h.params.len());
-                    HandlerKind::TailResumptive
-                } else {
-                    h.kind
-                };
-                op_kinds.entry(h.op.clone()).or_default().insert(eff_kind);
+                if let Some(op_id) = op_syms.get(&h.op).map(|id| id.as_usize()) {
+                    all_handled_ops.insert(op_id);
+                    inner_caught.insert(op_id);
+                    let eff_kind = if is_single_shot_tr_handler(h) {
+                        op_arities[op_id].insert(h.params.len());
+                        HandlerKind::TailResumptive
+                    } else {
+                        h.kind
+                    };
+                    if eff_kind != HandlerKind::TailResumptive {
+                        op_kind_masks[op_id] |= OP_KIND_NON_TR_BIT;
+                    }
+                }
                 collect_handle_reachability(
                     &h.body,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
             collect_handle_reachability(
                 body,
                 &inner_caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
+            caught_scratch.push(inner_caught);
             if let Some((_, r)) = ret {
                 collect_handle_reachability(
                     r,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
@@ -2447,9 +2680,9 @@ fn collect_handle_reachability(
         } => {
             if let Some(fid) = fn_syms.get(func) {
                 let fidx = fid.as_usize();
-                for op in &can_perform[fidx] {
-                    if caught.contains(op) {
-                        reachable[fidx].insert(op.clone());
+                for op_id in can_perform[fidx].iter() {
+                    if caught.contains(op_id) {
+                        reachable[fidx].insert(op_id);
                     }
                 }
             }
@@ -2458,21 +2691,23 @@ fn collect_handle_reachability(
                     a,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
             for target in closure_targets.iter() {
-                for op in &can_perform[target] {
-                    if caught.contains(op) && closure_ops.contains(op) {
-                        reachable[target].insert(op.clone());
+                for op_id in can_perform[target].iter() {
+                    if caught.contains(op_id) && closure_ops.contains(op_id) {
+                        reachable[target].insert(op_id);
                     }
                 }
             }
@@ -2480,26 +2715,30 @@ fn collect_handle_reachability(
                 closure,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
             for a in args {
                 collect_handle_reachability(
                     a,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
@@ -2512,25 +2751,29 @@ fn collect_handle_reachability(
                 value,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
             collect_handle_reachability(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -2539,26 +2782,30 @@ fn collect_handle_reachability(
                     &b.value,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
             collect_handle_reachability(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
@@ -2566,13 +2813,15 @@ fn collect_handle_reachability(
                 e,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::Throw(e) => {
@@ -2580,13 +2829,15 @@ fn collect_handle_reachability(
                 e,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::While { cond, body } => {
@@ -2594,25 +2845,29 @@ fn collect_handle_reachability(
                 cond,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
             collect_handle_reachability(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::TryCatch { body, handler, .. } => {
@@ -2620,30 +2875,35 @@ fn collect_handle_reachability(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
             collect_handle_reachability(
                 handler,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -2651,13 +2911,15 @@ fn collect_handle_reachability(
                     a,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
@@ -2671,13 +2933,15 @@ fn collect_handle_reachability(
                     sub,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
@@ -2690,26 +2954,30 @@ fn collect_handle_reachability(
                 scrutinee,
                 caught,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
-                op_kinds,
+                op_kind_masks,
                 op_arities,
                 all_handled_ops,
+                caught_scratch,
             );
             for a in alts {
                 collect_handle_reachability(
                     &a.body,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
             if let Some(d) = default {
@@ -2717,13 +2985,15 @@ fn collect_handle_reachability(
                     d,
                     caught,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
-                    op_kinds,
+                    op_kind_masks,
                     op_arities,
                     all_handled_ops,
+                    caught_scratch,
                 );
             }
         }
@@ -2731,14 +3001,17 @@ fn collect_handle_reachability(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn propagate_reachability_in_expr(
     expr: &CoreExpr,
-    caller_reach: &BTreeSet<String>,
+    caller_reach: &BitSet,
     fn_syms: &SymTable,
-    can_perform: &[BTreeSet<String>],
+    op_syms: &SymTable,
+    can_perform: &[BitSet],
     closure_targets: &BitSet,
-    closure_ops: &BTreeSet<String>,
-    reachable: &mut [BTreeSet<String>],
+    closure_ops: &BitSet,
+    reachable: &mut [BitSet],
+    reach_scratch: &mut Vec<BitSet>,
 ) -> bool {
     let mut changed = false;
     match expr {
@@ -2750,37 +3023,47 @@ fn propagate_reachability_in_expr(
             if !is_valid_single_shot_handle(handlers) {
                 return false;
             }
-            let mut inner_reach = caller_reach.clone();
+            let mut inner_reach = reach_scratch.pop().unwrap_or_default();
+            inner_reach.copy_from(caller_reach);
             for h in handlers {
-                inner_reach.remove(&h.op);
+                if let Some(op_id) = op_syms.get(&h.op) {
+                    inner_reach.remove(op_id.as_usize());
+                }
                 changed |= propagate_reachability_in_expr(
                     &h.body,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
             changed |= propagate_reachability_in_expr(
                 body,
                 &inner_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
+            reach_scratch.push(inner_reach);
             if let Some((_, r)) = ret {
                 changed |= propagate_reachability_in_expr(
                     r,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
@@ -2791,9 +3074,9 @@ fn propagate_reachability_in_expr(
         } => {
             if let Some(fid) = fn_syms.get(func) {
                 let fidx = fid.as_usize();
-                for op in &can_perform[fidx] {
-                    if caller_reach.contains(op) {
-                        changed |= reachable[fidx].insert(op.clone());
+                for op_id in can_perform[fidx].iter() {
+                    if caller_reach.contains(op_id) {
+                        changed |= reachable[fidx].insert(op_id);
                     }
                 }
             }
@@ -2802,18 +3085,20 @@ fn propagate_reachability_in_expr(
                     a,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
         CoreExpr::CallClosure { closure, args, .. } => {
             for target in closure_targets.iter() {
-                for op in &can_perform[target] {
-                    if caller_reach.contains(op) && closure_ops.contains(op) {
-                        changed |= reachable[target].insert(op.clone());
+                for op_id in can_perform[target].iter() {
+                    if caller_reach.contains(op_id) && closure_ops.contains(op_id) {
+                        changed |= reachable[target].insert(op_id);
                     }
                 }
             }
@@ -2821,20 +3106,24 @@ fn propagate_reachability_in_expr(
                 closure,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
             for a in args {
                 changed |= propagate_reachability_in_expr(
                     a,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
@@ -2847,19 +3136,23 @@ fn propagate_reachability_in_expr(
                 value,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -2868,20 +3161,24 @@ fn propagate_reachability_in_expr(
                     &b.value,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
@@ -2889,10 +3186,12 @@ fn propagate_reachability_in_expr(
                 e,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::Throw(e) => {
@@ -2900,10 +3199,12 @@ fn propagate_reachability_in_expr(
                 e,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::While { cond, body } => {
@@ -2911,19 +3212,23 @@ fn propagate_reachability_in_expr(
                 cond,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
             changed |= propagate_reachability_in_expr(
                 body,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::TryCatch { body, handler, .. } => {
@@ -2931,24 +3236,29 @@ fn propagate_reachability_in_expr(
                 body,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
             changed |= propagate_reachability_in_expr(
                 handler,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -2956,10 +3266,12 @@ fn propagate_reachability_in_expr(
                     a,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
@@ -2973,10 +3285,12 @@ fn propagate_reachability_in_expr(
                     sub,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
@@ -2989,20 +3303,24 @@ fn propagate_reachability_in_expr(
                 scrutinee,
                 caller_reach,
                 fn_syms,
+                op_syms,
                 can_perform,
                 closure_targets,
                 closure_ops,
                 reachable,
+                reach_scratch,
             );
             for a in alts {
                 changed |= propagate_reachability_in_expr(
                     &a.body,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
             if let Some(d) = default {
@@ -3010,10 +3328,12 @@ fn propagate_reachability_in_expr(
                     d,
                     caller_reach,
                     fn_syms,
+                    op_syms,
                     can_perform,
                     closure_targets,
                     closure_ops,
                     reachable,
+                    reach_scratch,
                 );
             }
         }
@@ -3022,13 +3342,16 @@ fn propagate_reachability_in_expr(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn expr_calls_bounce_uncaught(
     expr: &CoreExpr,
-    caught: &BTreeSet<String>,
+    caught: &BitSet,
     fn_syms: &SymTable,
+    op_syms: &SymTable,
     bounce_funcs: &BitSet,
-    eff_ops: &[BTreeSet<String>],
+    eff_ops: &[BitSet],
     has_bounce_closures: bool,
+    caught_scratch: &mut Vec<BitSet>,
 ) -> bool {
     match expr {
         CoreExpr::App { func, args, .. } => {
@@ -3042,9 +3365,11 @@ fn expr_calls_bounce_uncaught(
                     a,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             })
         }
@@ -3059,9 +3384,11 @@ fn expr_calls_bounce_uncaught(
                     c,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             })
         }
@@ -3071,18 +3398,22 @@ fn expr_calls_bounce_uncaught(
                     closure,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
                 || args.iter().any(|a| {
                     expr_calls_bounce_uncaught(
                         a,
                         caught,
                         fn_syms,
+                        op_syms,
                         bounce_funcs,
                         eff_ops,
                         has_bounce_closures,
+                        caught_scratch,
                     )
                 })
         }
@@ -3091,17 +3422,23 @@ fn expr_calls_bounce_uncaught(
             handlers,
             ret,
         } => {
-            let mut inner = caught.clone();
+            let mut inner = caught_scratch.pop().unwrap_or_default();
+            inner.copy_from(caught);
             for h in handlers {
-                inner.insert(h.op.clone());
+                if let Some(op_id) = op_syms.get(&h.op) {
+                    inner.insert(op_id.as_usize());
+                }
                 if expr_calls_bounce_uncaught(
                     &h.body,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 ) {
+                    caught_scratch.push(inner);
                     return true;
                 }
             }
@@ -3110,21 +3447,28 @@ fn expr_calls_bounce_uncaught(
                     r,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             {
+                caught_scratch.push(inner);
                 return true;
             }
-            expr_calls_bounce_uncaught(
+            let res = expr_calls_bounce_uncaught(
                 body,
                 &inner,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
-            )
+                caught_scratch,
+            );
+            caught_scratch.push(inner);
+            res
         }
         CoreExpr::Let { value, body, .. }
         | CoreExpr::LetThunk { value, body, .. }
@@ -3135,16 +3479,20 @@ fn expr_calls_bounce_uncaught(
                 value,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || expr_calls_bounce_uncaught(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::LetRec { bindings, body } => {
@@ -3153,17 +3501,21 @@ fn expr_calls_bounce_uncaught(
                     &b.value,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             }) || expr_calls_bounce_uncaught(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::Force(e) | CoreExpr::Resume(e) | CoreExpr::Assume { body: e, .. } => {
@@ -3171,34 +3523,42 @@ fn expr_calls_bounce_uncaught(
                 e,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::Throw(e) => expr_calls_bounce_uncaught(
             e,
             caught,
             fn_syms,
+            op_syms,
             bounce_funcs,
             eff_ops,
             has_bounce_closures,
+            caught_scratch,
         ),
         CoreExpr::While { cond, body } => {
             expr_calls_bounce_uncaught(
                 cond,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || expr_calls_bounce_uncaught(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::TryCatch { body, handler, .. } => {
@@ -3206,30 +3566,37 @@ fn expr_calls_bounce_uncaught(
                 body,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || expr_calls_bounce_uncaught(
                 handler,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args.iter().any(|a| {
             expr_calls_bounce_uncaught(
                 a,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }),
         CoreExpr::If {
@@ -3241,23 +3608,29 @@ fn expr_calls_bounce_uncaught(
                 cond,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || expr_calls_bounce_uncaught(
                 then_br,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || expr_calls_bounce_uncaught(
                 else_br,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             )
         }
         CoreExpr::Case {
@@ -3269,26 +3642,32 @@ fn expr_calls_bounce_uncaught(
                 scrutinee,
                 caught,
                 fn_syms,
+                op_syms,
                 bounce_funcs,
                 eff_ops,
                 has_bounce_closures,
+                caught_scratch,
             ) || alts.iter().any(|a| {
                 expr_calls_bounce_uncaught(
                     &a.body,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             }) || default.as_deref().is_some_and(|d| {
                 expr_calls_bounce_uncaught(
                     d,
                     caught,
                     fn_syms,
+                    op_syms,
                     bounce_funcs,
                     eff_ops,
                     has_bounce_closures,
+                    caught_scratch,
                 )
             })
         }
@@ -3838,6 +4217,7 @@ fn expr_calls_any_in_bitset(root: &CoreExpr, fn_syms: &SymTable, targets: &BitSe
             CoreExpr::Prim { args, .. }
             | CoreExpr::MakeCon { fields: args, .. }
             | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::HostCall { args, .. }
             | CoreExpr::Perform { args, .. }
             | CoreExpr::Jump { args, .. } => stack.extend(args),
             CoreExpr::CallClosure { closure, args, .. } => {
@@ -3908,19 +4288,15 @@ fn emit_bounce_handle_for_outer(
     } else {
         &empty_closures
     };
-    let mut remaining = uncaught_ops_in_expr(&body, FuncOps::Map(func_ops), closure_ops);
+    let mut remaining = uncaught_ops_in_expr_names(&body, func_ops, closure_ops);
     for op in handled_ops {
         remaining.remove(op);
     }
     for h in handlers {
-        remaining.extend(uncaught_ops_in_expr(
-            &h.body,
-            FuncOps::Map(func_ops),
-            closure_ops,
-        ));
+        remaining.extend(uncaught_ops_in_expr_names(&h.body, func_ops, closure_ops));
     }
     if let Some((_, r)) = &ret {
-        remaining.extend(uncaught_ops_in_expr(r, FuncOps::Map(func_ops), closure_ops));
+        remaining.extend(uncaught_ops_in_expr_names(r, func_ops, closure_ops));
     }
     let emit_bounce = in_bounce_fn || !remaining.is_disjoint(outer_ops);
     let lowered = lower_handle_on_bounce(
@@ -4259,7 +4635,8 @@ fn has_nonlinear_handled_perform(expr: &CoreExpr, handled_ops: &BTreeSet<String>
             contains_handled_perform(value, handled_ops)
                 || has_nonlinear_handled_perform(body, handled_ops)
         }
-        CoreExpr::Perform { args, .. }
+        CoreExpr::HostCall { args, .. }
+        | CoreExpr::Perform { args, .. }
         | CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::App { args, .. }
@@ -4345,6 +4722,7 @@ fn inline_tail_resumptive(expr: CoreExpr, handlers: &[CoreHandler], fresh: &mut 
 
 fn contains_any_perform(expr: &CoreExpr) -> bool {
     match expr {
+        CoreExpr::HostCall { args, .. } => args.iter().any(has_control_ops),
         CoreExpr::Perform { .. } => true,
         CoreExpr::Let { value, body, .. }
         | CoreExpr::LetThunk { value, body, .. }
@@ -5346,6 +5724,9 @@ fn lift_first_nested_effect_subexpr(
     }
 
     match expr {
+        CoreExpr::HostCall { eff, op, args } => {
+            pull_from_vec(args, fresh, |a| CoreExpr::HostCall { eff, op, args: a })
+        }
         CoreExpr::Perform { eff, op, args } => {
             pull_from_vec(args, fresh, |a| CoreExpr::Perform { eff, op, args: a })
         }
@@ -5452,6 +5833,21 @@ fn is_trivial_pure_for_let(expr: &CoreExpr) -> bool {
 
 fn split_first_perform(expr: &CoreExpr, hole_var: &str) -> Option<SplitPerform> {
     match expr {
+        CoreExpr::HostCall { eff, op, args } => {
+            let (idx, (ieff, iop, iargs, new_a)) = split_perform_in_vec(args, hole_var)?;
+            let mut new_args = args.clone();
+            new_args[idx] = new_a;
+            Some((
+                ieff,
+                iop,
+                iargs,
+                CoreExpr::HostCall {
+                    eff: eff.clone(),
+                    op: op.clone(),
+                    args: new_args,
+                },
+            ))
+        }
         CoreExpr::Perform { eff, op, args } => {
             if let Some((idx, (ieff, iop, iargs, new_a))) = split_perform_in_vec(args, hole_var) {
                 let mut new_args = args.clone();
@@ -5853,6 +6249,7 @@ fn expr_needs_bounce(
     has_bounce_closures: bool,
 ) -> bool {
     match expr {
+        CoreExpr::HostCall { args, .. } => args.iter().any(has_control_ops),
         CoreExpr::Perform { .. } => true,
         CoreExpr::App { func, args, .. } => {
             bounce_funcs.contains(func)
@@ -6093,6 +6490,39 @@ fn bounce_transform_expr(
             body: Box::new(bounce_transform_expr(*body, ctx, fresh, lifted)),
             cont: Box::new(bounce_transform_expr(*cont, ctx, fresh, lifted)),
         },
+        CoreExpr::HostCall { eff, op, args } => {
+            if let Some(pos) = args
+                .iter()
+                .position(|a| expr_needs_bounce(a, ctx.bounce_funcs, ctx.has_bounce_closures))
+            {
+                let id = *fresh;
+                *fresh += 1;
+                let hole = format!("__eff_h_{id}");
+                let mut new_args = args;
+                let sub = std::mem::replace(&mut new_args[pos], CoreExpr::Var(hole.clone()));
+                let lhs = bounce_transform_expr(sub, ctx, fresh, lifted);
+                return bind_bounce(
+                    lhs,
+                    hole,
+                    CoreExpr::HostCall {
+                        eff,
+                        op,
+                        args: new_args,
+                    },
+                    ctx,
+                    fresh,
+                    lifted,
+                );
+            }
+            CoreExpr::HostCall {
+                eff,
+                op,
+                args: args
+                    .into_iter()
+                    .map(|a| bounce_transform_expr(a, ctx, fresh, lifted))
+                    .collect(),
+            }
+        }
         CoreExpr::Perform { eff, op, args } => {
             if let Some(pos) = args
                 .iter()
@@ -6952,6 +7382,7 @@ fn expr_calls_bounce_any(
         CoreExpr::Prim { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args
             .iter()
@@ -7091,6 +7522,7 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -7244,6 +7676,7 @@ fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
@@ -7377,6 +7810,7 @@ fn collect_app_target_ids(
             }
             CoreExpr::Prim { args, .. }
             | CoreExpr::BuiltinCall { args, .. }
+            | CoreExpr::HostCall { args, .. }
             | CoreExpr::Perform { args, .. }
             | CoreExpr::Jump { args, .. }
             | CoreExpr::MakeCon { fields: args, .. } => stack.extend(args),
@@ -7510,6 +7944,7 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => 1 + args.iter().map(expr_node_count).sum::<usize>(),
         CoreExpr::CallClosure { closure, args, .. } => {
             1 + expr_node_count(closure) + args.iter().map(expr_node_count).sum::<usize>()
@@ -7552,6 +7987,7 @@ fn expr_node_count(expr: &CoreExpr) -> usize {
 
 fn has_control_ops(expr: &CoreExpr) -> bool {
     match expr {
+        CoreExpr::HostCall { args, .. } => args.iter().any(has_control_ops),
         CoreExpr::Perform { .. }
         | CoreExpr::Handle { .. }
         | CoreExpr::Resume(_)
@@ -7972,6 +8408,7 @@ fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. }
         | CoreExpr::Closure { captures: args, .. } => {
@@ -8539,6 +8976,7 @@ fn contains_builtin_call(expr: &CoreExpr) -> bool {
         | CoreExpr::App { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => args.iter().any(contains_builtin_call),
         CoreExpr::CallClosure { closure, args, .. } => {
             contains_builtin_call(closure) || args.iter().any(contains_builtin_call)
@@ -8663,6 +9101,7 @@ fn count_var_uses(target: &str, expr: &CoreExpr) -> usize {
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::Jump { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => args.iter().map(|a| count_var_uses(target, a)).sum(),
         CoreExpr::CallClosure { closure, args, .. } => {
             count_var_uses(target, closure)
@@ -9855,6 +10294,11 @@ where
             args: args.into_iter().map(&mut *f).collect(),
             is_tail,
         },
+        CoreExpr::HostCall { eff, op, args } => CoreExpr::HostCall {
+            eff,
+            op,
+            args: args.into_iter().map(&mut *f).collect(),
+        },
         CoreExpr::Perform { eff, op, args } => CoreExpr::Perform {
             eff,
             op,
@@ -10002,6 +10446,7 @@ fn mark_tail_positions_expr(expr: &mut CoreExpr, in_tail: bool) {
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => {
             for arg in args {
                 mark_tail_positions_expr(arg, false);
@@ -10430,6 +10875,7 @@ fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
         | CoreExpr::Prim { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. } => {
             for a in args {
                 collect_referenced_funcs(a, out);
@@ -10545,6 +10991,7 @@ fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bo
         | CoreExpr::Prim { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Closure { captures: args, .. } => {
             args.iter().any(|a| contains_eager_call_in_set(a, targets))
@@ -10665,6 +11112,7 @@ fn has_non_tail_recursive_call(
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Closure { captures: args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args
             .iter()
@@ -11668,6 +12116,7 @@ fn collect_record_labels(
             | CoreExpr::App { args, .. }
             | CoreExpr::BuiltinCall { args, .. }
             | CoreExpr::Jump { args, .. }
+            | CoreExpr::HostCall { args, .. }
             | CoreExpr::Perform { args, .. }
             | CoreExpr::MakeCon { fields: args, .. }
             | CoreExpr::Closure { captures: args, .. } => stack.extend(args),
@@ -12295,7 +12744,7 @@ mod tests {
         let mut env_closures = vec![BitSet::with_bits(n); n];
         let mut flow_closures = vec![BitSet::with_bits(n); n];
         let mut ret_closures = vec![BitSet::with_bits(n); n];
-        let mut fn_calls: Vec<Vec<(SymId, Vec<CoreExpr>)>> = vec![Vec::new(); n];
+        let mut fn_calls: Vec<Vec<ClosureCallEdge>> = vec![Vec::new(); n];
 
         for f in &program.funcs {
             let fid = fn_syms.get(&f.name).expect("interned").as_usize();
@@ -12328,39 +12777,24 @@ mod tests {
                 }
             }
 
-            let mut raw_calls = Vec::new();
-            collect_call_edges_for_closures(&f.body, &mut raw_calls);
-            fn_calls[fid] = raw_calls
-                .into_iter()
-                .filter_map(|(callee, args)| fn_syms.get(&callee).map(|cid| (cid, args)))
-                .collect();
+            let mut edges = Vec::new();
+            collect_call_edges_for_closures(&f.body, fn_syms, &mut edges);
+            fn_calls[fid] = edges;
         }
 
-        let mut direct_clos: Vec<usize> = Vec::new();
         let mut tmp_set = BitSet::with_bits(n);
         loop {
             let mut changed = false;
             for f in &program.funcs {
                 let fid = fn_syms.get(&f.name).expect("interned").as_usize();
                 let caller_flow_nonempty = !flow_closures[fid].is_empty();
-                for (cid_sym, args) in &fn_calls[fid] {
-                    let cid = cid_sym.as_usize();
-                    let mut has_opaque_arg = false;
-                    direct_clos.clear();
-                    for a in args {
-                        if let CoreExpr::Closure { func, .. } = a {
-                            if let Some(tid) = fn_syms.get(func) {
-                                direct_clos.push(tid.as_usize());
-                            }
-                        } else if !is_scalar_non_closure_expr(a) {
-                            has_opaque_arg = true;
-                        }
-                    }
-                    for &tid in &direct_clos {
+                for edge in &fn_calls[fid] {
+                    let cid = edge.cid;
+                    for &tid in &edge.direct_clos {
                         changed |= env_closures[cid].insert(tid);
                         changed |= flow_closures[cid].insert(tid);
                     }
-                    if has_opaque_arg && caller_flow_nonempty {
+                    if edge.has_opaque_arg && caller_flow_nonempty {
                         tmp_set.clear();
                         tmp_set.union_with(&flow_closures[fid]);
                         changed |= env_closures[cid].union_with(&tmp_set);

@@ -14,6 +14,7 @@ fn collect_primops(expr: &FrontendExpr, out: &mut Vec<PrimOp>) {
         FrontendExpr::App { args, .. }
         | FrontendExpr::Jump { args, .. }
         | FrontendExpr::BuiltinCall { args, .. }
+        | FrontendExpr::HostCall { args, .. }
         | FrontendExpr::Perform { args, .. } => {
             for a in args {
                 collect_primops(a, out);

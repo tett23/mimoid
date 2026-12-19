@@ -232,9 +232,9 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
     );
     assert_eq!(parse_frontend_core_binary(&v2_bytes).unwrap(), v2);
 
-    // Reject unknown flags bit 0x80
+    // Reject unknown flags bit 0x0100
     let mut bad_flags = v2_bytes.clone();
-    bad_flags[6] |= 0x80;
+    bad_flags[7] |= 0x01;
     assert!(parse_frontend_core_binary(&bad_flags).is_err());
 
     // Reject BigIntLit >= 2^4096 (MAX_EXACT_INT_WORDS + 1)
