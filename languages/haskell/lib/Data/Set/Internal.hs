@@ -14,6 +14,7 @@ module Data.Set.Internal
   , unions
   , intersection
   , difference
+  , disjoint
   , map
   , filter
   , toAscList
@@ -78,6 +79,16 @@ intersection a b = fromList (P.filter (\x -> member x b) (toAscList a))
 
 difference :: Ord a => Set a -> Set a -> Set a
 difference a b = fromList (P.filter (\x -> notMember x b) (toAscList a))
+
+disjoint :: Ord a => Set a -> Set a -> Bool
+disjoint Tip _ = True
+disjoint _ Tip = True
+disjoint a b
+  | size a <= size b = go a b
+  | otherwise = go b a
+  where
+    go Tip _ = True
+    go (Bin _ x l r) t = not (member x t) && go l t && go r t
 
 map :: Ord b => (a -> b) -> Set a -> Set b
 map f s = fromList (P.map f (toAscList s))

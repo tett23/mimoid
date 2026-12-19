@@ -13,6 +13,7 @@ module Data.Set
   , unions
   , intersection
   , difference
+  , disjoint
   , map
   , filter
   , toAscList
