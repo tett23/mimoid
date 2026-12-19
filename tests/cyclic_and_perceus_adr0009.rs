@@ -1101,7 +1101,7 @@ int main(void) {
             .any(|i| matches!(
                 i,
                 SsaInst::StoreField {
-                    byte_offset: 24,
+                    byte_offset: 32,
                     ..
                 }
             ))

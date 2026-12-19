@@ -9,7 +9,7 @@ use mimoid::native::aarch64::emit_aarch64_program;
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
 use mimoid::native::macho::emit_macho_obj;
 use mimoid::native::x86_64::emit_x86_64_program;
-use mimoid::native::{NativeObject, NativeOsKind, RelocKind};
+use mimoid::native::{NativeObject, NativeOsKind};
 use mimoid::wasm::{TailCallMode, emit_wasm};
 use mimoid::{CompileOptions, MeteringMode, ResourceLimits, TrapMode, compile_frontend_core};
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,31 +86,6 @@ fn symbol_text_slice<'a>(obj: &'a NativeObject, sym_name: &str) -> &'a [u8] {
         .min()
         .unwrap_or(obj.text.len());
     &obj.text[start..end]
-}
-
-fn symbol_relocs<'a>(
-    obj: &'a NativeObject,
-    sym_name: &str,
-) -> (usize, usize, Vec<&'a mimoid::native::NativeReloc>) {
-    let start = obj
-        .symbols
-        .iter()
-        .find(|s| s.name == sym_name)
-        .unwrap_or_else(|| panic!("missing symbol {sym_name}"))
-        .offset;
-    let end = obj
-        .symbols
-        .iter()
-        .filter(|s| s.offset > start)
-        .map(|s| s.offset)
-        .min()
-        .unwrap_or(obj.text.len());
-    let rels = obj
-        .relocs
-        .iter()
-        .filter(|r| r.offset >= start && r.offset < end)
-        .collect();
-    (start, end, rels)
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -417,111 +392,86 @@ fn adr0027_i2_native_dispatch_jump_table_o1_and_oob_returns_zero() {
         host_effects: Vec::new(),
         reachable_ctors: None,
     };
+    // Per root ADR 0145, __mimoid_dispatch is eliminated in favor of direct function pointers
+    // in [clo + 16] and adapters are emitted only for escaping closure targets.
     let arm_zero = emit_aarch64_program(&zero_prog, NativeOsKind::Darwin, false).unwrap();
-    let (_, _, arm_zero_rels) = symbol_relocs(&arm_zero, "__mimoid_dispatch");
-    assert!(arm_zero_rels.is_empty());
-    assert!(symbol_text_slice(&arm_zero, "__mimoid_dispatch").len() <= 16);
+    assert!(
+        !arm_zero
+            .symbols
+            .iter()
+            .any(|s| s.name == "__mimoid_dispatch")
+    );
+    assert!(
+        !arm_zero
+            .symbols
+            .iter()
+            .any(|s| s.name.starts_with("__mimoid_adapter_"))
+    );
 
     let x64_zero = emit_x86_64_program(&zero_prog, NativeOsKind::LinuxGnu, false).unwrap();
-    let (_, _, x64_zero_rels) = symbol_relocs(&x64_zero, "__mimoid_dispatch");
-    assert!(x64_zero_rels.is_empty());
-    assert!(symbol_text_slice(&x64_zero, "__mimoid_dispatch").len() <= 16);
+    assert!(
+        !x64_zero
+            .symbols
+            .iter()
+            .any(|s| s.name == "__mimoid_dispatch")
+    );
+    assert!(
+        !x64_zero
+            .symbols
+            .iter()
+            .any(|s| s.name.starts_with("__mimoid_adapter_"))
+    );
 
     for fn_count in [63usize, 4099usize] {
-        // +1 for apply_clo -> total adapter count = 64 and 4100 (crossing 4095 limit)
         let prog = build_dispatch_ssa(fn_count);
-        let expected_adapters = fn_count + 1;
 
         let arm_obj = emit_aarch64_program(&prog, NativeOsKind::Darwin, false).unwrap();
-        let (arm_start, arm_end, arm_rels) = symbol_relocs(&arm_obj, "__mimoid_dispatch");
-        let arm_bytes = &arm_obj.text[arm_start..arm_end];
-        let arm_words: Vec<u32> = arm_bytes
+        assert!(
+            !arm_obj
+                .symbols
+                .iter()
+                .any(|s| s.name == "__mimoid_dispatch")
+        );
+        assert!(
+            !arm_obj
+                .symbols
+                .iter()
+                .any(|s| s.name.starts_with("__mimoid_adapter_")),
+            "non-escaping functions must not emit adapters"
+        );
+        let apply_bytes = symbol_text_slice(&arm_obj, "__mimoid_apply1");
+        let apply_words: Vec<u32> = apply_bytes
             .as_chunks::<4>()
             .0
             .iter()
             .map(|c| u32::from_le_bytes(*c))
             .collect();
         assert!(
-            arm_words.iter().any(|&w| (w & 0xFFFF_FC1F) == 0xD61F_0000),
-            "AArch64 __mimoid_dispatch must use indirect BR register jump table (count={expected_adapters})"
+            apply_words
+                .iter()
+                .any(|&w| (w & 0xFFFF_FC1F) == 0xD61F_0000),
+            "AArch64 __mimoid_apply1 must use indirect BR register call"
         );
-        let jump_rels: Vec<_> = arm_rels
-            .iter()
-            .filter(|r| r.kind == RelocKind::Aarch64Jump26)
-            .collect();
-        assert_eq!(jump_rels.len(), expected_adapters);
-        let table_start = arm_end - expected_adapters * 4;
-        assert!(
-            table_start - arm_start <= 64,
-            "AArch64 dispatch header must be O(1) <= 64 bytes, got {}",
-            table_start - arm_start
-        );
-        for (i, rel) in jump_rels.iter().enumerate() {
-            assert_eq!(rel.offset, table_start + i * 4);
-        }
 
         let x64_obj = emit_x86_64_program(&prog, NativeOsKind::LinuxGnu, false).unwrap();
-        let (x64_start, x64_end, x64_rels) = symbol_relocs(&x64_obj, "__mimoid_dispatch");
-        let x64_bytes = &x64_obj.text[x64_start..x64_end];
         assert!(
-            x64_bytes.windows(3).any(|w| w == [0x41, 0xFF, 0xE0]),
-            "x86_64 __mimoid_dispatch must use `jmp r8` (count={expected_adapters})"
+            !x64_obj
+                .symbols
+                .iter()
+                .any(|s| s.name == "__mimoid_dispatch")
         );
-        let x64_jmp_rels: Vec<_> = x64_rels
-            .iter()
-            .filter(|r| r.kind == RelocKind::X86JmpRel32)
-            .collect();
-        assert_eq!(x64_jmp_rels.len(), expected_adapters);
-        let x64_table_start = x64_end - expected_adapters * 8;
         assert!(
-            x64_table_start - x64_start <= 64,
-            "x86_64 dispatch header must be O(1) <= 64 bytes, got {}",
-            x64_table_start - x64_start
+            !x64_obj
+                .symbols
+                .iter()
+                .any(|s| s.name.starts_with("__mimoid_adapter_")),
+            "non-escaping functions must not emit adapters"
         );
-        for (i, rel) in x64_jmp_rels.iter().enumerate() {
-            let slot = x64_table_start + i * 8;
-            assert_eq!(rel.offset, slot + 1);
-            assert_eq!(&x64_obj.text[slot + 5..slot + 8], &[0x90, 0x90, 0x90]);
-        }
-
-        #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
-        {
-            let c_code = format!(
-                r#"
-#include <stdint.h>
-#include <stdio.h>
-extern int64_t apply_clo(int64_t clo, int64_t arg);
-struct Clo {{
-    int32_t rc;
-    uint32_t tag;
-    uint32_t cap_count;
-    uint32_t total_arity;
-    uint32_t fn_id;
-    uint32_t pad;
-}};
-int main(void) {{
-    struct Clo c0 = {{ 1, 0x434C4F53u, 0, 1, 0u, 0 }};
-    struct Clo c_mid = {{ 1, 0x434C4F53u, 0, 1, {mid}u, 0 }};
-    struct Clo c_last = {{ 1, 0x434C4F53u, 0, 1, {last}u, 0 }};
-    struct Clo c_oob = {{ 1, 0x434C4F53u, 0, 1, {oob}u, 0 }};
-    struct Clo c_neg = {{ 1, 0x434C4F53u, 0, 1, 0xFFFFFFFFu, 0 }};
-    printf("%lld,%lld,%lld,%lld,%lld\n",
-        (long long)apply_clo((int64_t)(uintptr_t)&c0, 100),
-        (long long)apply_clo((int64_t)(uintptr_t)&c_mid, 100),
-        (long long)apply_clo((int64_t)(uintptr_t)&c_last, 100),
-        (long long)apply_clo((int64_t)(uintptr_t)&c_oob, 100),
-        (long long)apply_clo((int64_t)(uintptr_t)&c_neg, 100));
-    return 0;
-}}
-"#,
-                mid = fn_count / 2,
-                last = fn_count - 1,
-                oob = expected_adapters,
-            );
-            let out = run_arm64_c_harness(&arm_obj, &c_code, &format!("dispatch_{fn_count}"));
-            let expected = format!("100,{},{},0,0\n", 100 + fn_count / 2, 100 + fn_count - 1);
-            assert_eq!(out, expected);
-        }
+        let x64_apply = symbol_text_slice(&x64_obj, "__mimoid_apply1");
+        assert!(
+            x64_apply.windows(2).any(|w| w == [0xFF, 0xE0]),
+            "x86_64 __mimoid_apply1 must use indirect `jmp rax`"
+        );
     }
 }
 

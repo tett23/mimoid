@@ -838,12 +838,6 @@ pub fn emit_x86_64_program_with_options(
         });
         emit_closure_adapter(&mut asm, func, &user_sym(&func.name), os);
     }
-    symbols.push(NativeSymbol {
-        name: "__mimoid_dispatch".to_owned(),
-        offset: asm.pos(),
-        is_global: false,
-    });
-    emit_closure_dispatch(&mut asm, fn_lookup.adapter_funcs.len(), os);
     if !fn_lookup.bounce_adapter_funcs.is_empty() {
         for (idx, func) in fn_lookup.bounce_adapter_funcs.iter().enumerate() {
             symbols.push(NativeSymbol {
@@ -952,7 +946,7 @@ pub fn emit_x86_64_program_with_options(
     Ok(NativeObject {
         text: asm.code,
         rodata: rodata.bytes,
-        data_size: NATIVE_DATA_SIZE,
+        data_size: NATIVE_DATA_SIZE + rodata.closure_data_offsets.len() * 32,
         symbols,
         relocs: asm.relocs,
         extern_imports,
@@ -976,7 +970,7 @@ fn emit_rt_helpers(
     has_exceptions: bool,
     has_thunks: bool,
     has_host_calls: bool,
-    has_bounces: bool,
+    _has_bounces: bool,
 ) {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
     let is_win = os.is_windows();
@@ -1587,6 +1581,8 @@ fn emit_rt_helpers(
         let not_array = asm.new_label();
         let is_closure = asm.new_label();
         let is_tramp_more = asm.new_label();
+        let is_thunk = asm.new_label();
+        let array_drop_count_ready = asm.new_label();
         let tail_reclaim = asm.new_label();
         asm.load_m32z_to_64(RAX, RDI, 4); // tag
         asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
@@ -1595,6 +1591,9 @@ fn emit_rt_helpers(
         asm.mov_ri64(RCX, i64::from(TAG_TRAMP_MORE));
         asm.cmp_rr(RAX, RCX);
         asm.jcc_label(Cc::E, is_tramp_more);
+        asm.mov_ri64(RCX, i64::from(TAG_THUNK));
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::E, is_thunk);
         if has_mut_ops {
             asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
             asm.cmp_rr(RAX, RCX);
@@ -1605,6 +1604,32 @@ fn emit_rt_helpers(
         }
         asm.jmp_label(not_array);
 
+        asm.bind(is_thunk);
+        asm.load_m32z_to_64(RCX, RDI, 8); // state
+        asm.cmp_ri32(RCX, THUNK_STATE_UNFORCED as i32);
+        let thunk_not_unforced = asm.new_label();
+        asm.jcc_label(Cc::Ne, thunk_not_unforced);
+        asm.load_m32z_to_64(RCX, RDI, 12); // meta
+        asm.mov_ri64(RAX, 0x7FFF_FFFF);
+        asm.and_rr(RCX, RAX); // cap_count
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, do_free);
+        asm.mov_ri64(R8, 0);
+        asm.mov_ri64(RDX, 24);
+        asm.jmp_label(array_drop_count_ready);
+        asm.bind(thunk_not_unforced);
+        asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
+        asm.jcc_label(Cc::Ne, do_free);
+        asm.load_m32z_to_64(RCX, RDI, 12); // meta
+        asm.mov_ri64(RAX, 0x8000_0000);
+        asm.and_rr(RCX, RAX); // result_traced
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, do_free);
+        asm.mov_ri64(RCX, 1);
+        asm.mov_ri64(R8, 0);
+        asm.mov_ri64(RDX, 24);
+        asm.jmp_label(array_drop_count_ready);
+
         asm.bind(is_tramp_more);
         asm.load_m32z_to_64(R8, RDI, 12); // non_ptr_mask
         asm.mov_ri64(RDX, 24);
@@ -1612,11 +1637,12 @@ fn emit_rt_helpers(
 
         asm.bind(is_closure);
         asm.mov_ri64(R8, 0);
-        asm.mov_ri64(RDX, 24);
+        asm.mov_ri64(RDX, 32);
         asm.bind(array_drop);
         asm.load_m32z_to_64(RCX, RDI, 8); // cap_count or len
         asm.test_rr(RCX, RCX);
         asm.jcc_label(Cc::E, do_free);
+        asm.bind(array_drop_count_ready);
         asm.rt_prologue(64, is_win);
         asm.store_m64(RBP, -8, RBX);
         asm.store_m64(RBP, -16, R12);
@@ -2076,21 +2102,25 @@ fn emit_rt_helpers(
     }
     asm.load_m32z_to_64(RAX, RDI, 8);
     asm.load_m32z_to_64(RCX, RDI, 12);
+    asm.mov_ri64(R8, 0x7FFF_FFFF);
+    asm.and_rr(RCX, R8); // total_arity (strip is_tramp_k bit 31)
     asm.mov_rr(RDX, RAX);
     asm.add_ri32(RDX, 1);
     asm.cmp_rr(RDX, RCX);
     let partial = asm.new_label();
     asm.jcc_label(Cc::L, partial);
-    // Dispatch: __mimoid_dispatch(fn_id: rdi, clo: rsi, arg: rdx)
+    // Direct call to adapter_ptr(clo, arg) loaded from [clo + 16]
     if has_thunks {
         let tail_dispatch = asm.new_label();
         asm.load_m64(RCX, RBP, -48);
         asm.test_rr(RCX, RCX);
         asm.jcc_label(Cc::E, tail_dispatch);
-        asm.mov_rr(RDX, RSI);
-        asm.mov_rr(RSI, RDI);
-        asm.load_m32z_to_64(RDI, RDI, 16);
-        asm.rt_call_sym("__mimoid_dispatch", is_win);
+        asm.load_m64(RAX, RDI, 16);
+        if is_win {
+            asm.mov_rr(RCX, RDI);
+            asm.mov_rr(RDX, RSI);
+        }
+        asm.call_r(RAX);
         asm.store_m64(RBP, -32, RAX);
         asm.load_m64(RDI, RBP, -48);
         asm.rt_call_sym("__mimoid_drop", is_win);
@@ -2099,18 +2129,20 @@ fn emit_rt_helpers(
         asm.rt_ret(is_win);
         asm.bind(tail_dispatch);
     }
-    asm.mov_rr(RDX, RSI);
-    asm.mov_rr(RSI, RDI);
-    asm.load_m32z_to_64(RDI, RDI, 16);
+    asm.load_m64(RAX, RDI, 16);
+    if is_win {
+        asm.mov_rr(RCX, RDI);
+        asm.mov_rr(RDX, RSI);
+    }
     asm.epilogue();
-    asm.rt_jmp_sym("__mimoid_dispatch", true, is_win);
+    asm.jmp_r(RAX);
     asm.bind(partial);
     asm.store_m64(RBP, -8, RDI);
     asm.store_m64(RBP, -16, RSI);
     asm.store_m64(RBP, -24, RAX);
     asm.mov_rr(RDI, RDX);
     asm.shl_ri(RDI, 3);
-    asm.add_ri32(RDI, 24);
+    asm.add_ri32(RDI, 32);
     asm.rt_call_sym("__mimoid_alloc_uninit", is_win);
     asm.store_m64(RBP, -32, RAX);
     asm.mov_ri64(RCX, 1);
@@ -2124,10 +2156,10 @@ fn emit_rt_helpers(
     asm.load_m64(R9, RBP, -8);
     asm.load_m32z_to_64(RCX, R9, 12);
     asm.store_m32(RAX, 12, RCX);
-    asm.load_m32z_to_64(RCX, R9, 16);
-    asm.store_m32(RAX, 16, RCX);
-    asm.load_m32z_to_64(RCX, R9, 20);
-    asm.store_m32(RAX, 20, RCX);
+    asm.load_m64(RCX, R9, 16); // adapter_ptr
+    asm.store_m64(RAX, 16, RCX);
+    asm.load_m64(RCX, R9, 24); // step_adapter_ptr
+    asm.store_m64(RAX, 24, RCX);
     asm.mov_ri64(RDX, 0);
     asm.store_m64(RBP, -40, RDX);
     let cpy = asm.new_label();
@@ -2141,7 +2173,7 @@ fn emit_rt_helpers(
     asm.load_m64(RAX, RBP, -32);
     asm.mov_rr(R10, RDX);
     asm.shl_ri(R10, 3);
-    asm.add_ri32(R10, 24);
+    asm.add_ri32(R10, 32);
     asm.mov_rr(R11, R9);
     asm.add_rr(R11, R10);
     asm.load_m64(RCX, R11, 0);
@@ -2159,7 +2191,7 @@ fn emit_rt_helpers(
     asm.load_m64(R8, RBP, -24);
     asm.mov_rr(R10, R8);
     asm.shl_ri(R10, 3);
-    asm.add_ri32(R10, 24);
+    asm.add_ri32(R10, 32);
     asm.add_rr(R10, RAX);
     asm.load_m64(RCX, RBP, -16);
     asm.store_m64(R10, 0, RCX);
@@ -2178,6 +2210,16 @@ fn emit_rt_helpers(
     asm.rt_ret(is_win);
 
     if has_thunks {
+        // 6b0. __mimoid_thunk_id(thunk_ptr) -> rax (used when rolling back pending chains on error)
+        symbols.push(NativeSymbol {
+            name: "__mimoid_thunk_id".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.rt_enter(is_win);
+        asm.load_m64(RAX, RDI, 24);
+        asm.rt_ret(is_win);
+
         // 6b. __mimoid_force(val: rdi) -> rax
         symbols.push(NativeSymbol {
             name: "__mimoid_force".to_owned(),
@@ -2185,7 +2227,7 @@ fn emit_rt_helpers(
             is_global: false,
         });
         asm.rt_enter(is_win);
-        asm.rt_prologue(32, is_win);
+        asm.rt_prologue(64, is_win);
         let force_ret_orig = asm.new_label();
         let force_ret_dup = asm.new_label();
         asm.cmp_ri32(RDI, 0xFFF);
@@ -2207,6 +2249,8 @@ fn emit_rt_helpers(
             asm.jcc_label(Cc::Ne, check_bh);
             asm.load_m32z_to_64(RDX, RDI, 12);
             asm.load_m64(RAX, RDI, 24);
+            asm.mov_ri64(RCX, 0x8000_0000);
+            asm.and_rr(RDX, RCX); // result_traced bit
             let eval_ret = asm.new_label();
             asm.test_rr(RDX, RDX);
             asm.jcc_label(Cc::E, eval_ret);
@@ -2251,53 +2295,42 @@ fn emit_rt_helpers(
             asm.lock_cmpxchg_m32(RDI, 8, RCX);
             asm.jcc_label(Cc::Ne, force_loop);
             asm.store_m64(RBP, -8, RDI); // thunk_ptr
-            asm.load_m64(R9, RDI, 16); // closure
-            asm.load_m64(R10, RDI, 24); // eval_mask
-            asm.store_m64(RBP, -16, R9);
+            asm.load_m64(R11, RDI, 16); // saved_code_ptr
+            asm.load_m32z_to_64(R10, RDI, 12); // saved_meta
+            asm.store_m64(RBP, -16, R11);
             asm.store_m64(RBP, -24, R10);
             if is_win {
                 asm.read_gs_teb_rax();
             } else {
                 asm.read_fs_zero_rax();
             }
-            asm.store_m64(RDI, 16, RAX);
-            asm.mov_ri64(RCX, 0);
-            asm.store_m32(RDI, 12, RCX);
-            asm.mov_rr(RDI, R9);
-            asm.mov_ri64(RSI, 0);
-            asm.rt_call_sym("__mimoid_apply1", is_win);
+            asm.store_m64(RDI, 16, RAX); // owner_tid
+            if is_win {
+                asm.mov_rr(RCX, RDI);
+            }
+            asm.call_r(R11); // direct call thunk_fn(thunk_ptr)
             asm.store_m64(RBP, -32, RAX); // res
+            let rollback_mt = asm.new_label();
+            let have_res_mt = asm.new_label();
             if has_exceptions {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
-                let exc_ok = asm.new_label();
                 asm.test_rr(RCX, RCX);
-                asm.jcc_label(Cc::E, exc_ok);
-                asm.load_m64(RDI, RBP, -8);
-                asm.load_m64(RCX, RBP, -16);
-                asm.store_m64(RDI, 16, RCX);
-                asm.mov_ri64(RCX, 1);
-                asm.store_m32(RDI, 12, RCX);
-                asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
-                asm.store_m32(RDI, 8, RCX);
-                asm.mov_ri64(RAX, 0);
-                asm.epilogue();
-                asm.rt_ret(is_win);
-                asm.bind(exc_ok);
+                asm.jcc_label(Cc::Ne, rollback_mt);
             }
             if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
-                let eval_ok = asm.new_label();
                 asm.test_rr(RCX, RCX);
-                asm.jcc_label(Cc::E, eval_ok);
-                asm.mov_ri64(RAX, 0);
-                asm.epilogue();
-                asm.rt_ret(is_win);
-                asm.bind(eval_ok);
+                asm.jcc_label(Cc::Ne, rollback_mt);
             }
-            // If evaluation returned another thunk, force it to WHNF before caching.
+            // If evaluation returned another thunk (only possible when result_traced), force it to WHNF before caching.
             let cache_res = asm.new_label();
+            asm.load_m64(RCX, RBP, -24);
+            asm.mov_ri64(RDX, 0x8000_0000);
+            asm.and_rr(RCX, RDX);
+            asm.test_rr(RCX, RCX);
+            asm.jcc_label(Cc::E, cache_res);
             asm.load_m64(RDI, RBP, -32);
             asm.cmp_ri32(RDI, 0xFFF);
             asm.jcc_label(Cc::Le, cache_res);
@@ -2316,43 +2349,71 @@ fn emit_rt_helpers(
             if has_exceptions {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
-                let inner_exc_ok = asm.new_label();
                 asm.test_rr(RCX, RCX);
-                asm.jcc_label(Cc::E, inner_exc_ok);
-                asm.load_m64(RDI, RBP, -8);
-                asm.load_m64(RCX, RBP, -16);
-                asm.store_m64(RDI, 16, RCX);
-                asm.mov_ri64(RCX, 1);
-                asm.store_m32(RDI, 12, RCX);
-                asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
-                asm.store_m32(RDI, 8, RCX);
-                asm.mov_ri64(RAX, 0);
-                asm.epilogue();
-                asm.rt_ret(is_win);
-                asm.bind(inner_exc_ok);
+                asm.jcc_label(Cc::Ne, rollback_mt);
             }
             if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
-                let inner_eval_ok = asm.new_label();
                 asm.test_rr(RCX, RCX);
-                asm.jcc_label(Cc::E, inner_eval_ok);
-                asm.mov_ri64(RAX, 0);
-                asm.epilogue();
-                asm.rt_ret(is_win);
-                asm.bind(inner_eval_ok);
+                asm.jcc_label(Cc::Ne, rollback_mt);
             }
+            asm.jmp_label(cache_res);
+
+            asm.bind(rollback_mt);
+            asm.load_m64(RDI, RBP, -8);
+            asm.load_m64(RCX, RBP, -16);
+            asm.store_m64(RDI, 16, RCX); // restore saved_code_ptr
+            asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+            asm.store_m32(RDI, 8, RCX); // release store (x86 TSO)
+            asm.mov_ri64(RAX, 0);
+            asm.epilogue();
+            asm.rt_ret(is_win);
+
             asm.bind(cache_res);
+            // Drop captures [thunk_ptr + 24 + i*8] for i in 0..(saved_meta & 0x7FFF_FFFF)
+            asm.load_m64(RDX, RBP, -24);
+            asm.mov_ri64(RCX, 0x7FFF_FFFF);
+            asm.and_rr(RDX, RCX);
+            asm.test_rr(RDX, RDX);
+            asm.jcc_label(Cc::E, have_res_mt);
+            asm.store_m64(RBP, -48, RDX); // cap_count
+            asm.mov_ri64(RCX, 0);
+            asm.store_m64(RBP, -40, RCX); // i = 0
+            let mt_cap_loop = asm.new_label();
+            let mt_cap_next = asm.new_label();
+            asm.bind(mt_cap_loop);
+            asm.load_m64(R8, RBP, -8); // thunk_ptr
+            asm.load_m64(RCX, RBP, -40); // i
+            asm.shl_ri(RCX, 3);
+            asm.add_ri32(RCX, 24);
+            asm.add_rr(R8, RCX);
+            asm.load_m64(RDI, R8, 0);
+            asm.cmp_ri32(RDI, 0xFFF);
+            asm.jcc_label(Cc::Le, mt_cap_next);
+            asm.mov_ri64(RCX, 7);
+            asm.and_rr(RCX, RDI);
+            asm.jcc_label(Cc::Ne, mt_cap_next);
+            asm.rt_call_sym("__mimoid_drop", is_win);
+            asm.bind(mt_cap_next);
+            asm.load_m64(RCX, RBP, -40);
+            asm.add_ri32(RCX, 1);
+            asm.store_m64(RBP, -40, RCX);
+            asm.load_m64(RDX, RBP, -48);
+            asm.cmp_rr(RCX, RDX);
+            asm.jcc_label(Cc::B, mt_cap_loop);
+            asm.bind(have_res_mt);
             asm.load_m64(RDI, RBP, -8);
             asm.load_m64(RCX, RBP, -32);
             asm.load_m64(RDX, RBP, -24);
+            asm.mov_ri64(R8, 0x8000_0000);
+            asm.and_rr(RDX, R8); // result_traced bit only (cap_count=0)
             asm.store_m64(RDI, 24, RCX);
             asm.store_m32(RDI, 12, RDX);
+            asm.mov_ri64(R8, 0);
+            asm.store_m64(RDI, 16, R8);
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_EVALUATED));
-            asm.store_m32(RDI, 8, RCX);
-            asm.load_m64(RDI, RBP, -16);
-            asm.rt_call_sym("__mimoid_drop", is_win);
-            asm.load_m64(RDX, RBP, -24);
+            asm.store_m32(RDI, 8, RCX); // release store (x86 TSO)
             let skip_dup_res = asm.new_label();
             asm.test_rr(RDX, RDX);
             asm.jcc_label(Cc::E, skip_dup_res);
@@ -2364,13 +2425,15 @@ fn emit_rt_helpers(
             asm.rt_ret(is_win);
         } else {
             // Iterative pending_head loop:
-            // [RBP-8] = cur, [RBP-16] = res, [RBP-24] = cur_eval_mask, [RBP-32] = pending_head
+            // [RBP-8] = cur, [RBP-16] = res, [RBP-24] = cur_meta, [RBP-32] = pending_head
+            // [RBP-40] = drop_idx, [RBP-48] = cap_count
             asm.store_m64(RBP, -8, RDI);
             asm.mov_ri64(RAX, 0);
             asm.store_m64(RBP, -32, RAX);
 
             let check_bh = asm.new_label();
             let eval_cur = asm.new_label();
+            let caps_dropped = asm.new_label();
             let unwind_cache = asm.new_label();
             let after_cur_evaluated = asm.new_label();
             let unwind_error_cur = asm.new_label();
@@ -2382,7 +2445,7 @@ fn emit_rt_helpers(
             asm.load_m32z_to_64(RCX, RDI, 8); // state
             asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
             asm.jcc_label(Cc::Ne, check_bh);
-            asm.load_m32z_to_64(RDX, RDI, 12); // cur_eval_mask
+            asm.load_m32z_to_64(RDX, RDI, 12); // cur_meta (cap_count=0)
             asm.load_m64(RAX, RDI, 24); // cached_val
             asm.store_m64(RBP, -24, RDX);
             asm.store_m64(RBP, -16, RAX);
@@ -2401,16 +2464,15 @@ fn emit_rt_helpers(
             }
 
             asm.bind(eval_cur);
-            asm.load_m64(R9, RDI, 16); // closure (kept in [RDI+16])
-            asm.load_m64(R10, RDI, 24); // cur_eval_mask
+            asm.load_m64(R11, RDI, 16); // direct_code_ptr
+            asm.load_m32z_to_64(R10, RDI, 12); // cur_meta
             asm.store_m64(RBP, -24, R10);
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_BLACKHOLE));
             asm.store_m32(RDI, 8, RCX);
-            asm.mov_ri64(RCX, 0);
-            asm.store_m32(RDI, 12, RCX); // ptr_mask = 0
-            asm.mov_rr(RDI, R9);
-            asm.mov_ri64(RSI, 0);
-            asm.rt_call_sym("__mimoid_apply1", is_win);
+            if is_win {
+                asm.mov_rr(RCX, RDI);
+            }
+            asm.call_r(R11); // direct call thunk_fn(cur)
             asm.store_m64(RBP, -16, RAX); // res
 
             if has_exceptions {
@@ -2426,7 +2488,49 @@ fn emit_rt_helpers(
                 asm.jcc_label(Cc::Ne, unwind_error_cur);
             }
 
-            // If res is a TAG_THUNK, push cur onto pending_head and loop with cur = res.
+            // Drop cur's captures [cur + 24 + i*8] now that thunk_fn returned.
+            asm.load_m64(RDX, RBP, -24);
+            asm.mov_ri64(RCX, 0x7FFF_FFFF);
+            asm.and_rr(RDX, RCX);
+            asm.test_rr(RDX, RDX);
+            asm.jcc_label(Cc::E, caps_dropped);
+            asm.store_m64(RBP, -48, RDX); // cap_count
+            asm.mov_ri64(RCX, 0);
+            asm.store_m64(RBP, -40, RCX); // i = 0
+            let st_cap_loop = asm.new_label();
+            let st_cap_next = asm.new_label();
+            asm.bind(st_cap_loop);
+            asm.load_m64(R8, RBP, -8); // cur
+            asm.load_m64(RCX, RBP, -40); // i
+            asm.shl_ri(RCX, 3);
+            asm.add_ri32(RCX, 24);
+            asm.add_rr(R8, RCX);
+            asm.load_m64(RDI, R8, 0);
+            asm.cmp_ri32(RDI, 0xFFF);
+            asm.jcc_label(Cc::Le, st_cap_next);
+            asm.mov_ri64(RCX, 7);
+            asm.and_rr(RCX, RDI);
+            asm.jcc_label(Cc::Ne, st_cap_next);
+            asm.rt_call_sym("__mimoid_drop", is_win);
+            asm.bind(st_cap_next);
+            asm.load_m64(RCX, RBP, -40);
+            asm.add_ri32(RCX, 1);
+            asm.store_m64(RBP, -40, RCX);
+            asm.load_m64(RDX, RBP, -48);
+            asm.cmp_rr(RCX, RDX);
+            asm.jcc_label(Cc::B, st_cap_loop);
+            asm.bind(caps_dropped);
+            asm.load_m64(RDI, RBP, -8);
+            asm.load_m64(RDX, RBP, -24);
+            asm.mov_ri64(RCX, 0x8000_0000);
+            asm.and_rr(RDX, RCX); // keep result_traced bit, cap_count = 0
+            asm.store_m64(RBP, -24, RDX);
+            asm.store_m32(RDI, 12, RDX);
+            asm.load_m64(RAX, RBP, -16); // res
+
+            // If res is a TAG_THUNK (only possible when result_traced), push cur onto pending_head and loop with cur = res.
+            asm.test_rr(RDX, RDX);
+            asm.jcc_label(Cc::E, unwind_cache);
             asm.cmp_ri32(RAX, 0xFFF);
             asm.jcc_label(Cc::Le, unwind_cache);
             asm.mov_ri64(RCX, 7);
@@ -2438,12 +2542,8 @@ fn emit_rt_helpers(
             asm.jcc_label(Cc::Ne, unwind_cache);
 
             asm.load_m64(RDI, RBP, -8); // cur
-            asm.load_m64(RCX, RBP, -24); // cur_eval_mask
-            asm.mov_ri64(RDX, 2);
-            asm.and_rr(RCX, RDX);
             asm.load_m64(RDX, RBP, -32); // pending_head
-            asm.or_rr(RCX, RDX); // pending_head | (eval_mask & 2)
-            asm.store_m64(RDI, 24, RCX);
+            asm.store_m64(RDI, 24, RDX);
             asm.store_m64(RBP, -32, RDI); // pending_head = cur
             asm.store_m64(RBP, -8, RAX); // cur = res
             asm.jmp_label(force_loop);
@@ -2451,13 +2551,13 @@ fn emit_rt_helpers(
             asm.bind(unwind_cache);
             asm.load_m64(RDI, RBP, -8); // cur
             asm.load_m64(RCX, RBP, -16); // res
-            asm.load_m64(RDX, RBP, -24); // cur_eval_mask
+            asm.load_m64(RDX, RBP, -24); // result_traced bit (cap_count=0)
             asm.store_m64(RDI, 24, RCX);
             asm.store_m32(RDI, 12, RDX);
+            asm.mov_ri64(RCX, 0);
+            asm.store_m64(RDI, 16, RCX);
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_EVALUATED));
             asm.store_m32(RDI, 8, RCX);
-            asm.load_m64(RDI, RDI, 16); // drop closure
-            asm.rt_call_sym("__mimoid_drop", is_win);
 
             asm.bind(after_cur_evaluated);
             asm.load_m64(RDX, RBP, -24);
@@ -2475,14 +2575,10 @@ fn emit_rt_helpers(
             asm.rt_call_sym("__mimoid_drop", is_win);
             asm.load_m64(R8, RBP, -32);
             asm.store_m64(RBP, -8, R8);
-            asm.load_m64(RCX, R8, 24);
-            asm.mov_rr(RDX, RCX);
-            asm.mov_ri64(R9, 2);
-            asm.and_rr(RDX, R9);
-            asm.store_m64(RBP, -24, RDX);
-            asm.mov_ri64(R9, !7i64);
-            asm.and_rr(RCX, R9);
+            asm.load_m64(RCX, R8, 24); // next pending_head
             asm.store_m64(RBP, -32, RCX);
+            asm.load_m32z_to_64(RDX, R8, 12); // result_traced bit
+            asm.store_m64(RBP, -24, RDX);
             asm.jmp_label(unwind_cache);
 
             asm.bind(finish_ret);
@@ -2492,30 +2588,24 @@ fn emit_rt_helpers(
 
             asm.bind(unwind_error_cur);
             asm.load_m64(RDI, RBP, -8);
-            asm.load_m64(RDX, RBP, -24);
-            asm.store_m64(RDI, 24, RDX);
-            asm.mov_ri64(RCX, 1);
-            asm.store_m32(RDI, 12, RCX);
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
-            asm.store_m32(RDI, 8, RCX);
-            asm.load_m64(R8, RBP, -32);
-            asm.test_rr(R8, R8);
-            asm.jcc_label(Cc::E, err_ret_zero);
-            asm.rt_call_sym("__mimoid_drop", is_win);
+            asm.store_m32(RDI, 8, RCX); // captures, meta, and code_ptr untouched
             asm.bind(unwind_error_pending);
             asm.load_m64(R8, RBP, -32);
             asm.test_rr(R8, R8);
             asm.jcc_label(Cc::E, err_ret_zero);
-            asm.store_m64(RBP, -8, R8);
-            asm.load_m64(RCX, R8, 24);
-            asm.mov_rr(RDX, RCX);
-            asm.mov_ri64(R9, 2);
-            asm.and_rr(RDX, R9);
-            asm.store_m64(RBP, -24, RDX);
-            asm.mov_ri64(R9, !7i64);
-            asm.and_rr(RCX, R9);
+            asm.load_m64(R9, RBP, -8); // child thunk
+            asm.store_m64(RBP, -8, R8); // cur = parent
+            asm.load_m64(RCX, R8, 24); // next pending_head
             asm.store_m64(RBP, -32, RCX);
-            asm.jmp_label(unwind_error_cur);
+            asm.store_m64(R8, 24, R9); // parent adopts child thunk in slot 0
+            asm.lea_rip(RCX, RelocTarget::Func("__mimoid_thunk_id".to_owned()));
+            asm.store_m64(R8, 16, RCX);
+            asm.mov_ri64(RCX, 0x8000_0001_i64); // result_traced=1, cap_count=1
+            asm.store_m32(R8, 12, RCX);
+            asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+            asm.store_m32(R8, 8, RCX);
+            asm.jmp_label(unwind_error_pending);
 
             asm.bind(err_ret_zero);
             asm.mov_ri64(RAX, 0);
@@ -2577,29 +2667,30 @@ fn emit_rt_helpers(
     asm.bind(step_clo_ok);
     asm.load_m32z_to_64(RAX, RDI, 8);
     asm.load_m32z_to_64(RCX, RDI, 12);
+    asm.mov_ri64(R8, 0x7FFF_FFFF);
+    asm.and_rr(RCX, R8);
     asm.mov_rr(RDX, RAX);
     asm.add_ri32(RDX, 1);
     asm.cmp_rr(RDX, RCX);
     let step_partial = asm.new_label();
     asm.jcc_label(Cc::L, step_partial);
-    asm.load_m32s_to_64(RCX, RDI, 20); // step_fn_id
-    asm.cmp_ri32(RCX, 0);
+    asm.load_m64(RAX, RDI, 24); // step_adapter_ptr (u64, 0 if none)
     let step_val_call = asm.new_label();
-    asm.jcc_label(Cc::L, step_val_call);
-    if has_bounces {
-        asm.mov_ri64(RAX, 0x3FFF_FFFF);
-        asm.and_rr(RCX, RAX);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, step_val_call);
+    if is_win {
+        asm.mov_rr(RCX, RDI);
+        asm.mov_rr(RDX, RSI);
     }
-    asm.mov_rr(RDX, RSI);
-    asm.mov_rr(RSI, RDI);
-    asm.mov_rr(RDI, RCX);
     asm.epilogue();
-    asm.rt_jmp_sym("__mimoid_dispatch", true, is_win);
+    asm.jmp_r(RAX);
     asm.bind(step_val_call);
-    asm.mov_rr(RDX, RSI);
-    asm.mov_rr(RSI, RDI);
-    asm.load_m32z_to_64(RDI, RDI, 16);
-    asm.rt_call_sym("__mimoid_dispatch", is_win);
+    asm.load_m64(RAX, RDI, 16); // adapter_ptr
+    if is_win {
+        asm.mov_rr(RCX, RDI);
+        asm.mov_rr(RDX, RSI);
+    }
+    asm.call_r(RAX);
     asm.mov_rr(RDI, RAX);
     asm.epilogue();
     asm.rt_jmp_sym("__mimoid_wrap_tramp_done", true, is_win);
@@ -4349,7 +4440,7 @@ fn emit_closure_adapter(asm: &mut X64Asm, target: &SsaFunc, target_sym: &str, os
         asm.mov_rr(R10, regs[0]);
         asm.mov_rr(R11, regs[1]);
         for (i, &reg) in regs.iter().enumerate().take(arity.saturating_sub(1)) {
-            asm.load_m64(reg, R10, (24 + i * 8) as i32);
+            asm.load_m64(reg, R10, (32 + i * 8) as i32);
         }
         if arity >= 1 {
             asm.mov_rr(regs[arity - 1], R11);
@@ -4363,10 +4454,10 @@ fn emit_closure_adapter(asm: &mut X64Asm, target: &SsaFunc, target_sym: &str, os
         asm.mov_rr(R10, regs[0]);
         asm.mov_rr(R11, regs[1]);
         for (i, &reg) in regs.iter().enumerate() {
-            asm.load_m64(reg, R10, (24 + i * 8) as i32);
+            asm.load_m64(reg, R10, (32 + i * 8) as i32);
         }
         for i in reg_limit..(arity - 1) {
-            asm.load_m64(RAX, R10, (24 + i * 8) as i32);
+            asm.load_m64(RAX, R10, (32 + i * 8) as i32);
             asm.store_m64(RSP, (shadow + (i - reg_limit) * 8) as i32, RAX);
         }
         asm.store_m64(RSP, (shadow + (arity - 1 - reg_limit) * 8) as i32, R11);
@@ -4440,44 +4531,6 @@ fn emit_bounce_dispatch(asm: &mut X64Asm, count: usize, os: NativeOsKind) {
     for idx in 0..count {
         let start = asm.pos();
         asm.jmp_sym(&format!("__mimoid_bounce_adapter_{idx}"));
-        while asm.pos() - start < 8 {
-            asm.nop();
-        }
-    }
-}
-
-fn emit_closure_dispatch(asm: &mut X64Asm, count: usize, os: NativeOsKind) {
-    // fn(fn_id: a0, clo: a1, arg: a2) -> rax
-    let regs = arg_regs(os);
-    let (a0, a1, a2) = (regs[0], regs[1], regs[2]);
-    if count == 0 {
-        asm.mov_ri64(RAX, 0);
-        asm.ret();
-        return;
-    }
-    let invalid = asm.new_label();
-    let table = asm.new_label();
-    if let Ok(c32) = i32::try_from(count) {
-        asm.cmp_ri32(a0, c32);
-    } else {
-        asm.mov_ri64(RAX, count as i64);
-        asm.cmp_rr(a0, RAX);
-    }
-    asm.jcc_label(Cc::Ae, invalid);
-    let table_reg = if os.is_windows() { R10 } else { R8 };
-    asm.lea_rip_label(table_reg, table);
-    asm.shl_ri(a0, 3);
-    asm.add_rr(table_reg, a0);
-    asm.mov_rr(a0, a1);
-    asm.mov_rr(a1, a2);
-    asm.jmp_r(table_reg);
-    asm.bind(invalid);
-    asm.mov_ri64(RAX, 0);
-    asm.ret();
-    asm.bind(table);
-    for idx in 0..count {
-        let start = asm.pos();
-        asm.jmp_sym(&format!("__mimoid_adapter_{idx}"));
         while asm.pos() - start < 8 {
             asm.nop();
         }
@@ -6360,23 +6413,48 @@ where
             func,
             captures,
         } => {
+            let meta = env
+                .fn_lookup
+                .get(func)
+                .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
+            let fn_id = meta
+                .adapter_idx
+                .ok_or_else(|| LowerError::new(format!("missing closure adapter for '{func}'")))?;
+            let adapter_sym = format!("__mimoid_adapter_{fn_id}");
+            let step_sym = meta
+                .step_adapter_idx
+                .map(|id| format!("__mimoid_adapter_{id}"));
+            let is_tramp_k = func.starts_with("__tramp_k_") && step_sym.is_some();
+            let arity_and_flags: u32 = (meta.arity as u32) | (u32::from(is_tramp_k) << 31);
             if captures.is_empty()
-                && let Some(off) = env.rodata.closure_offsets.get(func)
+                && let Some(&off) = env.rodata.closure_data_offsets.get(func)
             {
                 let dl = loc_of(*dst);
-                let rd = dst_loc_reg(dl, RAX);
-                asm.lea_rip(rd, RelocTarget::Rodata(*off));
-                store_loc(asm, dl, rd, slot_disp);
+                let init_done = asm.new_label();
+                asm.lea_rip(RAX, RelocTarget::Data(off));
+                asm.load_m64(RCX, RAX, 16);
+                asm.test_rr(RCX, RCX);
+                asm.jcc_label(Cc::Ne, init_done);
+                asm.mov_ri64(RCX, i64::from(i32::MAX));
+                asm.store_m32(RAX, 0, RCX);
+                asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
+                asm.store_m32(RAX, 4, RCX);
+                asm.mov_ri64(RCX, 0);
+                asm.store_m32(RAX, 8, RCX);
+                asm.mov_ri64(RCX, i64::from(arity_and_flags));
+                asm.store_m32(RAX, 12, RCX);
+                if let Some(ref ssym) = step_sym {
+                    asm.lea_rip(RCX, RelocTarget::Func(ssym.clone()));
+                } else {
+                    asm.mov_ri64(RCX, 0);
+                }
+                asm.store_m64(RAX, 24, RCX);
+                asm.lea_rip(RCX, RelocTarget::Func(adapter_sym));
+                asm.store_m64(RAX, 16, RCX); // release store (x86 TSO)
+                asm.bind(init_done);
+                store_loc(asm, dl, RAX, slot_disp);
             } else {
-                let meta = env
-                    .fn_lookup
-                    .get(func)
-                    .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-                let fn_id = meta
-                    .adapter_idx
-                    .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
-                let total_arity = meta.arity;
-                asm.mov_ri64(a0, (24 + captures.len() * 8) as i64);
+                asm.mov_ri64(a0, (32 + captures.len() * 8) as i64);
                 asm.call_sym("__mimoid_alloc_uninit");
                 if let Some(bail) = bail_label {
                     asm.test_rr(RAX, RAX);
@@ -6388,20 +6466,19 @@ where
                 asm.store_m32(RAX, 4, RCX);
                 asm.mov_ri64(RCX, captures.len() as i64);
                 asm.store_m32(RAX, 8, RCX);
-                asm.mov_ri64(RCX, total_arity as i64);
+                asm.mov_ri64(RCX, i64::from(arity_and_flags));
                 asm.store_m32(RAX, 12, RCX);
-                asm.mov_ri64(RCX, fn_id as i64);
-                asm.store_m32(RAX, 16, RCX);
-                let step_id = if func.starts_with("__tramp_k_") && meta.step_id >= 0 {
-                    meta.step_id | 0x4000_0000
+                asm.lea_rip(RCX, RelocTarget::Func(adapter_sym));
+                asm.store_m64(RAX, 16, RCX);
+                if let Some(ssym) = step_sym {
+                    asm.lea_rip(RCX, RelocTarget::Func(ssym));
                 } else {
-                    meta.step_id
-                };
-                asm.mov_ri64(RCX, i64::from(step_id));
-                asm.store_m32(RAX, 20, RCX);
+                    asm.mov_ri64(RCX, 0);
+                }
+                asm.store_m64(RAX, 24, RCX);
                 for (i, c) in captures.iter().enumerate() {
                     let rc = load_loc(asm, loc_of(*c), RCX, slot_disp);
-                    asm.store_m64(RAX, (24 + i * 8) as i32, rc);
+                    asm.store_m64(RAX, (32 + i * 8) as i32, rc);
                 }
                 store_loc(asm, loc_of(*dst), RAX, slot_disp);
             }
@@ -6455,10 +6532,13 @@ where
         }
         SsaInst::AllocThunk {
             dst,
-            closure,
-            result_traced: _,
+            func: thunk_fn,
+            captures,
+            result_traced,
         } => {
-            asm.mov_ri64(a0, 32);
+            let size = 32usize.max(24 + captures.len() * 8);
+            let meta: u32 = (u32::from(*result_traced) << 31) | (captures.len() as u32);
+            asm.mov_ri64(a0, size as i64);
             asm.call_sym("__mimoid_alloc_uninit");
             if let Some(bail) = bail_label {
                 asm.test_rr(RAX, RAX);
@@ -6470,12 +6550,19 @@ where
             asm.store_m32(RAX, 4, RCX);
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
             asm.store_m32(RAX, 8, RCX);
-            asm.mov_ri64(RCX, 1);
+            asm.mov_ri64(RCX, i64::from(meta));
             asm.store_m32(RAX, 12, RCX);
-            let rclo = load_loc(asm, loc_of(*closure), RCX, slot_disp);
-            asm.store_m64(RAX, 16, rclo);
-            asm.mov_ri64(RCX, 2);
-            asm.store_m64(RAX, 24, RCX);
+            asm.lea_rip(RCX, RelocTarget::Func((env.user_sym)(thunk_fn)));
+            asm.store_m64(RAX, 16, RCX);
+            if captures.is_empty() {
+                asm.mov_ri64(RCX, 0);
+                asm.store_m64(RAX, 24, RCX);
+            } else {
+                for (i, c) in captures.iter().enumerate() {
+                    let rc = load_loc(asm, loc_of(*c), RCX, slot_disp);
+                    asm.store_m64(RAX, (24 + i * 8) as i32, rc);
+                }
+            }
             store_loc(asm, loc_of(*dst), RAX, slot_disp);
         }
         SsaInst::Force { dst, src } => {
@@ -6507,13 +6594,27 @@ where
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, RAX);
             let non_null = asm.new_label();
+            let has_step = asm.new_label();
+            let ret_neg1 = asm.new_label();
             let done = asm.new_label();
             asm.test_rr(rc, rc);
             asm.jcc_label(Cc::Ne, non_null);
+            asm.bind(ret_neg1);
             asm.mov_ri64(rd, -1);
             asm.jmp_label(done);
             asm.bind(non_null);
-            asm.load_m32s_to_64(rd, rc, 20);
+            asm.load_m64(R8, rc, 24); // step_adapter_ptr
+            asm.test_rr(R8, R8);
+            asm.jcc_label(Cc::E, ret_neg1);
+            asm.load_m32z_to_64(R8, rc, 12); // arity | (is_tramp_k << 31)
+            asm.mov_ri64(R9, 0x8000_0000);
+            asm.and_rr(R8, R9);
+            asm.test_rr(R8, R8);
+            asm.jcc_label(Cc::Ne, has_step);
+            asm.mov_ri64(rd, 0);
+            asm.jmp_label(done);
+            asm.bind(has_step);
+            asm.mov_ri64(rd, 0x4000_0000);
             asm.bind(done);
             store_loc(asm, dl, rd, slot_disp);
         }

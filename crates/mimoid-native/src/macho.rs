@@ -158,7 +158,7 @@ pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
                 let (sym_name, addend) = match &r.target {
                     RelocTarget::Rodata(off) => ("L__mimoid_rodata", *off as u64),
                     RelocTarget::Data(off) => ("L__mimoid_data", *off as u64),
-                    RelocTarget::Func(_) => continue,
+                    RelocTarget::Func(name) => (name.as_str(), 0u64),
                 };
                 if let Some(&sym_idx) = nsym_index.get(sym_name) {
                     // Addend embedded via ARM64_RELOC_ADDEND (type=10) if nonzero, followed by PAGE21 + PAGEOFF12.

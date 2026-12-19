@@ -661,7 +661,12 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                 let (sec_sym, addend) = match &r.target {
                     RelocTarget::Rodata(off) => (2u64, *off as i64),
                     RelocTarget::Data(off) => (3u64, *off as i64),
-                    RelocTarget::Func(_) => continue,
+                    RelocTarget::Func(name) => {
+                        let Some(&sidx) = sym_idx_map.get(name) else {
+                            continue;
+                        };
+                        (u64::from(sidx), 0i64)
+                    }
                 };
                 relas.push((
                     r.offset as u64,
@@ -697,7 +702,12 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
                 let (sec_sym, addend) = match &r.target {
                     RelocTarget::Rodata(off) => (2u64, *off as i64 - 4),
                     RelocTarget::Data(off) => (3u64, *off as i64 - 4),
-                    RelocTarget::Func(_) => continue,
+                    RelocTarget::Func(name) => {
+                        let Some(&sidx) = sym_idx_map.get(name) else {
+                            continue;
+                        };
+                        (u64::from(sidx), -4i64)
+                    }
                 };
                 relas.push((
                     r.offset as u64,
