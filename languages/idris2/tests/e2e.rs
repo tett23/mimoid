@@ -1303,16 +1303,23 @@ fromJust (Just x) ItIsJust = x
 
 #[test]
 fn adr0116_i6_a2_idris2_stdlib_150_files_compile() {
-    let idris2_libs =
-        std::path::Path::new("/Users/tett23/repositories/src/github.com/idris-lang/Idris2/libs");
+    let idris2_libs = std::env::var_os("IDRIS2_LIBS_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::PathBuf::from(
+                "/Users/tett23/repositories/src/github.com/idris-lang/Idris2/libs",
+            )
+        });
+    if !idris2_libs.join("prelude").exists() || !idris2_libs.join("base").exists() {
+        eprintln!(
+            "skipping adr0116_i6_a2_idris2_stdlib_150_files_compile: missing Idris2 stdlib dir {} (set IDRIS2_LIBS_DIR)",
+            idris2_libs.display()
+        );
+        return;
+    }
     let mut files = Vec::new();
     for sub in ["prelude", "base"] {
         let root = idris2_libs.join(sub);
-        assert!(
-            root.exists(),
-            "missing Idris2 stdlib dir: {}",
-            root.display()
-        );
         let mut stack = vec![root];
         while let Some(dir) = stack.pop() {
             for entry in std::fs::read_dir(&dir).expect("read_dir") {
