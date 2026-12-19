@@ -6,10 +6,46 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
+fn shell_command(script: &str) -> Command {
+    let mut cmd = if cfg!(windows) {
+        if Command::new("sh")
+            .arg("-c")
+            .arg("true")
+            .output()
+            .is_ok_and(|o| o.status.success())
+        {
+            Command::new("sh")
+        } else {
+            let candidates = [
+                r"C:\Program Files\Git\bin\sh.exe",
+                r"C:\Program Files\Git\usr\bin\sh.exe",
+            ];
+            let sh = candidates
+                .into_iter()
+                .find(|p| std::path::Path::new(p).is_file())
+                .unwrap_or("sh");
+            Command::new(sh)
+        }
+    } else {
+        Command::new("sh")
+    };
+    cmd.arg(script);
+    cmd
+}
+
+fn env_path(path: &std::path::Path) -> String {
+    let s = path.to_string_lossy();
+    if cfg!(windows) {
+        s.replace('\\', "/")
+    } else {
+        s.into_owned()
+    }
+}
+
 #[test]
 fn adr0113_i1_i2_skipped_tests_count_reports_zero_and_detects_ignore() {
     let root = repo_root();
-    let out = Command::new(root.join("bin/skipped-tests-count"))
+    let out = shell_command("bin/skipped-tests-count")
         .current_dir(&root)
         .output()
         .expect("run bin/skipped-tests-count");
@@ -30,7 +66,7 @@ fn adr0113_i1_i2_skipped_tests_count_reports_zero_and_detects_ignore() {
     let attr = format!("#[{}]", "ignore");
     fs::write(&probe_file, format!("#[test]\n{attr}\nfn probe() {{}}\n")).expect("write probe");
 
-    let out2 = Command::new(root.join("bin/skipped-tests-count"))
+    let out2 = shell_command("bin/skipped-tests-count")
         .current_dir(&root)
         .output()
         .expect("run bin/skipped-tests-count with probe");
@@ -72,10 +108,10 @@ fn adr0113_i3_check_ci_budget_handles_multiple_rows() {
     }
 
     let gh_out = tmp.join("gh_out.txt");
-    let res_ok = Command::new(tmp.join("bin/check-ci-budget"))
+    let res_ok = shell_command("bin/check-ci-budget")
         .current_dir(&tmp)
-        .env("RUNNER_TEMP", &tmp)
-        .env("GITHUB_OUTPUT", &gh_out)
+        .env("RUNNER_TEMP", env_path(&tmp))
+        .env("GITHUB_OUTPUT", env_path(&gh_out))
         .output()
         .expect("run check-ci-budget ok");
     assert!(
@@ -92,9 +128,9 @@ fn adr0113_i3_check_ci_budget_handles_multiple_rows() {
     )
     .expect("write mock budget-check fail");
 
-    let res_fail = Command::new(tmp.join("bin/check-ci-budget"))
+    let res_fail = shell_command("bin/check-ci-budget")
         .current_dir(&tmp)
-        .env("RUNNER_TEMP", &tmp)
+        .env("RUNNER_TEMP", env_path(&tmp))
         .output()
         .expect("run check-ci-budget fail");
     let _ = fs::remove_dir_all(&tmp);

@@ -1,11 +1,13 @@
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid::HostDispatchMode;
 use mimoid::frontend_ir::{
     FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendHostEffect, FrontendValType,
     MCORE_IR_SCHEMA_VERSION, PrimOp,
 };
 use mimoid::mcore::Purity;
 use mimoid::{
-    CompileOptions, EmitKind, HostDispatchMode, MeteringMode, ResourceLimits, TargetTriple,
-    TrapMode, compile_frontend_core,
+    CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
+    compile_frontend_core,
 };
 use std::collections::BTreeSet;
 use std::fs;
@@ -127,6 +129,7 @@ fn wasm_opts(enable_simd: bool) -> CompileOptions {
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn arm64_opts(enable_simd: bool) -> CompileOptions {
     CompileOptions {
         target: TargetTriple::Aarch64AppleDarwin,
