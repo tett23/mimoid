@@ -807,6 +807,78 @@ instance (Ord a, Ord b, Ord c) => Ord (a, b, c) where
 instance (Show a, Show b, Show c) => Show (a, b, c) where
   showsPrec _ (a, b, c) s = '(' : shows a (',' : shows b (',' : shows c (')' : s)))
 
+instance (Eq a1, Eq a2, Eq a3, Eq a4) => Eq (a1, a2, a3, a4) where
+  (a1, a2, a3, a4) == (b1, b2, b3, b4) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4) => Ord (a1, a2, a3, a4) where
+  compare (a1, a2, a3, a4) (b1, b2, b3, b4) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> compare a4 b4; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5) => Eq (a1, a2, a3, a4, a5) where
+  (a1, a2, a3, a4, a5) == (b1, b2, b3, b4, b5) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5) => Ord (a1, a2, a3, a4, a5) where
+  compare (a1, a2, a3, a4, a5) (b1, b2, b3, b4, b5) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> compare a5 b5; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6) => Eq (a1, a2, a3, a4, a5, a6) where
+  (a1, a2, a3, a4, a5, a6) == (b1, b2, b3, b4, b5, b6) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6) => Ord (a1, a2, a3, a4, a5, a6) where
+  compare (a1, a2, a3, a4, a5, a6) (b1, b2, b3, b4, b5, b6) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> compare a6 b6; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7) => Eq (a1, a2, a3, a4, a5, a6, a7) where
+  (a1, a2, a3, a4, a5, a6, a7) == (b1, b2, b3, b4, b5, b6, b7) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7) => Ord (a1, a2, a3, a4, a5, a6, a7) where
+  compare (a1, a2, a3, a4, a5, a6, a7) (b1, b2, b3, b4, b5, b6, b7) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> compare a7 b7; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8) => Eq (a1, a2, a3, a4, a5, a6, a7, a8) where
+  (a1, a2, a3, a4, a5, a6, a7, a8) == (b1, b2, b3, b4, b5, b6, b7, b8) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8) => Ord (a1, a2, a3, a4, a5, a6, a7, a8) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8) (b1, b2, b3, b4, b5, b6, b7, b8) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> compare a8 b8; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9) == (b1, b2, b3, b4, b5, b6, b7, b8, b9) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9) (b1, b2, b3, b4, b5, b6, b7, b8, b9) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> compare a9 b9; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> compare a10 b10; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> compare a11 b11; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> compare a12 b12; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> compare a13 b13; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13, Eq a14) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13 && a14 == b14
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13, Ord a14) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> case compare a13 b13 of { EQ -> compare a14 b14; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
+instance (Eq a1, Eq a2, Eq a3, Eq a4, Eq a5, Eq a6, Eq a7, Eq a8, Eq a9, Eq a10, Eq a11, Eq a12, Eq a13, Eq a14, Eq a15) => Eq (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) == (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = a1 == b1 && a2 == b2 && a3 == b3 && a4 == b4 && a5 == b5 && a6 == b6 && a7 == b7 && a8 == b8 && a9 == b9 && a10 == b10 && a11 == b11 && a12 == b12 && a13 == b13 && a14 == b14 && a15 == b15
+
+instance (Ord a1, Ord a2, Ord a3, Ord a4, Ord a5, Ord a6, Ord a7, Ord a8, Ord a9, Ord a10, Ord a11, Ord a12, Ord a13, Ord a14, Ord a15) => Ord (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) where
+  compare (a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11, a12, a13, a14, a15) (b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11, b12, b13, b14, b15) = case compare a1 b1 of { EQ -> case compare a2 b2 of { EQ -> case compare a3 b3 of { EQ -> case compare a4 b4 of { EQ -> case compare a5 b5 of { EQ -> case compare a6 b6 of { EQ -> case compare a7 b7 of { EQ -> case compare a8 b8 of { EQ -> case compare a9 b9 of { EQ -> case compare a10 b10 of { EQ -> case compare a11 b11 of { EQ -> case compare a12 b12 of { EQ -> case compare a13 b13 of { EQ -> case compare a14 b14 of { EQ -> compare a15 b15; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }; r -> r }
+
 -- IO -----------------------------------------------------------------------------------
 
 instance Functor IO where

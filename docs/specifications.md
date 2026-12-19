@@ -275,6 +275,8 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 修飾した名前と演算子は、`import` が持ち込んだ修飾（モジュールの名前と `as` の名前）を外した名前に解決する。構築子とレコードのフィールドは、修飾を外した名前で探す。変数と演算子は、修飾が標準のライブラリのモジュールのものなら修飾を外した名前で組み込みの照合を探し、利用者のモジュールのものなら修飾を外した名前の公開の関数を呼ぶ。標準のライブラリの修飾で組み込みの照合に無い名前は、上に書いたとおり `unknown function` のエラーになる。また、下ろしが修飾した名前で照合する `Data.Map`、`Data.Map.Strict`、`Data.Set` の修飾は外さない。
 - レコードの構築は、フィールドを宣言の順に並べた構築子の適用になる。指定しなかったフィールドがあると、構築子の引数は構築の前に評価されるので、構築のときに `ErrorCall` を投げる。更新は、指定したフィールドを全て持つ構築子ごとに値を分解し、そのフィールドだけを差し替えて組み直す。パターンは、指定したフィールドの位置にそのパターンを、他の位置に `_` を置いた構築子のパターンになる。レコードの構文で宣言しなかった構築子には、`C {}` だけを使える。
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
+- `Prelude` は 2 要素から 15 要素までのタプルに対する `Eq` と短絡辞書順比較の `Ord` インスタンスを定義し、下ろしの `register_ctors` は `_Tuple2` から `_Tuple15` までを事前登録する（`_Tuple2` から `_Tuple4` の固定タグ `105`、`106`、`107` は不変、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
+- Haskell の文字リテラルと文字列リテラルは、Haskell 2010 第 2.6 節の全 34 種の ASCII 制御名エスケープ（大文字のみ、最長一致）を復号し、未定義または小文字の制御名はエラーとして拒否する（`CharTok` は `( 'DC' [1-4] / [A-Z]+ )` を受理する、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
 同じ版の peg-runtime の `src` の全てのモジュール（ファイルと標準出力に書く `hPutCbor` を除く）と、Emet の文法から作るモジュールを入力にした `mimoid-hs --emit mcor` が 0 で終わるか（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md) の A2）は、`sh scripts/check-peg-runtime-mcor.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
