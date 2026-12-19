@@ -1,6 +1,6 @@
 # ADR 0144: ホスト呼び出しと代数的エフェクトの分離およびエフェクト解析の BitSet 化
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
