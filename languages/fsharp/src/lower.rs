@@ -289,6 +289,7 @@ fn collect_expr_refs(e: &FrontendExpr, out: &mut Vec<String>) {
             | FrontendExpr::Prim { args, .. }
             | FrontendExpr::MakeCon { fields: args, .. }
             | FrontendExpr::BuiltinCall { args, .. }
+            | FrontendExpr::HostCall { args, .. }
             | FrontendExpr::Perform { args, .. } => stack.extend(args.iter()),
             FrontendExpr::App { func, args, .. }
             | FrontendExpr::Closure {

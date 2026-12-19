@@ -516,6 +516,43 @@ impl BitSet {
         changed
     }
 
+    /// Clears every bit in `self` that is set in `other`, returning `true` if any bit changed.
+    pub fn difference_with(&mut self, other: &Self) -> bool {
+        let common = self.words.len().min(other.words.len());
+        let mut changed = false;
+        for i in 0..common {
+            let old = self.words[i];
+            let next = old & !other.words[i];
+            if next != old {
+                self.words[i] = next;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Returns `true` if every bit set in `self` is also set in `other`.
+    #[must_use]
+    pub fn is_subset(&self, other: &Self) -> bool {
+        for (i, &w) in self.words.iter().enumerate() {
+            if w == 0 {
+                continue;
+            }
+            let ow = other.words.get(i).copied().unwrap_or(0);
+            if (w & !ow) != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Returns `true` if `self` and `other` share no set bits.
+    #[must_use]
+    pub fn is_disjoint(&self, other: &Self) -> bool {
+        let common = self.words.len().min(other.words.len());
+        (0..common).all(|i| (self.words[i] & other.words[i]) == 0)
+    }
+
     /// Returns `true` if no bits are set.
     #[inline]
     #[must_use]
