@@ -4,6 +4,17 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+    inputs:
+      libpeghs_rev:
+        description: Optional tett23/peg-hs commit SHA to warm cache for
+        required: false
+        default: ''
+        type: string
+      only_cache:
+        description: Run only warm-libpeghs-cache job
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -24,12 +35,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Resolve libpeghs cache version
+        id: ver
+        shell: bash
+        env:
+          INPUT_REV: ${{ inputs.libpeghs_rev }}
+        run: |
+          if [ -n "$INPUT_REV" ]; then
+            rev="$INPUT_REV"
+            ver="${INPUT_REV:0:7}"
+          else
+            rev=$(grep -E '^PEG_HS_REV=' scripts/fetch-libpeghs.sh | cut -d'"' -f2)
+            ver=$(grep -E '^VERSION=' scripts/fetch-libpeghs.sh | cut -d'"' -f2)
+          fi
+          echo "rev=$rev" >> "$GITHUB_OUTPUT"
+          echo "ver=$ver" >> "$GITHUB_OUTPUT"
       - name: Cache libpeghs
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/4ced2f0
-          key: ${{ runner.os }}-libpeghs-4ced2f0
+          path: languages/.libpeghs/${{ steps.ver.outputs.ver }}
+          key: ${{ runner.os }}-libpeghs-${{ steps.ver.outputs.ver }}
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -44,11 +70,27 @@ jobs:
           sudo apt-get install -y libgmp-dev libffi-dev patchelf
       - name: Fetch libpeghs
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: sh scripts/fetch-libpeghs.sh
+          INPUT_REV: ${{ inputs.libpeghs_rev }}
+          TARGET_VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          if [ -n "$INPUT_REV" ]; then
+            work=$(mktemp -d)
+            git init -q "$work/peg-hs"
+            git -C "$work/peg-hs" fetch --depth 1 https://github.com/tett23/peg-hs.git "$INPUT_REV"
+            git -C "$work/peg-hs" checkout -q FETCH_HEAD
+            PEG_HS_SRC="$work/peg-hs" PEG_HS_ALLOW_UNPINNED=1 \
+              LIBPEGHS_CACHE_DIR="$PWD/languages/.libpeghs/$TARGET_VER" \
+              sh scripts/fetch-libpeghs.sh
+            rm -rf "$work"
+          else
+            sh scripts/fetch-libpeghs.sh
+          fi
 
   windows-nightly:
+    if: ${{ !inputs.only_cache }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -67,6 +109,7 @@ jobs:
         run: cargo +stable test --locked --test windows_target_adr0122 adr0122_a4_windows_native_execution_smoke -- --nocapture
 
   peg-hs-head:
+    if: ${{ !inputs.only_cache }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -109,6 +152,7 @@ jobs:
         run: cabal run peg-hs -- lint "${{ github.workspace }}/grammar/Emet.hpeg"
 
   popular-libs-nightly:
+    if: ${{ !inputs.only_cache }}
     strategy:
       fail-fast: false
       matrix:
