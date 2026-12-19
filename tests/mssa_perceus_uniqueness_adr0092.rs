@@ -84,7 +84,7 @@ fn run_native_c_harness(obj_bytes: &[u8], c_main: &str, tag: &str) -> String {
     assert!(
         run_out.status.success(),
         "native failed ({tag}): status={:?}, stderr={}",
-        run_out.status.code(),
+        run_out.status,
         String::from_utf8_lossy(&run_out.stderr)
     );
     String::from_utf8_lossy(&run_out.stdout).into_owned()
