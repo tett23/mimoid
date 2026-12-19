@@ -1,6 +1,6 @@
 # ADR 0141: tett23/peg-hs HEAD (4ced2f0) への更新
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
