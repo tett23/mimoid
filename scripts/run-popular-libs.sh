@@ -11,6 +11,7 @@ Compile popular library source files with mimoid-<lang> --emit mcor and summariz
   --all                 Alias for --mode full
   --seed <SEED>         Deterministic sampling seed (or set MIMOID_LIB_SEED)
   --timeout <sec>       Per-file timeout in seconds (default: 10)
+  --max-seconds <sec>   Optional total wall-time budget in seconds (0 = unlimited)
   --summary <path>      Write summary counts to file
   --dry-run             Print selected repos without compiling
   --strict              Exit non-zero if any file fails
@@ -29,6 +30,7 @@ lang=""
 mode="sample"
 seed=${MIMOID_LIB_SEED:-}
 timeout_sec=10
+max_seconds=0
 summary_file=""
 dry_run=0
 strict=0
@@ -57,6 +59,10 @@ while [ "$#" -gt 0 ]; do
     --timeout)
       shift
       timeout_sec=${1-}
+      ;;
+    --max-seconds)
+      shift
+      max_seconds=${1-}
       ;;
     --summary)
       shift
@@ -90,6 +96,13 @@ esac
 case "$timeout_sec" in
   ''|*[!0-9]*)
     echo "error: --timeout must be a positive integer" >&2
+    exit 2
+    ;;
+esac
+
+case "$max_seconds" in
+  ''|*[!0-9]*)
+    echo "error: --max-seconds must be a non-negative integer" >&2
     exit 2
     ;;
 esac
@@ -183,10 +196,15 @@ repos_count=0
 total=0
 ok=0
 fail=0
+truncated=0
 
 printf '%s\n' "$selected" > "$work/selected"
 while IFS="$tab" read -r repo commit; do
   [ -z "$repo" ] && continue
+  if [ "$max_seconds" -gt 0 ] && [ $(( $(date +%s) - start_ts )) -ge "$max_seconds" ]; then
+    truncated=1
+    break
+  fi
   repos_count=$((repos_count + 1))
   dir_name=$(printf '%s' "$repo" | sed 's|/|__|g')
   lib_dir="$repo_root/languages/$lang/.popular-libs/$dir_name"
@@ -198,6 +216,10 @@ while IFS="$tab" read -r repo commit; do
   list_lib_sources "$lib_dir" "$repo" > "$work/files"
   while IFS= read -r rel_path || [ -n "$rel_path" ]; do
     [ -z "$rel_path" ] && continue
+    if [ "$max_seconds" -gt 0 ] && [ $(( $(date +%s) - start_ts )) -ge "$max_seconds" ]; then
+      truncated=1
+      break
+    fi
     total=$((total + 1))
     out_mcor="$work/out.mcor"
     rm -f "$out_mcor"
@@ -208,6 +230,7 @@ while IFS="$tab" read -r repo commit; do
     fi
     rm -f "$out_mcor"
   done < "$work/files"
+  [ "$truncated" -eq 0 ] || break
 done < "$work/selected"
 
 end_ts=$(date +%s)
@@ -220,6 +243,7 @@ repos=$repos_count
 total=$total
 ok=$ok
 fail=$fail
+truncated=$truncated
 elapsed_seconds=$elapsed_seconds
 EOF
 )

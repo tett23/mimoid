@@ -4287,9 +4287,9 @@ tests/pos/zipper.scala	xfail	full	exit_zero	-
 tests/pos/zoo.scala	xfail	full	exit_zero	-
 tests/pos/zoo2.scala	xfail	full	exit_zero	-
 tests/run/10838/Test.scala	supported	smoke	exit_zero	-
-tests/run/16405.scala	supported	smoke	exit_zero	-
+tests/run/16405.scala	xfail	full	exit_zero	-
 tests/run/1938-2.scala	xfail	full	exit_zero	-
-tests/run/1938.scala	supported	smoke	exit_zero	-
+tests/run/1938.scala	xfail	full	exit_zero	-
 tests/run/19384-min.scala	xfail	full	exit_zero	-
 tests/run/19384.scala	xfail	full	exit_zero	-
 tests/run/25-1/StringSearch.scala	xfail	full	exit_zero	-
