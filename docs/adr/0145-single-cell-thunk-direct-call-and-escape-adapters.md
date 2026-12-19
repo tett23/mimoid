@@ -1,6 +1,6 @@
 # ADR 0145: 単一セルサンク、直接関数呼び出し、エスケープ限定アダプタ、およびプロファイラ帰属修正
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
