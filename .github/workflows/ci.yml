@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      formal: ${{ steps.decide.outputs.formal }}
       languages: ${{ steps.decide.outputs.languages }}
       has_languages: ${{ steps.decide.outputs.has_languages }}
       elapsed_seconds: ${{ steps.budget.outputs.elapsed_seconds }}
@@ -38,6 +39,9 @@ jobs:
           sh scripts/test-ci-budget.sh
           sh scripts/test-official-tests.sh
           sh scripts/test-popular-libs.sh
+          sh scripts/test-release-assets.sh
+          sh scripts/test-lang-libs.sh
+          sh scripts/test-adr0151.sh
       - name: Determine whether Rust build and tests are needed
         id: decide
         shell: bash
@@ -48,6 +52,7 @@ jobs:
         run: |
           if [[ ! -f Cargo.toml ]]; then
             echo 'build=false' >> "$GITHUB_OUTPUT"
+            echo 'formal=false' >> "$GITHUB_OUTPUT"
             echo 'languages=[]' >> "$GITHUB_OUTPUT"
             echo 'has_languages=false' >> "$GITHUB_OUTPUT"
             exit 0
@@ -56,9 +61,11 @@ jobs:
           if paths=$(sh scripts/ci/changed-paths.sh "$EVENT_NAME" "$BASE_SHA" "$HEAD_SHA"); then
             printf '%s\n' "$paths"
             build=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh)
+            formal=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --formal)
             languages=$(printf '%s\n' "$paths" | sh scripts/ci/needs-build.sh --languages)
           else
             build=true
+            formal=true
             languages='["common","haskell","scala3","ocaml","fsharp","koka","idris2","emet"]'
           fi
           if [[ "$languages" == "[]" ]]; then
@@ -66,9 +73,10 @@ jobs:
           else
             has_languages=true
           fi
-          echo "build=$build languages=$languages has_languages=$has_languages"
+          echo "build=$build formal=$formal languages=$languages has_languages=$has_languages"
           {
             echo "build=$build"
+            echo "formal=$formal"
             echo "languages=$languages"
             echo "has_languages=$has_languages"
           } >> "$GITHUB_OUTPUT"
@@ -78,13 +86,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
-          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
       - name: Check CI budget
         id: budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-changes
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
 
   rust:
     needs: changes
@@ -141,13 +156,37 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
-          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         shell: bash
         run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-rust-${{ matrix.os }}
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
+
+  formal:
+    needs: changes
+    if: needs.changes.outputs.formal == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install elan and pinned Lean toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+      - name: Verify Lean 4 proofs and zero sorry/admit/sorryAx
+        run: sh scripts/ci/check-formal.sh
 
   languages:
     needs: changes
@@ -320,13 +359,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
-          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         shell: bash
         run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-languages-${{ matrix.os }}-${{ matrix.lang }}
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
 
   haskell-e2e:
     needs: changes
@@ -405,13 +451,20 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
-          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         shell: bash
         run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-haskell-e2e-${{ matrix.os }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
 
   koka-e2e:
     needs: changes
@@ -464,16 +517,23 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: tett23/dotfiles
-          ref: de920769ddbc414c2c3ac4abf00e0370ab1d1356
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
           path: .dotfiles
           persist-credentials: false
       - name: Check CI budget
         if: ${{ !cancelled() && steps.budget_tool.outcome == 'success' }}
         shell: bash
         run: sh bin/check-ci-budget
+      - name: Upload CI budget results
+        if: ${{ always() && !cancelled() && steps.budget_tool.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-koka-e2e-${{ matrix.os }}-${{ matrix.target }}
+          path: ${{ runner.temp }}/mimoid-budget-results
+          if-no-files-found: ignore
 
   ci:
-    needs: [changes, rust, languages, haskell-e2e, koka-e2e]
+    needs: [changes, rust, formal, languages, haskell-e2e, koka-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -483,6 +543,6 @@ jobs:
           persist-credentials: false
       - name: Verify required job outcomes
         env:
-          GATE_NAMES: changes rust languages haskell-e2e koka-e2e
+          GATE_NAMES: changes rust formal languages haskell-e2e koka-e2e
           NEEDS: ${{ toJSON(needs) }}
         run: printf '%s\n' "$NEEDS" | sh scripts/ci/gate.sh

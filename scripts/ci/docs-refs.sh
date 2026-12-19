@@ -17,8 +17,8 @@ trap 'rm -rf "$WORK"' EXIT
   [ ! -d "$ROOT/scripts" ] || find "$ROOT/scripts" -type f -name '*.sh'
 } | LC_ALL=C sort | while IFS= read -r f; do
   case "$f" in
-    */scripts/ci/test.sh | */scripts/ci/docs-refs.sh | */scripts/ci/needs-build.sh) continue ;;
-    */scripts/ci-docs-only.sh | */scripts/test-ci-docs-only.sh | */scripts/test-ci-budget.sh) continue ;;
+    */scripts/ci/test.sh | */scripts/ci/docs-refs.sh | */scripts/ci/needs-build.sh | */scripts/ci/check-adr-tests.sh) continue ;;
+    */scripts/ci-docs-only.sh | */scripts/test-ci-docs-only.sh | */scripts/test-ci-budget.sh | */scripts/test-adr0151.sh) continue ;;
     */tests/zero_skipped_tests_budget_adr0113.rs) continue ;;
   esac
   printf '%s\n' "$f"

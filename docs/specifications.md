@@ -130,7 +130,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 ## マルチスレッド並行ランタイム（[src/runtime.rs](../src/runtime.rs)）
 
-`CompileOptions::concurrency: ConcurrencyMode`（既定 `SingleThread`、`MultiThread` で有効化）により、単一スレッドの非原子高速経路とマルチスレッド向けの原子ランタイムを切り替える（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)）。
+`CompileOptions::concurrency: ConcurrencyMode`（既定 `SingleThread`、`MultiThread` で有効化）により、単一スレッドの非原子高速経路とマルチスレッド向けの原子ランタイムを切り替える（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)、`accepted-pending` として先行実装済み）。
 `SingleThread` 既定設定、ならびに `MultiThread` モードにおいて [ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md) の解析で `is_local == true` または `guaranteed_unique == true` と確定した経路では原子 RMW 命令を発行しない。
 
 一方、`MultiThread` モードにおける一般ヒープセルの `Dup`、`Drop`、および `DropReuse` は、Wasm では `i32.atomic.rmw.cmpxchg`、AArch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg` による CAS ループで参照カウントを更新し、減算前に `rc == 1` を観測した唯一のスレッドのみが解放を実行する。
@@ -138,7 +138,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 遅延サンクは状態 `THUNK_STATE_UNFORCED`（`0`）、`THUNK_STATE_EVALUATING`（`1`、`THUNK_STATE_BLACKHOLE` と同値）、および `THUNK_STATE_EVALUATED`（`2`）と評価者スレッド識別子で管理し、CAS で評価権を獲得した単一スレッドのみが評価して結果を公開し、別スレッドは完了を待機（Wasm は `memory.atomic.wait32` と `memory.atomic.notify`、ネイティブは `yield` または `pause`）、同一スレッドの自己再入のみ `ERR_CYCLIC_THUNK` とする。
 
 また、Wasm の `MultiThread` モードではメモリ定義およびインポートを共有メモリ形式（フラグ `0x03` と `min_pages` および `max_pages`、インポート版は `emit_wasm_with_shared_memory_import`）へ切り替え、共有原子バンプポインタとスピンロック保護付きフリーリストを使用する。
-ホスト側の並列タスク実行基盤としては、`Cargo.toml` の `[dependencies]` を空のまま維持した [src/runtime.rs](../src/runtime.rs) の固定長 Chase-Lev 型 `WorkStealingDeque` と `WorkStealingPool` を提供する（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)）。
+ホスト側の並列タスク実行基盤としては、`Cargo.toml` の `[dependencies]` を空のまま維持した [src/runtime.rs](../src/runtime.rs) の固定長 Chase-Lev 型 `WorkStealingDeque` と `WorkStealingPool` を提供する（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)、`accepted-pending`）。
 
 ## CLI とスタンドアロンコンパイラ生成（`scripts/build-compiler.sh`）
 
@@ -207,7 +207,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 
 標準のライブラリは、`Prelude` のほかに次のモジュールを持ち、peg-runtime と既存のプログラムが使う名前を公開する（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 `Prelude` の `foldMap` と `mconcat` はリストだけに定義し、`Foldable` のクラスは持たない。
-`Prelude` は `foldr`・`foldl`・`foldl'` とともに遅延定義の `scanl`・`scanl1`・`scanr`・`scanr1` を提供する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)）。
+`Prelude` は `foldr`・`foldl`・`foldl'` とともに遅延定義の `scanl`・`scanl1`・`scanr`・`scanr1` を提供する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。
 
 | モジュール | 作り |
 | --- | --- |
@@ -218,16 +218,16 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
+| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。 |
+| `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。 |
+| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
 また、`peg-hs` 向けの純粋標準ライブラリシンボル計 47 エントリを備える（[ADR 0139](adr/0139-peg-hs-pure-stdlib-symbols.md)）。`Data.Text` は 26 関数（`all`、`any`、`breakOn`、`breakOnEnd`、`cons`、`count`、`drop`、`dropEnd`、`dropWhile`、`dropWhileEnd`、`filter`、`foldr`、`head`、`lines`、`span`、`split`、`splitAt`、`stripEnd`、`stripPrefix`、`stripStart`、`stripSuffix`、`take`、`takeWhile`、`takeWhileEnd`、`unwords`、`words`）を公開する。スライス操作は UTF-8 文字境界を保ち、`head` の空入力と `breakOn`・`breakOnEnd`・`count` の空検索語は実行時エラーで停止する。`Data.Map.Strict` は `Data.Map.Internal` の 8 関数（`elems`、`fromList`、`keys`、`map`、`member`、`null`、`toAscList`、`toList`）を再エクスポートし、新規 5 関数（`filter`、`fromListWith`、`fromSet`、`keysSet`、`mapWithKey`）を公開する。`Data.Map.Internal` の `map`・`mapWithKey`・`fromListWith`・`fromSet` は値を `prim'seq` で正格化し、`fromListWith` は `f new old` の順で結合する。加えて、`Data.Set` は `disjoint`、`Data.Char` は `isAsciiUpper`、`Data.List` は `inits` と `mapAccumL`、`Data.ByteString` は純粋 4 関数（`breakSubstring`、`isPrefixOf`、`null`、`splitAt`）を公開する。
 また、`mimoid-hs` は埋め込み `BASE_LIBRARY` 内のモジュールとその推移的インポートを `is_lib: true` でコンパイルする `compile_base_library_module_with_parser_and_options` を公開する一方、ユーザーソース向け API は引き続き `is_lib: false` と `prim'*` 予約保護を維持する（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
-| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。 |
-| `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
-| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。 |
-| `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
 
 下ろしは推論の結果に従う（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 型クラスは辞書で渡す。
@@ -237,7 +237,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `do` は、そのブロックの型の `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
 `do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
 文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
-同じく `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)）。無効時は従来どおり `[Char]` として型付けする。
+同じく `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
 引数の無い最上位の定義は共有せず、参照するたびに評価する。
@@ -445,9 +445,9 @@ CLI は、UTF-8 として正しくないソースを Latin-1 として読み、�
 OCaml のフロントエンドは、Latin-1 として読んだファイルの文字と文字列のリテラルを元のバイトに戻し、`print_char` は 1 バイトを書く。
 ほかの言語は、リテラルを読み替えた後の文字のまま扱う。
 
-F#、Idris 2、Koka、Scala 3 の文法は、ライブラリの検査で構文解析を通らなかった次の構文を読む（[ADR 0060](adr/0060-grammar-gaps-found-by-the-library-trial.md)）。
+F#、Idris 2、Koka、Scala 3、および Haskell の文法は、ライブラリの検査で構文解析を通らなかった次の構文を読む（[ADR 0060](adr/0060-grammar-gaps-found-by-the-library-trial.md)、`accepted-pending` として先行実装済み）。
 足した構文は、同じ意味の今ある構文と同じに下ろし、足した構文を使わないソースの構文木は変わらない。
-同じ ADR の Haskell の再エクスポート（`module M (module N)`）は、まだ読まない。
+Haskell の再エクスポート（`module M (module N)`）も実装済みであり、`languages/haskell/tests/e2e.rs` の `adr0060_i1_haskell_module_reexport_parses`、`adr0060_i1_i2_haskell_module_reexport_runs`、および `adr0060_i2_haskell_module_reexport_alias_types_and_lib_symbols` で検証する。
 
 - F#: `else` の次の行の `if` の後に同じ字下げの文が続くときは、その `if` を `else` の本体のブロックの最初の文として読む。文が続かないときは、今までどおり `elif` の枝として読む。
 - F#: 能動パターンの名前は、括弧と `|` のあいだに空白を置いてよい（`let ( |A|B| ) n = ...`、シグネチャの `val ( |A|B| ) : ...`）。
@@ -503,10 +503,11 @@ Scala 3 のフロントエンドは、`languages/scala3/lib/` に埋め込んだ
 
 ## リリース用コンパイラの配布
 
-GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を、`x86_64-pc-windows-msvc` 向けに `.zip` を配布する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。
-各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
-各アーカイブはタグが指すコミットからビルドし、展開後に 7 言語のコンパイルで検証する。
-公開前に両ホストのアーカイブと `SHA256SUMS` をリリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)）。
+GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向けに `mimoid-<tag>-<host>.tar.gz` を、`x86_64-pc-windows-msvc` 向けに `mimoid-<tag>-x86_64-pc-windows-msvc.zip` を配布する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
+macOS と Linux の各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
+Windows の `.zip` アーカイブには、上流 `peg-hs` / `libpeghs` が Windows を支援するまでの移行措置として、`bin/mimoid.exe`、`bin/mimoid.wasm`、`LICENSE`、`BUILD-COMMIT`、および `RUN-REQUIREMENTS.md` を含める（`emet-parse.exe`・`emetc`・6 言語フロントエンドは未同梱、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md) の `Status` 参照）。
+各アーカイブはタグが指すコミットからビルドし、macOS と Linux は展開後に 7 言語のコンパイルで検証する。
+公開前に全 3 ホストのアーカイブと `SHA256SUMS`（3 行）を `scripts/stage-compiler-release.sh` および `scripts/attach-compiler-release.sh` で検証し、リリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
 ## 回帰ベンチマーク基盤と静的命令計量
 
@@ -515,9 +516,24 @@ GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向�
 静的機械語とコンパイル内訳の計測では、[src/native/mod.rs](../src/native/mod.rs) 公開の `measure_aarch64_text_metrics` で AArch64 機械語セクションの総命令数、ロードおよびストア命令数、および分岐命令数を決定的に集計でき、`mimoid compile` に `--profile` または `--profile-json` を渡せばパス別時間と成果物サイズの内訳を本体だけで計測できる（[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
 初期ベースライン記録およびその後の計測スナップショットは `docs/benchmarks/` に保存する。
 
+## 形式検証（Lean 4 と TLA+）
+
+`formal/` 配下の Lean 4 証明（停止性 4 モジュールおよびマルチスレッド安全性 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)）。
+また、並行プロトコル `formal/MultithreadedRcAndThunk.tla`（`formal/MultithreadedRcAndThunk.cfg`）の TLC 2.19 モデル検査結果も [lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md) に記録済みである。
+`scripts/ci/check-formal.sh` は全 5 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
+
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
 
-CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、および [ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md) に基づき、`.github/workflows/docs.yml`（`adr` ジョブによる adr-guard v0.14.0 の検査。[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)）と `.github/workflows/ci.yml`（`changes`、`rust`、`languages` の各ジョブと `ci` ゲート）の 2 ワークフローで構成する。
+CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/0005-golem-style-docs-ci-skip.md)、[ADR 0025](adr/0025-per-language-independent-ci-filtering.md)、[ADR 0026](adr/0026-independent-coverage-fuzzing-and-input-hardening.md)、および [ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md) に基づき、`.github/workflows/` の 8 ワークフローで構成する。
+
+- `docs.yml`: `adr` ジョブによる `adr-guard v0.18.0` の検査（[ADR 0033](adr/0033-update-adr-guard-to-v0.14.0.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
+- `ci.yml`: `changes`、`rust`、`formal`（`formal/**` と `lean-toolchain` 変更時のみ起動）、`languages`、`haskell-e2e`、`koka-e2e` の各ジョブと `ci` ゲート。`changes` ジョブは `scripts/test-release-assets.sh`、`scripts/test-lang-libs.sh`、および `scripts/test-adr0151.sh` も実行し、予算計測結果を `budget-results-*` アーティファクトとして出力する。
+- `nightly.yml`: 毎晩の `warm-libpeghs-cache`、`windows-nightly`、`peg-hs-head`、`popular-libs-nightly`、`formal-nightly`（Lean 4 と TLC 2.19）、および `nightly-budgets`（[docs/scala3/budgets.md](scala3/budgets.md)、[docs/budgets-nightly.md](budgets-nightly.md)）。
+- `official-tests.yml`: 週次および手動実行による 6 言語公式テストスイートの全量実行。
+- `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
+- `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
+- `report-ci-failure.yml`: `Nightly verification` と `Official Tests (Full)` の完了時に `report-ci-failure --run` で `ci-failure` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
+- `bench-compare.yml`: `workflow_dispatch` で固定 2 コミットの `scripts/run-benchmarks.sh --quick` 比較を実行し、未達時に `report-ci-failure bench` で報告するワークフロー。
 `scripts/ci/changed-paths.sh`、`scripts/ci/needs-build.sh`（既定、`--languages`、および `--list`）、`scripts/ci/docs-refs.sh`、および `scripts/ci/gate.sh` により、ビルドやテストの入力として明示されていない文書ファイル（ルートおよび `languages/<lang>/` 配下直下の `README*` と `*.md` や `docs/?*` と `languages/*/docs/?*`）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` の両ジョブをスキップし、`changes` ジョブ内のスクリプトおよび参照検査だけは常に実行する。
 `languages/<lang>/` の非文書ファイルのみを変更した場合は該当言語クレートだけ（`languages/common/` や `scripts/fetch-libpeghs.sh` または `scripts/build-languages.sh` の変更時は `common` と全 6 言語クレート）を `languages` マトリクスで検証して `rust` ジョブを省略する（`haskell` クレートは `RUST_TEST_THREADS=1` で実行、[ADR 0105](adr/0105-compile-speed-and-crate-splitting.md)）。
 それ以外のルート変更では `rust` ジョブでフォーマット、Clippy、テスト、全 9 つの第 1 級ターゲットの `cargo check` を実行し、触れていない言語クレートは再ビルドせず、[予算一覧](budgets.md)に定めた 300 秒以内で完了する。夜間には `.github/workflows/nightly.yml` が `windows-latest` 上でのフルテスト・ネイティブ実行検証と `tett23/peg-hs` HEAD に対する互換性監視を実行する（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。また、6 言語の人気ライブラリ検証は各言語 20 種のマニフェスト `languages/<lang>/popular-libs.tsv` を備え、ローカルの既定実行および通常 CI では `scripts/fetch-popular-libs.sh` / `scripts/run-popular-libs.sh`（`--mode sample`）がランダムに 10 種だけを取得・コンパイルし、夜間 CI（`popular-libs-nightly`、`--mode full`）のみ全 20 種をビルドする（[ADR 0133](adr/0133-twenty-popular-libraries-and-sampling-ci.md)）。

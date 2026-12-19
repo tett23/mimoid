@@ -15,17 +15,9 @@
 
 各項目は、依存関係を満たすように上から順に実施する前提で並べる。
 
-### 形式検証（Lean 4 と TLA+）
-
-- **Lean によるコンパイラ停止性の証明**：`mCore` と `mSSA` における最適化変換と、WebAssembly およびネイティブ各ターゲットへの低下パスが、任意の有限 AST 入力に対して有限ステップで必ず停止することを Lean 4 で形式化して証明する。
-  着手時に形式化対象 IR と停止測度を定める ADR を作成し、定理と公理の依存関係は `docs/lean-dependencies.md` へ記録する。
-- **マルチスレッドでの動作保障の証明**：Perceus 参照カウントの増減や再利用、Algebraic Effect ハンドラの継続処理、およびスレッド間の不変データ共有が、マルチスレッド実行下でもデータ競合や解放後参照、二重解放、メモリリークを起こさず安全に動作することを検証する。
-  並行状態のモデル検査に適した場面では TLA+ を用い、型安全性や純粋変換との接続には Lean 4 を併用して形式化する。
-  上記のコンパイラ停止性の証明と並行実行モデルの ADR の後に着手する。
-
 ### 言語機能、リンカ、および並行実行の拡張
 
-- **マルチスレッド並行ランタイムの実装**：上記のマルチスレッド動作保障の証明で検証された原子参照カウントおよびワークスティーリング相当のランタイムを、Wasm 共有メモリおよびネイティブターゲット向けに実装する（ランタイムおよびコード生成は [ADR 0095](adr/0095-multithreaded-concurrent-runtime.md) `accepted-pending` として先行実装済み。上記の動作保障証明完了後に `A1` を照合して `accepted` へ遷移する）。
+- **マルチスレッド並行ランタイムの実装**：（未実装）[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md) の原子参照カウントおよびワークスティーリング相当のランタイムを、Wasm 共有メモリおよびネイティブターゲット向けに先行実装済みである。Lean 4 と TLA+ による停止性・安全性証明は完了済みであり（[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)）、残る `ADR 0095 A1` の照合後に `accepted` へ遷移する。
 - **多倍長有理数（`ExactRat`）の実装**：[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md) で 63 ビット即値と最大 64 ワードの `TAG_BIGINT` による多倍長整数（`ExactInt`）を [仕様書](specifications.md) へ導入済みであり、残課題として任意精度の既約分数および有理数演算ランタイム（現在はホスト効果境界または非対応エラーでフォールバック）を実装する。
 - **`wasm32-wasip2` 複合 WIT 型の自動マーシャリング**：現在の `wasi:cli/run@0.2.0` スカラー境界を拡張し、任意の `record`、`variant`、`list`、および `string` 型を Canonical ABI で自動変換するコード生成を追加する。
 

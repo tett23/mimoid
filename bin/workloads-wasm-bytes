@@ -1,0 +1,12 @@
+#!/bin/sh
+# Measure default Wasm output size of benchmarks/workloads.json in bytes (ADR 0029 A3).
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-wasm-bytes.XXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+
+cargo run --locked --release -- compile benchmarks/workloads.json -o "$tmp/workloads.wasm" --target wasm32-unknown-unknown >/dev/null 2>&1
+wc -c < "$tmp/workloads.wasm" | tr -d ' '

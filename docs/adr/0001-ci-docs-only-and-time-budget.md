@@ -1,6 +1,6 @@
 # ADR 0001: docs/ のみ変更時の Rust 検査省略と CI 時間予算 300 秒の導入
 
-Status: superseded [{"by":["docs/adr/0005-golem-style-docs-ci-skip.md"],"part":"ワークフロー構成、変更パス取得、ルート直下 *.md 分類、docs/ 参照検査、および ci ゲート"}]
+Status: superseded [{"by":["docs/adr/0005-golem-style-docs-ci-skip.md"],"part":"ワークフロー構成、変更パス取得、ルート直下 *.md 分類、docs/ 参照検査、および ci ゲート"},{"by":["docs/adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md"],"part":"budget-check --report-from による自動 issue 起票の見送り"}]
 
 ## 文脈
 

@@ -220,3 +220,81 @@ jobs:
         run: sh scripts/fetch-popular-libs.sh --mode full "${{ matrix.lang }}"
       - name: Run popular libraries (full)
         run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode full --timeout 15
+
+  formal-nightly:
+    if: ${{ !inputs.only_cache }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install elan and pinned Lean toolchain
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          "$HOME/.elan/bin/elan" toolchain install "$(cat lean-toolchain)"
+      - name: Download TLC 2.19
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/tla2tools.jar" \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar
+      - name: Run Lean 4 proof checks and TLC model check
+        env:
+          TLA2TOOLS_JAR: ${{ runner.temp }}/tla2tools.jar
+        run: sh scripts/ci/check-formal.sh --tla
+
+  nightly-budgets:
+    if: ${{ !inputs.only_cache }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v4
+        with:
+          path: languages/.libpeghs/4ced2f0
+          key: ${{ runner.os }}-libpeghs-4ced2f0
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Check out pinned dotfiles budget checker
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: tett23/dotfiles
+          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
+          path: .dotfiles
+          persist-credentials: false
+      - name: Measure nightly and Scala 3 budgets
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/4ced2f0
+          CARGO_INCREMENTAL: '0'
+        run: |
+          mkdir -p "$RUNNER_TEMP/nightly-budgets"
+          sh .dotfiles/bin/budget-check --measure-to "$RUNNER_TEMP/nightly-budgets/scala3-results" docs/scala3/budgets.md
+          sh .dotfiles/bin/budget-check --measure-to "$RUNNER_TEMP/nightly-budgets/nightly-results" docs/budgets-nightly.md
+      - name: Upload nightly budget results
+        if: ${{ always() && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: budget-results-nightly
+          path: ${{ runner.temp }}/nightly-budgets/*
+          if-no-files-found: ignore

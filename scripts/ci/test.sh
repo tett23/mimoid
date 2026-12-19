@@ -62,6 +62,16 @@ check_needs_build "ADR 0005 I3: src change returns true" "true" "src/lib.rs
 check_needs_build "ADR 0005 I3: mixed docs and src returns true" "true" "docs/a.md
 src/a.rs
 "
+check_needs_build "ADR 0151: formal file only returns build=false" "false" "formal/MultithreadedSafety.lean
+"
+check_needs_build "ADR 0151: lean-toolchain only returns build=false" "false" "lean-toolchain
+"
+actual_formal=$(printf 'formal/MultithreadedSafety.lean\n' | sh "$ci_dir/needs-build.sh" --formal)
+assert_eq "ADR 0151: --formal true on formal/ change" "true" "$actual_formal"
+actual_formal_tc=$(printf 'lean-toolchain\n' | sh "$ci_dir/needs-build.sh" --formal)
+assert_eq "ADR 0151: --formal true on lean-toolchain change" "true" "$actual_formal_tc"
+actual_formal_no=$(printf 'docs/roadmap.md\n' | sh "$ci_dir/needs-build.sh" --formal)
+assert_eq "ADR 0151: --formal false on docs change" "false" "$actual_formal_no"
 
 # I3 / I4: changed-paths.sh in temporary git repo with non-ASCII path and rename
 tmp=$(mktemp -d)

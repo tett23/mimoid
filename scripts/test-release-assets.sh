@@ -22,10 +22,15 @@ for host in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
   tar -C "$work" -czf "$release_dir/$name.tar.gz" "$name"
   (cd "$release_dir"; shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256")
 done
+win_name="$pkg-x86_64-pc-windows-msvc"
+mkdir -p "$work/$win_name/bin"
+printf '%s\n' "$commit" > "$work/$win_name/BUILD-COMMIT"
+(cd "$work"; zip -qr "$release_dir/$win_name.zip" "$win_name")
+(cd "$release_dir"; shasum -a 256 "$win_name.zip" > "$win_name.zip.sha256")
 
-printf '%s\n' 'ADR 0036 I3, I4: release requires both verified host archives'
+printf '%s\n' 'adr0151_i2_release_staging_includes_windows_zip: release requires macOS, Linux, and Windows archives'
 sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"
-[ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d ' ')" = 2 ]
+[ "$(wc -l < "$release_dir/SHA256SUMS" | tr -d ' ')" = 3 ]
 (cd "$release_dir"; shasum -a 256 -c SHA256SUMS)
 
 archive="$release_dir/$pkg-x86_64-unknown-linux-gnu.tar.gz"
@@ -48,11 +53,32 @@ fi
 
 mv "$work/pristine-checksum" "$archive.sha256"
 
+win_archive="$release_dir/$win_name.zip"
+mv "$win_archive" "$work/missing-win-archive"
+if sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"; then
+  echo "accepted missing Windows zip archive" >&2
+  exit 1
+fi
+mv "$work/missing-win-archive" "$win_archive"
+mv "$win_archive.sha256" "$work/missing-win-checksum"
+if sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"; then
+  echo "accepted missing Windows zip checksum" >&2
+  exit 1
+fi
+mv "$work/missing-win-checksum" "$win_archive.sha256"
+cp "$win_archive.sha256" "$work/pristine-win-checksum"
+printf '%064d  %s\n' 0 "$(basename "$win_archive")" > "$win_archive.sha256"
+if sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"; then
+  echo "accepted Windows zip with wrong checksum" >&2
+  exit 1
+fi
+mv "$work/pristine-win-checksum" "$win_archive.sha256"
+
 # A local stand-in for GitHub keeps the test independent of a repository and token.
 # A previously published release must be checked without uploading replacements.
 sh "$script_dir/stage-compiler-release.sh" "$tag" "$commit" "$release_dir"
 mkdir "$work/commands" "$work/remote"
-cp "$release_dir/"*.tar.gz "$release_dir/SHA256SUMS" "$work/remote/"
+cp "$release_dir/"*.tar.gz "$release_dir/"*.zip "$release_dir/SHA256SUMS" "$work/remote/"
 export MOCK_REMOTE="$work/remote" MOCK_TAG="$tag" MOCK_COMMIT="$commit" MOCK_DRAFT="$work/draft"
 export GH_REPO=mock/compiler
 cat > "$work/commands/gh" <<'MOCK'

@@ -21,20 +21,35 @@ esac
 cd "$directory"
 sums_tmp=$(mktemp "./.mimoid-sha256.XXXXXX")
 trap 'rm -f "$sums_tmp"' EXIT
-for host in aarch64-apple-darwin x86_64-unknown-linux-gnu; do
+for host in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
   name="mimoid-$tag-$host"
-  archive="$name.tar.gz"
+  case "$host" in
+    x86_64-pc-windows-msvc)
+      archive="$name.zip"
+      ;;
+    *)
+      archive="$name.tar.gz"
+      ;;
+  esac
   if [ ! -f "$archive" ] || [ ! -f "$archive.sha256" ]; then
     echo "missing archive or checksum: $archive" >&2
     exit 1
   fi
-  reported=$(tar -xzOf "$archive" "$name/BUILD-COMMIT")
+  case "$host" in
+    x86_64-pc-windows-msvc)
+      reported=$(unzip -p "$archive" "$name/BUILD-COMMIT" | tr -d '\r')
+      ;;
+    *)
+      reported=$(tar -xzOf "$archive" "$name/BUILD-COMMIT")
+      ;;
+  esac
   if [ "$reported" != "$commit" ]; then
     echo "wrong build commit in $archive" >&2
     exit 1
   fi
   actual=$(shasum -a 256 "$archive")
-  if [ "$(cat "$archive.sha256")" != "$actual" ]; then
+  expected=$(tr -d '\r' < "$archive.sha256")
+  if [ "$expected" != "$actual" ]; then
     echo "checkpoint checksum mismatch: $archive" >&2
     exit 1
   fi
