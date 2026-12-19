@@ -9432,6 +9432,7 @@ pub fn analyze_uniqueness_and_branchless_reuse(
         // Find DropReuse instructions whose `src` is unique at that point and dead afterwards.
         let mut token_to_scrut: BTreeMap<VReg, VReg> = BTreeMap::new();
         let mut drop_reuse_to_remove: BTreeSet<(BlockId, usize)> = BTreeSet::new();
+        let mut eq_zero_to_remove: BTreeMap<(BlockId, usize), VReg> = BTreeMap::new();
         let mut bypass_cond_blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
 
         for bb_idx in 0..n {
@@ -9456,7 +9457,7 @@ pub fn analyze_uniqueness_and_branchless_reuse(
                 });
             }
 
-            let mut eq_zero_tokens: BTreeMap<VReg, VReg> = BTreeMap::new();
+            let mut eq_zero_tokens: BTreeMap<VReg, (VReg, (BlockId, usize))> = BTreeMap::new();
             for (i, inst) in bb.insts.iter().enumerate() {
                 if let SsaInst::DropReuse { dst_token, src, .. } = inst
                     && cur.contains(*src)
@@ -9473,9 +9474,9 @@ pub fn analyze_uniqueness_and_branchless_reuse(
                 } = inst
                 {
                     if token_to_scrut.contains_key(lhs) {
-                        eq_zero_tokens.insert(*dst, *lhs);
+                        eq_zero_tokens.insert(*dst, (*lhs, (bb_idx, i)));
                     } else if token_to_scrut.contains_key(rhs) {
-                        eq_zero_tokens.insert(*dst, *rhs);
+                        eq_zero_tokens.insert(*dst, (*rhs, (bb_idx, i)));
                     }
                 }
                 step_uniqueness_inst(inst, &mut cur, &immortal);
@@ -9487,10 +9488,104 @@ pub fn analyze_uniqueness_and_branchless_reuse(
                 ..
             } = &bb.term
                 && else_args.is_empty()
-                && eq_zero_tokens.contains_key(cond)
+                && let Some(&(tok, eq_loc)) = eq_zero_tokens.get(cond)
             {
                 bypass_cond_blocks.insert(bb_idx, *else_target);
+                eq_zero_to_remove.insert(eq_loc, tok);
             }
+        }
+
+        if token_to_scrut.is_empty() {
+            continue;
+        }
+
+        // Only remove eq-zero checks whose dst is used solely by the bypassed CondBr.
+        if !eq_zero_to_remove.is_empty() {
+            let mut eq_dst_used_elsewhere: BTreeSet<VReg> = BTreeSet::new();
+            for (bb_idx, bb) in func.blocks.iter().enumerate() {
+                for (i, inst) in bb.insts.iter().enumerate() {
+                    if drop_reuse_to_remove.contains(&(bb_idx, i))
+                        || eq_zero_to_remove.contains_key(&(bb_idx, i))
+                    {
+                        continue;
+                    }
+                    for_each_inst_input(inst, |r| {
+                        eq_dst_used_elsewhere.insert(r);
+                    });
+                }
+                if !bypass_cond_blocks.contains_key(&bb_idx) {
+                    for r in term_inputs(&bb.term) {
+                        eq_dst_used_elsewhere.insert(r);
+                    }
+                }
+            }
+            let cond_by_eq_loc: BTreeMap<(BlockId, usize), VReg> = eq_zero_to_remove
+                .keys()
+                .filter_map(|&(bb_idx, i)| {
+                    inst_dst(&func.blocks[bb_idx].insts[i]).map(|dst| ((bb_idx, i), dst))
+                })
+                .collect();
+            for (&loc, &dst) in &cond_by_eq_loc {
+                if eq_dst_used_elsewhere.contains(&dst) {
+                    eq_zero_to_remove.remove(&loc);
+                    bypass_cond_blocks.remove(&loc.0);
+                }
+            }
+        }
+
+        // Guard against leaving any dangling DropReuse token references.
+        let mut live_tokens: BTreeSet<VReg> = BTreeSet::new();
+        for (bb_idx, bb) in func.blocks.iter().enumerate() {
+            for (i, inst) in bb.insts.iter().enumerate() {
+                if drop_reuse_to_remove.contains(&(bb_idx, i))
+                    || eq_zero_to_remove.contains_key(&(bb_idx, i))
+                {
+                    continue;
+                }
+                match inst {
+                    SsaInst::AllocReuse { token, fields, .. } => {
+                        if !token_to_scrut.contains_key(token) {
+                            live_tokens.insert(*token);
+                        }
+                        for &f in fields {
+                            if token_to_scrut.contains_key(&f) {
+                                live_tokens.insert(f);
+                            }
+                        }
+                    }
+                    _ => {
+                        for_each_inst_input(inst, |r| {
+                            if token_to_scrut.contains_key(&r) {
+                                live_tokens.insert(r);
+                            }
+                        });
+                    }
+                }
+            }
+            if !bypass_cond_blocks.contains_key(&bb_idx) {
+                for r in term_inputs(&bb.term) {
+                    if token_to_scrut.contains_key(&r) {
+                        live_tokens.insert(r);
+                    }
+                }
+            }
+        }
+        if !live_tokens.is_empty() {
+            drop_reuse_to_remove.retain(|&(bb_idx, i)| {
+                !matches!(
+                    &func.blocks[bb_idx].insts[i],
+                    SsaInst::DropReuse { dst_token, .. } if live_tokens.contains(dst_token)
+                )
+            });
+            eq_zero_to_remove.retain(|&loc, tok| {
+                if live_tokens.contains(tok) {
+                    bypass_cond_blocks.remove(&loc.0);
+                    false
+                } else {
+                    true
+                }
+            });
+            token_to_scrut.retain(|tok, _| !live_tokens.contains(tok));
         }
 
         if token_to_scrut.is_empty() {
@@ -9500,7 +9595,9 @@ pub fn analyze_uniqueness_and_branchless_reuse(
         for (bb_idx, bb) in func.blocks.iter_mut().enumerate() {
             let mut new_insts = Vec::with_capacity(bb.insts.len());
             for (i, mut inst) in bb.insts.drain(..).enumerate() {
-                if drop_reuse_to_remove.contains(&(bb_idx, i)) {
+                if drop_reuse_to_remove.contains(&(bb_idx, i))
+                    || eq_zero_to_remove.contains_key(&(bb_idx, i))
+                {
                     continue;
                 }
                 if let SsaInst::AllocReuse {
