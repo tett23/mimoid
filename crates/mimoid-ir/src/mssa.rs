@@ -216,7 +216,8 @@ pub enum SsaInst {
     },
     AllocThunk {
         dst: VReg,
-        closure: VReg,
+        func: String,
+        captures: Vec<VReg>,
         result_traced: bool,
     },
     Force {
@@ -526,7 +527,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     }
 
     let has_exceptions = core.funcs.iter().any(|f| core_expr_has_exceptions(&f.body));
-    let mut lifted_thunks: Vec<CoreFunc> = Vec::new();
+    let mut lifted_thunks: Vec<LiftedThunk> = Vec::new();
     let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
     let mut alloc_ctor_fields: BTreeMap<(String, VReg), Vec<ValType>> = BTreeMap::new();
@@ -536,6 +537,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
             || {
                 lower_func(
                     func,
+                    &[],
                     &core.ctors,
                     &core.host_effects,
                     &env,
@@ -565,14 +567,15 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     }
     let mut idx = 0usize;
     while idx < lifted_thunks.len() {
-        let func = lifted_thunks[idx].clone();
+        let lifted = lifted_thunks[idx].clone();
         idx += 1;
-        env.register(&func, false);
+        env.register(&lifted.func, false);
         let (mut ssa, mut ctor_fields) = measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.ssa_lower_func_us),
             || {
                 lower_func(
-                    &func,
+                    &lifted.func,
+                    &lifted.captures,
                     &core.ctors,
                     &core.host_effects,
                     &env,
@@ -666,6 +669,12 @@ fn optimize_ssa_func(
     }
 }
 
+#[derive(Clone)]
+struct LiftedThunk {
+    func: CoreFunc,
+    captures: Vec<(String, ValType)>,
+}
+
 struct FuncBuilder<'a> {
     func_name: &'a str,
     ctors: &'a BTreeMap<String, CtorInfo>,
@@ -682,7 +691,7 @@ struct FuncBuilder<'a> {
     forced_from: BTreeMap<VReg, VReg>,
     field_from: BTreeMap<VReg, VReg>,
     alloc_ctor_fields: BTreeMap<VReg, Vec<ValType>>,
-    lifted_thunks: &'a mut Vec<CoreFunc>,
+    lifted_thunks: &'a mut Vec<LiftedThunk>,
     thunk_counter: &'a mut usize,
     existing_fn_names: &'a mut SymTable,
     stats: &'a mut OptimizationStats,
@@ -726,11 +735,12 @@ impl<'a> FuncBuilder<'a> {
 #[allow(clippy::too_many_arguments)]
 fn lower_func(
     func: &CoreFunc,
+    thunk_captures: &[(String, ValType)],
     ctors: &BTreeMap<String, CtorInfo>,
     host_effects: &[CoreHostEffect],
     fn_env: &SsaFuncEnv,
     has_exceptions: bool,
-    lifted_thunks: &mut Vec<CoreFunc>,
+    lifted_thunks: &mut Vec<LiftedThunk>,
     thunk_counter: &mut usize,
     existing_fn_names: &mut SymTable,
     stats: &mut OptimizationStats,
@@ -774,6 +784,20 @@ fn lower_func(
 
     let entry = builder.new_block(Vec::new());
     builder.cur_bb = entry;
+
+    if !thunk_captures.is_empty() {
+        let self_reg = params[0];
+        for (i, (cname, cty)) in thunk_captures.iter().enumerate() {
+            let cr = builder.fresh_vreg();
+            builder.set_seed_type(cr, *cty);
+            builder.emit(SsaInst::LoadField {
+                dst: cr,
+                src: self_reg,
+                index: i + 1,
+            });
+            env.insert(cname.clone(), cr);
+        }
+    }
 
     if has_self_tail {
         let mut loop_params = Vec::with_capacity(func.params.len());
@@ -1353,7 +1377,7 @@ fn try_lower_cyclic_thunk(
             "",
         ),
         CoreExpr::Closure { func, captures } => {
-            (captures.as_slice(), 24usize, false, 0, "", func.as_str())
+            (captures.as_slice(), 32usize, false, 0, "", func.as_str())
         }
         _ => return Ok(None),
     };
@@ -1476,26 +1500,71 @@ fn is_direct_whnf_non_computed(expr: &CoreExpr) -> bool {
     }
 }
 
-fn outline_blackhole_closure(
+fn thunk_result_traced(expr: &CoreExpr) -> bool {
+    match expr {
+        CoreExpr::BoolLit(_) | CoreExpr::UnitLit | CoreExpr::Erased => false,
+        CoreExpr::IntLit(n) => ((n << 1) >> 1) != *n,
+        CoreExpr::FloatLit(_) => true,
+        CoreExpr::Prim { op, .. } => !matches!(
+            op,
+            crate::mcore::PrimOp::Eq
+                | crate::mcore::PrimOp::Ne
+                | crate::mcore::PrimOp::Lt
+                | crate::mcore::PrimOp::Le
+                | crate::mcore::PrimOp::Gt
+                | crate::mcore::PrimOp::Ge
+                | crate::mcore::PrimOp::StrEq
+                | crate::mcore::PrimOp::ULt
+                | crate::mcore::PrimOp::ULe
+                | crate::mcore::PrimOp::UGt
+                | crate::mcore::PrimOp::UGe
+                | crate::mcore::PrimOp::FEq
+                | crate::mcore::PrimOp::FNe
+                | crate::mcore::PrimOp::FLt
+                | crate::mcore::PrimOp::FLe
+                | crate::mcore::PrimOp::FGt
+                | crate::mcore::PrimOp::FGe
+                | crate::mcore::PrimOp::StrLen
+                | crate::mcore::PrimOp::StrByteAt
+                | crate::mcore::PrimOp::ArrayLen
+        ),
+        CoreExpr::Assume { body, .. }
+        | CoreExpr::Let { body, .. }
+        | CoreExpr::LetThunk { body, .. }
+        | CoreExpr::LetRec { body, .. } => thunk_result_traced(body),
+        _ => expr_result_val_type(expr).may_be_heap_ptr(),
+    }
+}
+
+fn outline_blackhole_thunk(
     b: &mut FuncBuilder<'_>,
     value: &CoreExpr,
     env: &BTreeMap<String, VReg>,
-) -> VReg {
+    extra_names: &BTreeSet<&str>,
+) -> (String, Vec<String>, Vec<VReg>) {
     let mut fv = BTreeSet::new();
     crate::mcore::collect_free_vars(value, &mut fv);
     let mut cap_names = Vec::new();
     let mut cap_regs = Vec::new();
-    let mut param_types = Vec::new();
+    let mut captures = Vec::new();
     for name in fv {
         if let Some(&reg) = env.get(&name) {
-            cap_names.push(name);
+            let raw_ty = b
+                .seed_vreg_types
+                .get(reg)
+                .and_then(|t| *t)
+                .unwrap_or(ValType::Unknown);
+            let cap_ty = if is_raw_val_type(raw_ty) {
+                ValType::Unknown
+            } else {
+                raw_ty
+            };
+            cap_names.push(name.clone());
             cap_regs.push(reg);
-            param_types.push(
-                b.seed_vreg_types
-                    .get(reg)
-                    .and_then(|t| *t)
-                    .unwrap_or(ValType::Unknown),
-            );
+            captures.push((name, cap_ty));
+        } else if extra_names.contains(name.as_str()) {
+            cap_names.push(name.clone());
+            captures.push((name, ValType::HeapPtr));
         }
     }
     let fn_name = loop {
@@ -1506,31 +1575,24 @@ fn outline_blackhole_closure(
             break cand;
         }
     };
-    let mut params = cap_names;
-    params.push("__thunk_unit".to_owned());
-    param_types.push(ValType::Unknown);
-    b.lifted_thunks.push(CoreFunc {
-        name: fn_name.clone(),
-        is_pub: false,
-        params,
-        param_types,
-        ret_type: expr_result_val_type(value),
-        erased_params: BTreeSet::new(),
-        unique_params: BTreeSet::new(),
-        constraints: Vec::new(),
-        assumes: Vec::new(),
-        inline_hint: crate::frontend_ir::InlineHint::None,
-        purity: crate::mcore::infer_expr_purity(value),
-        body: value.clone(),
+    b.lifted_thunks.push(LiftedThunk {
+        func: CoreFunc {
+            name: fn_name.clone(),
+            is_pub: false,
+            params: vec!["__thunk_self".to_owned()],
+            param_types: vec![ValType::HeapPtr],
+            ret_type: expr_result_val_type(value),
+            erased_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            constraints: Vec::new(),
+            assumes: Vec::new(),
+            inline_hint: crate::frontend_ir::InlineHint::None,
+            purity: crate::mcore::infer_expr_purity(value),
+            body: value.clone(),
+        },
+        captures,
     });
-    let clo_reg = b.fresh_vreg();
-    b.set_seed_type(clo_reg, ValType::HeapPtr);
-    b.emit(SsaInst::MakeClosure {
-        dst: clo_reg,
-        func: fn_name,
-        captures: cap_regs,
-    });
-    clo_reg
+    (fn_name, cap_names, cap_regs)
 }
 
 fn emit_alloc_blackhole_thunk(
@@ -1539,13 +1601,15 @@ fn emit_alloc_blackhole_thunk(
     env: &BTreeMap<String, VReg>,
     immortal: bool,
 ) -> VReg {
-    let clo_reg = outline_blackhole_closure(b, value, env);
+    let empty_extra = BTreeSet::new();
+    let (fn_name, _cap_names, cap_regs) = outline_blackhole_thunk(b, value, env, &empty_extra);
     let thunk_reg = b.fresh_vreg();
     b.set_seed_type(thunk_reg, ValType::HeapPtr);
     b.emit(SsaInst::AllocThunk {
         dst: thunk_reg,
-        closure: clo_reg,
-        result_traced: expr_result_val_type(value).may_be_heap_ptr(),
+        func: fn_name,
+        captures: cap_regs,
+        result_traced: thunk_result_traced(value),
     });
     if immortal {
         b.emit(SsaInst::MakeImmortal { obj: thunk_reg });
@@ -1574,20 +1638,26 @@ fn lower_let_thunk_binding(
         b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
         let thunk_cell = b.fresh_vreg();
         b.set_seed_type(thunk_cell, ValType::HeapPtr);
-        b.emit(SsaInst::AllocThunk {
-            dst: thunk_cell,
-            closure: zero,
-            result_traced: expr_result_val_type(value).may_be_heap_ptr(),
-        });
-        b.emit(SsaInst::MakeImmortal { obj: thunk_cell });
         let mut next_env = env.clone();
         next_env.insert(name.to_owned(), thunk_cell);
-        let clo_reg = outline_blackhole_closure(b, value, &next_env);
-        b.emit(SsaInst::StoreField {
-            obj: thunk_cell,
-            byte_offset: 16,
-            val: clo_reg,
+        let empty_extra = BTreeSet::new();
+        let (fn_name, _cap_names, cap_regs) =
+            outline_blackhole_thunk(b, value, &next_env, &empty_extra);
+        let placeholders = vec![zero; cap_regs.len()];
+        b.emit(SsaInst::AllocThunk {
+            dst: thunk_cell,
+            func: fn_name,
+            captures: placeholders,
+            result_traced: thunk_result_traced(value),
         });
+        b.emit(SsaInst::MakeImmortal { obj: thunk_cell });
+        for (idx, reg) in cap_regs.into_iter().enumerate() {
+            b.emit(SsaInst::StoreField {
+                obj: thunk_cell,
+                byte_offset: 24 + idx * 8,
+                val: reg,
+            });
+        }
         return Ok(next_env);
     }
 
@@ -2113,7 +2183,7 @@ fn lower_letrec_bindings(
             },
             Thunk {
                 cell: VReg,
-                value: &'a CoreExpr,
+                cap_names: Vec<String>,
             },
         }
         let zero = b.fresh_vreg();
@@ -2164,14 +2234,17 @@ fn lower_letrec_bindings(
                     }
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
+                    let (fn_name, cap_names, _cap_regs) =
+                        outline_blackhole_thunk(b, other, &cur_env, &scc_names);
                     b.emit(SsaInst::AllocThunk {
                         dst: cell,
-                        closure: zero,
-                        result_traced: expr_result_val_type(other).may_be_heap_ptr(),
+                        func: fn_name,
+                        captures: vec![zero; cap_names.len()],
+                        result_traced: thunk_result_traced(other),
                     });
                     b.emit(SsaInst::MakeImmortal { obj: cell });
                     cur_env.insert(bind.name.clone(), cell);
-                    slots.push(PatchSlot::Thunk { cell, value: other });
+                    slots.push(PatchSlot::Thunk { cell, cap_names });
                 }
             }
         }
@@ -2193,18 +2266,20 @@ fn lower_letrec_bindings(
                         let reg = lower_val_expr(b, cexpr, &cur_env, None)?;
                         b.emit(SsaInst::StoreField {
                             obj: cell,
-                            byte_offset: 24 + cidx * 8,
+                            byte_offset: 32 + cidx * 8,
                             val: reg,
                         });
                     }
                 }
-                PatchSlot::Thunk { cell, value } => {
-                    let clo_reg = outline_blackhole_closure(b, value, &cur_env);
-                    b.emit(SsaInst::StoreField {
-                        obj: cell,
-                        byte_offset: 16,
-                        val: clo_reg,
-                    });
+                PatchSlot::Thunk { cell, cap_names } => {
+                    for (cidx, cname) in cap_names.iter().enumerate() {
+                        let reg = cur_env[cname];
+                        b.emit(SsaInst::StoreField {
+                            obj: cell,
+                            byte_offset: 24 + cidx * 8,
+                            val: reg,
+                        });
+                    }
                 }
             }
         }
@@ -3377,7 +3452,6 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
         | SsaInst::ApplyBounce { bounce: arg, .. }
-        | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
         | SsaInst::Copy { src: arg, .. }
@@ -3389,6 +3463,11 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => f(*arg),
+        SsaInst::AllocThunk { captures, .. } => {
+            for c in captures {
+                f(*c);
+            }
+        }
         SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => {
             f(*lhs);
             f(*rhs);
@@ -3506,7 +3585,6 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::LoadField { src: arg, .. }
         | SsaInst::ClosureFlags { closure: arg, .. }
         | SsaInst::ApplyBounce { bounce: arg, .. }
-        | SsaInst::AllocThunk { closure: arg, .. }
         | SsaInst::Force { src: arg, .. }
         | SsaInst::ExcThrow { val: arg }
         | SsaInst::Copy { src: arg, .. }
@@ -3518,6 +3596,11 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => sub(arg),
+        SsaInst::AllocThunk { captures, .. } => {
+            for c in captures.iter_mut() {
+                sub(c);
+            }
+        }
         SsaInst::BinOp { lhs, rhs, .. } | SsaInst::SimdBinOp { lhs, rhs, .. } => {
             sub(lhs);
             sub(rhs);
@@ -6151,7 +6234,8 @@ pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
             for inst in &bb.insts {
                 match inst {
                     SsaInst::MakeClosure { captures, .. }
-                    | SsaInst::MakeBounceClosure { captures, .. } => {
+                    | SsaInst::MakeBounceClosure { captures, .. }
+                    | SsaInst::AllocThunk { captures, .. } => {
                         for &c in captures {
                             if c < tags_of[fi].len() {
                                 escaping_tags.extend(tags_of[fi][c].iter().copied());
@@ -6311,7 +6395,8 @@ fn analyze_closed_ctor_fields_per_fn(program: &SsaProgram) -> Vec<CtorFieldLayou
                 match inst {
                     SsaInst::Call { func: c, .. }
                     | SsaInst::MakeClosure { func: c, .. }
-                    | SsaInst::MakeBounceClosure { func: c, .. } => add_edge(c),
+                    | SsaInst::MakeBounceClosure { func: c, .. }
+                    | SsaInst::AllocThunk { func: c, .. } => add_edge(c),
                     _ => {}
                 }
             }
@@ -6472,8 +6557,9 @@ fn infer_vreg_types_impl(
     for f in &program.funcs {
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::MakeClosure { func, .. } | SsaInst::MakeBounceClosure { func, .. } =
-                    inst
+                if let SsaInst::MakeClosure { func, .. }
+                | SsaInst::MakeBounceClosure { func, .. }
+                | SsaInst::AllocThunk { func, .. } = inst
                     && let Some(id) = fn_syms.get(func)
                 {
                     closure_captured.insert(id.as_usize());
@@ -7653,7 +7739,8 @@ pub fn insert_uniform_boxing(
                             }
                         }
                     }
-                    SsaInst::MakeClosure { func, captures, .. } => {
+                    SsaInst::MakeClosure { func, captures, .. }
+                    | SsaInst::AllocThunk { func, captures, .. } => {
                         for cap in captures.iter_mut() {
                             *cap = ensure_uniform_vreg(
                                 *cap,
@@ -7669,11 +7756,16 @@ pub fn insert_uniform_boxing(
                             let wrap_name = wrapper_names
                                 .entry(func.clone())
                                 .or_insert_with(|| {
-                                    let mut cand = format!("__wrap_{func}");
+                                    let base = if func.starts_with("__mimoid_thunk_") {
+                                        format!("__mimoid_thunk_wrap_{func}")
+                                    } else {
+                                        format!("__wrap_{func}")
+                                    };
+                                    let mut cand = base.clone();
                                     let mut idx = 0usize;
                                     while existing_names.contains(&cand) {
                                         idx += 1;
-                                        cand = format!("__wrap_{func}_{idx}");
+                                        cand = format!("{base}_{idx}");
                                     }
                                     existing_names.insert(cand.clone());
                                     new_wrappers.push(build_closure_wrapper(
@@ -8125,9 +8217,10 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                             return Err(format!("{}: ExcThrow received raw val", f.name));
                         }
                     }
-                    SsaInst::MakeClosure { captures, .. } => {
+                    SsaInst::MakeClosure { captures, .. }
+                    | SsaInst::AllocThunk { captures, .. } => {
                         if captures.iter().any(|c| is_raw_val_type(ty_of(*c))) {
-                            return Err(format!("{}: MakeClosure received raw capture", f.name));
+                            return Err(format!("{}: closure/thunk received raw capture", f.name));
                         }
                     }
                     SsaInst::ApplyClosure { args, .. } => {
@@ -8509,7 +8602,7 @@ fn perceus_inst_consuming_args(
         }
         SsaInst::DropReuse { src, .. } => vec![*src],
         SsaInst::StoreField { val, .. } => vec![*val],
-        SsaInst::AllocThunk { closure, .. } => vec![*closure],
+        SsaInst::AllocThunk { captures, .. } => captures.clone(),
         SsaInst::ExcThrow { val } => vec![*val],
         SsaInst::Call { func, args, .. } => {
             if let Some(borrowed) = func_borrowed.get(func.as_str()) {
@@ -9014,8 +9107,8 @@ fn propagate_owned_params(program: &mut SsaProgram) {
                                     break 'blocks;
                                 }
                             }
-                            SsaInst::AllocThunk { closure, .. } => {
-                                if aliases.contains(closure) {
+                            SsaInst::AllocThunk { captures, .. } => {
+                                if captures.iter().any(|c| aliases.contains(c)) {
                                     escapes = true;
                                     break 'blocks;
                                 }
@@ -9729,8 +9822,10 @@ fn compute_escaped_vregs_into(
                 SsaInst::ExcThrow { val } => {
                     escaped_out.insert(*val);
                 }
-                SsaInst::AllocThunk { closure, .. } => {
-                    escaped_out.insert(*closure);
+                SsaInst::AllocThunk { captures, .. } => {
+                    for &c in captures {
+                        escaped_out.insert(c);
+                    }
                 }
                 SsaInst::MakeImmortal { obj } => {
                     escaped_out.insert(*obj);
@@ -9797,7 +9892,8 @@ fn compute_escaped_vregs_into(
                         }
                     }
                     SsaInst::MakeClosure { dst, captures, .. }
-                    | SsaInst::MakeBounceClosure { dst, captures, .. } => {
+                    | SsaInst::MakeBounceClosure { dst, captures, .. }
+                    | SsaInst::AllocThunk { dst, captures, .. } => {
                         if escaped_out.contains(*dst) {
                             for &c in captures {
                                 if escaped_out.insert(c) {

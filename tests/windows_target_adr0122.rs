@@ -264,9 +264,13 @@ fn adr0122_i4_i5_win64_abi_shadow_space_alignment_and_callee_saved() {
         );
 
         // Outgoing 5th arg stored to [rsp + 32] (disp32 = 0x20)
-        let has_rsp_plus_32 = text
-            .windows(8)
-            .any(|w| w[0..4] == [0x48, 0x89, 0x84, 0x24] && w[4..8] == 32i32.to_le_bytes());
+        let has_rsp_plus_32 = text.windows(8).any(|w| {
+            matches!(w[0], 0x48 | 0x4C)
+                && w[1] == 0x89
+                && (w[2] & 0xC7) == 0x84
+                && w[3] == 0x24
+                && w[4..8] == 32i32.to_le_bytes()
+        });
         assert!(
             has_rsp_plus_32,
             "expected outgoing 5th arg store at [rsp + 32]"
