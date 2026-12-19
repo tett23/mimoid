@@ -604,6 +604,74 @@ fn decode_haskell_radix(
         .ok_or_else(|| format!("invalid Unicode code point in Haskell escape ({label})"))
 }
 
+const HASKELL_ASCII_ESCAPES: &[(&str, char)] = &[
+    // 3-character mnemonics first for longest-match (e.g. SOH before SO).
+    ("NUL", '\u{00}'),
+    ("SOH", '\u{01}'),
+    ("STX", '\u{02}'),
+    ("ETX", '\u{03}'),
+    ("EOT", '\u{04}'),
+    ("ENQ", '\u{05}'),
+    ("ACK", '\u{06}'),
+    ("BEL", '\u{07}'),
+    ("DLE", '\u{10}'),
+    ("DC1", '\u{11}'),
+    ("DC2", '\u{12}'),
+    ("DC3", '\u{13}'),
+    ("DC4", '\u{14}'),
+    ("NAK", '\u{15}'),
+    ("SYN", '\u{16}'),
+    ("ETB", '\u{17}'),
+    ("CAN", '\u{18}'),
+    ("SUB", '\u{1A}'),
+    ("ESC", '\u{1B}'),
+    ("DEL", '\u{7F}'),
+    // 2-character mnemonics.
+    ("BS", '\u{08}'),
+    ("HT", '\u{09}'),
+    ("LF", '\u{0A}'),
+    ("VT", '\u{0B}'),
+    ("FF", '\u{0C}'),
+    ("CR", '\u{0D}'),
+    ("SO", '\u{0E}'),
+    ("SI", '\u{0F}'),
+    ("EM", '\u{19}'),
+    ("FS", '\u{1C}'),
+    ("GS", '\u{1D}'),
+    ("RS", '\u{1E}'),
+    ("US", '\u{1F}'),
+    ("SP", '\u{20}'),
+];
+
+fn match_haskell_ascii_escape(
+    first: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<char> {
+    if !first.is_ascii_uppercase() {
+        return None;
+    }
+    let mut probe = chars.clone();
+    let second = probe.next()?;
+    let third = probe.next();
+    for &(name, ch) in HASKELL_ASCII_ESCAPES {
+        let bytes = name.as_bytes();
+        if bytes.len() == 3
+            && first == char::from(bytes[0])
+            && second == char::from(bytes[1])
+            && third == Some(char::from(bytes[2]))
+        {
+            chars.next();
+            chars.next();
+            return Some(ch);
+        }
+        if bytes.len() == 2 && first == char::from(bytes[0]) && second == char::from(bytes[1]) {
+            chars.next();
+            return Some(ch);
+        }
+    }
+    None
+}
+
 /// Unescape Haskell 98/2010 string/character escape sequences inside quotes.
 ///
 /// # Errors
@@ -648,7 +716,11 @@ pub fn unescape_haskell_string(inner: &str) -> Result<String, String> {
                 out.push(decode_haskell_radix(&mut chars, 8, None, "octal")?);
             }
             Some(other) => {
-                return Err(format!("invalid Haskell escape sequence '\\{other}'"));
+                if let Some(ch) = match_haskell_ascii_escape(other, &mut chars) {
+                    out.push(ch);
+                } else {
+                    return Err(format!("invalid Haskell escape sequence '\\{other}'"));
+                }
             }
             None => {
                 return Err("invalid Haskell escape sequence: trailing '\\'".to_owned());
@@ -857,6 +929,78 @@ mod tests {
         assert_eq!(unescape_string(r"\256"), "\u{0100}");
         assert_eq!(unescape_string(r"\2331"), "\u{e9}1");
         assert_eq!(unescape_string(r"\65a"), "Aa");
+        assert_eq!(unescape_string(r"\0"), "\0");
+    }
+
+    #[test]
+    fn adr0152_i4_decode_all_34_ascii_mnemonic_escapes() {
+        let cases: &[(&str, char)] = &[
+            (r"\NUL", '\u{00}'),
+            (r"\SOH", '\u{01}'),
+            (r"\STX", '\u{02}'),
+            (r"\ETX", '\u{03}'),
+            (r"\EOT", '\u{04}'),
+            (r"\ENQ", '\u{05}'),
+            (r"\ACK", '\u{06}'),
+            (r"\BEL", '\u{07}'),
+            (r"\BS", '\u{08}'),
+            (r"\HT", '\u{09}'),
+            (r"\LF", '\u{0A}'),
+            (r"\VT", '\u{0B}'),
+            (r"\FF", '\u{0C}'),
+            (r"\CR", '\u{0D}'),
+            (r"\SO", '\u{0E}'),
+            (r"\SI", '\u{0F}'),
+            (r"\DLE", '\u{10}'),
+            (r"\DC1", '\u{11}'),
+            (r"\DC2", '\u{12}'),
+            (r"\DC3", '\u{13}'),
+            (r"\DC4", '\u{14}'),
+            (r"\NAK", '\u{15}'),
+            (r"\SYN", '\u{16}'),
+            (r"\ETB", '\u{17}'),
+            (r"\CAN", '\u{18}'),
+            (r"\EM", '\u{19}'),
+            (r"\SUB", '\u{1A}'),
+            (r"\ESC", '\u{1B}'),
+            (r"\FS", '\u{1C}'),
+            (r"\GS", '\u{1D}'),
+            (r"\RS", '\u{1E}'),
+            (r"\US", '\u{1F}'),
+            (r"\SP", '\u{20}'),
+            (r"\DEL", '\u{7F}'),
+        ];
+        assert_eq!(cases.len(), 34);
+        for &(input, expected) in cases {
+            assert_eq!(
+                unescape_haskell_string(input),
+                Ok(expected.to_string()),
+                "failed to decode {input}"
+            );
+        }
+
+        // Longest match and trailing-character preservation.
+        assert_eq!(unescape_haskell_string(r"\SOH"), Ok("\u{01}".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\SOX"), Ok("\u{0E}X".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\SO\&H"), Ok("\u{0E}H".to_owned()));
+        assert_eq!(
+            unescape_haskell_string(r"\SOHあ"),
+            Ok("\u{01}あ".to_owned())
+        );
+        assert_eq!(unescape_haskell_string(r"\DC12"), Ok("\u{11}2".to_owned()));
+    }
+
+    #[test]
+    fn adr0152_i5_reject_invalid_and_lowercase_ascii_escapes() {
+        for invalid in [r"\del", r"\SX", r"\DC", r"\DC5", r"\D"] {
+            let err = unescape_haskell_string(invalid).unwrap_err();
+            assert!(
+                err.starts_with("invalid Haskell escape sequence"),
+                "unexpected error for {invalid}: {err}"
+            );
+        }
+        // Existing non-Haskell unescape_string must remain unchanged.
+        assert_eq!(unescape_string(r"\2331"), "\u{e9}1");
         assert_eq!(unescape_string(r"\0"), "\0");
     }
 }

@@ -445,7 +445,7 @@ HexDigit <- [0-9a-fA-F]
 
 OctDigit <- [0-7]
 
-CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / [A-Z]+ ) / !['\\\n] . ) '\''
+CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / ( 'DC' [1-4] / [A-Z]+ ) ) / !['\\\n] . ) '\''
 
 StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / . ) / !["\n] . )* '"' '#'?
 

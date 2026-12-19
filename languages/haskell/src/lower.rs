@@ -645,7 +645,7 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
 fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
     reg.register_fixed(NIL, TAG_NIL, 0);
     reg.register_fixed(CONS, TAG_CONS, 2);
-    for n in 2..=4 {
+    for n in 2..=15 {
         let (tag, name) = tuple_ctor(n);
         reg.register_fixed(name, tag, n);
     }
