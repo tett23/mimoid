@@ -878,7 +878,7 @@ fn adr0145_i6_profile_native_object_classifies_thunks() {
 }
 
 #[test]
-fn adr0145_linux_x86_64_mt_uses_sys_gettid() {
+fn adr0145_i3_linux_x86_64_mt_uses_sys_gettid() {
     let thunk_fn = empty_func(
         "__mimoid_thunk_0",
         vec![0],
