@@ -19,6 +19,7 @@ trap 'rm -rf "$WORK"' EXIT
   case "$f" in
     */scripts/ci/test.sh | */scripts/ci/docs-refs.sh | */scripts/ci/needs-build.sh) continue ;;
     */scripts/ci-docs-only.sh | */scripts/test-ci-docs-only.sh | */scripts/test-ci-budget.sh) continue ;;
+    */tests/zero_skipped_tests_budget_adr0113.rs) continue ;;
   esac
   printf '%s\n' "$f"
 done >"$WORK/files"
