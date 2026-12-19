@@ -28,8 +28,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/7b924e0
-          key: ${{ runner.os }}-libpeghs-7b924e0
+          path: languages/.libpeghs/4ced2f0
+          key: ${{ runner.os }}-libpeghs-4ced2f0
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -98,7 +98,7 @@ jobs:
         run: sh scripts/fetch-libpeghs.sh
       - name: Test languages crates against peg-hs HEAD
         env:
-          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/7b924e0
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/4ced2f0
           CARGO_INCREMENTAL: '0'
         run: |
           for lang in common haskell scala3 ocaml fsharp koka idris2 emet; do
@@ -125,8 +125,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/7b924e0
-          key: ${{ runner.os }}-libpeghs-7b924e0
+          path: languages/.libpeghs/4ced2f0
+          key: ${{ runner.os }}-libpeghs-4ced2f0
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -169,7 +169,7 @@ jobs:
         run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
       - name: Build language compiler
         env:
-          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/7b924e0
+          LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/4ced2f0
           CARGO_INCREMENTAL: '0'
         run: cargo +stable build --release --manifest-path "languages/${{ matrix.lang }}/Cargo.toml"
       - name: Fetch popular libraries (full)
