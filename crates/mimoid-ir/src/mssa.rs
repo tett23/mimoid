@@ -1369,6 +1369,7 @@ fn collect_func_refs_for_exc<'a>(
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::Perform { args, .. }
+        | CoreExpr::HostCall { args, .. }
         | CoreExpr::Jump { args, .. } => {
             for a in args {
                 collect_func_refs_for_exc(a, name_to_idx, locals, refs);
@@ -1459,7 +1460,10 @@ fn has_direct_throw_source<'a>(
     locals: &mut BTreeSet<&'a str>,
 ) -> bool {
     match expr {
-        CoreExpr::Throw(_) | CoreExpr::Perform { .. } | CoreExpr::BuiltinCall { .. } => true,
+        CoreExpr::Throw(_)
+        | CoreExpr::Perform { .. }
+        | CoreExpr::HostCall { .. }
+        | CoreExpr::BuiltinCall { .. } => true,
         CoreExpr::App { func, args, .. } => {
             !name_to_idx.contains_key(func.as_str())
                 || args
@@ -1660,7 +1664,9 @@ fn eval_expr_exc_fact<'a>(
             let _ = eval_expr_exc_fact(inner, func_may_throw, syms, zero_arity, true, locals);
             (true, LocalExcFact::unknown())
         }
-        CoreExpr::Perform { args, .. } | CoreExpr::BuiltinCall { args, .. } => {
+        CoreExpr::Perform { args, .. }
+        | CoreExpr::HostCall { args, .. }
+        | CoreExpr::BuiltinCall { args, .. } => {
             for a in args {
                 let _ = eval_expr_exc_fact(a, func_may_throw, syms, zero_arity, true, locals);
             }
