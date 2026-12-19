@@ -1,6 +1,6 @@
 # ADR 0149: `mSSA` の HLIR と LLIR への分割、型推論統合、タグ付き即値最適化、および高速 RC パス
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
