@@ -51,7 +51,7 @@ fn adr0113_i3_check_ci_budget_handles_multiple_rows() {
     let dot_bin = tmp.join(".dotfiles/bin");
     fs::create_dir_all(&dot_bin).expect("mkdir .dotfiles/bin");
     fs::create_dir_all(tmp.join("bin")).expect("mkdir bin");
-    fs::create_dir_all(tmp.join("docs")).expect("mkdir docs");
+    fs::create_dir_all(tmp.join("docs")).expect("mkdir docs"); // docs-refs: docs/budgets.md
     fs::copy(
         root.join("bin/check-ci-budget"),
         tmp.join("bin/check-ci-budget"),

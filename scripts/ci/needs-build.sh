@@ -5,7 +5,7 @@
 #   --list: print BUILD_DOCS paths (ADR 0005, ADR 0025)
 set -eu
 
-BUILD_DOCS=""
+BUILD_DOCS="docs/budgets.md"
 if [ "${1-}" = "--list" ]; then
   if [ -n "$BUILD_DOCS" ]; then
     printf '%s\n' $BUILD_DOCS
