@@ -11,10 +11,9 @@ use mimoid::native::macho::emit_macho_obj;
 use mimoid::native::x86_64::emit_x86_64_program_with_options;
 use mimoid::runtime::{WorkStealingDeque, WorkStealingPool};
 use mimoid::wasm::{emit_wasm_with_options, emit_wasm_with_shared_memory_import};
-use mimoid::{
-    AbiManifest, CompileOptions, ConcurrencyMode, EmitKind, HostDispatchMode, MeteringMode,
-    TrapMode,
-};
+use mimoid::{AbiManifest, CompileOptions, ConcurrencyMode, MeteringMode, TrapMode};
+#[cfg(target_arch = "aarch64")]
+use mimoid::{EmitKind, HostDispatchMode};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;

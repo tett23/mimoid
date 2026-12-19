@@ -2,6 +2,7 @@ use mimoid::builtins::{CtorInfo, ValType};
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, lower_to_ssa};
 use mimoid::native::NativeOsKind;
+#[cfg(target_arch = "aarch64")]
 use mimoid::native::aarch64::emit_aarch64_program;
 use mimoid::native::x86_64::emit_x86_64_program;
 use mimoid::wasm::emit_wasm;
@@ -83,7 +84,7 @@ fn run_native_c_harness(obj_bytes: &[u8], c_main: &str, tag: &str) -> String {
     assert!(
         run_out.status.success(),
         "native failed ({tag}): status={:?}, stderr={}",
-        run_out.status.code(),
+        run_out.status,
         String::from_utf8_lossy(&run_out.stderr)
     );
     String::from_utf8_lossy(&run_out.stdout).into_owned()

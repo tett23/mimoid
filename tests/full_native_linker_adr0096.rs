@@ -344,7 +344,9 @@ fn adr0096_i3_dynamic_got_plt_and_chained_fixups() {
             "ELF64 dynamic output missing section {required}: {sec_names:?}"
         );
     }
-    if std::path::Path::new("/usr/bin/objdump").exists() {
+    if cfg!(all(target_os = "linux", target_arch = "aarch64"))
+        && std::path::Path::new("/usr/bin/objdump").exists()
+    {
         let tmp_elf =
             std::env::temp_dir().join(format!("mimoid_adr0096_elf_{}.out", std::process::id()));
         fs::write(&tmp_elf, &elf_dyn.bytes).unwrap();
@@ -357,6 +359,20 @@ fn adr0096_i3_dynamic_got_plt_and_chained_fixups() {
             objdump_out.status.success(),
             "objdump failed on ELF64 dynamic output: {}",
             String::from_utf8_lossy(&objdump_out.stderr)
+        );
+    } else if std::path::Path::new("/usr/bin/readelf").exists() {
+        let tmp_elf =
+            std::env::temp_dir().join(format!("mimoid_adr0096_elf_{}.out", std::process::id()));
+        fs::write(&tmp_elf, &elf_dyn.bytes).unwrap();
+        let readelf_out = Command::new("/usr/bin/readelf")
+            .args(["-h", "-S", "-d", tmp_elf.to_str().unwrap()])
+            .output()
+            .expect("readelf must run");
+        let _ = fs::remove_file(&tmp_elf);
+        assert!(
+            readelf_out.status.success(),
+            "readelf failed on ELF64 dynamic output: {}",
+            String::from_utf8_lossy(&readelf_out.stderr)
         );
     }
 
