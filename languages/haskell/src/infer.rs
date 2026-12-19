@@ -3560,8 +3560,7 @@ impl<'p> Infer<'p> {
                 let fds = cd.child_rules("FieldDecl");
                 if !fds.is_empty() {
                     for fd in fds {
-                        let strict =
-                            fd.has_token("!") || fd.collect_text().trim_start().starts_with('!');
+                        let strict = fd.child_rule("StrictMark").is_some();
                         let te = fd.child_rule("TypeExpr").ok_or("bad field")?;
                         let (_, t) = conv.type_expr(te)?;
                         for v in fd.child_rules("VarId") {
@@ -3572,8 +3571,7 @@ impl<'p> Infer<'p> {
                     }
                 } else {
                     for at in cd.child_rules("ArgType") {
-                        let strict =
-                            at.has_token("!") || at.collect_text().trim_start().starts_with('!');
+                        let strict = at.child_rule("StrictMark").is_some();
                         let atom = at
                             .child_rule("TypeAtom")
                             .ok_or("bad constructor argument")?;

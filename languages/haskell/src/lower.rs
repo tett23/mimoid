@@ -1928,7 +1928,7 @@ impl Lw<'_> {
                     self.out.ctors.register_fixed(name.clone(), tag, *n);
                 }
                 let strict_fields: Vec<bool> = name
-                    .split_once('.')
+                    .rsplit_once('.')
                     .and_then(|(m, cn)| self.prog.ctors.get(&(m.to_owned(), cn.to_owned())))
                     .map(|ci| ci.strict_fields.clone())
                     .unwrap_or_default();

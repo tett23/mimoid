@@ -249,7 +249,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 型の位置の `[]` は、リストの型構築子である（`instance Functor []`）。
 - `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
-- 構築子の引数とレコードのフィールドの型は、正格の印 `!` を付けてよい。構築子の引数は構築の前に評価されるので、下ろしは印を捨てる。
+- 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は構築子 IR 名を最後の `.` で分割して `prog.ctors` から `strict_fields` を引き、正格フィールドには `delay_strict`（構築時の WHNF 評価）、非正格フィールドには `delay`（遅延評価）を適用する（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)）。
 - 型は `forall s.` で量化してよい。量化は型の検査に使わない。
 - レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
 - as パターン `v@p` を読む。
