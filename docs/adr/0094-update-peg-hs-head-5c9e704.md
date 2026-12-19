@@ -55,4 +55,4 @@ Status: accepted
 ## 参考文献
 
 - [ADR 0086](0086-integrate-peg-hs-head.md)
-- `tett23/peg-hs` ADR 0146: `docs/adr/0146-threaded-rts-and-nonmoving-gc.md`
+- `tett23/peg-hs ADR 0146`: `docs/adr/0146-threaded-rts-and-nonmoving-gc.md`

@@ -63,6 +63,33 @@ pub struct SsaFunc {
     pub purity: Purity,
 }
 
+/// Summary computed by the unified ownership and borrowing analysis (root ADR 0146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OwnershipSummary {
+    /// Parameter positions callers may pass without transferring ownership.
+    pub borrowed_params: BTreeSet<usize>,
+    /// Parameter positions guaranteed to have RC == 1 (uniquely owned) on entry.
+    pub unique_params: BTreeSet<usize>,
+    /// Parameter positions consumed (e.g. reused or forwarded to non-expanded `TailCall`).
+    pub consumed_params: BTreeSet<usize>,
+}
+
+/// Metadata required to validate `DropReuse` safety and emit compensating RC ops (root ADR 0146).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReuseSiteInfo {
+    pub drop_reuse_bb: BlockId,
+    pub drop_reuse_inst: usize,
+    pub scrut_reg: VReg,
+    /// Parent constructor cell `VReg` when `scrut_reg` comes from `LoadField`.
+    pub parent_scrut: Option<VReg>,
+    /// `LoadField` `VReg`s moved from `scrut_reg` that need `Dup` on the `rc > 1` fallback path.
+    pub fallback_dup_fields: Vec<VReg>,
+    /// Unused RC-managed `LoadField` `VReg`s dropped on the `rc == 1` reuse path before `AllocReuse`.
+    pub unused_rc_fields: Vec<VReg>,
+    /// Whether forward uniqueness analysis statically proved `rc == 1` at this site.
+    pub guaranteed_unique: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SsaBlock {
     pub id: BlockId,
@@ -619,20 +646,25 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     };
     cleanup_dead_exc_checks(&mut program);
     measure_slot_us(
-        timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
-        || insert_shared_dups(&mut program),
+        timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
+        || {
+            infer_vreg_types(&mut program, stats);
+            insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
+        },
     );
-    if optimize {
-        measure_slot_us(
-            timings.as_deref_mut().map(|t| &mut t.analyze_uniqueness_us),
-            || analyze_uniqueness_and_branchless_reuse(&mut program, stats),
-        );
-    }
-    measure_slot_us(timings.map(|t| &mut t.infer_vreg_types_us), || {
-        infer_vreg_types(&mut program, stats);
-        insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
-    });
-    insert_perceus_rc(&mut program, stats);
+    let ownership = measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
+        || analyze_ownership_and_borrowing(&mut program),
+    );
+    let reuse_plans = measure_slot_us(
+        if optimize {
+            timings.map(|t| &mut t.analyze_uniqueness_us)
+        } else {
+            None
+        },
+        || plan_reuse_and_uniqueness(&mut program, &ownership, optimize, stats),
+    );
+    insert_perceus_rc(&mut program, &ownership, reuse_plans, stats);
     debug_assert!(
         verify_uniform_representation(&program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
@@ -2782,12 +2814,9 @@ fn is_scrutinee_reused(
     bindings: &[String],
     body: &CoreExpr,
     forced_from: &BTreeMap<VReg, VReg>,
-    field_from: &BTreeMap<VReg, VReg>,
+    _field_from: &BTreeMap<VReg, VReg>,
 ) -> bool {
     let orig_s_reg = forced_from.get(&s_reg).copied().unwrap_or(s_reg);
-    if field_from.contains_key(&s_reg) || field_from.contains_key(&orig_s_reg) {
-        return true;
-    }
     env.iter().any(|(name, &reg)| {
         let orig_reg = forced_from.get(&reg).copied().unwrap_or(reg);
         (reg == s_reg || reg == orig_s_reg || orig_reg == orig_s_reg)
@@ -3861,152 +3890,6 @@ fn maybe_emit_reuse(
         Some((tok, arity))
     } else {
         None
-    }
-}
-
-/// Insert `Dup` before any call/tail-call passing a `VReg` to a consumed (non-borrowed)
-/// parameter while that `VReg` remains live afterwards, so `DropReuse` never frees or
-/// overwrites a constructor cell still referenced by its caller.
-fn insert_shared_dups(program: &mut SsaProgram) {
-    let mut consumed: BTreeMap<String, BTreeSet<usize>> = program
-        .funcs
-        .iter()
-        .map(|f| {
-            let set = (0..f.params.len())
-                .filter(|i| !f.borrowed_params.contains(i))
-                .collect();
-            (f.name.clone(), set)
-        })
-        .collect();
-    loop {
-        let mut changed = false;
-        for f in &program.funcs {
-            let param_idx: BTreeMap<VReg, usize> =
-                f.params.iter().enumerate().map(|(i, &r)| (r, i)).collect();
-            let cur = consumed.get(&f.name).cloned().unwrap_or_default();
-            let mut next = cur.clone();
-            for bb in &f.blocks {
-                for inst in &bb.insts {
-                    if let SsaInst::Call { func, args, .. } = inst
-                        && let Some(c_set) = consumed.get(func)
-                    {
-                        for (ai, &ar) in args.iter().enumerate() {
-                            if c_set.contains(&ai)
-                                && let Some(&pi) = param_idx.get(&ar)
-                            {
-                                next.insert(pi);
-                            }
-                        }
-                    }
-                }
-                if let SsaTerm::TailCall { func, args } = &bb.term
-                    && let Some(c_set) = consumed.get(func)
-                {
-                    for (ai, &ar) in args.iter().enumerate() {
-                        if c_set.contains(&ai)
-                            && let Some(&pi) = param_idx.get(&ar)
-                        {
-                            next.insert(pi);
-                        }
-                    }
-                }
-            }
-            if next.len() > cur.len() {
-                consumed.insert(f.name.clone(), next);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    for f in &mut program.funcs {
-        // Precompute backward liveness per block so only VRegs live after a call get `Dup`.
-        let n_blocks = f.blocks.len();
-        let mut live_in: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); n_blocks];
-        let mut live_out: Vec<BTreeSet<VReg>> = vec![BTreeSet::new(); n_blocks];
-        loop {
-            let mut changed = false;
-            for bi in (0..n_blocks).rev() {
-                let mut lo = BTreeSet::new();
-                match &f.blocks[bi].term {
-                    SsaTerm::Br { target, args } => {
-                        if *target < n_blocks {
-                            lo.extend(&live_in[*target]);
-                        }
-                        lo.extend(args);
-                    }
-                    SsaTerm::CondBr {
-                        cond,
-                        then_target,
-                        then_args,
-                        else_target,
-                        else_args,
-                    } => {
-                        if *then_target < n_blocks {
-                            lo.extend(&live_in[*then_target]);
-                        }
-                        if *else_target < n_blocks {
-                            lo.extend(&live_in[*else_target]);
-                        }
-                        lo.insert(*cond);
-                        lo.extend(then_args);
-                        lo.extend(else_args);
-                    }
-                    t => lo.extend(term_inputs(t)),
-                }
-                let mut li = lo.clone();
-                for inst in f.blocks[bi].insts.iter().rev() {
-                    if let Some(d) = inst_dst(inst) {
-                        li.remove(&d);
-                    }
-                    for_each_inst_input(inst, |r| {
-                        li.insert(r);
-                    });
-                }
-                for &p in &f.blocks[bi].params {
-                    li.remove(&p);
-                }
-                if lo != live_out[bi] || li != live_in[bi] {
-                    live_out[bi] = lo;
-                    live_in[bi] = li;
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        for (bi, bb) in f.blocks.iter_mut().enumerate() {
-            let n_insts = bb.insts.len();
-            let mut after = live_out[bi].clone();
-            after.extend(term_inputs(&bb.term));
-            let mut inserts: Vec<(usize, VReg)> = Vec::new();
-            for ii in (0..n_insts).rev() {
-                let inst = &bb.insts[ii];
-                if let SsaInst::Call { func, args, .. } = inst
-                    && let Some(c_set) = consumed.get(func)
-                {
-                    let mut seen_in_call = BTreeSet::new();
-                    for (ai, &ar) in args.iter().enumerate() {
-                        if c_set.contains(&ai) && (after.contains(&ar) || !seen_in_call.insert(ar))
-                        {
-                            inserts.push((ii, ar));
-                        }
-                    }
-                }
-                if let Some(d) = inst_dst(inst) {
-                    after.remove(&d);
-                }
-                for_each_inst_input(inst, |r| {
-                    after.insert(r);
-                });
-            }
-            inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
-            for (pos, src) in inserts {
-                bb.insts.insert(pos, SsaInst::Dup { src });
-            }
-        }
     }
 }
 
@@ -10225,15 +10108,25 @@ fn cancel_adjacent_dup_drop(insts: &mut Vec<SsaInst>) {
     *insts = out;
 }
 
+struct RcPassContext<'a> {
+    func_borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
+    pub_fns: &'a BTreeSet<String>,
+    trampoline_candidates: &'a BTreeSet<String>,
+    tail_call_graph: &'a BTreeMap<String, BTreeSet<String>>,
+    tail_apply_fns: &'a BTreeSet<String>,
+}
+
 fn insert_perceus_rc_in_func(
     func: &mut SsaFunc,
-    func_borrowed: &BTreeMap<String, BTreeSet<usize>>,
-    pub_fns: &BTreeSet<String>,
-    trampoline_candidates: &BTreeSet<String>,
-    tail_call_graph: &BTreeMap<String, BTreeSet<String>>,
-    tail_apply_fns: &BTreeSet<String>,
+    ctx: &RcPassContext<'_>,
+    reuse_sites: BTreeMap<VReg, ReuseSiteInfo>,
     stats: &mut OptimizationStats,
 ) {
+    let func_borrowed = ctx.func_borrowed;
+    let pub_fns = ctx.pub_fns;
+    let trampoline_candidates = ctx.trampoline_candidates;
+    let tail_call_graph = ctx.tail_call_graph;
+    let tail_apply_fns = ctx.tail_apply_fns;
     let immortal = collect_immortal_vregs(func);
     expand_non_transferring_tail_calls(
         func,
@@ -10245,11 +10138,15 @@ fn insert_perceus_rc_in_func(
         &immortal,
     );
 
-    let borrowed_vregs: BTreeSet<VReg> = func
-        .borrowed_params
-        .iter()
-        .filter_map(|&pi| func.params.get(pi).copied())
-        .collect();
+    let borrowed_vregs: BitSet = {
+        let mut bs = BitSet::with_bits(func.num_vregs);
+        for &pi in &func.borrowed_params {
+            if let Some(&p) = func.params.get(pi) {
+                bs.insert(p);
+            }
+        }
+        bs
+    };
     let entry_owned_params: Vec<VReg> = func
         .params
         .iter()
@@ -10262,10 +10159,11 @@ fn insert_perceus_rc_in_func(
         vreg_types.get(v).copied().is_some_and(is_rc_managed_type) && !immortal.contains(&v)
     };
 
-    let (live_in, live_out) = compute_liveness(func);
+    let (live_in, live_out) = compute_liveness_bitset(func);
     let reused_in_block = compute_reused_in_block(func);
 
     let n_orig = func.blocks.len();
+    let nbits = func.num_vregs;
     let mut preds: Vec<Vec<BlockId>> = vec![Vec::new(); n_orig];
     for (bi, bb) in func.blocks.iter().enumerate() {
         for succ in term_targets(&bb.term) {
@@ -10281,32 +10179,18 @@ fn insert_perceus_rc_in_func(
 
     for bi in 0..n_orig {
         let bb = &func.blocks[bi];
-        let mut live_after_inst = vec![BTreeSet::new(); bb.insts.len()];
-        let mut live = live_out[bi].clone();
-        for &r in &term_inputs(&bb.term) {
-            live.insert(r);
-        }
-        for i in (0..bb.insts.len()).rev() {
-            live_after_inst[i] = live.clone();
-            if let Some(dst) = inst_dst(&bb.insts[i]) {
-                live.remove(&dst);
-            }
-            for_each_inst_input(&bb.insts[i], |r| {
-                live.insert(r);
-            });
-        }
-        let live_after_entry = live;
+        let (live_after_entry, live_after_inst) = live_after_inst_bitset(bb, &live_out[bi], nbits);
 
         if bi == 0 {
             for &p in &entry_owned_params {
-                if is_tracked(p) && !live_after_entry.contains(&p) {
+                if is_tracked(p) && !live_after_entry.contains(p) {
                     prepends[bi].push(SsaInst::Drop { src: p });
                     stats.rc_drops_emitted += 1;
                 }
             }
         }
         for &p in &bb.params {
-            if is_tracked(p) && !live_after_entry.contains(&p) {
+            if is_tracked(p) && !live_after_entry.contains(p) {
                 prepends[bi].push(SsaInst::Drop { src: p });
                 stats.rc_drops_emitted += 1;
             }
@@ -10332,8 +10216,8 @@ fn insert_perceus_rc_in_func(
             let mut emit_after: Vec<SsaInst> = Vec::new();
 
             if let SsaInst::Copy { dst, src } = inst {
-                if is_tracked(*dst) && la.contains(dst) {
-                    if is_tracked(*src) && !borrowed_vregs.contains(src) && !la.contains(src) {
+                if is_tracked(*dst) && la.contains(*dst) {
+                    if is_tracked(*src) && !borrowed_vregs.contains(*src) && !la.contains(*src) {
                         moved_inputs.insert(*src);
                     } else {
                         emit_after.push(SsaInst::Dup { src: *dst });
@@ -10348,7 +10232,7 @@ fn insert_perceus_rc_in_func(
                     }
                 }
                 for (r, count) in consume_counts {
-                    let can_move_one = !borrowed_vregs.contains(&r) && !la.contains(&r);
+                    let can_move_one = !borrowed_vregs.contains(r) && !la.contains(r);
                     let dups_needed = if can_move_one {
                         moved_inputs.insert(r);
                         count - 1
@@ -10366,17 +10250,17 @@ fn insert_perceus_rc_in_func(
                 {
                     match inst {
                         SsaInst::LoadField { src, .. } => {
-                            if la.contains(&dst) && !reused_in_block[bi].contains(src) {
+                            if la.contains(dst) && !reused_in_block[bi].contains(src) {
                                 emit_after.push(SsaInst::Dup { src: dst });
                             }
                         }
                         SsaInst::Select { .. } => {
-                            if la.contains(&dst) {
+                            if la.contains(dst) {
                                 emit_after.push(SsaInst::Dup { src: dst });
                             }
                         }
                         _ => {
-                            if !la.contains(&dst) {
+                            if !la.contains(dst) {
                                 emit_after.push(SsaInst::Drop { src: dst });
                                 stats.rc_drops_emitted += 1;
                             }
@@ -10389,8 +10273,8 @@ fn insert_perceus_rc_in_func(
             for_each_inst_input(inst, |r| {
                 if is_tracked(r)
                     && seen_borrow.insert(r)
-                    && !borrowed_vregs.contains(&r)
-                    && !la.contains(&r)
+                    && !borrowed_vregs.contains(r)
+                    && !la.contains(r)
                     && !moved_inputs.contains(&r)
                 {
                     emit_after.push(SsaInst::Drop { src: r });
@@ -10405,15 +10289,15 @@ fn insert_perceus_rc_in_func(
         }
         cancel_adjacent_dup_drop(&mut new_insts);
 
-        let live_before_term: BTreeSet<VReg> = {
-            let mut s = live_out[bi].clone();
-            s.extend(term_inputs(&bb.term));
-            s
-        };
+        let mut live_before_term = BitSet::with_bits(nbits);
+        live_before_term.copy_from(&live_out[bi]);
+        for r in term_inputs(&bb.term) {
+            live_before_term.insert(r);
+        }
         let mut new_term = bb.term.clone();
         match &mut new_term {
             SsaTerm::Return { val } => {
-                if is_tracked(*val) && borrowed_vregs.contains(val) {
+                if is_tracked(*val) && borrowed_vregs.contains(*val) {
                     new_insts.push(SsaInst::Dup { src: *val });
                 }
             }
@@ -10427,7 +10311,7 @@ fn insert_perceus_rc_in_func(
                 }
                 let mut moved = BTreeSet::new();
                 for (r, count) in counts {
-                    let can_move_one = !borrowed_vregs.contains(&r);
+                    let can_move_one = !borrowed_vregs.contains(r);
                     let dups_needed = if can_move_one {
                         moved.insert(r);
                         count - 1
@@ -10438,15 +10322,15 @@ fn insert_perceus_rc_in_func(
                         new_insts.push(SsaInst::Dup { src: r });
                     }
                 }
-                for &v in &live_before_term {
-                    if is_tracked(v) && !borrowed_vregs.contains(&v) && !moved.contains(&v) {
+                for v in live_before_term.iter() {
+                    if is_tracked(v) && !borrowed_vregs.contains(v) && !moved.contains(&v) {
                         new_insts.push(SsaInst::Drop { src: v });
                         stats.rc_drops_emitted += 1;
                     }
                 }
             }
             SsaTerm::Br { target, args } => {
-                let succ_live = live_in.get(*target).cloned().unwrap_or_default();
+                let succ_live = live_in.get(*target);
                 let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
                 for &a in args.iter() {
                     if is_tracked(a) {
@@ -10455,7 +10339,8 @@ fn insert_perceus_rc_in_func(
                 }
                 let mut moved = BTreeSet::new();
                 for (r, count) in counts {
-                    let can_move_one = !borrowed_vregs.contains(&r) && !succ_live.contains(&r);
+                    let can_move_one =
+                        !borrowed_vregs.contains(r) && succ_live.is_none_or(|s| !s.contains(r));
                     let dups_needed = if can_move_one {
                         moved.insert(r);
                         count - 1
@@ -10466,10 +10351,10 @@ fn insert_perceus_rc_in_func(
                         new_insts.push(SsaInst::Dup { src: r });
                     }
                 }
-                for &v in &live_before_term {
+                for v in live_before_term.iter() {
                     if is_tracked(v)
-                        && !borrowed_vregs.contains(&v)
-                        && !succ_live.contains(&v)
+                        && !borrowed_vregs.contains(v)
+                        && succ_live.is_none_or(|s| !s.contains(v))
                         && !moved.contains(&v)
                     {
                         new_insts.push(SsaInst::Drop { src: v });
@@ -10485,7 +10370,7 @@ fn insert_perceus_rc_in_func(
                 ..
             } => {
                 let mut plan_edge = |target: BlockId, args: &[VReg]| -> Vec<SsaInst> {
-                    let succ_live = live_in.get(target).cloned().unwrap_or_default();
+                    let succ_live = live_in.get(target);
                     let mut ops = Vec::new();
                     let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
                     for &a in args {
@@ -10495,7 +10380,8 @@ fn insert_perceus_rc_in_func(
                     }
                     let mut moved = BTreeSet::new();
                     for (r, count) in counts {
-                        let can_move_one = !borrowed_vregs.contains(&r) && !succ_live.contains(&r);
+                        let can_move_one =
+                            !borrowed_vregs.contains(r) && succ_live.is_none_or(|s| !s.contains(r));
                         let dups_needed = if can_move_one {
                             moved.insert(r);
                             count - 1
@@ -10506,10 +10392,10 @@ fn insert_perceus_rc_in_func(
                             ops.push(SsaInst::Dup { src: r });
                         }
                     }
-                    for &v in &live_before_term {
+                    for v in live_before_term.iter() {
                         if is_tracked(v)
-                            && !borrowed_vregs.contains(&v)
-                            && !succ_live.contains(&v)
+                            && !borrowed_vregs.contains(v)
+                            && succ_live.is_none_or(|s| !s.contains(v))
                             && !moved.contains(&v)
                         {
                             ops.push(SsaInst::Drop { src: v });
@@ -10588,6 +10474,232 @@ fn insert_perceus_rc_in_func(
         }
     }
     func.blocks.extend(new_blocks);
+
+    // Finalize reuse sites AFTER liveness and RC emission so compensating Drops for unused
+    // RC fields are never double-dropped on the rc > 1 fallback edge, and branchless
+    // AllocReuse never triggers premature Drop(scrut) or Dup(LoadField).
+    finalize_reuse_sites(func, reuse_sites, stats);
+}
+
+fn collect_zero_vregs(func: &SsaFunc) -> BTreeSet<VReg> {
+    let mut zeros = BTreeSet::new();
+    for bb in &func.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::ConstInt { dst, val: 0 } = inst {
+                zeros.insert(*dst);
+            }
+        }
+    }
+    zeros
+}
+
+fn find_eq_zero_idx_in_block(
+    bb: &SsaBlock,
+    tok: VReg,
+    zero_vregs: &BTreeSet<VReg>,
+) -> Option<(usize, VReg)> {
+    for (i, inst) in bb.insts.iter().enumerate() {
+        if let SsaInst::BinOp {
+            dst,
+            op: PrimOp::Eq,
+            lhs,
+            rhs,
+        } = inst
+            && ((*lhs == tok && zero_vregs.contains(rhs))
+                || (*rhs == tok && zero_vregs.contains(lhs)))
+        {
+            return Some((i, *dst));
+        }
+    }
+    None
+}
+
+fn finalize_reuse_sites(
+    func: &mut SsaFunc,
+    reuse_sites: BTreeMap<VReg, ReuseSiteInfo>,
+    stats: &mut OptimizationStats,
+) {
+    if reuse_sites.is_empty() {
+        return;
+    }
+    let zero_vregs = collect_zero_vregs(func);
+    for (tok, site) in reuse_sites {
+        let mut loc = None;
+        'find: for (bi, bb) in func.blocks.iter().enumerate() {
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                if let SsaInst::DropReuse { dst_token, .. } = inst
+                    && *dst_token == tok
+                {
+                    loc = Some((bi, ii));
+                    break 'find;
+                }
+            }
+        }
+        let Some((bb_idx, pos)) = loc else {
+            continue;
+        };
+
+        if site.guaranteed_unique {
+            // Replace DropReuse with Drop of every unused RC-managed field before AllocReuse.
+            let mut drop_insts: Vec<SsaInst> = Vec::with_capacity(site.unused_rc_fields.len());
+            for &f in &site.unused_rc_fields {
+                drop_insts.push(SsaInst::Drop { src: f });
+                stats.rc_drops_emitted += 1;
+            }
+            let eq_info = find_eq_zero_idx_in_block(&func.blocks[bb_idx], tok, &zero_vregs);
+            let mut bypass_eq_idx = None;
+            let mut bypass_target = None;
+            if let Some((eq_idx, eq_dst)) = eq_info
+                && let SsaTerm::CondBr {
+                    cond,
+                    else_target,
+                    else_args,
+                    ..
+                } = &func.blocks[bb_idx].term
+                && *cond == eq_dst
+                && else_args.is_empty()
+            {
+                let mut used_elsewhere = false;
+                for (obi, obb) in func.blocks.iter().enumerate() {
+                    for (oii, oinst) in obb.insts.iter().enumerate() {
+                        if obi == bb_idx && oii == eq_idx {
+                            continue;
+                        }
+                        for_each_inst_input(oinst, |r| {
+                            if r == eq_dst {
+                                used_elsewhere = true;
+                            }
+                        });
+                    }
+                    if obi != bb_idx {
+                        for r in term_inputs(&obb.term) {
+                            if r == eq_dst {
+                                used_elsewhere = true;
+                            }
+                        }
+                    }
+                }
+                if !used_elsewhere {
+                    bypass_eq_idx = Some(eq_idx);
+                    bypass_target = Some(*else_target);
+                }
+            }
+            let old_insts = std::mem::take(&mut func.blocks[bb_idx].insts);
+            let mut new_insts = Vec::with_capacity(old_insts.len() + drop_insts.len());
+            for (i, inst) in old_insts.into_iter().enumerate() {
+                if i == pos {
+                    new_insts.extend(drop_insts.iter().cloned());
+                    continue;
+                }
+                if Some(i) == bypass_eq_idx {
+                    continue;
+                }
+                new_insts.push(inst);
+            }
+            func.blocks[bb_idx].insts = new_insts;
+            if let Some(target) = bypass_target {
+                func.blocks[bb_idx].term = SsaTerm::Br {
+                    target,
+                    args: Vec::new(),
+                };
+            }
+            for bb in &mut func.blocks {
+                for inst in &mut bb.insts {
+                    if let SsaInst::AllocReuse {
+                        token,
+                        guaranteed_unique,
+                        ..
+                    } = inst
+                        && *token == tok
+                    {
+                        *token = site.scrut_reg;
+                        *guaranteed_unique = true;
+                        stats.branchless_reuse_allocs += 1;
+                    }
+                }
+            }
+        } else if !site.unused_rc_fields.is_empty() {
+            let eq_info = find_eq_zero_idx_in_block(&func.blocks[bb_idx], tok, &zero_vregs);
+            let drop_insts: Vec<SsaInst> = site
+                .unused_rc_fields
+                .iter()
+                .map(|&f| {
+                    stats.rc_drops_emitted += 1;
+                    SsaInst::Drop { src: f }
+                })
+                .collect();
+            let has_matching_cond = eq_info.is_some_and(|(_, eq_dst)| {
+                matches!(&func.blocks[bb_idx].term, SsaTerm::CondBr { cond, .. } if *cond == eq_dst)
+            });
+            if has_matching_cond {
+                let drop_id = func.blocks.len();
+                let (orig_else_target, orig_else_args) = match &mut func.blocks[bb_idx].term {
+                    SsaTerm::CondBr {
+                        else_target,
+                        else_args,
+                        ..
+                    } => {
+                        let t = *else_target;
+                        let a = std::mem::take(else_args);
+                        *else_target = drop_id;
+                        (t, a)
+                    }
+                    _ => unreachable!(),
+                };
+                func.blocks.push(SsaBlock {
+                    id: drop_id,
+                    params: Vec::new(),
+                    insts: drop_insts,
+                    term: SsaTerm::Br {
+                        target: orig_else_target,
+                        args: orig_else_args,
+                    },
+                });
+            } else {
+                let rest = func.blocks[bb_idx].insts.split_off(pos + 1);
+                let orig_term = std::mem::replace(&mut func.blocks[bb_idx].term, SsaTerm::Trap);
+                let drop_id = func.blocks.len();
+                let rest_id = drop_id + 1;
+                let zero = func.num_vregs;
+                func.num_vregs += 1;
+                func.vreg_types.push(ValType::Scalar);
+                let is_unique = func.num_vregs;
+                func.num_vregs += 1;
+                func.vreg_types.push(ValType::Scalar);
+                func.blocks[bb_idx]
+                    .insts
+                    .push(SsaInst::ConstInt { dst: zero, val: 0 });
+                func.blocks[bb_idx].insts.push(SsaInst::BinOp {
+                    dst: is_unique,
+                    op: PrimOp::Ne,
+                    lhs: tok,
+                    rhs: zero,
+                });
+                func.blocks[bb_idx].term = SsaTerm::CondBr {
+                    cond: is_unique,
+                    then_target: drop_id,
+                    then_args: Vec::new(),
+                    else_target: rest_id,
+                    else_args: Vec::new(),
+                };
+                func.blocks.push(SsaBlock {
+                    id: drop_id,
+                    params: Vec::new(),
+                    insts: drop_insts,
+                    term: SsaTerm::Br {
+                        target: rest_id,
+                        args: Vec::new(),
+                    },
+                });
+                func.blocks.push(SsaBlock {
+                    id: rest_id,
+                    params: Vec::new(),
+                    insts: rest,
+                    term: orig_term,
+                });
+            }
+        }
+    }
 }
 
 fn vreg_aliases(blocks: &[SsaBlock], reg: VReg) -> BTreeSet<VReg> {
@@ -10635,7 +10747,24 @@ fn vreg_aliases(blocks: &[SsaBlock], reg: VReg) -> BTreeSet<VReg> {
     visited
 }
 
-fn propagate_owned_params(program: &mut SsaProgram) {
+/// Unified whole-program ownership and borrowing fixpoint analysis (root ADR 0146).
+/// Replaces the separate `insert_shared_dups`, `propagate_owned_params`, and `TailCall`
+/// unborrowing loops with a single monotonic fixpoint over typed mSSA.
+pub fn analyze_ownership_and_borrowing(
+    program: &mut SsaProgram,
+) -> BTreeMap<String, OwnershipSummary> {
+    let pub_fns: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| f.is_pub && f.name != "main")
+        .map(|f| f.name.clone())
+        .collect();
+    let trampoline_candidates: BTreeSet<String> = program
+        .funcs
+        .iter()
+        .filter(|f| is_trampoline_candidate_func(f))
+        .map(|f| f.name.clone())
+        .collect();
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
     for func in &program.funcs {
         for b in &func.blocks {
@@ -10648,71 +10777,160 @@ fn propagate_owned_params(program: &mut SsaProgram) {
             }
         }
     }
+    let tail_call_graph: BTreeMap<String, BTreeSet<String>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            let callees = f
+                .blocks
+                .iter()
+                .filter_map(|bb| match &bb.term {
+                    SsaTerm::TailCall { func, .. } => Some(func.clone()),
+                    _ => None,
+                })
+                .collect();
+            (f.name.clone(), callees)
+        })
+        .collect();
+    let immortal_map: BTreeMap<String, BTreeSet<VReg>> = program
+        .funcs
+        .iter()
+        .map(|f| (f.name.clone(), collect_immortal_vregs(f)))
+        .collect();
+
+    // Initialize borrowed_params cleanly from reuse + ABI boundary rules.
     for func in &mut program.funcs {
         if indirect_targets.contains(&func.name) {
             func.borrowed_params = (0..func.params.len()).collect();
+        } else if func.is_pub && func.name != "main" {
+            func.borrowed_params = func
+                .params
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, p)| {
+                    !is_vreg_reused(&func.blocks, p)
+                        && func.vreg_types.get(p) != Some(&ValType::Bytes)
+                })
+                .map(|(pi, _)| pi)
+                .collect();
+        } else {
+            func.borrowed_params = func
+                .params
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|&(_, p)| !is_vreg_reused(&func.blocks, p))
+                .map(|(pi, _)| pi)
+                .collect();
         }
     }
+
     let mut borrowed_map: BTreeMap<String, BTreeSet<usize>> = program
         .funcs
         .iter()
         .map(|f| (f.name.clone(), f.borrowed_params.clone()))
         .collect();
+
+    let reaches = |from: &str, target: &str| -> bool {
+        let mut visited = BTreeSet::new();
+        let mut stack = vec![from.to_owned()];
+        while let Some(cur) = stack.pop() {
+            if cur == target {
+                return true;
+            }
+            if visited.insert(cur.clone())
+                && let Some(nexts) = tail_call_graph.get(&cur)
+            {
+                for n in nexts {
+                    stack.push(n.clone());
+                }
+            }
+        }
+        false
+    };
+
+    // Single monotonic fixpoint: escape propagation + non-expanded TailCall ownership transfer.
     let mut changed = true;
     while changed {
         changed = false;
-        for func in &mut program.funcs {
-            if func.is_pub
-                || func.borrowed_params.is_empty()
-                || indirect_targets.contains(&func.name)
-            {
-                continue;
-            }
-            let mut to_remove = Vec::new();
-            for &pi in &func.borrowed_params {
-                let Some(&param_vreg) = func.params.get(pi) else {
-                    continue;
-                };
-                let aliases = vreg_aliases(&func.blocks, param_vreg);
-                let mut escapes = false;
-                'blocks: for b in &func.blocks {
-                    for inst in &b.insts {
-                        match inst {
-                            SsaInst::AllocCon { fields, .. }
-                            | SsaInst::MakeClosure {
-                                captures: fields, ..
-                            }
-                            | SsaInst::MakeBounceClosure {
-                                captures: fields, ..
-                            } => {
-                                if fields.iter().any(|f| aliases.contains(f)) {
-                                    escapes = true;
-                                    break 'blocks;
+        let mut remove_borrowed: Vec<(String, usize)> = Vec::new();
+        for func in &program.funcs {
+            let is_ind = indirect_targets.contains(&func.name);
+            let is_pub_entry = pub_fns.contains(&func.name);
+
+            if !is_ind && !is_pub_entry {
+                for &pi in &func.borrowed_params {
+                    let Some(&param_vreg) = func.params.get(pi) else {
+                        continue;
+                    };
+                    let aliases = vreg_aliases(&func.blocks, param_vreg);
+                    let mut escapes = false;
+                    'blocks: for b in &func.blocks {
+                        for inst in &b.insts {
+                            match inst {
+                                SsaInst::AllocCon { fields, .. }
+                                | SsaInst::MakeClosure {
+                                    captures: fields, ..
                                 }
-                            }
-                            SsaInst::AllocReuse { token, fields, .. } => {
-                                if aliases.contains(token)
-                                    || fields.iter().any(|f| aliases.contains(f))
-                                {
-                                    escapes = true;
-                                    break 'blocks;
+                                | SsaInst::MakeBounceClosure {
+                                    captures: fields, ..
+                                } => {
+                                    if fields.iter().any(|f| aliases.contains(f)) {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
                                 }
-                            }
-                            SsaInst::AllocThunk { captures, .. } => {
-                                if captures.iter().any(|c| aliases.contains(c)) {
-                                    escapes = true;
-                                    break 'blocks;
+                                SsaInst::AllocReuse { token, fields, .. } => {
+                                    if aliases.contains(token)
+                                        || fields.iter().any(|f| aliases.contains(f))
+                                    {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
                                 }
+                                SsaInst::DropReuse { src, .. } => {
+                                    if aliases.contains(src) {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
+                                }
+                                SsaInst::AllocThunk { captures, .. } => {
+                                    if captures.iter().any(|c| aliases.contains(c)) {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
+                                }
+                                SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
+                                    if aliases.contains(val) {
+                                        escapes = true;
+                                        break 'blocks;
+                                    }
+                                }
+                                SsaInst::Call {
+                                    func: callee, args, ..
+                                } => {
+                                    let cb = borrowed_map.get(callee.as_str());
+                                    for (ai, a) in args.iter().enumerate() {
+                                        if aliases.contains(a)
+                                            && cb.is_none_or(|b| !b.contains(&ai))
+                                        {
+                                            escapes = true;
+                                            break 'blocks;
+                                        }
+                                    }
+                                }
+                                _ => {}
                             }
-                            SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
+                        }
+                        match &b.term {
+                            SsaTerm::Return { val } => {
                                 if aliases.contains(val) {
                                     escapes = true;
                                     break 'blocks;
                                 }
                             }
-                            SsaInst::Call {
-                                func: callee, args, ..
-                            } => {
+                            SsaTerm::TailCall { func: callee, args } => {
                                 let cb = borrowed_map.get(callee.as_str());
                                 for (ai, a) in args.iter().enumerate() {
                                     if aliases.contains(a) && cb.is_none_or(|b| !b.contains(&ai)) {
@@ -10724,64 +10942,93 @@ fn propagate_owned_params(program: &mut SsaProgram) {
                             _ => {}
                         }
                     }
-                    match &b.term {
-                        SsaTerm::Return { val } => {
-                            if aliases.contains(val) {
-                                escapes = true;
-                                break 'blocks;
-                            }
-                        }
-                        SsaTerm::TailCall { func: callee, args } => {
-                            let cb = borrowed_map.get(callee.as_str());
-                            for (ai, a) in args.iter().enumerate() {
-                                if aliases.contains(a) && cb.is_none_or(|b| !b.contains(&ai)) {
-                                    escapes = true;
-                                    break 'blocks;
-                                }
-                            }
-                        }
-                        _ => {}
+                    if escapes {
+                        remove_borrowed.push((func.name.clone(), pi));
                     }
                 }
-                if escapes {
-                    to_remove.push(pi);
+            }
+
+            // Non-expanded TailCall cannot drop owned arguments in the caller after the call,
+            // so the callee must accept those positions as owned (unless indirect closure target).
+            let immortal = immortal_map.get(&func.name);
+            let caller_borrowed_vregs: BTreeSet<VReg> = func
+                .borrowed_params
+                .iter()
+                .filter_map(|&pi| func.params.get(pi).copied())
+                .collect();
+            for bb in &func.blocks {
+                if let SsaTerm::TailCall { func: callee, args } = &bb.term {
+                    if indirect_targets.contains(callee.as_str()) {
+                        continue;
+                    }
+                    let will_expand = !pub_fns.contains(callee.as_str())
+                        && callee != &func.name
+                        && !trampoline_candidates.contains(func.name.as_str())
+                        && !trampoline_candidates.contains(callee.as_str())
+                        && !reaches(callee, &func.name);
+                    if !will_expand {
+                        for (idx, &a) in args.iter().enumerate() {
+                            if func
+                                .vreg_types
+                                .get(a)
+                                .copied()
+                                .is_some_and(is_rc_managed_type)
+                                && immortal.is_none_or(|im| !im.contains(&a))
+                                && !caller_borrowed_vregs.contains(&a)
+                            {
+                                remove_borrowed.push((callee.clone(), idx));
+                            }
+                        }
+                    }
                 }
             }
-            if !to_remove.is_empty() {
-                for pi in to_remove {
-                    func.borrowed_params.remove(&pi);
-                }
-                borrowed_map.insert(func.name.clone(), func.borrowed_params.clone());
+        }
+
+        for (target_name, idx) in remove_borrowed {
+            if let Some(target_fn) = program.funcs.iter_mut().find(|f| f.name == target_name)
+                && target_fn.borrowed_params.remove(&idx)
+            {
+                borrowed_map.insert(target_name, target_fn.borrowed_params.clone());
                 changed = true;
             }
         }
     }
+
+    program
+        .funcs
+        .iter()
+        .map(|f| {
+            let borrowed_params = f.borrowed_params.clone();
+            let unique_params: BTreeSet<usize> = f
+                .unique_params
+                .iter()
+                .copied()
+                .filter(|pi| !borrowed_params.contains(pi))
+                .collect();
+            let consumed_params: BTreeSet<usize> = (0..f.params.len())
+                .filter(|pi| !borrowed_params.contains(pi))
+                .collect();
+            (
+                f.name.clone(),
+                OwnershipSummary {
+                    borrowed_params,
+                    unique_params,
+                    consumed_params,
+                },
+            )
+        })
+        .collect()
 }
 
 /// Inserts general Perceus `Dup` and `Drop` instructions across all RC-managed values
-/// (`HeapPtr`, `Bytes`, `HostOpaque`, `Unknown`), replacing `insert_pub_bytes_param_rc` (ADR 0104).
-fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    for func in &mut program.funcs {
-        if !func.is_pub || func.name == "main" {
-            continue;
-        }
-        let bytes_params: Vec<usize> = func
-            .params
-            .iter()
-            .copied()
-            .enumerate()
-            .filter(|&(_, p)| {
-                func.vreg_types.get(p) == Some(&ValType::Bytes) && !is_vreg_reused(&func.blocks, p)
-            })
-            .map(|(pi, _)| pi)
-            .collect();
-        for pi in bytes_params {
-            func.borrowed_params.remove(&pi);
-        }
-    }
-
-    propagate_owned_params(program);
-
+/// (`HeapPtr`, `Bytes`, `HostOpaque`, `Unknown`) using the unified ownership summary and
+/// reuse plans (root ADR 0104, ADR 0146).
+fn insert_perceus_rc(
+    program: &mut SsaProgram,
+    ownership: &BTreeMap<String, OwnershipSummary>,
+    mut reuse_plans: BTreeMap<String, BTreeMap<VReg, ReuseSiteInfo>>,
+    stats: &mut OptimizationStats,
+) {
     let pub_fns: BTreeSet<String> = program
         .funcs
         .iter()
@@ -10809,77 +11056,10 @@ fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
             (f.name.clone(), callees)
         })
         .collect();
-
-    // Non-expanded TailCall (e.g., to is_pub, self-recursive, or mutually tail-recursive
-    // callees) cannot drop owned arguments in the caller after the call, so the callee
-    // must take those parameter positions as owned rather than borrowed.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut remove_borrowed: Vec<(String, usize)> = Vec::new();
-        for func in &program.funcs {
-            let immortal = collect_immortal_vregs(func);
-            let caller_borrowed_vregs: BTreeSet<VReg> = func
-                .borrowed_params
-                .iter()
-                .filter_map(|&pi| func.params.get(pi).copied())
-                .collect();
-            let reaches_caller = |callee: &str| -> bool {
-                let mut visited = BTreeSet::new();
-                let mut stack = vec![callee.to_owned()];
-                while let Some(cur) = stack.pop() {
-                    if cur == func.name {
-                        return true;
-                    }
-                    if visited.insert(cur.clone())
-                        && let Some(nexts) = tail_call_graph.get(&cur)
-                    {
-                        for n in nexts {
-                            stack.push(n.clone());
-                        }
-                    }
-                }
-                false
-            };
-            for bb in &func.blocks {
-                if let SsaTerm::TailCall { func: callee, args } = &bb.term {
-                    let will_expand = !pub_fns.contains(callee.as_str())
-                        && callee != &func.name
-                        && !trampoline_candidates.contains(func.name.as_str())
-                        && !trampoline_candidates.contains(callee.as_str())
-                        && !reaches_caller(callee);
-                    if !will_expand {
-                        for (idx, &a) in args.iter().enumerate() {
-                            if func
-                                .vreg_types
-                                .get(a)
-                                .copied()
-                                .is_some_and(is_rc_managed_type)
-                                && !immortal.contains(&a)
-                                && !caller_borrowed_vregs.contains(&a)
-                            {
-                                remove_borrowed.push((callee.clone(), idx));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        for (callee, idx) in remove_borrowed {
-            if let Some(target_fn) = program.funcs.iter_mut().find(|f| f.name == callee)
-                && target_fn.borrowed_params.remove(&idx)
-            {
-                changed = true;
-            }
-        }
-    }
-
-    let func_borrowed: BTreeMap<String, BTreeSet<usize>> = program
-        .funcs
+    let func_borrowed: BTreeMap<String, BTreeSet<usize>> = ownership
         .iter()
-        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
+        .map(|(name, summary)| (name.clone(), summary.borrowed_params.clone()))
         .collect();
-
     let tail_apply_fns: BTreeSet<String> = program
         .funcs
         .iter()
@@ -10891,53 +11071,56 @@ fn insert_perceus_rc(program: &mut SsaProgram, stats: &mut OptimizationStats) {
         .map(|f| f.name.clone())
         .collect();
 
+    let ctx = RcPassContext {
+        func_borrowed: &func_borrowed,
+        pub_fns: &pub_fns,
+        trampoline_candidates: &trampoline_candidates,
+        tail_call_graph: &tail_call_graph,
+        tail_apply_fns: &tail_apply_fns,
+    };
     for func in &mut program.funcs {
-        insert_perceus_rc_in_func(
-            func,
-            &func_borrowed,
-            &pub_fns,
-            &trampoline_candidates,
-            &tail_call_graph,
-            &tail_apply_fns,
-            stats,
-        );
+        let sites = reuse_plans.remove(&func.name).unwrap_or_default();
+        insert_perceus_rc_in_func(func, &ctx, sites, stats);
     }
 }
 
-/// Computes backward liveness (`live_in[bb]`, `live_out[bb]`) for a function.
-fn compute_liveness(func: &SsaFunc) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>>) {
+/// Computes backward liveness (`live_in[bb]`, `live_out[bb]`) using compact `BitSet`s.
+fn compute_liveness_bitset(func: &SsaFunc) -> (Vec<BitSet>, Vec<BitSet>) {
     let n = func.blocks.len();
-    let mut live_in = vec![BTreeSet::new(); n];
-    let mut live_out = vec![BTreeSet::new(); n];
+    let nbits = func.num_vregs;
+    let mut live_in = vec![BitSet::with_bits(nbits); n];
+    let mut live_out = vec![BitSet::with_bits(nbits); n];
+    let mut out_set = BitSet::with_bits(nbits);
+    let mut cur = BitSet::with_bits(nbits);
     let mut changed = true;
     while changed {
         changed = false;
         for bb_idx in (0..n).rev() {
             let bb = &func.blocks[bb_idx];
-            let mut out_set = BTreeSet::new();
+            out_set.clear();
             for succ in term_targets(&bb.term) {
                 if let Some(s_in) = live_in.get(succ) {
-                    out_set.extend(s_in.iter().copied());
+                    out_set.union_with(s_in);
                 }
             }
-            let mut cur = out_set.clone();
-            for &r in &term_inputs(&bb.term) {
+            cur.copy_from(&out_set);
+            for r in term_inputs(&bb.term) {
                 cur.insert(r);
             }
             for inst in bb.insts.iter().rev() {
                 if let Some(dst) = inst_dst(inst) {
-                    cur.remove(&dst);
+                    cur.remove(dst);
                 }
                 for_each_inst_input(inst, |r| {
                     cur.insert(r);
                 });
             }
             for &p in &bb.params {
-                cur.remove(&p);
+                cur.remove(p);
             }
             if out_set != live_out[bb_idx] || cur != live_in[bb_idx] {
-                live_out[bb_idx] = out_set;
-                live_in[bb_idx] = cur;
+                live_out[bb_idx].copy_from(&out_set);
+                live_in[bb_idx].copy_from(&cur);
                 changed = true;
             }
         }
@@ -10945,7 +11128,32 @@ fn compute_liveness(func: &SsaFunc) -> (Vec<BTreeSet<VReg>>, Vec<BTreeSet<VReg>>
     (live_in, live_out)
 }
 
-fn step_uniqueness_inst(inst: &SsaInst, unique: &mut BitSet, immortal: &BitSet) {
+fn live_after_inst_bitset(bb: &SsaBlock, live_out: &BitSet, nbits: usize) -> (BitSet, Vec<BitSet>) {
+    let mut live_after_inst = vec![BitSet::new(); bb.insts.len()];
+    let mut live = BitSet::with_bits(nbits);
+    live.copy_from(live_out);
+    for r in term_inputs(&bb.term) {
+        live.insert(r);
+    }
+    for i in (0..bb.insts.len()).rev() {
+        live_after_inst[i].copy_from(&live);
+        if let Some(dst) = inst_dst(&bb.insts[i]) {
+            live.remove(dst);
+        }
+        for_each_inst_input(&bb.insts[i], |r| {
+            live.insert(r);
+        });
+    }
+    (live, live_after_inst)
+}
+
+fn step_uniqueness_inst(
+    inst: &SsaInst,
+    unique: &mut BitSet,
+    immortal: &BitSet,
+    borrowed_vregs: &BitSet,
+    live_after: Option<&BitSet>,
+) {
     match inst {
         SsaInst::AllocCon { dst, fields, .. } => {
             for &r in fields {
@@ -10980,7 +11188,8 @@ fn step_uniqueness_inst(inst: &SsaInst, unique: &mut BitSet, immortal: &BitSet) 
         }
         SsaInst::Copy { dst, src } => {
             let was_unique = unique.remove(*src);
-            if was_unique {
+            let src_still_live = live_after.is_some_and(|la| la.contains(*src));
+            if was_unique && !borrowed_vregs.contains(*src) && !src_still_live {
                 unique.insert(*dst);
             } else {
                 unique.remove(*dst);
@@ -10997,11 +11206,30 @@ fn step_uniqueness_inst(inst: &SsaInst, unique: &mut BitSet, immortal: &BitSet) 
     }
 }
 
-/// Forward dataflow uniqueness analysis and branchless `AllocReuse` rewrite (ADR 0092).
+/// Legacy entry point retained for callers running standalone uniqueness analysis (ADR 0092, ADR 0146).
 pub fn analyze_uniqueness_and_branchless_reuse(
     program: &mut SsaProgram,
     stats: &mut OptimizationStats,
 ) {
+    let ownership = analyze_ownership_and_borrowing(program);
+    let mut plans = plan_reuse_and_uniqueness(program, &ownership, true, stats);
+    for func in &mut program.funcs {
+        let sites = plans.remove(&func.name).unwrap_or_default();
+        finalize_reuse_sites(func, sites, stats);
+    }
+}
+
+/// Validates `DropReuse` safety, computes `fallback_dup_fields` / `unused_rc_fields`,
+/// downgrades unsafe reuse sites to `AllocCon`, and runs forward uniqueness analysis
+/// (before any `Dup` insertion!) to determine `guaranteed_unique` (root ADR 0092, ADR 0146).
+pub fn plan_reuse_and_uniqueness(
+    program: &mut SsaProgram,
+    ownership: &BTreeMap<String, OwnershipSummary>,
+    optimize: bool,
+    _stats: &mut OptimizationStats,
+) -> BTreeMap<String, BTreeMap<VReg, ReuseSiteInfo>> {
+    let mut plans: BTreeMap<String, BTreeMap<VReg, ReuseSiteInfo>> = BTreeMap::new();
+
     for func in &mut program.funcs {
         let n = func.blocks.len();
         if n == 0 {
@@ -11016,296 +11244,494 @@ pub fn analyze_uniqueness_and_branchless_reuse(
                 }
             }
         }
+        let summary = ownership.get(&func.name);
+        let mut borrowed_vregs = BitSet::with_bits(nbits);
+        if let Some(sum) = summary {
+            for &pi in &sum.borrowed_params {
+                if let Some(&p) = func.params.get(pi) {
+                    borrowed_vregs.insert(p);
+                }
+            }
+        } else {
+            for &pi in &func.borrowed_params {
+                if let Some(&p) = func.params.get(pi) {
+                    borrowed_vregs.insert(p);
+                }
+            }
+        }
 
-        // Map block_id -> incoming (pred_id, args)
-        let mut preds: Vec<Vec<(BlockId, Vec<VReg>)>> = vec![Vec::new(); n];
+        let mut preds_simple: Vec<Vec<BlockId>> = vec![Vec::new(); n];
         for bb in &func.blocks {
-            match &bb.term {
-                SsaTerm::Br { target, args } => {
-                    if *target < n {
-                        preds[*target].push((bb.id, args.clone()));
-                    }
+            for succ in term_targets(&bb.term) {
+                if succ < n {
+                    preds_simple[succ].push(bb.id);
                 }
-                SsaTerm::CondBr {
-                    then_target,
-                    then_args,
-                    else_target,
-                    else_args,
-                    ..
-                } => {
-                    if *then_target < n {
-                        preds[*then_target].push((bb.id, then_args.clone()));
-                    }
-                    if *else_target < n {
-                        preds[*else_target].push((bb.id, else_args.clone()));
-                    }
-                }
-                _ => {}
             }
         }
 
-        let mut unique_in: Vec<Option<BitSet>> = vec![None; n];
-        let mut unique_out: Vec<Option<BitSet>> = vec![None; n];
-        let mut entry_set = BitSet::with_bits(nbits);
-        for &idx in &func.unique_params {
-            if let Some(&r) = func.params.get(idx)
-                && !immortal.contains(r)
-            {
-                entry_set.insert(r);
+        let mut load_field_from: BTreeMap<VReg, VReg> = BTreeMap::new();
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if let SsaInst::LoadField { dst, src, .. } = inst {
+                    load_field_from.insert(*dst, *src);
+                }
             }
         }
-        unique_in[0] = Some(entry_set);
 
-        let mut meet = BitSet::with_bits(nbits);
-        let mut edge_set = BitSet::with_bits(nbits);
-        let mut cur = BitSet::with_bits(nbits);
+        // Synthesize LoadField for any field slot `0..arity` of a DropReuse whose LoadField was
+        // already removed by DCE, so unused RC-managed fields are never leaked when `rc == 1`.
+        let mut synth_inserts: Vec<(BlockId, usize, Vec<SsaInst>)> = Vec::new();
+        for bi in 0..n {
+            let bb = &func.blocks[bi];
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                let SsaInst::DropReuse { src, arity, .. } = inst else {
+                    continue;
+                };
+                if *arity == 0 {
+                    continue;
+                }
+                let mut present_indices = BTreeSet::new();
+                for prev in &bb.insts[..ii] {
+                    if let SsaInst::LoadField {
+                        src: f_src, index, ..
+                    } = prev
+                        && f_src == src
+                    {
+                        present_indices.insert(*index);
+                    }
+                }
+                let mut missing = Vec::new();
+                for idx in 0..*arity {
+                    if !present_indices.contains(&idx) {
+                        let f_vreg = func.num_vregs;
+                        func.num_vregs += 1;
+                        func.vreg_types.push(ValType::Unknown);
+                        load_field_from.insert(f_vreg, *src);
+                        missing.push(SsaInst::LoadField {
+                            dst: f_vreg,
+                            src: *src,
+                            index: idx,
+                        });
+                    }
+                }
+                if !missing.is_empty() {
+                    synth_inserts.push((bi, ii, missing));
+                }
+            }
+        }
+        if !synth_inserts.is_empty() {
+            // Insert from back to front per block so earlier indices stay valid.
+            synth_inserts.sort_by_key(|(bi, ii, _)| (*bi, std::cmp::Reverse(*ii)));
+            for (bi, ii, missing) in synth_inserts {
+                let bb = &mut func.blocks[bi];
+                let tail = bb.insts.split_off(ii);
+                bb.insts.extend(missing);
+                bb.insts.extend(tail);
+            }
+        }
+        let nbits = func.num_vregs;
+        immortal.ensure_bits(nbits);
+        borrowed_vregs.ensure_bits(nbits);
 
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for bb_idx in 0..n {
-                if bb_idx > 0 {
-                    let mut has_meet = false;
-                    for (pred_id, args) in &preds[bb_idx] {
-                        let Some(pred_out) = &unique_out[*pred_id] else {
-                            continue;
-                        };
-                        edge_set.copy_from(pred_out);
-                        for (pi, &param) in func.blocks[bb_idx].params.iter().enumerate() {
-                            edge_set.remove(param);
-                            if let Some(&arg) = args.get(pi)
-                                && pred_out.contains(arg)
-                                && args.iter().filter(|&&a| a == arg).count() == 1
-                            {
-                                edge_set.insert(param);
+        // First discover every DropReuse site and any matching (eq_idx, dup_bb, cont_bb).
+        #[derive(Clone)]
+        struct RawSite {
+            bb_idx: BlockId,
+            inst_idx: usize,
+            tok: VReg,
+            src: VReg,
+            eq_idx: Option<usize>,
+            dup_bb: Option<BlockId>,
+            cont_bb: Option<BlockId>,
+        }
+        let zero_vregs = collect_zero_vregs(func);
+        let mut raw_sites: Vec<RawSite> = Vec::new();
+        for bi in 0..n {
+            let bb = &func.blocks[bi];
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                let SsaInst::DropReuse { dst_token, src, .. } = inst else {
+                    continue;
+                };
+                let mut eq_idx = None;
+                let mut dup_bb = None;
+                let mut cont_bb = None;
+                if let Some((e_idx, e_dst)) = find_eq_zero_idx_in_block(bb, *dst_token, &zero_vregs)
+                    && let SsaTerm::CondBr {
+                        cond,
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                    } = &bb.term
+                    && *cond == e_dst
+                    && then_args.is_empty()
+                    && else_args.is_empty()
+                    && *then_target < n
+                    && *else_target < n
+                    && *then_target != *else_target
+                    && preds_simple[*then_target].len() == 1
+                {
+                    let tb = &func.blocks[*then_target];
+                    let only_dups = tb.params.is_empty()
+                        && tb.insts.iter().all(|i| matches!(i, SsaInst::Dup { .. }))
+                        && matches!(&tb.term, SsaTerm::Br { target, args } if *target == *else_target && args.is_empty());
+                    if only_dups {
+                        eq_idx = Some(e_idx);
+                        dup_bb = Some(*then_target);
+                        cont_bb = Some(*else_target);
+                    }
+                }
+                raw_sites.push(RawSite {
+                    bb_idx: bi,
+                    inst_idx: ii,
+                    tok: *dst_token,
+                    src: *src,
+                    eq_idx,
+                    dup_bb,
+                    cont_bb,
+                });
+            }
+        }
+
+        if raw_sites.is_empty() {
+            continue;
+        }
+
+        // Clear stale Dups emitted by lower_func inside matched dup_bbs before computing liveness,
+        // so dead fields DCE'd during SSA optimization are not kept artificially live.
+        for rs in &raw_sites {
+            if let Some(dbb) = rs.dup_bb {
+                func.blocks[dbb].insts.clear();
+            }
+        }
+
+        let (live_in, live_out) = compute_liveness_bitset(func);
+
+        let mut drop_reuse_to_remove: BTreeSet<(BlockId, usize)> = BTreeSet::new();
+        let mut eq_to_remove: BTreeSet<(BlockId, usize)> = BTreeSet::new();
+        let mut bypass_cond: BTreeMap<BlockId, BlockId> = BTreeMap::new();
+        let mut downgraded_tokens: BTreeSet<VReg> = BTreeSet::new();
+        let mut func_sites: BTreeMap<VReg, ReuseSiteInfo> = BTreeMap::new();
+
+        let is_tracked = |ty_slice: &[ValType], v: VReg| -> bool {
+            ty_slice.get(v).copied().is_some_and(is_rc_managed_type) && !immortal.contains(v)
+        };
+
+        for rs in &raw_sites {
+            let bb = &func.blocks[rs.bb_idx];
+            let (_, live_after_inst) = live_after_inst_bitset(bb, &live_out[rs.bb_idx], nbits);
+
+            // Collect RC-managed fields loaded directly from `rs.src` before `DropReuse`.
+            let mut loaded_fields: Vec<(usize, VReg)> = Vec::new();
+            let mut copy_from_loaded_src = false;
+            let mut copy_sources_loaded: BTreeSet<VReg> = BTreeSet::new();
+            for (ii, inst) in bb.insts[..rs.inst_idx].iter().enumerate() {
+                if let SsaInst::LoadField { dst, src, .. } = inst {
+                    copy_sources_loaded.insert(*src);
+                    if *src == rs.src && is_tracked(&func.vreg_types, *dst) {
+                        loaded_fields.push((ii, *dst));
+                    }
+                }
+                if let SsaInst::Copy { dst, src } = inst
+                    && *dst == rs.src
+                    && copy_sources_loaded.contains(src)
+                {
+                    copy_from_loaded_src = true;
+                }
+            }
+            // Verify no loaded field was consumed or touched between its LoadField and DropReuse.
+            let mut field_touched_before_reuse = false;
+            for &(lf_idx, f_vreg) in &loaded_fields {
+                for inst in &bb.insts[(lf_idx + 1)..rs.inst_idx] {
+                    for_each_inst_input(inst, |r| {
+                        if r == f_vreg {
+                            field_touched_before_reuse = true;
+                        }
+                    });
+                }
+            }
+            // Verify `rs.tok` is only used by its matching eq-zero check and AllocReuse token slots.
+            let mut tok_escapes = false;
+            for (obi, obb) in func.blocks.iter().enumerate() {
+                for (oii, oinst) in obb.insts.iter().enumerate() {
+                    if obi == rs.bb_idx && oii == rs.inst_idx {
+                        continue;
+                    }
+                    if obi == rs.bb_idx && Some(oii) == rs.eq_idx {
+                        continue;
+                    }
+                    match oinst {
+                        SsaInst::AllocReuse { token, fields, .. } => {
+                            if fields.contains(&rs.tok) {
+                                tok_escapes = true;
+                            }
+                            let _ = token;
+                        }
+                        other => {
+                            for_each_inst_input(other, |r| {
+                                if r == rs.tok {
+                                    tok_escapes = true;
+                                }
+                            });
+                        }
+                    }
+                }
+                for r in term_inputs(&obb.term) {
+                    if r == rs.tok {
+                        tok_escapes = true;
+                    }
+                }
+            }
+
+            let src_tracked = is_tracked(&func.vreg_types, rs.src);
+            let src_borrowed = borrowed_vregs.contains(rs.src);
+            let src_live_after = live_after_inst[rs.inst_idx].contains(rs.src);
+
+            let live_at_use = if let Some(cont_bb) = rs.cont_bb {
+                &live_in[cont_bb]
+            } else {
+                &live_after_inst[rs.inst_idx]
+            };
+
+            let mut fallback_dup_fields = Vec::new();
+            let mut unused_rc_fields = Vec::new();
+            for &(_, f_vreg) in &loaded_fields {
+                if live_at_use.contains(f_vreg) {
+                    fallback_dup_fields.push(f_vreg);
+                } else {
+                    unused_rc_fields.push(f_vreg);
+                }
+            }
+
+            let missing_dup_bb = !fallback_dup_fields.is_empty() && rs.dup_bb.is_none();
+            let unsafe_reuse = !src_tracked
+                || src_borrowed
+                || src_live_after
+                || copy_from_loaded_src
+                || field_touched_before_reuse
+                || tok_escapes
+                || missing_dup_bb;
+
+            if unsafe_reuse {
+                drop_reuse_to_remove.insert((rs.bb_idx, rs.inst_idx));
+                if let (Some(e_idx), Some(cont_bb)) = (rs.eq_idx, rs.cont_bb) {
+                    eq_to_remove.insert((rs.bb_idx, e_idx));
+                    bypass_cond.insert(rs.bb_idx, cont_bb);
+                }
+                downgraded_tokens.insert(rs.tok);
+            } else {
+                func_sites.insert(
+                    rs.tok,
+                    ReuseSiteInfo {
+                        drop_reuse_bb: rs.bb_idx,
+                        drop_reuse_inst: rs.inst_idx,
+                        scrut_reg: rs.src,
+                        parent_scrut: load_field_from.get(&rs.src).copied(),
+                        fallback_dup_fields,
+                        unused_rc_fields,
+                        guaranteed_unique: false,
+                    },
+                );
+            }
+        }
+
+        // Re-populate dup_bbs of valid reuse sites with exact fallback_dup_fields.
+        for rs in &raw_sites {
+            if let (Some(dbb), Some(site)) = (rs.dup_bb, func_sites.get(&rs.tok)) {
+                func.blocks[dbb].insts = site
+                    .fallback_dup_fields
+                    .iter()
+                    .map(|&f| SsaInst::Dup { src: f })
+                    .collect();
+            }
+        }
+
+        // Apply downgrades (remove unsafe DropReuse, bypass its CondBr, rewrite AllocReuse -> AllocCon).
+        if !downgraded_tokens.is_empty() {
+            for (bi, bb) in func.blocks.iter_mut().enumerate() {
+                let old = std::mem::take(&mut bb.insts);
+                let mut new_insts = Vec::with_capacity(old.len());
+                for (ii, inst) in old.into_iter().enumerate() {
+                    if drop_reuse_to_remove.contains(&(bi, ii)) || eq_to_remove.contains(&(bi, ii))
+                    {
+                        continue;
+                    }
+                    match inst {
+                        SsaInst::AllocReuse {
+                            dst,
+                            token,
+                            tag,
+                            fields,
+                            ..
+                        } if downgraded_tokens.contains(&token) => {
+                            new_insts.push(SsaInst::AllocCon {
+                                dst,
+                                tag,
+                                fields,
+                                is_local: false,
+                            });
+                        }
+                        other => new_insts.push(other),
+                    }
+                }
+                bb.insts = new_insts;
+                if let Some(&target) = bypass_cond.get(&bi) {
+                    bb.term = SsaTerm::Br {
+                        target,
+                        args: Vec::new(),
+                    };
+                }
+            }
+        }
+
+        if func_sites.is_empty() {
+            continue;
+        }
+
+        // Forward dataflow uniqueness analysis (runs BEFORE insert_perceus_rc inserts any Dup!).
+        if optimize {
+            let (live_in_opt, live_out_opt) = compute_liveness_bitset(func);
+            let mut preds: Vec<Vec<(BlockId, Vec<VReg>)>> = vec![Vec::new(); n];
+            for bb in &func.blocks {
+                match &bb.term {
+                    SsaTerm::Br { target, args } => {
+                        if *target < n {
+                            preds[*target].push((bb.id, args.clone()));
+                        }
+                    }
+                    SsaTerm::CondBr {
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                        ..
+                    } => {
+                        if *then_target < n {
+                            preds[*then_target].push((bb.id, then_args.clone()));
+                        }
+                        if *else_target < n {
+                            preds[*else_target].push((bb.id, else_args.clone()));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
+            let mut unique_in: Vec<Option<BitSet>> = vec![None; n];
+            let mut unique_out: Vec<Option<BitSet>> = vec![None; n];
+            let mut entry_set = BitSet::with_bits(nbits);
+            let entry_unique = summary
+                .map(|s| &s.unique_params)
+                .unwrap_or(&func.unique_params);
+            for &idx in entry_unique {
+                if let Some(&r) = func.params.get(idx)
+                    && !immortal.contains(r)
+                    && !borrowed_vregs.contains(r)
+                {
+                    entry_set.insert(r);
+                }
+            }
+            unique_in[0] = Some(entry_set);
+
+            let mut meet = BitSet::with_bits(nbits);
+            let mut edge_set = BitSet::with_bits(nbits);
+            let mut cur = BitSet::with_bits(nbits);
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for bb_idx in 0..n {
+                    if bb_idx > 0 {
+                        let mut has_meet = false;
+                        for (pred_id, args) in &preds[bb_idx] {
+                            let Some(pred_out) = &unique_out[*pred_id] else {
+                                continue;
+                            };
+                            edge_set.copy_from(pred_out);
+                            let succ_live = &live_in_opt[bb_idx];
+                            for (pi, &param) in func.blocks[bb_idx].params.iter().enumerate() {
+                                edge_set.remove(param);
+                                if let Some(&arg) = args.get(pi)
+                                    && pred_out.contains(arg)
+                                    && !borrowed_vregs.contains(arg)
+                                    && !succ_live.contains(arg)
+                                    && args.iter().filter(|&&a| a == arg).count() == 1
+                                {
+                                    edge_set.insert(param);
+                                }
+                            }
+                            if !has_meet {
+                                meet.copy_from(&edge_set);
+                                has_meet = true;
+                            } else {
+                                meet.intersect_with(&edge_set);
                             }
                         }
-                        if !has_meet {
-                            meet.copy_from(&edge_set);
-                            has_meet = true;
-                        } else {
-                            meet.intersect_with(&edge_set);
+                        if has_meet && unique_in[bb_idx].as_ref() != Some(&meet) {
+                            match &mut unique_in[bb_idx] {
+                                Some(slot) => slot.copy_from(&meet),
+                                slot @ None => *slot = Some(meet.clone()),
+                            }
+                            changed = true;
                         }
                     }
-                    if has_meet && unique_in[bb_idx].as_ref() != Some(&meet) {
-                        match &mut unique_in[bb_idx] {
-                            Some(slot) => slot.copy_from(&meet),
-                            slot @ None => *slot = Some(meet.clone()),
+                    let Some(in_set) = &unique_in[bb_idx] else {
+                        continue;
+                    };
+                    let (_, live_after_bb) =
+                        live_after_inst_bitset(&func.blocks[bb_idx], &live_out_opt[bb_idx], nbits);
+                    cur.copy_from(in_set);
+                    for (ii, inst) in func.blocks[bb_idx].insts.iter().enumerate() {
+                        step_uniqueness_inst(
+                            inst,
+                            &mut cur,
+                            &immortal,
+                            &borrowed_vregs,
+                            Some(&live_after_bb[ii]),
+                        );
+                    }
+                    if unique_out[bb_idx].as_ref() != Some(&cur) {
+                        match &mut unique_out[bb_idx] {
+                            Some(slot) => slot.copy_from(&cur),
+                            slot @ None => *slot = Some(cur.clone()),
                         }
                         changed = true;
                     }
                 }
+            }
+
+            // Mark safe ReuseSiteInfo entries guaranteed_unique when static uniqueness holds
+            // (never for LoadField-derived scrutinees without deep uniqueness proof).
+            for bb_idx in 0..n {
                 let Some(in_set) = &unique_in[bb_idx] else {
                     continue;
                 };
+                let bb = &func.blocks[bb_idx];
+                let (_, live_after_bb) = live_after_inst_bitset(bb, &live_out_opt[bb_idx], nbits);
                 cur.copy_from(in_set);
-                for inst in &func.blocks[bb_idx].insts {
-                    step_uniqueness_inst(inst, &mut cur, &immortal);
-                }
-                if unique_out[bb_idx].as_ref() != Some(&cur) {
-                    match &mut unique_out[bb_idx] {
-                        Some(slot) => slot.copy_from(&cur),
-                        slot @ None => *slot = Some(cur.clone()),
-                    }
-                    changed = true;
-                }
-            }
-        }
-
-        let (_live_in, live_out) = compute_liveness(func);
-        // Find DropReuse instructions whose `src` is unique at that point and dead afterwards.
-        let mut token_to_scrut: BTreeMap<VReg, VReg> = BTreeMap::new();
-        let mut drop_reuse_to_remove: BTreeSet<(BlockId, usize)> = BTreeSet::new();
-        let mut eq_zero_to_remove: BTreeMap<(BlockId, usize), VReg> = BTreeMap::new();
-        let mut bypass_cond_blocks: BTreeMap<BlockId, BlockId> = BTreeMap::new();
-
-        for bb_idx in 0..n {
-            let Some(in_set) = &unique_in[bb_idx] else {
-                continue;
-            };
-            cur.copy_from(in_set);
-            let bb = &func.blocks[bb_idx];
-            // Backward liveness within bb starting from live_out[bb_idx].
-            let mut live_after_inst = vec![BTreeSet::new(); bb.insts.len()];
-            let mut live = live_out[bb_idx].clone();
-            for &r in &term_inputs(&bb.term) {
-                live.insert(r);
-            }
-            for i in (0..bb.insts.len()).rev() {
-                live_after_inst[i] = live.clone();
-                if let Some(dst) = inst_dst(&bb.insts[i]) {
-                    live.remove(&dst);
-                }
-                for_each_inst_input(&bb.insts[i], |r| {
-                    live.insert(r);
-                });
-            }
-
-            let mut eq_zero_tokens: BTreeMap<VReg, (VReg, (BlockId, usize))> = BTreeMap::new();
-            for (i, inst) in bb.insts.iter().enumerate() {
-                if let SsaInst::DropReuse { dst_token, src, .. } = inst
-                    && cur.contains(*src)
-                    && !live_after_inst[i].contains(src)
-                {
-                    token_to_scrut.insert(*dst_token, *src);
-                    drop_reuse_to_remove.insert((bb_idx, i));
-                }
-                if let SsaInst::BinOp {
-                    dst,
-                    op: PrimOp::Eq,
-                    lhs,
-                    rhs,
-                } = inst
-                {
-                    if token_to_scrut.contains_key(lhs) {
-                        eq_zero_tokens.insert(*dst, (*lhs, (bb_idx, i)));
-                    } else if token_to_scrut.contains_key(rhs) {
-                        eq_zero_tokens.insert(*dst, (*rhs, (bb_idx, i)));
-                    }
-                }
-                step_uniqueness_inst(inst, &mut cur, &immortal);
-            }
-            if let SsaTerm::CondBr {
-                cond,
-                else_target,
-                else_args,
-                ..
-            } = &bb.term
-                && else_args.is_empty()
-                && let Some(&(tok, eq_loc)) = eq_zero_tokens.get(cond)
-            {
-                bypass_cond_blocks.insert(bb_idx, *else_target);
-                eq_zero_to_remove.insert(eq_loc, tok);
-            }
-        }
-
-        if token_to_scrut.is_empty() {
-            continue;
-        }
-
-        // Only remove eq-zero checks whose dst is used solely by the bypassed CondBr.
-        if !eq_zero_to_remove.is_empty() {
-            let mut eq_dst_used_elsewhere: BTreeSet<VReg> = BTreeSet::new();
-            for (bb_idx, bb) in func.blocks.iter().enumerate() {
-                for (i, inst) in bb.insts.iter().enumerate() {
-                    if drop_reuse_to_remove.contains(&(bb_idx, i))
-                        || eq_zero_to_remove.contains_key(&(bb_idx, i))
+                for (ii, inst) in bb.insts.iter().enumerate() {
+                    if let SsaInst::DropReuse { dst_token, src, .. } = inst
+                        && cur.contains(*src)
+                        && !live_after_bb[ii].contains(*src)
+                        && let Some(site) = func_sites.get_mut(dst_token)
+                        && site.parent_scrut.is_none()
                     {
-                        continue;
+                        site.guaranteed_unique = true;
                     }
-                    for_each_inst_input(inst, |r| {
-                        eq_dst_used_elsewhere.insert(r);
-                    });
-                }
-                if !bypass_cond_blocks.contains_key(&bb_idx) {
-                    for r in term_inputs(&bb.term) {
-                        eq_dst_used_elsewhere.insert(r);
-                    }
-                }
-            }
-            let cond_by_eq_loc: BTreeMap<(BlockId, usize), VReg> = eq_zero_to_remove
-                .keys()
-                .filter_map(|&(bb_idx, i)| {
-                    inst_dst(&func.blocks[bb_idx].insts[i]).map(|dst| ((bb_idx, i), dst))
-                })
-                .collect();
-            for (&loc, &dst) in &cond_by_eq_loc {
-                if eq_dst_used_elsewhere.contains(&dst) {
-                    eq_zero_to_remove.remove(&loc);
-                    bypass_cond_blocks.remove(&loc.0);
+                    step_uniqueness_inst(
+                        inst,
+                        &mut cur,
+                        &immortal,
+                        &borrowed_vregs,
+                        Some(&live_after_bb[ii]),
+                    );
                 }
             }
         }
 
-        // Guard against leaving any dangling DropReuse token references.
-        let mut live_tokens: BTreeSet<VReg> = BTreeSet::new();
-        for (bb_idx, bb) in func.blocks.iter().enumerate() {
-            for (i, inst) in bb.insts.iter().enumerate() {
-                if drop_reuse_to_remove.contains(&(bb_idx, i))
-                    || eq_zero_to_remove.contains_key(&(bb_idx, i))
-                {
-                    continue;
-                }
-                match inst {
-                    SsaInst::AllocReuse { token, fields, .. } => {
-                        if !token_to_scrut.contains_key(token) {
-                            live_tokens.insert(*token);
-                        }
-                        for &f in fields {
-                            if token_to_scrut.contains_key(&f) {
-                                live_tokens.insert(f);
-                            }
-                        }
-                    }
-                    _ => {
-                        for_each_inst_input(inst, |r| {
-                            if token_to_scrut.contains_key(&r) {
-                                live_tokens.insert(r);
-                            }
-                        });
-                    }
-                }
-            }
-            if !bypass_cond_blocks.contains_key(&bb_idx) {
-                for r in term_inputs(&bb.term) {
-                    if token_to_scrut.contains_key(&r) {
-                        live_tokens.insert(r);
-                    }
-                }
-            }
-        }
-        if !live_tokens.is_empty() {
-            drop_reuse_to_remove.retain(|&(bb_idx, i)| {
-                !matches!(
-                    &func.blocks[bb_idx].insts[i],
-                    SsaInst::DropReuse { dst_token, .. } if live_tokens.contains(dst_token)
-                )
-            });
-            eq_zero_to_remove.retain(|&loc, tok| {
-                if live_tokens.contains(tok) {
-                    bypass_cond_blocks.remove(&loc.0);
-                    false
-                } else {
-                    true
-                }
-            });
-            token_to_scrut.retain(|tok, _| !live_tokens.contains(tok));
-        }
-
-        if token_to_scrut.is_empty() {
-            continue;
-        }
-
-        for (bb_idx, bb) in func.blocks.iter_mut().enumerate() {
-            let mut new_insts = Vec::with_capacity(bb.insts.len());
-            for (i, mut inst) in bb.insts.drain(..).enumerate() {
-                if drop_reuse_to_remove.contains(&(bb_idx, i))
-                    || eq_zero_to_remove.contains_key(&(bb_idx, i))
-                {
-                    continue;
-                }
-                if let SsaInst::AllocReuse {
-                    token,
-                    guaranteed_unique,
-                    ..
-                } = &mut inst
-                    && let Some(&scrut) = token_to_scrut.get(token)
-                {
-                    *token = scrut;
-                    *guaranteed_unique = true;
-                    stats.branchless_reuse_allocs += 1;
-                }
-                new_insts.push(inst);
-            }
-            bb.insts = new_insts;
-            if let Some(&cont_bb) = bypass_cond_blocks.get(&bb_idx) {
-                bb.term = SsaTerm::Br {
-                    target: cont_bb,
-                    args: Vec::new(),
-                };
-            }
-        }
+        plans.insert(func.name.clone(), func_sites);
     }
+
+    plans
 }
 
 fn compute_escaped_vregs_into(

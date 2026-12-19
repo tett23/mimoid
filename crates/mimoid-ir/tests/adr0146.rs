@@ -1,0 +1,676 @@
+use mimoid_ir::builtins::{CtorInfo, ValType};
+use mimoid_ir::frontend_ir::InlineHint;
+use mimoid_ir::mcore::{
+    CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity,
+    optimize_core_program,
+};
+use mimoid_ir::mssa::{
+    OwnershipSummary, ReuseSiteInfo, SsaFunc, SsaInst, SsaProgram, lower_to_ssa,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+fn make_func(
+    name: &str,
+    is_pub: bool,
+    params: Vec<&str>,
+    param_types: Vec<ValType>,
+    ret_type: ValType,
+    body: CoreExpr,
+) -> CoreFunc {
+    CoreFunc {
+        name: name.to_owned(),
+        is_pub,
+        params: params.into_iter().map(str::to_owned).collect(),
+        param_types,
+        ret_type,
+        erased_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        constraints: Vec::new(),
+        assumes: Vec::new(),
+        inline_hint: InlineHint::None,
+        purity: Purity::TotalPure,
+        body,
+    }
+}
+
+fn core_prog(funcs: Vec<CoreFunc>, ctors: BTreeMap<String, CtorInfo>) -> CoreProgram {
+    CoreProgram {
+        funcs,
+        ctors,
+        host_effects: Vec::new(),
+    }
+}
+
+fn ctor_info(tag: u32, field_types: Vec<ValType>) -> CtorInfo {
+    let arity = field_types.len();
+    CtorInfo {
+        tag,
+        arity,
+        field_names: Vec::new(),
+        field_types,
+    }
+}
+
+fn count_insts<F: Fn(&SsaInst) -> bool>(func: &SsaFunc, pred: F) -> usize {
+    func.blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter(|i| pred(i))
+        .count()
+}
+
+fn find_func<'a>(prog: &'a SsaProgram, name: &str) -> &'a SsaFunc {
+    prog.funcs
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("missing function {name}"))
+}
+
+#[test]
+fn adr0146_a1_unified_ownership_and_reuse_api_and_empty_program() {
+    // Verify ADR 0146 public data structures exist with the documented fields.
+    let summary = OwnershipSummary {
+        borrowed_params: BTreeSet::new(),
+        unique_params: BTreeSet::new(),
+        consumed_params: BTreeSet::new(),
+    };
+    assert!(summary.borrowed_params.is_empty());
+    assert!(summary.unique_params.is_empty());
+    assert!(summary.consumed_params.is_empty());
+
+    let site = ReuseSiteInfo {
+        drop_reuse_bb: 0,
+        drop_reuse_inst: 0,
+        scrut_reg: 0,
+        parent_scrut: None,
+        fallback_dup_fields: Vec::new(),
+        unused_rc_fields: Vec::new(),
+        guaranteed_unique: false,
+    };
+    assert!(!site.guaranteed_unique);
+
+    // Empty module must not panic during unified ownership/reuse/RC passes.
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(&core_prog(vec![], BTreeMap::new()), true, &mut stats)
+        .expect("empty lower_to_ssa");
+    assert!(ssa.funcs.is_empty());
+}
+
+#[test]
+fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Cons".to_owned(),
+        ctor_info(1, vec![ValType::Scalar, ValType::HeapPtr]),
+    );
+    ctors.insert("Nil".to_owned(), ctor_info(0, vec![]));
+
+    // A helper that rebuilds a Cons cell and also returns it alongside the input (scrutinee lives).
+    let live_after_body = CoreExpr::Let {
+        name: "y".to_owned(),
+        purity: Purity::TotalPure,
+        value: Box::new(CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+            alts: vec![CoreAlt {
+                tag: 1,
+                ctor_name: "Cons".to_owned(),
+                bindings: vec!["h".to_owned(), "t".to_owned()],
+                body: CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    fields: vec![
+                        CoreExpr::Prim {
+                            op: PrimOp::Add,
+                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                        },
+                        CoreExpr::Var("t".to_owned()),
+                    ],
+                },
+            }],
+            default: Some(Box::new(CoreExpr::Var("xs".to_owned()))),
+        }),
+        body: Box::new(CoreExpr::MakeCon {
+            tag: 1,
+            ctor_name: "Cons".to_owned(),
+            fields: vec![CoreExpr::IntLit(0), CoreExpr::Var("xs".to_owned())],
+        }),
+    };
+
+    // An indirect target (passed via Closure) must keep its params borrowed and must NOT mutate them.
+    let indirect_fn = make_func(
+        "ind_bump",
+        false,
+        vec!["xs"],
+        vec![ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+            alts: vec![CoreAlt {
+                tag: 1,
+                ctor_name: "Cons".to_owned(),
+                bindings: vec!["h".to_owned(), "t".to_owned()],
+                body: CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Cons".to_owned(),
+                    fields: vec![
+                        CoreExpr::Prim {
+                            op: PrimOp::Add,
+                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                        },
+                        CoreExpr::Var("t".to_owned()),
+                    ],
+                },
+            }],
+            default: Some(Box::new(CoreExpr::MakeCon {
+                tag: 0,
+                ctor_name: "Nil".to_owned(),
+                fields: vec![],
+            })),
+        },
+    );
+
+    let main_fn = make_func(
+        "main",
+        true,
+        vec!["xs"],
+        vec![ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Let {
+            name: "f".to_owned(),
+            purity: Purity::TotalPure,
+            value: Box::new(CoreExpr::Closure {
+                func: "ind_bump".to_owned(),
+                captures: vec![],
+            }),
+            body: Box::new(CoreExpr::CallClosure {
+                closure: Box::new(CoreExpr::Var("f".to_owned())),
+                args: vec![CoreExpr::Var("xs".to_owned())],
+                is_tail: false,
+            }),
+        },
+    );
+
+    let live_after_fn = make_func(
+        "live_after",
+        false,
+        vec!["xs"],
+        vec![ValType::HeapPtr],
+        ValType::HeapPtr,
+        live_after_body,
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(
+        &core_prog(vec![main_fn, indirect_fn, live_after_fn], ctors),
+        true,
+        &mut stats,
+    )
+    .expect("lower_to_ssa");
+
+    let ind = find_func(&ssa, "ind_bump");
+    assert!(
+        ind.borrowed_params.contains(&0),
+        "indirect target must keep borrowed param 0"
+    );
+    assert_eq!(
+        count_insts(ind, |i| matches!(i, SsaInst::DropReuse { .. })),
+        0,
+        "borrowed indirect target param must not have DropReuse"
+    );
+    assert_eq!(
+        count_insts(ind, |i| matches!(
+            i,
+            SsaInst::AllocReuse {
+                guaranteed_unique: true,
+                ..
+            }
+        )),
+        0,
+        "borrowed indirect target param must not have guaranteed_unique AllocReuse"
+    );
+
+    let la = find_func(&ssa, "live_after");
+    assert_eq!(
+        count_insts(la, |i| matches!(
+            i,
+            SsaInst::AllocReuse {
+                guaranteed_unique: true,
+                ..
+            }
+        )),
+        0,
+        "scrutinee live after Case must not have guaranteed_unique AllocReuse"
+    );
+    assert_eq!(
+        count_insts(la, |i| matches!(i, SsaInst::DropReuse { .. })),
+        0,
+        "scrutinee live after Case must downgrade DropReuse to AllocCon"
+    );
+}
+
+#[test]
+fn adr0146_i3_branchless_reuse_requires_static_uniqueness() {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Pair".to_owned(),
+        ctor_info(1, vec![ValType::Scalar, ValType::Scalar]),
+    );
+
+    // `p` comes from either a fresh allocation (unique) or a function parameter (potentially shared).
+    let f = make_func(
+        "maybe_shared",
+        false,
+        vec!["flag", "shared_p"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Let {
+            name: "p".to_owned(),
+            purity: Purity::TotalPure,
+            value: Box::new(CoreExpr::If {
+                cond: Box::new(CoreExpr::Var("flag".to_owned())),
+                then_br: Box::new(CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Pair".to_owned(),
+                    fields: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
+                }),
+                else_br: Box::new(CoreExpr::Var("shared_p".to_owned())),
+            }),
+            body: Box::new(CoreExpr::Case {
+                scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                alts: vec![CoreAlt {
+                    tag: 1,
+                    ctor_name: "Pair".to_owned(),
+                    bindings: vec!["a".to_owned(), "b".to_owned()],
+                    body: CoreExpr::MakeCon {
+                        tag: 1,
+                        ctor_name: "Pair".to_owned(),
+                        fields: vec![CoreExpr::Var("b".to_owned()), CoreExpr::Var("a".to_owned())],
+                    },
+                }],
+                default: None,
+            }),
+        },
+    );
+
+    let main_fn = make_func(
+        "main",
+        true,
+        vec!["flag", "p"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::App {
+            func: "maybe_shared".to_owned(),
+            args: vec![
+                CoreExpr::Var("flag".to_owned()),
+                CoreExpr::Var("p".to_owned()),
+            ],
+            is_tail: false,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa =
+        lower_to_ssa(&core_prog(vec![main_fn, f], ctors), true, &mut stats).expect("lower_to_ssa");
+
+    let ms = find_func(&ssa, "maybe_shared");
+    let branchless = count_insts(ms, |i| {
+        matches!(
+            i,
+            SsaInst::AllocReuse {
+                guaranteed_unique: true,
+                ..
+            }
+        )
+    });
+    assert_eq!(
+        branchless, 0,
+        "VReg merged from unique and potentially shared paths must not use guaranteed_unique AllocReuse"
+    );
+}
+
+#[test]
+fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Pair".to_owned(),
+        ctor_info(1, vec![ValType::HeapPtr, ValType::HeapPtr]),
+    );
+
+    // Replace first RC-managed field with a fresh cell while dropping the old first field.
+    let drop_first = make_func(
+        "drop_first",
+        false,
+        vec!["p", "new_a"],
+        vec![ValType::HeapPtr, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+            alts: vec![CoreAlt {
+                tag: 1,
+                ctor_name: "Pair".to_owned(),
+                bindings: vec!["unused_a".to_owned(), "keep_b".to_owned()],
+                body: CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Pair".to_owned(),
+                    fields: vec![
+                        CoreExpr::Var("new_a".to_owned()),
+                        CoreExpr::Var("keep_b".to_owned()),
+                    ],
+                },
+            }],
+            default: None,
+        },
+    );
+
+    let main_fn = make_func(
+        "main",
+        true,
+        vec!["p", "new_a"],
+        vec![ValType::HeapPtr, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::App {
+            func: "drop_first".to_owned(),
+            args: vec![
+                CoreExpr::Var("p".to_owned()),
+                CoreExpr::Var("new_a".to_owned()),
+            ],
+            is_tail: false,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(
+        &core_prog(vec![main_fn, drop_first], ctors),
+        true,
+        &mut stats,
+    )
+    .expect("lower_to_ssa");
+
+    let df = find_func(&ssa, "drop_first");
+    // Locate the LoadField at index 0 (the unused RC field).
+    let mut unused_field_vreg = None;
+    for bb in &df.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::LoadField { dst, index: 0, .. } = inst {
+                unused_field_vreg = Some(*dst);
+            }
+        }
+    }
+    let unused_vreg = unused_field_vreg.expect("LoadField index 0 must exist");
+    let drops_of_unused = count_insts(
+        df,
+        |i| matches!(i, SsaInst::Drop { src } if *src == unused_vreg),
+    );
+    assert!(
+        drops_of_unused >= 1,
+        "unused RC-managed field v{unused_vreg} must be dropped on the rc==1 reuse path; func={df:?}"
+    );
+    let dups_of_unused = count_insts(
+        df,
+        |i| matches!(i, SsaInst::Dup { src } if *src == unused_vreg),
+    );
+    assert_eq!(
+        dups_of_unused, 0,
+        "unused RC-managed field v{unused_vreg} must not be duped on rc>1 fallback path"
+    );
+}
+
+#[test]
+fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
+    let mut ctors = BTreeMap::new();
+    ctors.insert("Box".to_owned(), ctor_info(1, vec![ValType::Scalar]));
+
+    // Mutually recursive functions via TailCall where an owned Box is constructed and forwarded.
+    let ping = make_func(
+        "ping",
+        false,
+        vec!["n", "b"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::If {
+            cond: Box::new(CoreExpr::Prim {
+                op: PrimOp::Le,
+                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+            }),
+            then_br: Box::new(CoreExpr::Var("b".to_owned())),
+            else_br: Box::new(CoreExpr::App {
+                func: "pong".to_owned(),
+                args: vec![
+                    CoreExpr::Prim {
+                        op: PrimOp::Sub,
+                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                    },
+                    CoreExpr::MakeCon {
+                        tag: 1,
+                        ctor_name: "Box".to_owned(),
+                        fields: vec![CoreExpr::Var("n".to_owned())],
+                    },
+                ],
+                is_tail: true,
+            }),
+        },
+    );
+
+    let pong = make_func(
+        "pong",
+        false,
+        vec!["n", "b"],
+        vec![ValType::Scalar, ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::App {
+            func: "ping".to_owned(),
+            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::Var("b".to_owned())],
+            is_tail: true,
+        },
+    );
+
+    let main_fn = make_func(
+        "main",
+        true,
+        vec!["n"],
+        vec![ValType::Scalar],
+        ValType::HeapPtr,
+        CoreExpr::App {
+            func: "ping".to_owned(),
+            args: vec![
+                CoreExpr::Var("n".to_owned()),
+                CoreExpr::MakeCon {
+                    tag: 1,
+                    ctor_name: "Box".to_owned(),
+                    fields: vec![CoreExpr::IntLit(0)],
+                },
+            ],
+            is_tail: false,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(
+        &core_prog(vec![main_fn, ping, pong], ctors),
+        true,
+        &mut stats,
+    )
+    .expect("lower_to_ssa");
+
+    let ping_ssa = find_func(&ssa, "ping");
+    let pong_ssa = find_func(&ssa, "pong");
+    assert!(
+        !ping_ssa.borrowed_params.contains(&1),
+        "ping param 1 returns/transfers owned Box and must be owned"
+    );
+    assert!(
+        !pong_ssa.borrowed_params.contains(&1),
+        "pong param 1 forwards to ping owned param 1 and must be owned"
+    );
+    // In ping's TailCall branch, old `b` (param 1) is dead and must be dropped once.
+    let ping_drops = count_insts(ping_ssa, |i| matches!(i, SsaInst::Drop { .. }));
+    assert!(
+        ping_drops >= 1,
+        "ping must drop old owned Box before TailCall with freshly allocated Box"
+    );
+}
+
+#[test]
+fn adr0146_i7_field_from_scrutinee_enables_reuse() {
+    let mut ctors = BTreeMap::new();
+    ctors.insert(
+        "Node".to_owned(),
+        ctor_info(1, vec![ValType::HeapPtr, ValType::Scalar, ValType::HeapPtr]),
+    );
+
+    // Nested pattern match rewriting the left child constructor loaded via LoadField.
+    let update_left = make_func(
+        "update_left",
+        false,
+        vec!["t"],
+        vec![ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::Case {
+            scrutinee: Box::new(CoreExpr::Var("t".to_owned())),
+            alts: vec![CoreAlt {
+                tag: 1,
+                ctor_name: "Node".to_owned(),
+                bindings: vec!["l".to_owned(), "v".to_owned(), "r".to_owned()],
+                body: CoreExpr::Case {
+                    scrutinee: Box::new(CoreExpr::Var("l".to_owned())),
+                    alts: vec![CoreAlt {
+                        tag: 1,
+                        ctor_name: "Node".to_owned(),
+                        bindings: vec!["ll".to_owned(), "lv".to_owned(), "lr".to_owned()],
+                        body: CoreExpr::MakeCon {
+                            tag: 1,
+                            ctor_name: "Node".to_owned(),
+                            fields: vec![
+                                CoreExpr::MakeCon {
+                                    tag: 1,
+                                    ctor_name: "Node".to_owned(),
+                                    fields: vec![
+                                        CoreExpr::Var("ll".to_owned()),
+                                        CoreExpr::Prim {
+                                            op: PrimOp::Add,
+                                            args: vec![
+                                                CoreExpr::Var("lv".to_owned()),
+                                                CoreExpr::IntLit(1),
+                                            ],
+                                        },
+                                        CoreExpr::Var("lr".to_owned()),
+                                    ],
+                                },
+                                CoreExpr::Var("v".to_owned()),
+                                CoreExpr::Var("r".to_owned()),
+                            ],
+                        },
+                    }],
+                    default: Some(Box::new(CoreExpr::Var("t".to_owned()))),
+                },
+            }],
+            default: Some(Box::new(CoreExpr::Var("t".to_owned()))),
+        },
+    );
+
+    let main_fn = make_func(
+        "main",
+        true,
+        vec!["t"],
+        vec![ValType::HeapPtr],
+        ValType::HeapPtr,
+        CoreExpr::App {
+            func: "update_left".to_owned(),
+            args: vec![CoreExpr::Var("t".to_owned())],
+            is_tail: false,
+        },
+    );
+
+    let mut stats = OptimizationStats::default();
+    let ssa = lower_to_ssa(
+        &core_prog(vec![main_fn, update_left], ctors),
+        true,
+        &mut stats,
+    )
+    .expect("lower_to_ssa");
+
+    let ul = find_func(&ssa, "update_left");
+    let drop_reuses: Vec<usize> = ul
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|i| match i {
+            SsaInst::DropReuse { src, .. } => Some(*src),
+            _ => None,
+        })
+        .collect();
+    let load_field_dsts: BTreeSet<usize> = ul
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|i| match i {
+            SsaInst::LoadField { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    let field_reused = drop_reuses.iter().any(|r| load_field_dsts.contains(r));
+    assert!(
+        field_reused,
+        "child scrutinee from LoadField must enable DropReuse (drop_reuses={drop_reuses:?}, load_field_dsts={load_field_dsts:?})"
+    );
+    // Child loaded via LoadField must remain dynamically checked (guaranteed_unique: false).
+    for bb in &ul.blocks {
+        for inst in &bb.insts {
+            if let SsaInst::AllocReuse {
+                token,
+                guaranteed_unique,
+                ..
+            } = inst
+                && load_field_dsts.contains(token)
+            {
+                assert!(
+                    !guaranteed_unique,
+                    "LoadField-derived reuse token must not be marked guaranteed_unique: true"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
+    let f = make_func(
+        "main",
+        true,
+        vec!["t"],
+        vec![ValType::Unknown],
+        ValType::Scalar,
+        CoreExpr::Let {
+            name: "forced_bang".to_owned(),
+            purity: Purity::PartialPure,
+            value: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var("t".to_owned())))),
+            body: Box::new(CoreExpr::Let {
+                name: "pure_dead".to_owned(),
+                purity: Purity::TotalPure,
+                value: Box::new(CoreExpr::Prim {
+                    op: PrimOp::Add,
+                    args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
+                }),
+                body: Box::new(CoreExpr::IntLit(42)),
+            }),
+        },
+    );
+    let prog = core_prog(vec![f], BTreeMap::new());
+    let (prog, _stats) = optimize_core_program(prog, true);
+
+    let main_fn = &prog.funcs[0];
+    assert_ne!(
+        main_fn.purity,
+        Purity::MutOrHostEffect,
+        "PartialPure strict let must not be promoted to MutOrHostEffect"
+    );
+    let has_forced_bang = matches!(
+        &main_fn.body,
+        CoreExpr::Let { name, purity: Purity::PartialPure, .. } if name == "forced_bang"
+    );
+    assert!(
+        has_forced_bang,
+        "unused PartialPure let must be preserved by simplify_core DCE, got {:?}",
+        main_fn.body
+    );
+}
