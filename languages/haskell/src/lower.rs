@@ -35,9 +35,9 @@ use mimoid::frontend_ir::{
 use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::collect_free_vars;
 use mimoid_lang_common::ir::{
-    CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, if_else,
-    int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module,
-    host_call, prim, rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
+    CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, host_call,
+    if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module,
+    prim, rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
     rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
     rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
     unescape_haskell_string, unit, var,

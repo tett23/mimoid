@@ -1,7 +1,7 @@
+use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, FrontendExpr};
 use mimoid_hs::program::compile_program;
 use mimoid_lang_common::cli::{SourceText, compile_to_host_native_exe};
-use mimoid::TargetTriple;
 use std::fs;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
