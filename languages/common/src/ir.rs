@@ -113,6 +113,36 @@ pub fn rt_putstr_host_effect() -> FrontendHostEffect {
     }
 }
 
+/// Optional `golem_host.rt_does_file_exist` declaration for `System.Directory.doesFileExist` (ADR 0137).
+#[must_use]
+pub fn rt_does_file_exist_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_does_file_exist".to_owned(),
+        params: vec![FrontendValType::HeapPtr],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_does_file_exist".to_owned()),
+        metered: false,
+    }
+}
+
+/// Optional `golem_host.rt_path_is_symlink` declaration for `System.Directory.pathIsSymbolicLink` (ADR 0137).
+#[must_use]
+pub fn rt_path_is_symlink_host_effect() -> FrontendHostEffect {
+    FrontendHostEffect {
+        eff: None,
+        op: "rt_path_is_symlink".to_owned(),
+        params: vec![FrontendValType::HeapPtr],
+        ret: FrontendValType::Scalar,
+        purity: Purity::MutOrHostEffect,
+        import_module: Some("golem_host".to_owned()),
+        import_name: Some("rt_path_is_symlink".to_owned()),
+        metered: false,
+    }
+}
+
 /// Fresh temporary name generator.
 /// `Fresh::with_prefix` qualifies every name it makes (ADR 0052): pass
 /// `names::generated_symbol(module, input_index, "")`.

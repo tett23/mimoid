@@ -249,8 +249,13 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
     ("Numeric", include_str!("../lib/Numeric.hs")),
     ("Numeric.Natural", include_str!("../lib/Numeric/Natural.hs")),
+    (
+        "System.Directory",
+        include_str!("../lib/System/Directory.hs"),
+    ),
     ("System.FilePath", include_str!("../lib/System/FilePath.hs")),
     ("System.IO", include_str!("../lib/System/IO.hs")),
+    ("System.IO.Error", include_str!("../lib/System/IO/Error.hs")),
     (
         "System.IO.Unsafe",
         include_str!("../lib/System/IO/Unsafe.hs"),

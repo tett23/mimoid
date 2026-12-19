@@ -98,24 +98,102 @@ pub fn compile_to_host_native_exe(
     let lib_a = tmp.join("libmod.a");
     let shim_c = tmp.join("shim.c");
     fs::write(&lib_a, &out.artifact).map_err(|e| format!("write libmod.a failed: {e}"))?;
+    let mut dispatch_arms = String::new();
+    let needs_fs = module
+        .host_effects
+        .iter()
+        .any(|he| matches!(he.op.as_str(), "rt_does_file_exist" | "rt_path_is_symlink"));
+    for (idx, he) in module.host_effects.iter().enumerate() {
+        match he.op.as_str() {
+            "rt_putstr" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+        if (argc >= 1 && argv[0] != 0) {{
+            const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
+            uint32_t len = *(const uint32_t *)(p + 8);
+            fwrite(p + 16, 1, len, stdout);
+        }}
+        return 0;
+    }}
+"#
+                ));
+            }
+            "rt_does_file_exist" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+        if (argc < 1 || argv[0] == 0) return 0;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
+        uint32_t len = *(const uint32_t *)(p + 8);
+        if (len == 0 || memchr(p + 16, 0, len) != NULL) return 0;
+        char stack_buf[4096];
+        char *buf = (len < sizeof(stack_buf)) ? stack_buf : (char *)malloc((size_t)len + 1);
+        if (!buf) return 0;
+        memcpy(buf, p + 16, len);
+        buf[len] = '\0';
+        struct stat st;
+        int64_t res = (stat(buf, &st) == 0 && S_ISREG(st.st_mode)) ? 1 : 0;
+        if (buf != stack_buf) free(buf);
+        return res;
+    }}
+"#
+                ));
+            }
+            "rt_path_is_symlink" => {
+                dispatch_arms.push_str(&format!(
+                    r#"    if (op_id == {idx}) {{
+#ifdef _WIN32
+        return -3;
+#else
+        if (argc < 1 || argv[0] == 0) return -1;
+        const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
+        uint32_t len = *(const uint32_t *)(p + 8);
+        if (len == 0 || memchr(p + 16, 0, len) != NULL) return -1;
+        char stack_buf[4096];
+        char *buf = (len < sizeof(stack_buf)) ? stack_buf : (char *)malloc((size_t)len + 1);
+        if (!buf) return -3;
+        memcpy(buf, p + 16, len);
+        buf[len] = '\0';
+        struct stat st;
+        int64_t res;
+        if (lstat(buf, &st) == 0) {{
+            res = S_ISLNK(st.st_mode) ? 1 : 0;
+        }} else if (errno == EACCES || errno == EPERM) {{
+            res = -2;
+        }} else if (errno == ENOENT || errno == ENOTDIR || errno == ENAMETOOLONG) {{
+            res = -1;
+        }} else {{
+            res = -3;
+        }}
+        if (buf != stack_buf) free(buf);
+        return res;
+#endif
+    }}
+"#
+                ));
+            }
+            _ => {}
+        }
+    }
+    let extra_headers = if needs_fs {
+        "#include <errno.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n"
+    } else {
+        ""
+    };
     let c_src = format!(
         r#"#include <stdint.h>
 #include <stdio.h>
-
+{extra_headers}
 extern void __mimoid_set_host_ctx(void *user_data, void *dispatch_fn);
 extern int64_t {entry_sym}(void);
 
 static int64_t host_dispatch(void *ctx, int64_t op_id, const int64_t *argv, int64_t argc, int64_t *out_cost, int64_t *out_err) {{
     (void)ctx;
     (void)op_id;
+    (void)argv;
+    (void)argc;
     *out_cost = 0;
     *out_err = 0;
-    if (argc >= 1 && argv[0] != 0) {{
-        const uint8_t *p = (const uint8_t *)(uintptr_t)argv[0];
-        uint32_t len = *(const uint32_t *)(p + 8);
-        fwrite(p + 16, 1, len, stdout);
-    }}
-    return 0;
+{dispatch_arms}    return 0;
 }}
 
 int main(void) {{

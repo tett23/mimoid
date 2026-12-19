@@ -187,20 +187,23 @@ main = do
 
 #[test]
 fn adr0135_i2_low_level_cbor_direct_and_os_fs_modules_rejected() {
-    // ADR 0132 supersedes the Cbor.Direct module exclusion; OS filesystem modules remain rejected.
-    let rejected = ["System.Directory", "System.IO.Error"];
-    for mod_name in rejected {
-        let src = format!(
-            "module Main where\nimport {mod_name}\nmain :: IO ()\nmain = putStrLn \"no\"\n"
-        );
-        let err = compile_program(&[SourceText::utf8("Main.hs", &src)])
-            .expect_err(&format!("{mod_name} must be rejected"));
-        let msg = format!("{err:?}");
+    // ADR 0132 superseded the Cbor.Direct module exclusion, and ADR 0137 superseded the
+    // System.Directory / System.IO.Error exclusion; unregistered modules remain rejected.
+    let base_mods: BTreeSet<&str> = BASE_LIBRARY.iter().map(|(name, _)| *name).collect();
+    for mod_name in ["System.Directory", "System.IO.Error"] {
         assert!(
-            msg.contains("unknown module"),
-            "expected 'unknown module' for {mod_name}, got: {msg}"
+            base_mods.contains(mod_name),
+            "expected {mod_name} to be registered after ADR 0137"
         );
     }
+    let src = "module Main where\nimport System.Directory.NonExistent\nmain :: IO ()\nmain = putStrLn \"no\"\n";
+    let err = compile_program(&[SourceText::utf8("Main.hs", src)])
+        .expect_err("unregistered module must be rejected");
+    let msg = format!("{err:?}");
+    assert!(
+        msg.contains("unknown module"),
+        "expected 'unknown module' for System.Directory.NonExistent, got: {msg}"
+    );
 }
 
 fn collect_hs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -312,7 +315,6 @@ fn adr0135_a2_peg_hs_non_direct_imports_resolved() {
 
     let missing: Vec<String> = external_imports
         .into_iter()
-        .filter(|m| m != "System.Directory" && m != "System.IO.Error")
         .filter(|m| !base_mods.contains(m.as_str()))
         .collect();
     assert!(
