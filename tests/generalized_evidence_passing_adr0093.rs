@@ -4,7 +4,9 @@ use mimoid::frontend_ir::{
     MCORE_IR_SCHEMA_VERSION_V2, PrimOp,
 };
 use mimoid::mcore::{CoreExpr, CoreProgram, HandlerKind, Purity, optimize_core_program};
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
+use mimoid::{CompileOptions, compile_frontend_core};
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+use mimoid::{EmitKind, TargetTriple};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;

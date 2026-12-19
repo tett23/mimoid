@@ -59,6 +59,6 @@ Status: accepted
 
 ## 参考文献
 
-- `tett23/peg-hs` ADR 0113: `docs/adr/0113-c-library-of-the-grammar-interpreter.md`
-- `tett23/peg-hs` ADR 0135: `docs/adr/0135-parse-without-the-ast-and-widen-the-allocation-area-in-libpeghs.md`
+- `tett23/peg-hs` [ADR 0113](0113-zero-skipped-tests-budget.md): `docs/adr/0113-c-library-of-the-grammar-interpreter.md`
+- `tett23/peg-hs` [ADR 0135](0135-expand-hs-base-library-for-peg-hs.md): `docs/adr/0135-parse-without-the-ast-and-widen-the-allocation-area-in-libpeghs.md`
 - [ADR 0023](0023-peghs-libpeghs-language-frontends.md)
