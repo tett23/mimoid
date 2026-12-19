@@ -11,7 +11,7 @@ Status: accepted-pending
 第二のブロッカーは、`OverloadedStrings` 有効時であっても、文字列リテラルパターンが常に `[Char]`（`String`）として型付けされ、`Data.Text.Text` や `Data.ByteString.ByteString` などに対するパターンマッチが型エラーになることである。
 
 そこで本 ADR では、`Prelude.hs` への `scanl` 系関数の追加と、`mimoid-hs` の型検査および lowering における `OverloadedStrings` 文字列リテラルパターンの対応仕様を定める。
-なお、`tett23/mimoid` の PR #82 が ADR 0141 を予約しているため、本 ADR は番号 `0142` を使用する。
+なお、`tett23/mimoid` の PR #82 が [ADR 0141](0141-update-peg-hs-head-4ced2f0.md) を予約しているため、本 ADR は番号 `0142` を使用する。
 
 ## 調査した事項
 
