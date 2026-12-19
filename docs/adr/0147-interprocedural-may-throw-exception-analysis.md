@@ -1,6 +1,6 @@
 # ADR 0147: コールグラフ上の may_throw 不動点解析と TryCatch 到達範囲に基づく例外チェック削減
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
