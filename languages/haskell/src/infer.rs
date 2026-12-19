@@ -194,6 +194,8 @@ pub struct TypeInfo {
     /// Numeric literal patterns: what the literal becomes and the `Eq` dictionary of the
     /// comparison.
     pub lit_pats: HashMap<Key, (LitTy, Dict)>,
+    /// OverloadedStrings literal patterns: `(IsString dict, Eq dict)`.
+    pub str_lit_pats: HashMap<Key, (Dict, Dict)>,
     /// The `Enum` dictionary of each arithmetic sequence (`ListExpr` with `..`).
     pub enums: HashMap<Key, Dict>,
     /// The type of every expression node (`Expr`, `SimpleExpr`, ...) that was inferred.
@@ -410,6 +412,7 @@ pub struct Infer<'p> {
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
     lit_raw: Vec<(Key, usize, bool)>,
     litpat_raw: Vec<(Key, usize, usize)>,
+    strlitpat_raw: Vec<(Key, usize, usize)>,
     enum_raw: Vec<(Key, usize)>,
     do_raw: Vec<(Key, usize)>,
     types_raw: Vec<(Key, Ty)>,
@@ -2346,6 +2349,18 @@ impl Infer<'_> {
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
+        } else if lit.child_rule("StrLit").is_some() && self.overloaded_strings {
+            let v = self.fresh();
+            let is_string = self.want(Pred {
+                class: "IsString".to_owned(),
+                ty: v.clone(),
+            });
+            let eq = self.want(Pred {
+                class: "Eq".to_owned(),
+                ty: v.clone(),
+            });
+            self.strlitpat_raw.push((key(lit), is_string, eq));
+            v
         } else {
             list(tcon("Prelude.Char"))
         };
@@ -3082,6 +3097,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         wild_records_raw: Vec::new(),
         lit_raw: Vec::new(),
         litpat_raw: Vec::new(),
+        strlitpat_raw: Vec::new(),
         enum_raw: Vec::new(),
         do_raw: Vec::new(),
         types_raw: Vec::new(),
@@ -4343,6 +4359,10 @@ impl<'p> Infer<'p> {
         for (k, num, eq) in std::mem::take(&mut self.litpat_raw) {
             let lt = self.lit_ty(self.finalize(num)?);
             info.lit_pats.insert(k, (lt, self.finalize(eq)?));
+        }
+        for (k, is_string, eq) in std::mem::take(&mut self.strlitpat_raw) {
+            info.str_lit_pats
+                .insert(k, (self.finalize(is_string)?, self.finalize(eq)?));
         }
         for (k, id) in std::mem::take(&mut self.enum_raw) {
             info.enums.insert(k, self.finalize(id)?);
