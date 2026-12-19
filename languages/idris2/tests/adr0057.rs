@@ -176,7 +176,7 @@ fn adr0057_i10_implementation_of_another_module_is_a_candidate() {
 const ERASED: &str = "module Main\n\nidi : {a : Type} -> a -> a\nidi x = x\n\nidf : (a : Type) -> a -> a\nidf _ x = x\n\nvlen : (0 n : Nat) -> Int -> Int\nvlen n k = k + 1\n\nmain : IO ()\nmain = do\n  printLn (idi 4)\n  printLn (idf Int 5)\n  printLn (vlen 3 41)\n  printLn (idf Nat 6)\n  printLn (foldl (+) 0 (map (vlen 0) [1, 2]))\n";
 
 #[test]
-fn adr0057_type_and_erased_arguments_are_not_passed() {
+fn adr0057_a2_type_and_erased_arguments_are_not_passed() {
     let mods = compile_all(&[("Main.idr", ERASED)]).expect("compile program");
     let params = |n: &str| {
         mods[0]
@@ -192,7 +192,7 @@ fn adr0057_type_and_erased_arguments_are_not_passed() {
 }
 
 #[test]
-fn adr0057_type_and_erased_arguments_print_the_value() {
+fn adr0057_a2_type_and_erased_arguments_print_the_value() {
     assert_prints(ERASED, "4\n5\n42\n6\n5\n");
 }
 

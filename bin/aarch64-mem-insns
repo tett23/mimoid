@@ -1,0 +1,17 @@
+#!/bin/sh
+# Measure AArch64 .text mem_insns on benchmarks/workloads.json (ADR 0007 A1, ADR 0015 I4, ADR 0021 A2).
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+
+out=$(cargo test --locked --test regalloc_adr0007 adr0007_i4_aarch64_workloads_mem_insns_at_most_1160 -- --nocapture 2>&1) || {
+  printf '%s\n' "$out" >&2
+  exit 1
+}
+val=$(printf '%s\n' "$out" | sed -n 's/.*mem_insns=\([0-9][0-9]*\).*/\1/p' | tail -n 1)
+if [ -z "$val" ]; then
+  printf 'aarch64-mem-insns: could not parse mem_insns from test output\n' >&2
+  exit 1
+fi
+printf '%s\n' "$val"

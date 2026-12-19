@@ -310,18 +310,12 @@ fn make_thunk_program() -> SsaProgram {
                 blocks: vec![SsaBlock {
                     id: 0,
                     params: vec![],
-                    insts: vec![
-                        SsaInst::MakeClosure {
-                            dst: 0,
-                            func: "eval_fn".to_owned(),
-                            captures: vec![],
-                        },
-                        SsaInst::AllocThunk {
-                            dst: 1,
-                            closure: 0,
-                            result_traced: false,
-                        },
-                    ],
+                    insts: vec![SsaInst::AllocThunk {
+                        dst: 1,
+                        func: "eval_fn".to_owned(),
+                        captures: vec![],
+                        result_traced: false,
+                    }],
                     term: SsaTerm::Return { val: 1 },
                 }],
                 num_vregs: 2,
@@ -351,7 +345,7 @@ fn make_thunk_program() -> SsaProgram {
             SsaFunc {
                 name: "self_cycle_step".to_owned(),
                 is_pub: true,
-                params: vec![0, 1],
+                params: vec![0],
                 borrowed_params: Default::default(),
                 unique_params: Default::default(),
                 returns_bounce: false,
@@ -361,8 +355,13 @@ fn make_thunk_program() -> SsaProgram {
                     params: vec![],
                     insts: vec![
                         SsaInst::LoadField {
-                            dst: 2,
+                            dst: 1,
                             src: 0,
+                            index: 1,
+                        },
+                        SsaInst::LoadField {
+                            dst: 2,
+                            src: 1,
                             index: 0,
                         },
                         SsaInst::Force { dst: 3, src: 2 },
@@ -372,7 +371,7 @@ fn make_thunk_program() -> SsaProgram {
                 num_vregs: 4,
                 vreg_types: vec![
                     ValType::HeapPtr,
-                    ValType::Scalar,
+                    ValType::HeapPtr,
                     ValType::HeapPtr,
                     ValType::Scalar,
                 ],
@@ -398,14 +397,10 @@ fn make_thunk_program() -> SsaProgram {
                             fields: vec![0],
                             is_local: false,
                         },
-                        SsaInst::MakeClosure {
-                            dst: 2,
-                            func: "self_cycle_step".to_owned(),
-                            captures: vec![1],
-                        },
                         SsaInst::AllocThunk {
                             dst: 3,
-                            closure: 2,
+                            func: "self_cycle_step".to_owned(),
+                            captures: vec![1],
                             result_traced: false,
                         },
                         SsaInst::StoreField {

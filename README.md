@@ -10,7 +10,7 @@ README.ja.md is a Japanese translation of it.
 
 ## Status
 
-`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) targeting all seven Tier-1 targets across `mcore-ir v1/v2` (`MCOR`) input and extended Emet.
+`mimoid` is an embeddable, pure-Rust compiler backend (`Cargo.toml` `[dependencies]` empty) targeting all nine Tier-1 targets across `mcore-ir v1/v2` (`MCOR`) input and extended Emet.
 Its pipeline provides `mCore` and `mSSA` optimizations (DCE, control-flow compaction, integer arithmetic reassociation, and compiler-wide symbol interning), automatic CPS and consolidated bounce-closure trampolines, general `LetRec` and updatable thunks (`TAG_THUNK`), unboxed `Float64`/bitwise/string/mutable primitives, `While`/`Throw`/`TryCatch`, deterministic fuel and depth metering, library emit modes with reachable `AbiManifest` constructors, built-in compile/IR/size profiling (`--profile`, `--profile-json`), and multi-module `MCOR` static linking (`mimoid link`, `--link-mcor`).
 Design decisions and invariants are recorded in `docs/adr/`, current behavior in [docs/specifications.md](docs/specifications.md), and upcoming work in [docs/roadmap.md](docs/roadmap.md).
 
@@ -45,12 +45,14 @@ For these languages, `mimoid` weakens support for mutability to maximize guarant
 
 ## Tier-1 Targets
 
-`mimoid` treats the following seven targets as Tier-1:
+`mimoid` treats the following nine targets as Tier-1:
 
 - `x86_64-unknown-linux-gnu`
 - `x86_64-unknown-linux-musl`
 - `aarch64-unknown-linux-gnu`
 - `aarch64-apple-darwin`
+- `x86_64-pc-windows-gnu`
+- `x86_64-pc-windows-msvc`
 - `wasm32-unknown-unknown`
 - `wasm32-wasip1`
 - `wasm32-wasip2`
@@ -65,7 +67,7 @@ After cloning the repository, enable the Git hooks.
 git config core.hooksPath .githooks
 ```
 
-The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified. CI runs [adr-guard v0.14.0](https://github.com/tett23/adr-guard/releases/tag/v0.14.0).
+The pre-commit hook runs [adr-guard](https://github.com/tett23/adr-guard) to verify that committed ADRs have not been modified. CI runs [adr-guard v0.18.0](https://github.com/tett23/adr-guard/releases/tag/v0.18.0).
 CI separates document checks (`.github/workflows/docs.yml`) from code builds (`.github/workflows/ci.yml`, running `changes`, `rust`, and `languages` jobs verified by the `ci` gate) and skips both `rust` and `languages` build/test jobs when changes touch only non-build documentation files (under `docs/`, root documentation files, or top-level `README*`/`*.md`/`docs/` inside `languages/*/`) or the independent `fuzz/` crate; non-doc changes isolated to specific `languages/<lang>/` crates test only those crates without triggering untouched languages or the root `rust` job.
 The CI execution budget is 300 seconds, defined in [docs/budgets.md](docs/budgets.md).
 
@@ -91,9 +93,10 @@ cargo run --release -- compile benchmarks/workloads.json -o /tmp/workloads.wasm 
 
 ## Release packages
 
-Compiler bundles for Apple Silicon macOS and x86-64 Linux are attached to published [GitHub Releases](https://github.com/tett23/mimoid/releases).
-Each archive contains the Emet, Haskell, Scala 3, OCaml, F#, Koka, and Idris 2 compiler commands in `bin/`.
-Check the archive against `SHA256SUMS` and refer to its included runtime requirements before running a compiler.
+Compiler bundles for Apple Silicon macOS (`.tar.gz`), x86-64 Linux (`.tar.gz`), and x86-64 Windows (`.zip`) are attached to published [GitHub Releases](https://github.com/tett23/mimoid/releases).
+The macOS and Linux archives contain the Emet, Haskell, Scala 3, OCaml, F#, Koka, and Idris 2 compiler commands in `bin/`.
+The Windows archive currently contains `mimoid.exe` and `mimoid.wasm` while upstream `peg-hs` / `libpeghs` Windows support is pending.
+Check each archive against `SHA256SUMS` and refer to its included runtime requirements before running a compiler.
 
 ## License
 

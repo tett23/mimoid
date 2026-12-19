@@ -438,13 +438,36 @@ fn emit_wasm_with_flavor(
     }
     let user_fn_base = next_rt;
 
+    let mut closure_target_names: BTreeSet<&str> = BTreeSet::new();
     let mut bounce_target_names: BTreeSet<&str> = BTreeSet::new();
+    let mut thunk_target_names: BTreeSet<&str> = BTreeSet::new();
     for func in &program.funcs {
         for bb in &func.blocks {
             for inst in &bb.insts {
-                if let SsaInst::MakeBounceClosure { func: target, .. } = inst {
-                    bounce_target_names.insert(target.as_str());
+                match inst {
+                    SsaInst::MakeClosure { func: target, .. } => {
+                        closure_target_names.insert(target.as_str());
+                    }
+                    SsaInst::MakeBounceClosure { func: target, .. } => {
+                        bounce_target_names.insert(target.as_str());
+                    }
+                    SsaInst::AllocThunk { func: target, .. } => {
+                        thunk_target_names.insert(target.as_str());
+                    }
+                    _ => {}
                 }
+            }
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for func in &program.funcs {
+            if closure_target_names.contains(func.name.as_str())
+                && let Some(sf) = func.step_func.as_deref()
+                && closure_target_names.insert(sf)
+            {
+                changed = true;
             }
         }
     }
@@ -454,19 +477,21 @@ fn emit_wasm_with_flavor(
     let mut adapter_funcs: Vec<&SsaFunc> = Vec::new();
     let adapter_base = user_fn_base + program.funcs.len() as u32;
     for (i, func) in program.funcs.iter().enumerate() {
-        let adapter_idx = if !func.params.is_empty() {
-            let table_idx = adapter_funcs.len() as u32;
-            adapter_funcs.push(func);
-            Some(table_idx)
-        } else {
-            None
-        };
+        let adapter_idx =
+            if !func.params.is_empty() && closure_target_names.contains(func.name.as_str()) {
+                let table_idx = adapter_funcs.len() as u32;
+                adapter_funcs.push(func);
+                Some(table_idx)
+            } else {
+                None
+            };
         let id = fn_syms.intern(&func.name);
         let entry = WasmFuncMeta {
             wasm_idx: user_fn_base + i as u32,
             arity: func.params.len(),
             adapter_idx,
             bounce_adapter_idx: None,
+            thunk_table_idx: None,
             step_id: -1,
         };
         let idx = id.as_usize();
@@ -484,6 +509,18 @@ fn emit_wasm_with_flavor(
             if let Some(id) = fn_syms.get(&func.name) {
                 fn_meta[id.as_usize()].bounce_adapter_idx = Some(table_idx);
             }
+        }
+    }
+    let mut thunk_table_funcs: Vec<u32> = Vec::new();
+    for func in &program.funcs {
+        if thunk_target_names.contains(func.name.as_str())
+            && let Some(id) = fn_syms.get(&func.name)
+        {
+            let wasm_idx = fn_meta[id.as_usize()].wasm_idx;
+            let table_idx =
+                (adapter_funcs.len() + bounce_adapter_funcs.len() + thunk_table_funcs.len()) as u32;
+            thunk_table_funcs.push(wasm_idx);
+            fn_meta[id.as_usize()].thunk_table_idx = Some(table_idx);
         }
     }
     for func in &program.funcs {
@@ -606,6 +643,7 @@ fn emit_wasm_with_flavor(
                                 static_data.extend_from_slice(&(meta.arity as u32).to_le_bytes());
                                 static_data.extend_from_slice(&fn_id.to_le_bytes());
                                 static_data.extend_from_slice(&step_id.to_le_bytes());
+                                static_data.extend_from_slice(&0u64.to_le_bytes()); // pad header to 32 bytes
                             }
                         }
                     }
@@ -864,8 +902,9 @@ fn emit_wasm_with_flavor(
     }
     emit_section(&mut out, 3, &sec_func);
 
-    // Section 4: Table (1 funcref table for closure and bounce adapters)
-    let total_table_funcs = adapter_funcs.len() + bounce_adapter_funcs.len();
+    // Section 4: Table (1 funcref table for closure adapters, bounce adapters, and single-cell thunks)
+    let total_table_funcs =
+        adapter_funcs.len() + bounce_adapter_funcs.len() + thunk_table_funcs.len();
     if total_table_funcs > 0 {
         let mut sec_table = Vec::new();
         write_u32_leb(&mut sec_table, 1);
@@ -1056,6 +1095,9 @@ fn emit_wasm_with_flavor(
         for idx in 0..bounce_adapter_funcs.len() {
             write_u32_leb(&mut sec_elem, bounce_adapter_base + idx as u32);
         }
+        for &wasm_idx in &thunk_table_funcs {
+            write_u32_leb(&mut sec_elem, wasm_idx);
+        }
         emit_section(&mut out, 9, &sec_elem);
     }
 
@@ -1149,6 +1191,8 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_force(
             rt,
             force_fn_idx,
+            ty_i64_to_i64,
+            !thunk_table_funcs.is_empty(),
             metering_active,
             !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap,
             exc_active_gl,
@@ -1935,7 +1979,7 @@ fn emit_rc_zero_reclaim(
         b.push(0x21);
         write_u32_leb(b, 10);
     }
-    // local 4 = elem_base (16 for TAG_MUTARRAY, 24 for TAG_CLOSURE / TAG_TRAMP_MORE)
+    // local 4 = elem_base (16 for TAG_MUTARRAY, 24 for TAG_TRAMP_MORE, 32 for TAG_CLOSURE)
     b.push(0x20);
     write_u32_leb(b, 4);
     b.push(0x41);
@@ -1946,8 +1990,19 @@ fn emit_rc_zero_reclaim(
     b.push(0x41);
     write_i32_leb(b, 16);
     b.push(0x05);
+    b.push(0x20);
+    write_u32_leb(b, 4);
+    b.push(0x41);
+    write_i32_leb(b, TAG_CLOSURE);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(0x7F); // i32
+    b.push(0x41);
+    write_i32_leb(b, 32);
+    b.push(0x05);
     b.push(0x41);
     write_i32_leb(b, 24);
+    b.push(0x0B);
     b.push(0x0B);
     b.push(0x21);
     write_u32_leb(b, 4);
@@ -2081,11 +2136,15 @@ fn emit_rc_zero_reclaim(
     b.push(0x46);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
+    // EVALUATED: drop [ptr + 24] iff (meta & 0x8000_0000) != 0
     b.push(0x20);
     write_u32_leb(b, 1);
     b.push(0x28);
     write_u32_leb(b, 2);
     write_u32_leb(b, 12);
+    b.push(0x41);
+    write_i32_leb(b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
     b.push(0x20);
     write_u32_leb(b, 7);
     b.push(0x45);
@@ -2111,34 +2170,87 @@ fn emit_rc_zero_reclaim(
     }
     b.push(0x0B);
     b.push(0x05);
+    // UNFORCED: drop cap_count = (meta & 0x7FFF_FFFF) captures starting at offset 24
     b.push(0x20);
     write_u32_leb(b, 5);
     b.push(0x41);
     write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
     b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // local 5 = cap_count, local 6 = idx = 0
     b.push(0x20);
-    write_u32_leb(b, 7);
-    b.push(0x45);
+    write_u32_leb(b, 1);
+    b.push(0x28);
+    write_u32_leb(b, 2);
+    write_u32_leb(b, 12);
+    b.push(0x41);
+    write_i32_leb(b, 0x7FFF_FFFF);
+    b.push(0x71);
+    b.push(0x21);
+    write_u32_leb(b, 5);
+    b.push(0x41);
+    write_i32_leb(b, 0);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x20);
+    write_u32_leb(b, 5);
+    b.push(0x4F); // idx >=u cap_count
+    b.push(0x0D);
+    write_u32_leb(b, 1);
     b.push(0x20);
     write_u32_leb(b, 7);
     b.push(0x41);
-    write_i32_leb(b, 24);
-    b.push(0x4F);
-    b.push(0x72);
+    write_i32_leb(b, 0);
+    b.push(0x47);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x41);
+    write_i32_leb(b, 32);
+    b.push(0x6A);
+    b.push(0x20);
+    write_u32_leb(b, 7);
+    b.push(0x4B);
     b.push(0x71);
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x0D);
+    write_u32_leb(b, 1);
     b.push(0x20);
     write_u32_leb(b, 1);
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 3);
+    b.push(0x74);
+    b.push(0x6A);
     b.push(0x29);
     write_u32_leb(b, 3);
-    write_u32_leb(b, 16);
+    write_u32_leb(b, 24);
     if let Some(heap_init) = tail_loop_heap_init {
         emit_schedule_drop_child(b, heap_init, drop_fn_idx);
     } else {
         b.push(0x10);
         write_u32_leb(b, drop_fn_idx);
     }
+    b.push(0x20);
+    write_u32_leb(b, 6);
+    b.push(0x41);
+    write_i32_leb(b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(b, 6);
+    b.push(0x0C);
+    write_u32_leb(b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
     b.push(0x0B);
     b.push(0x0B);
     b.push(0x05);
@@ -2454,9 +2566,12 @@ fn emit_rc_zero_reclaim(
     b.push(0x0B);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_rt_force(
     rt: RtFns,
     force_fn_idx: u32,
+    ty_thunk: u32,
+    has_thunk_table: bool,
     metering_active: bool,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
@@ -2464,8 +2579,8 @@ fn build_rt_force(
     gl_tid: Option<u32>,
 ) -> Vec<u8> {
     // param 0: val (i64) -> i64
-    // local 1: ptr (i32), local 2: state (i32, reused as inner ptr2), local 3: eval_mask (i32),
-    // local 4: clo (i64), local 5: res (i64), local 6: old_res (i64)
+    // local 1: ptr (i32), local 2: state (i32, reused as inner ptr2 / cap idx), local 3: meta (i32),
+    // local 4: saved_code_idx (i64), local 5: res (i64), local 6: old_res (i64)
     // local 7 (MT only): my_tid (i32)
     let is_mt = mt_meta_base.is_some();
     let mut b = Vec::new();
@@ -2598,6 +2713,9 @@ fn build_rt_force(
     b.push(0x28);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 12);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
     b.push(0x20);
@@ -2687,7 +2805,7 @@ fn build_rt_force(
         write_u32_leb(&mut b, 0); // br_if $force_loop
     }
 
-    // state == UNFORCED (0): load clo=[ptr+16], eval_mask=i32.wrap([ptr+24])
+    // state == UNFORCED (0): load saved_code_idx=[ptr+16], saved_meta=[ptr+12]
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x29);
@@ -2700,11 +2818,11 @@ fn build_rt_force(
     write_u32_leb(&mut b, 1);
     b.push(0x28);
     write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 24);
+    write_u32_leb(&mut b, 12);
     b.push(0x21);
     write_u32_leb(&mut b, 3);
 
-    // [ptr+8]=EVALUATING (already set by CAS in MT), [ptr+12]=0, [ptr+16]=owner_tid (or 0 in ST)
+    // [ptr+8]=EVALUATING (already set by CAS in MT); in MT store owner_tid at [ptr+16]
     if !is_mt {
         b.push(0x20);
         write_u32_leb(&mut b, 1);
@@ -2713,15 +2831,7 @@ fn build_rt_force(
         b.push(0x36);
         write_u32_leb(&mut b, 2);
         write_u32_leb(&mut b, 8);
-    }
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x41);
-    write_i32_leb(&mut b, 0);
-    b.push(0x36);
-    write_u32_leb(&mut b, 2);
-    write_u32_leb(&mut b, 12);
-    if is_mt {
+    } else {
         b.push(0x20);
         write_u32_leb(&mut b, 1);
         b.push(0x42);
@@ -2734,23 +2844,24 @@ fn build_rt_force(
         b.push(0x20);
         write_u32_leb(&mut b, 7);
         push_atomic_store_i32(&mut b, 16);
-    } else {
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x42);
-        write_i64_leb(&mut b, 0);
-        b.push(0x37);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 16);
     }
 
-    // res = apply1(clo, 0)
-    b.push(0x20);
-    write_u32_leb(&mut b, 4);
-    b.push(0x42);
-    write_i64_leb(&mut b, 0);
-    b.push(0x10);
-    write_u32_leb(&mut b, rt.apply1);
+    // res = call_indirect(ty_thunk, i64.extend_i32_u(ptr), i32.wrap(saved_code_idx))
+    if has_thunk_table {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0xA7); // i32.wrap_i64
+        b.push(0x11); // call_indirect
+        write_u32_leb(&mut b, ty_thunk);
+        write_u32_leb(&mut b, 0); // table 0
+    } else {
+        b.push(0x00); // unreachable (no AllocThunk exists in module)
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+    }
     b.push(0x21);
     write_u32_leb(&mut b, 5);
 
@@ -2769,17 +2880,14 @@ fn build_rt_force(
         b.push(0x20);
         write_u32_leb(&mut b, 1);
         b.push(0x41);
-        write_i32_leb(&mut b, 1);
-        b.push(0x36);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 12);
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x41);
         write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
-        b.push(0x36);
-        write_u32_leb(&mut b, 2);
-        write_u32_leb(&mut b, 8);
+        if is_mt {
+            push_atomic_store_i32(&mut b, 8);
+        } else {
+            b.push(0x36);
+            write_u32_leb(&mut b, 2);
+            write_u32_leb(&mut b, 8);
+        }
         b.push(0x42);
         write_i64_leb(&mut b, 0);
         b.push(0x0F);
@@ -2791,15 +2899,40 @@ fn build_rt_force(
         write_u32_leb(&mut b, GL_ERROR);
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        if is_mt {
+            push_atomic_store_i32(&mut b, 8);
+        } else {
+            b.push(0x36);
+            write_u32_leb(&mut b, 2);
+            write_u32_leb(&mut b, 8);
+        }
         b.push(0x42);
         write_i64_leb(&mut b, 0);
         b.push(0x0F);
         b.push(0x0B);
     }
 
-    // If evaluation returned another thunk, iteratively force to WHNF before caching.
+    // If evaluation returned another thunk (only possible when result_traced), force it to WHNF before caching.
     {
         let force_fn = force_fn_idx;
+        b.push(0x20);
+        write_u32_leb(&mut b, 3);
+        b.push(0x41);
+        write_i32_leb(&mut b, 0x8000_0000_u32 as i32);
+        b.push(0x71);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
         // if res < 0x1_0000_0000
         b.push(0x20);
         write_u32_leb(&mut b, 5);
@@ -2869,17 +3002,14 @@ fn build_rt_force(
             b.push(0x20);
             write_u32_leb(&mut b, 1);
             b.push(0x41);
-            write_i32_leb(&mut b, 1);
-            b.push(0x36);
-            write_u32_leb(&mut b, 2);
-            write_u32_leb(&mut b, 12);
-            b.push(0x20);
-            write_u32_leb(&mut b, 1);
-            b.push(0x41);
             write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
-            b.push(0x36);
-            write_u32_leb(&mut b, 2);
-            write_u32_leb(&mut b, 8);
+            if is_mt {
+                push_atomic_store_i32(&mut b, 8);
+            } else {
+                b.push(0x36);
+                write_u32_leb(&mut b, 2);
+                write_u32_leb(&mut b, 8);
+            }
             b.push(0x42);
             write_i64_leb(&mut b, 0);
             b.push(0x0F);
@@ -2890,6 +3020,24 @@ fn build_rt_force(
             write_u32_leb(&mut b, GL_ERROR);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(&mut b, 1);
+            b.push(0x20);
+            write_u32_leb(&mut b, 4);
+            b.push(0x37);
+            write_u32_leb(&mut b, 3);
+            write_u32_leb(&mut b, 16);
+            b.push(0x20);
+            write_u32_leb(&mut b, 1);
+            b.push(0x41);
+            write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+            if is_mt {
+                push_atomic_store_i32(&mut b, 8);
+            } else {
+                b.push(0x36);
+                write_u32_leb(&mut b, 2);
+                write_u32_leb(&mut b, 8);
+            }
             b.push(0x42);
             write_i64_leb(&mut b, 0);
             b.push(0x0F);
@@ -2898,9 +3046,64 @@ fn build_rt_force(
         b.push(0x0B);
         b.push(0x0B);
         b.push(0x0B);
+        b.push(0x0B);
     }
 
-    // [ptr+24]=res, [ptr+12]=eval_mask, [ptr+16]=0, [ptr+8]=EVALUATED
+    // Drop captures [ptr + 24 + i*8] for i in 0..(saved_meta & 0x7FFF_FFFF).
+    // local 2 = i = 0; cap_count = local 3 & 0x7FFF_FFFF.
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x7FFF_FFFF);
+    b.push(0x71);
+    b.push(0x4F); // i >=u cap_count
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // traced_bit = saved_meta & 0x8000_0000
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+
+    // [ptr+24]=res, [ptr+12]=traced_bit (cap_count=0), [ptr+16]=0, [ptr+8]=EVALUATED
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x20);
@@ -2915,14 +3118,14 @@ fn build_rt_force(
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
     if is_mt {
-        b.push(0x20);
-        write_u32_leb(&mut b, 1);
-        b.push(0x42);
-        write_i64_leb(&mut b, 0);
-        b.push(0x37);
-        write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, 16);
         b.push(0x20);
         write_u32_leb(&mut b, 1);
         b.push(0x41);
@@ -2944,11 +3147,7 @@ fn build_rt_force(
         write_u32_leb(&mut b, 8);
     }
 
-    // drop consumed closure; dup res if eval_mask != 0
-    b.push(0x20);
-    write_u32_leb(&mut b, 4);
-    b.push(0x10);
-    write_u32_leb(&mut b, rt.drop);
+    // dup res if traced_bit != 0
     b.push(0x20);
     write_u32_leb(&mut b, 3);
     b.push(0x04);
@@ -5116,11 +5315,10 @@ fn build_rt_apply1_impl(
         write_u32_leb(&mut b, 1);
         b.push(0x20);
         write_u32_leb(&mut b, 7);
-        if has_bounces {
-            b.push(0x41);
-            write_i32_leb(&mut b, 0x3FFF_FFFF);
-            b.push(0x71); // i32.and
-        }
+        let _ = has_bounces;
+        b.push(0x41);
+        write_i32_leb(&mut b, 0x3FFF_FFFF);
+        b.push(0x71); // i32.and
         b.push(0x11);
         write_u32_leb(&mut b, ty_adapter);
         write_u32_leb(&mut b, 0);
@@ -5160,9 +5358,9 @@ fn build_rt_apply1_impl(
     }
     b.push(0x0B);
 
-    // Partial application: allocate new closure with cap_count + 1 captures
+    // Partial application: allocate new closure with 32 + (cap_count + 1) * 8 bytes
     b.push(0x41);
-    write_i32_leb(&mut b, 24);
+    write_i32_leb(&mut b, 32);
     b.push(0x20);
     write_u32_leb(&mut b, 3);
     b.push(0x41);
@@ -5228,7 +5426,7 @@ fn build_rt_apply1_impl(
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 20);
 
-    // copy cap_count i64 fields from ptr+24 to new_ptr+24
+    // copy cap_count i64 fields from ptr+32 to new_ptr+32
     b.push(0x41);
     write_i32_leb(&mut b, 0);
     b.push(0x21);
@@ -5262,11 +5460,11 @@ fn build_rt_apply1_impl(
     b.push(0x6A);
     b.push(0x29);
     write_u32_leb(&mut b, 3);
-    write_u32_leb(&mut b, 24);
+    write_u32_leb(&mut b, 32);
     b.push(0x37);
     write_u32_leb(&mut b, 3);
-    write_u32_leb(&mut b, 24);
-    // dup copied capture: rt.dup([new_ptr + 24 + i*8])
+    write_u32_leb(&mut b, 32);
+    // dup copied capture: rt.dup([new_ptr + 32 + i*8])
     b.push(0x20);
     write_u32_leb(&mut b, 5);
     b.push(0x20);
@@ -5277,7 +5475,7 @@ fn build_rt_apply1_impl(
     b.push(0x6A);
     b.push(0x29);
     write_u32_leb(&mut b, 3);
-    write_u32_leb(&mut b, 24);
+    write_u32_leb(&mut b, 32);
     b.push(0x10);
     write_u32_leb(&mut b, rt.dup);
     b.push(0x20);
@@ -5292,7 +5490,7 @@ fn build_rt_apply1_impl(
     b.push(0x0B);
     b.push(0x0B);
 
-    // new_ptr[24 + cap_count*8] = arg
+    // new_ptr[32 + cap_count*8] = arg
     b.push(0x20);
     write_u32_leb(&mut b, 5);
     b.push(0x20);
@@ -5305,7 +5503,7 @@ fn build_rt_apply1_impl(
     write_u32_leb(&mut b, 1);
     b.push(0x37);
     write_u32_leb(&mut b, 3);
-    write_u32_leb(&mut b, 24);
+    write_u32_leb(&mut b, 32);
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x10);
@@ -5332,7 +5530,7 @@ fn build_closure_adapter(target_fn_idx: u32, arity: usize) -> Vec<u8> {
         write_u32_leb(&mut b, 0);
         b.push(0x29); // i64.load
         write_u32_leb(&mut b, 3);
-        write_u32_leb(&mut b, (24 + i * 8) as u32);
+        write_u32_leb(&mut b, (32 + i * 8) as u32);
     }
     b.push(0x20);
     write_u32_leb(&mut b, 1);
@@ -5734,6 +5932,7 @@ struct WasmFuncMeta {
     arity: usize,
     adapter_idx: Option<u32>,
     bounce_adapter_idx: Option<u32>,
+    thunk_table_idx: Option<u32>,
     step_id: i32,
 }
 
@@ -7093,7 +7292,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 .adapter_idx
                 .ok_or_else(|| LowerError::new(format!("unknown closure target '{func}'")))?;
             let total_arity = meta.arity as i32;
-            let byte_size = 24 + (captures.len() as i32) * 8;
+            let byte_size = 32 + (captures.len() as i32) * 8;
             b.push(0x41);
             write_i32_leb(b, byte_size);
             b.push(0x10);
@@ -7153,7 +7352,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.local_of(*c));
                 b.push(0x37);
                 write_u32_leb(b, 3);
-                write_u32_leb(b, (24 + idx * 8) as u32);
+                write_u32_leb(b, (32 + idx * 8) as u32);
             }
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
@@ -7251,12 +7450,23 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
         }
         SsaInst::AllocThunk {
             dst,
-            closure,
-            result_traced: _,
+            func: thunk_fn,
+            captures,
+            result_traced,
         } => {
-            // 32-byte layout: [0: rc=1, 4: TAG_THUNK, 8: UNFORCED(0), 12: ptr_mask=1, 16: closure, 24: eval_mask]
+            // Single-cell layout: max(32, 24 + caps*8)
+            // [0: rc=1, 4: TAG_THUNK, 8: UNFORCED(0), 12: (result_traced<<31)|cap_count, 16: table_idx(i64), 24+: caps/result]
+            let meta = ctx
+                .fn_lookup
+                .get(thunk_fn)
+                .ok_or_else(|| LowerError::new(format!("unknown thunk target '{thunk_fn}'")))?;
+            let table_idx = meta.thunk_table_idx.ok_or_else(|| {
+                LowerError::new(format!("missing thunk table entry for '{thunk_fn}'"))
+            })?;
+            let size = 32i32.max(24 + (captures.len() as i32) * 8);
+            let meta_word = (u32::from(*result_traced) << 31) | (captures.len() as u32);
             b.push(0x41);
-            write_i32_leb(b, 32);
+            write_i32_leb(b, size);
             b.push(0x10);
             write_u32_leb(b, ctx.rt.alloc);
             b.push(0x22);
@@ -7283,24 +7493,36 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
             b.push(0x41);
-            write_i32_leb(b, 1);
+            write_i32_leb(b, meta_word as i32);
             b.push(0x36);
             write_u32_leb(b, 2);
             write_u32_leb(b, 12);
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
-            b.push(0x20);
-            write_u32_leb(b, ctx.local_of(*closure));
+            b.push(0x42);
+            write_i64_leb(b, i64::from(table_idx));
             b.push(0x37);
             write_u32_leb(b, 3);
             write_u32_leb(b, 16);
-            b.push(0x20);
-            write_u32_leb(b, ctx.tmp_i32_local);
-            b.push(0x42);
-            write_i64_leb(b, 2);
-            b.push(0x37);
-            write_u32_leb(b, 3);
-            write_u32_leb(b, 24);
+            if captures.is_empty() {
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i32_local);
+                b.push(0x42);
+                write_i64_leb(b, 0);
+                b.push(0x37);
+                write_u32_leb(b, 3);
+                write_u32_leb(b, 24);
+            } else {
+                for (idx, c) in captures.iter().enumerate() {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_i32_local);
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*c));
+                    b.push(0x37);
+                    write_u32_leb(b, 3);
+                    write_u32_leb(b, (24 + idx * 8) as u32);
+                }
+            }
             b.push(0x20);
             write_u32_leb(b, ctx.tmp_i32_local);
             b.push(0xAD);

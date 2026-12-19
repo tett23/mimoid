@@ -147,7 +147,9 @@ pub(crate) fn inst_defs_uses(
             (Some(*dst), Vec::new(), Vec::new(), false)
         }
         SsaInst::ExcThrow { val } => (None, vec![*val], Vec::new(), false),
-        SsaInst::AllocThunk { dst, closure, .. } => (Some(*dst), Vec::new(), vec![*closure], true),
+        SsaInst::AllocThunk { dst, captures, .. } => {
+            (Some(*dst), Vec::new(), captures.clone(), true)
+        }
         SsaInst::Force { dst, src } => (Some(*dst), vec![*src], Vec::new(), true),
         SsaInst::StoreField { obj, val, .. } => (None, vec![*obj, *val], Vec::new(), false),
         SsaInst::MakeImmortal { obj } => (None, vec![*obj], Vec::new(), false),
@@ -850,7 +852,7 @@ pub(crate) struct NativeFuncMeta {
     pub arity: usize,
     pub adapter_idx: Option<usize>,
     pub bounce_adapter_idx: Option<usize>,
-    pub step_id: i32,
+    pub step_adapter_idx: Option<usize>,
 }
 
 pub(crate) struct NativeFuncLookup<'a> {
@@ -862,13 +864,33 @@ pub(crate) struct NativeFuncLookup<'a> {
 
 impl<'a> NativeFuncLookup<'a> {
     pub fn from_program(program: &'a SsaProgram) -> Self {
+        let mut closure_target_names: BTreeSet<&str> = BTreeSet::new();
         let mut bounce_target_names: BTreeSet<&str> = BTreeSet::new();
         for f in &program.funcs {
             for bb in &f.blocks {
                 for inst in &bb.insts {
-                    if let SsaInst::MakeBounceClosure { func, .. } = inst {
-                        bounce_target_names.insert(func.as_str());
+                    match inst {
+                        SsaInst::MakeClosure { func, .. } => {
+                            closure_target_names.insert(func.as_str());
+                        }
+                        SsaInst::MakeBounceClosure { func, .. } => {
+                            bounce_target_names.insert(func.as_str());
+                        }
+                        _ => {}
                     }
+                }
+            }
+        }
+        // Transitively include step_func targets for escaping closures.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for f in &program.funcs {
+                if closure_target_names.contains(f.name.as_str())
+                    && let Some(sf) = f.step_func.as_deref()
+                    && closure_target_names.insert(sf)
+                {
+                    changed = true;
                 }
             }
         }
@@ -877,13 +899,14 @@ impl<'a> NativeFuncLookup<'a> {
         let mut adapter_funcs: Vec<&'a SsaFunc> = Vec::new();
         let mut bounce_adapter_funcs: Vec<&'a SsaFunc> = Vec::new();
         for f in &program.funcs {
-            let adapter_idx = if !f.params.is_empty() {
-                let id = adapter_funcs.len();
-                adapter_funcs.push(f);
-                Some(id)
-            } else {
-                None
-            };
+            let adapter_idx =
+                if !f.params.is_empty() && closure_target_names.contains(f.name.as_str()) {
+                    let id = adapter_funcs.len();
+                    adapter_funcs.push(f);
+                    Some(id)
+                } else {
+                    None
+                };
             let bounce_adapter_idx = if bounce_target_names.contains(f.name.as_str()) {
                 let id = bounce_adapter_funcs.len();
                 bounce_adapter_funcs.push(f);
@@ -896,7 +919,7 @@ impl<'a> NativeFuncLookup<'a> {
                 arity: f.params.len(),
                 adapter_idx,
                 bounce_adapter_idx,
-                step_id: -1,
+                step_adapter_idx: None,
             };
             let idx = sym_id.as_usize();
             if idx < meta.len() {
@@ -909,16 +932,13 @@ impl<'a> NativeFuncLookup<'a> {
             let sid = if f.returns_bounce {
                 syms.get(&f.name)
                     .and_then(|id| meta[id.as_usize()].adapter_idx)
-                    .map_or(-1, |id| id as i32)
             } else if let Some(sf) = &f.step_func {
-                syms.get(sf)
-                    .and_then(|id| meta[id.as_usize()].adapter_idx)
-                    .map_or(-1, |id| id as i32)
+                syms.get(sf).and_then(|id| meta[id.as_usize()].adapter_idx)
             } else {
-                -1
+                None
             };
             if let Some(id) = syms.get(&f.name) {
-                meta[id.as_usize()].step_id = sid;
+                meta[id.as_usize()].step_adapter_idx = sid;
             }
         }
         Self {
@@ -944,7 +964,7 @@ pub struct RodataPool {
     pub bytes: Vec<u8>,
     pub offsets: SymMap<usize>,
     pub bigint_offsets: BTreeMap<(bool, Vec<u64>), usize>,
-    pub closure_offsets: SymMap<usize>,
+    pub closure_data_offsets: SymMap<usize>,
 }
 
 pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
@@ -1067,7 +1087,7 @@ impl RodataPool {
         let mut bytes = Vec::new();
         let mut offsets = SymMap::new();
         let mut bigint_offsets = BTreeMap::new();
-        let mut closure_offsets = SymMap::new();
+        let mut closure_data_offsets = SymMap::new();
         for func in &program.funcs {
             let mut immortal_vregs = BitSet::with_bits(func.num_vregs);
             for bb in &func.blocks {
@@ -1123,25 +1143,13 @@ impl RodataPool {
                             captures,
                         } if captures.is_empty()
                             && !immortal_vregs.contains(*dst)
-                            && !closure_offsets.contains_key(target) =>
+                            && !closure_data_offsets.contains_key(target) =>
                         {
                             if let Some(meta) = fn_lookup.get(target)
-                                && let Some(fn_id) = meta.adapter_idx
+                                && meta.adapter_idx.is_some()
                             {
-                                let off = bytes.len();
-                                closure_offsets.insert(target, off);
-                                let step_id =
-                                    if target.starts_with("__tramp_k_") && meta.step_id >= 0 {
-                                        meta.step_id | 0x4000_0000
-                                    } else {
-                                        meta.step_id
-                                    };
-                                bytes.extend_from_slice(&i32::MAX.to_le_bytes());
-                                bytes.extend_from_slice(&TAG_CLOSURE.to_le_bytes());
-                                bytes.extend_from_slice(&0u32.to_le_bytes());
-                                bytes.extend_from_slice(&(meta.arity as u32).to_le_bytes());
-                                bytes.extend_from_slice(&(fn_id as u32).to_le_bytes());
-                                bytes.extend_from_slice(&step_id.to_le_bytes());
+                                let off = NATIVE_DATA_SIZE + closure_data_offsets.len() * 32;
+                                closure_data_offsets.insert(target, off);
                             }
                         }
                         _ => {}
@@ -1153,7 +1161,7 @@ impl RodataPool {
             bytes,
             offsets,
             bigint_offsets,
-            closure_offsets,
+            closure_data_offsets,
         }
     }
 }
@@ -1171,7 +1179,7 @@ pub fn emit_native(
     emit_native_with_options(program, &opts, &AbiManifest::default())
 }
 
-/// Summarizes native `.text`/`.rodata`/`.data` sizes, AArch64 metrics, and 5-way symbol categories.
+/// Summarizes native `.text`/`.rodata`/`.data` sizes, AArch64 metrics, and 6-way symbol categories.
 #[must_use]
 pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> NativeArtifactProfile {
     let aarch64_metrics = match target {
@@ -1215,6 +1223,8 @@ pub fn profile_native_object(obj: &NativeObject, target: TargetTriple) -> Native
             } else {
                 &mut categories.adapter
             }
+        } else if name.starts_with("__mimoid_thunk_") || name.starts_with("___mimoid_thunk_") {
+            &mut categories.thunk
         } else if name.starts_with("__mimoid_") || name.starts_with("___mimoid_") {
             &mut categories.runtime_or_entry
         } else if name.ends_with("__direct") {

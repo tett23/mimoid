@@ -248,6 +248,7 @@ fn collect_expr_refs(e: &FrontendExpr, fn_refs: &mut Vec<String>, ctor_refs: &mu
             FrontendExpr::Jump { args, .. }
             | FrontendExpr::Prim { args, .. }
             | FrontendExpr::BuiltinCall { args, .. }
+            | FrontendExpr::HostCall { args, .. }
             | FrontendExpr::Perform { args, .. } => {
                 for a in args {
                     stack.push(a);

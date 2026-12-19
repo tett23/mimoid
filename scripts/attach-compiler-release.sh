@@ -33,9 +33,10 @@ if [ "$existing" = null ]; then
 ## Added
 
 - Emet, Haskell, Scala 3, OCaml, F#, Koka, and Idris 2 compiler bundles for macOS ARM64 and Linux x86-64.
-- SHA-256 checksums for both compiler bundles.
+- Windows x86-64 bundle (\`mimoid.exe\` and \`mimoid.wasm\`; the remaining frontends await upstream \`peg-hs\` / \`libpeghs\` Windows support).
+- SHA-256 checksums for all three host bundles.
 
-[ADR 0036](https://github.com/$GH_REPO/blob/$commit/docs/adr/0036-seven-language-compiler-release-assets.md)
+[ADR 0036](https://github.com/$GH_REPO/blob/$commit/docs/adr/0036-seven-language-compiler-release-assets.md), [ADR 0122](https://github.com/$GH_REPO/blob/$commit/docs/adr/0122-windows-target-ci-release-and-nightly.md), [ADR 0151](https://github.com/$GH_REPO/blob/$commit/docs/adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)
 NOTES
 )
   set -- "$tag" --verify-tag --draft --title "$tag" --notes "$notes"
@@ -47,7 +48,11 @@ NOTES
 fi
 
 assets() {
-  printf '%s\n' "mimoid-$tag-aarch64-apple-darwin.tar.gz" "mimoid-$tag-x86_64-unknown-linux-gnu.tar.gz" SHA256SUMS
+  printf '%s\n' \
+    "mimoid-$tag-aarch64-apple-darwin.tar.gz" \
+    "mimoid-$tag-x86_64-unknown-linux-gnu.tar.gz" \
+    "mimoid-$tag-x86_64-pc-windows-msvc.zip" \
+    SHA256SUMS
 }
 
 draft=$(printf '%s\n' "$existing" | jq -r .draft)
@@ -80,4 +85,4 @@ for asset in $(assets); do
     exit 1
   fi
 done
-echo "Draft release $tag contains both verified compiler bundles and SHA256SUMS."
+echo "Draft release $tag contains all three verified host bundles and SHA256SUMS."

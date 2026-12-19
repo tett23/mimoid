@@ -141,10 +141,11 @@ pub struct NativeSymbolCategoryStats {
     pub bytes: usize,
 }
 
-/// Five-way classification of native `.text` symbols.
+/// Six-way classification of native `.text` symbols.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NativeSymbolCategories {
     pub runtime_or_entry: NativeSymbolCategoryStats,
+    pub thunk: NativeSymbolCategoryStats,
     pub adapter: NativeSymbolCategoryStats,
     pub direct_rec: NativeSymbolCategoryStats,
     pub cps_tramp: NativeSymbolCategoryStats,
@@ -437,6 +438,7 @@ impl CompileProfile {
             let cats = &native.categories;
             for (label, c) in [
                 ("runtime_or_entry", &cats.runtime_or_entry),
+                ("thunk", &cats.thunk),
                 ("adapter", &cats.adapter),
                 ("direct_rec", &cats.direct_rec),
                 ("cps_tramp", &cats.cps_tramp),
@@ -566,9 +568,11 @@ impl CompileProfile {
                 let c = &nat.categories;
                 let _ = write!(
                     out,
-                    ",\"categories\":{{\"runtime_or_entry\":{{\"symbols\":{},\"bytes\":{}}},\"adapter\":{{\"symbols\":{},\"bytes\":{}}},\"direct_rec\":{{\"symbols\":{},\"bytes\":{}}},\"cps_tramp\":{{\"symbols\":{},\"bytes\":{}}},\"user\":{{\"symbols\":{},\"bytes\":{}}}}}}}",
+                    ",\"categories\":{{\"runtime_or_entry\":{{\"symbols\":{},\"bytes\":{}}},\"thunk\":{{\"symbols\":{},\"bytes\":{}}},\"adapter\":{{\"symbols\":{},\"bytes\":{}}},\"direct_rec\":{{\"symbols\":{},\"bytes\":{}}},\"cps_tramp\":{{\"symbols\":{},\"bytes\":{}}},\"user\":{{\"symbols\":{},\"bytes\":{}}}}}}}",
                     c.runtime_or_entry.symbols,
                     c.runtime_or_entry.bytes,
+                    c.thunk.symbols,
+                    c.thunk.bytes,
                     c.adapter.symbols,
                     c.adapter.bytes,
                     c.direct_rec.symbols,

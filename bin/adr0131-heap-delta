@@ -1,0 +1,12 @@
+#!/bin/sh
+# Verify repeated parse heap retention stays <= baseline after __mimoid_drop (ADR 0131 A2).
+# Outputs 0 when adr0131_i3_repeated_parse_reclaims_heap_within_constant_bound passes;
+# exits non-zero on regression so budget-check records an error.
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+
+cargo test --manifest-path languages/haskell/Cargo.toml --locked --test adr0131 \
+  adr0131_i3_repeated_parse_reclaims_heap_within_constant_bound >/dev/null
+printf '0\n'

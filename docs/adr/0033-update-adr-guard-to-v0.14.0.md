@@ -1,6 +1,6 @@
 # ADR 0033: adr-guard を v0.14.0 に更新する
 
-Status: accepted
+Status: superseded [{"by":["docs/adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md"],"part":"adr-guard のバージョン指定"}]
 
 ## 文脈
 

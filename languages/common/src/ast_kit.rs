@@ -68,6 +68,7 @@ pub fn collect_free_vars(
         | FrontendExpr::MakeCon { fields: args, .. }
         | FrontendExpr::App { args, .. }
         | FrontendExpr::BuiltinCall { args, .. }
+        | FrontendExpr::HostCall { args, .. }
         | FrontendExpr::Perform { args, .. } => {
             for a in args {
                 collect_free_vars(a, bound, out);

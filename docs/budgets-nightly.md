@@ -1,0 +1,7 @@
+# 夜間予算
+
+| 名前 | 指標と単位 | 比較 | 値 | 計測のコマンド | ADR |
+| --- | --- | --- | --- | --- | --- |
+| AArch64 workloads mem_insns | `benchmarks/workloads.json` に対する AArch64 `.text` のメモリアクセス命令数（本） | <= | 1160 | `bin/aarch64-mem-insns` | [ADR 0007 A1](adr/0007-native-linear-scan-regalloc.md), [ADR 0015 I4](adr/0015-known-closure-and-constructor-unboxing.md), [ADR 0021 A2](adr/0021-mutable-arrays-loops-and-exceptions.md) |
+| workloads.json Wasm サイズ | `benchmarks/workloads.json` の既定オプション Wasm 出力サイズ（バイト） | <= | 14000 | `bin/workloads-wasm-bytes` | [ADR 0029 A3](adr/0029-reachable-abi-manifest-ctors.md) |
+| 反復パース後のヒープ増加 | `adr0131_i3_repeated_parse_reclaims_heap_within_constant_bound` における反復 `__mimoid_drop` 後の `__mimoid_heap_in_use()` 増分（バイト、`0` は `in_use <= baseline` 検証通過） | <= | 0 | `bin/adr0131-heap-delta` | [ADR 0131 A2](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md) |

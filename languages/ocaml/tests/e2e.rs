@@ -829,7 +829,7 @@ fn adr0052_i3_cli_reports_unresolved_name_with_file() {
 }
 
 #[test]
-fn adr0052_unknown_module_is_reported_and_stdlib_is_skipped() {
+fn adr0052_i3_unknown_module_is_reported_and_stdlib_is_skipped() {
     adr0052_assert_error(
         &[("main.ml", "let () = print_int 1\nopen Nope\n")],
         "main.ml:2:1: unknown module `Nope`",
