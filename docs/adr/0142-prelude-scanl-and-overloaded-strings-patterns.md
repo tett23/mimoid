@@ -1,6 +1,6 @@
 # ADR 0142: Prelude.scanl 系関数と OverloadedStrings 文字列リテラルパターンの対応
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
