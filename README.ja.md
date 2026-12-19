@@ -78,6 +78,7 @@ CI はドキュメント検査（`.github/workflows/docs.yml`）とコード検�
 他言語フロントエンドおよび組み込みホストは、`--input-format mcore-ir` からバイナリ形式 `mcore-ir v1/v2`（`MCOR`）を入力し、`mimoid link` または `mimoid compile --link-mcor` で複数モジュールを静的リンクでき、クレートルート `mimoid` の API（`CompileOptions::for_embedding`、`compile_frontend_core`、`compile_frontend_cores`、`link_frontend_modules`、`link_mcore_binaries`、`compile_mcore_binary`、`compile_mcore_binaries`、および `AbiManifest`）で直接呼び出し、`--emit staticlib` や `--emit sharedlib` で組み込みライブラリを生成できる。
 Emet フロントエンドでは、`compile` と `lower-emet` に `--input-format ast-cbor` を指定すると、標準入力またはファイルから Emet AST 1 モジュールを逐次読み取る。
 `lower-emet` は JSON または CBOR で入力された AST を `MCOR` バイナリへ変換する。
+`mimoid` の引数なし起動および `mimoid help [<SUBCOMMAND>...]` は人間向けヘルプを出力し、`mimoid help [<SUBCOMMAND>...] --ai` は機械可読な JSON ヘルプ（`schema_version: "1"`）を出力する。
 `--no-default-features` では Emet フロントエンドとその AST デコーダを除外する。
 `--features c-abi` と [include/mimoid.h](include/mimoid.h) で C ABI ライブラリとしてリンクできる。
 

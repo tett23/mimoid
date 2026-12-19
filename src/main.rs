@@ -1,3 +1,5 @@
+mod help;
+
 use mimoid::frontend_ir::MCORE_BIN_MAGIC;
 #[cfg(feature = "emet-frontend")]
 use mimoid::json::{JsonValue, parse_json};
@@ -69,25 +71,9 @@ impl Drop for TempObjGuard {
     }
 }
 
-fn print_compile_help() -> ! {
-    println!(
-        "usage: mimoid compile <input|-> -o <out> [options]
-
-Linker options:
-  --linker <internal|mold>    Native linker backend (default: internal)
-  --link-input <path>         Additional .o, .a, .so, .dylib, or .tbd input (repeatable)
-  --gc-sections               Remove unreachable sections/subsections
-  --no-gc-sections            Keep all input sections
-  --icf <safe|none>           Identical code folding mode (default: none)
-  -L <dir>                    Add library search directory (repeatable)
-  -l <name>                   Link library by name (repeatable)"
-    );
-    process::exit(0);
-}
-
 fn print_usage_and_exit() -> ! {
     eprintln!(
-        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [-L <dir>] [-l <name>] [--gc-sections|--no-gc-sections] [--icf <safe|none>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]"
+        "usage:\n  mimoid compile <input|-> -o <out> [--input-format <auto|ast|ast-cbor|mcore-ir>] [--link-mcor <path>] [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib>] [--linker <internal|mold>] [--link-input <path>] [-L <dir>] [-l <name>] [--gc-sections|--no-gc-sections] [--icf <safe|none>] [--link-arg <arg>] [--mimoid-link <path>] [--source <file.emet>] [--parser <emet-parse>] [--dump-mcore] [--dump-mssa] [--stats] [--profile] [--profile-json] [--no-tail-call] [--no-opt]\n  mimoid link <in1.mcor> [<in2.mcor> ...] -o <out.mcor|->\n  mimoid lower-emet <input|-> -o <out.mcore|-> [--input-format <ast|ast-cbor>] [--source <file.emet>] [--parser <emet-parse>]\n  mimoid help [<SUBCOMMAND>...] [--human | --ai]"
     );
     process::exit(2);
 }
@@ -95,11 +81,13 @@ fn print_usage_and_exit() -> ! {
 fn main() {
     let args: Vec<String> = env::args().collect();
     if args.len() <= 1 {
-        println!("mimoid {}", mimoid::version());
-        return;
+        help::print_root_help();
     }
 
     match args[1].as_str() {
+        "--help" | "-h" => help::print_root_help(),
+        "--version" | "-V" => println!("mimoid {}", mimoid::version()),
+        "help" => help::run_help(&args[2..]),
         "compile" => run_compile(&args[2..]),
         "link" => run_link(&args[2..]),
         "lower-emet" => run_lower_emet(&args[2..]),
@@ -140,6 +128,10 @@ fn with_cbor_input<T>(in_path: &str, decode: impl FnOnce(&mut dyn BufRead) -> T)
 }
 
 fn run_lower_emet(args: &[String]) {
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        help::print_subcommand_help("lower-emet");
+    }
+
     #[cfg(not(feature = "emet-frontend"))]
     {
         let _ = args;
@@ -258,7 +250,7 @@ fn run_link(args: &[String]) {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--help" | "-h" => print_compile_help(),
+            "--help" | "-h" => help::print_subcommand_help("link"),
             "-o" => {
                 i += 1;
                 output_path = Some(req_arg(args, i, "-o"));
@@ -451,7 +443,7 @@ fn run_compile(args: &[String]) {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
-            "--help" | "-h" => print_compile_help(),
+            "--help" | "-h" => help::print_subcommand_help("compile"),
             "-o" => {
                 i += 1;
                 output_path = Some(req_arg(args, i, "-o"));
