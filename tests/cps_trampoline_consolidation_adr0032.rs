@@ -580,9 +580,11 @@ fn adr0032_i2_i3_consolidated_trampoline_cuts_allocs_and_thunk_functions() {
             );
             if target == TargetTriple::Aarch64AppleDarwin {
                 let native_prof = prof.artifact.native.as_ref().expect("native artifact prof");
+                // Inline SingleThread RC fast-path (ADR 0149 I5) trades ~776 B of inline branches
+                // in __tramp_apply_step_* to eliminate __mimoid_dup/__mimoid_drop calls.
                 assert!(
-                    native_prof.categories.cps_tramp.bytes < 7_484,
-                    "expected cps_tramp bytes < 7484, got {}",
+                    native_prof.categories.cps_tramp.bytes <= 8_260,
+                    "expected cps_tramp bytes <= 8260, got {}",
                     native_prof.categories.cps_tramp.bytes
                 );
             }

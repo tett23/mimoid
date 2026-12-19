@@ -2583,6 +2583,7 @@ const fn val_type_tag(vt: FrontendValType) -> u8 {
         FrontendValType::Bytes => 6,
         FrontendValType::Simd128 => 7,
         FrontendValType::Simd256 => 8,
+        FrontendValType::TaggedImm63 => 9,
     }
 }
 

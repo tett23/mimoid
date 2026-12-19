@@ -542,9 +542,9 @@ int main(void) {
 "#
         );
         let out = run_arm64_c_harness(&macho, &c_code, "ptr_mask");
-        // Under ADR 0053, all constructor fields store uniform Val (`ValType::Unknown`),
-        // so all 4 fields of the outer ctor (0b1111 = 15) and both fields of ICons (0b11 = 3) are traced.
-        assert_eq!(out.trim(), "mask=15 child_mask=3");
+        // Under ADR 0053 + ADR 0149, tagged immediate fields (TaggedImm63) are excluded from
+        // ptr_mask, so outer ctor field 2 (0b1011 = 11) and ICons field 0 (0b10 = 2) are untraced.
+        assert_eq!(out.trim(), "mask=11 child_mask=2");
     }
 }
 

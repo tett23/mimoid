@@ -334,6 +334,18 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
     },
+    ConstTaggedInt {
+        dst: VReg,
+        raw_bits: i64,
+    },
+    TagImm63 {
+        dst: VReg,
+        src: VReg,
+    },
+    UntagImm63 {
+        dst: VReg,
+        src: VReg,
+    },
     SimdSplat {
         dst: VReg,
         width: SimdWidth,
@@ -409,6 +421,283 @@ pub enum SsaTerm {
         val: VReg,
     },
     Trap,
+}
+
+/// Low-level representation SSA aliases (root ADR 0149).
+pub type LlirProgram = SsaProgram;
+pub type LlirFunc = SsaFunc;
+pub type LlirBlock = SsaBlock;
+pub type LlirInst = SsaInst;
+
+/// High-level typed SSA instruction set excluding RC, boxing, tagged-imm, and trampoline ops (root ADR 0149).
+#[derive(Debug, Clone)]
+pub enum HlirInst {
+    ConstInt {
+        dst: VReg,
+        val: i64,
+    },
+    ConstBool {
+        dst: VReg,
+        val: bool,
+    },
+    ConstStr {
+        dst: VReg,
+        text: String,
+    },
+    HostOpaqueLit {
+        dst: VReg,
+        type_tag: String,
+        handle: u64,
+    },
+    BigIntLit {
+        dst: VReg,
+        neg: bool,
+        words: Vec<u64>,
+    },
+    ConstFloat {
+        dst: VReg,
+        bits: u64,
+    },
+    UnOp {
+        dst: VReg,
+        op: PrimOp,
+        arg: VReg,
+    },
+    BinOp {
+        dst: VReg,
+        op: PrimOp,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    TriOp {
+        dst: VReg,
+        op: PrimOp,
+        arg0: VReg,
+        arg1: VReg,
+        arg2: VReg,
+    },
+    BytesCopy {
+        dst: VReg,
+        dst_bytes: VReg,
+        dst_off: VReg,
+        src_bytes: VReg,
+        src_off: VReg,
+        len: VReg,
+    },
+    BytesFill {
+        dst: VReg,
+        dst_bytes: VReg,
+        off: VReg,
+        len: VReg,
+        byte_val: VReg,
+    },
+    Select {
+        dst: VReg,
+        cond: VReg,
+        then_val: VReg,
+        else_val: VReg,
+    },
+    AllocCon {
+        dst: VReg,
+        tag: u32,
+        fields: Vec<VReg>,
+    },
+    LoadTag {
+        dst: VReg,
+        src: VReg,
+    },
+    LoadField {
+        dst: VReg,
+        src: VReg,
+        index: usize,
+    },
+    StoreField {
+        obj: VReg,
+        byte_offset: usize,
+        val: VReg,
+    },
+    AllocThunk {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+        result_traced: bool,
+    },
+    Force {
+        dst: VReg,
+        src: VReg,
+    },
+    ExcThrow {
+        val: VReg,
+    },
+    ExcCheck {
+        dst: VReg,
+    },
+    ExcTake {
+        dst: VReg,
+    },
+    Call {
+        dst: VReg,
+        func: String,
+        args: Vec<VReg>,
+    },
+    MakeClosure {
+        dst: VReg,
+        func: String,
+        captures: Vec<VReg>,
+    },
+    ApplyClosure {
+        dst: VReg,
+        closure: VReg,
+        args: Vec<VReg>,
+    },
+    Builtin {
+        dst: VReg,
+        name: String,
+        args: Vec<VReg>,
+    },
+    HostCall {
+        dst: VReg,
+        eff: Option<String>,
+        op: String,
+        import_module: Option<String>,
+        import_name: Option<String>,
+        args: Vec<VReg>,
+        arg_types: Vec<ValType>,
+        ret_type: ValType,
+        purity: Purity,
+        metered: bool,
+    },
+    Copy {
+        dst: VReg,
+        src: VReg,
+    },
+    SimdSplat {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        scalar: VReg,
+    },
+    SimdIota {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+    },
+    SimdLoad {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+    },
+    SimdStore {
+        width: SimdWidth,
+        elem: SimdElem,
+        base_ptr: VReg,
+        index: VReg,
+        header_bytes: u32,
+        val: VReg,
+    },
+    SimdBinOp {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdBinOpKind,
+        lhs: VReg,
+        rhs: VReg,
+    },
+    SimdReduce {
+        dst: VReg,
+        width: SimdWidth,
+        elem: SimdElem,
+        op: SimdReduceKind,
+        vec: VReg,
+    },
+    SimdExtractLane {
+        dst: VReg,
+        elem: SimdElem,
+        vec: VReg,
+        lane: u8,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct HlirBlock {
+    pub id: BlockId,
+    pub params: Vec<VReg>,
+    pub insts: Vec<HlirInst>,
+    pub term: SsaTerm,
+}
+
+#[derive(Debug, Clone)]
+pub struct HlirFunc {
+    pub name: String,
+    pub is_pub: bool,
+    pub params: Vec<VReg>,
+    pub borrowed_params: BTreeSet<usize>,
+    pub unique_params: BTreeSet<usize>,
+    pub blocks: Vec<HlirBlock>,
+    pub num_vregs: usize,
+    pub vreg_types: Vec<ValType>,
+    pub ret_type: ValType,
+    pub purity: Purity,
+}
+
+#[derive(Debug, Clone)]
+pub struct HlirProgram {
+    pub funcs: Vec<HlirFunc>,
+    pub ctors: BTreeMap<String, CtorInfo>,
+    pub host_effects: Vec<CoreHostEffect>,
+    pub reachable_ctors: Option<BTreeSet<String>>,
+}
+
+/// Type-inference and closed-constructor layout summary handed from HLIR to LLIR (root ADR 0149).
+#[derive(Debug, Clone)]
+pub struct HlirTypeAnalysis {
+    pub ctor_layouts: Vec<CtorFieldLayoutMap>,
+    pub closed_ctor_analysis_runs: usize,
+}
+
+/// Returns `true` when `inst` belongs to the high-level HLIR instruction subset (root ADR 0149 I1).
+#[must_use]
+pub const fn is_hlir_inst(inst: &SsaInst) -> bool {
+    !matches!(
+        inst,
+        SsaInst::Dup { .. }
+            | SsaInst::Drop { .. }
+            | SsaInst::DropReuse { .. }
+            | SsaInst::AllocReuse { .. }
+            | SsaInst::BoxInt { .. }
+            | SsaInst::BoxF64 { .. }
+            | SsaInst::UnboxInt { .. }
+            | SsaInst::UnboxF64 { .. }
+            | SsaInst::DecodeBits { .. }
+            | SsaInst::ConstTaggedInt { .. }
+            | SsaInst::TagImm63 { .. }
+            | SsaInst::UntagImm63 { .. }
+            | SsaInst::MakeBounceClosure { .. }
+            | SsaInst::ClosureFlags { .. }
+            | SsaInst::ApplyClosureStep { .. }
+            | SsaInst::ApplyBounce { .. }
+            | SsaInst::MakeImmortal { .. }
+    )
+}
+
+/// Verifies that no block in `program` contains LLIR-only RC, boxing, tagged-imm, or trampoline ops.
+pub fn verify_hlir_boundary(program: &SsaProgram) -> Result<(), String> {
+    for func in &program.funcs {
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                if !is_hlir_inst(inst) {
+                    return Err(format!(
+                        "{} bb{}: LLIR-only instruction crossed HLIR boundary: {inst:?}",
+                        func.name, bb.id
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 impl fmt::Display for SsaProgram {
@@ -645,13 +934,28 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
     };
     cleanup_dead_exc_checks(&mut program);
-    measure_slot_us(
+    if optimize && worklist_dce {
+        measure_slot_us(
+            timings.as_deref_mut().map(|t| &mut t.compact_cfg_us),
+            || {
+                compact_cfg(&mut program);
+            },
+        );
+    }
+    let type_analysis = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
         || {
-            infer_vreg_types(&mut program, stats);
-            insert_uniform_boxing(&mut program, &alloc_ctor_fields, stats);
+            let analysis = infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats);
+            insert_uniform_boxing_with_layouts(
+                &mut program,
+                &alloc_ctor_fields,
+                &analysis.ctor_layouts,
+                stats,
+            );
+            analysis
         },
     );
+    debug_assert_eq!(type_analysis.closed_ctor_analysis_runs, 1);
     let ownership = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
         || analyze_ownership_and_borrowing(&mut program),
@@ -682,6 +986,14 @@ fn optimize_ssa_func(
     worklist_dce: bool,
     simd_width: Option<SimdWidth>,
 ) {
+    measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.compact_cfg_us),
+        || {
+            if worklist_dce {
+                cfg::compact_func(ssa);
+            }
+        },
+    );
     measure_slot_us(
         timings
             .as_deref_mut()
@@ -4738,6 +5050,9 @@ fn is_pure_hoistable_inst(inst: &SsaInst) -> bool {
     match inst {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
+        | SsaInst::ConstTaggedInt { .. }
+        | SsaInst::TagImm63 { .. }
+        | SsaInst::UntagImm63 { .. }
         | SsaInst::Select { .. }
         | SsaInst::Copy { .. } => true,
         SsaInst::UnOp { op, .. } => matches!(
@@ -4805,6 +5120,9 @@ fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::UnboxInt { dst, .. }
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
+        | SsaInst::ConstTaggedInt { dst, .. }
+        | SsaInst::TagImm63 { dst, .. }
+        | SsaInst::UntagImm63 { dst, .. }
         | SsaInst::SimdSplat { dst, .. }
         | SsaInst::SimdIota { dst, .. }
         | SsaInst::SimdLoad { dst, .. }
@@ -4858,6 +5176,9 @@ fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::UnboxInt { dst, .. }
         | SsaInst::UnboxF64 { dst, .. }
         | SsaInst::DecodeBits { dst, .. }
+        | SsaInst::ConstTaggedInt { dst, .. }
+        | SsaInst::TagImm63 { dst, .. }
+        | SsaInst::UntagImm63 { dst, .. }
         | SsaInst::SimdSplat { dst, .. }
         | SsaInst::SimdIota { dst, .. }
         | SsaInst::SimdLoad { dst, .. }
@@ -4883,6 +5204,7 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
         | SsaInst::HostOpaqueLit { .. }
         | SsaInst::BigIntLit { .. }
         | SsaInst::ConstFloat { .. }
+        | SsaInst::ConstTaggedInt { .. }
         | SsaInst::ExcCheck { .. }
         | SsaInst::ExcTake { .. } => {}
         SsaInst::TriOp {
@@ -4934,6 +5256,8 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
         | SsaInst::UnboxInt { src: arg, .. }
         | SsaInst::UnboxF64 { src: arg, .. }
         | SsaInst::DecodeBits { src: arg, .. }
+        | SsaInst::TagImm63 { src: arg, .. }
+        | SsaInst::UntagImm63 { src: arg, .. }
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => f(*arg),
@@ -5016,6 +5340,7 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::HostOpaqueLit { .. }
         | SsaInst::BigIntLit { .. }
         | SsaInst::ConstFloat { .. }
+        | SsaInst::ConstTaggedInt { .. }
         | SsaInst::ExcCheck { .. }
         | SsaInst::ExcTake { .. } => {}
         SsaInst::TriOp {
@@ -5067,6 +5392,8 @@ fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mut sub: F) {
         | SsaInst::UnboxInt { src: arg, .. }
         | SsaInst::UnboxF64 { src: arg, .. }
         | SsaInst::DecodeBits { src: arg, .. }
+        | SsaInst::TagImm63 { src: arg, .. }
+        | SsaInst::UntagImm63 { src: arg, .. }
         | SsaInst::SimdSplat { scalar: arg, .. }
         | SsaInst::SimdReduce { vec: arg, .. }
         | SsaInst::SimdExtractLane { vec: arg, .. } => sub(arg),
@@ -5802,6 +6129,9 @@ const fn is_pure_dce_inst(inst: &SsaInst) -> bool {
         | SsaInst::UnboxInt { .. }
         | SsaInst::UnboxF64 { .. }
         | SsaInst::DecodeBits { .. }
+        | SsaInst::ConstTaggedInt { .. }
+        | SsaInst::TagImm63 { .. }
+        | SsaInst::UntagImm63 { .. }
         | SsaInst::SimdSplat { .. }
         | SsaInst::SimdIota { .. }
         | SsaInst::SimdLoad { .. }
@@ -7333,7 +7663,8 @@ pub fn lower_trampolines(
         });
     }
 
-    infer_vreg_types_impl(program, stats, false);
+    let empty_seeds = BTreeMap::new();
+    let _ = infer_vreg_types_impl(program, &empty_seeds, stats, false);
     debug_assert!(
         verify_uniform_representation(program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after trampolines: {:?}",
@@ -7375,12 +7706,27 @@ fn collect_live_vregs(func: &SsaFunc) -> Vec<bool> {
 pub enum ClosedCtorFieldKind {
     Uniform,
     RawScalar,
+    Exact(ValType),
+}
+
+impl ClosedCtorFieldKind {
+    #[must_use]
+    pub const fn exact_val_type(self) -> Option<ValType> {
+        match self {
+            Self::Uniform => None,
+            Self::RawScalar => Some(ValType::Scalar),
+            Self::Exact(ty) => Some(ty),
+        }
+    }
 }
 
 /// Maps constructor `tag` to per-field representation kind.
 pub type CtorFieldLayoutMap = BTreeMap<u32, Vec<ClosedCtorFieldKind>>;
 
-fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
+fn infer_local_vreg_scalar_map(
+    func: &SsaFunc,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+) -> Vec<ValType> {
     let mut types: Vec<ValType> = (0..func.num_vregs)
         .map(|v| func.vreg_types.get(v).copied().unwrap_or(ValType::Unknown))
         .collect();
@@ -7394,11 +7740,16 @@ fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
                 | SsaInst::DropReuse { dst_token: dst, .. }
                 | SsaInst::ExcCheck { dst }
                 | SsaInst::UnboxInt { dst, .. }
+                | SsaInst::UntagImm63 { dst, .. }
                 | SsaInst::DecodeBits { dst, .. } => Some((*dst, ValType::Scalar)),
+                SsaInst::ConstTaggedInt { dst, .. } | SsaInst::TagImm63 { dst, .. } => {
+                    Some((*dst, ValType::TaggedImm63))
+                }
                 SsaInst::ConstFloat { dst, .. } | SsaInst::UnboxF64 { dst, .. } => {
                     Some((*dst, ValType::Float64))
                 }
                 SsaInst::BigIntLit { dst, .. } => Some((*dst, ValType::SmallInt)),
+                SsaInst::HostOpaqueLit { dst, .. } => Some((*dst, ValType::HostOpaque)),
                 SsaInst::AllocCon { dst, .. }
                 | SsaInst::AllocReuse { dst, .. }
                 | SsaInst::MakeClosure { dst, .. }
@@ -7408,6 +7759,11 @@ fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
                 SsaInst::Copy { dst, src } => {
                     Some((*dst, types.get(*src).copied().unwrap_or(ValType::Unknown)))
                 }
+                SsaInst::LoadField { dst, src, index } => alloc_ctor_fields
+                    .get(&(func.name.clone(), *src))
+                    .and_then(|fts| fts.get(*index).copied())
+                    .filter(|t| *t != ValType::Unknown)
+                    .map(|t| (*dst, t)),
                 SsaInst::UnOp { dst, op, arg } => {
                     let aty = types.get(*arg).copied().unwrap_or(ValType::Unknown);
                     let ty = match op {
@@ -7496,8 +7852,15 @@ fn infer_local_vreg_scalar_map(func: &SsaFunc) -> Vec<ValType> {
     types
 }
 
-/// Analyzes closed monomorphic constructors whose scalar fields never escape external boundaries.
+/// Analyzes closed monomorphic constructors whose fields never escape external boundaries.
 pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
+    analyze_closed_ctor_fields_with_seeds(program, &BTreeMap::new())
+}
+
+fn analyze_closed_ctor_fields_with_seeds(
+    program: &SsaProgram,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+) -> CtorFieldLayoutMap {
     let fn_count = program.funcs.len();
     let mut fn_idx_by_name: BTreeMap<&str, usize> = BTreeMap::new();
     for (fi, f) in program.funcs.iter().enumerate() {
@@ -7770,35 +8133,52 @@ pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
         }
     }
 
-    // 3. Aggregate field types across all AllocCon / AllocReuse sites per tag.
+    // 3. Aggregate exact field types across all AllocCon / AllocReuse sites per tag.
     let mut ctor_info_by_tag: BTreeMap<u32, &CtorInfo> = BTreeMap::new();
     for info in program.ctors.values() {
         ctor_info_by_tag.insert(info.tag, info);
     }
 
-    let mut field_all_scalar: BTreeMap<u32, Vec<bool>> = BTreeMap::new();
+    let mut field_kinds_acc: BTreeMap<u32, Vec<Option<ValType>>> = BTreeMap::new();
     for f in &program.funcs {
-        let local_types = infer_local_vreg_scalar_map(f);
+        let local_types = infer_local_vreg_scalar_map(f, alloc_ctor_fields);
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::AllocCon { tag, fields, .. }
-                | SsaInst::AllocReuse { tag, fields, .. } = inst
+                if let SsaInst::AllocCon {
+                    dst, tag, fields, ..
+                }
+                | SsaInst::AllocReuse {
+                    dst, tag, fields, ..
+                } = inst
                 {
-                    let entry = field_all_scalar
+                    let seeded = alloc_ctor_fields.get(&(f.name.clone(), *dst));
+                    let entry = field_kinds_acc
                         .entry(*tag)
-                        .or_insert_with(|| vec![true; fields.len()]);
+                        .or_insert_with(|| vec![None; fields.len()]);
                     if entry.len() < fields.len() {
-                        entry.resize(fields.len(), false);
+                        entry.resize(fields.len(), Some(ValType::Unknown));
                     }
                     for (idx, &fv) in fields.iter().enumerate() {
-                        let fty = local_types.get(fv).copied().unwrap_or(ValType::Unknown);
-                        let declared_scalar = ctor_info_by_tag
+                        let inferred_ty = local_types.get(fv).copied().unwrap_or(ValType::Unknown);
+                        let seed_ty = seeded
+                            .and_then(|s| s.get(idx).copied())
+                            .unwrap_or(ValType::Unknown);
+                        let site_ty = if inferred_ty != ValType::Unknown {
+                            inferred_ty
+                        } else {
+                            seed_ty
+                        };
+                        let declared_ty = ctor_info_by_tag
                             .get(tag)
-                            .and_then(|c| c.field_types.get(idx))
-                            .is_none_or(|&t| t == ValType::Scalar);
-                        if fty != ValType::Scalar || !declared_scalar {
-                            entry[idx] = false;
-                        }
+                            .and_then(|c| c.field_types.get(idx).copied())
+                            .unwrap_or(ValType::Unknown);
+                        let merged_site =
+                            if declared_ty != ValType::Unknown && site_ty != declared_ty {
+                                ValType::Unknown
+                            } else {
+                                site_ty
+                            };
+                        entry[idx] = join_val_type(entry[idx], Some(merged_site));
                     }
                 }
             }
@@ -7806,15 +8186,19 @@ pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
     }
 
     let mut layout = CtorFieldLayoutMap::new();
-    for (tag, scalar_flags) in field_all_scalar {
+    for (tag, acc_tys) in field_kinds_acc {
         let escaped = escaping_tags.contains(&tag);
-        let kinds = scalar_flags
+        let kinds = acc_tys
             .into_iter()
-            .map(|all_scalar| {
-                if !escaped && all_scalar {
-                    ClosedCtorFieldKind::RawScalar
-                } else {
+            .map(|ty| {
+                if escaped {
                     ClosedCtorFieldKind::Uniform
+                } else {
+                    match ty {
+                        Some(ValType::Scalar) => ClosedCtorFieldKind::RawScalar,
+                        Some(ValType::Unknown) | None => ClosedCtorFieldKind::Uniform,
+                        Some(exact) => ClosedCtorFieldKind::Exact(exact),
+                    }
                 }
             })
             .collect();
@@ -7826,6 +8210,7 @@ pub fn analyze_closed_ctor_fields(program: &SsaProgram) -> CtorFieldLayoutMap {
 fn analyze_closed_ctor_fields_for_subset(
     program: &SsaProgram,
     func_indices: &[usize],
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
 ) -> CtorFieldLayoutMap {
     let subset_funcs: Vec<SsaFunc> = func_indices
         .iter()
@@ -7837,11 +8222,14 @@ fn analyze_closed_ctor_fields_for_subset(
         host_effects: program.host_effects.clone(),
         reachable_ctors: None,
     };
-    analyze_closed_ctor_fields(&sub_prog)
+    analyze_closed_ctor_fields_with_seeds(&sub_prog, alloc_ctor_fields)
 }
 
-fn analyze_closed_ctor_fields_per_fn(program: &SsaProgram) -> Vec<CtorFieldLayoutMap> {
-    let global = analyze_closed_ctor_fields(program);
+fn analyze_closed_ctor_fields_per_fn_with_seeds(
+    program: &SsaProgram,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+) -> Vec<CtorFieldLayoutMap> {
+    let global = analyze_closed_ctor_fields_with_seeds(program, alloc_ctor_fields);
     let mut tag_ctor_counts: BTreeMap<u32, usize> = BTreeMap::new();
     for info in program.ctors.values() {
         *tag_ctor_counts.entry(info.tag).or_insert(0) += 1;
@@ -7899,7 +8287,8 @@ fn analyze_closed_ctor_fields_per_fn(program: &SsaProgram) -> Vec<CtorFieldLayou
                 }
             }
         }
-        let mut sub_layout = analyze_closed_ctor_fields_for_subset(program, &members);
+        let mut sub_layout =
+            analyze_closed_ctor_fields_for_subset(program, &members, alloc_ctor_fields);
         for (tag, kinds) in &global {
             if tag_ctor_counts.get(tag).copied().unwrap_or(0) <= 1 {
                 sub_layout.insert(*tag, kinds.clone());
@@ -7992,18 +8381,33 @@ fn compute_known_tags_per_bb(func: &SsaFunc) -> Vec<BTreeMap<VReg, u32>> {
 }
 
 pub fn infer_vreg_types(program: &mut SsaProgram, stats: &mut OptimizationStats) {
-    infer_vreg_types_impl(program, stats, true);
+    let empty_seeds = BTreeMap::new();
+    let _ = infer_vreg_types_impl(program, &empty_seeds, stats, true);
+}
+
+/// Runs HLIR type inference and closed-constructor analysis exactly once, returning the
+/// layout summary for reuse by LLIR boxing lowering (root ADR 0149 I2).
+pub fn infer_vreg_types_with_analysis(
+    program: &mut SsaProgram,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+    stats: &mut OptimizationStats,
+) -> HlirTypeAnalysis {
+    infer_vreg_types_impl(program, alloc_ctor_fields, stats, true)
 }
 
 fn infer_vreg_types_impl(
     program: &mut SsaProgram,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
     stats: &mut OptimizationStats,
     use_ctor_layout: bool,
-) {
-    let ctor_layouts = if use_ctor_layout {
-        analyze_closed_ctor_fields_per_fn(program)
+) -> HlirTypeAnalysis {
+    let (ctor_layouts, closed_ctor_analysis_runs) = if use_ctor_layout {
+        (
+            analyze_closed_ctor_fields_per_fn_with_seeds(program, alloc_ctor_fields),
+            1,
+        )
     } else {
-        vec![CtorFieldLayoutMap::new(); program.funcs.len()]
+        (vec![CtorFieldLayoutMap::new(); program.funcs.len()], 0)
     };
     let mut fn_syms = SymTable::with_capacity(program.funcs.len());
     let mut func_ids = Vec::with_capacity(program.funcs.len());
@@ -8028,18 +8432,160 @@ fn infer_vreg_types_impl(
     }
     let fn_count = fn_syms.len();
     let mut closure_captured = BitSet::with_bits(fn_count);
+    let mut thunk_target_fns = BitSet::with_bits(fn_count);
     for f in &program.funcs {
         for bb in &f.blocks {
             for inst in &bb.insts {
-                if let SsaInst::MakeClosure { func, .. }
-                | SsaInst::MakeBounceClosure { func, .. }
-                | SsaInst::AllocThunk { func, .. } = inst
-                    && let Some(id) = fn_syms.get(func)
-                {
-                    closure_captured.insert(id.as_usize());
+                match inst {
+                    SsaInst::MakeClosure { func, .. } | SsaInst::MakeBounceClosure { func, .. } => {
+                        if let Some(id) = fn_syms.get(func) {
+                            closure_captured.insert(id.as_usize());
+                        }
+                    }
+                    SsaInst::AllocThunk { func, .. } => {
+                        if let Some(id) = fn_syms.get(func) {
+                            closure_captured.insert(id.as_usize());
+                            thunk_target_fns.insert(id.as_usize());
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
+    }
+    let _ = &thunk_target_fns;
+
+    // Identify locally-closed closure functions: every MakeClosure referencing `fid`
+    // flows strictly to ApplyClosure / TailApplyClosure callees and never escapes.
+    let mut closure_escapes = BitSet::with_bits(fn_count);
+    let mut all_closure_origins: Vec<Vec<ValOrigin>> = Vec::with_capacity(program.funcs.len());
+    for f in &program.funcs {
+        let mut origins = vec![ValOrigin::None; f.num_vregs];
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::MakeClosure { dst, func, .. } => {
+                        if let Some(id) = fn_syms.get(func) {
+                            origins[*dst] = ValOrigin::One(id.as_usize());
+                        }
+                    }
+                    SsaInst::MakeBounceClosure { func, .. } => {
+                        if let Some(id) = fn_syms.get(func) {
+                            closure_escapes.insert(id.as_usize());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Simple forward propagation for Copy/Select/block args.
+        let mut o_changed = true;
+        while o_changed {
+            o_changed = false;
+            for bb in &f.blocks {
+                for inst in &bb.insts {
+                    match inst {
+                        SsaInst::Copy { dst, src } => {
+                            let next = ValOrigin::join(origins[*dst], origins[*src]);
+                            if next != origins[*dst] {
+                                origins[*dst] = next;
+                                o_changed = true;
+                            }
+                        }
+                        SsaInst::Select {
+                            dst,
+                            then_val,
+                            else_val,
+                            ..
+                        } => {
+                            let j = ValOrigin::join(origins[*then_val], origins[*else_val]);
+                            let next = ValOrigin::join(origins[*dst], j);
+                            if next != origins[*dst] {
+                                origins[*dst] = next;
+                                o_changed = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match &bb.term {
+                    SsaTerm::Br { target, args } => {
+                        if let Some(tbb) = f.blocks.get(*target) {
+                            for (&p, &a) in tbb.params.iter().zip(args.iter()) {
+                                let next = ValOrigin::join(origins[p], origins[a]);
+                                if next != origins[p] {
+                                    origins[p] = next;
+                                    o_changed = true;
+                                }
+                            }
+                        }
+                    }
+                    SsaTerm::CondBr {
+                        then_target,
+                        then_args,
+                        else_target,
+                        else_args,
+                        ..
+                    } => {
+                        for (target, args) in [(then_target, then_args), (else_target, else_args)] {
+                            if let Some(tbb) = f.blocks.get(*target) {
+                                for (&p, &a) in tbb.params.iter().zip(args.iter()) {
+                                    let next = ValOrigin::join(origins[p], origins[a]);
+                                    if next != origins[p] {
+                                        origins[p] = next;
+                                        o_changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mark_escape = |v: VReg, origins: &[ValOrigin], esc: &mut BitSet| {
+            if let Some(ValOrigin::One(id)) = origins.get(v).copied() {
+                esc.insert(id);
+            }
+        };
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::Copy { .. }
+                    | SsaInst::Select { .. }
+                    | SsaInst::MakeClosure { .. }
+                    | SsaInst::Dup { .. }
+                    | SsaInst::Drop { .. }
+                    | SsaInst::ApplyClosure { .. } => {
+                        if let SsaInst::ApplyClosure { args, .. } = inst {
+                            for &a in args {
+                                mark_escape(a, &origins, &mut closure_escapes);
+                            }
+                        }
+                    }
+                    other => {
+                        for_each_inst_input(other, |r| {
+                            mark_escape(r, &origins, &mut closure_escapes);
+                        });
+                    }
+                }
+            }
+            match &bb.term {
+                SsaTerm::Return { val } => mark_escape(*val, &origins, &mut closure_escapes),
+                SsaTerm::TailCall { args, .. } => {
+                    for &a in args {
+                        mark_escape(a, &origins, &mut closure_escapes);
+                    }
+                }
+                SsaTerm::TailApplyClosure { args, .. } => {
+                    for &a in args {
+                        mark_escape(a, &origins, &mut closure_escapes);
+                    }
+                }
+                SsaTerm::Br { .. } | SsaTerm::CondBr { .. } | SsaTerm::Trap => {}
+            }
+        }
+        all_closure_origins.push(origins);
     }
 
     let reachable_per_func: Vec<Vec<bool>> = program
@@ -8070,6 +8616,7 @@ fn infer_vreg_types_impl(
                 &fn_syms,
                 &func_ret_types,
                 use_ctor_layout.then_some(&ctor_layouts[fi]),
+                alloc_ctor_fields,
             );
 
             if !func.is_pub && func.ret_type == ValType::Unknown {
@@ -8096,8 +8643,23 @@ fn infer_vreg_types_impl(
                                 ret_acc = join_val_type(ret_acc, Some(ty));
                             }
                         }
-                        SsaTerm::TailApplyClosure { .. } => {
-                            ret_acc = join_val_type(ret_acc, Some(ValType::Unknown));
+                        SsaTerm::TailApplyClosure { closure, .. } => {
+                            let ty = all_closure_origins
+                                .get(fi)
+                                .and_then(|o| o.get(*closure).copied())
+                                .and_then(|orig| match orig {
+                                    ValOrigin::One(cid) => {
+                                        let rt = func_ret_types[cid];
+                                        if is_raw_val_type(rt) {
+                                            Some(ValType::Unknown)
+                                        } else {
+                                            Some(rt)
+                                        }
+                                    }
+                                    _ => None,
+                                })
+                                .unwrap_or(ValType::Unknown);
+                            ret_acc = join_val_type(ret_acc, Some(ty));
                         }
                         _ => {}
                     }
@@ -8112,19 +8674,16 @@ fn infer_vreg_types_impl(
             }
         }
 
-        // Propagate direct Call / TailCall argument types to internal non-captured callees.
+        // Propagate direct Call / TailCall and locally-closed ApplyClosure argument types.
         incoming_set.clear();
         for (fi, func) in program.funcs.iter().enumerate() {
             let reachable = &reachable_per_func[fi];
+            let origins = &all_closure_origins[fi];
             for (bi, bb) in func.blocks.iter().enumerate() {
                 if !reachable[bi] {
                     continue;
                 }
-                let mut record_call = |callee: &str, args: &[VReg]| {
-                    let Some(cid) = fn_syms.get(callee) else {
-                        return;
-                    };
-                    let idx = cid.as_usize();
+                let mut record_call_id = |idx: usize, args: &[VReg]| {
                     if incoming_set.insert(idx) {
                         incoming_args[idx].clear();
                         incoming_args[idx].resize(args.len(), None);
@@ -8138,21 +8697,50 @@ fn infer_vreg_types_impl(
                     }
                 };
                 for inst in &bb.insts {
-                    if let SsaInst::Call {
-                        func: callee, args, ..
-                    } = inst
-                    {
-                        record_call(callee, args);
+                    match inst {
+                        SsaInst::Call {
+                            func: callee, args, ..
+                        } => {
+                            if let Some(cid) = fn_syms.get(callee) {
+                                record_call_id(cid.as_usize(), args);
+                            }
+                        }
+                        SsaInst::ApplyClosure { closure, args, .. } => {
+                            if let Some(ValOrigin::One(cid)) = origins.get(*closure).copied()
+                                && !closure_escapes.contains(cid)
+                            {
+                                record_call_id(cid, args);
+                            }
+                        }
+                        _ => {}
                     }
                 }
-                if let SsaTerm::TailCall { func: callee, args } = &bb.term {
-                    record_call(callee, args);
+                match &bb.term {
+                    SsaTerm::TailCall { func: callee, args } => {
+                        if let Some(cid) = fn_syms.get(callee) {
+                            record_call_id(cid.as_usize(), args);
+                        }
+                    }
+                    SsaTerm::TailApplyClosure { closure, args } => {
+                        if let Some(ValOrigin::One(cid)) = origins.get(*closure).copied()
+                            && !closure_escapes.contains(cid)
+                        {
+                            record_call_id(cid, args);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
         for (fi, func) in program.funcs.iter().enumerate() {
             let fid = func_ids[fi];
-            if func.is_pub || func.name == "main" || closure_captured.contains(fid) {
+            let is_locally_closed_closure = closure_captured.contains(fid)
+                && !closure_escapes.contains(fid)
+                && !thunk_target_fns.contains(fid);
+            if func.is_pub
+                || func.name == "main"
+                || (closure_captured.contains(fid) && !is_locally_closed_closure)
+            {
                 continue;
             }
             if incoming_set.contains(fid) {
@@ -8161,6 +8749,7 @@ fn infer_vreg_types_impl(
                 for (i, &inc) in callees_args.iter().enumerate() {
                     if let Some(ty) = inc
                         && ty != ValType::Unknown
+                        && (!is_locally_closed_closure || !is_raw_val_type(ty))
                         && pts.get(i).copied() == Some(ValType::Unknown)
                     {
                         pts[i] = ty;
@@ -8205,15 +8794,41 @@ fn infer_vreg_types_impl(
                 continue;
             }
             match ty {
-                ValType::Scalar | ValType::Float64 | ValType::Simd128 | ValType::Simd256 => {
-                    stats.scalar_vregs += 1
-                }
+                ValType::Scalar
+                | ValType::Float64
+                | ValType::TaggedImm63
+                | ValType::Simd128
+                | ValType::Simd256 => stats.scalar_vregs += 1,
                 ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
                     stats.heap_ptr_vregs += 1
                 }
                 ValType::SmallInt => stats.small_int_vregs += 1,
                 ValType::Unknown => stats.unknown_vregs += 1,
             }
+        }
+    }
+
+    HlirTypeAnalysis {
+        ctor_layouts,
+        closed_ctor_analysis_runs,
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ValOrigin {
+    None,
+    One(usize),
+    NonTarget,
+    Mixed,
+}
+
+impl ValOrigin {
+    const fn join(a: Self, b: Self) -> Self {
+        match (a, b) {
+            (Self::None, x) | (x, Self::None) => x,
+            (Self::One(x), Self::One(y)) if x == y => Self::One(x),
+            (Self::NonTarget, Self::NonTarget) => Self::NonTarget,
+            _ => Self::Mixed,
         }
     }
 }
@@ -8250,15 +8865,20 @@ fn infer_func_vreg_types(
     fn_syms: &SymTable,
     func_ret_types: &[ValType],
     ctor_layout: Option<&CtorFieldLayoutMap>,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
 ) {
     let n = func.num_vregs;
     let mut types: Vec<Option<ValType>> = vec![None; n];
+    let mut thunk_origins: Vec<ValOrigin> = vec![ValOrigin::None; n];
+    let mut closure_origins: Vec<ValOrigin> = vec![ValOrigin::None; n];
     let known_tags = compute_known_tags_per_bb(func);
 
     for &r in &func.params {
         if r < n {
             let pty = func.vreg_types.get(r).copied().unwrap_or(ValType::Unknown);
             update_vreg_type(&mut types, r, Some(pty));
+            thunk_origins[r] = ValOrigin::Mixed;
+            closure_origins[r] = ValOrigin::Mixed;
         }
     }
 
@@ -8394,17 +9014,75 @@ fn infer_func_vreg_types(
                     }
                     SsaInst::AllocCon { dst, .. }
                     | SsaInst::AllocReuse { dst, .. }
-                    | SsaInst::MakeClosure { dst, .. }
                     | SsaInst::MakeBounceClosure { dst, .. }
-                    | SsaInst::AllocThunk { dst, .. }
                     | SsaInst::ConstStr { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                        if let Some(slot) = thunk_origins.get_mut(*dst) {
+                            let next = ValOrigin::join(*slot, ValOrigin::NonTarget);
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    SsaInst::MakeClosure {
+                        dst, func: callee, ..
+                    } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                        if let Some(slot) = thunk_origins.get_mut(*dst) {
+                            let next = ValOrigin::join(*slot, ValOrigin::NonTarget);
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
+                        let orig = fn_syms
+                            .get(callee)
+                            .map_or(ValOrigin::Mixed, |id| ValOrigin::One(id.as_usize()));
+                        if let Some(slot) = closure_origins.get_mut(*dst) {
+                            let next = ValOrigin::join(*slot, orig);
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    SsaInst::AllocThunk {
+                        dst, func: callee, ..
+                    } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                        let orig = fn_syms
+                            .get(callee)
+                            .map_or(ValOrigin::Mixed, |id| ValOrigin::One(id.as_usize()));
+                        if let Some(slot) = thunk_origins.get_mut(*dst) {
+                            let next = ValOrigin::join(*slot, orig);
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
                     }
                     SsaInst::Force { dst, src } => {
                         let incoming = match types.get(*src).copied().flatten() {
                             Some(ty) if is_raw_val_type(ty) => Some(ty),
-                            Some(_) => Some(ValType::Unknown),
-                            None => None,
+                            Some(
+                                ty @ (ValType::Bytes
+                                | ValType::HostOpaque
+                                | ValType::TaggedImm63
+                                | ValType::SmallInt),
+                            ) => Some(ty),
+                            Some(_) | None => match thunk_origins.get(*src).copied() {
+                                Some(ValOrigin::NonTarget) => Some(ValType::HeapPtr),
+                                Some(ValOrigin::One(fid)) => {
+                                    let rt = func_ret_types[fid];
+                                    if is_raw_val_type(rt) {
+                                        Some(ValType::Unknown)
+                                    } else {
+                                        Some(rt)
+                                    }
+                                }
+                                _ => types.get(*src).copied().flatten().map(|_| ValType::Unknown),
+                            },
                         };
                         changed |= update_vreg_type(&mut types, *dst, incoming);
                     }
@@ -8426,11 +9104,18 @@ fn infer_func_vreg_types(
                     }
                     SsaInst::LoadField { dst, src, index } => {
                         let ty = if let Some(layout) = ctor_layout {
-                            if let Some(&tag) = bb_tags.get(src)
-                                && layout.get(&tag).and_then(|kinds| kinds.get(*index))
-                                    == Some(&ClosedCtorFieldKind::RawScalar)
-                            {
-                                ValType::Scalar
+                            if let Some(&tag) = bb_tags.get(src) {
+                                if let Some(kinds) = layout.get(&tag) {
+                                    kinds
+                                        .get(*index)
+                                        .and_then(|k| k.exact_val_type())
+                                        .unwrap_or(ValType::Unknown)
+                                } else {
+                                    alloc_ctor_fields
+                                        .get(&(func.name.clone(), *src))
+                                        .and_then(|fts| fts.get(*index).copied())
+                                        .unwrap_or(ValType::Unknown)
+                                }
                             } else {
                                 ValType::Unknown
                             }
@@ -8445,7 +9130,12 @@ fn infer_func_vreg_types(
                     SsaInst::BoxInt { dst, .. } | SsaInst::BoxF64 { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
                     }
-                    SsaInst::UnboxInt { dst, .. } | SsaInst::DecodeBits { dst, .. } => {
+                    SsaInst::ConstTaggedInt { dst, .. } | SsaInst::TagImm63 { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::TaggedImm63));
+                    }
+                    SsaInst::UnboxInt { dst, .. }
+                    | SsaInst::UntagImm63 { dst, .. }
+                    | SsaInst::DecodeBits { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::Scalar));
                     }
                     SsaInst::UnboxF64 { dst, .. } => {
@@ -8470,8 +9160,19 @@ fn infer_func_vreg_types(
                         changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::SimdStore { .. } => {}
-                    SsaInst::ApplyClosure { dst, .. } => {
-                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    SsaInst::ApplyClosure { dst, closure, .. } => {
+                        let ty = match closure_origins.get(*closure).copied() {
+                            Some(ValOrigin::One(cid)) => {
+                                let rt = func_ret_types[cid];
+                                if is_raw_val_type(rt) {
+                                    ValType::Unknown
+                                } else {
+                                    rt
+                                }
+                            }
+                            _ => ValType::Unknown,
+                        };
+                        changed |= update_vreg_type(&mut types, *dst, Some(ty));
                     }
                     SsaInst::ApplyClosureStep { dst, .. } | SsaInst::ApplyBounce { dst, .. } => {
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
@@ -8479,6 +9180,24 @@ fn infer_func_vreg_types(
                     SsaInst::Copy { dst, src } => {
                         let incoming = types.get(*src).copied().flatten();
                         changed |= update_vreg_type(&mut types, *dst, incoming);
+                        if let Some(&s_t) = thunk_origins.get(*src)
+                            && let Some(d_t) = thunk_origins.get_mut(*dst)
+                        {
+                            let next = ValOrigin::join(*d_t, s_t);
+                            if next != *d_t {
+                                *d_t = next;
+                                changed = true;
+                            }
+                        }
+                        if let Some(&s_c) = closure_origins.get(*src)
+                            && let Some(d_c) = closure_origins.get_mut(*dst)
+                        {
+                            let next = ValOrigin::join(*d_c, s_c);
+                            if next != *d_c {
+                                *d_c = next;
+                                changed = true;
+                            }
+                        }
                     }
                     SsaInst::Select {
                         dst,
@@ -8490,6 +9209,27 @@ fn infer_func_vreg_types(
                         let e_ty = types.get(*else_val).copied().flatten();
                         let joined = join_val_type(t_ty, e_ty);
                         changed |= update_vreg_type(&mut types, *dst, joined);
+                        if let (Some(&ta), Some(&ea)) =
+                            (thunk_origins.get(*then_val), thunk_origins.get(*else_val))
+                            && let Some(slot) = thunk_origins.get_mut(*dst)
+                        {
+                            let next = ValOrigin::join(*slot, ValOrigin::join(ta, ea));
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
+                        if let (Some(&ta), Some(&ea)) = (
+                            closure_origins.get(*then_val),
+                            closure_origins.get(*else_val),
+                        ) && let Some(slot) = closure_origins.get_mut(*dst)
+                        {
+                            let next = ValOrigin::join(*slot, ValOrigin::join(ta, ea));
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
                     }
                     SsaInst::Dup { .. }
                     | SsaInst::Drop { .. }
@@ -8504,6 +9244,24 @@ fn infer_func_vreg_types(
                         for (&p, &a) in target_bb.params.iter().zip(args.iter()) {
                             let incoming = types.get(a).copied().flatten();
                             changed |= update_vreg_type(&mut types, p, incoming);
+                            if let Some(&st) = thunk_origins.get(a)
+                                && let Some(dt) = thunk_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dt, st);
+                                if next != *dt {
+                                    *dt = next;
+                                    changed = true;
+                                }
+                            }
+                            if let Some(&sc) = closure_origins.get(a)
+                                && let Some(dc) = closure_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dc, sc);
+                                if next != *dc {
+                                    *dc = next;
+                                    changed = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -8518,12 +9276,48 @@ fn infer_func_vreg_types(
                         for (&p, &a) in target_bb.params.iter().zip(then_args.iter()) {
                             let incoming = types.get(a).copied().flatten();
                             changed |= update_vreg_type(&mut types, p, incoming);
+                            if let Some(&st) = thunk_origins.get(a)
+                                && let Some(dt) = thunk_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dt, st);
+                                if next != *dt {
+                                    *dt = next;
+                                    changed = true;
+                                }
+                            }
+                            if let Some(&sc) = closure_origins.get(a)
+                                && let Some(dc) = closure_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dc, sc);
+                                if next != *dc {
+                                    *dc = next;
+                                    changed = true;
+                                }
+                            }
                         }
                     }
                     if let Some(target_bb) = func.blocks.get(*else_target) {
                         for (&p, &a) in target_bb.params.iter().zip(else_args.iter()) {
                             let incoming = types.get(a).copied().flatten();
                             changed |= update_vreg_type(&mut types, p, incoming);
+                            if let Some(&st) = thunk_origins.get(a)
+                                && let Some(dt) = thunk_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dt, st);
+                                if next != *dt {
+                                    *dt = next;
+                                    changed = true;
+                                }
+                            }
+                            if let Some(&sc) = closure_origins.get(a)
+                                && let Some(dc) = closure_origins.get_mut(p)
+                            {
+                                let next = ValOrigin::join(*dc, sc);
+                                if next != *dc {
+                                    *dc = next;
+                                    changed = true;
+                                }
+                            }
                         }
                     }
                 }
@@ -8664,7 +9458,11 @@ fn ensure_raw_vreg(
             let dst = *num_vregs;
             *num_vregs += 1;
             vreg_types.push(ValType::Scalar);
-            out_insts.push(SsaInst::UnboxInt { dst, src: v });
+            if ty == ValType::TaggedImm63 {
+                out_insts.push(SsaInst::UntagImm63 { dst, src: v });
+            } else {
+                out_insts.push(SsaInst::UnboxInt { dst, src: v });
+            }
             dst
         }
         ValType::Float64 => {
@@ -8694,8 +9492,152 @@ fn ensure_decode_bits_vreg(
     let dst = *num_vregs;
     *num_vregs += 1;
     vreg_types.push(ValType::Scalar);
-    out_insts.push(SsaInst::DecodeBits { dst, src: v });
+    if ty == ValType::TaggedImm63 {
+        out_insts.push(SsaInst::UntagImm63 { dst, src: v });
+    } else {
+        out_insts.push(SsaInst::DecodeBits { dst, src: v });
+    }
     dst
+}
+
+#[inline]
+const fn fits_signed_i63(val: i64) -> bool {
+    ((val << 1) >> 1) == val
+}
+
+/// Promotes `BoxInt` of 63-bit constants and statically bounded signed 63-bit integers
+/// to branchless `ConstTaggedInt` / `TagImm63` with `ValType::TaggedImm63` (root ADR 0149 I4).
+fn promote_i63_box_ints(func: &mut SsaFunc) {
+    let n = func.num_vregs;
+    let mut const_i64: Vec<Option<i64>> = vec![None; n];
+    let mut proven_i63: Vec<bool> = vec![false; n];
+
+    // Forward fixed-point over blocks.
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                match inst {
+                    SsaInst::ConstInt { dst, val } => {
+                        if *dst < n && const_i64[*dst] != Some(*val) {
+                            const_i64[*dst] = Some(*val);
+                            changed = true;
+                        }
+                        if *dst < n && fits_signed_i63(*val) && !proven_i63[*dst] {
+                            proven_i63[*dst] = true;
+                            changed = true;
+                        }
+                    }
+                    SsaInst::ConstBool { dst, .. }
+                    | SsaInst::LoadTag { dst, .. }
+                    | SsaInst::ClosureFlags { dst, .. }
+                    | SsaInst::ExcCheck { dst } => {
+                        if *dst < n && !proven_i63[*dst] {
+                            proven_i63[*dst] = true;
+                            changed = true;
+                        }
+                    }
+                    SsaInst::UnOp {
+                        dst,
+                        op:
+                            PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen | PrimOp::ExactIsSmall,
+                        ..
+                    } => {
+                        if *dst < n && !proven_i63[*dst] {
+                            proven_i63[*dst] = true;
+                            changed = true;
+                        }
+                    }
+                    SsaInst::BinOp { dst, op, .. }
+                        if is_int_cmp_prim(*op)
+                            || matches!(
+                                op,
+                                PrimOp::FEq
+                                    | PrimOp::FNe
+                                    | PrimOp::FLt
+                                    | PrimOp::FLe
+                                    | PrimOp::FGt
+                                    | PrimOp::FGe
+                                    | PrimOp::StrEq
+                                    | PrimOp::StrByteAt
+                                    | PrimOp::BytesGet
+                                    | PrimOp::BytesGetU32
+                            ) =>
+                    {
+                        if *dst < n && !proven_i63[*dst] {
+                            proven_i63[*dst] = true;
+                            changed = true;
+                        }
+                    }
+                    SsaInst::Copy { dst, src } => {
+                        if *dst < n && *src < n {
+                            if const_i64[*src].is_some() && const_i64[*dst].is_none() {
+                                const_i64[*dst] = const_i64[*src];
+                                changed = true;
+                            }
+                            if proven_i63[*src] && !proven_i63[*dst] {
+                                proven_i63[*dst] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                    SsaInst::Select {
+                        dst,
+                        then_val,
+                        else_val,
+                        ..
+                    } if *dst < n
+                        && *then_val < n
+                        && *else_val < n
+                        && proven_i63[*then_val]
+                        && proven_i63[*else_val]
+                        && !proven_i63[*dst] =>
+                    {
+                        proven_i63[*dst] = true;
+                        changed = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    for bb in &mut func.blocks {
+        for inst in &mut bb.insts {
+            match inst {
+                SsaInst::BoxInt { dst, src } => {
+                    let d = *dst;
+                    let s = *src;
+                    if let Some(c) = const_i64.get(s).copied().flatten()
+                        && fits_signed_i63(c)
+                    {
+                        *inst = SsaInst::ConstTaggedInt {
+                            dst: d,
+                            raw_bits: (c << 1) | 1,
+                        };
+                        if let Some(slot) = func.vreg_types.get_mut(d) {
+                            *slot = ValType::TaggedImm63;
+                        }
+                    } else if proven_i63.get(s).copied().unwrap_or(false) {
+                        *inst = SsaInst::TagImm63 { dst: d, src: s };
+                        if let Some(slot) = func.vreg_types.get_mut(d) {
+                            *slot = ValType::TaggedImm63;
+                        }
+                    }
+                }
+                SsaInst::DecodeBits { dst, src } | SsaInst::UnboxInt { dst, src }
+                    if func.vreg_types.get(*src).copied() == Some(ValType::TaggedImm63) =>
+                {
+                    *inst = SsaInst::UntagImm63 {
+                        dst: *dst,
+                        src: *src,
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
 }
 
 fn build_closure_wrapper(
@@ -8786,13 +9728,24 @@ fn build_closure_wrapper(
     }
 }
 
-/// Inserts `BoxInt`, `BoxF64`, `UnboxInt`, `UnboxF64`, and `DecodeBits` per ADR 0053 and ADR 0067.
+/// Inserts `BoxInt`, `BoxF64`, `UnboxInt`, `UnboxF64`, `DecodeBits`, `ConstTaggedInt`,
+/// `TagImm63`, and `UntagImm63` per ADR 0053, ADR 0067, and root ADR 0149.
 pub fn insert_uniform_boxing(
     program: &mut SsaProgram,
-    _alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+    alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
     stats: &mut OptimizationStats,
 ) {
-    let ctor_layouts = analyze_closed_ctor_fields_per_fn(program);
+    let ctor_layouts = analyze_closed_ctor_fields_per_fn_with_seeds(program, alloc_ctor_fields);
+    insert_uniform_boxing_with_layouts(program, alloc_ctor_fields, &ctor_layouts, stats);
+}
+
+/// Inserts uniform boxing and tagged-immediate ops reusing precomputed `ctor_layouts` (root ADR 0149 I2).
+pub fn insert_uniform_boxing_with_layouts(
+    program: &mut SsaProgram,
+    _alloc_ctor_fields: &BTreeMap<(String, VReg), Vec<ValType>>,
+    ctor_layouts: &[CtorFieldLayoutMap],
+    stats: &mut OptimizationStats,
+) {
     let mut fn_sigs: BTreeMap<String, (Vec<ValType>, ValType, Purity)> = BTreeMap::new();
     for f in &program.funcs {
         let ptypes: Vec<ValType> = f
@@ -8853,23 +9806,33 @@ pub fn insert_uniform_boxing(
                     | SsaInst::AllocReuse { tag, fields, .. } => {
                         let field_kinds = ctor_layout.get(tag);
                         for (idx, field) in fields.iter_mut().enumerate() {
-                            if field_kinds.and_then(|k| k.get(idx))
-                                == Some(&ClosedCtorFieldKind::RawScalar)
-                            {
-                                *field = ensure_raw_vreg(
-                                    *field,
-                                    ValType::Scalar,
-                                    &mut vreg_types,
-                                    &mut num_vregs,
-                                    &mut new_insts,
-                                );
-                            } else {
-                                *field = ensure_uniform_vreg(
-                                    *field,
-                                    &mut vreg_types,
-                                    &mut num_vregs,
-                                    &mut new_insts,
-                                );
+                            match field_kinds.and_then(|k| k.get(idx)) {
+                                Some(ClosedCtorFieldKind::RawScalar) => {
+                                    *field = ensure_raw_vreg(
+                                        *field,
+                                        ValType::Scalar,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                }
+                                Some(ClosedCtorFieldKind::Exact(ValType::Float64)) => {
+                                    *field = ensure_raw_vreg(
+                                        *field,
+                                        ValType::Float64,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                }
+                                _ => {
+                                    *field = ensure_uniform_vreg(
+                                        *field,
+                                        &mut vreg_types,
+                                        &mut num_vregs,
+                                        &mut new_insts,
+                                    );
+                                }
                             }
                         }
                     }
@@ -9505,6 +10468,7 @@ pub fn insert_uniform_boxing(
 
         f.num_vregs = num_vregs;
         f.vreg_types = vreg_types;
+        promote_i63_box_ints(f);
     }
 
     program.funcs.extend(new_wrappers);
@@ -9520,9 +10484,11 @@ pub fn insert_uniform_boxing(
                 continue;
             }
             match ty {
-                ValType::Scalar | ValType::Float64 | ValType::Simd128 | ValType::Simd256 => {
-                    stats.scalar_vregs += 1
-                }
+                ValType::Scalar
+                | ValType::Float64
+                | ValType::TaggedImm63
+                | ValType::Simd128
+                | ValType::Simd256 => stats.scalar_vregs += 1,
                 ValType::HeapPtr | ValType::HostOpaque | ValType::Bytes => {
                     stats.heap_ptr_vregs += 1
                 }
@@ -9574,6 +10540,21 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                     SsaInst::UnboxF64 { dst, src } => {
                         if is_raw_val_type(ty_of(*src)) || ty_of(*dst) != ValType::Float64 {
                             return Err(format!("{}: invalid UnboxF64 types", f.name));
+                        }
+                    }
+                    SsaInst::ConstTaggedInt { dst, raw_bits } => {
+                        if ty_of(*dst) != ValType::TaggedImm63 || (*raw_bits & 1) != 1 {
+                            return Err(format!("{}: invalid ConstTaggedInt", f.name));
+                        }
+                    }
+                    SsaInst::TagImm63 { dst, src } => {
+                        if ty_of(*src) != ValType::Scalar || ty_of(*dst) != ValType::TaggedImm63 {
+                            return Err(format!("{}: invalid TagImm63 types", f.name));
+                        }
+                    }
+                    SsaInst::UntagImm63 { dst, src } => {
+                        if ty_of(*src) != ValType::TaggedImm63 || ty_of(*dst) != ValType::Scalar {
+                            return Err(format!("{}: invalid UntagImm63 types", f.name));
                         }
                     }
                     SsaInst::SimdSplat { dst, width, .. }
@@ -10158,6 +11139,19 @@ fn insert_perceus_rc_in_func(
     let is_tracked = |v: VReg| -> bool {
         vreg_types.get(v).copied().is_some_and(is_rc_managed_type) && !immortal.contains(&v)
     };
+    let check_tracked = |v: VReg, stats: &mut OptimizationStats| -> bool {
+        if immortal.contains(&v) {
+            return false;
+        }
+        match vreg_types.get(v).copied() {
+            Some(ty) if is_rc_managed_type(ty) => true,
+            Some(_) => {
+                stats.rc_scalar_skipped += 1;
+                false
+            }
+            None => false,
+        }
+    };
 
     let (live_in, live_out) = compute_liveness_bitset(func);
     let reused_in_block = compute_reused_in_block(func);
@@ -10183,14 +11177,14 @@ fn insert_perceus_rc_in_func(
 
         if bi == 0 {
             for &p in &entry_owned_params {
-                if is_tracked(p) && !live_after_entry.contains(p) {
+                if check_tracked(p, stats) && !live_after_entry.contains(p) {
                     prepends[bi].push(SsaInst::Drop { src: p });
                     stats.rc_drops_emitted += 1;
                 }
             }
         }
         for &p in &bb.params {
-            if is_tracked(p) && !live_after_entry.contains(p) {
+            if check_tracked(p, stats) && !live_after_entry.contains(p) {
                 prepends[bi].push(SsaInst::Drop { src: p });
                 stats.rc_drops_emitted += 1;
             }
@@ -10227,7 +11221,7 @@ fn insert_perceus_rc_in_func(
                 let consuming = perceus_inst_consuming_args(inst, func_borrowed);
                 let mut consume_counts: BTreeMap<VReg, usize> = BTreeMap::new();
                 for &r in &consuming {
-                    if is_tracked(r) {
+                    if check_tracked(r, stats) {
                         *consume_counts.entry(r).or_insert(0) += 1;
                     }
                 }
@@ -10246,7 +11240,7 @@ fn insert_perceus_rc_in_func(
                 }
 
                 if let Some(dst) = inst_dst(inst)
-                    && is_tracked(dst)
+                    && check_tracked(dst, stats)
                 {
                     match inst {
                         SsaInst::LoadField { src, .. } => {
@@ -10271,7 +11265,7 @@ fn insert_perceus_rc_in_func(
 
             let mut seen_borrow = BTreeSet::new();
             for_each_inst_input(inst, |r| {
-                if is_tracked(r)
+                if check_tracked(r, stats)
                     && seen_borrow.insert(r)
                     && !borrowed_vregs.contains(r)
                     && !la.contains(r)
@@ -10297,7 +11291,7 @@ fn insert_perceus_rc_in_func(
         let mut new_term = bb.term.clone();
         match &mut new_term {
             SsaTerm::Return { val } => {
-                if is_tracked(*val) && borrowed_vregs.contains(*val) {
+                if check_tracked(*val, stats) && borrowed_vregs.contains(*val) {
                     new_insts.push(SsaInst::Dup { src: *val });
                 }
             }
@@ -10305,7 +11299,8 @@ fn insert_perceus_rc_in_func(
                 let callee_borrowed = func_borrowed.get(callee.as_str());
                 let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
                 for (idx, &a) in args.iter().enumerate() {
-                    if is_tracked(a) && callee_borrowed.is_none_or(|b| !b.contains(&idx)) {
+                    if callee_borrowed.is_none_or(|b| !b.contains(&idx)) && check_tracked(a, stats)
+                    {
                         *counts.entry(a).or_insert(0) += 1;
                     }
                 }
@@ -10333,7 +11328,7 @@ fn insert_perceus_rc_in_func(
                 let succ_live = live_in.get(*target);
                 let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
                 for &a in args.iter() {
-                    if is_tracked(a) {
+                    if check_tracked(a, stats) {
                         *counts.entry(a).or_insert(0) += 1;
                     }
                 }
@@ -10374,7 +11369,7 @@ fn insert_perceus_rc_in_func(
                     let mut ops = Vec::new();
                     let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
                     for &a in args {
-                        if is_tracked(a) {
+                        if check_tracked(a, stats) {
                             *counts.entry(a).or_insert(0) += 1;
                         }
                     }
@@ -11734,6 +12729,110 @@ pub fn plan_reuse_and_uniqueness(
     plans
 }
 
+fn compute_idom_rpo(func: &SsaFunc) -> Vec<usize> {
+    let n = func.blocks.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut visited = vec![false; n];
+    let mut postorder = Vec::with_capacity(n);
+    let mut stack: Vec<(usize, usize)> = vec![(0, 0)];
+    let succs: Vec<Vec<usize>> = func
+        .blocks
+        .iter()
+        .map(|bb| term_targets(&bb.term))
+        .collect();
+    visited[0] = true;
+    while let Some((u, idx)) = stack.last_mut() {
+        let u_val = *u;
+        if *idx < succs[u_val].len() {
+            let v = succs[u_val][*idx];
+            *idx += 1;
+            if v < n && !visited[v] {
+                visited[v] = true;
+                stack.push((v, 0));
+            }
+        } else {
+            postorder.push(u_val);
+            stack.pop();
+        }
+    }
+    postorder.reverse();
+    let rpo = postorder;
+    let mut rpo_idx = vec![usize::MAX; n];
+    for (pos, &b) in rpo.iter().enumerate() {
+        rpo_idx[b] = pos;
+    }
+
+    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
+    for (u, u_succs) in succs.iter().enumerate() {
+        if rpo_idx[u] == usize::MAX {
+            continue;
+        }
+        for &v in u_succs {
+            if v < n && rpo_idx[v] != usize::MAX {
+                preds[v].push(u);
+            }
+        }
+    }
+
+    let mut idom = vec![usize::MAX; n];
+    idom[0] = 0;
+
+    let intersect = |mut b1: usize, mut b2: usize, idom: &[usize], rpo_idx: &[usize]| -> usize {
+        while b1 != b2 {
+            while rpo_idx[b1] > rpo_idx[b2] {
+                b1 = idom[b1];
+            }
+            while rpo_idx[b2] > rpo_idx[b1] {
+                b2 = idom[b2];
+            }
+        }
+        b1
+    };
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &b in &rpo {
+            if b == 0 {
+                continue;
+            }
+            let mut new_idom = usize::MAX;
+            for &p in &preds[b] {
+                if idom[p] != usize::MAX {
+                    new_idom = if new_idom == usize::MAX {
+                        p
+                    } else {
+                        intersect(p, new_idom, &idom, &rpo_idx)
+                    };
+                }
+            }
+            if new_idom != usize::MAX && idom[b] != new_idom {
+                idom[b] = new_idom;
+                changed = true;
+            }
+        }
+    }
+    idom
+}
+
+fn dominates(idom: &[usize], a: BlockId, mut b: BlockId) -> bool {
+    if a >= idom.len() || b >= idom.len() || idom[a] == usize::MAX || idom[b] == usize::MAX {
+        return false;
+    }
+    loop {
+        if a == b {
+            return true;
+        }
+        let parent = idom[b];
+        if parent == b || parent == usize::MAX {
+            return false;
+        }
+        b = parent;
+    }
+}
+
 fn compute_escaped_vregs_into(
     func: &SsaFunc,
     func_index_by_name: &SymTable,
@@ -11742,6 +12841,7 @@ fn compute_escaped_vregs_into(
 ) {
     escaped_out.clear();
     escaped_out.ensure_bits(func.num_vregs);
+    let idom = compute_idom_rpo(func);
 
     // Seed escaping uses from terminators and non-propagating instructions.
     for bb in &func.blocks {
@@ -11761,7 +12861,7 @@ fn compute_escaped_vregs_into(
                 }
             }
             SsaTerm::Br { target, args } => {
-                if *target <= bb.id {
+                if dominates(&idom, *target, bb.id) {
                     for &a in args {
                         escaped_out.insert(a);
                     }
@@ -11774,12 +12874,12 @@ fn compute_escaped_vregs_into(
                 else_args,
                 ..
             } => {
-                if *then_target <= bb.id {
+                if dominates(&idom, *then_target, bb.id) {
                     for &a in then_args {
                         escaped_out.insert(a);
                     }
                 }
-                if *else_target <= bb.id {
+                if dominates(&idom, *else_target, bb.id) {
                     for &a in else_args {
                         escaped_out.insert(a);
                     }
@@ -11838,11 +12938,6 @@ fn compute_escaped_vregs_into(
                 }
                 SsaInst::ExcThrow { val } => {
                     escaped_out.insert(*val);
-                }
-                SsaInst::AllocThunk { captures, .. } => {
-                    for &c in captures {
-                        escaped_out.insert(c);
-                    }
                 }
                 SsaInst::MakeImmortal { obj } => {
                     escaped_out.insert(*obj);

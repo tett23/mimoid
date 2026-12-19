@@ -528,6 +528,7 @@ const fn abi_val_tag(vt: ValType) -> u8 {
         ValType::Bytes => 6,
         ValType::Simd128 => 7,
         ValType::Simd256 => 8,
+        ValType::TaggedImm63 => 9,
     }
 }
 
