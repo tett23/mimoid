@@ -1,6 +1,6 @@
 # ADR 0159: ネイティブ `__mimoid_is_string` の複数アリーナ所属判定
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

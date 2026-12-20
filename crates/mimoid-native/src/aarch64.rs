@@ -872,6 +872,9 @@ pub fn emit_aarch64_program_with_options(
         if os == NativeOsKind::Darwin {
             push_import("_exit".to_owned());
             push_import("_mmap".to_owned());
+            if is_library || metering_active {
+                push_import("_munmap".to_owned());
+            }
             push_import("_write".to_owned());
             for imp in standalone_darwin_imports {
                 push_import(imp);
@@ -881,6 +884,9 @@ pub fn emit_aarch64_program_with_options(
     } else if as_exe {
         if os == NativeOsKind::Darwin {
             push_import("_mmap".to_owned());
+            if is_library || metering_active {
+                push_import("_munmap".to_owned());
+            }
         }
         None
     } else {
@@ -1306,7 +1312,7 @@ where
             asm.cbz_label(T1, slow);
             asm.add_reg(T3, T1, 0); // new_cur = heap_cur + size
             asm.cmp_reg(T3, T2);
-            asm.b_cond_label(Cond::Gt, slow);
+            asm.b_cond_label(Cond::Hi, slow);
             // Fast path: bump and return heap_cur
             asm.str_base(T3, T0, 8);
             if is_library {
@@ -1322,10 +1328,14 @@ where
             asm.ret();
 
             asm.bind(slow);
-            // chunk = max(size, 16MB)
+            // total = size + 32 (unsigned overflow guard); chunk = max(total, 16MB)
+            let overflow = asm.new_label();
+            asm.add_imm12(T2, 0, 32);
+            asm.cmp_reg(T2, 0);
+            asm.b_cond_label(Cond::Cc, overflow);
             asm.mov_imm64(T3, 16 * 1024 * 1024);
-            asm.cmp_reg(0, T3);
-            asm.csel(1, 0, T3, Cond::Gt); // x1 = len
+            asm.cmp_reg(T2, T3);
+            asm.csel(1, T2, T3, Cond::Hi); // x1 = len
             asm.str_sp_off(1, 8); // save chunk at [sp, #8]
             asm.mov_imm64(0, 0); // addr = NULL
             asm.mov_imm64(2, 3); // PROT_READ | PROT_WRITE
@@ -1347,23 +1357,34 @@ where
                     asm.svc(0);
                 }
             }
-            // Check heap_base == 0
             asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.ldr_base(T1, T0, 0);
-            let skip_base = asm.new_label();
-            asm.cbz_label(T1, skip_base);
-            let done_base = asm.new_label();
-            asm.b_label(done_base);
-            asm.bind(skip_base);
-            asm.str_base(0, T0, 0);
-            asm.bind(done_base);
+            asm.ldr_base(T1, T0, DATA_OFF_ARENA_HEAD); // old_head
+            let no_old_head = asm.new_label();
+            asm.cbz_label(T1, no_old_head);
+            asm.ldr_base(T4, T0, DATA_OFF_HEAP_CUR);
+            asm.str_base(T4, T1, 16); // [old_head + 16] = used_end
+            asm.bind(no_old_head);
 
             asm.ldr_sp_off(T2, 0); // size
             asm.ldr_sp_off(T3, 8); // chunk
-            asm.add_reg(T4, 0, T2); // ptr + size
-            asm.add_reg(T5, 0, T3); // ptr + chunk
-            asm.str_base(T4, T0, 8);
-            asm.str_base(T5, T0, 16);
+            asm.str_base(T1, 0, 0); // [new_arena + 0] = prev_arena
+            asm.str_base(T3, 0, 8); // [new_arena + 8] = arena_bytes
+            asm.mov_imm64(T4, 0);
+            asm.str_base(T4, 0, 16); // [new_arena + 16] = used_end
+            asm.str_base(T4, 0, 24); // [new_arena + 24] = reserved
+
+            asm.str_base(0, T0, DATA_OFF_ARENA_HEAD);
+            asm.ldr_base(T1, T0, DATA_OFF_HEAP_BASE);
+            let has_base = asm.new_label();
+            asm.cbnz_label(T1, has_base);
+            asm.str_base(0, T0, DATA_OFF_HEAP_BASE);
+            asm.bind(has_base);
+
+            asm.add_reg(T5, 0, T3); // new_arena + chunk
+            asm.str_base(T5, T0, DATA_OFF_HEAP_END);
+            asm.add_imm12(0, 0, 32); // returned ptr = new_arena + 32
+            asm.add_reg(T4, 0, T2); // new_arena + 32 + size
+            asm.str_base(T4, T0, DATA_OFF_HEAP_CUR);
             if is_library {
                 asm.ldr_base(T4, T0, DATA_OFF_HEAP_USED);
                 asm.add_reg(T4, T4, T2);
@@ -1372,6 +1393,11 @@ where
             if has_thunks || has_mut_ops {
                 emit_update_heap_bounds_arm(asm);
             }
+            asm.ldp_fp_lr_post();
+            asm.ret();
+
+            asm.bind(overflow);
+            asm.mov_imm64(0, 0);
             asm.ldp_fp_lr_post();
             asm.ret();
         }
@@ -1403,14 +1429,40 @@ where
     }
     if as_exe {
         asm.adrp_add(T0, RelocTarget::Data(0));
-        asm.ldr_base(T1, T0, 0); // heap_base
-        asm.cbz_label(T1, not_str);
-        asm.ldr_base(T2, T0, 8); // heap_cur
-        asm.cmp_reg(0, T1);
-        asm.b_cond_label(Cond::Lt, not_str);
-        asm.add_imm12(T3, 0, 16);
-        asm.cmp_reg(T3, T2);
-        asm.b_cond_label(Cond::Gt, not_str);
+        asm.ldr_base(T1, T0, DATA_OFF_ARENA_HEAD); // head
+        asm.mov_reg(T2, T1); // cur = head
+        let arena_loop = asm.new_label();
+        let arena_next = asm.new_label();
+        let use_used_end = asm.new_label();
+        let have_end = asm.new_label();
+        asm.bind(arena_loop);
+        asm.cbz_label(T2, not_str);
+        // start = cur + 32
+        asm.add_imm12(T3, T2, 32);
+        // end = (cur == head) ? DATA_OFF_HEAP_CUR : [cur + 16]
+        asm.cmp_reg(T2, T1);
+        asm.b_cond_label(Cond::Ne, use_used_end);
+        asm.ldr_base(T4, T0, DATA_OFF_HEAP_CUR);
+        asm.b_label(have_end);
+        asm.bind(use_used_end);
+        asm.ldr_base(T4, T2, 16);
+        asm.bind(have_end);
+        // end >= start && (end - start) >= 16 && val >= start && (val - start) <= (end - start - 16)
+        asm.cmp_reg(T4, T3);
+        asm.b_cond_label(Cond::Cc, arena_next);
+        asm.sub_reg(T4, T4, T3);
+        asm.mov_imm64(T5, 16);
+        asm.cmp_reg(T4, T5);
+        asm.b_cond_label(Cond::Cc, arena_next);
+        asm.cmp_reg(0, T3);
+        asm.b_cond_label(Cond::Cc, arena_next);
+        asm.sub_reg(T4, T4, T5);
+        asm.sub_reg(T6, 0, T3);
+        asm.cmp_reg(T6, T4);
+        asm.b_cond_label(Cond::Ls, check_tag);
+        asm.bind(arena_next);
+        asm.ldr_base(T2, T2, 0); // cur = [cur + 0]
+        asm.b_label(arena_loop);
     } else {
         // In Obj mode external heap pointers came from calloc; avoid guessing unknown arbitrary ints.
         asm.mov_imm64(T0, 0x10000);
@@ -2775,7 +2827,7 @@ where
 
     if is_library || metering_active {
         push_rt(symbols, "__mimoid_reset_heap", asm.pos());
-        if is_freelist_lib {
+        if is_freelist_lib || as_exe {
             asm.stp_fp_lr_pre();
             asm.sub_sp_imm(16);
             asm.adrp_add(T0, RelocTarget::Data(0));
@@ -2788,7 +2840,7 @@ where
             asm.ldr_base(1, T1, 8); // arena_bytes
             asm.str_sp_off(T2, 0);
             asm.mov_reg(0, T1);
-            if is_darwin_lib {
+            if os == NativeOsKind::Darwin {
                 asm.bl_sym("_munmap");
             } else {
                 asm.mov_imm64(8, 215); // __NR_munmap
@@ -2805,8 +2857,10 @@ where
             asm.str_base(T1, T0, DATA_OFF_ARENA_HEAD);
             asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
             asm.str_base(T1, T0, DATA_OFF_ERR);
-            for i in 0..NATIVE_FREELIST_BIN_SIZES.len() {
-                asm.str_base(T1, T0, DATA_OFF_FREELIST_BINS + i * 8);
+            if is_freelist_lib {
+                for i in 0..NATIVE_FREELIST_BIN_SIZES.len() {
+                    asm.str_base(T1, T0, DATA_OFF_FREELIST_BINS + i * 8);
+                }
             }
             asm.ldp_fp_lr_post();
             asm.ret();

@@ -1352,7 +1352,7 @@ fn emit_rt_helpers(
             asm.mov_rr(RDX, RAX);
             asm.add_rr(RDX, RDI);
             asm.cmp_rr(RDX, RCX);
-            asm.jcc_label(Cc::G, slow);
+            asm.jcc_label(Cc::A, slow);
             asm.store_m64(R8, 8, RDX);
             if is_library {
                 asm.load_m64(R9, R8, DATA_OFF_HEAP_USED as i32);
@@ -1366,11 +1366,15 @@ fn emit_rt_helpers(
             asm.rt_ret(is_win);
 
             asm.bind(slow);
+            let overflow = asm.new_label();
             asm.mov_rr(RSI, RDI);
+            asm.add_ri32(RSI, 32);
+            asm.cmp_rr(RSI, RDI);
+            asm.jcc_label(Cc::B, overflow);
             asm.mov_ri64(RCX, 16 * 1024 * 1024);
             asm.cmp_rr(RSI, RCX);
             let size_ok = asm.new_label();
-            asm.jcc_label(Cc::G, size_ok);
+            asm.jcc_label(Cc::A, size_ok);
             asm.mov_rr(RSI, RCX);
             asm.bind(size_ok);
             asm.store_m64(RBP, -16, RSI); // save chunk
@@ -1391,21 +1395,37 @@ fn emit_rt_helpers(
             }
 
             asm.lea_rip(R8, RelocTarget::Data(0));
-            asm.load_m64(RCX, R8, 0);
-            let has_base = asm.new_label();
-            asm.test_rr(RCX, RCX);
-            asm.jcc_label(Cc::Ne, has_base);
-            asm.store_m64(R8, 0, RAX);
-            asm.bind(has_base);
+            asm.load_m64(R10, R8, DATA_OFF_ARENA_HEAD as i32); // old_head
+            let no_old_head = asm.new_label();
+            asm.test_rr(R10, R10);
+            asm.jcc_label(Cc::E, no_old_head);
+            asm.load_m64(R11, R8, DATA_OFF_HEAP_CUR as i32);
+            asm.store_m64(R10, 16, R11); // [old_head + 16] = used_end
+            asm.bind(no_old_head);
 
             asm.load_m64(RCX, RBP, -8); // size
             asm.load_m64(RDX, RBP, -16); // chunk
-            asm.mov_rr(R9, RAX);
-            asm.add_rr(R9, RCX);
-            asm.store_m64(R8, 8, R9);
+            asm.store_m64(RAX, 0, R10); // [new_arena + 0] = prev_arena
+            asm.store_m64(RAX, 8, RDX); // [new_arena + 8] = arena_bytes
+            asm.mov_ri64(R11, 0);
+            asm.store_m64(RAX, 16, R11); // [new_arena + 16] = used_end
+            asm.store_m64(RAX, 24, R11); // [new_arena + 24] = reserved
+
+            asm.store_m64(R8, DATA_OFF_ARENA_HEAD as i32, RAX);
+            asm.load_m64(R9, R8, DATA_OFF_HEAP_BASE as i32);
+            let has_base = asm.new_label();
+            asm.test_rr(R9, R9);
+            asm.jcc_label(Cc::Ne, has_base);
+            asm.store_m64(R8, DATA_OFF_HEAP_BASE as i32, RAX);
+            asm.bind(has_base);
+
             asm.mov_rr(R9, RAX);
             asm.add_rr(R9, RDX);
-            asm.store_m64(R8, 16, R9);
+            asm.store_m64(R8, DATA_OFF_HEAP_END as i32, R9);
+            asm.add_ri32(RAX, 32); // returned ptr = new_arena + 32
+            asm.mov_rr(R9, RAX);
+            asm.add_rr(R9, RCX);
+            asm.store_m64(R8, DATA_OFF_HEAP_CUR as i32, R9);
             if is_library {
                 asm.load_m64(R9, R8, DATA_OFF_HEAP_USED as i32);
                 asm.add_rr(R9, RCX);
@@ -1414,6 +1434,11 @@ fn emit_rt_helpers(
             if has_thunks || has_mut_ops {
                 emit_update_heap_bounds_x64(asm);
             }
+            asm.epilogue();
+            asm.rt_ret(is_win);
+
+            asm.bind(overflow);
+            asm.mov_ri64(RAX, 0);
             asm.epilogue();
             asm.rt_ret(is_win);
         }
@@ -1449,16 +1474,43 @@ fn emit_rt_helpers(
     }
     if as_exe {
         asm.lea_rip(R8, RelocTarget::Data(0));
-        asm.load_m64(RAX, R8, 0);
-        asm.test_rr(RAX, RAX);
+        asm.load_m64(R9, R8, DATA_OFF_ARENA_HEAD as i32); // head
+        asm.mov_rr(R10, R9); // cur = head
+        let arena_loop = asm.new_label();
+        let arena_next = asm.new_label();
+        let use_used_end = asm.new_label();
+        let have_end = asm.new_label();
+        asm.bind(arena_loop);
+        asm.test_rr(R10, R10);
         asm.jcc_label(Cc::E, not_str);
-        asm.load_m64(RCX, R8, 8);
+        // start = cur + 32
+        asm.mov_rr(RAX, R10);
+        asm.add_ri32(RAX, 32);
+        // end = (cur == head) ? DATA_OFF_HEAP_CUR : [cur + 16]
+        asm.cmp_rr(R10, R9);
+        asm.jcc_label(Cc::Ne, use_used_end);
+        asm.load_m64(RCX, R8, DATA_OFF_HEAP_CUR as i32);
+        asm.jmp_label(have_end);
+        asm.bind(use_used_end);
+        asm.load_m64(RCX, R10, 16);
+        asm.bind(have_end);
+        // end >= start && (end - start) >= 16 && val >= start && (val - start) <= (end - start - 16)
+        asm.cmp_rr(RCX, RAX);
+        asm.jcc_label(Cc::B, arena_next);
+        asm.sub_rr(RCX, RAX);
+        asm.mov_ri64(RDX, 16);
+        asm.cmp_rr(RCX, RDX);
+        asm.jcc_label(Cc::B, arena_next);
         asm.cmp_rr(RDI, RAX);
-        asm.jcc_label(Cc::L, not_str);
-        asm.mov_rr(RDX, RDI);
-        asm.add_ri32(RDX, 16);
-        asm.cmp_rr(RDX, RCX);
-        asm.jcc_label(Cc::G, not_str);
+        asm.jcc_label(Cc::B, arena_next);
+        asm.sub_rr(RCX, RDX);
+        asm.mov_rr(R11, RDI);
+        asm.sub_rr(R11, RAX);
+        asm.cmp_rr(R11, RCX);
+        asm.jcc_label(Cc::Be, check_tag);
+        asm.bind(arena_next);
+        asm.load_m64(R10, R10, 0); // cur = [cur + 0]
+        asm.jmp_label(arena_loop);
     } else {
         asm.mov_ri64(RAX, 0x10000);
         asm.cmp_rr(RDI, RAX);
@@ -2891,7 +2943,7 @@ fn emit_rt_helpers(
     if is_library || metering_active {
         push_rt(symbols, "__mimoid_reset_heap", asm.pos());
         asm.rt_enter(is_win);
-        if is_linux_lib {
+        if is_linux_lib || as_exe {
             asm.rt_prologue(16, is_win);
             asm.lea_rip(R8, RelocTarget::Data(0));
             asm.load_m64(R9, R8, DATA_OFF_ARENA_HEAD as i32);
@@ -2902,10 +2954,17 @@ fn emit_rt_helpers(
             asm.jcc_label(Cc::E, arena_done);
             asm.load_m64(RAX, R9, 0); // next_arena
             asm.store_m64(RBP, -8, RAX);
-            asm.load_m64(RSI, R9, 8); // arena_bytes
-            asm.mov_rr(RDI, R9);
-            asm.mov_ri64(RAX, 11); // __NR_munmap
-            asm.syscall();
+            if is_win {
+                asm.mov_rr(RCX, R9); // lpAddress = arena
+                asm.mov_ri64(RDX, 0); // dwSize = 0
+                asm.mov_ri64(R8, 0x8000); // MEM_RELEASE
+                asm.call_sym("VirtualFree");
+            } else {
+                asm.load_m64(RSI, R9, 8); // arena_bytes
+                asm.mov_rr(RDI, R9);
+                asm.mov_ri64(RAX, 11); // __NR_munmap
+                asm.syscall();
+            }
             asm.load_m64(R9, RBP, -8);
             asm.jmp_label(arena_loop);
             asm.bind(arena_done);
@@ -2917,8 +2976,10 @@ fn emit_rt_helpers(
             asm.store_m64(R8, DATA_OFF_ARENA_HEAD as i32, R9);
             asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
             asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
-            for i in 0..NATIVE_FREELIST_BIN_SIZES.len() {
-                asm.store_m64(R8, (DATA_OFF_FREELIST_BINS + i * 8) as i32, R9);
+            if is_linux_lib {
+                for i in 0..NATIVE_FREELIST_BIN_SIZES.len() {
+                    asm.store_m64(R8, (DATA_OFF_FREELIST_BINS + i * 8) as i32, R9);
+                }
             }
             asm.epilogue();
             asm.rt_ret(is_win);
