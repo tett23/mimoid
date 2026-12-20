@@ -1,5 +1,5 @@
 use mimoid_native::macho::{emit_macho_dylib, emit_macho_exe};
-use mimoid_native::{NativeObject, NativeReloc, NativeSymbol, RelocKind, RelocTarget};
+use mimoid_native::{NativeObject, NativeSymbol};
 
 const MH_MAGIC_64: u32 = 0xFEED_FACF;
 const LC_SEGMENT_64: u32 = 0x19;
@@ -345,6 +345,7 @@ fn adr0155_i2_i3_i4_macho_got_multipage_chained_fixups() {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn adr0155_a3_large_data_macho_executes_on_macos() {
+    use mimoid_native::{NativeReloc, RelocKind, RelocTarget};
     use std::fs;
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
