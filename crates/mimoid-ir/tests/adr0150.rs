@@ -282,16 +282,21 @@ fn adr0150_i2_core_symid_side_tables_preserve_names() {
         }],
     };
     let core = lower_frontend_core(&module).expect("lower_frontend_core");
-    let roundtripped = core_expr_to_frontend(&core.funcs[0].body);
+    let roundtripped = core_expr_to_frontend(&core.funcs[0].body, &core.syms);
     assert_eq!(roundtripped, body);
     let rendered = format!("{core}");
     assert!(rendered.contains("fn shadow_fn(x)"));
+    assert!(rendered.contains("Let { name: \"x\""));
+    assert!(!rendered.contains("SymId("));
 }
 
 #[test]
 fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
-    let mut clean = CoreProgram {
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_n = syms.intern("n");
+    let mut clean = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec!["n".to_owned()],
@@ -305,19 +310,29 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
             purity: Purity::TotalPure,
             body: CoreExpr::Prim {
                 op: PrimOp::Add,
-                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
             },
         }],
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
     assert!(!has_cyclic_closure_letrec(&clean));
     let before = clean.funcs.clone();
     break_cyclic_closure_letrecs(&mut clean);
     assert_eq!(clean.funcs, before);
 
-    let mut cyclic = CoreProgram {
-        funcs: vec![
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_n = syms.intern("n");
+    let s_x = syms.intern("x");
+    let s_odd_ref = syms.intern("odd_ref");
+    let s_even_ref = syms.intern("even_ref");
+    let s_even = syms.intern("even");
+    let s_odd = syms.intern("odd");
+    let s_even_impl = syms.intern("even_impl");
+    let s_odd_impl = syms.intern("odd_impl");
+    let mut cyclic = CoreProgram::from_parts(
+        syms,
+        vec![
             CoreFunc {
                 name: "even_impl".to_owned(),
                 is_pub: false,
@@ -333,14 +348,14 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                        args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(1)),
                     else_br: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("odd_ref".to_owned())),
+                        closure: Box::new(CoreExpr::Var(s_odd_ref)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
-                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,
                     }),
@@ -361,14 +376,14 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                        args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(0)),
                     else_br: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("even_ref".to_owned())),
+                        closure: Box::new(CoreExpr::Var(s_even_ref)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
-                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,
                     }),
@@ -389,33 +404,33 @@ fn adr0150_i3_break_cyclic_closure_letrecs_in_mcore() {
                 body: CoreExpr::LetRec {
                     bindings: vec![
                         CoreRecBinding {
-                            name: "even".to_owned(),
+                            name: s_even,
                             cycle_mode: CycleMode::StrictCycleError,
                             value: CoreExpr::Closure {
-                                func: "even_impl".to_owned(),
-                                captures: vec![CoreExpr::Var("odd".to_owned())],
+                                func: s_even_impl,
+                                captures: vec![CoreExpr::Var(s_odd)],
                             },
                         },
                         CoreRecBinding {
-                            name: "odd".to_owned(),
+                            name: s_odd,
                             cycle_mode: CycleMode::StrictCycleError,
                             value: CoreExpr::Closure {
-                                func: "odd_impl".to_owned(),
-                                captures: vec![CoreExpr::Var("even".to_owned())],
+                                func: s_odd_impl,
+                                captures: vec![CoreExpr::Var(s_even)],
                             },
                         },
                     ],
                     body: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("even".to_owned())),
-                        args: vec![CoreExpr::Var("x".to_owned())],
+                        closure: Box::new(CoreExpr::Var(s_even)),
+                        args: vec![CoreExpr::Var(s_x)],
                         is_tail: true,
                     }),
                 },
             },
         ],
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
     assert!(has_cyclic_closure_letrec(&cyclic));
     let orig_count = cyclic.funcs.len();
     break_cyclic_closure_letrecs(&mut cyclic);
@@ -711,10 +726,15 @@ fn adr0150_i5_shared_helpers_tarjan_simd_and_uleb128() {
 
 #[test]
 fn adr0150_i6_unified_analyze_local_allocs_pipeline() {
-    let core = CoreProgram {
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_x = syms.intern("x");
+    let s_pair = syms.intern("pair");
+    let s_ctor_pair = syms.intern("Pair");
+    let s_a = syms.intern("a");
+    let s_b = syms.intern("b");
+    let core = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec!["x".to_owned()],
@@ -727,32 +747,31 @@ fn adr0150_i6_unified_analyze_local_allocs_pipeline() {
             inline_hint: InlineHint::None,
             purity: Purity::TotalPure,
             body: CoreExpr::Let {
-                name: "pair".to_owned(),
+                name: s_pair,
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::MakeCon {
-                    ctor_name: "Pair".to_owned(),
+                    ctor_name: s_ctor_pair,
                     tag: 50,
-                    fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(3)],
+                    fields: vec![CoreExpr::Var(s_x), CoreExpr::IntLit(3)],
                 }),
                 body: Box::new(CoreExpr::Case {
-                    scrutinee: Box::new(CoreExpr::Var("pair".to_owned())),
+                    scrutinee: Box::new(CoreExpr::Var(s_pair)),
                     alts: vec![mimoid_ir::mcore::CoreAlt {
                         tag: 50,
-                        ctor_name: "Pair".to_owned(),
-                        bindings: vec!["a".to_owned(), "b".to_owned()],
+                        ctor_name: s_ctor_pair,
+                        bindings: vec![s_a, s_b],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![
-                                CoreExpr::Var("a".to_owned()),
-                                CoreExpr::Var("b".to_owned()),
-                            ],
+                            args: vec![CoreExpr::Var(s_a), CoreExpr::Var(s_b)],
                         },
                     }],
                     default: None,
                 }),
             },
         }],
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
     let mut stats = OptimizationStats::default();
     let mut ssa = lower_to_ssa(&core, true, &mut stats).expect("lower_to_ssa");
     assert_eq!(

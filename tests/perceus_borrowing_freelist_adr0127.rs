@@ -235,10 +235,9 @@ fn frontend_ctors() -> Vec<FrontendCtor> {
 
 #[test]
 fn adr0127_i1_borrowed_params_elides_rc() {
-    let prog = CoreProgram {
-        ctors: standard_ctors(),
-        host_effects: vec![],
-        funcs: vec![
+    let mut syms = mimoid::sym::SymTable::new();
+    let prog = {
+        let __funcs = vec![
             make_core_func(
                 "sum_pair",
                 false,
@@ -247,16 +246,16 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                 ValType::Scalar,
                 Purity::TotalPure,
                 CoreExpr::Case {
-                    scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                    scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                     alts: vec![CoreAlt {
-                        ctor_name: "SPair".to_owned(),
+                        ctor_name: syms.intern("SPair"),
                         tag: 2,
-                        bindings: vec!["a".to_owned(), "b".to_owned()],
+                        bindings: vec![syms.intern("a"), syms.intern("b")],
                         body: CoreExpr::Prim {
                             op: PrimOp::Add,
                             args: vec![
-                                CoreExpr::Var("a".to_owned()),
-                                CoreExpr::Var("b".to_owned()),
+                                CoreExpr::Var(syms.intern("a")),
+                                CoreExpr::Var(syms.intern("b")),
                             ],
                         },
                     }],
@@ -272,7 +271,7 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                 Purity::MutOrHostEffect,
                 CoreExpr::Prim {
                     op: PrimOp::ArrayLen,
-                    args: vec![CoreExpr::Var("arr".to_owned())],
+                    args: vec![CoreExpr::Var(syms.intern("arr"))],
                 },
             ),
             make_core_func(
@@ -283,9 +282,12 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                 ValType::HeapPtr,
                 Purity::TotalPure,
                 CoreExpr::MakeCon {
-                    ctor_name: "HPair".to_owned(),
+                    ctor_name: syms.intern("HPair"),
                     tag: 5,
-                    fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::Var("y".to_owned())],
+                    fields: vec![
+                        CoreExpr::Var(syms.intern("x")),
+                        CoreExpr::Var(syms.intern("y")),
+                    ],
                 },
             ),
             make_core_func(
@@ -296,49 +298,52 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                 ValType::Scalar,
                 Purity::MutOrHostEffect,
                 CoreExpr::Let {
-                    name: "p".to_owned(),
+                    name: syms.intern("p"),
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::MakeCon {
-                        ctor_name: "SPair".to_owned(),
+                        ctor_name: syms.intern("SPair"),
                         tag: 2,
-                        fields: vec![CoreExpr::Var("x".to_owned()), CoreExpr::Var("y".to_owned())],
+                        fields: vec![
+                            CoreExpr::Var(syms.intern("x")),
+                            CoreExpr::Var(syms.intern("y")),
+                        ],
                     }),
                     body: Box::new(CoreExpr::Let {
-                        name: "arr".to_owned(),
+                        name: syms.intern("arr"),
                         purity: Purity::MutOrHostEffect,
                         value: Box::new(CoreExpr::Prim {
                             op: PrimOp::ArrayNew,
                             args: vec![CoreExpr::IntLit(4), CoreExpr::IntLit(7)],
                         }),
                         body: Box::new(CoreExpr::Let {
-                            name: "s1".to_owned(),
+                            name: syms.intern("s1"),
                             purity: Purity::TotalPure,
                             value: Box::new(CoreExpr::App {
-                                func: "sum_pair".to_owned(),
-                                args: vec![CoreExpr::Var("p".to_owned())],
+                                func: syms.intern("sum_pair"),
+                                args: vec![CoreExpr::Var(syms.intern("p"))],
                                 is_tail: false,
                             }),
                             body: Box::new(CoreExpr::Let {
-                                name: "s2".to_owned(),
+                                name: syms.intern("s2"),
                                 purity: Purity::MutOrHostEffect,
                                 value: Box::new(CoreExpr::App {
-                                    func: "read_arr".to_owned(),
-                                    args: vec![CoreExpr::Var("arr".to_owned())],
+                                    func: syms.intern("read_arr"),
+                                    args: vec![CoreExpr::Var(syms.intern("arr"))],
                                     is_tail: false,
                                 }),
                                 body: Box::new(CoreExpr::Let {
-                                    name: "w".to_owned(),
+                                    name: syms.intern("w"),
                                     purity: Purity::TotalPure,
                                     value: Box::new(CoreExpr::App {
-                                        func: "wrap_pair".to_owned(),
+                                        func: syms.intern("wrap_pair"),
                                         args: vec![
                                             CoreExpr::MakeCon {
-                                                ctor_name: "Nil".to_owned(),
+                                                ctor_name: syms.intern("Nil"),
                                                 tag: 0,
                                                 fields: vec![],
                                             },
                                             CoreExpr::MakeCon {
-                                                ctor_name: "Nil".to_owned(),
+                                                ctor_name: syms.intern("Nil"),
                                                 tag: 0,
                                                 fields: vec![],
                                             },
@@ -348,8 +353,8 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                                     body: Box::new(CoreExpr::Prim {
                                         op: PrimOp::Add,
                                         args: vec![
-                                            CoreExpr::Var("s1".to_owned()),
-                                            CoreExpr::Var("s2".to_owned()),
+                                            CoreExpr::Var(syms.intern("s1")),
+                                            CoreExpr::Var(syms.intern("s2")),
                                         ],
                                     }),
                                 }),
@@ -358,7 +363,10 @@ fn adr0127_i1_borrowed_params_elides_rc() {
                     }),
                 },
             ),
-        ],
+        ];
+        let __ctors = standard_ctors();
+        let __he = vec![];
+        CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
 
     let mut stats = OptimizationStats::default();

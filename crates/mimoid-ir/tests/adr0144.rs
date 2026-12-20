@@ -135,8 +135,9 @@ fn expr_contains_perform(expr: &CoreExpr) -> bool {
 
 #[test]
 fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
-    let pure_prog = CoreProgram {
-        funcs: vec![CoreFunc {
+    let pure_prog = CoreProgram::from_parts(
+        mimoid_ir::sym::SymTable::new(),
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec![],
@@ -150,20 +151,23 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
             purity: Purity::TotalPure,
             body: CoreExpr::IntLit(42),
         }],
-        ctors: Default::default(),
-        host_effects: vec![],
-    };
+        vec![],
+        vec![],
+    );
     assert!(!program_has_effects(&pure_prog));
 
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_putstr = syms.intern("rt_putstr");
     let host_call_expr = CoreExpr::HostCall {
         eff: None,
-        op: "rt_putstr".to_owned(),
+        op: s_putstr,
         args: vec![CoreExpr::StrLit("hi\n".to_owned())],
     };
     assert_eq!(infer_expr_purity(&host_call_expr), Purity::MutOrHostEffect);
 
-    let host_only_prog = CoreProgram {
-        funcs: vec![CoreFunc {
+    let host_only_prog = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec![],
@@ -177,8 +181,8 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
             purity: Purity::MutOrHostEffect,
             body: host_call_expr,
         }],
-        ctors: Default::default(),
-        host_effects: vec![CoreHostEffect {
+        vec![],
+        vec![CoreHostEffect {
             eff: None,
             op: "rt_putstr".to_owned(),
             params: vec![ValType::HeapPtr],
@@ -188,15 +192,18 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
             import_name: Some("rt_putstr".to_owned()),
             metered: false,
         }],
-    };
+    );
     assert!(!program_has_effects(&host_only_prog));
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(&host_only_prog, true, &mut stats).expect("HostCall lowers to SSA");
     assert_eq!(count_ssa_host_calls(&ssa), 1);
 
-    let with_handle = CoreProgram {
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_ask = syms.intern("ask");
+    let with_handle = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec![],
@@ -211,11 +218,11 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
             body: CoreExpr::Handle {
                 body: Box::new(CoreExpr::Perform {
                     eff: None,
-                    op: "ask".to_owned(),
+                    op: s_ask,
                     args: vec![],
                 }),
                 handlers: vec![CoreHandler {
-                    op: "ask".to_owned(),
+                    op: s_ask,
                     params: vec![],
                     kind: HandlerKind::TailResumptive,
                     body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(7))),
@@ -223,13 +230,16 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
                 ret: None,
             },
         }],
-        ctors: Default::default(),
-        host_effects: vec![],
-    };
+        vec![],
+        vec![],
+    );
     assert!(program_has_effects(&with_handle));
 
-    let nested_handle_in_host_call = CoreProgram {
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_putstr = syms.intern("rt_putstr");
+    let nested_handle_in_host_call = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec![],
@@ -243,7 +253,7 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
             purity: Purity::MutOrHostEffect,
             body: CoreExpr::HostCall {
                 eff: None,
-                op: "rt_putstr".to_owned(),
+                op: s_putstr,
                 args: vec![CoreExpr::Handle {
                     body: Box::new(CoreExpr::StrLit("ok".to_owned())),
                     handlers: vec![],
@@ -251,16 +261,19 @@ fn adr0144_i1_program_has_effects_ignores_host_call_without_handle() {
                 }],
             },
         }],
-        ctors: Default::default(),
-        host_effects: vec![],
-    };
+        vec![],
+        vec![],
+    );
     assert!(program_has_effects(&nested_handle_in_host_call));
 }
 
 #[test]
 fn adr0144_i1_unhandled_perform_without_handle_errors_in_mssa() {
-    let prog = CoreProgram {
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_missing = syms.intern("missing_op");
+    let prog = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "main".to_owned(),
             is_pub: true,
             params: vec![],
@@ -274,13 +287,13 @@ fn adr0144_i1_unhandled_perform_without_handle_errors_in_mssa() {
             purity: Purity::MutOrHostEffect,
             body: CoreExpr::Perform {
                 eff: None,
-                op: "missing_op".to_owned(),
+                op: s_missing,
                 args: vec![],
             },
         }],
-        ctors: Default::default(),
-        host_effects: vec![],
-    };
+        vec![],
+        vec![],
+    );
     assert!(!program_has_effects(&prog));
     let mut stats = OptimizationStats::default();
     let err = lower_to_ssa(&prog, true, &mut stats).expect_err("unhandled Perform must error");

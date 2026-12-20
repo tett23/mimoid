@@ -33,12 +33,12 @@ fn make_func(
     }
 }
 
-fn core_prog(funcs: Vec<CoreFunc>, ctors: BTreeMap<String, CtorInfo>) -> CoreProgram {
-    CoreProgram {
-        funcs,
-        ctors,
-        host_effects: Vec::new(),
-    }
+fn core_prog(
+    syms: mimoid_ir::sym::SymTable,
+    funcs: Vec<CoreFunc>,
+    ctors: BTreeMap<String, CtorInfo>,
+) -> CoreProgram {
+    CoreProgram::from_parts(syms, funcs, ctors, Vec::new())
 }
 
 fn ctor_info(tag: u32, field_types: Vec<ValType>) -> CtorInfo {
@@ -91,13 +91,18 @@ fn adr0146_a1_unified_ownership_and_reuse_api_and_empty_program() {
 
     // Empty module must not panic during unified ownership/reuse/RC passes.
     let mut stats = OptimizationStats::default();
-    let ssa = lower_to_ssa(&core_prog(vec![], BTreeMap::new()), true, &mut stats)
-        .expect("empty lower_to_ssa");
+    let ssa = lower_to_ssa(
+        &core_prog(mimoid_ir::sym::SymTable::new(), vec![], BTreeMap::new()),
+        true,
+        &mut stats,
+    )
+    .expect("empty lower_to_ssa");
     assert!(ssa.funcs.is_empty());
 }
 
 #[test]
 fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert(
         "Cons".to_owned(),
@@ -107,32 +112,32 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
 
     // A helper that rebuilds a Cons cell and also returns it alongside the input (scrutinee lives).
     let live_after_body = CoreExpr::Let {
-        name: "y".to_owned(),
+        name: syms.intern("y"),
         purity: Purity::TotalPure,
         value: Box::new(CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("xs"))),
             alts: vec![CoreAlt {
                 tag: 1,
-                ctor_name: "Cons".to_owned(),
-                bindings: vec!["h".to_owned(), "t".to_owned()],
+                ctor_name: syms.intern("Cons"),
+                bindings: vec![syms.intern("h"), syms.intern("t")],
                 body: CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Cons".to_owned(),
+                    ctor_name: syms.intern("Cons"),
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(syms.intern("h")), CoreExpr::IntLit(1)],
                         },
-                        CoreExpr::Var("t".to_owned()),
+                        CoreExpr::Var(syms.intern("t")),
                     ],
                 },
             }],
-            default: Some(Box::new(CoreExpr::Var("xs".to_owned()))),
+            default: Some(Box::new(CoreExpr::Var(syms.intern("xs")))),
         }),
         body: Box::new(CoreExpr::MakeCon {
             tag: 1,
-            ctor_name: "Cons".to_owned(),
-            fields: vec![CoreExpr::IntLit(0), CoreExpr::Var("xs".to_owned())],
+            ctor_name: syms.intern("Cons"),
+            fields: vec![CoreExpr::IntLit(0), CoreExpr::Var(syms.intern("xs"))],
         }),
     };
 
@@ -144,26 +149,26 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
         vec![ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("xs"))),
             alts: vec![CoreAlt {
                 tag: 1,
-                ctor_name: "Cons".to_owned(),
-                bindings: vec!["h".to_owned(), "t".to_owned()],
+                ctor_name: syms.intern("Cons"),
+                bindings: vec![syms.intern("h"), syms.intern("t")],
                 body: CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Cons".to_owned(),
+                    ctor_name: syms.intern("Cons"),
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(syms.intern("h")), CoreExpr::IntLit(1)],
                         },
-                        CoreExpr::Var("t".to_owned()),
+                        CoreExpr::Var(syms.intern("t")),
                     ],
                 },
             }],
             default: Some(Box::new(CoreExpr::MakeCon {
                 tag: 0,
-                ctor_name: "Nil".to_owned(),
+                ctor_name: syms.intern("Nil"),
                 fields: vec![],
             })),
         },
@@ -176,15 +181,15 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
         vec![ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Let {
-            name: "f".to_owned(),
+            name: syms.intern("f"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::Closure {
-                func: "ind_bump".to_owned(),
+                func: syms.intern("ind_bump"),
                 captures: vec![],
             }),
             body: Box::new(CoreExpr::CallClosure {
-                closure: Box::new(CoreExpr::Var("f".to_owned())),
-                args: vec![CoreExpr::Var("xs".to_owned())],
+                closure: Box::new(CoreExpr::Var(syms.intern("f"))),
+                args: vec![CoreExpr::Var(syms.intern("xs"))],
                 is_tail: false,
             }),
         },
@@ -201,7 +206,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![main_fn, indirect_fn, live_after_fn], ctors),
+        &core_prog(syms, vec![main_fn, indirect_fn, live_after_fn], ctors),
         true,
         &mut stats,
     )
@@ -250,6 +255,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
 
 #[test]
 fn adr0146_i3_branchless_reuse_requires_static_uniqueness() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert(
         "Pair".to_owned(),
@@ -264,27 +270,30 @@ fn adr0146_i3_branchless_reuse_requires_static_uniqueness() {
         vec![ValType::Scalar, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Let {
-            name: "p".to_owned(),
+            name: syms.intern("p"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::If {
-                cond: Box::new(CoreExpr::Var("flag".to_owned())),
+                cond: Box::new(CoreExpr::Var(syms.intern("flag"))),
                 then_br: Box::new(CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Pair".to_owned(),
+                    ctor_name: syms.intern("Pair"),
                     fields: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                 }),
-                else_br: Box::new(CoreExpr::Var("shared_p".to_owned())),
+                else_br: Box::new(CoreExpr::Var(syms.intern("shared_p"))),
             }),
             body: Box::new(CoreExpr::Case {
-                scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                 alts: vec![CoreAlt {
                     tag: 1,
-                    ctor_name: "Pair".to_owned(),
-                    bindings: vec!["a".to_owned(), "b".to_owned()],
+                    ctor_name: syms.intern("Pair"),
+                    bindings: vec![syms.intern("a"), syms.intern("b")],
                     body: CoreExpr::MakeCon {
                         tag: 1,
-                        ctor_name: "Pair".to_owned(),
-                        fields: vec![CoreExpr::Var("b".to_owned()), CoreExpr::Var("a".to_owned())],
+                        ctor_name: syms.intern("Pair"),
+                        fields: vec![
+                            CoreExpr::Var(syms.intern("b")),
+                            CoreExpr::Var(syms.intern("a")),
+                        ],
                     },
                 }],
                 default: None,
@@ -299,18 +308,18 @@ fn adr0146_i3_branchless_reuse_requires_static_uniqueness() {
         vec![ValType::Scalar, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::App {
-            func: "maybe_shared".to_owned(),
+            func: syms.intern("maybe_shared"),
             args: vec![
-                CoreExpr::Var("flag".to_owned()),
-                CoreExpr::Var("p".to_owned()),
+                CoreExpr::Var(syms.intern("flag")),
+                CoreExpr::Var(syms.intern("p")),
             ],
             is_tail: false,
         },
     );
 
     let mut stats = OptimizationStats::default();
-    let ssa =
-        lower_to_ssa(&core_prog(vec![main_fn, f], ctors), true, &mut stats).expect("lower_to_ssa");
+    let ssa = lower_to_ssa(&core_prog(syms, vec![main_fn, f], ctors), true, &mut stats)
+        .expect("lower_to_ssa");
 
     let ms = find_func(&ssa, "maybe_shared");
     let branchless = count_insts(ms, |i| {
@@ -330,6 +339,7 @@ fn adr0146_i3_branchless_reuse_requires_static_uniqueness() {
 
 #[test]
 fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert(
         "Pair".to_owned(),
@@ -344,17 +354,17 @@ fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
         vec![ValType::HeapPtr, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
             alts: vec![CoreAlt {
                 tag: 1,
-                ctor_name: "Pair".to_owned(),
-                bindings: vec!["unused_a".to_owned(), "keep_b".to_owned()],
+                ctor_name: syms.intern("Pair"),
+                bindings: vec![syms.intern("unused_a"), syms.intern("keep_b")],
                 body: CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Pair".to_owned(),
+                    ctor_name: syms.intern("Pair"),
                     fields: vec![
-                        CoreExpr::Var("new_a".to_owned()),
-                        CoreExpr::Var("keep_b".to_owned()),
+                        CoreExpr::Var(syms.intern("new_a")),
+                        CoreExpr::Var(syms.intern("keep_b")),
                     ],
                 },
             }],
@@ -369,10 +379,10 @@ fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
         vec![ValType::HeapPtr, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::App {
-            func: "drop_first".to_owned(),
+            func: syms.intern("drop_first"),
             args: vec![
-                CoreExpr::Var("p".to_owned()),
-                CoreExpr::Var("new_a".to_owned()),
+                CoreExpr::Var(syms.intern("p")),
+                CoreExpr::Var(syms.intern("new_a")),
             ],
             is_tail: false,
         },
@@ -380,7 +390,7 @@ fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![main_fn, drop_first], ctors),
+        &core_prog(syms, vec![main_fn, drop_first], ctors),
         true,
         &mut stats,
     )
@@ -417,6 +427,7 @@ fn adr0146_i4_unused_rc_field_dropped_on_reuse() {
 
 #[test]
 fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert("Box".to_owned(), ctor_info(1, vec![ValType::Scalar]));
 
@@ -430,20 +441,20 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Le,
-                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
-            then_br: Box::new(CoreExpr::Var("b".to_owned())),
+            then_br: Box::new(CoreExpr::Var(syms.intern("b"))),
             else_br: Box::new(CoreExpr::App {
-                func: "pong".to_owned(),
+                func: syms.intern("pong"),
                 args: vec![
                     CoreExpr::Prim {
                         op: PrimOp::Sub,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                        args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                     },
                     CoreExpr::MakeCon {
                         tag: 1,
-                        ctor_name: "Box".to_owned(),
-                        fields: vec![CoreExpr::Var("n".to_owned())],
+                        ctor_name: syms.intern("Box"),
+                        fields: vec![CoreExpr::Var(syms.intern("n"))],
                     },
                 ],
                 is_tail: true,
@@ -458,8 +469,11 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
         vec![ValType::Scalar, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::App {
-            func: "ping".to_owned(),
-            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::Var("b".to_owned())],
+            func: syms.intern("ping"),
+            args: vec![
+                CoreExpr::Var(syms.intern("n")),
+                CoreExpr::Var(syms.intern("b")),
+            ],
             is_tail: true,
         },
     );
@@ -471,12 +485,12 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
         vec![ValType::Scalar],
         ValType::HeapPtr,
         CoreExpr::App {
-            func: "ping".to_owned(),
+            func: syms.intern("ping"),
             args: vec![
-                CoreExpr::Var("n".to_owned()),
+                CoreExpr::Var(syms.intern("n")),
                 CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "Box".to_owned(),
+                    ctor_name: syms.intern("Box"),
                     fields: vec![CoreExpr::IntLit(0)],
                 },
             ],
@@ -486,7 +500,7 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![main_fn, ping, pong], ctors),
+        &core_prog(syms, vec![main_fn, ping, pong], ctors),
         true,
         &mut stats,
     )
@@ -512,6 +526,7 @@ fn adr0146_i1_i2_tailcall_ownership_transfer_soundness() {
 
 #[test]
 fn adr0146_i7_field_from_scrutinee_enables_reuse() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert(
         "Node".to_owned(),
@@ -526,45 +541,45 @@ fn adr0146_i7_field_from_scrutinee_enables_reuse() {
         vec![ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("t".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("t"))),
             alts: vec![CoreAlt {
                 tag: 1,
-                ctor_name: "Node".to_owned(),
-                bindings: vec!["l".to_owned(), "v".to_owned(), "r".to_owned()],
+                ctor_name: syms.intern("Node"),
+                bindings: vec![syms.intern("l"), syms.intern("v"), syms.intern("r")],
                 body: CoreExpr::Case {
-                    scrutinee: Box::new(CoreExpr::Var("l".to_owned())),
+                    scrutinee: Box::new(CoreExpr::Var(syms.intern("l"))),
                     alts: vec![CoreAlt {
                         tag: 1,
-                        ctor_name: "Node".to_owned(),
-                        bindings: vec!["ll".to_owned(), "lv".to_owned(), "lr".to_owned()],
+                        ctor_name: syms.intern("Node"),
+                        bindings: vec![syms.intern("ll"), syms.intern("lv"), syms.intern("lr")],
                         body: CoreExpr::MakeCon {
                             tag: 1,
-                            ctor_name: "Node".to_owned(),
+                            ctor_name: syms.intern("Node"),
                             fields: vec![
                                 CoreExpr::MakeCon {
                                     tag: 1,
-                                    ctor_name: "Node".to_owned(),
+                                    ctor_name: syms.intern("Node"),
                                     fields: vec![
-                                        CoreExpr::Var("ll".to_owned()),
+                                        CoreExpr::Var(syms.intern("ll")),
                                         CoreExpr::Prim {
                                             op: PrimOp::Add,
                                             args: vec![
-                                                CoreExpr::Var("lv".to_owned()),
+                                                CoreExpr::Var(syms.intern("lv")),
                                                 CoreExpr::IntLit(1),
                                             ],
                                         },
-                                        CoreExpr::Var("lr".to_owned()),
+                                        CoreExpr::Var(syms.intern("lr")),
                                     ],
                                 },
-                                CoreExpr::Var("v".to_owned()),
-                                CoreExpr::Var("r".to_owned()),
+                                CoreExpr::Var(syms.intern("v")),
+                                CoreExpr::Var(syms.intern("r")),
                             ],
                         },
                     }],
-                    default: Some(Box::new(CoreExpr::Var("t".to_owned()))),
+                    default: Some(Box::new(CoreExpr::Var(syms.intern("t")))),
                 },
             }],
-            default: Some(Box::new(CoreExpr::Var("t".to_owned()))),
+            default: Some(Box::new(CoreExpr::Var(syms.intern("t")))),
         },
     );
 
@@ -575,15 +590,15 @@ fn adr0146_i7_field_from_scrutinee_enables_reuse() {
         vec![ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::App {
-            func: "update_left".to_owned(),
-            args: vec![CoreExpr::Var("t".to_owned())],
+            func: syms.intern("update_left"),
+            args: vec![CoreExpr::Var(syms.intern("t"))],
             is_tail: false,
         },
     );
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![main_fn, update_left], ctors),
+        &core_prog(syms, vec![main_fn, update_left], ctors),
         true,
         &mut stats,
     )
@@ -634,6 +649,7 @@ fn adr0146_i7_field_from_scrutinee_enables_reuse() {
 
 #[test]
 fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let f = make_func(
         "main",
         true,
@@ -641,11 +657,11 @@ fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
         vec![ValType::Unknown],
         ValType::Scalar,
         CoreExpr::Let {
-            name: "forced_bang".to_owned(),
+            name: syms.intern("forced_bang"),
             purity: Purity::PartialPure,
-            value: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var("t".to_owned())))),
+            value: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t"))))),
             body: Box::new(CoreExpr::Let {
-                name: "pure_dead".to_owned(),
+                name: syms.intern("pure_dead"),
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::Prim {
                     op: PrimOp::Add,
@@ -655,7 +671,7 @@ fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
             }),
         },
     );
-    let prog = core_prog(vec![f], BTreeMap::new());
+    let prog = core_prog(syms, vec![f], BTreeMap::new());
     let (prog, _stats) = optimize_core_program(prog, true);
 
     let main_fn = &prog.funcs[0];
@@ -666,7 +682,7 @@ fn adr0146_i6_mcore_partial_pure_let_preserved_and_not_promoted() {
     );
     let has_forced_bang = matches!(
         &main_fn.body,
-        CoreExpr::Let { name, purity: Purity::PartialPure, .. } if name == "forced_bang"
+        CoreExpr::Let { name, purity: Purity::PartialPure, .. } if prog.resolve(*name) == "forced_bang"
     );
     assert!(
         has_forced_bang,
@@ -699,6 +715,7 @@ fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
     ctors.insert("None".to_owned(), ctor_info(2, vec![]));
     ctors.insert("Some".to_owned(), ctor_info(3, vec![ValType::HeapPtr]));
 
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let find_opt = make_func(
         "find_opt",
         true,
@@ -706,55 +723,55 @@ fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
         vec![ValType::Scalar, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("m".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("m"))),
             alts: vec![
                 CoreAlt {
                     tag: 0,
-                    ctor_name: "Empty".to_owned(),
+                    ctor_name: syms.intern("Empty"),
                     bindings: vec![],
                     body: CoreExpr::MakeCon {
                         tag: 2,
-                        ctor_name: "None".to_owned(),
+                        ctor_name: syms.intern("None"),
                         fields: vec![],
                     },
                 },
                 CoreAlt {
                     tag: 1,
-                    ctor_name: "Node".to_owned(),
+                    ctor_name: syms.intern("Node"),
                     bindings: vec![
-                        "l".to_owned(),
-                        "v".to_owned(),
-                        "d".to_owned(),
-                        "r".to_owned(),
-                        "h".to_owned(),
+                        syms.intern("l"),
+                        syms.intern("v"),
+                        syms.intern("d"),
+                        syms.intern("r"),
+                        syms.intern("h"),
                     ],
                     body: CoreExpr::If {
                         cond: Box::new(CoreExpr::Prim {
                             op: PrimOp::Eq,
                             args: vec![
-                                CoreExpr::Var("x".to_owned()),
-                                CoreExpr::Var("v".to_owned()),
+                                CoreExpr::Var(syms.intern("x")),
+                                CoreExpr::Var(syms.intern("v")),
                             ],
                         }),
                         then_br: Box::new(CoreExpr::MakeCon {
                             tag: 3,
-                            ctor_name: "Some".to_owned(),
-                            fields: vec![CoreExpr::Var("d".to_owned())],
+                            ctor_name: syms.intern("Some"),
+                            fields: vec![CoreExpr::Var(syms.intern("d"))],
                         }),
                         else_br: Box::new(CoreExpr::App {
-                            func: "find_opt".to_owned(),
+                            func: syms.intern("find_opt"),
                             args: vec![
-                                CoreExpr::Var("x".to_owned()),
+                                CoreExpr::Var(syms.intern("x")),
                                 CoreExpr::If {
                                     cond: Box::new(CoreExpr::Prim {
                                         op: PrimOp::Lt,
                                         args: vec![
-                                            CoreExpr::Var("x".to_owned()),
-                                            CoreExpr::Var("v".to_owned()),
+                                            CoreExpr::Var(syms.intern("x")),
+                                            CoreExpr::Var(syms.intern("v")),
                                         ],
                                     }),
-                                    then_br: Box::new(CoreExpr::Var("l".to_owned())),
-                                    else_br: Box::new(CoreExpr::Var("r".to_owned())),
+                                    then_br: Box::new(CoreExpr::Var(syms.intern("l"))),
+                                    else_br: Box::new(CoreExpr::Var(syms.intern("r"))),
                                 },
                             ],
                             is_tail: true,
@@ -767,7 +784,7 @@ fn adr0146_i4_drop_reuse_downgraded_when_not_consumed_on_all_paths() {
     );
 
     let mut stats = OptimizationStats::default();
-    let ssa = lower_to_ssa(&core_prog(vec![find_opt], ctors), true, &mut stats)
+    let ssa = lower_to_ssa(&core_prog(syms, vec![find_opt], ctors), true, &mut stats)
         .expect("lower_to_ssa find_opt");
     let fo = find_func(&ssa, "find_opt");
 
@@ -809,6 +826,7 @@ fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
         "Pair".to_owned(),
         ctor_info(1, vec![ValType::Scalar, ValType::Scalar]),
     );
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let swap_or_inc = make_func(
         "swap_or_inc",
         true,
@@ -816,27 +834,30 @@ fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
         vec![ValType::Scalar, ValType::HeapPtr],
         ValType::HeapPtr,
         CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
             alts: vec![CoreAlt {
                 tag: 1,
-                ctor_name: "Pair".to_owned(),
-                bindings: vec!["a".to_owned(), "b".to_owned()],
+                ctor_name: syms.intern("Pair"),
+                bindings: vec![syms.intern("a"), syms.intern("b")],
                 body: CoreExpr::If {
-                    cond: Box::new(CoreExpr::Var("flag".to_owned())),
+                    cond: Box::new(CoreExpr::Var(syms.intern("flag"))),
                     then_br: Box::new(CoreExpr::MakeCon {
                         tag: 1,
-                        ctor_name: "Pair".to_owned(),
-                        fields: vec![CoreExpr::Var("b".to_owned()), CoreExpr::Var("a".to_owned())],
+                        ctor_name: syms.intern("Pair"),
+                        fields: vec![
+                            CoreExpr::Var(syms.intern("b")),
+                            CoreExpr::Var(syms.intern("a")),
+                        ],
                     }),
                     else_br: Box::new(CoreExpr::MakeCon {
                         tag: 1,
-                        ctor_name: "Pair".to_owned(),
+                        ctor_name: syms.intern("Pair"),
                         fields: vec![
                             CoreExpr::Prim {
                                 op: PrimOp::Add,
-                                args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::IntLit(1)],
+                                args: vec![CoreExpr::Var(syms.intern("a")), CoreExpr::IntLit(1)],
                             },
-                            CoreExpr::Var("b".to_owned()),
+                            CoreExpr::Var(syms.intern("b")),
                         ],
                     }),
                 },
@@ -846,7 +867,7 @@ fn adr0146_i4_drop_reuse_kept_when_consumed_on_all_paths() {
     );
 
     let mut stats = OptimizationStats::default();
-    let ssa = lower_to_ssa(&core_prog(vec![swap_or_inc], ctors), true, &mut stats)
+    let ssa = lower_to_ssa(&core_prog(syms, vec![swap_or_inc], ctors), true, &mut stats)
         .expect("lower_to_ssa swap_or_inc");
     let f = find_func(&ssa, "swap_or_inc");
     assert_eq!(

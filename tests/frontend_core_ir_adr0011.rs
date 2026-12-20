@@ -286,8 +286,8 @@ fn adr0011_i2_mcore_ir_v1_compiles_to_all_targets_and_cli() {
     assert_eq!(roundtrip, module);
 
     let lowered = lower_frontend_core(&module).expect("lower_frontend_core");
-    assert!(lowered.ctors.contains_key("Pair"));
-    assert!(lowered.ctors.contains_key("Cons"));
+    assert!(lowered.ctor_by_name("Pair").is_some());
+    assert!(lowered.ctor_by_name("Cons").is_some());
 
     for target in TargetTriple::all() {
         let opts = CompileOptions {

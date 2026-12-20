@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
-    let mut labels = BTreeSet::new();
+    let mut labels: BTreeSet<SymId> = BTreeSet::new();
     let mut needs_get = false;
     let mut needs_set = false;
     for func in &program.funcs {
@@ -11,11 +11,17 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
         return;
     }
 
-    let label_ids: BTreeMap<String, i64> = labels
-        .into_iter()
-        .enumerate()
-        .map(|(idx, lbl)| (lbl, idx as i64))
-        .collect();
+    let mut sorted_labels: Vec<SymId> = labels.into_iter().collect();
+    sorted_labels.sort_by(|&a, &b| program.syms.resolve(a).cmp(program.syms.resolve(b)));
+    let mut label_ids: SymIdMap<i64> = SymIdMap::new();
+    for (idx, lbl) in sorted_labels.into_iter().enumerate() {
+        label_ids.insert(lbl, idx as i64);
+    }
+
+    let syms = &mut program.syms;
+    let wild_sym = syms.intern("_");
+    let rec_get_sym = syms.intern("__mimoid_record_get");
+    let rec_set_sym = syms.intern("__mimoid_record_set");
 
     for func in &mut program.funcs {
         func.body = rewrite_bottom_up(
@@ -24,42 +30,42 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                 CoreExpr::RecordMake { fields } => {
                     let mut dedup: BTreeMap<i64, CoreExpr> = BTreeMap::new();
                     for (lbl, val) in fields {
-                        let lid = label_ids[&lbl];
+                        let lid = label_ids[lbl];
                         dedup.insert(lid, val);
                     }
                     let id = *fresh;
                     *fresh += 1;
                     let n = dedup.len();
-                    let arr_name = format!("__rec_arr_{id}");
+                    let arr_name = syms.intern_owned(format!("__rec_arr_{id}"));
                     let mut bound_vals = Vec::with_capacity(n);
                     for (slot, (lid, val)) in dedup.into_iter().enumerate() {
-                        let vname = format!("__rec_v_{id}_{slot}");
+                        let vname = syms.intern_owned(format!("__rec_v_{id}_{slot}"));
                         bound_vals.push((lid, vname, val));
                     }
 
-                    let mut body = CoreExpr::Var(arr_name.clone());
+                    let mut body = CoreExpr::Var(arr_name);
                     for (slot, (lid, vname, _)) in bound_vals.iter().enumerate().rev() {
                         let val_idx = (slot * 2 + 1) as i64;
                         let key_idx = (slot * 2) as i64;
                         body = CoreExpr::Let {
-                            name: "_".to_owned(),
+                            name: wild_sym,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::ArraySet,
                                 args: vec![
-                                    CoreExpr::Var(arr_name.clone()),
+                                    CoreExpr::Var(arr_name),
                                     CoreExpr::IntLit(val_idx),
-                                    CoreExpr::Var(vname.clone()),
+                                    CoreExpr::Var(*vname),
                                 ],
                             }),
                             body: Box::new(body),
                             purity: Purity::MutOrHostEffect,
                         };
                         body = CoreExpr::Let {
-                            name: "_".to_owned(),
+                            name: wild_sym,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::ArraySet,
                                 args: vec![
-                                    CoreExpr::Var(arr_name.clone()),
+                                    CoreExpr::Var(arr_name),
                                     CoreExpr::IntLit(key_idx),
                                     CoreExpr::IntLit(*lid),
                                 ],
@@ -89,9 +95,9 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                     body
                 }
                 CoreExpr::RecordGet { record, label } => {
-                    let lid = label_ids[&label];
+                    let lid = label_ids[label];
                     CoreExpr::App {
-                        func: "__mimoid_record_get".to_owned(),
+                        func: rec_get_sym,
                         args: vec![*record, CoreExpr::IntLit(lid)],
                         is_tail: false,
                     }
@@ -101,9 +107,9 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
                     label,
                     value,
                 } => {
-                    let lid = label_ids[&label];
+                    let lid = label_ids[label];
                     CoreExpr::App {
-                        func: "__mimoid_record_set".to_owned(),
+                        func: rec_set_sym,
                         args: vec![*record, CoreExpr::IntLit(lid), *value],
                         is_tail: false,
                     }
@@ -116,21 +122,22 @@ pub(super) fn lower_records(program: &mut CoreProgram, fresh: &mut usize) {
     if needs_get || needs_set {
         let mut helpers = Vec::new();
         if needs_get {
-            helpers.push(make_record_bsearch_fn());
-            helpers.push(make_record_get_fn());
+            helpers.push(make_record_bsearch_fn(syms));
+            helpers.push(make_record_get_fn(syms));
         }
         if needs_set {
-            helpers.push(make_record_lower_bound_fn());
-            helpers.push(make_record_copy_fn());
-            helpers.push(make_record_set_fn());
+            helpers.push(make_record_lower_bound_fn(syms));
+            helpers.push(make_record_copy_fn(syms));
+            helpers.push(make_record_set_fn(syms));
         }
         program.funcs.extend(helpers);
+        program.rebuild_func_index();
     }
 }
 
 pub(super) fn collect_record_labels(
     root: &CoreExpr,
-    labels: &mut BTreeSet<String>,
+    labels: &mut BTreeSet<SymId>,
     needs_get: &mut bool,
     needs_set: &mut bool,
 ) {
@@ -139,13 +146,13 @@ pub(super) fn collect_record_labels(
         match expr {
             CoreExpr::RecordMake { fields } => {
                 for (l, v) in fields {
-                    labels.insert(l.clone());
+                    labels.insert(*l);
                     stack.push(v);
                 }
             }
             CoreExpr::RecordGet { record, label } => {
                 *needs_get = true;
-                labels.insert(label.clone());
+                labels.insert(*label);
                 stack.push(record);
             }
             CoreExpr::RecordSet {
@@ -154,7 +161,7 @@ pub(super) fn collect_record_labels(
                 value,
             } => {
                 *needs_set = true;
-                labels.insert(label.clone());
+                labels.insert(*label);
                 stack.push(value);
                 stack.push(record);
             }
@@ -282,18 +289,21 @@ pub(super) fn make_record_helper(
     }
 }
 
-pub(super) fn make_record_get_fn() -> CoreFunc {
+pub(super) fn make_record_get_fn(syms: &mut SymTable) -> CoreFunc {
+    let bsearch = syms.intern("__mimoid_record_bsearch");
+    let rec = syms.intern("rec");
+    let label_id = syms.intern("label_id");
     let body = CoreExpr::App {
-        func: "__mimoid_record_bsearch".to_owned(),
+        func: bsearch,
         args: vec![
-            CoreExpr::Var("rec".to_owned()),
-            CoreExpr::Var("label_id".to_owned()),
+            CoreExpr::Var(rec),
+            CoreExpr::Var(label_id),
             CoreExpr::IntLit(0),
             prim2(
                 PrimOp::AShr,
                 CoreExpr::Prim {
                     op: PrimOp::ArrayLen,
-                    args: vec![CoreExpr::Var("rec".to_owned())],
+                    args: vec![CoreExpr::Var(rec)],
                 },
                 CoreExpr::IntLit(1),
             ),
@@ -309,92 +319,71 @@ pub(super) fn make_record_get_fn() -> CoreFunc {
     )
 }
 
-pub(super) fn make_record_bsearch_fn() -> CoreFunc {
+pub(super) fn make_record_bsearch_fn(syms: &mut SymTable) -> CoreFunc {
+    let bsearch = syms.intern("__mimoid_record_bsearch");
+    let rec = syms.intern("rec");
+    let label_id = syms.intern("label_id");
+    let lo = syms.intern("lo");
+    let hi = syms.intern("hi");
+    let mid = syms.intern("mid");
+    let k = syms.intern("k");
     let mid_expr = prim2(
         PrimOp::AShr,
-        prim2(
-            PrimOp::Add,
-            CoreExpr::Var("lo".to_owned()),
-            CoreExpr::Var("hi".to_owned()),
-        ),
+        prim2(PrimOp::Add, CoreExpr::Var(lo), CoreExpr::Var(hi)),
         CoreExpr::IntLit(1),
     );
     let k_expr = prim2(
         PrimOp::ArrayGet,
-        CoreExpr::Var("rec".to_owned()),
-        prim2(
-            PrimOp::Mul,
-            CoreExpr::Var("mid".to_owned()),
-            CoreExpr::IntLit(2),
-        ),
+        CoreExpr::Var(rec),
+        prim2(PrimOp::Mul, CoreExpr::Var(mid), CoreExpr::IntLit(2)),
     );
     let found_val = prim2(
         PrimOp::ArrayGet,
-        CoreExpr::Var("rec".to_owned()),
+        CoreExpr::Var(rec),
         prim2(
             PrimOp::Add,
-            prim2(
-                PrimOp::Mul,
-                CoreExpr::Var("mid".to_owned()),
-                CoreExpr::IntLit(2),
-            ),
+            prim2(PrimOp::Mul, CoreExpr::Var(mid), CoreExpr::IntLit(2)),
             CoreExpr::IntLit(1),
         ),
     );
     let search_branch = CoreExpr::If {
-        cond: Box::new(prim2(
-            PrimOp::Eq,
-            CoreExpr::Var("k".to_owned()),
-            CoreExpr::Var("label_id".to_owned()),
-        )),
+        cond: Box::new(prim2(PrimOp::Eq, CoreExpr::Var(k), CoreExpr::Var(label_id))),
         then_br: Box::new(found_val),
         else_br: Box::new(CoreExpr::If {
-            cond: Box::new(prim2(
-                PrimOp::Lt,
-                CoreExpr::Var("k".to_owned()),
-                CoreExpr::Var("label_id".to_owned()),
-            )),
+            cond: Box::new(prim2(PrimOp::Lt, CoreExpr::Var(k), CoreExpr::Var(label_id))),
             then_br: Box::new(CoreExpr::App {
-                func: "__mimoid_record_bsearch".to_owned(),
+                func: bsearch,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
-                    CoreExpr::Var("label_id".to_owned()),
-                    prim2(
-                        PrimOp::Add,
-                        CoreExpr::Var("mid".to_owned()),
-                        CoreExpr::IntLit(1),
-                    ),
-                    CoreExpr::Var("hi".to_owned()),
+                    CoreExpr::Var(rec),
+                    CoreExpr::Var(label_id),
+                    prim2(PrimOp::Add, CoreExpr::Var(mid), CoreExpr::IntLit(1)),
+                    CoreExpr::Var(hi),
                 ],
                 is_tail: true,
             }),
             else_br: Box::new(CoreExpr::App {
-                func: "__mimoid_record_bsearch".to_owned(),
+                func: bsearch,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
-                    CoreExpr::Var("label_id".to_owned()),
-                    CoreExpr::Var("lo".to_owned()),
-                    CoreExpr::Var("mid".to_owned()),
+                    CoreExpr::Var(rec),
+                    CoreExpr::Var(label_id),
+                    CoreExpr::Var(lo),
+                    CoreExpr::Var(mid),
                 ],
                 is_tail: true,
             }),
         }),
     };
     let body = CoreExpr::If {
-        cond: Box::new(prim2(
-            PrimOp::Ge,
-            CoreExpr::Var("lo".to_owned()),
-            CoreExpr::Var("hi".to_owned()),
-        )),
+        cond: Box::new(prim2(PrimOp::Ge, CoreExpr::Var(lo), CoreExpr::Var(hi))),
         then_br: Box::new(CoreExpr::Throw(Box::new(CoreExpr::StrLit(
             "missing record field".to_owned(),
         )))),
         else_br: Box::new(CoreExpr::Let {
-            name: "mid".to_owned(),
+            name: mid,
             value: Box::new(mid_expr),
             purity: Purity::TotalPure,
             body: Box::new(CoreExpr::Let {
-                name: "k".to_owned(),
+                name: k,
                 value: Box::new(k_expr),
                 purity: Purity::TotalPure,
                 body: Box::new(search_branch),
@@ -415,67 +404,54 @@ pub(super) fn make_record_bsearch_fn() -> CoreFunc {
     )
 }
 
-pub(super) fn make_record_lower_bound_fn() -> CoreFunc {
+pub(super) fn make_record_lower_bound_fn(syms: &mut SymTable) -> CoreFunc {
+    let lower_bound = syms.intern("__mimoid_record_lower_bound");
+    let rec = syms.intern("rec");
+    let label_id = syms.intern("label_id");
+    let lo = syms.intern("lo");
+    let hi = syms.intern("hi");
+    let mid = syms.intern("mid");
+    let k = syms.intern("k");
     let mid_expr = prim2(
         PrimOp::AShr,
-        prim2(
-            PrimOp::Add,
-            CoreExpr::Var("lo".to_owned()),
-            CoreExpr::Var("hi".to_owned()),
-        ),
+        prim2(PrimOp::Add, CoreExpr::Var(lo), CoreExpr::Var(hi)),
         CoreExpr::IntLit(1),
     );
     let k_expr = prim2(
         PrimOp::ArrayGet,
-        CoreExpr::Var("rec".to_owned()),
-        prim2(
-            PrimOp::Mul,
-            CoreExpr::Var("mid".to_owned()),
-            CoreExpr::IntLit(2),
-        ),
+        CoreExpr::Var(rec),
+        prim2(PrimOp::Mul, CoreExpr::Var(mid), CoreExpr::IntLit(2)),
     );
     let body = CoreExpr::If {
-        cond: Box::new(prim2(
-            PrimOp::Ge,
-            CoreExpr::Var("lo".to_owned()),
-            CoreExpr::Var("hi".to_owned()),
-        )),
-        then_br: Box::new(CoreExpr::Var("lo".to_owned())),
+        cond: Box::new(prim2(PrimOp::Ge, CoreExpr::Var(lo), CoreExpr::Var(hi))),
+        then_br: Box::new(CoreExpr::Var(lo)),
         else_br: Box::new(CoreExpr::Let {
-            name: "mid".to_owned(),
+            name: mid,
             value: Box::new(mid_expr),
             purity: Purity::TotalPure,
             body: Box::new(CoreExpr::Let {
-                name: "k".to_owned(),
+                name: k,
                 value: Box::new(k_expr),
                 purity: Purity::TotalPure,
                 body: Box::new(CoreExpr::If {
-                    cond: Box::new(prim2(
-                        PrimOp::Lt,
-                        CoreExpr::Var("k".to_owned()),
-                        CoreExpr::Var("label_id".to_owned()),
-                    )),
+                    cond: Box::new(prim2(PrimOp::Lt, CoreExpr::Var(k), CoreExpr::Var(label_id))),
                     then_br: Box::new(CoreExpr::App {
-                        func: "__mimoid_record_lower_bound".to_owned(),
+                        func: lower_bound,
                         args: vec![
-                            CoreExpr::Var("rec".to_owned()),
-                            CoreExpr::Var("label_id".to_owned()),
-                            prim2(
-                                PrimOp::Add,
-                                CoreExpr::Var("mid".to_owned()),
-                                CoreExpr::IntLit(1),
-                            ),
-                            CoreExpr::Var("hi".to_owned()),
+                            CoreExpr::Var(rec),
+                            CoreExpr::Var(label_id),
+                            prim2(PrimOp::Add, CoreExpr::Var(mid), CoreExpr::IntLit(1)),
+                            CoreExpr::Var(hi),
                         ],
                         is_tail: true,
                     }),
                     else_br: Box::new(CoreExpr::App {
-                        func: "__mimoid_record_lower_bound".to_owned(),
+                        func: lower_bound,
                         args: vec![
-                            CoreExpr::Var("rec".to_owned()),
-                            CoreExpr::Var("label_id".to_owned()),
-                            CoreExpr::Var("lo".to_owned()),
-                            CoreExpr::Var("mid".to_owned()),
+                            CoreExpr::Var(rec),
+                            CoreExpr::Var(label_id),
+                            CoreExpr::Var(lo),
+                            CoreExpr::Var(mid),
                         ],
                         is_tail: true,
                     }),
@@ -497,47 +473,34 @@ pub(super) fn make_record_lower_bound_fn() -> CoreFunc {
     )
 }
 
-pub(super) fn make_record_copy_fn() -> CoreFunc {
+pub(super) fn make_record_copy_fn(syms: &mut SymTable) -> CoreFunc {
+    let copy_fn = syms.intern("__mimoid_record_copy");
+    let src = syms.intern("src");
+    let src_off = syms.intern("src_off");
+    let dst = syms.intern("dst");
+    let dst_off = syms.intern("dst_off");
+    let count = syms.intern("count");
+    let wild = syms.intern("_");
     let body = CoreExpr::If {
-        cond: Box::new(prim2(
-            PrimOp::Le,
-            CoreExpr::Var("count".to_owned()),
-            CoreExpr::IntLit(0),
-        )),
+        cond: Box::new(prim2(PrimOp::Le, CoreExpr::Var(count), CoreExpr::IntLit(0))),
         then_br: Box::new(CoreExpr::UnitLit),
         else_br: Box::new(CoreExpr::Let {
-            name: "_".to_owned(),
+            name: wild,
             value: Box::new(prim3(
                 PrimOp::ArraySet,
-                CoreExpr::Var("dst".to_owned()),
-                CoreExpr::Var("dst_off".to_owned()),
-                prim2(
-                    PrimOp::ArrayGet,
-                    CoreExpr::Var("src".to_owned()),
-                    CoreExpr::Var("src_off".to_owned()),
-                ),
+                CoreExpr::Var(dst),
+                CoreExpr::Var(dst_off),
+                prim2(PrimOp::ArrayGet, CoreExpr::Var(src), CoreExpr::Var(src_off)),
             )),
             purity: Purity::MutOrHostEffect,
             body: Box::new(CoreExpr::App {
-                func: "__mimoid_record_copy".to_owned(),
+                func: copy_fn,
                 args: vec![
-                    CoreExpr::Var("src".to_owned()),
-                    prim2(
-                        PrimOp::Add,
-                        CoreExpr::Var("src_off".to_owned()),
-                        CoreExpr::IntLit(1),
-                    ),
-                    CoreExpr::Var("dst".to_owned()),
-                    prim2(
-                        PrimOp::Add,
-                        CoreExpr::Var("dst_off".to_owned()),
-                        CoreExpr::IntLit(1),
-                    ),
-                    prim2(
-                        PrimOp::Sub,
-                        CoreExpr::Var("count".to_owned()),
-                        CoreExpr::IntLit(1),
-                    ),
+                    CoreExpr::Var(src),
+                    prim2(PrimOp::Add, CoreExpr::Var(src_off), CoreExpr::IntLit(1)),
+                    CoreExpr::Var(dst),
+                    prim2(PrimOp::Add, CoreExpr::Var(dst_off), CoreExpr::IntLit(1)),
+                    prim2(PrimOp::Sub, CoreExpr::Var(count), CoreExpr::IntLit(1)),
                 ],
                 is_tail: true,
             }),
@@ -558,39 +521,37 @@ pub(super) fn make_record_copy_fn() -> CoreFunc {
     )
 }
 
-pub(super) fn make_record_set_fn() -> CoreFunc {
-    let pos2 = prim2(
-        PrimOp::Mul,
-        CoreExpr::Var("pos".to_owned()),
-        CoreExpr::IntLit(2),
-    );
-    let n2 = prim2(
-        PrimOp::Mul,
-        CoreExpr::Var("n".to_owned()),
-        CoreExpr::IntLit(2),
-    );
+pub(super) fn make_record_set_fn(syms: &mut SymTable) -> CoreFunc {
+    let copy_fn = syms.intern("__mimoid_record_copy");
+    let lower_bound = syms.intern("__mimoid_record_lower_bound");
+    let rec = syms.intern("rec");
+    let label_id = syms.intern("label_id");
+    let val = syms.intern("val");
+    let n = syms.intern("n");
+    let pos = syms.intern("pos");
+    let dst = syms.intern("dst");
+    let wild = syms.intern("_");
+
+    let pos2 = prim2(PrimOp::Mul, CoreExpr::Var(pos), CoreExpr::IntLit(2));
+    let n2 = prim2(PrimOp::Mul, CoreExpr::Var(n), CoreExpr::IntLit(2));
     let n1_2 = prim2(
         PrimOp::Mul,
-        prim2(
-            PrimOp::Add,
-            CoreExpr::Var("n".to_owned()),
-            CoreExpr::IntLit(1),
-        ),
+        prim2(PrimOp::Add, CoreExpr::Var(n), CoreExpr::IntLit(1)),
         CoreExpr::IntLit(2),
     );
 
     let update_branch = CoreExpr::Let {
-        name: "dst".to_owned(),
+        name: dst,
         value: Box::new(prim2(PrimOp::ArrayNew, n2.clone(), CoreExpr::UnitLit)),
         purity: Purity::MutOrHostEffect,
         body: Box::new(CoreExpr::Let {
-            name: "_".to_owned(),
+            name: wild,
             value: Box::new(CoreExpr::App {
-                func: "__mimoid_record_copy".to_owned(),
+                func: copy_fn,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var(rec),
                     CoreExpr::IntLit(0),
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     CoreExpr::IntLit(0),
                     n2.clone(),
                 ],
@@ -598,31 +559,31 @@ pub(super) fn make_record_set_fn() -> CoreFunc {
             }),
             purity: Purity::MutOrHostEffect,
             body: Box::new(CoreExpr::Let {
-                name: "_".to_owned(),
+                name: wild,
                 value: Box::new(prim3(
                     PrimOp::ArraySet,
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     prim2(PrimOp::Add, pos2.clone(), CoreExpr::IntLit(1)),
-                    CoreExpr::Var("val".to_owned()),
+                    CoreExpr::Var(val),
                 )),
                 purity: Purity::MutOrHostEffect,
-                body: Box::new(CoreExpr::Var("dst".to_owned())),
+                body: Box::new(CoreExpr::Var(dst)),
             }),
         }),
     };
 
     let insert_mid_branch = CoreExpr::Let {
-        name: "dst".to_owned(),
+        name: dst,
         value: Box::new(prim2(PrimOp::ArrayNew, n1_2.clone(), CoreExpr::UnitLit)),
         purity: Purity::MutOrHostEffect,
         body: Box::new(CoreExpr::Let {
-            name: "_".to_owned(),
+            name: wild,
             value: Box::new(CoreExpr::App {
-                func: "__mimoid_record_copy".to_owned(),
+                func: copy_fn,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var(rec),
                     CoreExpr::IntLit(0),
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     CoreExpr::IntLit(0),
                     pos2.clone(),
                 ],
@@ -630,54 +591,46 @@ pub(super) fn make_record_set_fn() -> CoreFunc {
             }),
             purity: Purity::MutOrHostEffect,
             body: Box::new(CoreExpr::Let {
-                name: "_".to_owned(),
+                name: wild,
                 value: Box::new(prim3(
                     PrimOp::ArraySet,
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     pos2.clone(),
-                    CoreExpr::Var("label_id".to_owned()),
+                    CoreExpr::Var(label_id),
                 )),
                 purity: Purity::MutOrHostEffect,
                 body: Box::new(CoreExpr::Let {
-                    name: "_".to_owned(),
+                    name: wild,
                     value: Box::new(prim3(
                         PrimOp::ArraySet,
-                        CoreExpr::Var("dst".to_owned()),
+                        CoreExpr::Var(dst),
                         prim2(PrimOp::Add, pos2.clone(), CoreExpr::IntLit(1)),
-                        CoreExpr::Var("val".to_owned()),
+                        CoreExpr::Var(val),
                     )),
                     purity: Purity::MutOrHostEffect,
                     body: Box::new(CoreExpr::Let {
-                        name: "_".to_owned(),
+                        name: wild,
                         value: Box::new(CoreExpr::App {
-                            func: "__mimoid_record_copy".to_owned(),
+                            func: copy_fn,
                             args: vec![
-                                CoreExpr::Var("rec".to_owned()),
+                                CoreExpr::Var(rec),
                                 pos2.clone(),
-                                CoreExpr::Var("dst".to_owned()),
+                                CoreExpr::Var(dst),
                                 prim2(
                                     PrimOp::Mul,
-                                    prim2(
-                                        PrimOp::Add,
-                                        CoreExpr::Var("pos".to_owned()),
-                                        CoreExpr::IntLit(1),
-                                    ),
+                                    prim2(PrimOp::Add, CoreExpr::Var(pos), CoreExpr::IntLit(1)),
                                     CoreExpr::IntLit(2),
                                 ),
                                 prim2(
                                     PrimOp::Mul,
-                                    prim2(
-                                        PrimOp::Sub,
-                                        CoreExpr::Var("n".to_owned()),
-                                        CoreExpr::Var("pos".to_owned()),
-                                    ),
+                                    prim2(PrimOp::Sub, CoreExpr::Var(n), CoreExpr::Var(pos)),
                                     CoreExpr::IntLit(2),
                                 ),
                             ],
                             is_tail: false,
                         }),
                         purity: Purity::MutOrHostEffect,
-                        body: Box::new(CoreExpr::Var("dst".to_owned())),
+                        body: Box::new(CoreExpr::Var(dst)),
                     }),
                 }),
             }),
@@ -685,17 +638,17 @@ pub(super) fn make_record_set_fn() -> CoreFunc {
     };
 
     let insert_end_branch = CoreExpr::Let {
-        name: "dst".to_owned(),
+        name: dst,
         value: Box::new(prim2(PrimOp::ArrayNew, n1_2, CoreExpr::UnitLit)),
         purity: Purity::MutOrHostEffect,
         body: Box::new(CoreExpr::Let {
-            name: "_".to_owned(),
+            name: wild,
             value: Box::new(CoreExpr::App {
-                func: "__mimoid_record_copy".to_owned(),
+                func: copy_fn,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
+                    CoreExpr::Var(rec),
                     CoreExpr::IntLit(0),
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     CoreExpr::IntLit(0),
                     n2.clone(),
                 ],
@@ -703,64 +656,60 @@ pub(super) fn make_record_set_fn() -> CoreFunc {
             }),
             purity: Purity::MutOrHostEffect,
             body: Box::new(CoreExpr::Let {
-                name: "_".to_owned(),
+                name: wild,
                 value: Box::new(prim3(
                     PrimOp::ArraySet,
-                    CoreExpr::Var("dst".to_owned()),
+                    CoreExpr::Var(dst),
                     n2.clone(),
-                    CoreExpr::Var("label_id".to_owned()),
+                    CoreExpr::Var(label_id),
                 )),
                 purity: Purity::MutOrHostEffect,
                 body: Box::new(CoreExpr::Let {
-                    name: "_".to_owned(),
+                    name: wild,
                     value: Box::new(prim3(
                         PrimOp::ArraySet,
-                        CoreExpr::Var("dst".to_owned()),
+                        CoreExpr::Var(dst),
                         prim2(PrimOp::Add, n2, CoreExpr::IntLit(1)),
-                        CoreExpr::Var("val".to_owned()),
+                        CoreExpr::Var(val),
                     )),
                     purity: Purity::MutOrHostEffect,
-                    body: Box::new(CoreExpr::Var("dst".to_owned())),
+                    body: Box::new(CoreExpr::Var(dst)),
                 }),
             }),
         }),
     };
 
     let body = CoreExpr::Let {
-        name: "n".to_owned(),
+        name: n,
         value: Box::new(prim2(
             PrimOp::AShr,
             CoreExpr::Prim {
                 op: PrimOp::ArrayLen,
-                args: vec![CoreExpr::Var("rec".to_owned())],
+                args: vec![CoreExpr::Var(rec)],
             },
             CoreExpr::IntLit(1),
         )),
         purity: Purity::TotalPure,
         body: Box::new(CoreExpr::Let {
-            name: "pos".to_owned(),
+            name: pos,
             value: Box::new(CoreExpr::App {
-                func: "__mimoid_record_lower_bound".to_owned(),
+                func: lower_bound,
                 args: vec![
-                    CoreExpr::Var("rec".to_owned()),
-                    CoreExpr::Var("label_id".to_owned()),
+                    CoreExpr::Var(rec),
+                    CoreExpr::Var(label_id),
                     CoreExpr::IntLit(0),
-                    CoreExpr::Var("n".to_owned()),
+                    CoreExpr::Var(n),
                 ],
                 is_tail: false,
             }),
             purity: Purity::TotalPure,
             body: Box::new(CoreExpr::If {
-                cond: Box::new(prim2(
-                    PrimOp::Lt,
-                    CoreExpr::Var("pos".to_owned()),
-                    CoreExpr::Var("n".to_owned()),
-                )),
+                cond: Box::new(prim2(PrimOp::Lt, CoreExpr::Var(pos), CoreExpr::Var(n))),
                 then_br: Box::new(CoreExpr::If {
                     cond: Box::new(prim2(
                         PrimOp::Eq,
-                        prim2(PrimOp::ArrayGet, CoreExpr::Var("rec".to_owned()), pos2),
-                        CoreExpr::Var("label_id".to_owned()),
+                        prim2(PrimOp::ArrayGet, CoreExpr::Var(rec), pos2),
+                        CoreExpr::Var(label_id),
                     )),
                     then_br: Box::new(update_branch),
                     else_br: Box::new(insert_mid_branch),

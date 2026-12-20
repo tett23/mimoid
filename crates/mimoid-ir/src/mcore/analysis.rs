@@ -1,29 +1,32 @@
 use super::*;
 
 pub(super) fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut OptimizationStats) {
-    let instance_methods: BTreeMap<String, String> = program
-        .funcs
-        .iter()
-        .filter_map(|f| {
-            let parts: Vec<&str> = f.name.split('$').collect();
-            if parts.len() == 3 {
-                Some((parts[2].to_owned(), f.name.clone()))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let mut instance_methods: BTreeMap<SymId, SymId> = BTreeMap::new();
+    for f in &program.funcs {
+        let parts: Vec<&str> = f.name.split('$').collect();
+        if parts.len() == 3 {
+            let method_id = program.syms.intern(parts[2]);
+            let target_id = program.syms.intern(&f.name);
+            instance_methods.insert(method_id, target_id);
+        }
+    }
 
     if instance_methods.is_empty() {
         return;
     }
 
-    let constrained_names: BTreeSet<String> = program
-        .funcs
-        .iter()
-        .filter(|f| !f.constraints.is_empty())
-        .map(|f| f.name.clone())
-        .collect();
+    let mut constrained_names: BTreeSet<String> = BTreeSet::new();
+    let mut constrained_spec_map: BTreeMap<SymId, SymId> = BTreeMap::new();
+    for f in &program.funcs {
+        if !f.constraints.is_empty() {
+            let cname = f.name.clone();
+            let cid = program.syms.intern(&cname);
+            let spec_name = format!("{cname}__spec_Int");
+            let spec_id = program.syms.intern(&spec_name);
+            constrained_names.insert(cname);
+            constrained_spec_map.insert(cid, spec_id);
+        }
+    }
 
     let mut new_specs = Vec::new();
     for cname in &constrained_names {
@@ -39,10 +42,10 @@ pub(super) fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut Opti
 
     for func in &mut program.funcs {
         let body = std::mem::replace(&mut func.body, CoreExpr::UnitLit);
-        let body = if constrained_names.is_empty() {
+        let body = if constrained_spec_map.is_empty() {
             body
         } else {
-            rewrite_constrained_calls(body, &constrained_names)
+            rewrite_constrained_calls(body, &constrained_spec_map)
         };
         func.body = rewrite_method_calls(body, &instance_methods);
     }
@@ -51,16 +54,17 @@ pub(super) fn specialize_typeclasses(program: &mut CoreProgram, stats: &mut Opti
         .funcs
         .retain(|f| !constrained_names.contains(&f.name));
     program.funcs.extend(new_specs);
+    program.rebuild_func_index();
 }
 
-pub(super) fn rewrite_method_calls(expr: CoreExpr, methods: &BTreeMap<String, String>) -> CoreExpr {
+pub(super) fn rewrite_method_calls(expr: CoreExpr, methods: &BTreeMap<SymId, SymId>) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::App {
             func,
             args,
             is_tail,
         } => {
-            let target = methods.get(&func).cloned().unwrap_or(func);
+            let target = methods.get(&func).copied().unwrap_or(func);
             CoreExpr::App {
                 func: target,
                 args,
@@ -73,26 +77,36 @@ pub(super) fn rewrite_method_calls(expr: CoreExpr, methods: &BTreeMap<String, St
 
 pub(super) fn rewrite_constrained_calls(
     expr: CoreExpr,
-    constrained: &BTreeSet<String>,
+    constrained: &BTreeMap<SymId, SymId>,
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::App {
             func,
             args,
             is_tail,
-        } if constrained.contains(&func) => CoreExpr::App {
-            func: format!("{func}__spec_Int"),
-            args,
-            is_tail,
-        },
+        } => {
+            if let Some(&spec_id) = constrained.get(&func) {
+                CoreExpr::App {
+                    func: spec_id,
+                    args,
+                    is_tail,
+                }
+            } else {
+                CoreExpr::App {
+                    func,
+                    args,
+                    is_tail,
+                }
+            }
+        }
         other => other,
     })
 }
 
-pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
+pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<SymId>) {
     match expr {
         CoreExpr::Var(v) => {
-            out.insert(v.clone());
+            out.insert(*v);
         }
         CoreExpr::Let {
             name, value, body, ..
@@ -242,23 +256,23 @@ pub fn collect_free_vars(expr: &CoreExpr, out: &mut BTreeSet<String>) {
 
 pub fn collect_free_vars_and_calls(
     expr: &CoreExpr,
-    fv: &mut BTreeSet<String>,
-    calls: &mut BTreeSet<String>,
+    fv: &mut BTreeSet<SymId>,
+    calls: &mut BTreeSet<SymId>,
 ) {
     collect_free_vars(expr, fv);
     collect_app_targets(expr, calls);
 }
 
-pub(super) fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>) {
+pub(super) fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<SymId>) {
     match expr {
         CoreExpr::App { func, args, .. } => {
-            calls.insert(func.clone());
+            calls.insert(*func);
             for a in args {
                 collect_app_targets(a, calls);
             }
         }
         CoreExpr::Closure { func, captures } => {
-            calls.insert(func.clone());
+            calls.insert(*func);
             for c in captures {
                 collect_app_targets(c, calls);
             }
@@ -370,6 +384,7 @@ pub(super) fn collect_app_targets(expr: &CoreExpr, calls: &mut BTreeSet<String>)
 
 pub(super) fn collect_app_target_ids(
     root: &CoreExpr,
+    syms: &SymTable,
     fn_syms: &RefSymTable<'_>,
     seen: &mut BitSet,
     out: &mut Vec<SymId>,
@@ -378,7 +393,7 @@ pub(super) fn collect_app_target_ids(
     while let Some(expr) = stack.pop() {
         match expr {
             CoreExpr::App { func, args, .. } => {
-                if let Some(id) = fn_syms.get(func)
+                if let Some(id) = fn_syms.get(syms.resolve(*func))
                     && seen.insert(id.as_usize())
                 {
                     out.push(id);
@@ -386,7 +401,7 @@ pub(super) fn collect_app_target_ids(
                 stack.extend(args);
             }
             CoreExpr::Closure { func, captures } => {
-                if let Some(id) = fn_syms.get(func)
+                if let Some(id) = fn_syms.get(syms.resolve(*func))
                     && seen.insert(id.as_usize())
                 {
                     out.push(id);
@@ -511,15 +526,15 @@ pub(super) fn is_recursive_in_graph_id(
     false
 }
 
-pub(super) fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
+pub(super) fn occurs_in_expr(target: SymId, expr: &CoreExpr) -> bool {
     match expr {
-        CoreExpr::Var(v) => v == target,
+        CoreExpr::Var(v) => *v == target,
         CoreExpr::Let {
             name, value, body, ..
         }
         | CoreExpr::LetThunk {
             name, value, body, ..
-        } => occurs_in_expr(target, value) || (name != target && occurs_in_expr(target, body)),
+        } => occurs_in_expr(target, value) || (*name != target && occurs_in_expr(target, body)),
         CoreExpr::LetRec { bindings, body } => {
             if bindings.iter().any(|b| b.name == target) {
                 return false;
@@ -563,7 +578,8 @@ pub(super) fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
             catch_var,
             handler,
         } => {
-            occurs_in_expr(target, body) || (catch_var != target && occurs_in_expr(target, handler))
+            occurs_in_expr(target, body)
+                || (*catch_var != target && occurs_in_expr(target, handler))
         }
         CoreExpr::Case {
             scrutinee,
@@ -571,9 +587,9 @@ pub(super) fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
             default,
         } => {
             occurs_in_expr(target, scrutinee)
-                || alts.iter().any(|alt| {
-                    !alt.bindings.iter().any(|b| b == target) && occurs_in_expr(target, &alt.body)
-                })
+                || alts
+                    .iter()
+                    .any(|alt| !alt.bindings.contains(&target) && occurs_in_expr(target, &alt.body))
                 || default
                     .as_deref()
                     .is_some_and(|d| occurs_in_expr(target, d))
@@ -581,7 +597,7 @@ pub(super) fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
         CoreExpr::Join {
             params, body, cont, ..
         } => {
-            (!params.iter().any(|p| p == target) && occurs_in_expr(target, body))
+            (!params.contains(&target) && occurs_in_expr(target, body))
                 || occurs_in_expr(target, cont)
         }
         CoreExpr::CallClosure { closure, args, .. } => {
@@ -593,12 +609,12 @@ pub(super) fn occurs_in_expr(target: &str, expr: &CoreExpr) -> bool {
             ret,
         } => {
             occurs_in_expr(target, body)
-                || handlers.iter().any(|h| {
-                    !h.params.iter().any(|p| p == target) && occurs_in_expr(target, &h.body)
-                })
+                || handlers
+                    .iter()
+                    .any(|h| !h.params.contains(&target) && occurs_in_expr(target, &h.body))
                 || ret
                     .as_ref()
-                    .is_some_and(|(v, b)| v != target && occurs_in_expr(target, b))
+                    .is_some_and(|(v, b)| *v != target && occurs_in_expr(target, b))
         }
         CoreExpr::IntLit(_)
         | CoreExpr::BoolLit(_)

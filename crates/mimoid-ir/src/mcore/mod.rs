@@ -16,7 +16,7 @@ pub(crate) use ir::expr_result_val_type;
 pub use ir::{
     ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
     CoreRecBinding, CycleMode, HandlerKind, InlineHint, LowerError, OptimizationStats, PrimOp,
-    Purity,
+    Purity, fmt_core_expr,
 };
 pub use prune::{collect_reachable_ctors, is_internal_ctor_name};
 pub use purity::{classify_handler_body, infer_expr_purity};
@@ -39,7 +39,7 @@ use thunk::*;
 
 use crate::builtins::{CtorInfo, ValType};
 use crate::profiler::{PassTimingUs, measure_slot_us};
-use crate::sym::{BitSet, RefSymTable, SymId, SymMap, SymTable};
+use crate::sym::{BitSet, RefSymTable, SymId, SymIdMap, SymMap, SymTable};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 
@@ -128,9 +128,11 @@ fn run_phase1_passes(
                 );
             }
             let strict_params = compute_strict_params(program);
+            let syms = &program.syms;
             for func in &mut program.funcs {
                 func.body = strictify_thunks_with_demand(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                    syms,
                     &strict_params,
                     stats,
                 );
@@ -139,10 +141,11 @@ fn run_phase1_passes(
     );
 
     let func_arities = collect_func_arities(program);
-    let mut erased_map: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    let mut erased_map: BTreeMap<SymId, BTreeSet<usize>> = BTreeMap::new();
+    let mut erased_by_name: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for func in &mut program.funcs {
-        let mut ctx = SimplifyCtx::new(fresh, stats);
-        let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
+        let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+        let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
         measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.simplify_core_us),
             || {
@@ -158,9 +161,11 @@ fn run_phase1_passes(
                 .as_deref_mut()
                 .map(|t| &mut t.erase_dependent_args_us),
             || {
-                erase_unused_dependent_params(func, stats);
+                erase_unused_dependent_params(func, ctx.vars, ctx.stats);
                 if !func.erased_params.is_empty() {
-                    erased_map.insert(func.name.clone(), func.erased_params.clone());
+                    let fid = ctx.vars.intern(&func.name);
+                    erased_map.insert(fid, func.erased_params.clone());
+                    erased_by_name.insert(func.name.clone(), func.erased_params.clone());
                 }
             },
         );
@@ -172,20 +177,22 @@ fn run_phase1_passes(
                 .as_deref_mut()
                 .map(|t| &mut t.erase_dependent_args_us),
             || {
-                let orig_sigs: BTreeMap<String, (Vec<String>, Vec<ValType>, ValType)> = program
-                    .funcs
-                    .iter()
-                    .filter(|f| erased_map.contains_key(&f.name))
-                    .map(|f| {
-                        (
-                            f.name.clone(),
+                let mut orig_sigs: BTreeMap<SymId, (Vec<String>, Vec<ValType>, ValType)> =
+                    BTreeMap::new();
+                for f in &program.funcs {
+                    if let Some(erased_id) = program.syms.get(&f.name)
+                        && erased_map.contains_key(&erased_id)
+                    {
+                        orig_sigs.insert(
+                            erased_id,
                             (f.params.clone(), f.param_types.clone(), f.ret_type),
-                        )
-                    })
-                    .collect();
+                        );
+                    }
+                }
                 let mut closure_wrappers: Vec<CoreFunc> = Vec::new();
+                let syms = &mut program.syms;
                 for func in &mut program.funcs {
-                    if let Some(erased) = erased_map.get(&func.name) {
+                    if let Some(erased) = erased_by_name.get(&func.name) {
                         let mut new_params = Vec::new();
                         let mut new_param_types = Vec::new();
                         let mut old_to_new: Vec<Option<usize>> =
@@ -212,6 +219,7 @@ fn run_phase1_passes(
                     }
                     func.body = strip_erased_call_args(
                         std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                        syms,
                         &erased_map,
                         &orig_sigs,
                         fresh,
@@ -219,6 +227,7 @@ fn run_phase1_passes(
                     );
                 }
                 program.funcs.extend(closure_wrappers);
+                program.rebuild_func_index();
             },
         );
     }
@@ -235,8 +244,8 @@ fn run_phase1_passes(
             let func_arities = collect_func_arities(program);
             let mut simplified = false;
             for func in &mut program.funcs {
-                let mut ctx = SimplifyCtx::new(fresh, stats);
-                let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
+                let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+                let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
                 func.body = simplify_core(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                     &mut scope,
@@ -264,14 +273,15 @@ fn run_phase1_passes(
         for func in &mut program.funcs {
             func.body = strictify_thunks_with_demand(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                &program.syms,
                 &strict_params,
                 stats,
             );
         }
         let func_arities = collect_func_arities(program);
         for func in &mut program.funcs {
-            let mut ctx = SimplifyCtx::new(fresh, stats);
-            let mut scope = SimplifyScope::new(&func.params, &func_arities, &mut ctx.vars);
+            let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+            let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
             func.body = simplify_core(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                 &mut scope,
@@ -344,19 +354,19 @@ mod tests {
                 }
             }
             for t in &all_local {
-                if let Some(tid) = fn_syms.get(t) {
+                if let Some(tid) = fn_syms.get(program.syms.resolve(*t)) {
                     env_closures[fid].insert(tid.as_usize());
                 }
             }
             for t in &escaping {
-                if let Some(tid) = fn_syms.get(t) {
+                if let Some(tid) = fn_syms.get(program.syms.resolve(*t)) {
                     flow_closures[fid].insert(tid.as_usize());
                     ret_closures[fid].insert(tid.as_usize());
                 }
             }
 
             let mut edges = Vec::new();
-            collect_call_edges_for_closures(&f.body, fn_syms, &mut edges);
+            collect_call_edges_for_closures(&f.body, &program.syms, fn_syms, &mut edges);
             fn_calls[fid] = edges;
         }
 
@@ -412,43 +422,74 @@ mod tests {
     #[test]
     fn adr0111_i1_worklist_matches_exhaustive_closure_targets() {
         // Case 1: Single function creating and invoking a local closure.
-        let single_fn_program = CoreProgram {
-            funcs: vec![
-                make_test_func("clo_leaf", vec!["x"], CoreExpr::Var("x".to_owned())),
+        let mut s = SymTable::new();
+        let (x, c, n, clo_leaf) = (
+            s.intern("x"),
+            s.intern("c"),
+            s.intern("n"),
+            s.intern("clo_leaf"),
+        );
+        let single_fn_program = CoreProgram::from_parts(
+            s,
+            vec![
+                make_test_func("clo_leaf", vec!["x"], CoreExpr::Var(x)),
                 make_test_func(
                     "single",
                     vec!["n"],
                     CoreExpr::Let {
-                        name: "c".to_owned(),
+                        name: c,
                         value: Box::new(CoreExpr::Closure {
-                            func: "clo_leaf".to_owned(),
-                            captures: vec![CoreExpr::Var("n".to_owned())],
+                            func: clo_leaf,
+                            captures: vec![CoreExpr::Var(n)],
                         }),
                         purity: Purity::TotalPure,
                         body: Box::new(CoreExpr::CallClosure {
-                            closure: Box::new(CoreExpr::Var("c".to_owned())),
+                            closure: Box::new(CoreExpr::Var(c)),
                             args: vec![CoreExpr::IntLit(1)],
                             is_tail: true,
                         }),
                     },
                 ),
             ],
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+            BTreeMap::new(),
+            Vec::new(),
+        );
 
         // Case 2: Mutual recursion A -> B -> C with direct closure args, opaque args,
         // higher-order closure returns, and delayed ret_dependents back-propagation.
-        let complex_program = CoreProgram {
-            funcs: vec![
-                // Closure targets returned or passed around.
-                make_test_func("k_inner", vec!["z"], CoreExpr::Var("z".to_owned())),
+        let mut s = SymTable::new();
+        let (z, x, p, u, arg, r, local_k, tmp) = (
+            s.intern("z"),
+            s.intern("x"),
+            s.intern("p"),
+            s.intern("u"),
+            s.intern("arg"),
+            s.intern("r"),
+            s.intern("local_k"),
+            s.intern("tmp"),
+        );
+        let (ret_factory, k_inner, k_outer, fn_a, fn_b, fn_c, k_leaf_arg, k_from_c) = (
+            s.intern("ret_factory"),
+            s.intern("k_inner"),
+            s.intern("k_outer"),
+            s.intern("fn_a"),
+            s.intern("fn_b"),
+            s.intern("fn_c"),
+            s.intern("k_leaf_arg"),
+            s.intern("k_from_c"),
+        );
+        let cb = s.intern("cb");
+        let v = s.intern("v");
+        let complex_program = CoreProgram::from_parts(
+            s,
+            vec![
+                make_test_func("k_inner", vec!["z"], CoreExpr::Var(z)),
                 make_test_func(
                     "k_outer",
                     vec!["x"],
                     CoreExpr::App {
-                        func: "ret_factory".to_owned(),
-                        args: vec![CoreExpr::Var("x".to_owned())],
+                        func: ret_factory,
+                        args: vec![CoreExpr::Var(x)],
                         is_tail: true,
                     },
                 ),
@@ -456,80 +497,76 @@ mod tests {
                     "ret_factory",
                     vec!["x"],
                     CoreExpr::Closure {
-                        func: "k_inner".to_owned(),
-                        captures: vec![CoreExpr::Var("x".to_owned())],
+                        func: k_inner,
+                        captures: vec![CoreExpr::Var(x)],
                     },
                 ),
-                // A calls B with a direct closure and an opaque arg; A also invokes local k_outer
-                // without escaping so k_outer's future ret_closures must propagate back via ret_dependents.
                 make_test_func(
                     "fn_a",
                     vec!["p"],
                     CoreExpr::Let {
-                        name: "local_k".to_owned(),
+                        name: local_k,
                         value: Box::new(CoreExpr::Closure {
-                            func: "k_outer".to_owned(),
+                            func: k_outer,
                             captures: vec![],
                         }),
                         purity: Purity::TotalPure,
                         body: Box::new(CoreExpr::Let {
-                            name: "tmp".to_owned(),
+                            name: tmp,
                             value: Box::new(CoreExpr::CallClosure {
-                                closure: Box::new(CoreExpr::Var("local_k".to_owned())),
-                                args: vec![CoreExpr::Var("p".to_owned())],
+                                closure: Box::new(CoreExpr::Var(local_k)),
+                                args: vec![CoreExpr::Var(p)],
                                 is_tail: false,
                             }),
                             purity: Purity::TotalPure,
                             body: Box::new(CoreExpr::App {
-                                func: "fn_b".to_owned(),
+                                func: fn_b,
                                 args: vec![
                                     CoreExpr::Closure {
-                                        func: "k_leaf_arg".to_owned(),
+                                        func: k_leaf_arg,
                                         captures: vec![],
                                     },
-                                    CoreExpr::Var("tmp".to_owned()),
+                                    CoreExpr::Var(tmp),
                                 ],
                                 is_tail: true,
                             }),
                         }),
                     },
                 ),
-                // Mutual recursion: fn_b -> fn_c -> fn_a, plus returning fn_c's return value.
                 make_test_func(
                     "fn_b",
                     vec!["cb", "arg"],
                     CoreExpr::If {
                         cond: Box::new(CoreExpr::BoolLit(true)),
                         then_br: Box::new(CoreExpr::App {
-                            func: "fn_c".to_owned(),
-                            args: vec![CoreExpr::Var("cb".to_owned())],
+                            func: fn_c,
+                            args: vec![CoreExpr::Var(cb)],
                             is_tail: false,
                         }),
-                        else_br: Box::new(CoreExpr::Var("arg".to_owned())),
+                        else_br: Box::new(CoreExpr::Var(arg)),
                     },
                 ),
                 make_test_func(
                     "fn_c",
                     vec!["x"],
                     CoreExpr::Let {
-                        name: "r".to_owned(),
+                        name: r,
                         value: Box::new(CoreExpr::App {
-                            func: "fn_a".to_owned(),
-                            args: vec![CoreExpr::Var("x".to_owned())],
+                            func: fn_a,
+                            args: vec![CoreExpr::Var(x)],
                             is_tail: false,
                         }),
                         purity: Purity::TotalPure,
                         body: Box::new(CoreExpr::If {
                             cond: Box::new(CoreExpr::BoolLit(false)),
-                            then_br: Box::new(CoreExpr::Var("r".to_owned())),
+                            then_br: Box::new(CoreExpr::Var(r)),
                             else_br: Box::new(CoreExpr::Closure {
-                                func: "k_from_c".to_owned(),
+                                func: k_from_c,
                                 captures: vec![],
                             }),
                         }),
                     },
                 ),
-                // Scalar body function: calls ret_factory, must receive env/flow but NOT propagate ret_closures.
                 make_test_func("scalar_caller", vec!["v"], CoreExpr::IntLit(42)),
                 make_test_func(
                     "scalar_with_call",
@@ -538,54 +575,63 @@ mod tests {
                         op: PrimOp::Add,
                         args: vec![
                             CoreExpr::App {
-                                func: "ret_factory".to_owned(),
-                                args: vec![CoreExpr::Var("v".to_owned())],
+                                func: ret_factory,
+                                args: vec![CoreExpr::Var(v)],
                                 is_tail: false,
                             },
                             CoreExpr::IntLit(1),
                         ],
                     },
                 ),
-                make_test_func("k_leaf_arg", vec!["u"], CoreExpr::Var("u".to_owned())),
-                make_test_func("k_from_c", vec!["u"], CoreExpr::Var("u".to_owned())),
+                make_test_func("k_leaf_arg", vec!["u"], CoreExpr::Var(u)),
+                make_test_func("k_from_c", vec!["u"], CoreExpr::Var(u)),
             ],
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+            BTreeMap::new(),
+            Vec::new(),
+        );
 
         // Case 3: Self-recursive function with opaque argument and closure return.
-        let self_rec_program = CoreProgram {
-            funcs: vec![
-                make_test_func("k_self", vec!["x"], CoreExpr::Var("x".to_owned())),
+        let mut s = SymTable::new();
+        let (x, n, f, k_self, rec_fn) = (
+            s.intern("x"),
+            s.intern("n"),
+            s.intern("f"),
+            s.intern("k_self"),
+            s.intern("rec_fn"),
+        );
+        let self_rec_program = CoreProgram::from_parts(
+            s,
+            vec![
+                make_test_func("k_self", vec!["x"], CoreExpr::Var(x)),
                 make_test_func(
                     "rec_fn",
                     vec!["n", "f"],
                     CoreExpr::If {
                         cond: Box::new(CoreExpr::Prim {
                             op: PrimOp::Eq,
-                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                            args: vec![CoreExpr::Var(n), CoreExpr::IntLit(0)],
                         }),
                         then_br: Box::new(CoreExpr::Closure {
-                            func: "k_self".to_owned(),
+                            func: k_self,
                             captures: vec![],
                         }),
                         else_br: Box::new(CoreExpr::App {
-                            func: "rec_fn".to_owned(),
+                            func: rec_fn,
                             args: vec![
                                 CoreExpr::Prim {
                                     op: PrimOp::Sub,
-                                    args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                                    args: vec![CoreExpr::Var(n), CoreExpr::IntLit(1)],
                                 },
-                                CoreExpr::Var("f".to_owned()),
+                                CoreExpr::Var(f),
                             ],
                             is_tail: true,
                         }),
                     },
                 ),
             ],
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+            BTreeMap::new(),
+            Vec::new(),
+        );
 
         for (label, program) in [
             ("single_fn", single_fn_program),
@@ -610,24 +656,30 @@ mod tests {
         };
         for trial in 0..32 {
             let num_funcs = 6 + (next_u64() % 10) as usize;
+            let mut s = SymTable::new();
+            let s_x = s.intern("x");
+            let s_lc = s.intern("lc");
+            let g_syms: Vec<SymId> = (0..num_funcs)
+                .map(|i| s.intern_owned(format!("g_{i}")))
+                .collect();
             let mut funcs = Vec::with_capacity(num_funcs);
             for i in 0..num_funcs {
                 let mut expr = match next_u64() % 4 {
                     0 => CoreExpr::IntLit(i as i64),
                     1 => CoreExpr::Closure {
-                        func: format!("g_{}", next_u64() as usize % num_funcs),
-                        captures: vec![CoreExpr::Var("x".to_owned())],
+                        func: g_syms[next_u64() as usize % num_funcs],
+                        captures: vec![CoreExpr::Var(s_x)],
                     },
-                    2 => CoreExpr::Var("x".to_owned()),
+                    2 => CoreExpr::Var(s_x),
                     _ => CoreExpr::Let {
-                        name: "lc".to_owned(),
+                        name: s_lc,
                         value: Box::new(CoreExpr::Closure {
-                            func: format!("g_{}", next_u64() as usize % num_funcs),
+                            func: g_syms[next_u64() as usize % num_funcs],
                             captures: vec![],
                         }),
                         purity: Purity::TotalPure,
                         body: Box::new(CoreExpr::CallClosure {
-                            closure: Box::new(CoreExpr::Var("lc".to_owned())),
+                            closure: Box::new(CoreExpr::Var(s_lc)),
                             args: vec![CoreExpr::IntLit(0)],
                             is_tail: false,
                         }),
@@ -635,22 +687,23 @@ mod tests {
                 };
                 let num_calls = (next_u64() % 4) as usize;
                 for c in 0..num_calls {
-                    let callee = format!("g_{}", next_u64() as usize % num_funcs);
+                    let callee = g_syms[next_u64() as usize % num_funcs];
                     let arg = match next_u64() % 3 {
                         0 => CoreExpr::IntLit(1),
                         1 => CoreExpr::Closure {
-                            func: format!("g_{}", next_u64() as usize % num_funcs),
+                            func: g_syms[next_u64() as usize % num_funcs],
                             captures: vec![],
                         },
-                        _ => CoreExpr::Var("x".to_owned()),
+                        _ => CoreExpr::Var(s_x),
                     };
                     let call_expr = CoreExpr::App {
                         func: callee,
                         args: vec![arg],
                         is_tail: false,
                     };
+                    let r_name = s.intern_owned(format!("r_{c}"));
                     expr = CoreExpr::Let {
-                        name: format!("r_{c}"),
+                        name: r_name,
                         value: Box::new(call_expr),
                         purity: Purity::TotalPure,
                         body: Box::new(expr),
@@ -664,11 +717,7 @@ mod tests {
                 }
                 funcs.push(make_test_func(&format!("g_{i}"), vec!["x"], expr));
             }
-            let program = CoreProgram {
-                funcs,
-                ctors: BTreeMap::new(),
-                host_effects: Vec::new(),
-            };
+            let program = CoreProgram::from_parts(s, funcs, BTreeMap::new(), Vec::new());
             let fn_syms = intern_program_funcs(&program);
             let actual = compute_fn_closure_targets(&program, &fn_syms);
             let expected = compute_fn_closure_targets_exhaustive_ref(&program, &fn_syms);
@@ -682,11 +731,7 @@ mod tests {
     #[test]
     fn adr0111_i2_empty_and_large_sparse_programs_terminate_quickly() {
         // Empty program (0 functions).
-        let empty_program = CoreProgram {
-            funcs: Vec::new(),
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+        let empty_program = CoreProgram::new();
         let empty_syms = intern_program_funcs(&empty_program);
         let (empty_actual, empty_pops, empty_merges) =
             compute_fn_closure_targets_with_metrics(&empty_program, &empty_syms);
@@ -695,24 +740,23 @@ mod tests {
         assert_eq!(empty_merges, 0);
 
         // Program with calls but no closures (all ret_closures empty).
-        let no_closure_program = CoreProgram {
-            funcs: (0..64)
-                .map(|i| {
-                    let body = if i + 1 < 64 {
-                        CoreExpr::App {
-                            func: format!("f_{}", i + 1),
-                            args: vec![CoreExpr::IntLit(i as i64)],
-                            is_tail: true,
-                        }
-                    } else {
-                        CoreExpr::IntLit(0)
-                    };
-                    make_test_func(&format!("f_{i}"), vec!["x"], body)
-                })
-                .collect(),
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+        let mut s = SymTable::new();
+        let no_closure_funcs = (0..64)
+            .map(|i| {
+                let body = if i + 1 < 64 {
+                    CoreExpr::App {
+                        func: s.intern_owned(format!("f_{}", i + 1)),
+                        args: vec![CoreExpr::IntLit(i as i64)],
+                        is_tail: true,
+                    }
+                } else {
+                    CoreExpr::IntLit(0)
+                };
+                make_test_func(&format!("f_{i}"), vec!["x"], body)
+            })
+            .collect();
+        let no_closure_program =
+            CoreProgram::from_parts(s, no_closure_funcs, BTreeMap::new(), Vec::new());
         let no_clo_syms = intern_program_funcs(&no_closure_program);
         let (no_clo_actual, no_clo_pops, no_clo_merges) =
             compute_fn_closure_targets_with_metrics(&no_closure_program, &no_clo_syms);
@@ -724,11 +768,12 @@ mod tests {
         assert_eq!(no_clo_merges, 0);
 
         // Large sparse program (>= 1,200 functions, few closure/effect functions).
+        let mut s = SymTable::new();
         let mut sparse_funcs = Vec::with_capacity(1205);
         for i in 0..1200 {
             let body = if i % 10 == 0 && i + 1 < 1200 {
                 CoreExpr::App {
-                    func: format!("plain_{}", i + 1),
+                    func: s.intern_owned(format!("plain_{}", i + 1)),
                     args: vec![CoreExpr::IntLit(i as i64)],
                     is_tail: true,
                 }
@@ -737,29 +782,35 @@ mod tests {
             };
             sparse_funcs.push(make_test_func(&format!("plain_{i}"), vec!["x"], body));
         }
+        let s_x = s.intern("x");
+        let s_state = s.intern("State");
+        let s_get = s.intern("get");
+        let s_eff_clo = s.intern("eff_clo");
+        let s_eff_maker = s.intern("eff_maker");
+        let s_eff_mid = s.intern("eff_mid");
         sparse_funcs.push(make_test_func(
             "eff_clo",
             vec!["x"],
             CoreExpr::Perform {
-                eff: Some("State".to_owned()),
-                op: "get".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                eff: Some(s_state),
+                op: s_get,
+                args: vec![CoreExpr::Var(s_x)],
             },
         ));
         sparse_funcs.push(make_test_func(
             "eff_maker",
             vec!["x"],
             CoreExpr::Closure {
-                func: "eff_clo".to_owned(),
-                captures: vec![CoreExpr::Var("x".to_owned())],
+                func: s_eff_clo,
+                captures: vec![CoreExpr::Var(s_x)],
             },
         ));
         sparse_funcs.push(make_test_func(
             "eff_mid",
             vec!["x"],
             CoreExpr::App {
-                func: "eff_maker".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                func: s_eff_maker,
+                args: vec![CoreExpr::Var(s_x)],
                 is_tail: false,
             },
         ));
@@ -767,17 +818,13 @@ mod tests {
             "eff_top",
             vec!["x"],
             CoreExpr::App {
-                func: "eff_mid".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                func: s_eff_mid,
+                args: vec![CoreExpr::Var(s_x)],
                 is_tail: true,
             },
         ));
 
-        let sparse_program = CoreProgram {
-            funcs: sparse_funcs,
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+        let sparse_program = CoreProgram::from_parts(s, sparse_funcs, BTreeMap::new(), Vec::new());
         let sparse_syms = intern_program_funcs(&sparse_program);
         let (sparse_actual, sparse_pops, _sparse_merges) =
             compute_fn_closure_targets_with_metrics(&sparse_program, &sparse_syms);
@@ -793,8 +840,14 @@ mod tests {
 
     #[test]
     fn adr0124_mcore_inline_hint_and_closure_saturation() {
+        let mut s = SymTable::new();
+        let s_x = s.intern("x");
+        let s_a = s.intern("a");
+        let s_big_always = s.intern("big_always");
+        let s_small_never = s.intern("small_never");
+
         // Build a > 32 node function with InlineHint::Always
-        let mut big_body = CoreExpr::Var("x".to_owned());
+        let mut big_body = CoreExpr::Var(s_x);
         for i in 1..=20 {
             big_body = CoreExpr::Prim {
                 op: PrimOp::Add,
@@ -806,7 +859,7 @@ mod tests {
         let mut big_fn = make_test_func("big_always", vec!["x", "y"], big_body);
         big_fn.inline_hint = InlineHint::Always;
 
-        let mut never_fn = make_test_func("small_never", vec!["x"], CoreExpr::Var("x".to_owned()));
+        let mut never_fn = make_test_func("small_never", vec!["x"], CoreExpr::Var(s_x));
         never_fn.inline_hint = InlineHint::Never;
 
         let caller = make_test_func(
@@ -817,53 +870,57 @@ mod tests {
                 args: vec![
                     CoreExpr::CallClosure {
                         closure: Box::new(CoreExpr::Closure {
-                            func: "big_always".to_owned(),
-                            captures: vec![CoreExpr::Var("a".to_owned())],
+                            func: s_big_always,
+                            captures: vec![CoreExpr::Var(s_a)],
                         }),
                         args: vec![CoreExpr::IntLit(1)],
                         is_tail: false,
                     },
                     CoreExpr::App {
-                        func: "small_never".to_owned(),
-                        args: vec![CoreExpr::Var("a".to_owned())],
+                        func: s_small_never,
+                        args: vec![CoreExpr::Var(s_a)],
                         is_tail: false,
                     },
                 ],
             },
         );
 
-        let mut prog = CoreProgram {
-            funcs: vec![big_fn, never_fn, caller],
-            ctors: BTreeMap::new(),
-            host_effects: Vec::new(),
-        };
+        let mut prog = CoreProgram::from_parts(
+            s,
+            vec![big_fn, never_fn, caller],
+            BTreeMap::new(),
+            Vec::new(),
+        );
         let mut fresh = 0usize;
         let mut stats = OptimizationStats::default();
         assert!(inline_small_funcs(&mut prog, &mut fresh, &mut stats));
         assert_eq!(stats.inlined_calls, 1);
 
         let caller_body = &prog.funcs[2].body;
-        assert!(!occurs_in_expr("big_always", caller_body));
+        assert!(!occurs_in_expr(s_big_always, caller_body));
         assert!(matches!(
             caller_body,
             CoreExpr::Prim { args, .. }
-                if matches!(&args[1], CoreExpr::App { func, .. } if func == "small_never")
+                if matches!(&args[1], CoreExpr::App { func, .. } if *func == s_small_never)
         ));
     }
 
     #[test]
     fn adr0148_i2_simplify_ctx_changed_matches_structural_diff() {
+        let mut syms = SymTable::new();
+        let s_x = syms.intern("x");
+        let s_dead = syms.intern("dead");
         let func_arities = SymMap::new();
         let params = vec!["x".to_owned()];
 
         let unchanged = CoreExpr::Prim {
             op: PrimOp::Add,
-            args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+            args: vec![CoreExpr::Var(s_x), CoreExpr::IntLit(1)],
         };
         let mut fresh = 0usize;
         let mut stats = OptimizationStats::default();
-        let mut ctx = SimplifyCtx::new(&mut fresh, &mut stats);
-        let mut scope = SimplifyScope::new(&params, &func_arities, &mut ctx.vars);
+        let mut ctx = SimplifyCtx::new(&mut syms, &mut fresh, &mut stats);
+        let mut scope = SimplifyScope::new(&params, &func_arities, ctx.vars);
         let out = simplify_core(unchanged.clone(), &mut scope, &mut ctx);
         assert_eq!(out, unchanged);
         assert!(
@@ -872,21 +929,21 @@ mod tests {
         );
 
         let with_dead_thunk = CoreExpr::LetThunk {
-            name: "dead".to_owned(),
+            name: s_dead,
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::IntLit(99)),
             body: Box::new(unchanged.clone()),
         };
-        let mut ctx2 = SimplifyCtx::new(&mut fresh, &mut stats);
-        let mut scope2 = SimplifyScope::new(&params, &func_arities, &mut ctx2.vars);
+        let mut ctx2 = SimplifyCtx::new(&mut syms, &mut fresh, &mut stats);
+        let mut scope2 = SimplifyScope::new(&params, &func_arities, ctx2.vars);
         let out2 = simplify_core(with_dead_thunk.clone(), &mut scope2, &mut ctx2);
         assert_ne!(out2, with_dead_thunk);
         assert_eq!(out2, unchanged);
         assert!(ctx2.changed, "dead LetThunk removal must set ctx.changed");
 
         let with_force_prim = CoreExpr::Force(Box::new(unchanged.clone()));
-        let mut ctx3 = SimplifyCtx::new(&mut fresh, &mut stats);
-        let mut scope3 = SimplifyScope::new(&params, &func_arities, &mut ctx3.vars);
+        let mut ctx3 = SimplifyCtx::new(&mut syms, &mut fresh, &mut stats);
+        let mut scope3 = SimplifyScope::new(&params, &func_arities, ctx3.vars);
         let out3 = simplify_core(with_force_prim.clone(), &mut scope3, &mut ctx3);
         assert_ne!(out3, with_force_prim);
         assert!(ctx3.changed, "Force(Prim) fold must set ctx.changed");
@@ -894,30 +951,35 @@ mod tests {
 
     #[test]
     fn adr0148_i4_unforce_var_all_shadow_constructs() {
-        let fx = || CoreExpr::Force(Box::new(CoreExpr::Var("x".to_owned())));
+        let mut syms = SymTable::new();
+        let s_x = syms.intern("x");
+        let s_j = syms.intern("j");
+        let s_c = syms.intern("C");
+        let s_f = syms.intern("f");
+        let fx = || CoreExpr::Force(Box::new(CoreExpr::Var(s_x)));
         // Let
         let e_let = CoreExpr::Let {
-            name: "x".to_owned(),
+            name: s_x,
             value: Box::new(fx()),
             body: Box::new(fx()),
             purity: Purity::TotalPure,
         };
-        let r_let = unforce_var("x", e_let);
+        let r_let = unforce_var(s_x, e_let);
         assert!(matches!(
             r_let,
             CoreExpr::Let { value, body, .. }
-                if *value == CoreExpr::Var("x".to_owned()) && *body == fx()
+                if *value == CoreExpr::Var(s_x) && *body == fx()
         ));
         // LetRec
         let e_rec = CoreExpr::LetRec {
             bindings: vec![CoreRecBinding {
-                name: "x".to_owned(),
+                name: s_x,
                 cycle_mode: CycleMode::Blackhole,
                 value: fx(),
             }],
             body: Box::new(fx()),
         };
-        let r_rec = unforce_var("x", e_rec);
+        let r_rec = unforce_var(s_x, e_rec);
         assert!(matches!(
             r_rec,
             CoreExpr::LetRec { bindings, body }
@@ -925,45 +987,45 @@ mod tests {
         ));
         // Join
         let e_join = CoreExpr::Join {
-            name: "j".to_owned(),
-            params: vec!["x".to_owned()],
+            name: s_j,
+            params: vec![s_x],
             body: Box::new(fx()),
             cont: Box::new(fx()),
         };
-        let r_join = unforce_var("x", e_join);
+        let r_join = unforce_var(s_x, e_join);
         assert!(matches!(
             r_join,
             CoreExpr::Join { body, cont, .. }
-                if *body == fx() && *cont == CoreExpr::Var("x".to_owned())
+                if *body == fx() && *cont == CoreExpr::Var(s_x)
         ));
         // Case
         let e_case = CoreExpr::Case {
             scrutinee: Box::new(fx()),
             alts: vec![CoreAlt {
                 tag: 0,
-                ctor_name: "C".to_owned(),
-                bindings: vec!["x".to_owned()],
+                ctor_name: s_c,
+                bindings: vec![s_x],
                 body: fx(),
             }],
             default: Some(Box::new(fx())),
         };
-        let r_case = unforce_var("x", e_case);
+        let r_case = unforce_var(s_x, e_case);
         assert!(matches!(
             r_case,
             CoreExpr::Case { scrutinee, alts, default }
-                if *scrutinee == CoreExpr::Var("x".to_owned())
+                if *scrutinee == CoreExpr::Var(s_x)
                     && alts[0].body == fx()
-                    && default.as_deref() == Some(&CoreExpr::Var("x".to_owned()))
+                    && default.as_deref() == Some(&CoreExpr::Var(s_x))
         ));
         // Closure captures are outer-scope references and MUST be rewritten.
         let e_clo = CoreExpr::Closure {
-            func: "f".to_owned(),
+            func: s_f,
             captures: vec![fx()],
         };
-        let r_clo = unforce_var("x", e_clo);
+        let r_clo = unforce_var(s_x, e_clo);
         assert!(matches!(
             r_clo,
-            CoreExpr::Closure { captures, .. } if captures[0] == CoreExpr::Var("x".to_owned())
+            CoreExpr::Closure { captures, .. } if captures[0] == CoreExpr::Var(s_x)
         ));
     }
 }

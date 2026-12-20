@@ -1030,8 +1030,14 @@ int main(void) {
     }
 
     // Self-referential Closure LetThunk in CoreProgram lowers with MakeImmortal + StoreField
-    let clo_core = CoreProgram {
-        funcs: vec![
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_n = syms.intern("n");
+    let s_self_fn = syms.intern("self_fn");
+    let s_loop_clo = syms.intern("loop_clo");
+    let s_step_clo = syms.intern("step_clo");
+    let clo_core = CoreProgram::from_parts(
+        syms,
+        vec![
             CoreFunc {
                 name: "step_clo".to_owned(),
                 is_pub: false,
@@ -1047,14 +1053,14 @@ int main(void) {
                 body: CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Eq,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                        args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(0)],
                     }),
                     then_br: Box::new(CoreExpr::IntLit(42)),
                     else_br: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("self_fn".to_owned())),
+                        closure: Box::new(CoreExpr::Var(s_self_fn)),
                         args: vec![CoreExpr::Prim {
                             op: PrimOp::Sub,
-                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_n), CoreExpr::IntLit(1)],
                         }],
                         is_tail: true,
                     }),
@@ -1073,23 +1079,23 @@ int main(void) {
                 inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::LetThunk {
-                    name: "loop_clo".to_owned(),
+                    name: s_loop_clo,
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(CoreExpr::Closure {
-                        func: "step_clo".to_owned(),
-                        captures: vec![CoreExpr::Var("loop_clo".to_owned())],
+                        func: s_step_clo,
+                        captures: vec![CoreExpr::Var(s_loop_clo)],
                     }),
                     body: Box::new(CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("loop_clo".to_owned())),
-                        args: vec![CoreExpr::Var("n".to_owned())],
+                        closure: Box::new(CoreExpr::Var(s_loop_clo)),
+                        args: vec![CoreExpr::Var(s_n)],
                         is_tail: true,
                     }),
                 },
             },
         ],
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-    };
+        BTreeMap::new(),
+        Vec::new(),
+    );
     let mut cstats = OptimizationStats::default();
     let clo_ssa_base = lower_to_ssa(&clo_core, true, &mut cstats).expect("lower cyclic closure");
     assert!(

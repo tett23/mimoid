@@ -14,20 +14,25 @@ pub fn is_internal_ctor_name(name: &str) -> bool {
 pub fn collect_reachable_ctors(program: &CoreProgram) -> BTreeSet<String> {
     let mut ctors = BTreeSet::new();
     for func in &program.funcs {
-        collect_expr_ctors_iter(&func.body, &mut ctors);
+        collect_expr_ctors_iter(&func.body, &program.syms, &mut ctors);
     }
     ctors
 }
 
-pub(super) fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_expr_ctors_iter<'a>(
+    root: &'a CoreExpr,
+    syms: &SymTable,
+    out: &mut BTreeSet<String>,
+) {
     let mut stack: Vec<&'a CoreExpr> = vec![root];
     while let Some(expr) = stack.pop() {
         match expr {
             CoreExpr::MakeCon {
                 ctor_name, fields, ..
             } => {
-                if !is_internal_ctor_name(ctor_name) {
-                    out.insert(ctor_name.clone());
+                let name = syms.resolve(*ctor_name);
+                if !is_internal_ctor_name(name) && !out.contains(name) {
+                    out.insert(name.to_owned());
                 }
                 stack.extend(fields);
             }
@@ -38,8 +43,9 @@ pub(super) fn collect_expr_ctors_iter<'a>(root: &'a CoreExpr, out: &mut BTreeSet
             } => {
                 stack.push(scrutinee);
                 for a in alts {
-                    if !is_internal_ctor_name(&a.ctor_name) {
-                        out.insert(a.ctor_name.clone());
+                    let name = syms.resolve(a.ctor_name);
+                    if !is_internal_ctor_name(name) && !out.contains(name) {
+                        out.insert(name.to_owned());
                     }
                     stack.push(&a.body);
                 }
@@ -133,17 +139,7 @@ pub(super) fn prune_unreachable_funcs(program: &mut CoreProgram) {
     if program.funcs.is_empty() {
         return;
     }
-    let mut known = RefSymTable::with_capacity(program.funcs.len());
-    let mut name_to_idx = Vec::with_capacity(program.funcs.len());
-    for (i, f) in program.funcs.iter().enumerate() {
-        let id = known.intern(&f.name);
-        let idx = id.as_usize();
-        if idx < name_to_idx.len() {
-            name_to_idx[idx] = i;
-        } else {
-            name_to_idx.push(i);
-        }
-    }
+    program.rebuild_func_index();
     let mut reachable = vec![false; program.funcs.len()];
     let mut queue = std::collections::VecDeque::new();
     for (idx, f) in program.funcs.iter().enumerate() {
@@ -152,18 +148,14 @@ pub(super) fn prune_unreachable_funcs(program: &mut CoreProgram) {
             queue.push_back(idx);
         }
     }
-    if queue.is_empty() {
-        return;
-    }
-    if queue.len() == program.funcs.len() {
+    if queue.is_empty() || queue.len() == program.funcs.len() {
         return;
     }
     let mut stack: Vec<&CoreExpr> = Vec::with_capacity(64);
     while let Some(idx) = queue.pop_front() {
         collect_func_refs_iter(
             &program.funcs[idx].body,
-            &known,
-            &name_to_idx,
+            &program.func_by_sym,
             &mut stack,
             &mut reachable,
             &mut queue,
@@ -171,12 +163,12 @@ pub(super) fn prune_unreachable_funcs(program: &mut CoreProgram) {
     }
     let mut keep_iter = reachable.into_iter();
     program.funcs.retain(|_| keep_iter.next().unwrap_or(false));
+    program.rebuild_func_index();
 }
 
 pub(super) fn collect_func_refs_iter<'a>(
     root: &'a CoreExpr,
-    known: &RefSymTable<'_>,
-    name_to_idx: &[usize],
+    func_by_sym: &SymIdMap<usize>,
     stack: &mut Vec<&'a CoreExpr>,
     reachable: &mut [bool],
     queue: &mut std::collections::VecDeque<usize>,
@@ -185,32 +177,29 @@ pub(super) fn collect_func_refs_iter<'a>(
     stack.push(root);
     while let Some(expr) = stack.pop() {
         match expr {
-            CoreExpr::Var(name) => {
-                if let Some(id) = known.get(name) {
-                    let idx = name_to_idx[id.as_usize()];
-                    if !reachable[idx] {
-                        reachable[idx] = true;
-                        queue.push_back(idx);
-                    }
+            CoreExpr::Var(id) => {
+                if let Some(&idx) = func_by_sym.get(*id)
+                    && !reachable[idx]
+                {
+                    reachable[idx] = true;
+                    queue.push_back(idx);
                 }
             }
             CoreExpr::App { func, args, .. } => {
-                if let Some(id) = known.get(func) {
-                    let idx = name_to_idx[id.as_usize()];
-                    if !reachable[idx] {
-                        reachable[idx] = true;
-                        queue.push_back(idx);
-                    }
+                if let Some(&idx) = func_by_sym.get(*func)
+                    && !reachable[idx]
+                {
+                    reachable[idx] = true;
+                    queue.push_back(idx);
                 }
                 stack.extend(args);
             }
             CoreExpr::Closure { func, captures } => {
-                if let Some(id) = known.get(func) {
-                    let idx = name_to_idx[id.as_usize()];
-                    if !reachable[idx] {
-                        reachable[idx] = true;
-                        queue.push_back(idx);
-                    }
+                if let Some(&idx) = func_by_sym.get(*func)
+                    && !reachable[idx]
+                {
+                    reachable[idx] = true;
+                    queue.push_back(idx);
                 }
                 stack.extend(captures);
             }

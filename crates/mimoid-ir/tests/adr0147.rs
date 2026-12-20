@@ -31,12 +31,12 @@ fn make_func(
     }
 }
 
-fn core_prog(funcs: Vec<CoreFunc>, host_effects: Vec<CoreHostEffect>) -> CoreProgram {
-    CoreProgram {
-        funcs,
-        ctors: BTreeMap::new(),
-        host_effects,
-    }
+fn core_prog(
+    syms: mimoid_ir::sym::SymTable,
+    funcs: Vec<CoreFunc>,
+    host_effects: Vec<CoreHostEffect>,
+) -> CoreProgram {
+    CoreProgram::from_parts(syms, funcs, BTreeMap::new(), host_effects)
 }
 
 fn count_exc_checks(func: &SsaFunc) -> usize {
@@ -89,8 +89,9 @@ fn io_host_effect(op: &str) -> CoreHostEffect {
 
 #[test]
 fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     // Empty program
-    let empty = core_prog(Vec::new(), Vec::new());
+    let empty = core_prog(mimoid_ir::sym::SymTable::new(), Vec::new(), Vec::new());
     let empty_exc = analyze_exceptions(&empty);
     assert!(!empty_exc.any_reachable_throw);
     assert!(empty_exc.func_may_throw.values().all(|&v| !v));
@@ -108,23 +109,23 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Le,
-                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::IntLit(0)),
             else_br: Box::new(CoreExpr::Let {
-                name: "rest".to_owned(),
+                name: syms.intern("rest"),
                 purity: Purity::PartialPure,
                 value: Box::new(CoreExpr::App {
-                    func: "sum_down".to_owned(),
+                    func: syms.intern("sum_down"),
                     args: vec![CoreExpr::Prim {
                         op: PrimOp::Sub,
-                        args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                        args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                     }],
                     is_tail: false,
                 }),
                 body: Box::new(prim_add(
-                    CoreExpr::Var("n".to_owned()),
-                    CoreExpr::Var("rest".to_owned()),
+                    CoreExpr::Var(syms.intern("n")),
+                    CoreExpr::Var(syms.intern("rest")),
                 )),
             }),
         },
@@ -135,8 +136,8 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
         vec!["x"],
         Purity::PartialPure,
         CoreExpr::App {
-            func: "sum_down".to_owned(),
-            args: vec![CoreExpr::Var("x".to_owned())],
+            func: syms.intern("sum_down"),
+            args: vec![CoreExpr::Var(syms.intern("x"))],
             is_tail: false,
         },
     );
@@ -147,7 +148,7 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
         Purity::MutOrHostEffect,
         CoreExpr::Throw(Box::new(CoreExpr::IntLit(99))),
     );
-    let prog = core_prog(vec![main_pure, pure_rec, dead_throw], Vec::new());
+    let prog = core_prog(syms, vec![main_pure, pure_rec, dead_throw], Vec::new());
     let exc = analyze_exceptions(&prog);
     assert!(!exc.any_reachable_throw, "dead throw must not mark program");
     assert_eq!(exc.func_may_throw.get("sum_down"), Some(&false));
@@ -168,6 +169,7 @@ fn adr0147_i1_dead_throw_or_no_throw_elides_all_exccheck() {
 
 #[test]
 fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let p2 = make_func(
         "p2",
         false,
@@ -175,7 +177,7 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         Purity::PartialPure,
         CoreExpr::Prim {
             op: PrimOp::Div,
-            args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(2)],
+            args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(2)],
         },
     );
     let p1 = make_func(
@@ -184,14 +186,17 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         vec!["x"],
         Purity::PartialPure,
         CoreExpr::Let {
-            name: "r".to_owned(),
+            name: syms.intern("r"),
             purity: Purity::PartialPure,
             value: Box::new(CoreExpr::App {
-                func: "p2".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                func: syms.intern("p2"),
+                args: vec![CoreExpr::Var(syms.intern("x"))],
                 is_tail: false,
             }),
-            body: Box::new(prim_add(CoreExpr::Var("r".to_owned()), CoreExpr::IntLit(1))),
+            body: Box::new(prim_add(
+                CoreExpr::Var(syms.intern("r")),
+                CoreExpr::IntLit(1),
+            )),
         },
     );
     let thrower = make_func(
@@ -202,10 +207,10 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
-                args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(0)],
+                args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(0)],
             }),
             then_br: Box::new(CoreExpr::Throw(Box::new(CoreExpr::IntLit(7)))),
-            else_br: Box::new(CoreExpr::Var("x".to_owned())),
+            else_br: Box::new(CoreExpr::Var(syms.intern("x"))),
         },
     );
     let main_fn = make_func(
@@ -214,20 +219,20 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
         vec!["flag", "x"],
         Purity::PartialPure,
         CoreExpr::If {
-            cond: Box::new(CoreExpr::Var("flag".to_owned())),
+            cond: Box::new(CoreExpr::Var(syms.intern("flag"))),
             then_br: Box::new(CoreExpr::App {
-                func: "p1".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                func: syms.intern("p1"),
+                args: vec![CoreExpr::Var(syms.intern("x"))],
                 is_tail: false,
             }),
             else_br: Box::new(CoreExpr::App {
-                func: "thrower".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                func: syms.intern("thrower"),
+                args: vec![CoreExpr::Var(syms.intern("x"))],
                 is_tail: false,
             }),
         },
     );
-    let prog = core_prog(vec![main_fn, p1, p2, thrower], Vec::new());
+    let prog = core_prog(syms, vec![main_fn, p1, p2, thrower], Vec::new());
     let exc = analyze_exceptions(&prog);
     assert!(exc.any_reachable_throw);
     assert_eq!(exc.func_may_throw.get("p2"), Some(&false));
@@ -242,6 +247,7 @@ fn adr0147_i2_non_throwing_partial_pure_calls_omit_exccheck() {
 
 #[test]
 fn adr0147_i3_caught_throw_across_direct_and_zero_arity_calls() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let zero_thrower = make_func(
         "zero_thrower",
         false,
@@ -255,10 +261,13 @@ fn adr0147_i3_caught_throw_across_direct_and_zero_arity_calls() {
         vec![],
         Purity::TotalPure,
         CoreExpr::Let {
-            name: "z".to_owned(),
+            name: syms.intern("z"),
             purity: Purity::TotalPure,
-            value: Box::new(CoreExpr::Var("zero_thrower".to_owned())),
-            body: Box::new(prim_add(CoreExpr::Var("z".to_owned()), CoreExpr::IntLit(1))),
+            value: Box::new(CoreExpr::Var(syms.intern("zero_thrower"))),
+            body: Box::new(prim_add(
+                CoreExpr::Var(syms.intern("z")),
+                CoreExpr::IntLit(1),
+            )),
         },
     );
     let outer = make_func(
@@ -267,14 +276,17 @@ fn adr0147_i3_caught_throw_across_direct_and_zero_arity_calls() {
         vec![],
         Purity::TotalPure,
         CoreExpr::Let {
-            name: "m".to_owned(),
+            name: syms.intern("m"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::App {
-                func: "mid".to_owned(),
+                func: syms.intern("mid"),
                 args: Vec::new(),
                 is_tail: false,
             }),
-            body: Box::new(prim_add(CoreExpr::Var("m".to_owned()), CoreExpr::IntLit(2))),
+            body: Box::new(prim_add(
+                CoreExpr::Var(syms.intern("m")),
+                CoreExpr::IntLit(2),
+            )),
         },
     );
     let main_fn = make_func(
@@ -284,15 +296,15 @@ fn adr0147_i3_caught_throw_across_direct_and_zero_arity_calls() {
         Purity::TotalPure,
         CoreExpr::TryCatch {
             body: Box::new(CoreExpr::App {
-                func: "outer".to_owned(),
+                func: syms.intern("outer"),
                 args: Vec::new(),
                 is_tail: false,
             }),
-            catch_var: "e".to_owned(),
-            handler: Box::new(CoreExpr::Var("e".to_owned())),
+            catch_var: syms.intern("e"),
+            handler: Box::new(CoreExpr::Var(syms.intern("e"))),
         },
     );
-    let prog = core_prog(vec![main_fn, outer, mid, zero_thrower], Vec::new());
+    let prog = core_prog(syms, vec![main_fn, outer, mid, zero_thrower], Vec::new());
     let exc = analyze_exceptions(&prog);
     assert_eq!(exc.func_may_throw.get("zero_thrower"), Some(&true));
     assert_eq!(exc.func_may_throw.get("mid"), Some(&true));
@@ -315,6 +327,7 @@ fn adr0147_i3_caught_throw_across_direct_and_zero_arity_calls() {
 
 #[test]
 fn adr0147_i4_uncaught_throw_aborts_before_trailing_side_effects() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let thrower = make_func(
         "thrower",
         false,
@@ -328,21 +341,21 @@ fn adr0147_i4_uncaught_throw_aborts_before_trailing_side_effects() {
         vec![],
         Purity::MutOrHostEffect,
         CoreExpr::Let {
-            name: "_a".to_owned(),
+            name: syms.intern("_a"),
             purity: Purity::PartialPure,
             value: Box::new(CoreExpr::App {
-                func: "thrower".to_owned(),
+                func: syms.intern("thrower"),
                 args: Vec::new(),
                 is_tail: false,
             }),
             body: Box::new(CoreExpr::HostCall {
-                eff: Some("IO".to_owned()),
-                op: "after".to_owned(),
+                eff: Some(syms.intern("IO")),
+                op: syms.intern("after"),
                 args: vec![CoreExpr::IntLit(1)],
             }),
         },
     );
-    let prog = core_prog(vec![main_fn, thrower], vec![io_host_effect("after")]);
+    let prog = core_prog(syms, vec![main_fn, thrower], vec![io_host_effect("after")]);
     let exc = analyze_exceptions(&prog);
     assert_eq!(exc.func_may_throw.get("thrower"), Some(&true));
     assert_eq!(exc.func_may_throw.get("main"), Some(&true));
@@ -378,19 +391,20 @@ fn adr0147_i4_uncaught_throw_aborts_before_trailing_side_effects() {
 
 #[test]
 fn adr0147_i5_conservative_indirect_force_and_hostcall() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let pure_fn = make_func(
         "pure_fn",
         false,
         vec!["x"],
         Purity::TotalPure,
-        prim_add(CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)),
+        prim_add(CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(1)),
     );
     let throws_fn = make_func(
         "throws_fn",
         false,
         vec!["x"],
         Purity::PartialPure,
-        CoreExpr::Throw(Box::new(CoreExpr::Var("x".to_owned()))),
+        CoreExpr::Throw(Box::new(CoreExpr::Var(syms.intern("x")))),
     );
     // Returns unknown closure / thunk at runtime; analysis must stay conservative on its result.
     let returns_unknown_cb = make_func(
@@ -399,13 +413,13 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         vec!["b"],
         Purity::TotalPure,
         CoreExpr::If {
-            cond: Box::new(CoreExpr::Var("b".to_owned())),
+            cond: Box::new(CoreExpr::Var(syms.intern("b"))),
             then_br: Box::new(CoreExpr::Closure {
-                func: "throws_fn".to_owned(),
+                func: syms.intern("throws_fn"),
                 captures: Vec::new(),
             }),
             else_br: Box::new(CoreExpr::Closure {
-                func: "pure_fn".to_owned(),
+                func: syms.intern("pure_fn"),
                 captures: Vec::new(),
             }),
         },
@@ -417,12 +431,12 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         Purity::TotalPure,
         CoreExpr::TryCatch {
             body: Box::new(CoreExpr::CallClosure {
-                closure: Box::new(CoreExpr::Var("cb".to_owned())),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                closure: Box::new(CoreExpr::Var(syms.intern("cb"))),
+                args: vec![CoreExpr::Var(syms.intern("x"))],
                 is_tail: false,
             }),
-            catch_var: "e".to_owned(),
-            handler: Box::new(CoreExpr::Var("e".to_owned())),
+            catch_var: syms.intern("e"),
+            handler: Box::new(CoreExpr::Var(syms.intern("e"))),
         },
     );
     let unknown_force_try = make_func(
@@ -431,9 +445,9 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         vec!["th"],
         Purity::TotalPure,
         CoreExpr::TryCatch {
-            body: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var("th".to_owned())))),
-            catch_var: "e".to_owned(),
-            handler: Box::new(CoreExpr::Var("e".to_owned())),
+            body: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("th"))))),
+            catch_var: syms.intern("e"),
+            handler: Box::new(CoreExpr::Var(syms.intern("e"))),
         },
     );
     let hostcall_try = make_func(
@@ -443,12 +457,12 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         Purity::MutOrHostEffect,
         CoreExpr::TryCatch {
             body: Box::new(CoreExpr::HostCall {
-                eff: Some("IO".to_owned()),
-                op: "may_fail".to_owned(),
-                args: vec![CoreExpr::Var("x".to_owned())],
+                eff: Some(syms.intern("IO")),
+                op: syms.intern("may_fail"),
+                args: vec![CoreExpr::Var(syms.intern("x"))],
             }),
-            catch_var: "e".to_owned(),
-            handler: Box::new(CoreExpr::Var("e".to_owned())),
+            catch_var: syms.intern("e"),
+            handler: Box::new(CoreExpr::Var(syms.intern("e"))),
         },
     );
     let builtin_try = make_func(
@@ -458,11 +472,11 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         Purity::PartialPure,
         CoreExpr::TryCatch {
             body: Box::new(CoreExpr::BuiltinCall {
-                name: "List.reverse".to_owned(),
-                args: vec![CoreExpr::Var("xs".to_owned())],
+                name: syms.intern("List.reverse"),
+                args: vec![CoreExpr::Var(syms.intern("xs"))],
             }),
-            catch_var: "e".to_owned(),
-            handler: Box::new(CoreExpr::Var("e".to_owned())),
+            catch_var: syms.intern("e"),
+            handler: Box::new(CoreExpr::Var(syms.intern("e"))),
         },
     );
     let known_non_throwing = make_func(
@@ -471,23 +485,26 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         vec!["x"],
         Purity::TotalPure,
         CoreExpr::Let {
-            name: "f".to_owned(),
+            name: syms.intern("f"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::Closure {
-                func: "pure_fn".to_owned(),
+                func: syms.intern("pure_fn"),
                 captures: Vec::new(),
             }),
             body: Box::new(CoreExpr::LetThunk {
-                name: "t".to_owned(),
+                name: syms.intern("t"),
                 cycle_mode: CycleMode::Blackhole,
-                value: Box::new(prim_add(CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(3))),
+                value: Box::new(prim_add(
+                    CoreExpr::Var(syms.intern("x")),
+                    CoreExpr::IntLit(3),
+                )),
                 body: Box::new(prim_add(
                     CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var("f".to_owned())),
-                        args: vec![CoreExpr::Var("x".to_owned())],
+                        closure: Box::new(CoreExpr::Var(syms.intern("f"))),
+                        args: vec![CoreExpr::Var(syms.intern("x"))],
                         is_tail: false,
                     },
-                    CoreExpr::Force(Box::new(CoreExpr::Var("t".to_owned()))),
+                    CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t")))),
                 )),
             }),
         },
@@ -498,21 +515,22 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
         vec!["b"],
         Purity::TotalPure,
         CoreExpr::Let {
-            name: "cb".to_owned(),
+            name: syms.intern("cb"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::App {
-                func: "returns_unknown_cb".to_owned(),
-                args: vec![CoreExpr::Var("b".to_owned())],
+                func: syms.intern("returns_unknown_cb"),
+                args: vec![CoreExpr::Var(syms.intern("b"))],
                 is_tail: false,
             }),
             body: Box::new(CoreExpr::CallClosure {
-                closure: Box::new(CoreExpr::Var("cb".to_owned())),
+                closure: Box::new(CoreExpr::Var(syms.intern("cb"))),
                 args: vec![CoreExpr::IntLit(1)],
                 is_tail: false,
             }),
         },
     );
     let prog = core_prog(
+        syms,
         vec![
             pure_fn,
             throws_fn,
@@ -541,12 +559,16 @@ fn adr0147_i5_conservative_indirect_force_and_hostcall() {
 
 #[test]
 fn adr0147_i6_non_throwing_trycatch_prunes_catch_block() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
     let pure_add = make_func(
         "pure_add",
         false,
         vec!["a", "b"],
         Purity::PartialPure,
-        prim_add(CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())),
+        prim_add(
+            CoreExpr::Var(syms.intern("a")),
+            CoreExpr::Var(syms.intern("b")),
+        ),
     );
     let other_throw = make_func(
         "other_throw",
@@ -562,11 +584,11 @@ fn adr0147_i6_non_throwing_trycatch_prunes_catch_block() {
         Purity::PartialPure,
         CoreExpr::TryCatch {
             body: Box::new(CoreExpr::App {
-                func: "pure_add".to_owned(),
+                func: syms.intern("pure_add"),
                 args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                 is_tail: false,
             }),
-            catch_var: "e".to_owned(),
+            catch_var: syms.intern("e"),
             handler: Box::new(CoreExpr::IntLit(999)),
         },
     );
@@ -576,24 +598,28 @@ fn adr0147_i6_non_throwing_trycatch_prunes_catch_block() {
         vec![],
         Purity::PartialPure,
         CoreExpr::Let {
-            name: "r".to_owned(),
+            name: syms.intern("r"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::TryCatch {
                 body: Box::new(CoreExpr::App {
-                    func: "pure_add".to_owned(),
+                    func: syms.intern("pure_add"),
                     args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
                     is_tail: false,
                 }),
-                catch_var: "e".to_owned(),
+                catch_var: syms.intern("e"),
                 handler: Box::new(CoreExpr::IntLit(888)),
             }),
             body: Box::new(prim_add(
-                CoreExpr::Var("r".to_owned()),
+                CoreExpr::Var(syms.intern("r")),
                 CoreExpr::IntLit(10),
             )),
         },
     );
-    let prog = core_prog(vec![pure_add, other_throw, main_tail, main_val], Vec::new());
+    let prog = core_prog(
+        syms,
+        vec![pure_add, other_throw, main_tail, main_val],
+        Vec::new(),
+    );
     let exc = analyze_exceptions(&prog);
     assert_eq!(exc.func_may_throw.get("main_tail"), Some(&false));
     assert_eq!(exc.func_may_throw.get("main_val"), Some(&false));

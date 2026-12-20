@@ -26,36 +26,43 @@ fn make_func(name: &str, params: Vec<&str>, ret_type: ValType, body: CoreExpr) -
     }
 }
 
-fn core_prog(funcs: Vec<CoreFunc>) -> CoreProgram {
-    CoreProgram {
-        funcs,
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-    }
+fn core_prog(syms: mimoid_ir::sym::SymTable, funcs: Vec<CoreFunc>) -> CoreProgram {
+    CoreProgram::from_parts(syms, funcs, BTreeMap::new(), Vec::new())
 }
 
 #[test]
 fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let (cap, box_c, t0, t1, tmp, wrap_c, cyc, rec_a) = (
+        syms.intern("cap"),
+        syms.intern("Box"),
+        syms.intern("t0"),
+        syms.intern("t1"),
+        syms.intern("tmp"),
+        syms.intern("Wrap"),
+        syms.intern("cyc"),
+        syms.intern("rec_a"),
+    );
     let body = CoreExpr::Let {
-        name: "cap".to_owned(),
+        name: cap,
         purity: Purity::TotalPure,
         value: Box::new(CoreExpr::MakeCon {
             tag: 1,
-            ctor_name: "Box".to_owned(),
+            ctor_name: box_c,
             fields: vec![CoreExpr::IntLit(7)],
         }),
         body: Box::new(CoreExpr::LetThunk {
-            name: "t0".to_owned(),
+            name: t0,
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Add,
                 args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(2)],
             }),
             body: Box::new(CoreExpr::LetThunk {
-                name: "t1".to_owned(),
+                name: t1,
                 cycle_mode: CycleMode::Blackhole,
                 value: Box::new(CoreExpr::Let {
-                    name: "tmp".to_owned(),
+                    name: tmp,
                     purity: Purity::TotalPure,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
@@ -63,27 +70,27 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
                     }),
                     body: Box::new(CoreExpr::MakeCon {
                         tag: 2,
-                        ctor_name: "Wrap".to_owned(),
-                        fields: vec![CoreExpr::Var("cap".to_owned())],
+                        ctor_name: wrap_c,
+                        fields: vec![CoreExpr::Var(cap)],
                     }),
                 }),
                 body: Box::new(CoreExpr::LetThunk {
-                    name: "cyc".to_owned(),
+                    name: cyc,
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
-                        args: vec![CoreExpr::Var("cyc".to_owned()), CoreExpr::IntLit(1)],
+                        args: vec![CoreExpr::Var(cyc), CoreExpr::IntLit(1)],
                     }),
                     body: Box::new(CoreExpr::LetRec {
                         bindings: vec![CoreRecBinding {
-                            name: "rec_a".to_owned(),
+                            name: rec_a,
                             cycle_mode: CycleMode::Blackhole,
                             value: CoreExpr::Prim {
                                 op: PrimOp::Add,
-                                args: vec![CoreExpr::Var("rec_a".to_owned()), CoreExpr::IntLit(2)],
+                                args: vec![CoreExpr::Var(rec_a), CoreExpr::IntLit(2)],
                             },
                         }],
-                        body: Box::new(CoreExpr::Var("t0".to_owned())),
+                        body: Box::new(CoreExpr::Var(t0)),
                     }),
                 }),
             }),
@@ -92,7 +99,10 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![make_func("main", vec![], ValType::Unknown, body)]),
+        &core_prog(
+            syms,
+            vec![make_func("main", vec![], ValType::Unknown, body)],
+        ),
         false,
         &mut stats,
     )
@@ -178,22 +188,32 @@ fn adr0145_i2_single_cell_thunk_no_make_closure_or_thunk_unit() {
 
 #[test]
 fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let (t_bool, t_int, t_float, t_big, t_con, n, cons_c) = (
+        syms.intern("t_bool"),
+        syms.intern("t_int"),
+        syms.intern("t_float"),
+        syms.intern("t_big"),
+        syms.intern("t_con"),
+        syms.intern("n"),
+        syms.intern("Cons"),
+    );
     let body = CoreExpr::LetThunk {
-        name: "t_bool".to_owned(),
+        name: t_bool,
         cycle_mode: CycleMode::Blackhole,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Eq,
             args: vec![CoreExpr::IntLit(1), CoreExpr::IntLit(1)],
         }),
         body: Box::new(CoreExpr::LetThunk {
-            name: "t_int".to_owned(),
+            name: t_int,
             cycle_mode: CycleMode::Blackhole,
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::StrLen,
                 args: vec![CoreExpr::StrLit("hello".to_owned())],
             }),
             body: Box::new(CoreExpr::LetThunk {
-                name: "t_float".to_owned(),
+                name: t_float,
                 cycle_mode: CycleMode::Blackhole,
                 value: Box::new(CoreExpr::Prim {
                     op: PrimOp::FAdd,
@@ -203,17 +223,17 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
                     ],
                 }),
                 body: Box::new(CoreExpr::LetThunk {
-                    name: "t_big".to_owned(),
+                    name: t_big,
                     cycle_mode: CycleMode::Blackhole,
                     value: Box::new(CoreExpr::Prim {
                         op: PrimOp::Add,
                         args: vec![CoreExpr::IntLit(i64::MAX), CoreExpr::IntLit(0)],
                     }),
                     body: Box::new(CoreExpr::LetThunk {
-                        name: "t_con".to_owned(),
+                        name: t_con,
                         cycle_mode: CycleMode::Blackhole,
                         value: Box::new(CoreExpr::Let {
-                            name: "n".to_owned(),
+                            name: n,
                             purity: Purity::TotalPure,
                             value: Box::new(CoreExpr::Prim {
                                 op: PrimOp::Add,
@@ -221,11 +241,11 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
                             }),
                             body: Box::new(CoreExpr::MakeCon {
                                 tag: 1,
-                                ctor_name: "Cons".to_owned(),
-                                fields: vec![CoreExpr::Var("n".to_owned())],
+                                ctor_name: cons_c,
+                                fields: vec![CoreExpr::Var(n)],
                             }),
                         }),
-                        body: Box::new(CoreExpr::Var("t_int".to_owned())),
+                        body: Box::new(CoreExpr::Var(t_int)),
                     }),
                 }),
             }),
@@ -234,7 +254,10 @@ fn adr0145_i1_scalar_thunk_result_traced_false_and_heap_thunk_true() {
 
     let mut stats = OptimizationStats::default();
     let ssa = lower_to_ssa(
-        &core_prog(vec![make_func("main", vec![], ValType::Unknown, body)]),
+        &core_prog(
+            syms,
+            vec![make_func("main", vec![], ValType::Unknown, body)],
+        ),
         false,
         &mut stats,
     )

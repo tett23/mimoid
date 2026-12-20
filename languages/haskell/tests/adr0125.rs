@@ -17,31 +17,31 @@ fn compile_and_optimize_single(src: &str) -> (FrontendCoreModule, CoreProgram) {
     (fmod, opt_core)
 }
 
-fn count_makecon_prefix(e: &CoreExpr, prefix: &str) -> usize {
+fn count_makecon_prefix(e: &CoreExpr, syms: &mimoid::sym::SymTable, prefix: &str) -> usize {
     match e {
         CoreExpr::MakeCon {
             ctor_name, fields, ..
         } => {
-            usize::from(ctor_name.starts_with(prefix))
+            usize::from(syms.resolve(*ctor_name).starts_with(prefix))
                 + fields
                     .iter()
-                    .map(|f| count_makecon_prefix(f, prefix))
+                    .map(|f| count_makecon_prefix(f, syms, prefix))
                     .sum::<usize>()
         }
         CoreExpr::Force(x)
         | CoreExpr::Throw(x)
         | CoreExpr::Assume { body: x, .. }
         | CoreExpr::RecordGet { record: x, .. }
-        | CoreExpr::Resume(x) => count_makecon_prefix(x, prefix),
+        | CoreExpr::Resume(x) => count_makecon_prefix(x, syms, prefix),
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            count_makecon_prefix(value, prefix) + count_makecon_prefix(body, prefix)
+            count_makecon_prefix(value, syms, prefix) + count_makecon_prefix(body, syms, prefix)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings
                 .iter()
-                .map(|b| count_makecon_prefix(&b.value, prefix))
+                .map(|b| count_makecon_prefix(&b.value, syms, prefix))
                 .sum::<usize>()
-                + count_makecon_prefix(body, prefix)
+                + count_makecon_prefix(body, syms, prefix)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
@@ -51,13 +51,13 @@ fn count_makecon_prefix(e: &CoreExpr, prefix: &str) -> usize {
         | CoreExpr::Perform { args, .. }
         | CoreExpr::Jump { args, .. } => args
             .iter()
-            .map(|a| count_makecon_prefix(a, prefix))
+            .map(|a| count_makecon_prefix(a, syms, prefix))
             .sum::<usize>(),
         CoreExpr::CallClosure { closure, args, .. } => {
-            count_makecon_prefix(closure, prefix)
+            count_makecon_prefix(closure, syms, prefix)
                 + args
                     .iter()
-                    .map(|a| count_makecon_prefix(a, prefix))
+                    .map(|a| count_makecon_prefix(a, syms, prefix))
                     .sum::<usize>()
         }
         CoreExpr::If {
@@ -65,32 +65,32 @@ fn count_makecon_prefix(e: &CoreExpr, prefix: &str) -> usize {
             then_br,
             else_br,
         } => {
-            count_makecon_prefix(cond, prefix)
-                + count_makecon_prefix(then_br, prefix)
-                + count_makecon_prefix(else_br, prefix)
+            count_makecon_prefix(cond, syms, prefix)
+                + count_makecon_prefix(then_br, syms, prefix)
+                + count_makecon_prefix(else_br, syms, prefix)
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            count_makecon_prefix(scrutinee, prefix)
+            count_makecon_prefix(scrutinee, syms, prefix)
                 + alts
                     .iter()
-                    .map(|a| count_makecon_prefix(&a.body, prefix))
+                    .map(|a| count_makecon_prefix(&a.body, syms, prefix))
                     .sum::<usize>()
                 + default
                     .as_deref()
-                    .map_or(0, |d| count_makecon_prefix(d, prefix))
+                    .map_or(0, |d| count_makecon_prefix(d, syms, prefix))
         }
         CoreExpr::Join { cont, body, .. } => {
-            count_makecon_prefix(cont, prefix) + count_makecon_prefix(body, prefix)
+            count_makecon_prefix(cont, syms, prefix) + count_makecon_prefix(body, syms, prefix)
         }
         CoreExpr::While { cond, body } => {
-            count_makecon_prefix(cond, prefix) + count_makecon_prefix(body, prefix)
+            count_makecon_prefix(cond, syms, prefix) + count_makecon_prefix(body, syms, prefix)
         }
         CoreExpr::TryCatch { body, handler, .. } => {
-            count_makecon_prefix(body, prefix) + count_makecon_prefix(handler, prefix)
+            count_makecon_prefix(body, syms, prefix) + count_makecon_prefix(handler, syms, prefix)
         }
         CoreExpr::Handle {
             body,
@@ -98,21 +98,21 @@ fn count_makecon_prefix(e: &CoreExpr, prefix: &str) -> usize {
             handlers,
             ..
         } => {
-            count_makecon_prefix(body, prefix)
+            count_makecon_prefix(body, syms, prefix)
                 + ret
                     .as_ref()
-                    .map_or(0, |(_, r)| count_makecon_prefix(r, prefix))
+                    .map_or(0, |(_, r)| count_makecon_prefix(r, syms, prefix))
                 + handlers
                     .iter()
-                    .map(|h| count_makecon_prefix(&h.body, prefix))
+                    .map(|h| count_makecon_prefix(&h.body, syms, prefix))
                     .sum::<usize>()
         }
         CoreExpr::RecordMake { fields } => fields
             .iter()
-            .map(|(_, v)| count_makecon_prefix(v, prefix))
+            .map(|(_, v)| count_makecon_prefix(v, syms, prefix))
             .sum(),
         CoreExpr::RecordSet { record, value, .. } => {
-            count_makecon_prefix(record, prefix) + count_makecon_prefix(value, prefix)
+            count_makecon_prefix(record, syms, prefix) + count_makecon_prefix(value, syms, prefix)
         }
         _ => 0,
     }
@@ -145,7 +145,7 @@ main = print (runST (workST 41#))
         .funcs
         .iter()
         .filter(|f| f.name.starts_with("Main__") || f.name == "main")
-        .map(|f| count_makecon_prefix(&f.body, "_UTuple2"))
+        .map(|f| count_makecon_prefix(&f.body, &opt_core.syms, "_UTuple2"))
         .sum();
     assert_eq!(
         utuple2_count, 0,
@@ -237,8 +237,8 @@ main =
     let (_fmod, opt_core) = compile_and_optimize_single(src);
     for fn_name in ["Main__pairAdd", "Main__sum2Test", "Main__useSum3"] {
         if let Some(f) = opt_core.funcs.iter().find(|f| f.name == fn_name) {
-            let ut = count_makecon_prefix(&f.body, "_UTuple");
-            let us = count_makecon_prefix(&f.body, "_USum");
+            let ut = count_makecon_prefix(&f.body, &opt_core.syms, "_UTuple");
+            let us = count_makecon_prefix(&f.body, &opt_core.syms, "_USum");
             assert_eq!(
                 ut + us,
                 0,
@@ -277,7 +277,7 @@ main = print (useEmpty 1)
         .funcs
         .iter()
         .filter(|f| f.name.starts_with("Main__") || f.name == "main")
-        .map(|f| count_makecon_prefix(&f.body, "_UTuple0"))
+        .map(|f| count_makecon_prefix(&f.body, &opt_core.syms, "_UTuple0"))
         .sum();
     assert_eq!(ut0_count, 0, "expected 0 _UTuple0 MakeCon nodes for (# #)");
 

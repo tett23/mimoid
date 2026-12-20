@@ -1,5 +1,6 @@
 use crate::builtins::{CtorInfo, ValType};
 pub use crate::frontend_ir::InlineHint;
+use crate::sym::{SymId, SymIdMap, SymTable};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
@@ -103,13 +104,11 @@ pub enum ConstraintPred {
 
 crate::define_expr_node! {
     /// Core expression AST sharing the 33-variant body of [`crate::define_expr_node!`]
-    /// with `u64` float bit patterns and resolved `Purity`.
-    ///
-    /// NOTE (root ADR 0150): identifier parameter `id` currently remains `String` pending
-    /// the dedicated `SymId` migration PR across `mcore`/`mssa` and integration tests.
+    /// with interned [`SymId`] identifiers, `u64` float bit patterns, and resolved [`Purity`]
+    /// (root ADR 0150).
     #[derive(Debug, Clone, PartialEq)]
     pub enum CoreExpr {
-        id: String,
+        id: SymId,
         float: u64,
         let_purity: Purity,
         rec_binding: CoreRecBinding,
@@ -120,7 +119,7 @@ crate::define_expr_node! {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreRecBinding {
-    pub name: String,
+    pub name: SymId,
     pub cycle_mode: CycleMode,
     pub value: CoreExpr,
 }
@@ -128,15 +127,15 @@ pub struct CoreRecBinding {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreAlt {
     pub tag: u32,
-    pub ctor_name: String,
-    pub bindings: Vec<String>,
+    pub ctor_name: SymId,
+    pub bindings: Vec<SymId>,
     pub body: CoreExpr,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CoreHandler {
-    pub op: String,
-    pub params: Vec<String>,
+    pub op: SymId,
+    pub params: Vec<SymId>,
     pub kind: HandlerKind,
     pub body: CoreExpr,
 }
@@ -196,11 +195,479 @@ pub struct CoreHostEffect {
     pub metered: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CoreProgram {
+    pub syms: SymTable,
     pub funcs: Vec<CoreFunc>,
-    pub ctors: BTreeMap<String, CtorInfo>,
+    pub func_by_sym: SymIdMap<usize>,
+    pub ctors: SymIdMap<CtorInfo>,
     pub host_effects: Vec<CoreHostEffect>,
+}
+
+impl CoreProgram {
+    /// Creates an empty `CoreProgram`.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            syms: SymTable::new(),
+            funcs: Vec::new(),
+            func_by_sym: SymIdMap::new(),
+            ctors: SymIdMap::new(),
+            host_effects: Vec::new(),
+        }
+    }
+
+    /// Creates an empty `CoreProgram` seeded with an existing [`SymTable`].
+    #[must_use]
+    pub fn with_syms(syms: SymTable) -> Self {
+        Self {
+            syms,
+            funcs: Vec::new(),
+            func_by_sym: SymIdMap::new(),
+            ctors: SymIdMap::new(),
+            host_effects: Vec::new(),
+        }
+    }
+
+    /// Builds a `CoreProgram` from parts, populating `func_by_sym` and `ctors` side tables.
+    #[must_use]
+    pub fn from_parts(
+        mut syms: SymTable,
+        funcs: Vec<CoreFunc>,
+        ctors: impl IntoIterator<Item = (String, CtorInfo)>,
+        host_effects: Vec<CoreHostEffect>,
+    ) -> Self {
+        let mut func_by_sym = SymIdMap::with_capacity(funcs.len());
+        for (idx, f) in funcs.iter().enumerate() {
+            let id = syms.intern(&f.name);
+            func_by_sym.insert(id, idx);
+        }
+        let mut ctor_map = SymIdMap::new();
+        for (name, info) in ctors {
+            let id = syms.intern_owned(name);
+            ctor_map.insert(id, info);
+        }
+        Self {
+            syms,
+            funcs,
+            func_by_sym,
+            ctors: ctor_map,
+            host_effects,
+        }
+    }
+
+    /// Interns `name` in `self.syms` and returns its [`SymId`].
+    #[inline]
+    pub fn intern(&mut self, name: &str) -> SymId {
+        self.syms.intern(name)
+    }
+
+    /// Resolves `id` back to its identifier string slice.
+    #[inline]
+    #[must_use]
+    pub fn resolve(&self, id: SymId) -> &str {
+        self.syms.resolve(id)
+    }
+
+    /// Appends `func` and records its index in `func_by_sym`.
+    pub fn add_func(&mut self, func: CoreFunc) -> usize {
+        let idx = self.funcs.len();
+        let id = self.syms.intern(&func.name);
+        self.func_by_sym.insert(id, idx);
+        self.funcs.push(func);
+        idx
+    }
+
+    /// Rebuilds `func_by_sym` from `self.funcs` after insertions, removals, or renames.
+    pub fn rebuild_func_index(&mut self) {
+        self.func_by_sym.clear();
+        for (idx, f) in self.funcs.iter().enumerate() {
+            let id = self.syms.intern(&f.name);
+            self.func_by_sym.insert(id, idx);
+        }
+    }
+
+    /// Returns the function index for `id` in O(1).
+    #[inline]
+    #[must_use]
+    pub fn func_index_by_sym(&self, id: SymId) -> Option<usize> {
+        self.func_by_sym.get(id).copied()
+    }
+
+    /// Returns the function referenced by `id` in O(1).
+    #[inline]
+    #[must_use]
+    pub fn func_by_sym(&self, id: SymId) -> Option<&CoreFunc> {
+        self.func_by_sym
+            .get(id)
+            .and_then(|&idx| self.funcs.get(idx))
+    }
+
+    /// Returns the function index for `name`.
+    #[inline]
+    #[must_use]
+    pub fn func_index_by_name(&self, name: &str) -> Option<usize> {
+        self.syms
+            .get(name)
+            .and_then(|id| self.func_by_sym.get(id).copied())
+    }
+
+    /// Inserts or replaces constructor metadata for `name`.
+    pub fn insert_ctor(&mut self, name: &str, info: CtorInfo) -> Option<CtorInfo> {
+        let id = self.syms.intern(name);
+        self.ctors.insert(id, info)
+    }
+
+    /// Looks up constructor metadata by interned [`SymId`].
+    #[inline]
+    #[must_use]
+    pub fn ctor_by_sym(&self, id: SymId) -> Option<&CtorInfo> {
+        self.ctors.get(id)
+    }
+
+    /// Looks up constructor metadata by string name.
+    #[inline]
+    #[must_use]
+    pub fn ctor_by_name(&self, name: &str) -> Option<&CtorInfo> {
+        self.syms.get(name).and_then(|id| self.ctors.get(id))
+    }
+
+    /// Materializes `ctors` as a `BTreeMap<String, CtorInfo>` for string-keyed consumers.
+    #[must_use]
+    pub fn ctor_map_named(&self) -> BTreeMap<String, CtorInfo> {
+        self.ctors
+            .iter()
+            .map(|(id, info)| (self.syms.resolve(id).to_owned(), info.clone()))
+            .collect()
+    }
+}
+
+fn fmt_core_expr_list(
+    f: &mut fmt::Formatter<'_>,
+    exprs: &[CoreExpr],
+    syms: &SymTable,
+) -> fmt::Result {
+    for (i, e) in exprs.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        fmt_core_expr(f, e, syms)?;
+    }
+    Ok(())
+}
+
+/// Formats a [`CoreExpr`] with resolved identifier names from `syms`.
+/// Formats a `CoreExpr` in Rust Debug-style syntax with all `SymId` identifiers resolved.
+pub fn fmt_core_expr(f: &mut fmt::Formatter<'_>, expr: &CoreExpr, syms: &SymTable) -> fmt::Result {
+    match expr {
+        CoreExpr::Var(id) => write!(f, "Var({:?})", syms.resolve(*id)),
+        CoreExpr::IntLit(n) => write!(f, "IntLit({n})"),
+        CoreExpr::BoolLit(b) => write!(f, "BoolLit({b})"),
+        CoreExpr::StrLit(s) => write!(f, "StrLit({s:?})"),
+        CoreExpr::HostOpaqueLit { type_tag, handle } => {
+            write!(
+                f,
+                "HostOpaqueLit {{ type_tag: {type_tag:?}, handle: {handle} }}"
+            )
+        }
+        CoreExpr::BigIntLit { neg, words } => {
+            write!(f, "BigIntLit {{ neg: {neg}, words: {words:?} }}")
+        }
+        CoreExpr::FloatLit(bits) => write!(f, "FloatLit({bits})"),
+        CoreExpr::UnitLit => f.write_str("UnitLit"),
+        CoreExpr::Erased => f.write_str("Erased"),
+        CoreExpr::Let {
+            name,
+            value,
+            body,
+            purity,
+        } => {
+            write!(f, "Let {{ name: {:?}, value: ", syms.resolve(*name))?;
+            fmt_core_expr(f, value, syms)?;
+            f.write_str(", body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            write!(f, ", purity: {purity:?} }}")
+        }
+        CoreExpr::LetThunk {
+            name,
+            cycle_mode,
+            value,
+            body,
+        } => {
+            write!(
+                f,
+                "LetThunk {{ name: {:?}, cycle_mode: {cycle_mode:?}, value: ",
+                syms.resolve(*name)
+            )?;
+            fmt_core_expr(f, value, syms)?;
+            f.write_str(", body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::LetRec { bindings, body } => {
+            f.write_str("LetRec { bindings: [")?;
+            for (i, b) in bindings.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(
+                    f,
+                    "CoreRecBinding {{ name: {:?}, cycle_mode: {:?}, value: ",
+                    syms.resolve(b.name),
+                    b.cycle_mode
+                )?;
+                fmt_core_expr(f, &b.value, syms)?;
+                f.write_str(" }")?;
+            }
+            f.write_str("], body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::Force(e) => {
+            f.write_str("Force(")?;
+            fmt_core_expr(f, e, syms)?;
+            f.write_str(")")
+        }
+        CoreExpr::Join {
+            name,
+            params,
+            body,
+            cont,
+        } => {
+            write!(f, "Join {{ name: {:?}, params: [", syms.resolve(*name))?;
+            for (i, p) in params.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "{:?}", syms.resolve(*p))?;
+            }
+            f.write_str("], body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(", cont: ")?;
+            fmt_core_expr(f, cont, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::Jump { name, args } => {
+            write!(f, "Jump {{ name: {:?}, args: [", syms.resolve(*name))?;
+            fmt_core_expr_list(f, args, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::Prim { op, args } => {
+            write!(f, "Prim {{ op: {op:?}, args: [")?;
+            fmt_core_expr_list(f, args, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::MakeCon {
+            tag,
+            ctor_name,
+            fields,
+        } => {
+            write!(
+                f,
+                "MakeCon {{ tag: {tag}, ctor_name: {:?}, fields: [",
+                syms.resolve(*ctor_name)
+            )?;
+            fmt_core_expr_list(f, fields, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::Case {
+            scrutinee,
+            alts,
+            default,
+        } => {
+            f.write_str("Case { scrutinee: ")?;
+            fmt_core_expr(f, scrutinee, syms)?;
+            f.write_str(", alts: [")?;
+            for (i, a) in alts.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(
+                    f,
+                    "CoreAlt {{ tag: {}, ctor_name: {:?}, bindings: [",
+                    a.tag,
+                    syms.resolve(a.ctor_name)
+                )?;
+                for (bi, b) in a.bindings.iter().enumerate() {
+                    if bi > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{:?}", syms.resolve(*b))?;
+                }
+                f.write_str("], body: ")?;
+                fmt_core_expr(f, &a.body, syms)?;
+                f.write_str(" }")?;
+            }
+            f.write_str("], default: ")?;
+            match default {
+                Some(d) => {
+                    f.write_str("Some(")?;
+                    fmt_core_expr(f, d, syms)?;
+                    f.write_str(")")?;
+                }
+                None => f.write_str("None")?,
+            }
+            f.write_str(" }")
+        }
+        CoreExpr::If {
+            cond,
+            then_br,
+            else_br,
+        } => {
+            f.write_str("If { cond: ")?;
+            fmt_core_expr(f, cond, syms)?;
+            f.write_str(", then_br: ")?;
+            fmt_core_expr(f, then_br, syms)?;
+            f.write_str(", else_br: ")?;
+            fmt_core_expr(f, else_br, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::App {
+            func,
+            args,
+            is_tail,
+        } => {
+            write!(f, "App {{ func: {:?}, args: [", syms.resolve(*func))?;
+            fmt_core_expr_list(f, args, syms)?;
+            write!(f, "], is_tail: {is_tail} }}")
+        }
+        CoreExpr::BuiltinCall { name, args } => {
+            write!(f, "BuiltinCall {{ name: {:?}, args: [", syms.resolve(*name))?;
+            fmt_core_expr_list(f, args, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::Closure { func, captures } => {
+            write!(f, "Closure {{ func: {:?}, captures: [", syms.resolve(*func))?;
+            fmt_core_expr_list(f, captures, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::CallClosure {
+            closure,
+            args,
+            is_tail,
+        } => {
+            f.write_str("CallClosure { closure: ")?;
+            fmt_core_expr(f, closure, syms)?;
+            f.write_str(", args: [")?;
+            fmt_core_expr_list(f, args, syms)?;
+            write!(f, "], is_tail: {is_tail} }}")
+        }
+        CoreExpr::HostCall { eff, op, args } => {
+            write!(
+                f,
+                "HostCall {{ eff: {:?}, op: {:?}, args: [",
+                eff.map(|e| syms.resolve(e)),
+                syms.resolve(*op)
+            )?;
+            fmt_core_expr_list(f, args, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::Perform { eff, op, args } => {
+            write!(
+                f,
+                "Perform {{ eff: {:?}, op: {:?}, args: [",
+                eff.map(|e| syms.resolve(e)),
+                syms.resolve(*op)
+            )?;
+            fmt_core_expr_list(f, args, syms)?;
+            f.write_str("] }")
+        }
+        CoreExpr::Handle {
+            body,
+            handlers,
+            ret,
+        } => {
+            f.write_str("Handle { body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(", handlers: [")?;
+            for (i, h) in handlers.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "CoreHandler {{ op: {:?}, params: [", syms.resolve(h.op))?;
+                for (pi, p) in h.params.iter().enumerate() {
+                    if pi > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{:?}", syms.resolve(*p))?;
+                }
+                write!(f, "], kind: {:?}, body: ", h.kind)?;
+                fmt_core_expr(f, &h.body, syms)?;
+                f.write_str(" }")?;
+            }
+            f.write_str("], ret: ")?;
+            match ret {
+                Some((v, rb)) => {
+                    write!(f, "Some(({:?}, ", syms.resolve(*v))?;
+                    fmt_core_expr(f, rb, syms)?;
+                    f.write_str("))")?;
+                }
+                None => f.write_str("None")?,
+            }
+            f.write_str(" }")
+        }
+        CoreExpr::Resume(e) => {
+            f.write_str("Resume(")?;
+            fmt_core_expr(f, e, syms)?;
+            f.write_str(")")
+        }
+        CoreExpr::Assume { pred, body } => {
+            write!(f, "Assume {{ pred: {pred:?}, body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::While { cond, body } => {
+            f.write_str("While { cond: ")?;
+            fmt_core_expr(f, cond, syms)?;
+            f.write_str(", body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::Throw(e) => {
+            f.write_str("Throw(")?;
+            fmt_core_expr(f, e, syms)?;
+            f.write_str(")")
+        }
+        CoreExpr::TryCatch {
+            body,
+            catch_var,
+            handler,
+        } => {
+            f.write_str("TryCatch { body: ")?;
+            fmt_core_expr(f, body, syms)?;
+            write!(f, ", catch_var: {:?}, handler: ", syms.resolve(*catch_var))?;
+            fmt_core_expr(f, handler, syms)?;
+            f.write_str(" }")
+        }
+        CoreExpr::RecordMake { fields } => {
+            f.write_str("RecordMake { fields: [")?;
+            for (i, (l, v)) in fields.iter().enumerate() {
+                if i > 0 {
+                    f.write_str(", ")?;
+                }
+                write!(f, "({:?}, ", syms.resolve(*l))?;
+                fmt_core_expr(f, v, syms)?;
+                f.write_str(")")?;
+            }
+            f.write_str("] }")
+        }
+        CoreExpr::RecordGet { record, label } => {
+            f.write_str("RecordGet { record: ")?;
+            fmt_core_expr(f, record, syms)?;
+            write!(f, ", label: {:?} }}", syms.resolve(*label))
+        }
+        CoreExpr::RecordSet {
+            record,
+            label,
+            value,
+        } => {
+            f.write_str("RecordSet { record: ")?;
+            fmt_core_expr(f, record, syms)?;
+            write!(f, ", label: {:?}, value: ", syms.resolve(*label))?;
+            fmt_core_expr(f, value, syms)?;
+            f.write_str(" }")
+        }
+    }
 }
 
 impl fmt::Display for CoreProgram {
@@ -214,7 +681,9 @@ impl fmt::Display for CoreProgram {
                 func.purity,
                 func.is_pub
             )?;
-            writeln!(f, "  {:?}", func.body)?;
+            f.write_str("  ")?;
+            fmt_core_expr(f, &func.body, &self.syms)?;
+            writeln!(f)?;
         }
         Ok(())
     }

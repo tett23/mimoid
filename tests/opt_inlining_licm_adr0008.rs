@@ -171,6 +171,7 @@ fn compile_module_default(module: &Module, optimize: bool) -> mimoid::CompileOut
 
 #[test]
 fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
+    let mut syms = mimoid::sym::SymTable::new();
     // Non-recursive small helper_inc + helper_step (<= 32 nodes) called inside licm_loop,
     // alongside mutually recursive is_even / is_odd and a > 32-node function.
     let mut big_expr = var("x");
@@ -336,12 +337,19 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
         core_stats.inlined_calls
     );
 
+    struct DisplayExpr<'a>(&'a CoreExpr, &'a mimoid::sym::SymTable);
+    impl std::fmt::Display for DisplayExpr<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            mimoid::mcore::fmt_core_expr(f, self.0, self.1)
+        }
+    }
+
     let licm_core = core
         .funcs
         .iter()
         .find(|f| f.name == "licm_loop")
         .expect("licm_loop");
-    let licm_str = format!("{:?}", licm_core.body);
+    let licm_str = format!("{}", DisplayExpr(&licm_core.body, &core.syms));
     assert!(
         !licm_str.contains("helper_step") && !licm_str.contains("helper_inc"),
         "expected helper_step and helper_inc to be inlined into licm_loop: {licm_str}"
@@ -354,7 +362,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
         .find(|f| f.name == "call_large")
         .expect("call_large");
     assert!(
-        format!("{:?}", call_large_core.body).contains("too_large"),
+        format!("{}", DisplayExpr(&call_large_core.body, &core.syms)).contains("too_large"),
         "expected >32-node too_large not to be inlined"
     );
 
@@ -379,10 +387,8 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
     )));
 
     // Verify tail-flag propagation when inlining at tail vs non-tail position.
-    let mut tail_prog = mimoid::mcore::CoreProgram {
-        ctors: BTreeMap::new(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let mut tail_prog = {
+        let __funcs = vec![
             mimoid::mcore::CoreFunc {
                 name: "callee".to_owned(),
                 is_pub: false,
@@ -396,8 +402,8 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 inline_hint: Default::default(),
                 purity: Purity::TotalPure,
                 body: CoreExpr::App {
-                    func: "leaf".to_owned(),
-                    args: vec![CoreExpr::Var("x".to_owned())],
+                    func: syms.intern("leaf"),
+                    args: vec![CoreExpr::Var(syms.intern("x"))],
                     is_tail: true,
                 },
             },
@@ -414,8 +420,8 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::App {
-                    func: "leaf".to_owned(),
-                    args: vec![CoreExpr::Var("y".to_owned())],
+                    func: syms.intern("leaf"),
+                    args: vec![CoreExpr::Var(syms.intern("y"))],
                     is_tail: true,
                 },
             },
@@ -435,8 +441,8 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                     op: PrimOp::Add,
                     args: vec![
                         CoreExpr::App {
-                            func: "callee".to_owned(),
-                            args: vec![CoreExpr::Var("z".to_owned())],
+                            func: syms.intern("callee"),
+                            args: vec![CoreExpr::Var(syms.intern("z"))],
                             is_tail: false,
                         },
                         CoreExpr::IntLit(1),
@@ -456,19 +462,22 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
                 inline_hint: Default::default(),
                 purity: Purity::PartialPure,
                 body: CoreExpr::App {
-                    func: "callee".to_owned(),
-                    args: vec![CoreExpr::Var("z".to_owned())],
+                    func: syms.intern("callee"),
+                    args: vec![CoreExpr::Var(syms.intern("z"))],
                     is_tail: true,
                 },
             },
-        ],
+        ];
+        let __ctors = BTreeMap::new();
+        let __he = Vec::new();
+        mimoid::mcore::CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
     let mut fresh = 0;
     let mut st = OptimizationStats::default();
     assert!(inline_small_funcs(&mut tail_prog, &mut fresh, &mut st));
     assert_eq!(st.inlined_calls, 2);
-    let nt_str = format!("{:?}", tail_prog.funcs[2].body);
-    let t_str = format!("{:?}", tail_prog.funcs[3].body);
+    let nt_str = format!("{}", DisplayExpr(&tail_prog.funcs[2].body, &tail_prog.syms));
+    let t_str = format!("{}", DisplayExpr(&tail_prog.funcs[3].body, &tail_prog.syms));
     assert!(
         nt_str.contains("is_tail: false") && !nt_str.contains("is_tail: true"),
         "expected is_tail: false in non-tail caller: {nt_str}"
@@ -510,6 +519,7 @@ fn adr0008_i1_inlining_and_mutual_recursion_boundary() {
 
 #[test]
 fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
+    let mut syms = mimoid::sym::SymTable::new();
     // 1) If + trapping thunk in unused branch -> must sink and not trap at runtime.
     let module = Module {
         decls: vec![
@@ -668,22 +678,22 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
     //    - strictify_thunks setting Let.purity = infer_expr_purity(&value)
     let mut stats = OptimizationStats::default();
     let let_crossing = CoreExpr::LetThunk {
-        name: "t".to_owned(),
+        name: syms.intern("t"),
         cycle_mode: CycleMode::StrictCycleError,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Div,
-            args: vec![CoreExpr::IntLit(10), CoreExpr::Var("d".to_owned())],
+            args: vec![CoreExpr::IntLit(10), CoreExpr::Var(syms.intern("d"))],
         }),
         body: Box::new(CoreExpr::Let {
-            name: "flag".to_owned(),
+            name: syms.intern("flag"),
             value: Box::new(CoreExpr::Prim {
                 op: PrimOp::Gt,
-                args: vec![CoreExpr::Var("d".to_owned()), CoreExpr::IntLit(0)],
+                args: vec![CoreExpr::Var(syms.intern("d")), CoreExpr::IntLit(0)],
             }),
             purity: Purity::TotalPure,
             body: Box::new(CoreExpr::If {
-                cond: Box::new(CoreExpr::Var("flag".to_owned())),
-                then_br: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var("t".to_owned())))),
+                cond: Box::new(CoreExpr::Var(syms.intern("flag"))),
+                then_br: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t"))))),
                 else_br: Box::new(CoreExpr::IntLit(0)),
             }),
         }),
@@ -695,7 +705,7 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
         CoreExpr::Let {
             name, body, purity, ..
         } => {
-            assert_eq!(name, "flag");
+            assert_eq!(syms.resolve(name), "flag");
             assert_eq!(purity, Purity::TotalPure);
             match *body {
                 CoreExpr::If { then_br, .. } => match *then_br {
@@ -704,7 +714,7 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
                         purity: inner_purity,
                         ..
                     } => {
-                        assert_eq!(inner_name, "t");
+                        assert_eq!(syms.resolve(inner_name), "t");
                         assert_eq!(
                             inner_purity,
                             Purity::PartialPure,
@@ -722,24 +732,24 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
     // Pattern-binding collision guard: value has free var `x`, alt binds `x`, must NOT sink!
     let mut conflict_stats = OptimizationStats::default();
     let conflict_case = CoreExpr::LetThunk {
-        name: "t".to_owned(),
+        name: syms.intern("t"),
         cycle_mode: CycleMode::StrictCycleError,
         value: Box::new(CoreExpr::Prim {
             op: PrimOp::Add,
-            args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+            args: vec![CoreExpr::Var(syms.intern("x")), CoreExpr::IntLit(1)],
         }),
         body: Box::new(CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Var("s".to_owned())),
+            scrutinee: Box::new(CoreExpr::Var(syms.intern("s"))),
             alts: vec![
                 CoreAlt {
                     tag: 0,
-                    ctor_name: "A".to_owned(),
-                    bindings: vec!["x".to_owned()],
-                    body: CoreExpr::Force(Box::new(CoreExpr::Var("t".to_owned()))),
+                    ctor_name: syms.intern("A"),
+                    bindings: vec![syms.intern("x")],
+                    body: CoreExpr::Force(Box::new(CoreExpr::Var(syms.intern("t")))),
                 },
                 CoreAlt {
                     tag: 1,
-                    ctor_name: "B".to_owned(),
+                    ctor_name: syms.intern("B"),
                     bindings: Vec::new(),
                     body: CoreExpr::IntLit(0),
                 },
@@ -754,11 +764,11 @@ fn adr0008_i2_conditional_thunk_sinking_and_strictify_purity() {
     // Unused thunk over If is removed completely.
     let mut unused_stats = OptimizationStats::default();
     let unused_if = CoreExpr::LetThunk {
-        name: "unused".to_owned(),
+        name: syms.intern("unused"),
         cycle_mode: CycleMode::StrictCycleError,
         value: Box::new(CoreExpr::IntLit(99)),
         body: Box::new(CoreExpr::If {
-            cond: Box::new(CoreExpr::Var("c".to_owned())),
+            cond: Box::new(CoreExpr::Var(syms.intern("c"))),
             then_br: Box::new(CoreExpr::IntLit(1)),
             else_br: Box::new(CoreExpr::IntLit(2)),
         }),

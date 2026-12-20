@@ -72,7 +72,7 @@ pub fn infer_expr_purity(expr: &CoreExpr) -> Purity {
 
 pub(super) fn infer_expr_purity_with_funcs(
     expr: &CoreExpr,
-    ctx: Option<(&RefSymTable<'_>, &[Purity], &BitSet)>,
+    ctx: Option<(&SymTable, &RefSymTable<'_>, &[Purity], &BitSet)>,
 ) -> Purity {
     match expr {
         CoreExpr::Var(_)
@@ -167,8 +167,8 @@ pub(super) fn infer_expr_purity_with_funcs(
             let mut p = args.iter().fold(Purity::TotalPure, |acc, a| {
                 acc.max(infer_expr_purity_with_funcs(a, ctx))
             });
-            let callee_p = if let Some((syms, purities, non_rec_funcs)) = ctx
-                && let Some(id) = syms.get(func)
+            let callee_p = if let Some((expr_syms, fn_syms, purities, non_rec_funcs)) = ctx
+                && let Some(id) = fn_syms.get(expr_syms.resolve(*func))
             {
                 let idx = id.as_usize();
                 if non_rec_funcs.contains(idx) && purities[idx] == Purity::TotalPure {
@@ -232,7 +232,13 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
         func_ids.push(id);
         seen_edges.clear();
         adj[id].clear();
-        collect_app_target_ids(&f.body, &fn_syms, &mut seen_edges, &mut adj[id]);
+        collect_app_target_ids(
+            &f.body,
+            &program.syms,
+            &fn_syms,
+            &mut seen_edges,
+            &mut adj[id],
+        );
         purities[id] = infer_expr_purity(&f.body);
     }
 
@@ -249,8 +255,10 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
         let mut changed = false;
         for (idx, f) in program.funcs.iter().enumerate() {
             let id = func_ids[idx];
-            let next_p =
-                infer_expr_purity_with_funcs(&f.body, Some((&fn_syms, &purities, &non_rec_funcs)));
+            let next_p = infer_expr_purity_with_funcs(
+                &f.body,
+                Some((&program.syms, &fn_syms, &purities, &non_rec_funcs)),
+            );
             if purities[id] != next_p {
                 purities[id] = next_p;
                 changed = true;

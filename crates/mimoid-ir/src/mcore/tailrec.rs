@@ -139,17 +139,21 @@ pub(super) fn rewrite_non_tail_recursion(
 
     ensure_trampoline_id_cont(program);
 
-    let direct_targets: BTreeSet<String> = program
+    let direct_targets: BTreeSet<SymId> = program
         .funcs
         .iter()
-        .filter(|f| cps_targets.contains(&f.name) && !contains_non_tail_closure(&f.body))
-        .map(|f| f.name.clone())
+        .filter_map(|f| {
+            let fid = program.syms.intern(&f.name);
+            (cps_targets.contains(&fid) && !contains_non_tail_closure(&f.body)).then_some(fid)
+        })
         .collect();
 
-    let mut direct_bodies: BTreeMap<String, CoreExpr> = BTreeMap::new();
+    let mut direct_bodies: BTreeMap<SymId, CoreExpr> = BTreeMap::new();
     for func in &program.funcs {
-        if direct_targets.contains(&func.name) {
-            direct_bodies.insert(func.name.clone(), func.body.clone());
+        if let Some(fid) = program.syms.get(&func.name)
+            && direct_targets.contains(&fid)
+        {
+            direct_bodies.insert(fid, func.body.clone());
         }
     }
 
@@ -160,11 +164,14 @@ pub(super) fn rewrite_non_tail_recursion(
     let mut joined_targets = cps_targets.clone();
 
     // Lift any Join/Jump inside CPS target functions so continuations never cross block-local jumps.
+    let syms = &mut program.syms;
     for func in &mut program.funcs {
-        if cps_targets.contains(&func.name) && contains_join(&func.body) {
-            let mut scope: BTreeSet<String> = func.params.iter().cloned().collect();
+        let fid = syms.intern(&func.name);
+        if cps_targets.contains(&fid) && contains_join(&func.body) {
+            let mut scope: BTreeSet<SymId> = func.params.iter().map(|p| syms.intern(p)).collect();
             let lifted_body = lift_joins_for_cps(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
+                syms,
                 &mut scope,
                 fresh,
                 &mut lifted_joins,
@@ -173,7 +180,8 @@ pub(super) fn rewrite_non_tail_recursion(
         }
     }
     for jf in &lifted_joins {
-        joined_targets.insert(jf.name.clone());
+        let jid = syms.intern(&jf.name);
+        joined_targets.insert(jid);
     }
     program.funcs.extend(lifted_joins);
 
@@ -181,27 +189,36 @@ pub(super) fn rewrite_non_tail_recursion(
         ensure_trampoline_id_closure(program);
     }
 
-    let mut known_top_fns: BTreeSet<String> =
-        program.funcs.iter().map(|f| f.name.clone()).collect();
-    for t in &joined_targets {
-        known_top_fns.insert(format!("{t}__cps"));
+    let syms = &mut program.syms;
+    let tramp_id_sym = syms.intern("__tramp_id");
+    let tramp_id_closure_sym = syms.intern("__tramp_id_closure");
+    let mut known_top_fns: BTreeSet<SymId> =
+        program.funcs.iter().map(|f| syms.intern(&f.name)).collect();
+    for &t in &joined_targets {
+        let cps_sym = syms.intern_owned(format!("{}__cps", syms.resolve(t)));
+        known_top_fns.insert(cps_sym);
     }
-    for t in &direct_targets {
-        known_top_fns.insert(format!("{t}__direct"));
+    for &t in &direct_targets {
+        let dir_sym = syms.intern_owned(format!("{}__direct", syms.resolve(t)));
+        known_top_fns.insert(dir_sym);
     }
 
     for func in &mut program.funcs {
-        if !joined_targets.contains(&func.name) {
+        let fid = syms.intern(&func.name);
+        if !joined_targets.contains(&fid) {
             continue;
         }
         let cps_name = format!("{name}__cps", name = func.name);
-        let k_var = format!("__tramp_k_{}", *fresh);
+        let cps_sym = syms.intern(&cps_name);
+        let k_var_name = format!("__tramp_k_{}", *fresh);
+        let k_var = syms.intern(&k_var_name);
         *fresh += 1;
 
         let orig_body = std::mem::replace(&mut func.body, CoreExpr::UnitLit);
         let cps_body = cps_transform_expr(
             orig_body,
-            &k_var,
+            k_var,
+            syms,
             &joined_targets,
             &known_top_fns,
             fresh,
@@ -209,11 +226,11 @@ pub(super) fn rewrite_non_tail_recursion(
         );
 
         let mut cps_params = func.params.clone();
-        cps_params.push(k_var);
+        cps_params.push(k_var_name);
         let mut cps_param_types = func.param_types.clone();
         cps_param_types.push(ValType::HeapPtr);
         cps_funcs.push(CoreFunc {
-            name: cps_name.clone(),
+            name: cps_name,
             is_pub: false,
             params: cps_params,
             param_types: cps_param_types,
@@ -227,31 +244,34 @@ pub(super) fn rewrite_non_tail_recursion(
             body: cps_body,
         });
 
-        if let Some(raw_direct_body) = direct_bodies.remove(&func.name) {
+        let param_syms: Vec<SymId> = func.params.iter().map(|p| syms.intern(p)).collect();
+        if let Some(raw_direct_body) = direct_bodies.remove(&fid) {
             let direct_name = format!("{name}__direct", name = func.name);
-            let depth_var = format!("__depth_rem_{}", *fresh);
+            let direct_sym = syms.intern(&direct_name);
+            let depth_var_name = format!("__depth_rem_{}", *fresh);
+            let depth_var = syms.intern(&depth_var_name);
             *fresh += 1;
             let rewritten_direct =
-                rewrite_calls_for_direct(raw_direct_body, &direct_targets, &depth_var);
+                rewrite_calls_for_direct(raw_direct_body, syms, &direct_targets, depth_var);
 
             let mut fallback_args: Vec<CoreExpr> =
-                func.params.iter().cloned().map(CoreExpr::Var).collect();
+                param_syms.iter().copied().map(CoreExpr::Var).collect();
             fallback_args.push(CoreExpr::App {
-                func: "__tramp_id_closure".to_owned(),
+                func: tramp_id_closure_sym,
                 args: Vec::new(),
                 is_tail: false,
             });
-            let direct_res = format!("__direct_res_{}", *fresh);
+            let direct_res = syms.intern_owned(format!("__direct_res_{}", *fresh));
             *fresh += 1;
             let direct_body = CoreExpr::Let {
-                name: direct_res.clone(),
+                name: direct_res,
                 value: Box::new(CoreExpr::If {
                     cond: Box::new(CoreExpr::Prim {
                         op: PrimOp::Lt,
-                        args: vec![CoreExpr::Var(depth_var.clone()), CoreExpr::IntLit(1)],
+                        args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
                     }),
                     then_br: Box::new(CoreExpr::App {
-                        func: cps_name,
+                        func: cps_sym,
                         args: fallback_args,
                         is_tail: true,
                     }),
@@ -262,11 +282,11 @@ pub(super) fn rewrite_non_tail_recursion(
             };
 
             let mut direct_params = func.params.clone();
-            direct_params.push(depth_var);
+            direct_params.push(depth_var_name);
             let mut direct_param_types = func.param_types.clone();
             direct_param_types.push(ValType::Scalar);
             direct_funcs.push(CoreFunc {
-                name: direct_name.clone(),
+                name: direct_name,
                 is_pub: false,
                 params: direct_params,
                 param_types: direct_param_types,
@@ -281,22 +301,22 @@ pub(super) fn rewrite_non_tail_recursion(
             });
 
             let mut wrapper_args: Vec<CoreExpr> =
-                func.params.iter().cloned().map(CoreExpr::Var).collect();
+                param_syms.into_iter().map(CoreExpr::Var).collect();
             wrapper_args.push(CoreExpr::IntLit(DIRECT_DEPTH_LIMIT));
             func.body = CoreExpr::App {
-                func: direct_name,
+                func: direct_sym,
                 args: wrapper_args,
                 is_tail: true,
             };
         } else {
             let mut wrapper_args: Vec<CoreExpr> =
-                func.params.iter().cloned().map(CoreExpr::Var).collect();
+                param_syms.into_iter().map(CoreExpr::Var).collect();
             wrapper_args.push(CoreExpr::Closure {
-                func: "__tramp_id".to_owned(),
+                func: tramp_id_sym,
                 captures: Vec::new(),
             });
             func.body = CoreExpr::App {
-                func: cps_name,
+                func: cps_sym,
                 args: wrapper_args,
                 is_tail: true,
             };
@@ -307,12 +327,14 @@ pub(super) fn rewrite_non_tail_recursion(
     program.funcs.extend(direct_funcs);
     program.funcs.extend(cps_funcs);
     program.funcs.extend(lifted_conts);
+    program.rebuild_func_index();
 }
 
 pub(super) fn rewrite_calls_for_direct(
     expr: CoreExpr,
-    direct_targets: &BTreeSet<String>,
-    depth_var: &str,
+    syms: &mut SymTable,
+    direct_targets: &BTreeSet<SymId>,
+    depth_var: SymId,
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::App {
@@ -322,10 +344,11 @@ pub(super) fn rewrite_calls_for_direct(
         } if direct_targets.contains(&func) => {
             args.push(CoreExpr::Prim {
                 op: PrimOp::Sub,
-                args: vec![CoreExpr::Var(depth_var.to_owned()), CoreExpr::IntLit(1)],
+                args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
             });
+            let dir_sym = syms.intern_owned(format!("{}__direct", syms.resolve(func)));
             CoreExpr::App {
-                func: format!("{func}__direct"),
+                func: dir_sym,
                 args,
                 is_tail,
             }
@@ -338,7 +361,8 @@ pub(super) fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
     if program.funcs.iter().any(|f| f.name == "__tramp_id_closure") {
         return;
     }
-    program.funcs.push(CoreFunc {
+    let tramp_id_sym = program.syms.intern("__tramp_id");
+    program.add_func(CoreFunc {
         name: "__tramp_id_closure".to_owned(),
         is_pub: false,
         params: Vec::new(),
@@ -351,7 +375,7 @@ pub(super) fn ensure_trampoline_id_closure(program: &mut CoreProgram) {
         inline_hint: InlineHint::None,
         purity: Purity::TotalPure,
         body: CoreExpr::Closure {
-            func: "__tramp_id".to_owned(),
+            func: tramp_id_sym,
             captures: Vec::new(),
         },
     });
@@ -361,7 +385,8 @@ pub(super) fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
     if program.funcs.iter().any(|f| f.name == "__tramp_id") {
         return;
     }
-    program.funcs.push(CoreFunc {
+    let x_sym = program.syms.intern("__tramp_x");
+    program.add_func(CoreFunc {
         name: "__tramp_id".to_owned(),
         is_pub: false,
         params: vec!["__tramp_x".to_owned()],
@@ -373,27 +398,27 @@ pub(super) fn ensure_trampoline_id_cont(program: &mut CoreProgram) {
         assumes: Vec::new(),
         inline_hint: InlineHint::None,
         purity: Purity::TotalPure,
-        body: CoreExpr::Var("__tramp_x".to_owned()),
+        body: CoreExpr::Var(x_sym),
     });
 }
 
-pub(super) fn find_non_tail_recursive_targets(program: &CoreProgram) -> BTreeSet<String> {
+pub(super) fn find_non_tail_recursive_targets(program: &mut CoreProgram) -> BTreeSet<SymId> {
     let n = program.funcs.len();
     if n == 0 {
         return BTreeSet::new();
     }
-    let idx_of: BTreeMap<&str, usize> = program
+    program.rebuild_func_index();
+    let func_syms: Vec<SymId> = program
         .funcs
         .iter()
-        .enumerate()
-        .map(|(i, f)| (f.name.as_str(), i))
+        .map(|f| program.syms.intern(&f.name))
         .collect();
     let mut adj = vec![Vec::<usize>::new(); n];
     for (i, f) in program.funcs.iter().enumerate() {
         let mut callees = BTreeSet::new();
         collect_referenced_funcs(&f.body, &mut callees);
         for c in callees {
-            if let Some(&j) = idx_of.get(c.as_str()) {
+            if let Some(&j) = program.func_by_sym.get(c) {
                 adj[i].push(j);
             }
         }
@@ -407,8 +432,7 @@ pub(super) fn find_non_tail_recursive_targets(program: &CoreProgram) -> BTreeSet
         if !is_recursive {
             continue;
         }
-        let scc_names: BTreeSet<String> =
-            scc.iter().map(|&i| program.funcs[i].name.clone()).collect();
+        let scc_names: BTreeSet<SymId> = scc.iter().map(|&i| func_syms[i]).collect();
         let needs_cps = scc
             .iter()
             .any(|&i| has_non_tail_recursive_call(&program.funcs[i].body, &scc_names, true));
@@ -419,22 +443,22 @@ pub(super) fn find_non_tail_recursive_targets(program: &CoreProgram) -> BTreeSet
     result
 }
 
-pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<String>) {
+pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<SymId>) {
     match expr {
         CoreExpr::App { func, args, .. } => {
-            out.insert(func.clone());
+            out.insert(*func);
             for a in args {
                 collect_referenced_funcs(a, out);
             }
         }
         CoreExpr::Closure { func, captures } => {
-            out.insert(func.clone());
+            out.insert(*func);
             for c in captures {
                 collect_referenced_funcs(c, out);
             }
         }
         CoreExpr::Var(name) => {
-            out.insert(name.clone());
+            out.insert(*name);
         }
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
             collect_referenced_funcs(value, out);
@@ -536,7 +560,7 @@ pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<Strin
     }
 }
 
-pub(super) fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<String>) -> bool {
+pub(super) fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<SymId>) -> bool {
     match expr {
         CoreExpr::App { func, args, .. } => {
             targets.contains(func) || args.iter().any(|a| contains_eager_call_in_set(a, targets))
@@ -614,7 +638,7 @@ pub(super) fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<Str
 
 pub(super) fn has_non_tail_recursive_call(
     expr: &CoreExpr,
-    scc_names: &BTreeSet<String>,
+    scc_names: &BTreeSet<SymId>,
     in_tail_pos: bool,
 ) -> bool {
     match expr {
@@ -753,7 +777,8 @@ pub(super) fn contains_join(expr: &CoreExpr) -> bool {
 
 pub(super) fn lift_joins_for_cps(
     expr: CoreExpr,
-    scope: &mut BTreeSet<String>,
+    syms: &mut SymTable,
+    scope: &mut BTreeSet<SymId>,
     fresh: &mut usize,
     out_funcs: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
@@ -765,26 +790,29 @@ pub(super) fn lift_joins_for_cps(
             cont,
         } => {
             let mut j_scope = scope.clone();
-            for p in &params {
-                j_scope.insert(p.clone());
+            for &p in &params {
+                j_scope.insert(p);
             }
-            let lifted_body = lift_joins_for_cps(*body, &mut j_scope, fresh, out_funcs);
-            let lifted_cont = lift_joins_for_cps(*cont, scope, fresh, out_funcs);
+            let lifted_body = lift_joins_for_cps(*body, syms, &mut j_scope, fresh, out_funcs);
+            let lifted_cont = lift_joins_for_cps(*cont, syms, scope, fresh, out_funcs);
 
             let mut free = BTreeSet::new();
             collect_free_vars(&lifted_body, &mut free);
             for p in &params {
                 free.remove(p);
             }
-            let caps: Vec<String> = free.into_iter().filter(|v| scope.contains(v)).collect();
+            let mut caps: Vec<SymId> = free.into_iter().filter(|v| scope.contains(v)).collect();
+            caps.sort_by_key(|&id| syms.resolve(id));
 
             let fn_name = format!("__tr_join_{}", *fresh);
+            let fn_sym = syms.intern(&fn_name);
             *fresh += 1;
-            let mut fn_params = caps.clone();
-            fn_params.extend(params);
+            let mut fn_params: Vec<String> =
+                caps.iter().map(|&id| syms.resolve(id).to_owned()).collect();
+            fn_params.extend(params.iter().map(|&id| syms.resolve(id).to_owned()));
             let fn_param_types = vec![ValType::Unknown; fn_params.len()];
             out_funcs.push(CoreFunc {
-                name: fn_name.clone(),
+                name: fn_name,
                 is_pub: false,
                 params: fn_params,
                 param_types: fn_param_types,
@@ -798,7 +826,7 @@ pub(super) fn lift_joins_for_cps(
                 body: lifted_body,
             });
 
-            rewrite_jump_to_app(lifted_cont, &name, &fn_name, &caps)
+            rewrite_jump_to_app(lifted_cont, name, fn_sym, &caps)
         }
         CoreExpr::Let {
             name,
@@ -806,9 +834,9 @@ pub(super) fn lift_joins_for_cps(
             body,
             purity,
         } => {
-            let v = lift_joins_for_cps(*value, scope, fresh, out_funcs);
-            let inserted = scope.insert(name.clone());
-            let b = lift_joins_for_cps(*body, scope, fresh, out_funcs);
+            let v = lift_joins_for_cps(*value, syms, scope, fresh, out_funcs);
+            let inserted = scope.insert(name);
+            let b = lift_joins_for_cps(*body, syms, scope, fresh, out_funcs);
             if inserted {
                 scope.remove(&name);
             }
@@ -824,33 +852,33 @@ pub(super) fn lift_joins_for_cps(
             then_br,
             else_br,
         } => CoreExpr::If {
-            cond: Box::new(lift_joins_for_cps(*cond, scope, fresh, out_funcs)),
-            then_br: Box::new(lift_joins_for_cps(*then_br, scope, fresh, out_funcs)),
-            else_br: Box::new(lift_joins_for_cps(*else_br, scope, fresh, out_funcs)),
+            cond: Box::new(lift_joins_for_cps(*cond, syms, scope, fresh, out_funcs)),
+            then_br: Box::new(lift_joins_for_cps(*then_br, syms, scope, fresh, out_funcs)),
+            else_br: Box::new(lift_joins_for_cps(*else_br, syms, scope, fresh, out_funcs)),
         },
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            let s = lift_joins_for_cps(*scrutinee, scope, fresh, out_funcs);
+            let s = lift_joins_for_cps(*scrutinee, syms, scope, fresh, out_funcs);
             let new_alts = alts
                 .into_iter()
                 .map(|a| {
                     let mut ascope = scope.clone();
-                    for b in &a.bindings {
-                        ascope.insert(b.clone());
+                    for &b in &a.bindings {
+                        ascope.insert(b);
                     }
                     CoreAlt {
                         tag: a.tag,
                         ctor_name: a.ctor_name,
                         bindings: a.bindings,
-                        body: lift_joins_for_cps(a.body, &mut ascope, fresh, out_funcs),
+                        body: lift_joins_for_cps(a.body, syms, &mut ascope, fresh, out_funcs),
                     }
                 })
                 .collect();
             let new_def =
-                default.map(|d| Box::new(lift_joins_for_cps(*d, scope, fresh, out_funcs)));
+                default.map(|d| Box::new(lift_joins_for_cps(*d, syms, scope, fresh, out_funcs)));
             CoreExpr::Case {
                 scrutinee: Box::new(s),
                 alts: new_alts,
@@ -859,7 +887,7 @@ pub(super) fn lift_joins_for_cps(
         }
         CoreExpr::Assume { pred, body } => CoreExpr::Assume {
             pred,
-            body: Box::new(lift_joins_for_cps(*body, scope, fresh, out_funcs)),
+            body: Box::new(lift_joins_for_cps(*body, syms, scope, fresh, out_funcs)),
         },
         other => other,
     }
@@ -867,16 +895,16 @@ pub(super) fn lift_joins_for_cps(
 
 pub(super) fn rewrite_jump_to_app(
     expr: CoreExpr,
-    join_name: &str,
-    fn_name: &str,
-    caps: &[String],
+    join_name: SymId,
+    fn_sym: SymId,
+    caps: &[SymId],
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
         CoreExpr::Jump { name, args } if name == join_name => {
-            let mut full_args: Vec<CoreExpr> = caps.iter().cloned().map(CoreExpr::Var).collect();
+            let mut full_args: Vec<CoreExpr> = caps.iter().copied().map(CoreExpr::Var).collect();
             full_args.extend(args);
             CoreExpr::App {
-                func: fn_name.to_owned(),
+                func: fn_sym,
                 args: full_args,
                 is_tail: true,
             }
@@ -885,7 +913,7 @@ pub(super) fn rewrite_jump_to_app(
     })
 }
 
-pub(super) fn expr_needs_cps(expr: &CoreExpr, cps_targets: &BTreeSet<String>) -> bool {
+pub(super) fn expr_needs_cps(expr: &CoreExpr, cps_targets: &BTreeSet<SymId>) -> bool {
     contains_eager_call_in_set(expr, cps_targets) || contains_non_tail_closure(expr)
 }
 
@@ -958,15 +986,16 @@ pub(super) fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
 
 pub(super) fn cps_transform_expr(
     expr: CoreExpr,
-    k_var: &str,
-    cps_targets: &BTreeSet<String>,
-    known_top_fns: &BTreeSet<String>,
+    k_var: SymId,
+    syms: &mut SymTable,
+    cps_targets: &BTreeSet<SymId>,
+    known_top_fns: &BTreeSet<SymId>,
     fresh: &mut usize,
     lifted_conts: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
     if !expr_needs_cps(&expr, cps_targets) {
         return CoreExpr::CallClosure {
-            closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+            closure: Box::new(CoreExpr::Var(k_var)),
             args: vec![expr],
             is_tail: true,
         };
@@ -978,6 +1007,7 @@ pub(super) fn cps_transform_expr(
             body: Box::new(cps_transform_expr(
                 *body,
                 k_var,
+                syms,
                 cps_targets,
                 known_top_fns,
                 fresh,
@@ -997,6 +1027,7 @@ pub(super) fn cps_transform_expr(
                     body: Box::new(cps_transform_expr(
                         *body,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1006,22 +1037,24 @@ pub(super) fn cps_transform_expr(
                 }
             } else {
                 let k_next = make_cps_cont(
-                    &name,
+                    name,
                     *body,
                     k_var,
+                    syms,
                     cps_targets,
                     known_top_fns,
                     fresh,
                     lifted_conts,
                 );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                 *fresh += 1;
                 CoreExpr::Let {
-                    name: k_next_var.clone(),
+                    name: k_next_var,
                     value: Box::new(k_next),
                     body: Box::new(cps_transform_expr(
                         *value,
-                        &k_next_var,
+                        k_next_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1045,6 +1078,7 @@ pub(super) fn cps_transform_expr(
                     body: Box::new(cps_transform_expr(
                         *body,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1053,22 +1087,24 @@ pub(super) fn cps_transform_expr(
                 }
             } else {
                 let k_next = make_cps_cont(
-                    &name,
+                    name,
                     *body,
                     k_var,
+                    syms,
                     cps_targets,
                     known_top_fns,
                     fresh,
                     lifted_conts,
                 );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                 *fresh += 1;
                 CoreExpr::Let {
-                    name: k_next_var.clone(),
+                    name: k_next_var,
                     value: Box::new(k_next),
                     body: Box::new(cps_transform_expr(
                         *value,
-                        &k_next_var,
+                        k_next_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1083,6 +1119,7 @@ pub(super) fn cps_transform_expr(
             body: Box::new(cps_transform_expr(
                 *body,
                 k_var,
+                syms,
                 cps_targets,
                 known_top_fns,
                 fresh,
@@ -1100,6 +1137,7 @@ pub(super) fn cps_transform_expr(
                     then_br: Box::new(cps_transform_expr(
                         *then_br,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1108,6 +1146,7 @@ pub(super) fn cps_transform_expr(
                     else_br: Box::new(cps_transform_expr(
                         *else_br,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1115,29 +1154,31 @@ pub(super) fn cps_transform_expr(
                     )),
                 }
             } else {
-                let hole = format!("__tramp_h_{}", *fresh);
+                let hole = syms.intern_owned(format!("__tramp_h_{}", *fresh));
                 *fresh += 1;
                 let k_next = make_cps_cont(
-                    &hole,
+                    hole,
                     CoreExpr::If {
-                        cond: Box::new(CoreExpr::Var(hole.clone())),
+                        cond: Box::new(CoreExpr::Var(hole)),
                         then_br,
                         else_br,
                     },
                     k_var,
+                    syms,
                     cps_targets,
                     known_top_fns,
                     fresh,
                     lifted_conts,
                 );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                 *fresh += 1;
                 CoreExpr::Let {
-                    name: k_next_var.clone(),
+                    name: k_next_var,
                     value: Box::new(k_next),
                     body: Box::new(cps_transform_expr(
                         *cond,
-                        &k_next_var,
+                        k_next_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1162,6 +1203,7 @@ pub(super) fn cps_transform_expr(
                         body: cps_transform_expr(
                             a.body,
                             k_var,
+                            syms,
                             cps_targets,
                             known_top_fns,
                             fresh,
@@ -1173,6 +1215,7 @@ pub(super) fn cps_transform_expr(
                     Box::new(cps_transform_expr(
                         *d,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1185,29 +1228,31 @@ pub(super) fn cps_transform_expr(
                     default: new_def,
                 }
             } else {
-                let hole = format!("__tramp_h_{}", *fresh);
+                let hole = syms.intern_owned(format!("__tramp_h_{}", *fresh));
                 *fresh += 1;
                 let k_next = make_cps_cont(
-                    &hole,
+                    hole,
                     CoreExpr::Case {
-                        scrutinee: Box::new(CoreExpr::Var(hole.clone())),
+                        scrutinee: Box::new(CoreExpr::Var(hole)),
                         alts,
                         default,
                     },
                     k_var,
+                    syms,
                     cps_targets,
                     known_top_fns,
                     fresh,
                     lifted_conts,
                 );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                 *fresh += 1;
                 CoreExpr::Let {
-                    name: k_next_var.clone(),
+                    name: k_next_var,
                     value: Box::new(k_next),
                     body: Box::new(cps_transform_expr(
                         *scrutinee,
-                        &k_next_var,
+                        k_next_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1225,9 +1270,10 @@ pub(super) fn cps_transform_expr(
             && !args.iter().any(|a| expr_needs_cps(a, cps_targets)) =>
         {
             let mut cps_args = args;
-            cps_args.push(CoreExpr::Var(k_var.to_owned()));
+            cps_args.push(CoreExpr::Var(k_var));
+            let cps_sym = syms.intern_owned(format!("{}__cps", syms.resolve(func)));
             CoreExpr::App {
-                func: format!("{func}__cps"),
+                func: cps_sym,
                 args: cps_args,
                 is_tail: true,
             }
@@ -1236,25 +1282,27 @@ pub(super) fn cps_transform_expr(
             if !expr_needs_cps(&inner, cps_targets) {
                 CoreExpr::Throw(inner)
             } else {
-                let hole = format!("__tramp_h_{}", *fresh);
+                let hole = syms.intern_owned(format!("__tramp_h_{}", *fresh));
                 *fresh += 1;
                 let k_next = make_cps_cont(
-                    &hole,
-                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole.clone()))),
+                    hole,
+                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole))),
                     k_var,
+                    syms,
                     cps_targets,
                     known_top_fns,
                     fresh,
                     lifted_conts,
                 );
-                let k_next_var = format!("__tramp_kn_{}", *fresh);
+                let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                 *fresh += 1;
                 CoreExpr::Let {
-                    name: k_next_var.clone(),
+                    name: k_next_var,
                     value: Box::new(k_next),
                     body: Box::new(cps_transform_expr(
                         *inner,
-                        &k_next_var,
+                        k_next_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
@@ -1272,17 +1320,17 @@ pub(super) fn cps_transform_expr(
             && !args.iter().any(|a| expr_needs_cps(a, cps_targets)) =>
         {
             // Non-tail CallClosure evaluated here, then pass result into k_var.
-            let hole = format!("__tramp_h_{}", *fresh);
+            let hole = syms.intern_owned(format!("__tramp_h_{}", *fresh));
             *fresh += 1;
             CoreExpr::Let {
-                name: hole.clone(),
+                name: hole,
                 value: Box::new(CoreExpr::CallClosure {
                     closure,
                     args,
                     is_tail: false,
                 }),
                 body: Box::new(CoreExpr::CallClosure {
-                    closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+                    closure: Box::new(CoreExpr::Var(k_var)),
                     args: vec![CoreExpr::Var(hole)],
                     is_tail: true,
                 }),
@@ -1290,27 +1338,29 @@ pub(super) fn cps_transform_expr(
             }
         }
         other => {
-            let hole = format!("__tramp_h_{}", *fresh);
+            let hole = syms.intern_owned(format!("__tramp_h_{}", *fresh));
             *fresh += 1;
-            match split_first_cps_expr(other, &hole, cps_targets) {
+            match split_first_cps_expr(other, hole, cps_targets) {
                 Ok((first_sub, residual)) => {
                     let k_next = make_cps_cont(
-                        &hole,
+                        hole,
                         residual,
                         k_var,
+                        syms,
                         cps_targets,
                         known_top_fns,
                         fresh,
                         lifted_conts,
                     );
-                    let k_next_var = format!("__tramp_kn_{}", *fresh);
+                    let k_next_var = syms.intern_owned(format!("__tramp_kn_{}", *fresh));
                     *fresh += 1;
                     CoreExpr::Let {
-                        name: k_next_var.clone(),
+                        name: k_next_var,
                         value: Box::new(k_next),
                         body: Box::new(cps_transform_expr(
                             first_sub,
-                            &k_next_var,
+                            k_next_var,
+                            syms,
                             cps_targets,
                             known_top_fns,
                             fresh,
@@ -1320,7 +1370,7 @@ pub(super) fn cps_transform_expr(
                     }
                 }
                 Err(unsplit) => CoreExpr::CallClosure {
-                    closure: Box::new(CoreExpr::Var(k_var.to_owned())),
+                    closure: Box::new(CoreExpr::Var(k_var)),
                     args: vec![unsplit],
                     is_tail: true,
                 },
@@ -1329,18 +1379,21 @@ pub(super) fn cps_transform_expr(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn make_cps_cont(
-    hole_var: &str,
+    hole_var: SymId,
     residual: CoreExpr,
-    outer_k: &str,
-    cps_targets: &BTreeSet<String>,
-    known_top_fns: &BTreeSet<String>,
+    outer_k: SymId,
+    syms: &mut SymTable,
+    cps_targets: &BTreeSet<SymId>,
+    known_top_fns: &BTreeSet<SymId>,
     fresh: &mut usize,
     lifted_conts: &mut Vec<CoreFunc>,
 ) -> CoreExpr {
     let cont_body = cps_transform_expr(
         residual,
         outer_k,
+        syms,
         cps_targets,
         known_top_fns,
         fresh,
@@ -1348,20 +1401,22 @@ pub(super) fn make_cps_cont(
     );
     let mut fv = BTreeSet::new();
     collect_free_vars(&cont_body, &mut fv);
-    fv.remove(hole_var);
-    let caps: Vec<String> = fv
+    fv.remove(&hole_var);
+    let mut caps: Vec<SymId> = fv
         .into_iter()
         .filter(|v| !known_top_fns.contains(v))
         .collect();
+    caps.sort_by_key(|&id| syms.resolve(id));
 
     let cont_fn_name = format!("__tramp_k_{}", *fresh);
+    let cont_fn_sym = syms.intern(&cont_fn_name);
     *fresh += 1;
 
-    let mut params = caps.clone();
-    params.push(hole_var.to_owned());
+    let mut params: Vec<String> = caps.iter().map(|&id| syms.resolve(id).to_owned()).collect();
+    params.push(syms.resolve(hole_var).to_owned());
     let param_types = vec![ValType::Unknown; params.len()];
     lifted_conts.push(CoreFunc {
-        name: cont_fn_name.clone(),
+        name: cont_fn_name,
         is_pub: false,
         params,
         param_types,
@@ -1375,20 +1430,20 @@ pub(super) fn make_cps_cont(
         body: cont_body,
     });
     CoreExpr::Closure {
-        func: cont_fn_name,
+        func: cont_fn_sym,
         captures: caps.into_iter().map(CoreExpr::Var).collect(),
     }
 }
 
 pub(super) fn split_first_cps_expr(
     expr: CoreExpr,
-    hole_var: &str,
-    cps_targets: &BTreeSet<String>,
+    hole_var: SymId,
+    cps_targets: &BTreeSet<SymId>,
 ) -> Result<(CoreExpr, CoreExpr), CoreExpr> {
     match expr {
         CoreExpr::Prim { op, mut args } => {
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
-                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var));
                 return Ok((sub, CoreExpr::Prim { op, args }));
             }
             Err(CoreExpr::Prim { op, args })
@@ -1399,7 +1454,7 @@ pub(super) fn split_first_cps_expr(
             mut fields,
         } => {
             if let Some(i) = fields.iter().position(|f| expr_needs_cps(f, cps_targets)) {
-                let sub = std::mem::replace(&mut fields[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut fields[i], CoreExpr::Var(hole_var));
                 return Ok((
                     sub,
                     CoreExpr::MakeCon {
@@ -1417,14 +1472,14 @@ pub(super) fn split_first_cps_expr(
         }
         CoreExpr::BuiltinCall { name, mut args } => {
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
-                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var));
                 return Ok((sub, CoreExpr::BuiltinCall { name, args }));
             }
             Err(CoreExpr::BuiltinCall { name, args })
         }
         CoreExpr::Closure { func, mut captures } => {
             if let Some(i) = captures.iter().position(|c| expr_needs_cps(c, cps_targets)) {
-                let sub = std::mem::replace(&mut captures[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut captures[i], CoreExpr::Var(hole_var));
                 return Ok((sub, CoreExpr::Closure { func, captures }));
             }
             Err(CoreExpr::Closure { func, captures })
@@ -1435,7 +1490,7 @@ pub(super) fn split_first_cps_expr(
             is_tail,
         } => {
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
-                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var));
                 return Ok((
                     sub,
                     CoreExpr::App {
@@ -1460,14 +1515,14 @@ pub(super) fn split_first_cps_expr(
                 return Ok((
                     *closure,
                     CoreExpr::CallClosure {
-                        closure: Box::new(CoreExpr::Var(hole_var.to_owned())),
+                        closure: Box::new(CoreExpr::Var(hole_var)),
                         args,
                         is_tail,
                     },
                 ));
             }
             if let Some(i) = args.iter().position(|a| expr_needs_cps(a, cps_targets)) {
-                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var.to_owned()));
+                let sub = std::mem::replace(&mut args[i], CoreExpr::Var(hole_var));
                 return Ok((
                     sub,
                     CoreExpr::CallClosure {
@@ -1485,20 +1540,14 @@ pub(super) fn split_first_cps_expr(
         }
         CoreExpr::Force(inner) => {
             if expr_needs_cps(&inner, cps_targets) {
-                Ok((
-                    *inner,
-                    CoreExpr::Force(Box::new(CoreExpr::Var(hole_var.to_owned()))),
-                ))
+                Ok((*inner, CoreExpr::Force(Box::new(CoreExpr::Var(hole_var)))))
             } else {
                 Err(CoreExpr::Force(inner))
             }
         }
         CoreExpr::Throw(inner) => {
             if expr_needs_cps(&inner, cps_targets) {
-                Ok((
-                    *inner,
-                    CoreExpr::Throw(Box::new(CoreExpr::Var(hole_var.to_owned()))),
-                ))
+                Ok((*inner, CoreExpr::Throw(Box::new(CoreExpr::Var(hole_var)))))
             } else {
                 Err(CoreExpr::Throw(inner))
             }

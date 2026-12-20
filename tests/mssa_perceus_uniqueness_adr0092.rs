@@ -144,35 +144,46 @@ fn ilist_ctors() -> BTreeMap<String, CtorInfo> {
 }
 
 fn build_map_program() -> CoreProgram {
+    let mut syms = mimoid::sym::SymTable::new();
+    let s_xs = syms.intern("xs");
+    let s_inil = syms.intern("INil");
+    let s_icons = syms.intern("ICons");
+    let s_h = syms.intern("h");
+    let s_t = syms.intern("t");
+    let s_sum_list = syms.intern("sum_list");
+    let s_a = syms.intern("a");
+    let s_b = syms.intern("b");
+    let s_map_unique = syms.intern("map_unique");
+    let s_map_shared = syms.intern("map_shared");
     let ctors = ilist_ctors();
-    let map_body = |fn_name: &str| CoreExpr::Case {
-        scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+    let map_body = |fn_sym| CoreExpr::Case {
+        scrutinee: Box::new(CoreExpr::Var(s_xs)),
         alts: vec![
             CoreAlt {
-                ctor_name: "INil".to_owned(),
+                ctor_name: s_inil,
                 tag: 0,
                 bindings: vec![],
                 body: CoreExpr::MakeCon {
                     tag: 0,
-                    ctor_name: "INil".to_owned(),
+                    ctor_name: s_inil,
                     fields: vec![],
                 },
             },
             CoreAlt {
-                ctor_name: "ICons".to_owned(),
+                ctor_name: s_icons,
                 tag: 1,
-                bindings: vec!["h".to_owned(), "t".to_owned()],
+                bindings: vec![s_h, s_t],
                 body: CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "ICons".to_owned(),
+                    ctor_name: s_icons,
                     fields: vec![
                         CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("h".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_h), CoreExpr::IntLit(1)],
                         },
                         CoreExpr::App {
-                            func: fn_name.to_owned(),
-                            args: vec![CoreExpr::Var("t".to_owned())],
+                            func: fn_sym,
+                            args: vec![CoreExpr::Var(s_t)],
                             is_tail: false,
                         },
                     ],
@@ -183,25 +194,25 @@ fn build_map_program() -> CoreProgram {
     };
 
     let sum_body = CoreExpr::Case {
-        scrutinee: Box::new(CoreExpr::Var("xs".to_owned())),
+        scrutinee: Box::new(CoreExpr::Var(s_xs)),
         alts: vec![
             CoreAlt {
-                ctor_name: "INil".to_owned(),
+                ctor_name: s_inil,
                 tag: 0,
                 bindings: vec![],
                 body: CoreExpr::IntLit(0),
             },
             CoreAlt {
-                ctor_name: "ICons".to_owned(),
+                ctor_name: s_icons,
                 tag: 1,
-                bindings: vec!["h".to_owned(), "t".to_owned()],
+                bindings: vec![s_h, s_t],
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
-                        CoreExpr::Var("h".to_owned()),
+                        CoreExpr::Var(s_h),
                         CoreExpr::App {
-                            func: "sum_list".to_owned(),
-                            args: vec![CoreExpr::Var("t".to_owned())],
+                            func: s_sum_list,
+                            args: vec![CoreExpr::Var(s_t)],
                             is_tail: false,
                         },
                     ],
@@ -225,17 +236,17 @@ fn build_map_program() -> CoreProgram {
         purity: Purity::TotalPure,
         body: CoreExpr::MakeCon {
             tag: 1,
-            ctor_name: "ICons".to_owned(),
+            ctor_name: s_icons,
             fields: vec![
-                CoreExpr::Var("a".to_owned()),
+                CoreExpr::Var(s_a),
                 CoreExpr::MakeCon {
                     tag: 1,
-                    ctor_name: "ICons".to_owned(),
+                    ctor_name: s_icons,
                     fields: vec![
-                        CoreExpr::Var("b".to_owned()),
+                        CoreExpr::Var(s_b),
                         CoreExpr::MakeCon {
                             tag: 0,
-                            ctor_name: "INil".to_owned(),
+                            ctor_name: s_inil,
                             fields: vec![],
                         },
                     ],
@@ -256,7 +267,7 @@ fn build_map_program() -> CoreProgram {
         assumes: Vec::new(),
         inline_hint: Default::default(),
         purity: Purity::TotalPure,
-        body: map_body("map_unique"),
+        body: map_body(s_map_unique),
     };
 
     let map_shared = CoreFunc {
@@ -271,7 +282,7 @@ fn build_map_program() -> CoreProgram {
         assumes: Vec::new(),
         inline_hint: Default::default(),
         purity: Purity::TotalPure,
-        body: map_body("map_shared"),
+        body: map_body(s_map_shared),
     };
 
     let sum_list = CoreFunc {
@@ -302,19 +313,22 @@ fn build_map_program() -> CoreProgram {
         inline_hint: Default::default(),
         purity: Purity::TotalPure,
         body: CoreExpr::Let {
-            name: "xs".to_owned(),
+            name: syms.intern("xs"),
             purity: Purity::TotalPure,
             value: Box::new(CoreExpr::App {
-                func: "mk_pair_list".to_owned(),
-                args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+                func: syms.intern("mk_pair_list"),
+                args: vec![
+                    CoreExpr::Var(syms.intern("a")),
+                    CoreExpr::Var(syms.intern("b")),
+                ],
                 is_tail: false,
             }),
             body: Box::new(CoreExpr::Let {
-                name: "ys".to_owned(),
+                name: syms.intern("ys"),
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::App {
-                    func: "map_shared".to_owned(),
-                    args: vec![CoreExpr::Var("xs".to_owned())],
+                    func: syms.intern("map_shared"),
+                    args: vec![CoreExpr::Var(syms.intern("xs"))],
                     is_tail: false,
                 }),
                 body: Box::new(CoreExpr::Prim {
@@ -324,16 +338,16 @@ fn build_map_program() -> CoreProgram {
                             op: PrimOp::Mul,
                             args: vec![
                                 CoreExpr::App {
-                                    func: "sum_list".to_owned(),
-                                    args: vec![CoreExpr::Var("xs".to_owned())],
+                                    func: syms.intern("sum_list"),
+                                    args: vec![CoreExpr::Var(syms.intern("xs"))],
                                     is_tail: false,
                                 },
                                 CoreExpr::IntLit(100),
                             ],
                         },
                         CoreExpr::App {
-                            func: "sum_list".to_owned(),
-                            args: vec![CoreExpr::Var("ys".to_owned())],
+                            func: syms.intern("sum_list"),
+                            args: vec![CoreExpr::Var(syms.intern("ys"))],
                             is_tail: false,
                         },
                     ],
@@ -342,8 +356,9 @@ fn build_map_program() -> CoreProgram {
         },
     };
 
-    CoreProgram {
-        funcs: vec![
+    CoreProgram::from_parts(
+        syms,
+        vec![
             mk_list,
             map_unique,
             map_shared,
@@ -351,8 +366,8 @@ fn build_map_program() -> CoreProgram {
             test_shared_preserve,
         ],
         ctors,
-        host_effects: Vec::new(),
-    }
+        Vec::new(),
+    )
 }
 
 #[test]
@@ -537,6 +552,7 @@ int main(void) {{
 }
 
 fn build_local_pair_program() -> CoreProgram {
+    let mut syms = mimoid::sym::SymTable::new();
     let mut ctors = BTreeMap::new();
     ctors.insert(
         "Pair".to_owned(),
@@ -563,45 +579,48 @@ fn build_local_pair_program() -> CoreProgram {
         body: CoreExpr::If {
             cond: Box::new(CoreExpr::Prim {
                 op: PrimOp::Eq,
-                args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(0)],
+                args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(0)],
             }),
-            then_br: Box::new(CoreExpr::Var("acc".to_owned())),
+            then_br: Box::new(CoreExpr::Var(syms.intern("acc"))),
             else_br: Box::new(CoreExpr::Let {
-                name: "p".to_owned(),
+                name: syms.intern("p"),
                 purity: Purity::TotalPure,
                 value: Box::new(CoreExpr::MakeCon {
                     tag: 0,
-                    ctor_name: "Pair".to_owned(),
+                    ctor_name: syms.intern("Pair"),
                     fields: vec![
-                        CoreExpr::Var("n".to_owned()),
+                        CoreExpr::Var(syms.intern("n")),
                         CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(syms.intern("n")), CoreExpr::IntLit(1)],
                         },
                     ],
                 }),
                 body: Box::new(CoreExpr::Case {
-                    scrutinee: Box::new(CoreExpr::Var("p".to_owned())),
+                    scrutinee: Box::new(CoreExpr::Var(syms.intern("p"))),
                     alts: vec![CoreAlt {
-                        ctor_name: "Pair".to_owned(),
+                        ctor_name: syms.intern("Pair"),
                         tag: 0,
-                        bindings: vec!["a".to_owned(), "b".to_owned()],
+                        bindings: vec![syms.intern("a"), syms.intern("b")],
                         body: CoreExpr::App {
-                            func: "sum_local_pairs".to_owned(),
+                            func: syms.intern("sum_local_pairs"),
                             args: vec![
                                 CoreExpr::Prim {
                                     op: PrimOp::Sub,
-                                    args: vec![CoreExpr::Var("n".to_owned()), CoreExpr::IntLit(1)],
+                                    args: vec![
+                                        CoreExpr::Var(syms.intern("n")),
+                                        CoreExpr::IntLit(1),
+                                    ],
                                 },
                                 CoreExpr::Prim {
                                     op: PrimOp::Add,
                                     args: vec![
-                                        CoreExpr::Var("acc".to_owned()),
+                                        CoreExpr::Var(syms.intern("acc")),
                                         CoreExpr::Prim {
                                             op: PrimOp::Add,
                                             args: vec![
-                                                CoreExpr::Var("a".to_owned()),
-                                                CoreExpr::Var("b".to_owned()),
+                                                CoreExpr::Var(syms.intern("a")),
+                                                CoreExpr::Var(syms.intern("b")),
                                             ],
                                         },
                                     ],
@@ -630,16 +649,20 @@ fn build_local_pair_program() -> CoreProgram {
         purity: Purity::TotalPure,
         body: CoreExpr::MakeCon {
             tag: 0,
-            ctor_name: "Pair".to_owned(),
-            fields: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+            ctor_name: syms.intern("Pair"),
+            fields: vec![
+                CoreExpr::Var(syms.intern("a")),
+                CoreExpr::Var(syms.intern("b")),
+            ],
         },
     };
 
-    CoreProgram {
-        funcs: vec![sum_local_pairs, make_escaping_pair],
+    CoreProgram::from_parts(
+        syms,
+        vec![sum_local_pairs, make_escaping_pair],
         ctors,
-        host_effects: Vec::new(),
-    }
+        Vec::new(),
+    )
 }
 
 #[test]

@@ -23,23 +23,31 @@ fn adr0125_ir_force_stripped_and_utuple_usum_fused() {
     let (ns0, cs0) = make_ctor_info("_USum2_0", 201, 1);
     ctors.insert(ns0, cs0);
 
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_sc = syms.intern("sc");
+    let s_a = syms.intern("a");
+    let s_b = syms.intern("b");
+    let s_x = syms.intern("x");
+    let s_t2 = syms.intern("_UTuple2");
+    let s_s0 = syms.intern("_USum2_0");
+
     // let sc = MakeCon(_UTuple2, [10, 32]) in case Force(Var(sc)) of _UTuple2(a, b) -> a + b
     let tuple_case = CoreExpr::Let {
-        name: "sc".to_owned(),
+        name: s_sc,
         value: Box::new(CoreExpr::MakeCon {
             tag: 101,
-            ctor_name: "_UTuple2".to_owned(),
+            ctor_name: s_t2,
             fields: vec![CoreExpr::IntLit(10), CoreExpr::IntLit(32)],
         }),
         body: Box::new(CoreExpr::Case {
-            scrutinee: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var("sc".to_owned())))),
+            scrutinee: Box::new(CoreExpr::Force(Box::new(CoreExpr::Var(s_sc)))),
             alts: vec![CoreAlt {
                 tag: 101,
-                ctor_name: "_UTuple2".to_owned(),
-                bindings: vec!["a".to_owned(), "b".to_owned()],
+                ctor_name: s_t2,
+                bindings: vec![s_a, s_b],
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
-                    args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+                    args: vec![CoreExpr::Var(s_a), CoreExpr::Var(s_b)],
                 },
             }],
             default: None,
@@ -51,20 +59,21 @@ fn adr0125_ir_force_stripped_and_utuple_usum_fused() {
     let sum_case = CoreExpr::Case {
         scrutinee: Box::new(CoreExpr::Force(Box::new(CoreExpr::MakeCon {
             tag: 201,
-            ctor_name: "_USum2_0".to_owned(),
+            ctor_name: s_s0,
             fields: vec![CoreExpr::IntLit(42)],
         }))),
         alts: vec![CoreAlt {
             tag: 201,
-            ctor_name: "_USum2_0".to_owned(),
-            bindings: vec!["x".to_owned()],
-            body: CoreExpr::Var("x".to_owned()),
+            ctor_name: s_s0,
+            bindings: vec![s_x],
+            body: CoreExpr::Var(s_x),
         }],
         default: Some(Box::new(CoreExpr::IntLit(0))),
     };
 
-    let prog = CoreProgram {
-        funcs: vec![
+    let prog = CoreProgram::from_parts(
+        syms,
+        vec![
             CoreFunc {
                 name: "tuple_fn".to_owned(),
                 is_pub: true,
@@ -95,20 +104,20 @@ fn adr0125_ir_force_stripped_and_utuple_usum_fused() {
             },
         ],
         ctors,
-        host_effects: vec![],
-    };
+        vec![],
+    );
 
     let (opt, _stats) = optimize_core_program(prog, true);
     assert!(
         matches!(
             &opt.funcs[0].body,
             CoreExpr::Let { name: a, value: v1, body, .. }
-                if a == "a"
+                if opt.resolve(*a) == "a"
                 && **v1 == CoreExpr::IntLit(10)
                 && matches!(
                     &**body,
                     CoreExpr::Let { name: b, value: v2, body: add, .. }
-                        if b == "b"
+                        if opt.resolve(*b) == "b"
                         && **v2 == CoreExpr::IntLit(32)
                         && matches!(&**add, CoreExpr::Prim { op: PrimOp::Add, .. })
                 )
@@ -120,7 +129,9 @@ fn adr0125_ir_force_stripped_and_utuple_usum_fused() {
         matches!(
             &opt.funcs[1].body,
             CoreExpr::Let { name, value, body, .. }
-                if name == "x" && **value == CoreExpr::IntLit(42) && **body == CoreExpr::Var("x".to_owned())
+                if opt.resolve(*name) == "x"
+                    && **value == CoreExpr::IntLit(42)
+                    && matches!(&**body, CoreExpr::Var(v) if opt.resolve(*v) == "x")
         ),
         "expected _USum2_0 MakeCon/Case/Force to be eliminated, got {:?}",
         opt.funcs[1].body

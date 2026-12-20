@@ -204,6 +204,7 @@ fn adr0093_i1_intra_tail_resumptive_inlined_without_evidence_vec() {
 
 #[test]
 fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
+    let mut syms = mimoid::sym::SymTable::new();
     // 4-op cross-function TailResumptive effect row (Reader + State-like ops).
     let module = module_with_funcs(vec![
         fn_simple(
@@ -280,10 +281,8 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
     ]);
 
     // Check CoreProgram structure directly: single __ev_vec param, not 4 __ev_<op> params.
-    let core_prog = CoreProgram {
-        ctors: Default::default(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let core_prog = {
+        let __funcs = vec![
             mimoid::mcore::CoreFunc {
                 name: "leaf_ops".to_owned(),
                 is_pub: true,
@@ -301,7 +300,7 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     args: vec![
                         CoreExpr::Perform {
                             eff: None,
-                            op: "OpA".to_owned(),
+                            op: syms.intern("OpA"),
                             args: Vec::new(),
                         },
                         CoreExpr::Prim {
@@ -309,20 +308,20 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                             args: vec![
                                 CoreExpr::Perform {
                                     eff: None,
-                                    op: "OpB".to_owned(),
-                                    args: vec![CoreExpr::Var("x".to_owned())],
+                                    op: syms.intern("OpB"),
+                                    args: vec![CoreExpr::Var(syms.intern("x"))],
                                 },
                                 CoreExpr::Prim {
                                     op: PrimOp::Add,
                                     args: vec![
                                         CoreExpr::Perform {
                                             eff: None,
-                                            op: "OpC".to_owned(),
-                                            args: vec![CoreExpr::Var("x".to_owned())],
+                                            op: syms.intern("OpC"),
+                                            args: vec![CoreExpr::Var(syms.intern("x"))],
                                         },
                                         CoreExpr::Perform {
                                             eff: None,
-                                            op: "OpD".to_owned(),
+                                            op: syms.intern("OpD"),
                                             args: Vec::new(),
                                         },
                                     ],
@@ -348,14 +347,14 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     op: PrimOp::Add,
                     args: vec![
                         CoreExpr::App {
-                            func: "leaf_ops".to_owned(),
-                            args: vec![CoreExpr::Var("x".to_owned())],
+                            func: syms.intern("leaf_ops"),
+                            args: vec![CoreExpr::Var(syms.intern("x"))],
                             is_tail: false,
                         },
                         CoreExpr::Perform {
                             eff: None,
-                            op: "OpB".to_owned(),
-                            args: vec![CoreExpr::Var("y".to_owned())],
+                            op: syms.intern("OpB"),
+                            args: vec![CoreExpr::Var(syms.intern("y"))],
                         },
                     ],
                 },
@@ -374,37 +373,37 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Handle {
                     body: Box::new(CoreExpr::App {
-                        func: "mid_poly".to_owned(),
+                        func: syms.intern("mid_poly"),
                         args: vec![CoreExpr::IntLit(5), CoreExpr::IntLit(3)],
                         is_tail: false,
                     }),
                     handlers: vec![
                         mimoid::mcore::CoreHandler {
-                            op: "OpA".to_owned(),
+                            op: syms.intern("OpA"),
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(10))),
                         },
                         mimoid::mcore::CoreHandler {
-                            op: "OpB".to_owned(),
-                            params: vec!["v".to_owned()],
+                            op: syms.intern("OpB"),
+                            params: vec![syms.intern("v")],
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
                                 op: PrimOp::Mul,
-                                args: vec![CoreExpr::Var("v".to_owned()), CoreExpr::IntLit(2)],
+                                args: vec![CoreExpr::Var(syms.intern("v")), CoreExpr::IntLit(2)],
                             })),
                         },
                         mimoid::mcore::CoreHandler {
-                            op: "OpC".to_owned(),
-                            params: vec!["v".to_owned()],
+                            op: syms.intern("OpC"),
+                            params: vec![syms.intern("v")],
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::Prim {
                                 op: PrimOp::Add,
-                                args: vec![CoreExpr::Var("v".to_owned()), CoreExpr::IntLit(7)],
+                                args: vec![CoreExpr::Var(syms.intern("v")), CoreExpr::IntLit(7)],
                             })),
                         },
                         mimoid::mcore::CoreHandler {
-                            op: "OpD".to_owned(),
+                            op: syms.intern("OpD"),
                             params: Vec::new(),
                             kind: HandlerKind::TailResumptive,
                             body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(4))),
@@ -413,7 +412,10 @@ fn adr0093_i2_multi_op_cross_fn_uses_single_ev_vec_and_load_field() {
                     ret: None,
                 },
             },
-        ],
+        ];
+        let __ctors = Vec::<(String, mimoid::builtins::CtorInfo)>::new();
+        let __he = Vec::new();
+        CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
     let (opt, _) = optimize_core_program(core_prog, true);
     let leaf = opt.funcs.iter().find(|f| f.name == "leaf_ops").unwrap();
@@ -548,6 +550,7 @@ fn adr0093_i3_mixed_general_cont_abortive_and_tr_recursive_handlers() {
 
 #[test]
 fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
+    let mut syms = mimoid::sym::SymTable::new();
     let mut pure_fn = fn_simple(
         "pure_add",
         vec!["a", "b"],
@@ -610,10 +613,8 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
 
     // Also verify CoreProgram directly: pure_fn params unchanged; eff_fn has __ev_vec +1 shift.
     eff_fn.erased_params.clear();
-    let core_prog = CoreProgram {
-        ctors: Default::default(),
-        host_effects: Vec::new(),
-        funcs: vec![
+    let core_prog = {
+        let __funcs = vec![
             mimoid::mcore::CoreFunc {
                 name: "pure_add".to_owned(),
                 is_pub: true,
@@ -628,7 +629,10 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
-                    args: vec![CoreExpr::Var("a".to_owned()), CoreExpr::Var("b".to_owned())],
+                    args: vec![
+                        CoreExpr::Var(syms.intern("a")),
+                        CoreExpr::Var(syms.intern("b")),
+                    ],
                 },
             },
             mimoid::mcore::CoreFunc {
@@ -650,14 +654,14 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 body: CoreExpr::Prim {
                     op: PrimOp::Add,
                     args: vec![
-                        CoreExpr::Var("uniq_state".to_owned()),
+                        CoreExpr::Var(syms.intern("uniq_state")),
                         CoreExpr::Prim {
                             op: PrimOp::Add,
                             args: vec![
-                                CoreExpr::Var("delta".to_owned()),
+                                CoreExpr::Var(syms.intern("delta")),
                                 CoreExpr::Perform {
                                     eff: None,
-                                    op: "GetBias".to_owned(),
+                                    op: syms.intern("GetBias"),
                                     args: Vec::new(),
                                 },
                             ],
@@ -679,7 +683,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                 purity: Purity::TotalPure,
                 body: CoreExpr::Handle {
                     body: Box::new(CoreExpr::App {
-                        func: "eff_with_erased_and_unique".to_owned(),
+                        func: syms.intern("eff_with_erased_and_unique"),
                         args: vec![
                             CoreExpr::IntLit(999),
                             CoreExpr::IntLit(10),
@@ -688,7 +692,7 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                         is_tail: false,
                     }),
                     handlers: vec![mimoid::mcore::CoreHandler {
-                        op: "GetBias".to_owned(),
+                        op: syms.intern("GetBias"),
                         params: Vec::new(),
                         kind: HandlerKind::TailResumptive,
                         body: CoreExpr::Resume(Box::new(CoreExpr::IntLit(20))),
@@ -696,7 +700,10 @@ fn adr0093_i4_pure_fn_unchanged_and_erased_unique_params_shifted() {
                     ret: None,
                 },
             },
-        ],
+        ];
+        let __ctors = Vec::<(String, mimoid::builtins::CtorInfo)>::new();
+        let __he = Vec::new();
+        CoreProgram::from_parts(syms, __funcs, __ctors, __he)
     };
     let (opt, _) = optimize_core_program(core_prog, true);
     let opt_pure = opt.funcs.iter().find(|f| f.name == "pure_add").unwrap();

@@ -545,8 +545,12 @@ fn adr0019_i2_mutual_closures_and_cyclic_data_wasm_and_native() {
 
 #[test]
 fn adr0019_i3_strict_cycle_error_preserved() {
-    let bad_core = CoreProgram {
-        funcs: vec![CoreFunc {
+    let mut syms = mimoid_ir::sym::SymTable::new();
+    let s_x = syms.intern("x");
+    let s_y = syms.intern("y");
+    let bad_core = CoreProgram::from_parts(
+        syms,
+        vec![CoreFunc {
             name: "bad_strict_rec".to_owned(),
             is_pub: true,
             params: Vec::new(),
@@ -561,28 +565,28 @@ fn adr0019_i3_strict_cycle_error_preserved() {
             body: CoreExpr::LetRec {
                 bindings: vec![
                     CoreRecBinding {
-                        name: "x".to_owned(),
+                        name: s_x,
                         cycle_mode: CycleMode::StrictCycleError,
                         value: CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("y".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_y), CoreExpr::IntLit(1)],
                         },
                     },
                     CoreRecBinding {
-                        name: "y".to_owned(),
+                        name: s_y,
                         cycle_mode: CycleMode::StrictCycleError,
                         value: CoreExpr::Prim {
                             op: PrimOp::Add,
-                            args: vec![CoreExpr::Var("x".to_owned()), CoreExpr::IntLit(1)],
+                            args: vec![CoreExpr::Var(s_x), CoreExpr::IntLit(1)],
                         },
                     },
                 ],
-                body: Box::new(CoreExpr::Var("x".to_owned())),
+                body: Box::new(CoreExpr::Var(s_x)),
             },
         }],
-        ctors: std::collections::BTreeMap::new(),
-        host_effects: Vec::new(),
-    };
+        std::collections::BTreeMap::new(),
+        Vec::new(),
+    );
     let mut stats = OptimizationStats::default();
     let err = lower_to_ssa(&bad_core, true, &mut stats)
         .expect_err("StrictCycleError cyclic computation in LetRec must be rejected");
