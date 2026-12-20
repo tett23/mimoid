@@ -1635,6 +1635,20 @@ pub(super) fn simplify_core(
         CoreExpr::Force(e) => {
             let mut sub_scope = scope.without_linear();
             let inner = simplify_core(*e, &mut sub_scope, ctx);
+            if let CoreExpr::LetThunk {
+                name, value, body, ..
+            } = &inner
+                && matches!(body.as_ref(), CoreExpr::Var(v) if *v == *name)
+            {
+                let mut fv = BTreeSet::new();
+                collect_free_vars(value, &mut fv);
+                if !fv.contains(name)
+                    && let CoreExpr::LetThunk { value, .. } = inner
+                {
+                    ctx.changed = true;
+                    return CoreExpr::Force(value);
+                }
+            }
             match &inner {
                 CoreExpr::Force(_)
                 | CoreExpr::MakeCon { .. }

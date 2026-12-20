@@ -151,7 +151,7 @@ listLength xs = lengthFrom 0 xs
 
 lengthFrom :: Int -> [a] -> Int
 lengthFrom n [] = n
-lengthFrom n (_:xs) = lengthFrom (n + 1) xs
+lengthFrom n (_:xs) = let n' = n + 1 in prim'seq n' (lengthFrom n' xs)
 
 head :: [a] -> a
 head (x:_) = x

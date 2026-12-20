@@ -2303,6 +2303,12 @@ impl Lw<'_> {
                     }
                     return Ok(self.call_value(first, args));
                 }
+                if o.module == "Prelude" && o.name == "seq" && args.len() >= 2 {
+                    let mut args = args;
+                    let rest = args.split_off(2);
+                    let v = self.prim_body("seq", args)?;
+                    return Ok(self.call_value(v, rest));
+                }
                 let dicts: Vec<E> = if o.dicts.is_empty() && o.module == self.module {
                     // A recursive call of an overloaded binding without a signature
                     // passes the binding's own dictionary parameters.

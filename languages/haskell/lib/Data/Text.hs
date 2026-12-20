@@ -87,13 +87,17 @@ concatMap :: (Char -> Text) -> Text -> Text
 concatMap f t = concatTexts (P.map f (unpack t))
 
 length :: Text -> Int
-length (Text a off len) = go off 0
-  where
-    end = off + len
-    go i n
-      | i >= end = n
-      | unsafeIndex a i .&. 192 == 128 = go (i + 1) n
-      | otherwise = go (i + 1) (n + 1)
+length (Text a off len) = textLenFrom a (off + len) off 0
+
+textLenFrom :: Array -> Int -> Int -> Int -> Int
+textLenFrom a end i n
+  | i >= end = n
+  | unsafeIndex a i .&. 192 == 128 =
+      let i' = i + 1 in prim'seq i' (textLenFrom a end i' n)
+  | otherwise =
+      let i' = i + 1
+          n' = n + 1
+      in prim'seq i' (prim'seq n' (textLenFrom a end i' n'))
 
 uncons :: Text -> Maybe (Char, Text)
 uncons t@(Text a off len) =
@@ -113,16 +117,13 @@ concat :: [Text] -> Text
 concat ts = concatTexts ts
 
 intercalate :: Text -> [Text] -> Text
-intercalate _ [] = empty
-intercalate sep (t:ts) = concatTexts (t : P.concatMap (\x -> [sep, x]) ts)
+intercalate sep ts = intercalateTexts sep ts
 
 replicate :: Int -> Text -> Text
 replicate n t = concatTexts (P.replicate n t)
 
 unlines :: [Text] -> Text
-unlines ts = concatTexts (P.concatMap (\t -> [t, newline]) ts)
-  where
-    newline = pack "\n"
+unlines ts = unlinesTexts (pack "\n") ts
 
 foldl' :: (a -> Char -> a) -> a -> Text -> a
 foldl' f z (Text a off len) = go off z
