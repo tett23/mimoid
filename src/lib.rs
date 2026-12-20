@@ -119,20 +119,58 @@ pub const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+const DEFAULT_COMPILE_STACK_BYTES: usize = 64 * 1024 * 1024;
+
+fn run_with_compile_stack<T, F>(f: F) -> T
+where
+    F: FnOnce() -> T + Send,
+    T: Send,
+{
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut slot = Some(f);
+        let scoped = std::thread::scope(|scope| {
+            let slot_ref = &mut slot;
+            let handle = std::thread::Builder::new()
+                .name("mimoid-compile".to_owned())
+                .stack_size(DEFAULT_COMPILE_STACK_BYTES)
+                .spawn_scoped(scope, move || {
+                    let f = slot_ref.take().expect("compile closure must run once");
+                    f()
+                });
+            match handle {
+                Ok(h) => Some(h.join()),
+                Err(_) => None,
+            }
+        });
+        match scoped {
+            Some(Ok(val)) => val,
+            Some(Err(payload)) => std::panic::resume_unwind(payload),
+            None => slot.take().expect("compile closure must run once")(),
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        f()
+    }
+}
+
 /// Compiles a language-neutral `mcore-ir v1` binary (`MCOR`) document into the selected target artifact.
 pub fn compile_mcore_binary(
     bytes: &[u8],
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let mut prof_ctx = opts
-        .enable_profiling
-        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
-    let module = profiler::measure_slot_us(
-        prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
-        || frontend_ir::parse_frontend_core_binary(bytes),
-    )
-    .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
-    compile_frontend_core_with_profile(&module, opts, prof_ctx)
+    run_with_compile_stack(|| {
+        let mut prof_ctx = opts
+            .enable_profiling
+            .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+        let module = profiler::measure_slot_us(
+            prof_ctx.as_mut().map(|(_, t)| &mut t.frontend_decode_us),
+            || frontend_ir::parse_frontend_core_binary(bytes),
+        )
+        .map_err(|msg| CompileError::classify_message(CompileErrorKind::Decode, msg))?;
+        compile_frontend_core_with_profile(&module, opts, prof_ctx)
+    })
 }
 
 /// Compiles a single `FrontendCoreModule` (`mcore-ir v1` or `v2`) into the selected target artifact.
@@ -140,10 +178,12 @@ pub fn compile_frontend_core(
     module: &frontend_ir::FrontendCoreModule,
     opts: &CompileOptions,
 ) -> Result<CompileOutput, CompileError> {
-    let prof_ctx = opts
-        .enable_profiling
-        .then(|| (ProfileTimer::start(), PassTimingUs::default()));
-    compile_frontend_core_with_profile(module, opts, prof_ctx)
+    run_with_compile_stack(|| {
+        let prof_ctx = opts
+            .enable_profiling
+            .then(|| (ProfileTimer::start(), PassTimingUs::default()));
+        compile_frontend_core_with_profile(module, opts, prof_ctx)
+    })
 }
 
 fn compile_frontend_core_with_profile(
@@ -600,10 +640,35 @@ fn compile_modules_with_profile(
 
 #[cfg(test)]
 mod tests {
-    use super::version;
+    use super::{run_with_compile_stack, version};
 
     #[test]
     fn version_is_non_empty() {
         assert!(!version().is_empty());
+    }
+
+    #[test]
+    fn adr0155_i5_compile_stack_panic_propagates() {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let name = run_with_compile_stack(|| std::thread::current().name().map(str::to_owned));
+            assert_eq!(name.as_deref(), Some("mimoid-compile"));
+        }
+
+        let res = std::panic::catch_unwind(|| {
+            run_with_compile_stack(|| {
+                panic!("adr0155-expected-panic");
+            });
+        });
+        let err = res.expect_err("panic inside run_with_compile_stack must propagate");
+        let msg = err
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| err.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("");
+        assert!(
+            msg.contains("adr0155-expected-panic"),
+            "unexpected panic payload: {msg}"
+        );
     }
 }

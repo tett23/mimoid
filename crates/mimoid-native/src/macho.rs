@@ -22,6 +22,8 @@ const LC_DYLD_CHAINED_FIXUPS: u32 = 0x8000_0034;
 const LC_DYLD_EXPORTS_TRIE: u32 = 0x8000_0033;
 
 const PAGE_SIZE: usize = 0x4000; // 16 KiB on Apple Silicon
+const GOT_SLOTS_PER_PAGE: usize = PAGE_SIZE / 8; // 2048
+const DYLD_CHAINED_PTR_START_NONE: u16 = 0xFFFF;
 const TEXT_VM_BASE: u64 = 0x1_0000_0000;
 
 pub fn emit_macho_obj(obj: &NativeObject) -> Vec<u8> {
@@ -377,10 +379,10 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
 
     let data_const_off = text_seg_size;
     let got_size = imports.len() * 8;
-    let data_const_seg_size = PAGE_SIZE;
+    let data_const_seg_size = align_up(got_size.max(8), PAGE_SIZE);
 
     let data_off = data_const_off + data_const_seg_size;
-    let data_seg_size = PAGE_SIZE;
+    let data_seg_size = align_up(obj.data_size.max(8), PAGE_SIZE);
 
     let linkedit_off = data_off + data_seg_size;
 
@@ -451,7 +453,13 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
     };
 
     let (seg_count, dc_seg_idx) = if as_dylib { (4, 1) } else { (5, 2) };
-    let fixups = build_chained_fixups(data_const_off as u64, &imports, seg_count, dc_seg_idx);
+    let fixups = build_chained_fixups(
+        data_const_off as u64,
+        data_const_seg_size,
+        &imports,
+        seg_count,
+        dc_seg_idx,
+    );
     let fixups_off = linkedit_off;
     let exports_off = align_up(fixups_off + fixups.len(), 8);
     let exports_trie = if as_dylib {
@@ -773,7 +781,11 @@ fn emit_macho_image(obj: &NativeObject, as_dylib: bool) -> Vec<u8> {
     }
 
     for idx in 0..imports.len() {
-        let next = if idx + 1 < imports.len() { 2u64 } else { 0u64 };
+        let next = if (idx + 1).is_multiple_of(GOT_SLOTS_PER_PAGE) || idx + 1 == imports.len() {
+            0u64
+        } else {
+            2u64
+        };
         let bind_val: u64 = (1u64 << 63) | (next << 51) | (idx as u64);
         write_u64_le(&mut out, data_const_off + idx * 8, bind_val);
     }
@@ -931,6 +943,7 @@ pub(super) fn build_exports_trie(syms: &[(&str, u64)]) -> Vec<u8> {
 
 fn build_chained_fixups(
     data_const_off: u64,
+    data_const_seg_size: usize,
     imports: &[String],
     seg_count: usize,
     data_const_seg_idx: usize,
@@ -938,7 +951,8 @@ fn build_chained_fixups(
     // dyld_chained_fixups_header (28 bytes), aligned to 32 bytes for starts_in_image.
     let starts_offset = 32u32;
     let starts_header_len = 4 + seg_count * 4;
-    let seg_info_len = 24usize;
+    let page_count = data_const_seg_size / PAGE_SIZE;
+    let seg_info_len = align_up(22 + page_count * 2, 4);
     let imports_offset = starts_offset + (starts_header_len + seg_info_len) as u32;
     let mut syms = vec![0u8];
     let mut import_words = Vec::with_capacity(imports.len());
@@ -977,8 +991,15 @@ fn build_chained_fixups(
     write_u16_le(&mut b, seg + 6, 6); // DYLD_CHAINED_PTR_64_OFFSET
     write_u64_le(&mut b, seg + 8, data_const_off);
     write_u32_le(&mut b, seg + 16, 0); // max_valid_pointer
-    write_u16_le(&mut b, seg + 20, 1); // page_count
-    write_u16_le(&mut b, seg + 22, 0); // page_start[0] = 0
+    write_u16_le(&mut b, seg + 20, page_count as u16); // page_count
+    for p in 0..page_count {
+        let page_start = if p * GOT_SLOTS_PER_PAGE < imports.len() {
+            0u16
+        } else {
+            DYLD_CHAINED_PTR_START_NONE
+        };
+        write_u16_le(&mut b, seg + 22 + p * 2, page_start);
+    }
 
     for (i, w) in import_words.iter().enumerate() {
         write_u32_le(&mut b, imports_offset as usize + i * 4, *w);
