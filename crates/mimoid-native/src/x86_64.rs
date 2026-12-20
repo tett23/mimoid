@@ -2237,7 +2237,12 @@ fn emit_rt_helpers(
             is_global: false,
         });
         asm.rt_enter(is_win);
-        asm.load_m64(RAX, RDI, 24);
+        asm.rt_prologue(16, is_win);
+        asm.load_m64(RDI, RDI, 24);
+        asm.store_m64(RBP, -8, RDI);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.load_m64(RAX, RBP, -8);
+        asm.epilogue();
         asm.rt_ret(is_win);
 
         // 6b. __mimoid_force(val: rdi) -> rax

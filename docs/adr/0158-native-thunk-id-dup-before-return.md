@@ -1,6 +1,6 @@
 # ADR 0158: ネイティブ `__mimoid_thunk_id` による子サンク返却前の参照カウント増加
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
