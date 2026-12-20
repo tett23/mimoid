@@ -1148,18 +1148,54 @@ fn emit_rc_zero_reclaim(
     b.push(0x0B);
 }
 
+pub(super) fn build_rt_thunk_id(dup_fn: u32) -> Vec<u8> {
+    // param 0: thunk_ptr (i64) -> i64
+    // Returns the adopted child thunk stored in capture slot 0 ([ptr + 24]),
+    // retaining an owned reference because build_rt_force drops capture slots after return.
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, dup_fn);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B);
+    b
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn build_rt_force(
     rt: RtFns,
     force_fn_idx: u32,
     ty_thunk: u32,
     has_thunk_table: bool,
+    thunk_id_table_idx: Option<u32>,
     metering_active: bool,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
     mt_meta_base: Option<i32>,
     gl_tid: Option<u32>,
 ) -> Vec<u8> {
+    if mt_meta_base.is_none() {
+        return build_rt_force_iter(
+            rt,
+            ty_thunk,
+            has_thunk_table,
+            thunk_id_table_idx,
+            metering_active,
+            trap_on_error,
+            exc_active_gl,
+        );
+    }
     // param 0: val (i64) -> i64
     // local 1: ptr (i32), local 2: state (i32, reused as inner ptr2 / cap idx), local 3: meta (i32),
     // local 4: saved_code_idx (i64), local 5: res (i64), local 6: old_res (i64)
@@ -1751,6 +1787,529 @@ pub(super) fn build_rt_force(
     b
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_rt_force_iter(
+    rt: RtFns,
+    ty_thunk: u32,
+    has_thunk_table: bool,
+    thunk_id_table_idx: Option<u32>,
+    metering_active: bool,
+    trap_on_error: bool,
+    exc_active_gl: Option<u32>,
+) -> Vec<u8> {
+    // param 0: val (i64) -> i64
+    // local 1: ptr (i32), local 2: state / cap_idx / res_ptr (i32), local 3: meta (i32),
+    // local 4: saved_code_idx / child (i64), local 5: res (i64), local 6: pending_head (i64)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I64);
+
+    // Reject 64-bit integers outside 32-bit Wasm linear address space.
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // ptr = i32.wrap(val)
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+
+    // if ptr < DATA_BASE || (ptr & 7) != 0 -> return val
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x49); // i32.lt_u
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71);
+    b.push(0x45);
+    b.push(0x45); // (ptr & 7) != 0
+    b.push(0x72); // i32.or
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // if [ptr + 4] != TAG_THUNK -> dup(val); return val
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_THUNK as i32);
+    b.push(0x47); // i32.ne
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // pending_head = 0
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+
+    // block $err_unwind
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    // loop $force_loop
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+
+    // state = [ptr + 8]
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+
+    // if state == THUNK_STATE_EVALUATED
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // res = [ptr + 24]; meta = [ptr + 12]
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x05); // else (state != EVALUATED)
+
+    // if state == THUNK_STATE_BLACKHOLE
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        b.push(0x41);
+        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
+        b.push(0x24);
+        write_u32_leb(&mut b, GL_ERROR);
+    }
+    if trap_on_error {
+        b.push(0x00); // unreachable
+    } else {
+        b.push(0x0C);
+        write_u32_leb(&mut b, 3); // br $err_unwind (leave cur as BLACKHOLE)
+    }
+    b.push(0x0B); // end if BLACKHOLE
+
+    // state == UNFORCED: load saved_code_idx=[ptr+16], saved_meta=[ptr+12]
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+
+    // [ptr + 8] = THUNK_STATE_BLACKHOLE
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+
+    // res = call_indirect(ty_thunk, i64.extend_i32_u(ptr), i32.wrap(saved_code_idx))
+    if has_thunk_table {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0xA7); // i32.wrap_i64
+        b.push(0x11); // call_indirect
+        write_u32_leb(&mut b, ty_thunk);
+        write_u32_leb(&mut b, 0); // table 0
+    } else {
+        b.push(0x00);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+    }
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+
+    if let Some(ea) = exc_active_gl {
+        b.push(0x23);
+        write_u32_leb(&mut b, ea);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 3); // br $err_unwind
+        b.push(0x0B);
+    }
+    if metering_active && !trap_on_error {
+        b.push(0x23);
+        write_u32_leb(&mut b, GL_ERROR);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 3); // br $err_unwind
+        b.push(0x0B);
+    }
+
+    // Drop captures [ptr + 24 + i*8] for i in 0..(meta & 0x7FFF_FFFF).
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x7FFF_FFFF);
+    b.push(0x71);
+    b.push(0x4F); // i >=u cap_count
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // meta = meta & 0x8000_0000; [ptr + 12] = meta
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+
+    // If result_traced && is_thunk(res): push cur onto pending_head and loop with cur = res.
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x53); // i64.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2); // res_ptr
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x4F); // i32.ge_u
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71);
+    b.push(0x45); // (res_ptr & 7) == 0
+    b.push(0x71); // i32.and
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_THUNK as i32);
+    b.push(0x46); // i32.eq
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    // [ptr + 24] = pending_head; pending_head = extend_u(ptr); ptr = res_ptr; br $force_loop
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x21);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 5); // br $force_loop
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+
+    // Ensure state != THUNK_STATE_EVALUATED before falling through to $unwind_loop.
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+
+    b.push(0x0B); // end if state == EVALUATED / else
+
+    // loop $unwind_loop
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    // if state != THUNK_STATE_EVALUATED: write cached value and mark EVALUATED.
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x47); // i32.ne
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0B);
+
+    // if meta != 0: dup(res)
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x0B);
+
+    // if pending_head == 0: return res
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x50); // i64.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0F);
+    b.push(0x0B);
+
+    // drop(cur); cur = pending_head; pending_head = [cur+24]; meta = [cur+12]; state = UNFORCED
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD); // i64.extend_i32_u
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0xA7); // i32.wrap_i64
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0); // br $unwind_loop
+    b.push(0x0B); // end $unwind_loop
+
+    b.push(0x0B); // end $force_loop
+    b.push(0x0B); // end $err_unwind
+
+    if let Some(thunk_id_idx) = thunk_id_table_idx {
+        // block $err_done; loop $err_loop
+        b.push(0x02);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x03);
+        b.push(BLOCKTYPE_EMPTY);
+        // if pending_head == 0: br $err_done
+        b.push(0x20);
+        write_u32_leb(&mut b, 6);
+        b.push(0x50); // i64.eqz
+        b.push(0x0D);
+        write_u32_leb(&mut b, 1);
+        // child (local 4) = i64.extend_i32_u(ptr)
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD);
+        b.push(0x21);
+        write_u32_leb(&mut b, 4);
+        // ptr = i32.wrap(pending_head); pending_head = [ptr + 24]
+        b.push(0x20);
+        write_u32_leb(&mut b, 6);
+        b.push(0xA7);
+        b.push(0x22);
+        write_u32_leb(&mut b, 1);
+        b.push(0x29);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 24);
+        b.push(0x21);
+        write_u32_leb(&mut b, 6);
+        // [ptr + 24] = child
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 24);
+        // [ptr + 16] = thunk_id_table_idx
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x42);
+        write_i64_leb(&mut b, i64::from(thunk_id_idx));
+        b.push(0x37);
+        write_u32_leb(&mut b, 3);
+        write_u32_leb(&mut b, 16);
+        // [ptr + 12] = 0x8000_0001 (result_traced=1, cap_count=1)
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, 0x8000_0001_u32 as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 12);
+        // [ptr + 8] = THUNK_STATE_UNFORCED
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x41);
+        write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+        b.push(0x36);
+        write_u32_leb(&mut b, 2);
+        write_u32_leb(&mut b, 8);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 0); // br $err_loop
+        b.push(0x0B); // end $err_loop
+        b.push(0x0B); // end $err_done
+    }
+
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
 pub(super) fn build_rt_ref_new(rt: RtFns) -> Vec<u8> {
     // param 0: init(i64) -> i64; local 1: ptr(i32)
     let mut b = Vec::new();

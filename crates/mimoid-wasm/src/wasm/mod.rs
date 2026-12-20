@@ -13,7 +13,7 @@ use runtime_emit::{
     build_rt_bytes_set_u32, build_rt_char_to_str, build_rt_drop_reuse, build_rt_force,
     build_rt_int_to_str, build_rt_list_length, build_rt_list_range, build_rt_list_reverse,
     build_rt_rc_adjust, build_rt_ref_get, build_rt_ref_new, build_rt_ref_set, build_rt_str_eq,
-    build_rt_str_slice,
+    build_rt_str_slice, build_rt_thunk_id,
 };
 
 use crate::wasm_embed::{
@@ -107,6 +107,7 @@ pub(super) struct ExtraRtFns {
     pub(super) exit_call: Option<u32>,
     pub(super) box_opaque: Option<u32>,
     pub(super) force: Option<u32>,
+    thunk_id: Option<u32>,
     pub(super) char_to_str: Option<u32>,
     pub(super) int_to_str: Option<u32>,
     pub(super) str_slice: Option<u32>,
@@ -425,8 +426,13 @@ fn emit_wasm_with_flavor(
     if needs_opaque_helper {
         extra_rt.box_opaque = Some(alloc_extra());
     }
+    let trap_on_error = !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap;
+    let needs_thunk_id = !is_mt && has_thunks && (has_exceptions || !trap_on_error);
     if has_thunks {
         extra_rt.force = Some(alloc_extra());
+        if needs_thunk_id {
+            extra_rt.thunk_id = Some(alloc_extra());
+        }
     }
     if has_str_ext_prims {
         extra_rt.char_to_str = Some(alloc_extra());
@@ -530,6 +536,12 @@ fn emit_wasm_with_flavor(
         }
     }
     let mut thunk_table_funcs: Vec<u32> = Vec::new();
+    let thunk_id_table_idx: Option<u32> = extra_rt.thunk_id.map(|wasm_idx| {
+        let table_idx =
+            (adapter_funcs.len() + bounce_adapter_funcs.len() + thunk_table_funcs.len()) as u32;
+        thunk_table_funcs.push(wasm_idx);
+        table_idx
+    });
     for func in &program.funcs {
         if thunk_target_names.contains(func.name.as_str())
             && let Some(id) = fn_syms.get(&func.name)
@@ -797,6 +809,9 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i32_i64_to_i64);
     }
     if extra_rt.force.is_some() {
+        func_type_indices.push(ty_i64_to_i64);
+    }
+    if extra_rt.thunk_id.is_some() {
         func_type_indices.push(ty_i64_to_i64);
     }
     if extra_rt.str_slice.is_some() {
@@ -1211,12 +1226,16 @@ fn emit_wasm_with_flavor(
             force_fn_idx,
             ty_i64_to_i64,
             !thunk_table_funcs.is_empty(),
+            thunk_id_table_idx,
             metering_active,
-            !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap,
+            trap_on_error,
             exc_active_gl,
             mt_meta_opt,
             gl_tid,
         ));
+    }
+    if extra_rt.thunk_id.is_some() {
+        helpers.push(build_rt_thunk_id(rt.dup));
     }
     if extra_rt.str_slice.is_some() {
         helpers.push(build_rt_char_to_str(rt));
