@@ -1,6 +1,6 @@
 # ADR 0155: Mach-O `__DATA` と `__DATA_CONST` の動的セグメントサイズ化およびライブラリ境界での大規模モジュール向けスタック確保
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
