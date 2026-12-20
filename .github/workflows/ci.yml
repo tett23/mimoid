@@ -194,7 +194,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # peg-hs 4ced2f0 build-peghs.sh only supports Linux (.so) and macOS (.dylib).
+        # peg-hs 758ba17 build-peghs.sh only supports Linux (.so) and macOS (.dylib).
         os: [ubuntu-latest, macos-15]
         lang: ${{ fromJSON(needs.changes.outputs.languages) }}
     runs-on: ${{ matrix.os }}
@@ -215,8 +215,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/4ced2f0
-          key: ${{ runner.os }}-libpeghs-4ced2f0
+          path: languages/.libpeghs/758ba17
+          key: ${{ runner.os }}-libpeghs-758ba17
       - name: Set up Haskell for libpeghs source build
         if: steps.cache-libpeghs.outputs.cache-hit != 'true'
         uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
@@ -277,7 +277,7 @@ jobs:
         shell: bash
         run: |
           cargo +stable fmt --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" -- --check
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable clippy --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets -- -D warnings
       - name: Build and test independent language crate
         shell: bash
@@ -295,7 +295,7 @@ jobs:
               esac
               args+=(--test "$name")
             done
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
           elif [ "${{ matrix.lang }}" = "koka" ]; then
             # Run heavy test targets (adr0065, adr0115, e2e) in koka-e2e to stay within the 300s CI budget.
@@ -307,10 +307,10 @@ jobs:
               esac
               args+=(--test "$name")
             done
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/koka/Cargo.toml" "${args[@]}"
           else
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/${{ matrix.lang }}/Cargo.toml" --all-targets
           fi
       - name: Resolve pinned official test revision
@@ -335,7 +335,7 @@ jobs:
         if: matrix.lang != 'common' && matrix.lang != 'emet'
         shell: bash
         run: |
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable build --manifest-path "languages/${{ matrix.lang }}/Cargo.toml"
           sh scripts/run-official-tests.sh --mode smoke --lang "${{ matrix.lang }}" --timeout 60
       - name: Cache popular libraries
@@ -400,8 +400,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/4ced2f0
-          key: ${{ runner.os }}-libpeghs-4ced2f0
+          path: languages/.libpeghs/758ba17
+          key: ${{ runner.os }}-libpeghs-758ba17
       - name: Run Haskell e2e shard
         shell: bash
         env:
@@ -414,7 +414,7 @@ jobs:
               e2e|adr013*|adr014*|adr015*) args+=(--test "$name") ;;
             esac
           done
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run
           items=()
           for f in languages/haskell/tests/*.rs; do
@@ -426,7 +426,7 @@ jobs:
             while IFS= read -r t; do
               items+=("${name}::${t}")
             done < <(
-              LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+              LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
                 cargo +stable test --manifest-path "languages/haskell/Cargo.toml" --test "$name" -- --list --format=terse \
                 | sed -n 's/: test$//p'
             )
@@ -442,7 +442,7 @@ jobs:
             while IFS= read -r t; do
               tests+=("$t")
             done < <(printf '%s\n' "$by_target" | awk -F'\t' -v tgt="$target" '$1 == tgt { print $2 }')
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" --test "$target" -- --exact "${tests[@]}"
           done
       - name: Check out budget checker
@@ -492,8 +492,8 @@ jobs:
         id: cache-libpeghs
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/4ced2f0
-          key: ${{ runner.os }}-libpeghs-4ced2f0
+          path: languages/.libpeghs/758ba17
+          key: ${{ runner.os }}-libpeghs-758ba17
       - name: Cache Koka stdlib
         id: cache-koka-lib
         uses: actions/cache@v4
@@ -509,7 +509,7 @@ jobs:
       - name: Run Koka test target
         shell: bash
         run: |
-          LIBPEGHS_DIR="$PWD/languages/.libpeghs/4ced2f0" CARGO_INCREMENTAL=0 \
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable test --manifest-path "languages/koka/Cargo.toml" --test "${{ matrix.target }}"
       - name: Check out budget checker
         id: budget_tool
