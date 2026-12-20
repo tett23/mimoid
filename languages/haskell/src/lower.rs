@@ -292,7 +292,8 @@ pub fn lower_program_with_exports(
         ));
     }
     let mut core = make_module("haskell", out.ctors, out.funcs);
-    apply_exports(&mut core, prog, exports)?;
+    let entry_name = mods.iter().find(|m| m.is_entry).map(|m| m.name);
+    apply_exports(&mut core, prog, entry_name, exports)?;
     let any_optional_io = out.uses_does_file_exist
         || out.uses_path_is_symlink
         || out.uses_file_size
@@ -537,45 +538,99 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
     }
 }
 
-fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[String]) -> R<()> {
-    let target_names: Vec<String> = if exports.is_empty() {
+fn apply_exports(
+    core: &mut FrontendCoreModule,
+    prog: &Program,
+    entry_name: Option<&str>,
+    exports: &[String],
+) -> R<()> {
+    let find_fn_ty_by_sym = |sym_name: &str| -> Option<&Ty> {
+        prog.ifaces.values().find_map(|iface| {
+            iface.values.values().find_map(|vi| match &vi.kind {
+                ValKind::Fn { sym, .. } if sym == sym_name => Some(&vi.scheme.ty),
+                _ => None,
+            })
+        })
+    };
+
+    let resolved: Vec<(String, String, Option<&Ty>)> = if exports.is_empty() {
         if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
             return Ok(());
         }
         core.funcs
             .iter()
             .filter(|f| f.is_pub && f.name != "main" && f.name != "mimoid_entry")
-            .map(|f| f.name.clone())
+            .map(|f| {
+                let sym = f.name.clone();
+                let ty = find_fn_ty_by_sym(&sym);
+                (sym.clone(), sym, ty)
+            })
             .collect()
     } else {
+        let mut out = Vec::with_capacity(exports.len());
         for exp in exports {
-            if !core.funcs.iter().any(|f| f.name == *exp) {
-                return Err(format!("exported symbol '{exp}' not found"));
+            if core.funcs.iter().any(|f| f.name == *exp) {
+                let ty = find_fn_ty_by_sym(exp);
+                out.push((exp.clone(), exp.clone(), ty));
+                continue;
+            }
+            let entry_match = entry_name
+                .and_then(|en| prog.ifaces.get(en))
+                .and_then(|iface| iface.values.get(exp))
+                .and_then(|vi| match &vi.kind {
+                    ValKind::Fn { sym, .. } => Some((sym.clone(), &vi.scheme.ty)),
+                    _ => None,
+                });
+            if let Some((sym, ty)) = entry_match {
+                out.push((exp.clone(), sym, Some(ty)));
+                continue;
+            }
+            let mut matches: BTreeMap<String, &Ty> = BTreeMap::new();
+            for iface in prog.ifaces.values() {
+                if let Some(vi) = iface.values.get(exp)
+                    && let ValKind::Fn { sym, .. } = &vi.kind
+                {
+                    matches.entry(sym.clone()).or_insert(&vi.scheme.ty);
+                }
+            }
+            match matches.len() {
+                1 => {
+                    let (sym, ty) = matches.into_iter().next().unwrap();
+                    out.push((exp.clone(), sym, Some(ty)));
+                }
+                0 => return Err(format!("exported symbol '{exp}' not found")),
+                _ => {
+                    let candidates: Vec<&str> = matches.keys().map(String::as_str).collect();
+                    return Err(format!(
+                        "ambiguous exported symbol '{exp}': {}",
+                        candidates.join(", ")
+                    ));
+                }
             }
         }
-        exports.to_vec()
+        out
     };
 
     let mut renames: BTreeMap<String, String> = BTreeMap::new();
-    let mut wrappers = Vec::with_capacity(target_names.len());
+    let mut wrappers = Vec::with_capacity(resolved.len());
 
-    for exp in &target_names {
+    for (exp, internal_sym, ty) in resolved {
         let idx = core
             .funcs
             .iter()
-            .position(|f| f.name == *exp)
+            .position(|f| f.name == internal_sym)
             .ok_or_else(|| format!("exported symbol '{exp}' not found"))?;
         let orig_arity = core.funcs[idx].params.len();
-        let ty = prog
-            .ifaces
-            .values()
-            .find_map(|iface| iface.values.get(exp))
-            .map(|vi| &vi.scheme.ty);
 
-        let inner_name = format!("{exp}__inner");
-        core.funcs[idx].name = inner_name.clone();
-        core.funcs[idx].is_pub = false;
-        renames.insert(exp.clone(), inner_name.clone());
+        let callee_sym = if internal_sym == exp {
+            let inner_name = format!("{exp}__inner");
+            core.funcs[idx].name = inner_name.clone();
+            core.funcs[idx].is_pub = false;
+            renames.insert(exp.clone(), inner_name.clone());
+            inner_name
+        } else {
+            internal_sym
+        };
 
         if let Some(ty) = ty {
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
@@ -587,7 +642,7 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
                 let rest_args: Vec<E> =
                     params[orig_arity..].iter().map(|p| force(var(p))).collect();
                 let callee = force(E::App {
-                    func: inner_name,
+                    func: callee_sym,
                     args: first_args,
                     is_tail: false,
                 });
@@ -605,7 +660,7 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
                 let params: Vec<String> = (0..orig_arity).map(|i| format!("_arg{i}")).collect();
                 let args: Vec<E> = params.iter().map(var).collect();
                 let res = E::App {
-                    func: inner_name,
+                    func: callee_sym,
                     args,
                     is_tail: false,
                 };
@@ -618,7 +673,7 @@ fn apply_exports(core: &mut FrontendCoreModule, prog: &Program, exports: &[Strin
             let params: Vec<String> = (0..orig_arity).map(|i| format!("_arg{i}")).collect();
             let args: Vec<E> = params.iter().map(var).collect();
             let res = E::App {
-                func: inner_name,
+                func: callee_sym,
                 args,
                 is_tail: false,
             };
@@ -1673,12 +1728,7 @@ impl Lw<'_> {
 
     /// The symbol of a top-level function of this module (as `infer::fn_symbol`).
     fn top_sym(&self, raw: &str) -> String {
-        let exported = crate::infer::is_exported(self.root, raw);
-        if raw == "main" || !exported || self.is_lib {
-            clean_hs_sym(&format!("{}__{raw}", self.msym))
-        } else {
-            clean_hs_sym(raw)
-        }
+        crate::infer::qualify_fn_symbol(self.msym, raw)
     }
 
     // -- delaying and calling --------------------------------------------------

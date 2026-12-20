@@ -3012,13 +3012,13 @@ pub fn top_decls(root: &CstNode) -> Vec<&CstNode> {
         .unwrap_or_default()
 }
 
-/// The symbol of a top-level function, as the lowering names it.
-pub fn fn_symbol(m: &ModSrc, raw: &str, exported: bool) -> String {
-    if raw == "main" || !exported || m.is_lib {
-        crate::lower::clean_hs_sym(&format!("{}__{raw}", m.sym))
-    } else {
-        crate::lower::clean_hs_sym(raw)
-    }
+/// The symbol of a top-level value, as the lowering names it.
+pub fn fn_symbol(m: &ModSrc, raw: &str, _exported: bool) -> String {
+    qualify_fn_symbol(&m.sym, raw)
+}
+
+pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
+    crate::lower::clean_hs_sym(&format!("{mod_sym}__{raw}"))
 }
 
 enum ExportItemSpec {
