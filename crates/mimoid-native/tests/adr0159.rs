@@ -234,23 +234,23 @@ fn export_runtime_harness_obj(target: TargetTriple, metering: MeteringMode) -> V
     obj.symbols
         .retain(|s| s.name != "_main" && s.name != "_start");
 
-    for sym in &mut obj.symbols {
-        match sym.name.as_str() {
-            "__mimoid_alloc" => {
-                sym.name = format!("{prefix}test_mimoid_alloc");
-                sym.is_global = true;
-            }
-            "__mimoid_is_string" => {
-                sym.name = format!("{prefix}test_mimoid_is_string");
-                sym.is_global = true;
-            }
-            "__mimoid_reset_heap" => {
-                sym.name = format!("{prefix}test_mimoid_reset_heap");
-                sym.is_global = true;
-            }
-            _ => {}
+    let mut aliases = Vec::new();
+    for sym in &obj.symbols {
+        let alias = match sym.name.as_str() {
+            "__mimoid_alloc" => Some(format!("{prefix}test_mimoid_alloc")),
+            "__mimoid_is_string" => Some(format!("{prefix}test_mimoid_is_string")),
+            "__mimoid_reset_heap" => Some(format!("{prefix}test_mimoid_reset_heap")),
+            _ => None,
+        };
+        if let Some(name) = alias {
+            aliases.push(NativeSymbol {
+                name,
+                offset: sym.offset,
+                is_global: true,
+            });
         }
     }
+    obj.symbols.extend(aliases);
 
     // Append tiny helper returning &Data(0).
     let helper_off = obj.text.len();
