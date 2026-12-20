@@ -155,10 +155,10 @@ int main(void) {
 #include <stdint.h>
 #include <stdio.h>
 #define TAG_THUNK 0x54484e4bu
-extern int64_t lazyWithEmptyExports(int64_t x);
+extern int64_t Main__lazyWithEmptyExports(int64_t x);
 
 int main(void) {
-    int64_t res = lazyWithEmptyExports((10LL << 1) | 1LL);
+    int64_t res = Main__lazyWithEmptyExports((10LL << 1) | 1LL);
     if (res > 0xFFF && (res & 7) == 0) {
         uint32_t tag = ((uint32_t *)(uintptr_t)res)[1];
         if (tag == TAG_THUNK) {

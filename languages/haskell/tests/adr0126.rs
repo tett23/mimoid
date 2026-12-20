@@ -131,11 +131,11 @@ main = do
 
     // I4: None of the Main module functions or text_lit helpers call encodeChar or Data.Text.pack
     for name in [
-        "tEmpty",
-        "tAscii",
-        "tAsciiAgain",
-        "tUnicode",
-        "tEmoji",
+        "Main__tEmpty",
+        "Main__tAscii",
+        "Main__tAsciiAgain",
+        "Main__tUnicode",
+        "Main__tEmoji",
         "Main__main",
     ] {
         let f = find_func(&core, name);
@@ -169,8 +169,8 @@ main = do
             f.body
         );
     }
-    let t_ascii = find_func(&core, "tAscii");
-    let t_ascii_again = find_func(&core, "tAsciiAgain");
+    let t_ascii = find_func(&core, "Main__tAscii");
+    let t_ascii_again = find_func(&core, "Main__tAsciiAgain");
     assert_eq!(t_ascii.body, t_ascii_again.body);
 
     let expected = concat!(
