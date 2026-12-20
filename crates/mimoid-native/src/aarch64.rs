@@ -2137,7 +2137,14 @@ where
             offset: asm.pos(),
             is_global: false,
         });
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
         asm.ldr_base(0, 0, 24);
+        asm.str_sp_off(0, 0);
+        asm.bl_sym("__mimoid_dup");
+        asm.ldr_sp_off(0, 0);
+        asm.add_sp_imm(16);
+        asm.ldp_fp_lr_post();
         asm.ret();
 
         // 6b. __mimoid_force(val: x0) -> x0
