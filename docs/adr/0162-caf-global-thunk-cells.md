@@ -1,6 +1,6 @@
 # ADR 0162: トップレベルの 0 引数束縛を CAF にする大域サンクセル
 
-Status: accepted-pending {"depends":["docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md"]}
+Status: superseded-pending {"changes":[{"part":"実装すること 1. フロントエンドからの CAF の指定のうち、純粋さが MutOrHostEffect のものを拒む部分と、不変条件 I7 の MutOrHostEffect の関数を拒む部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"},{"part":"実装すること 2. CAF セルのうち、result_traced を ret_type の may_be_heap_ptr で決める部分と、セルを初期値つきでデータ領域に置く部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"},{"part":"実装すること 4. 状態遷移のうち、CAF の出自を出自の表に CAF セルの番地を鍵として載せる部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"},{"part":"実装すること 5. ライブラリの出力での初期化と不変条件 I5 のうち、ネイティブとマルチスレッドの Wasm のセルを初期値に戻す部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"}],"depends":["docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md"]}
 
 ## 文脈
 
