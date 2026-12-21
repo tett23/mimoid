@@ -464,6 +464,46 @@ pub fn insert_uniform_boxing_with_layouts(
                             continue;
                         }
                     }
+                    SsaInst::ThunkYield {
+                        child, cont_func, ..
+                    } => {
+                        *child = ensure_uniform_vreg(
+                            *child,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                        // `__mimoid_force` calls the continuation through the thunk ABI, so it
+                        // must take and return uniform values like an `AllocThunk` target
+                        // (root ADR 0160).
+                        if let Some((ptypes, rtype, purity)) = fn_sigs.get(cont_func).cloned()
+                            && (ptypes.iter().any(|t| is_raw_val_type(*t))
+                                || is_raw_val_type(rtype))
+                        {
+                            let wrap_name = wrapper_names
+                                .entry(cont_func.clone())
+                                .or_insert_with(|| {
+                                    let base = format!("__mimoid_thunk_wrap_{cont_func}");
+                                    let mut cand = base.clone();
+                                    let mut idx = 0usize;
+                                    while existing_names.contains(&cand) {
+                                        idx += 1;
+                                        cand = format!("{base}_{idx}");
+                                    }
+                                    existing_names.insert(cand.clone());
+                                    new_wrappers.push(build_closure_wrapper(
+                                        cand.clone(),
+                                        cont_func,
+                                        &ptypes,
+                                        rtype,
+                                        purity,
+                                    ));
+                                    cand
+                                })
+                                .clone();
+                            *cont_func = wrap_name;
+                        }
+                    }
                     SsaInst::AllocCon { tag, fields, .. }
                     | SsaInst::AllocReuse { tag, fields, .. } => {
                         let field_kinds = ctor_layout.get(tag);
@@ -1338,6 +1378,13 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                     | SsaInst::AllocThunk { captures, .. } => {
                         if captures.iter().any(|c| is_raw_val_type(ty_of(*c))) {
                             return Err(format!("{}: closure/thunk received raw capture", f.name));
+                        }
+                    }
+                    SsaInst::ThunkYield {
+                        thunk_self, child, ..
+                    } => {
+                        if is_raw_val_type(ty_of(*thunk_self)) || is_raw_val_type(ty_of(*child)) {
+                            return Err(format!("{}: ThunkYield received raw operand", f.name));
                         }
                     }
                     SsaInst::ApplyClosure { args, .. } => {

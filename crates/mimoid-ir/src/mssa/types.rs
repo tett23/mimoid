@@ -556,7 +556,8 @@ pub(super) fn analyze_closed_ctor_fields_per_fn_with_seeds(
                     SsaInst::Call { func: c, .. }
                     | SsaInst::MakeClosure { func: c, .. }
                     | SsaInst::MakeBounceClosure { func: c, .. }
-                    | SsaInst::AllocThunk { func: c, .. } => add_edge(c),
+                    | SsaInst::AllocThunk { func: c, .. }
+                    | SsaInst::ThunkYield { cont_func: c, .. } => add_edge(c),
                     _ => {}
                 }
             }
@@ -1538,6 +1539,9 @@ pub(super) fn infer_func_vreg_types(
                     | SsaInst::StoreField { .. }
                     | SsaInst::MakeImmortal { .. }
                     | SsaInst::ExcThrow { .. } => {}
+                    SsaInst::ThunkYield { dst, .. } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::Unknown));
+                    }
                 }
             }
             match &bb.term {

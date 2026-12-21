@@ -1,10 +1,12 @@
 use super::{
     CopyOp, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE,
-    DATA_OFF_EXC_VAL, DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
-    DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX,
-    DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
-    NATIVE_ALLOC_COOKIE, NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_DATA_SIZE,
-    NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
+    DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
+    DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT, DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL,
+    DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT,
+    DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX, DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED,
+    DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED, NATIVE_ALLOC_COOKIE,
+    NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK,
+    NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
@@ -798,9 +800,19 @@ pub fn emit_x86_64_program_with_options(
     let has_exceptions = program_has_exceptions(program);
     let has_thunks = program.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::AllocThunk { .. } | SsaInst::Force { .. } | SsaInst::ThunkYield { .. }
+                )
+            })
+        })
+    });
+    let has_thunk_yield = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
             b.insts
                 .iter()
-                .any(|i| matches!(i, SsaInst::AllocThunk { .. } | SsaInst::Force { .. }))
+                .any(|i| matches!(i, SsaInst::ThunkYield { .. }))
         })
     });
     let host_indices = collect_host_indices(program);
@@ -828,6 +840,7 @@ pub fn emit_x86_64_program_with_options(
         has_mut_ops,
         has_exceptions,
         has_thunks,
+        has_thunk_yield,
         !host_indices.is_empty(),
         !fn_lookup.bounce_adapter_funcs.is_empty(),
     );
@@ -936,15 +949,29 @@ pub fn emit_x86_64_program_with_options(
         if os == NativeOsKind::Darwin {
             push_import("_calloc".to_owned());
             push_import("_free".to_owned());
+            if has_thunk_yield && opts.concurrency != ConcurrencyMode::MultiThread {
+                push_import("_mmap".to_owned());
+                push_import("_munmap".to_owned());
+            }
         } else if os.is_windows() {
             push_import("calloc".to_owned());
             push_import("free".to_owned());
+            if has_thunk_yield && opts.concurrency != ConcurrencyMode::MultiThread {
+                push_import("VirtualAlloc".to_owned());
+                push_import("VirtualFree".to_owned());
+            }
         }
         None
     } else {
         if os.is_windows() {
             push_import("VirtualAlloc".to_owned());
             push_import("VirtualFree".to_owned());
+        } else if os == NativeOsKind::Darwin
+            && has_thunk_yield
+            && opts.concurrency != ConcurrencyMode::MultiThread
+        {
+            push_import("_mmap".to_owned());
+            push_import("_munmap".to_owned());
         }
         None
     };
@@ -989,6 +1016,7 @@ fn emit_rt_helpers(
     has_mut_ops: bool,
     has_exceptions: bool,
     has_thunks: bool,
+    has_thunk_yield: bool,
     has_host_calls: bool,
     _has_bounces: bool,
 ) {
@@ -2304,7 +2332,7 @@ fn emit_rt_helpers(
             is_global: false,
         });
         asm.rt_enter(is_win);
-        asm.rt_prologue(64, is_win);
+        asm.rt_prologue(96, is_win);
         let force_ret_orig = asm.new_label();
         let force_ret_dup = asm.new_label();
         asm.cmp_ri32(RDI, 0xFFF);
@@ -2493,24 +2521,201 @@ fn emit_rt_helpers(
             asm.epilogue();
             asm.rt_ret(is_win);
         } else {
-            // Iterative pending_head loop:
+            // Iterative pending_head + explicit ForceContFrame stack loop (root ADR 0160):
             // [RBP-8] = cur, [RBP-16] = res, [RBP-24] = cur_meta, [RBP-32] = pending_head
-            // [RBP-40] = drop_idx, [RBP-48] = cap_count
+            // [RBP-40] = drop_idx, [RBP-48] = cap_count, [RBP-56] = base_cont_len,
+            // [RBP-64] = cont_fn, [RBP-72] = child/chunk scratch, [RBP-80] = idx scratch
+            const FORCE_CONT_CHUNK_BYTES: i64 = 4096;
+            const FORCE_CONT_CHUNK_CAP: i64 = 168;
+            const FORCE_CONT_FRAME_BYTES: i32 = 24;
+
             asm.store_m64(RBP, -8, RDI);
             asm.mov_ri64(RAX, 0);
             asm.store_m64(RBP, -32, RAX);
+            if has_thunk_yield {
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RAX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.store_m64(RBP, -56, RAX); // base_cont_len
+            } else {
+                asm.store_m64(RBP, -56, RAX);
+            }
 
             let check_bh = asm.new_label();
             let eval_cur = asm.new_label();
+            let after_thunk_returned = asm.new_label();
             let caps_dropped = asm.new_label();
             let unwind_cache = asm.new_label();
             let after_cur_evaluated = asm.new_label();
+            let dispatch_after_value = asm.new_label();
+            let resume_cont = asm.new_label();
             let unwind_error_cur = asm.new_label();
             let unwind_error_pending = asm.new_label();
             let err_ret_zero = asm.new_label();
 
+            let emit_push_cont_x64 = |asm: &mut X64Asm| {
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RAX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.mov_ri64(RCX, FORCE_CONT_CHUNK_CAP);
+                asm.udiv_r(RCX); // RDX = len % 168
+                asm.store_m64(RBP, -80, RDX);
+                let have_chunk = asm.new_label();
+                asm.test_rr(RDX, RDX);
+                asm.jcc_label(Cc::Ne, have_chunk);
+                if is_win {
+                    asm.mov_ri64(RCX, 0);
+                    asm.mov_ri64(RDX, FORCE_CONT_CHUNK_BYTES);
+                    asm.mov_ri64(R8, 0x3000); // MEM_COMMIT | MEM_RESERVE
+                    asm.mov_ri64(R9, 0x04); // PAGE_READWRITE
+                    asm.call_sym("VirtualAlloc");
+                    asm.test_rr(RAX, RAX);
+                    let ok = asm.new_label();
+                    asm.jcc_label(Cc::Ne, ok);
+                    asm.ud2();
+                    asm.bind(ok);
+                } else if os == NativeOsKind::Darwin {
+                    asm.mov_ri64(RDI, 0);
+                    asm.mov_ri64(RSI, FORCE_CONT_CHUNK_BYTES);
+                    asm.mov_ri64(RDX, 3); // PROT_READ | PROT_WRITE
+                    asm.mov_ri64(RCX, 0x1002); // MAP_PRIVATE | MAP_ANON
+                    asm.mov_ri64(R8, -1);
+                    asm.mov_ri64(R9, 0);
+                    asm.call_sym("_mmap");
+                    asm.test_rr(RAX, RAX);
+                    let ok = asm.new_label();
+                    asm.jcc_label(Cc::Ne, ok);
+                    asm.ud2();
+                    asm.bind(ok);
+                } else {
+                    asm.mov_ri64(RAX, 9); // __NR_mmap
+                    asm.mov_ri64(RDI, 0);
+                    asm.mov_ri64(RSI, FORCE_CONT_CHUNK_BYTES);
+                    asm.mov_ri64(RDX, 3);
+                    asm.mov_ri64(R10, 0x22);
+                    asm.mov_ri64(R8, -1);
+                    asm.mov_ri64(R9, 0);
+                    asm.syscall();
+                    asm.mov_ri64(RCX, -4095);
+                    asm.cmp_rr(RAX, RCX);
+                    let ok = asm.new_label();
+                    asm.jcc_label(Cc::B, ok);
+                    asm.ud2();
+                    asm.bind(ok);
+                }
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RCX, R8, DATA_OFF_FORCE_CONT_HEAD as i32);
+                asm.store_m64(RAX, 0, RCX);
+                asm.mov_ri64(RCX, FORCE_CONT_CHUNK_CAP);
+                asm.store_m64(RAX, 8, RCX);
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, RAX);
+                asm.bind(have_chunk);
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(R9, R8, DATA_OFF_FORCE_CONT_HEAD as i32);
+                asm.load_m64(RCX, RBP, -80); // idx
+                asm.mov_ri64(RDX, i64::from(FORCE_CONT_FRAME_BYTES));
+                asm.imul_rr(RCX, RDX);
+                asm.add_ri32(RCX, 16);
+                asm.add_rr(R9, RCX); // frame_addr
+                asm.load_m64(RAX, RBP, -8);
+                asm.store_m64(R9, 0, RAX); // thunk_ptr
+                asm.load_m64(RAX, RBP, -64);
+                asm.store_m64(R9, 8, RAX); // cont_fn
+                asm.load_m64(RAX, RBP, -32);
+                asm.store_m64(R9, 16, RAX); // saved_pending_head
+                asm.load_m64(RAX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.add_ri32(RAX, 1);
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, RAX);
+            };
+
+            let emit_pop_cont_x64 = |asm: &mut X64Asm| {
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RAX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.sub_ri32(RAX, 1);
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, RAX);
+                asm.mov_ri64(RCX, FORCE_CONT_CHUNK_CAP);
+                asm.udiv_r(RCX); // RDX = idx
+                asm.store_m64(RBP, -80, RDX);
+                asm.load_m64(R9, R8, DATA_OFF_FORCE_CONT_HEAD as i32);
+                asm.store_m64(RBP, -72, R9); // chunk
+                asm.mov_ri64(RCX, i64::from(FORCE_CONT_FRAME_BYTES));
+                asm.imul_rr(RDX, RCX);
+                asm.add_ri32(RDX, 16);
+                asm.add_rr(R9, RDX); // frame_addr
+                asm.load_m64(RAX, R9, 0);
+                asm.store_m64(RBP, -8, RAX); // cur = thunk_ptr
+                asm.load_m64(RAX, R9, 8);
+                asm.store_m64(RBP, -64, RAX); // cont_fn
+                asm.load_m64(RAX, R9, 16);
+                asm.store_m64(RBP, -32, RAX); // pending_head = saved_pending_head
+                asm.load_m64(RDX, RBP, -80);
+                let pop_done = asm.new_label();
+                asm.test_rr(RDX, RDX);
+                asm.jcc_label(Cc::Ne, pop_done);
+                // Unlink and immediately free empty ForceContChunk.
+                asm.load_m64(RCX, RBP, -72); // chunk
+                asm.load_m64(RAX, RCX, 0); // prev_chunk
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, RAX);
+                if is_win {
+                    // RCX already holds chunk
+                    asm.mov_ri64(RDX, 0);
+                    asm.mov_ri64(R8, 0x8000); // MEM_RELEASE
+                    asm.call_sym("VirtualFree");
+                } else if os == NativeOsKind::Darwin {
+                    asm.mov_rr(RDI, RCX);
+                    asm.mov_ri64(RSI, FORCE_CONT_CHUNK_BYTES);
+                    asm.call_sym("_munmap");
+                } else {
+                    asm.mov_rr(RDI, RCX);
+                    asm.mov_ri64(RSI, FORCE_CONT_CHUNK_BYTES);
+                    asm.mov_ri64(RAX, 11); // __NR_munmap
+                    asm.syscall();
+                }
+                asm.bind(pop_done);
+            };
+
+            let emit_check_yield_x64 = |asm: &mut X64Asm, on_yield_label: usize| {
+                if has_thunk_yield {
+                    let no_yield = asm.new_label();
+                    asm.lea_rip(R8, RelocTarget::Data(0));
+                    asm.load_m64(RCX, R8, DATA_OFF_FORCE_YIELD_CONT as i32);
+                    asm.test_rr(RCX, RCX);
+                    asm.jcc_label(Cc::E, no_yield);
+                    asm.store_m64(RBP, -64, RCX); // cont_fn
+                    asm.load_m64(RDX, R8, DATA_OFF_FORCE_YIELD_CHILD as i32);
+                    asm.store_m64(RBP, -72, RDX); // child
+                    asm.mov_ri64(RAX, 0);
+                    asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CHILD as i32, RAX);
+                    asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CONT as i32, RAX);
+                    emit_push_cont_x64(asm);
+                    asm.mov_ri64(RAX, 0);
+                    asm.store_m64(RBP, -32, RAX); // pending_head = 0
+                    asm.load_m64(RDX, RBP, -72);
+                    asm.store_m64(RBP, -8, RDX); // cur = child
+                    asm.jmp_label(on_yield_label);
+                    asm.bind(no_yield);
+                }
+            };
+
             asm.bind(force_loop);
             asm.load_m64(RDI, RBP, -8); // cur
+            if has_thunk_yield {
+                let not_thunk_imm = asm.new_label();
+                let is_thunk_cur = asm.new_label();
+                asm.cmp_ri32(RDI, 0xFFF);
+                asm.jcc_label(Cc::Le, not_thunk_imm);
+                asm.mov_ri64(RCX, 7);
+                asm.and_rr(RCX, RDI);
+                asm.jcc_label(Cc::Ne, not_thunk_imm);
+                asm.load_m32z_to_64(RCX, RDI, 4);
+                asm.mov_ri64(RDX, i64::from(TAG_THUNK));
+                asm.cmp_rr(RCX, RDX);
+                asm.jcc_label(Cc::E, is_thunk_cur);
+                asm.rt_call_sym("__mimoid_dup", is_win);
+                asm.load_m64(RDI, RBP, -8);
+                asm.bind(not_thunk_imm);
+                asm.store_m64(RBP, -16, RDI); // res = cur
+                asm.jmp_label(dispatch_after_value);
+                asm.bind(is_thunk_cur);
+            }
             asm.load_m32z_to_64(RCX, RDI, 8); // state
             asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
             asm.jcc_label(Cc::Ne, check_bh);
@@ -2556,8 +2761,40 @@ fn emit_rt_helpers(
                 asm.test_rr(RCX, RCX);
                 asm.jcc_label(Cc::Ne, unwind_error_cur);
             }
+            emit_check_yield_x64(asm, force_loop);
+            asm.jmp_label(after_thunk_returned);
 
-            // Drop cur's captures [cur + 24 + i*8] now that thunk_fn returned.
+            if has_thunk_yield {
+                asm.bind(resume_cont);
+                emit_pop_cont_x64(asm);
+                asm.load_m64(RDI, RBP, -8); // cur
+                asm.load_m32z_to_64(RDX, RDI, 12); // cur_meta
+                asm.store_m64(RBP, -24, RDX);
+                asm.load_m64(R11, RBP, -64); // cont_fn
+                asm.load_m64(RSI, RBP, -16); // forced_child
+                if is_win {
+                    asm.mov_rr(RCX, RDI);
+                    asm.mov_rr(RDX, RSI);
+                }
+                asm.call_r(R11); // cont_fn(cur, forced_child)
+                asm.store_m64(RBP, -16, RAX);
+                if has_exceptions {
+                    asm.lea_rip(R8, RelocTarget::Data(0));
+                    asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
+                    asm.test_rr(RCX, RCX);
+                    asm.jcc_label(Cc::Ne, unwind_error_cur);
+                }
+                if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+                    asm.lea_rip(R8, RelocTarget::Data(0));
+                    asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
+                    asm.test_rr(RCX, RCX);
+                    asm.jcc_label(Cc::Ne, unwind_error_cur);
+                }
+                emit_check_yield_x64(asm, force_loop);
+            }
+
+            asm.bind(after_thunk_returned);
+            // Drop cur's captures [cur + 24 + i*8] now that thunk_fn/cont_fn returned.
             asm.load_m64(RDX, RBP, -24);
             asm.mov_ri64(RCX, 0x7FFF_FFFF);
             asm.and_rr(RDX, RCX);
@@ -2637,9 +2874,8 @@ fn emit_rt_helpers(
             asm.rt_call_sym("__mimoid_dup", is_win);
             asm.bind(skip_dup_res);
             asm.load_m64(R8, RBP, -32); // pending_head
-            let finish_ret = asm.new_label();
             asm.test_rr(R8, R8);
-            asm.jcc_label(Cc::E, finish_ret);
+            asm.jcc_label(Cc::E, dispatch_after_value);
             asm.load_m64(RDI, RBP, -8); // drop intermediate returned thunk cur
             asm.rt_call_sym("__mimoid_drop", is_win);
             asm.load_m64(R8, RBP, -32);
@@ -2650,7 +2886,14 @@ fn emit_rt_helpers(
             asm.store_m64(RBP, -24, RDX);
             asm.jmp_label(unwind_cache);
 
-            asm.bind(finish_ret);
+            asm.bind(dispatch_after_value);
+            if has_thunk_yield {
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RCX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.load_m64(RDX, RBP, -56);
+                asm.cmp_rr(RCX, RDX);
+                asm.jcc_label(Cc::A, resume_cont);
+            }
             asm.load_m64(RAX, RBP, -16);
             asm.epilogue();
             asm.rt_ret(is_win);
@@ -2660,9 +2903,10 @@ fn emit_rt_helpers(
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
             asm.store_m32(RDI, 8, RCX); // captures, meta, and code_ptr untouched
             asm.bind(unwind_error_pending);
+            let check_err_cont = asm.new_label();
             asm.load_m64(R8, RBP, -32);
             asm.test_rr(R8, R8);
-            asm.jcc_label(Cc::E, err_ret_zero);
+            asm.jcc_label(Cc::E, check_err_cont);
             asm.load_m64(R9, RBP, -8); // child thunk
             asm.store_m64(RBP, -8, R8); // cur = parent
             asm.load_m64(RCX, R8, 24); // next pending_head
@@ -2675,6 +2919,19 @@ fn emit_rt_helpers(
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
             asm.store_m32(R8, 8, RCX);
             asm.jmp_label(unwind_error_pending);
+            asm.bind(check_err_cont);
+            if has_thunk_yield {
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RCX, R8, DATA_OFF_FORCE_CONT_LEN as i32);
+                asm.load_m64(RDX, RBP, -56);
+                asm.cmp_rr(RCX, RDX);
+                asm.jcc_label(Cc::Be, err_ret_zero);
+                emit_pop_cont_x64(asm);
+                asm.load_m64(RDI, RBP, -8);
+                asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+                asm.store_m32(RDI, 8, RCX); // captures, meta, code_ptr untouched
+                asm.jmp_label(unwind_error_pending);
+            }
 
             asm.bind(err_ret_zero);
             asm.mov_ri64(RAX, 0);
@@ -2981,6 +3238,70 @@ fn emit_rt_helpers(
                     asm.store_m64(R8, (DATA_OFF_FREELIST_BINS + i * 8) as i32, R9);
                 }
             }
+            if has_thunk_yield && !is_mt {
+                asm.load_m64(R9, R8, DATA_OFF_FORCE_CONT_HEAD as i32);
+                let cont_loop = asm.new_label();
+                let cont_done = asm.new_label();
+                asm.bind(cont_loop);
+                asm.test_rr(R9, R9);
+                asm.jcc_label(Cc::E, cont_done);
+                asm.load_m64(RAX, R9, 0);
+                asm.store_m64(RBP, -8, RAX);
+                asm.mov_rr(RDI, R9);
+                asm.mov_ri64(RSI, 4096);
+                asm.mov_ri64(RAX, 11); // __NR_munmap
+                asm.syscall();
+                asm.load_m64(R9, RBP, -8);
+                asm.jmp_label(cont_loop);
+                asm.bind(cont_done);
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.mov_ri64(R9, 0);
+                asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CHILD as i32, R9);
+                asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CONT as i32, R9);
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, R9);
+                asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, R9);
+            }
+            asm.epilogue();
+            asm.rt_ret(is_win);
+        } else if has_thunk_yield && !is_mt {
+            asm.rt_prologue(16, is_win);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(R9, R8, DATA_OFF_FORCE_CONT_HEAD as i32);
+            let cont_loop = asm.new_label();
+            let cont_done = asm.new_label();
+            asm.bind(cont_loop);
+            asm.test_rr(R9, R9);
+            asm.jcc_label(Cc::E, cont_done);
+            asm.load_m64(RAX, R9, 0);
+            asm.store_m64(RBP, -8, RAX);
+            if is_win {
+                asm.mov_rr(RCX, R9);
+                asm.mov_ri64(RDX, 0);
+                asm.mov_ri64(R8, 0x8000); // MEM_RELEASE
+                asm.call_sym("VirtualFree");
+            } else if os == NativeOsKind::Darwin {
+                asm.mov_rr(RDI, R9);
+                asm.mov_ri64(RSI, 4096);
+                asm.call_sym("_munmap");
+            } else {
+                asm.mov_rr(RDI, R9);
+                asm.mov_ri64(RSI, 4096);
+                asm.mov_ri64(RAX, 11); // __NR_munmap
+                asm.syscall();
+            }
+            asm.load_m64(R9, RBP, -8);
+            asm.jmp_label(cont_loop);
+            asm.bind(cont_done);
+            asm.lea_rip(R8, RelocTarget::Data(0));
+            asm.load_m64(R9, R8, DATA_OFF_HEAP_BASE as i32);
+            asm.store_m64(R8, DATA_OFF_HEAP_CUR as i32, R9);
+            asm.mov_ri64(R9, 0);
+            asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
+            asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+            asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CHILD as i32, R9);
+            asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CONT as i32, R9);
+            asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, R9);
+            asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, R9);
             asm.epilogue();
             asm.rt_ret(is_win);
         } else {
@@ -5594,6 +5915,60 @@ where
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         for inst in &bb.insts {
+            if let SsaInst::ThunkYield {
+                dst,
+                thunk_self,
+                child,
+                cont_func,
+            } = inst
+            {
+                // `dst` becomes the thunk function's return value; the instructions after it
+                // (the drop of `child`, the return) still run (root ADR 0160).
+                if env.opts.concurrency == ConcurrencyMode::MultiThread {
+                    let rc = load_loc(asm, loc_of(*child), regs[0], &slot_disp);
+                    if rc != regs[0] {
+                        asm.mov_rr(regs[0], rc);
+                    }
+                    asm.call_sym("__mimoid_force");
+                    let failed = asm.new_label();
+                    let done = asm.new_label();
+                    if bail_label.is_some() {
+                        asm.lea_rip(R8, RelocTarget::Data(0));
+                        asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
+                        asm.test_rr(RCX, RCX);
+                        asm.jcc_label(Cc::Ne, failed);
+                        if env.metering_active
+                            && env.opts.limits.trap_mode == TrapMode::StructuredError
+                        {
+                            asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
+                            asm.test_rr(RCX, RCX);
+                            asm.jcc_label(Cc::Ne, failed);
+                        }
+                    }
+                    asm.mov_rr(R10, RAX); // forced_child
+                    let rs = load_loc(asm, loc_of(*thunk_self), regs[0], &slot_disp);
+                    if rs != regs[0] {
+                        asm.mov_rr(regs[0], rs);
+                    }
+                    asm.mov_rr(regs[1], R10);
+                    asm.call_sym(&(env.user_sym)(cont_func));
+                    store_loc(asm, loc_of(*dst), RAX, &slot_disp);
+                    asm.jmp_label(done);
+                    asm.bind(failed);
+                    asm.mov_ri64(RAX, 1); // tagged 0
+                    store_loc(asm, loc_of(*dst), RAX, &slot_disp);
+                    asm.bind(done);
+                } else {
+                    let rc = load_loc(asm, loc_of(*child), RAX, &slot_disp);
+                    asm.lea_rip(R8, RelocTarget::Data(0));
+                    asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CHILD as i32, rc);
+                    asm.lea_rip(R9, RelocTarget::Func((env.user_sym)(cont_func)));
+                    asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CONT as i32, R9);
+                    asm.mov_ri64(RAX, 1); // tagged 0
+                    store_loc(asm, loc_of(*dst), RAX, &slot_disp);
+                }
+                continue;
+            }
             emit_ssa_inst(
                 asm,
                 func,
@@ -6667,6 +7042,7 @@ where
                 emit_err_check(asm);
             }
         }
+        SsaInst::ThunkYield { .. } => {}
         SsaInst::ClosureFlags { dst, closure } => {
             let rc = load_loc(asm, loc_of(*closure), RCX, slot_disp);
             let dl = loc_of(*dst);
