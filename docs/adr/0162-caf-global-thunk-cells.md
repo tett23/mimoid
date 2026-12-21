@@ -1,6 +1,6 @@
 # ADR 0162: トップレベルの 0 引数束縛を CAF にする大域サンクセル
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md"]}
 
 ## 文脈
 

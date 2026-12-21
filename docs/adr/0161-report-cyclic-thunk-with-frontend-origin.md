@@ -1,6 +1,6 @@
 # ADR 0161: 循環サンクのエラーをフロントエンドの出自つきで外へ伝える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

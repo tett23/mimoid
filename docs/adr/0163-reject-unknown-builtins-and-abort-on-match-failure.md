@@ -1,6 +1,6 @@
 # ADR 0163: 知らない名前の組み込みをビルドで拒み、照合の失敗で実行を止める
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
