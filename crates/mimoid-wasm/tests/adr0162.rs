@@ -9,13 +9,13 @@ use mimoid_ir::frontend_ir::{
 };
 use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
-    SsaProgram, analyze_local_allocs, lower_to_ssa_profiled_with_worklist_and_simd,
-    lower_trampolines,
+    ConcurrencyMode, SsaProgram, analyze_local_allocs,
+    lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
 };
 use mimoid_ir::{
     AbiManifest, CompileOptions, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
 };
-use mimoid_wasm::wasm::emit_wasm_with_options;
+use mimoid_wasm::wasm::{emit_wasm_with_options, emit_wasm_with_shared_memory_import};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
@@ -356,6 +356,41 @@ fn heap_module(len: i64, as_caf: bool) -> FrontendCoreModule {
     module(funcs, Vec::new(), &[], cafs)
 }
 
+/// `k4096 = 4096` and `kbig = 2^62` (outside the 63-bit immediate range) as CAFs with an
+/// `Int` return type; `get4096`, `getbig`, and `sum4096 n acc` reference them.
+fn int_caf_module() -> FrontendCoreModule {
+    module(
+        vec![
+            func("k4096", &[], ValType::Scalar, int(4096)),
+            func("kbig", &[], ValType::Scalar, int(1 << 62)),
+            func("get4096", &[], ValType::Scalar, r("k4096")),
+            func("getbig", &[], ValType::Scalar, r("kbig")),
+            // Returns its argument boxed; an `Int` outside the 63-bit range takes a heap cell.
+            func("boxit", &["n"], ValType::Unknown, var("n")),
+            func(
+                "sum4096",
+                &["n", "acc"],
+                ValType::Scalar,
+                if_(
+                    prim(PrimOp::Eq, vec![var("n"), int(0)]),
+                    var("acc"),
+                    call(
+                        "sum4096",
+                        vec![
+                            prim(PrimOp::Sub, vec![var("n"), int(1)]),
+                            add(var("acc"), r("k4096")),
+                        ],
+                        true,
+                    ),
+                ),
+            ),
+        ],
+        Vec::new(),
+        &[],
+        vec![caf("k4096", None), caf("kbig", None)],
+    )
+}
+
 /// `k2 = if flag 0 != 0 then throw 99 else tick 7` as a CAF; `try_k2 = try k2 catch -1`.
 fn exception_module() -> FrontendCoreModule {
     module(
@@ -660,4 +695,106 @@ fn adr0162_i6_caf_exception_rollback_and_retry() {
         return;
     };
     assert_eq!(out, "-1 14 14 1");
+}
+
+/// An `Int` CAF holding 4096 (a multiple of 8 that `__mimoid_dup` would take for a cell) or a
+/// value outside the 63-bit immediate range keeps its value and the heap balance across many
+/// references.
+#[test]
+fn adr0162_int_caf_values_survive_repeated_references() {
+    let Some(out) = run_lib(
+        &int_caf_module(),
+        "const h0 = e.__mimoid_heap_in_use();\n\
+         const a = e.get4096(); const b = e.getbig();\n\
+         const before = e.__mimoid_heap_in_use();\n\
+         const keep = [];\n\
+         for (let i = 0n; i < 16n; i++) keep.push(e.boxit((1n << 62n) + 1n + i));\n\
+         let bad = 0;\n\
+         for (let i = 0; i < 1000; i++) {\n\
+           if (e.get4096() !== 4096n) bad++;\n\
+           if (e.getbig() !== (1n << 62n)) bad++;\n\
+         }\n\
+         const s = e.sum4096(1000n, 0n);\n\
+         for (const p of keep) e.__mimoid_drop(p);\n\
+         console.log([a, b, bad, s, before - h0, e.__mimoid_heap_in_use() - before].join(' '));",
+        "int_caf",
+    ) else {
+        return;
+    };
+    let v: Vec<i64> = out
+        .split_whitespace()
+        .map(|x| x.parse().expect("int"))
+        .collect();
+    assert_eq!(v[..4], [4096, 1 << 62, 0, 4_096_000], "{out}");
+    // The CAF keeps the boxed 2^62 cell alive (I4); 4096 is an immediate.
+    assert!(v[4] > 0, "{out}");
+    assert_eq!(v[5], 0, "{out}");
+}
+
+/// Two workers sharing one memory force the same CAF at once; the body runs once and both see
+/// the same value. Every worker instantiates the module before any of them references the CAF,
+/// because instantiation writes the active data segment, CAF cells included, into the shared
+/// memory.
+#[test]
+fn adr0162_i8_mt_caf_single_evaluation() {
+    let opts = CompileOptions {
+        concurrency: ConcurrencyMode::MultiThread,
+        ..lib_opts()
+    };
+    let ssa = lower(&counted_module(), &opts);
+    let abi = AbiManifest::from_ssa(&ssa);
+    let wasm = emit_wasm_with_shared_memory_import(&ssa, &opts, &abi).expect("emit shared wasm");
+    let js = r#"
+import fs from 'node:fs';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+import { fileURLToPath } from 'node:url';
+
+function imports(mem, sab) {
+    const counters = new Int32Array(sab);
+    return {
+        env: { memory: mem },
+        test_host: {
+            tick: (x) => {
+                Atomics.add(counters, 0, 1);
+                Atomics.wait(counters, 3, 0, 50);
+                return x * 2n;
+            },
+        },
+    };
+}
+
+if (isMainThread) {
+    const mod = await WebAssembly.compile(fs.readFileSync(process.argv[2]));
+    const mem = new WebAssembly.Memory({ initial: 1, maximum: 1024, shared: true });
+    // [0] tick calls, [1] instantiated workers, [2] unused, [3] sleep slot
+    const sab = new SharedArrayBuffer(16);
+    const workers = [0, 1].map(() => new Promise((resolve, reject) => {
+        const w = new Worker(fileURLToPath(import.meta.url), { workerData: { mod, mem, sab } });
+        w.on('message', resolve);
+        w.on('error', reject);
+    }));
+    const results = await Promise.all(workers);
+    console.log([...results, Atomics.load(new Int32Array(sab), 0)].join(' '));
+} else {
+    const { mod, mem, sab } = workerData;
+    const inst = await WebAssembly.instantiate(mod, imports(mem, sab));
+    const counters = new Int32Array(sab);
+    Atomics.add(counters, 1, 1);
+    while (Atomics.load(counters, 1) < 2) {
+        Atomics.wait(counters, 3, 0, 1);
+    }
+    parentPort.postMessage(inst.exports.one_ref(0n));
+}
+"#;
+    let Some(out) = run_node(&wasm, js, "mt") else {
+        return;
+    };
+    assert!(
+        out.status.success(),
+        "mt: status={:?}\nstdout: {}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "10 10 1");
 }

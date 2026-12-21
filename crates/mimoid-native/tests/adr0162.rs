@@ -369,6 +369,41 @@ fn heap_module(len: i64, as_caf: bool) -> FrontendCoreModule {
     module(funcs, Vec::new(), &[], cafs)
 }
 
+/// `k4096 = 4096` and `kbig = 2^62` (outside the 63-bit immediate range) as CAFs with an
+/// `Int` return type; `get4096`, `getbig`, and `sum4096 n acc` reference them.
+fn int_caf_module() -> FrontendCoreModule {
+    module(
+        vec![
+            func("k4096", &[], ValType::Scalar, int(4096)),
+            func("kbig", &[], ValType::Scalar, int(1 << 62)),
+            func("get4096", &[], ValType::Scalar, r("k4096")),
+            func("getbig", &[], ValType::Scalar, r("kbig")),
+            // Returns its argument boxed; an `Int` outside the 63-bit range takes a heap cell.
+            func("boxit", &["n"], ValType::Unknown, var("n")),
+            func(
+                "sum4096",
+                &["n", "acc"],
+                ValType::Scalar,
+                if_(
+                    prim(PrimOp::Eq, vec![var("n"), int(0)]),
+                    var("acc"),
+                    call(
+                        "sum4096",
+                        vec![
+                            prim(PrimOp::Sub, vec![var("n"), int(1)]),
+                            add(var("acc"), r("k4096")),
+                        ],
+                        true,
+                    ),
+                ),
+            ),
+        ],
+        Vec::new(),
+        &[],
+        vec![caf("k4096", None), caf("kbig", None)],
+    )
+}
+
 /// `k2 = if flag 0 != 0 then throw 99 else tick 7` as a CAF; `try_k2 = try k2 catch -1`.
 fn exception_module() -> FrontendCoreModule {
     module(
@@ -851,5 +886,64 @@ fn adr0162_emits_for_all_native_targets() {
             };
             assert!(!compile(&m, &opts).is_empty(), "{target:?}");
         }
+    }
+}
+
+/// An `Int` CAF holding 4096 (a multiple of 8 that `__mimoid_dup` would take for a cell) or a
+/// value outside the 63-bit immediate range keeps its value and the heap balance across many
+/// references.
+#[test]
+fn adr0162_int_caf_values_survive_repeated_references() {
+    let Some(target) = host_target() else {
+        return;
+    };
+    let c_src = r#"
+#include <stdint.h>
+#include <stdio.h>
+extern int64_t get4096(void);
+extern int64_t getbig(void);
+extern int64_t sum4096(int64_t, int64_t);
+extern uint64_t boxit(int64_t);
+extern void __mimoid_drop(uint64_t);
+extern int64_t __mimoid_heap_in_use(void);
+int main(void) {
+    int64_t h0 = __mimoid_heap_in_use();
+    int64_t a = get4096();
+    int64_t b = getbig();
+    int64_t before = __mimoid_heap_in_use();
+    /* Allocate cells of the boxed-Int size so a released CAF value would be reused. */
+    uint64_t keep[16];
+    for (int i = 0; i < 16; i++) keep[i] = boxit(((int64_t)1 << 62) + 1 + i);
+    int64_t bad = 0;
+    for (int i = 0; i < 1000; i++) {
+        if (get4096() != 4096) bad++;
+        if (getbig() != ((int64_t)1 << 62)) bad++;
+    }
+    int64_t s = sum4096(1000, 0);
+    for (int i = 0; i < 16; i++) __mimoid_drop(keep[i]);
+    printf("%lld %lld %lld %lld %lld %lld\n", (long long)a, (long long)b, (long long)bad,
+           (long long)s, (long long)(before - h0), (long long)(__mimoid_heap_in_use() - before));
+    return 0;
+}
+"#;
+    for concurrency in [ConcurrencyMode::SingleThread, ConcurrencyMode::MultiThread] {
+        let out = run_lib(
+            &int_caf_module(),
+            &lib_opts(target, concurrency),
+            c_src,
+            "int_caf",
+        );
+        let v: Vec<i64> = out
+            .split_whitespace()
+            .map(|x| x.parse().expect("int"))
+            .collect();
+        assert_eq!(
+            v[..4],
+            [4096, 1 << 62, 0, 4_096_000],
+            "{concurrency:?}: {out}"
+        );
+        // The CAF keeps the boxed 2^62 cell alive (I4); 4096 is an immediate.
+        assert!(v[4] > 0, "{concurrency:?}: {out}");
+        assert_eq!(v[5], 0, "{concurrency:?}: {out}");
     }
 }
