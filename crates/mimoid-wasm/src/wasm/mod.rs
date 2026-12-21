@@ -95,6 +95,15 @@ impl RtFns {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ThunkContGlobals {
+    pub(super) yield_child: u32, // mut i64
+    pub(super) yield_cont: u32,  // mut i64 (table_idx + 1, 0 = none)
+    pub(super) cont_head: u32,   // mut i32 (ForceContChunk ptr, 0 = none)
+    pub(super) cont_len: u32,    // mut i32 (live ForceContFrame count)
+    pub(super) cont_free: u32,   // mut i32 (freelist head of emptied ForceContChunks)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ExtraRtFns {
     reset_heap: Option<u32>,
@@ -343,9 +352,19 @@ fn emit_wasm_with_flavor(
         needs_exact_helpers || (metering_active && host_imports.iter().any(|h| h.metered));
     let has_thunks = program.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
+            b.insts.iter().any(|i| {
+                matches!(
+                    i,
+                    SsaInst::AllocThunk { .. } | SsaInst::Force { .. } | SsaInst::ThunkYield { .. }
+                )
+            })
+        })
+    });
+    let has_thunk_yield = program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
             b.insts
                 .iter()
-                .any(|i| matches!(i, SsaInst::AllocThunk { .. } | SsaInst::Force { .. }))
+                .any(|i| matches!(i, SsaInst::ThunkYield { .. }))
         })
     });
     let has_str_ext_prims = program.funcs.iter().any(|f| {
@@ -400,6 +419,22 @@ fn emit_wasm_with_flavor(
                 + u32::from(gl_heap_in_use.is_some())
                 + u32::from(gl_local_sp.is_some()),
         )
+    } else {
+        None
+    };
+    let cont_globals = if !is_mt && has_thunk_yield {
+        let base = base_after_heap
+            + if has_exceptions { 2 } else { 0 }
+            + u32::from(gl_heap_in_use.is_some())
+            + u32::from(gl_local_sp.is_some())
+            + u32::from(gl_tid.is_some());
+        Some(ThunkContGlobals {
+            yield_child: base,
+            yield_cont: base + 1,
+            cont_head: base + 2,
+            cont_len: base + 3,
+            cont_free: base + 4,
+        })
     } else {
         None
     };
@@ -475,7 +510,10 @@ fn emit_wasm_with_flavor(
                     SsaInst::MakeBounceClosure { func: target, .. } => {
                         bounce_target_names.insert(target.as_str());
                     }
-                    SsaInst::AllocThunk { func: target, .. } => {
+                    SsaInst::AllocThunk { func: target, .. }
+                    | SsaInst::ThunkYield {
+                        cont_func: target, ..
+                    } => {
                         thunk_target_names.insert(target.as_str());
                     }
                     _ => {}
@@ -968,7 +1006,8 @@ fn emit_wasm_with_flavor(
         + if has_exceptions { 2 } else { 0 }
         + u32::from(gl_heap_in_use.is_some())
         + u32::from(gl_local_sp.is_some())
-        + u32::from(gl_tid.is_some());
+        + u32::from(gl_tid.is_some())
+        + if cont_globals.is_some() { 5 } else { 0 };
     if needs_heap_check {
         write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
@@ -1056,6 +1095,38 @@ fn emit_wasm_with_flavor(
     }
     if gl_tid.is_some() {
         // $tid (mut i32), lazily initialized per thread/instance
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+    }
+    if cont_globals.is_some() {
+        // $yield_child (mut i64)
+        sec_global.push(VALTYPE_I64);
+        sec_global.push(0x01);
+        sec_global.push(0x42);
+        write_i64_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // $yield_cont (mut i64): table_idx + 1, 0 = none
+        sec_global.push(VALTYPE_I64);
+        sec_global.push(0x01);
+        sec_global.push(0x42);
+        write_i64_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // $cont_head (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // $cont_len (mut i32)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+        // $cont_free (mut i32)
         sec_global.push(VALTYPE_I32);
         sec_global.push(0x01);
         sec_global.push(0x41);
@@ -1198,6 +1269,15 @@ fn emit_wasm_with_flavor(
             freelist_base,
             needs_heap_check,
             gl_heap_in_use,
+            cont_globals.map(|g| {
+                (
+                    g.yield_child,
+                    g.yield_cont,
+                    g.cont_head,
+                    g.cont_len,
+                    g.cont_free,
+                )
+            }),
         ));
     }
     if extra_rt.heap_in_use.is_some()
@@ -1225,6 +1305,7 @@ fn emit_wasm_with_flavor(
             rt,
             force_fn_idx,
             ty_i64_to_i64,
+            ty_i64_i64_to_i64,
             !thunk_table_funcs.is_empty(),
             thunk_id_table_idx,
             metering_active,
@@ -1232,6 +1313,7 @@ fn emit_wasm_with_flavor(
             exc_active_gl,
             mt_meta_opt,
             gl_tid,
+            cont_globals,
         ));
     }
     if extra_rt.thunk_id.is_some() {
@@ -1300,9 +1382,11 @@ fn emit_wasm_with_flavor(
         ty_bounce_adapter,
         tail_mode,
         metering_active,
+        trap_on_error,
         exc_active_gl,
         exc_val_gl,
         gl_local_sp,
+        cont_globals,
         heap_init,
     };
 

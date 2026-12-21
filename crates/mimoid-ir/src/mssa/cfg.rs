@@ -406,6 +406,7 @@ pub(super) fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         | SsaInst::MakeImmortal { .. }
         | SsaInst::SimdStore { .. }
         | SsaInst::ExcThrow { .. } => None,
+        SsaInst::ThunkYield { dst, .. } => Some(dst),
     }
 }
 
@@ -462,6 +463,7 @@ pub(super) fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         | SsaInst::MakeImmortal { .. }
         | SsaInst::SimdStore { .. }
         | SsaInst::ExcThrow { .. } => None,
+        SsaInst::ThunkYield { dst, .. } => Some(*dst),
     }
 }
 
@@ -560,6 +562,12 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
             f(*val);
         }
         SsaInst::MakeImmortal { obj } => f(*obj),
+        SsaInst::ThunkYield {
+            thunk_self, child, ..
+        } => {
+            f(*thunk_self);
+            f(*child);
+        }
         SsaInst::Select {
             cond,
             then_val,
@@ -696,6 +704,12 @@ pub(super) fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mu
             sub(val);
         }
         SsaInst::MakeImmortal { obj } => sub(obj),
+        SsaInst::ThunkYield {
+            thunk_self, child, ..
+        } => {
+            sub(thunk_self);
+            sub(child);
+        }
         SsaInst::Select {
             cond,
             then_val,

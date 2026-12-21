@@ -1,6 +1,6 @@
 # ADR 0160: 非末尾 `Force` を含む深いサンク連鎖の反復継続スタック
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

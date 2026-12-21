@@ -37,9 +37,11 @@ pub(super) struct WasmEmitEnv<'a> {
     pub(super) ty_bounce_adapter: u32,
     pub(super) tail_mode: TailCallMode,
     pub(super) metering_active: bool,
+    pub(super) trap_on_error: bool,
     pub(super) exc_active_gl: Option<u32>,
     pub(super) exc_val_gl: Option<u32>,
     pub(super) gl_local_sp: Option<u32>,
+    pub(super) cont_globals: Option<ThunkContGlobals>,
     pub(super) heap_init: i32,
 }
 
@@ -57,9 +59,11 @@ struct EmitCtx<'a> {
     ty_bounce_adapter: u32,
     pub(super) tail_mode: TailCallMode,
     metering_active: bool,
+    trap_on_error: bool,
     exc_active_gl: Option<u32>,
     exc_val_gl: Option<u32>,
     gl_local_sp: Option<u32>,
+    cont_globals: Option<ThunkContGlobals>,
     local_sp_save: Option<u32>,
     local_base: Option<u32>,
     local_alloc_offsets: BTreeMap<VReg, i32>,
@@ -165,9 +169,11 @@ pub(super) fn build_ssa_func_body(
         ty_bounce_adapter: env.ty_bounce_adapter,
         tail_mode: env.tail_mode,
         metering_active: env.metering_active,
+        trap_on_error: env.trap_on_error,
         exc_active_gl: env.exc_active_gl,
         exc_val_gl: env.exc_val_gl,
         gl_local_sp: env.gl_local_sp,
+        cont_globals: env.cont_globals,
         local_sp_save,
         local_base,
         local_alloc_offsets,
@@ -1649,6 +1655,82 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             }
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::ThunkYield {
+            dst,
+            thunk_self,
+            child,
+            cont_func,
+        } => {
+            // `dst` becomes the thunk function's return value; the instructions after it (the
+            // drop of `child`, the return) still run (root ADR 0160).
+            let meta = ctx
+                .fn_lookup
+                .get(cont_func)
+                .ok_or_else(|| LowerError::new(format!("unknown thunk cont '{cont_func}'")))?;
+            if ctx.is_mt {
+                // Multi-threaded fallback: dst = cont_fn(thunk_self, force(child)), or a tagged 0
+                // when forcing raised an error.
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*child));
+                if let Some(force_fn) = ctx.extra_rt.force {
+                    b.push(0x10);
+                    write_u32_leb(b, force_fn);
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                let mut has_cond = false;
+                if let Some(ea) = ctx.exc_active_gl {
+                    b.push(0x23);
+                    write_u32_leb(b, ea);
+                    has_cond = true;
+                }
+                if ctx.metering_active && !ctx.trap_on_error {
+                    b.push(0x23);
+                    write_u32_leb(b, GL_ERROR);
+                    if has_cond {
+                        b.push(0x72); // i32.or
+                    }
+                    has_cond = true;
+                }
+                if has_cond {
+                    b.push(0x04);
+                    b.push(VALTYPE_I64);
+                    b.push(0x42);
+                    write_i64_leb(b, 1); // tagged 0
+                    b.push(0x05);
+                }
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*thunk_self));
+                b.push(0x20);
+                write_u32_leb(b, ctx.tmp_i64_base);
+                b.push(0x10);
+                write_u32_leb(b, meta.wasm_idx);
+                if has_cond {
+                    b.push(0x0B);
+                }
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            } else {
+                let cg = ctx
+                    .cont_globals
+                    .ok_or_else(|| LowerError::new("missing thunk continuation globals"))?;
+                let table_idx = meta.thunk_table_idx.ok_or_else(|| {
+                    LowerError::new(format!("missing table entry for thunk cont '{cont_func}'"))
+                })?;
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(*child));
+                b.push(0x24);
+                write_u32_leb(b, cg.yield_child);
+                b.push(0x42);
+                write_i64_leb(b, i64::from(table_idx) + 1);
+                b.push(0x24);
+                write_u32_leb(b, cg.yield_cont);
+                b.push(0x42);
+                write_i64_leb(b, 1); // tagged 0
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+            }
         }
         SsaInst::ExcThrow { val } => {
             let ea = ctx

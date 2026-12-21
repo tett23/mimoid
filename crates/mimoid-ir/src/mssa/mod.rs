@@ -9,6 +9,7 @@ mod lower;
 mod ownership;
 mod rc;
 mod simd;
+mod thunk_split;
 mod trampoline;
 mod types;
 mod uniqueness;
@@ -43,6 +44,7 @@ use boxing::*;
 use cfg::*;
 use lower::*;
 use rc::*;
+use thunk_split::*;
 use trampoline::*;
 use types::*;
 
@@ -230,6 +232,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
             },
         );
     }
+    split_yield_thunks(&mut program, &mut alloc_ctor_fields);
     let type_analysis = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
         || {

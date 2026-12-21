@@ -592,6 +592,7 @@ pub(crate) fn build_rt_reset_heap(
     freelist_base: i32,
     has_metering_globals: bool,
     gl_heap_in_use: Option<u32>,
+    cont_globals: Option<(u32, u32, u32, u32, u32)>,
 ) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 0);
@@ -611,6 +612,18 @@ pub(crate) fn build_rt_reset_heap(
     if let Some(g) = gl_heap_in_use {
         push_i64_const(&mut b, 0);
         push_global_set(&mut b, g);
+    }
+    if let Some((gl_yc, gl_yt, gl_ch, gl_cl, gl_cf)) = cont_globals {
+        push_i64_const(&mut b, 0);
+        push_global_set(&mut b, gl_yc);
+        push_i64_const(&mut b, 0);
+        push_global_set(&mut b, gl_yt);
+        push_i32_const(&mut b, 0);
+        push_global_set(&mut b, gl_ch);
+        push_i32_const(&mut b, 0);
+        push_global_set(&mut b, gl_cl);
+        push_i32_const(&mut b, 0);
+        push_global_set(&mut b, gl_cf);
     }
     b.push(0x0B);
     b

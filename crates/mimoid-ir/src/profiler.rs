@@ -256,6 +256,7 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::MakeImmortal { .. } => "MakeImmortal",
         SsaInst::AllocThunk { .. } => "AllocThunk",
         SsaInst::Force { .. } => "Force",
+        SsaInst::ThunkYield { .. } => "ThunkYield",
         SsaInst::ExcThrow { .. } => "ExcThrow",
         SsaInst::ExcCheck { .. } => "ExcCheck",
         SsaInst::ExcTake { .. } => "ExcTake",
