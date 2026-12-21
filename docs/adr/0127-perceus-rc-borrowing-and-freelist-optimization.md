@@ -4,7 +4,7 @@ Status: accepted
 
 ## 文脈
 
-`Emet` パーサーの 4 KB 入力（3 回連続実行）におけるプロファイルでは、`__mimoid_drop`（19.8%）、`__mimoid_alloc`（18.5%）、`__mimoid_free_cell`（7.9%）、`__mimoid_dup`（7.9%）の 4 関数だけでワーカー CPU サンプルの 54.1% を占めている。また、`/usr/bin/time -l` による計測では、1 回実行時の最大 RSS が 1.48 GiB（1,583,906,816 B）、2 回連続実行時が 2.92 GiB（3,138,306,048 B）に達し、1 回あたり約 1.55 GB のセルが解放されずに残留する現象（[ADR 0123](0123-reclaim-runst-and-closure-heap-in-mcor.md) でも別途報告）が確認されている。
+`Emet` パーサーの 4 KB 入力（3 回連続実行）におけるプロファイルでは、`__mimoid_drop`（19.8%）、`__mimoid_alloc`（18.5%）、`__mimoid_free_cell`（7.9%）、`__mimoid_dup`（7.9%）の 4 関数だけでワーカー CPU サンプルの 54.1% を占めている。また、`/usr/bin/time -l` による計測では、1 回実行時の最大 RSS が 1.48 GiB（1,583,906,816 B）、2 回連続実行時が 2.92 GiB（3,138,306,048 B）に達し、1 回あたり約 1.55 GB のセルが解放されずに残留する現象（[ADR 0123](0123-update-peg-hs-head-7b924e0.md) でも別途報告）が確認されている。
 
 [ADR 0124](0124-haskell-inline-pragma-and-strict-let.md) と [ADR 0125](0125-unboxed-tuples-sums-and-state-token-elimination.md) により不要なサンクとボックス化タプルを減らした後も、残存する関数呼び出し、クロージャ構築、およびフリーリスト経由のセル再利用において、過剰な RC 操作とゼロクリア処理が性能を圧迫する。
 
@@ -28,7 +28,7 @@ Status: accepted
    - `crates/mimoid-native/src/aarch64.rs`（および `x86_64.rs` の同等経路）において、フリーリストからポップしたブロックの全ペイロードを `zero_loop` で初期化する代わりに、呼び出し元が全フィールドを即座に上書きする固定サイズコンストラクタ／クロージャ確保では、ヘッダ（RC・タグ等）のみの初期化へ削減する。
    - ポインタスキャンが必要な可変長オブジェクトや部分初期化経路では、必要なヘッダおよび未初期化スロットのみをゼロ初期化する。
 3. **未解放セル残留原因の特定と回収**:
-   - `Emet` パーサー実行時に 1 回あたり約 1.48 GiB 残留するセルの内訳（未評価サンクの循環参照、`ST` 領域内の `MutArray` / `STRef`、クロージャ捕捉環境など）をヒープタグ別集計で特定し、[ADR 0123](0123-reclaim-runst-and-closure-heap-in-mcor.md) の不変条件と整合する形で `__mimoid_drop` による回収または再利用を完了させる。
+   - `Emet` パーサー実行時に 1 回あたり約 1.48 GiB 残留するセルの内訳（未評価サンクの循環参照、`ST` 領域内の `MutArray` / `STRef`、クロージャ捕捉環境など）をヒープタグ別集計で特定し、[ADR 0123](0123-update-peg-hs-head-7b924e0.md) の不変条件と整合する形で `__mimoid_drop` による回収または再利用を完了させる。
 
 ## 実装しないこと
 
@@ -81,7 +81,7 @@ Status: accepted
 
 - `crates/mimoid-ir/src/mssa.rs`（51-64, 788-793, 823-840 行）
 - `crates/mimoid-native/src/aarch64.rs`（939-1055, 1409-1515, 1618-1693, 1950-2035 行）
-- [ADR 0123](0123-reclaim-runst-and-closure-heap-in-mcor.md)
+- [ADR 0123](0123-update-peg-hs-head-7b924e0.md)
 - [ADR 0124](0124-haskell-inline-pragma-and-strict-let.md)
 - [ADR 0125](0125-unboxed-tuples-sums-and-state-token-elimination.md)
 - `peg-hs` `docs/research/2026-12-18-mimoid-parser-bottleneck.md`（優先度 5）

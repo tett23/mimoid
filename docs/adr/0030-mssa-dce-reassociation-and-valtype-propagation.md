@@ -13,7 +13,7 @@ Status: accepted
 
 現行コードベース（`main` `d3ac8e3`）の `mSSA` 最適化と AArch64 逆アセンブリを調査し、以下の 4 点を一次事実として確認した。
 
-1. **DCE 欠如と即値吸収済み定数のレジスタ退避（[src/native/aarch64.rs](../../src/native/aarch64.rs#L3186-L3244)、[src/native/mod.rs](../../src/native/mod.rs#L196-L255)）**: `cse_ssa`（[src/mssa.rs](../../src/mssa.rs#L2618-L2664)）は冗長命令を置換するのみで、結果が未参照となった `vreg` やブロック終端の即値（`cbnz` や `sub #1`）へ吸収された `ConstInt(0)` と `ConstInt(1)` を削除しない。また `allocate_linear_scan` はそれら定数にも物理レジスタを割り当てるため、逆アセンブリ `_sum_loop` ではループ内で一度も読まれない `x19` と `x20` のためにスタック確保と退避復元コードが出力されている。
+1. **DCE 欠如と即値吸収済み定数のレジスタ退避（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs#L3186-L3244)、[src/native/mod.rs](../../src/native/mod.rs#L196-L255)）**: `cse_ssa`（[src/mssa.rs](../../src/mssa.rs#L2618-L2664)）は冗長命令を置換するのみで、結果が未参照となった `vreg` やブロック終端の即値（`cbnz` や `sub #1`）へ吸収された `ConstInt(0)` と `ConstInt(1)` を削除しない。また `allocate_linear_scan` はそれら定数にも物理レジスタを割り当てるため、逆アセンブリ `_sum_loop` ではループ内で一度も読まれない `x19` と `x20` のためにスタック確保と退避復元コードが出力されている。
 2. **`licm_loop` の式再結合と不変ブロック引数（[ir-optimization-size-and-compile-speed-baseline.md](../research/ir-optimization-size-and-compile-speed-baseline.md) の `mSSA` ダンプ解析）**: `licm_loop` はループ前ブロック `bb0` へ `v16`、`v22`、および `v26` の各部分式を持ち上げたが、`acc + v16 - v22 + v26` を `v_inv = v16 - v22 + v26` へ再結合する規則が無いため、ループ内に `3` 本の算術命令（`Add`、`Sub`、`Add`）と `3` 本のループ跨ぎライブレジスタが残っている。さらに、`bb1(v4, v5, v6, v7)` の `v5` と `v6` はループ内で未参照のまま終端 `Br` から `v1` と `v2` が毎回渡されており、無用なコピー命令を生んでいる。
 3. **`infer_vreg_types` の死レジスタ残存と型伝播上限（[src/mssa.rs](../../src/mssa.rs#L3379-L3417)、[src/mssa.rs](../../src/mssa.rs#L3606-L3625)）**: `infer_vreg_types` は `lower_trampolines` 末尾（`3379` 行）でも既に呼ばれている。しかし `3398-3406` 行が `func.vreg_types` 配列全体を無条件に数えるため、`cse_ssa` 後に命令が消えた死んだ `vreg`（`licm_loop` の `v25:Unknown` 等）が初期値 `ValType::Unknown` のまま `unknown_vregs` へ計上されている。また `SsaInst::LoadField`（`3615-3622` 行）が既存の `vreg_types` しか参照しないため、`lower_trampolines` で新設された取り出し先レジスタや、`ApplyClosure` / `ApplyClosureStep`（`3623-3624` 行）の結果および一部関数間呼び出しが `Unknown` のまま残る。
 4. **`mk_tree__direct` と `inc_tree__direct` の `Unknown` 残存（[ir-optimization-size-and-compile-speed-baseline.md](../research/ir-optimization-size-and-compile-speed-baseline.md) 計測 2）**: `workloads.json`（`opt`）では `mk_tree__direct`（`7`）、`inc_tree__direct`（`7`）、`non_tail_mix__direct`（`6`）に `Unknown` が集中しており、`Scalar` が確定した値への `Drop` / `Dup` 命令自体も `3409-3413` 行では集計するだけで削除されていない。
@@ -30,7 +30,7 @@ Status: accepted
 - `licm_ssa` または `cse_ssa` に続けて、`TotalPure` な整数加算減算連鎖（`(acc + inv1) - inv2 + inv3` のような結合則と可換則が成り立つ 64 ビットラップ演算、`ValType::SmallInt` の多倍長経路を除く）について、ループ外へ移動済みの不変値や定数同士を先に結合する単純な再結合簡約を追加し、ループ本体内の不変算術チェーンを `1` 命令へまとめる。
 - 併せて、`ConstInt` 同士の定数畳み込み漏れを整理する。
 
-### 3. AArch64 即値吸収済み `ConstInt` の非物質化（[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/mod.rs](../../src/native/mod.rs)）
+### 3. AArch64 即値吸収済み `ConstInt` の非物質化（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/mod.rs](../../src/native/mod.rs)）
 
 - `collect_const_ints_and_uses` を拡張し、全用途が命令側の即値オペランド（`add_imm12`、`sub_imm12`、`cmp_imm12`、`cbz` と `cbnz` 融合、および比較即値展開等）で直接消費されて汎用レジスタ参照が `0` 回になる `ConstInt` 仮想レジスタの集合を求める。
 - `allocate_linear_scan` への設定または生存区間構築時に、それら即値吸収済み `ConstInt` を割り付け対象から除外し、`ConstInt` 地点での `mov` 発行と不要な呼び出し先保存レジスタ退避を無くす。なお、本 ADR では AArch64 バックエンドのみを対象とし、`x86_64` の変更は含めない。

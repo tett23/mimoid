@@ -6,20 +6,20 @@ Status: accepted
 
 [ADR 0023](0023-peghs-libpeghs-language-frontends.md) で構築した `languages/` 配下の 6 言語コンパイラ群に対して、作業領域（`sixlang-e2e` プローブ群、`Sub_*`・`Fib*`・`State*` 等）および公式テストスイート由来パターン・高階／演算子構文を含む広範なサンプルプログラム群をコンパイル・実行検証した。
 
-その過程で、2 種類の構造的な不具合が顕在化した。1 つ目は `mimoid` 本体のネイティブバックエンド（[src/native/aarch64.rs](../../src/native/aarch64.rs) および [src/native/x86_64.rs](../../src/native/x86_64.rs)）に関するものであり、未定義の関数シンボルへの呼び出し（`SsaInst::Call` / `SsaTerm::TailCall`）をコンパイル時に検査せず、リロケーション解決前のオフセット `0` への分岐として無言で出力して実行時無限ループを起こしていた。もう 1 つは 6 言語フロントエンド（`languages/{haskell,scala3,ocaml,fsharp,koka,idris2}`）における遅延リスト索引・`State` 合成・クロージャ呼び出し・部分適用・ネストパターン・`Float64` 配列要素・書式出力・ビット演算等の低下漏れである。
+その過程で、2 種類の構造的な不具合が顕在化した。1 つ目は `mimoid` 本体のネイティブバックエンド（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）に関するものであり、未定義の関数シンボルへの呼び出し（`SsaInst::Call` / `SsaTerm::TailCall`）をコンパイル時に検査せず、リロケーション解決前のオフセット `0` への分岐として無言で出力して実行時無限ループを起こしていた。もう 1 つは 6 言語フロントエンド（`languages/{haskell,scala3,ocaml,fsharp,koka,idris2}`）における遅延リスト索引・`State` 合成・クロージャ呼び出し・部分適用・ネストパターン・`Float64` 配列要素・書式出力・ビット演算等の低下漏れである。
 
 本 ADR は、これら本体ネイティブコード生成の安全性修正と、6 言語サンプル群の Wasm32・ネイティブ双方での一致実行を支えるフロントエンド拡張仕様を記録する。
 
 ## 調査した事項
 
-1. **ネイティブバックエンドと Wasm バックエンドの未定義関数検証の非対称性**：[src/wasm.rs](../../src/wasm.rs) は関数呼び出し生成時に `ctx.fn_indices` を検索して未定義呼び出しをコンパイルエラー（`SsaInst::Call` では `unknown function '{func}'`、`SsaTerm::TailCall` では `unknown tail callee '{callee}'`）として拒否するが、[src/native/aarch64.rs](../../src/native/aarch64.rs) と [src/native/x86_64.rs](../../src/native/x86_64.rs) は `SsaInst::Call` と `SsaTerm::TailCall` で `env.fn_arities.contains_key(...)` を検査せずに `bl_sym` / `call_sym` を発行していた。
+1. **ネイティブバックエンドと Wasm バックエンドの未定義関数検証の非対称性**：[src/wasm.rs](../../src/wasm.rs) は関数呼び出し生成時に `ctx.fn_indices` を検索して未定義呼び出しをコンパイルエラー（`SsaInst::Call` では `unknown function '{func}'`、`SsaTerm::TailCall` では `unknown tail callee '{callee}'`）として拒否するが、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) と [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) は `SsaInst::Call` と `SsaTerm::TailCall` で `env.fn_arities.contains_key(...)` を検査せずに `bl_sym` / `call_sym` を発行していた。
 2. **6 言語サンプル拡張とリファレンス実行検証**：リポジトリ外の検証作業ディレクトリ（`sixlang-e2e`）上の単一・複数モジュールおよびプローブ群を `mimoid-*` と参照処理系（Haskell 18 本では `ghc` 実行と全件一致など）で比較してギャップを特定し、同等の代表ケースを各言語クレートの統合テスト（[languages/haskell/tests/e2e.rs](../../languages/haskell/tests/e2e.rs) 等）へ取り込んだ。
 
 ## 実装すること
 
 ### 1. ネイティブバックエンドの未定義関数呼び出し拒否
 
-- [src/native/aarch64.rs](../../src/native/aarch64.rs) および [src/native/x86_64.rs](../../src/native/x86_64.rs) の `SsaInst::Call` と `SsaTerm::TailCall` 生成箇所において、呼び出し先シンボルが `env.fn_arities.contains_key(...)` に存在しない場合、`Err(LowerError::new(format!("unknown function '{...}'")))` を返してコンパイルを失敗させる。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の `SsaInst::Call` と `SsaTerm::TailCall` 生成箇所において、呼び出し先シンボルが `env.fn_arities.contains_key(...)` に存在しない場合、`Err(LowerError::new(format!("unknown function '{...}'")))` を返してコンパイルを失敗させる。
 
 ### 2. 6 言語フロントエンドのサンプル構文・意味論拡張
 

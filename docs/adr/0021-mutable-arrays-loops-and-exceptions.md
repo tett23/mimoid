@@ -14,13 +14,13 @@ Status: accepted
 
 現行コードベースを精査し、次の一次事実を確認した。
 
-- **式とプリミティブの拡張余地（[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../src/frontend_ir.rs)）**：[src/mcore.rs](../../src/mcore.rs)（29–79 行および 88–185 行）の `PrimOp` はタグ `0..=47`（`Add`〜`StrSlice`）、`FrontendExpr`（[src/frontend_ir.rs](../../src/frontend_ir.rs) 102–197 行）はタグ `0..=26`（`Var`〜`FloatLit`）を占めている。`expr_purity`（[src/mcore.rs](../../src/mcore.rs) 394 行）は現在 `Div`/`Mod`/`UDiv`/`UMod` のみを `PartialPure` とみなし、可変読み書きを `Impure` として保護する分岐を持たない。
-- **Perceus RC と可変要素の安全性（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)）**：`mssa.rs` の SSA 最適化（2375 行）は `is_pure_hoistable_inst`（[src/mssa.rs](../../src/mssa.rs) 1903–1936 行）を通じて `CSE`・`LICM` 対象を判定している。Wasm の `build_rt_rc_adjust`（[src/wasm.rs](../../src/wasm.rs) 1102–1186 行）は `val` を `i32` へ丸めてからアドレス判定を行っており、上位 32 ビットを持つ任意整数・浮動小数点ビット列との判別を持たない。またネイティブ側（[src/native/aarch64.rs](../../src/native/aarch64.rs) 831–833 行）は現在 `has_thunks` が真のときだけ `DATA_OFF_HEAP_MIN`/`MAX` を更新している。
+- **式とプリミティブの拡張余地（[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）**：[src/mcore.rs](../../src/mcore.rs)（29–79 行および 88–185 行）の `PrimOp` はタグ `0..=47`（`Add`〜`StrSlice`）、`FrontendExpr`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) 102–197 行）はタグ `0..=26`（`Var`〜`FloatLit`）を占めている。`expr_purity`（[src/mcore.rs](../../src/mcore.rs) 394 行）は現在 `Div`/`Mod`/`UDiv`/`UMod` のみを `PartialPure` とみなし、可変読み書きを `Impure` として保護する分岐を持たない。
+- **Perceus RC と可変要素の安全性（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)）**：`mssa.rs` の SSA 最適化（2375 行）は `is_pure_hoistable_inst`（[src/mssa.rs](../../src/mssa.rs) 1903–1936 行）を通じて `CSE`・`LICM` 対象を判定している。Wasm の `build_rt_rc_adjust`（[src/wasm.rs](../../src/wasm.rs) 1102–1186 行）は `val` を `i32` へ丸めてからアドレス判定を行っており、上位 32 ビットを持つ任意整数・浮動小数点ビット列との判別を持たない。またネイティブ側（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) 831–833 行）は現在 `has_thunks` が真のときだけ `DATA_OFF_HEAP_MIN`/`MAX` を更新している。
 - **既存エフェクトと同期例外の違い（[src/mcore.rs](../../src/mcore.rs) 2337–2403 行）**：`CoreExpr::Handle`/`Perform` は静的単発・または CPS `Bounce` 経路（`bounce_returning_funcs`）を通じて継続捕捉を行うため、通常の高階クロージャ呼び出し（`ApplyClosure`）や `While` ループの深い位置から任意の例外を投げ、`try/catch` で巻き戻す用途には CPS オーバーヘッドとクロージャ伝搬が過大となる。
 
 ## 実装すること
 
-### 1. 可変セル・配列・バイト配列プリミティブと安全性境界（[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../src/frontend_ir.rs)）
+### 1. 可変セル・配列・バイト配列プリミティブと安全性境界（[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）
 
 | `PrimOp`（ワイヤタグ） | 引数と返却型 | 純度と失敗境界 | ヒープ表現 |
 | --- | --- | --- | --- |
@@ -40,7 +40,7 @@ Status: accepted
 - **任意 `Unknown` 値に対する RC 防御（`has_mut_ops` ゲート）**：可変セルには整数、`Float64`（`-2.0` のビット列 `0xC000_0000_0000_0000` 等は 8 バイト整列）、`rodata` 文字列、およびヒープポインタが混在しうる。Wasm32 の `build_rt_rc_adjust` は上位 32 ビット非ゼロ値と `(memory.size << 16)` 外を弾き、ネイティブ AArch64/x86_64 は `has_mut_ops` が真のとき `DATA_OFF_HEAP_MIN..=DATA_OFF_HEAP_MAX` 範囲外を安全に無視する。さらに `__mimoid_drop` は `rc == 0` となった `TAG_MUTARRAY` の全 `len` 要素を順番に `Drop` してから解放する。
 - **最適化との整合**：`ArrayLen`・`BytesLen` を除く上記可変読み書きプリミティブは `expr_purity` で `Purity::Impure`、`is_pure_hoistable_inst` で `false` とし、`CSE`・`LICM`・デッドコード削除で消去または並べ替えられないようにする。
 
-### 2. `While` 反復構文、`Throw`、および `TryCatch`（[src/frontend_ir.rs](../../src/frontend_ir.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/mssa.rs](../../src/mssa.rs)）
+### 2. `While` 反復構文、`Throw`、および `TryCatch`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/mssa.rs](../../src/mssa.rs)）
 
 - **`MCOR` v2 フラグと式タグ**：
   - `MCORE_BIN_FLAG_MUT_EXC_V2 = 0x0010` を `MCORE_BIN_KNOWN_FLAGS_V2` へ追加する。

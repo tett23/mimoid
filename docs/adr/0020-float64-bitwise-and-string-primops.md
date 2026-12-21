@@ -14,13 +14,13 @@ Status: accepted
 
 現行コードベースと先行 6 言語の調査文書を確認し、次の一次事実を確かめた。
 
-- **`ValType` と `mcore-ir` のプリミティブ定義（[src/builtins.rs](../../src/builtins.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../src/frontend_ir.rs)）**：[src/builtins.rs](../../src/builtins.rs)（4–26 行）の `ValType` は `Scalar`、`HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown` の 5 種のみであり、`Float64` を持たない。[src/mcore.rs](../../src/mcore.rs)（29–46 行）の `PrimOp` は整数四則・符号反転・符号付き比較・`Append`・`StrEq` の 14 種に限られる。[src/frontend_ir.rs](../../src/frontend_ir.rs) では `FrontendExpr` がタグ `0..=25`、`PrimOp` タグが `0..=13`、`MCOR` v2 フラグがビット `0..=2` である。
-- **ネイティブコード生成器の命令セット基盤（[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)）**：[src/native/aarch64.rs](../../src/native/aarch64.rs)（202–226 行）は `udiv_reg`、`and_reg`、`orr_reg`、`eor_reg` を備える一方、可変長レジスタシフトとスカラー倍精度浮動小数点命令を持たない。[src/native/x86_64.rs](../../src/native/x86_64.rs)（163–225 行）も同様に `and_rr`、`or_rr`、`xor_rr` を持つが、SSE2 スカラー命令と符号なし除算・可変シフト命令を持たない。
+- **`ValType` と `mcore-ir` のプリミティブ定義（[src/builtins.rs](../../src/builtins.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）**：[src/builtins.rs](../../src/builtins.rs)（4–26 行）の `ValType` は `Scalar`、`HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown` の 5 種のみであり、`Float64` を持たない。[src/mcore.rs](../../src/mcore.rs)（29–46 行）の `PrimOp` は整数四則・符号反転・符号付き比較・`Append`・`StrEq` の 14 種に限られる。[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) では `FrontendExpr` がタグ `0..=25`、`PrimOp` タグが `0..=13`、`MCOR` v2 フラグがビット `0..=2` である。
+- **ネイティブコード生成器の命令セット基盤（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）**：[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（202–226 行）は `udiv_reg`、`and_reg`、`orr_reg`、`eor_reg` を備える一方、可変長レジスタシフトとスカラー倍精度浮動小数点命令を持たない。[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（163–225 行）も同様に `and_rr`、`or_rr`、`xor_rr` を持つが、SSE2 スカラー命令と符号なし除算・可変シフト命令を持たない。
 - **先行言語試行での欠落項目（[公式テスト試行報告](../research/official-testsuite-compilation-trial.md)、[OSS ライブラリ試行報告](../research/oss-libraries-compilation-trial.md)）**：GHC `arith001`/`005`/`006`、Haskell OSS、Scala 3 OSS、および Idris 2 はいずれも IEEE-754 倍精度/単精度丸め、64 ビットビット演算・論理右シフト、符号なし除算・比較、`TAG_STRING` バイト長・バイト読み出し・コードポイントからの 1 文字文字列生成・部分文字列切り出し・整数 10 進文字列変換を必要としている。
 
 ## 実装すること
 
-### 1. 非ボックス化 `Float64` 表現と `MCOR` v2 拡張（[src/builtins.rs](../../src/builtins.rs)、[src/frontend_ir.rs](../../src/frontend_ir.rs)、[src/lib.rs](../../src/lib.rs)）
+### 1. 非ボックス化 `Float64` 表現と `MCOR` v2 拡張（[src/builtins.rs](../../src/builtins.rs)、[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)、[src/lib.rs](../../src/lib.rs)）
 
 `Float64` 値および単精度丸め値を含む浮動小数点数は、既存のコンストラクタ・クロージャ・`TAG_THUNK` と追加コストなしで混在させるため、ヒープボックス化を行わず IEEE-754 倍精度 64 ビット列（`f64::to_bits()`）をそのまま 64 ビット汎用レジスタおよび `i64` スロットに格納する。
 
@@ -41,7 +41,7 @@ Status: accepted
 - **`mCore` での純度と最適化**：新規 `PrimOp` はすべて `TotalPure` とする（`UDiv`/`UMod` を除き、`Div`/`Mod` 同様に非零仮定なしの零除算安全仕様に合わせる場合は `PartialPure` にしうるが、零入力時に安全値 `0` を返す純粋定義であれば既存の純粋最適化と整合する；ただし既存 `Div`/`Mod` に倣い `UDiv`/`UMod` のみ `PartialPure` とする）。整数定数・浮動小数点定数の定数畳み込みと `CSE` キー符号化へすべての新規 `PrimOp` を組み込む。
 - **文字列プリミティブ境界**：`StrLen` は `TAG_STRING` のヘッダオフセット `8` にあるバイト長を返す（NULL または非文字列なら `0`）。`StrByteAt(s, idx)` は `0 <= idx < len` ならオフセット `16 + idx` の符号なしバイト値（`0..=255`）を返し、範囲外なら `-1` を返す。`CharToStr(cp)` は Unicode スカラ値（不正値は U+FFFD `0xFFFD` へ置換）を 1–4 バイトの UTF-8 へ符号化して `TAG_STRING` に格納する。`IntToStr(n)` は符号付き 64 ビット整数（`i64::MIN` を含む）を 10 進 ASCII 文字列の `TAG_STRING` へ変換する。`StrSlice(s, start, len)` は境界クランプ済み部分バイト列を新規 `TAG_STRING` へ複製する。
 
-### 3. 全 3 バックエンドの命令生成（[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)）
+### 3. 全 3 バックエンドの命令生成（[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）
 
 - **Wasm32**：`Float64` 演算には `i64 -> f64.reinterpret_i64` と `f64.reinterpret_i64` を介して Wasm 標準 `f64.*` 命令、`i64.div_u`/`rem_u`/`lt_u`、および `i64.and`/`or`/`xor`/`shl`/`shr_s`/`shr_u` を直接出力する。`CharToStr`・`IntToStr`・`StrSlice`・`StrByteAt`・`StrLen` は `has_str_ext_prims` が真のときのみ補助関数を追加生成し、使わないモジュールのコードサイズを増やさない。
 - **ネイティブ AArch64 / x86_64**：

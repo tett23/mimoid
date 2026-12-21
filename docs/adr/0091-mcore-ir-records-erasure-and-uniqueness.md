@@ -5,19 +5,19 @@ Status: accepted
 ## 文脈
 
 6 言語比較調査（[調査報告](../research/2026-12-16-six-languages-comparison.md)）を受けて、`emet` は行多相レコードと `DerivingVia`（`emet ADR 0086`）および数量型 QTT の `0` / `1` / `ω`（`emet ADR 0087`）の起案を進めている。
-一方、`mimoid` のフロントエンド境界である `mcore-ir`（[src/frontend_ir.rs](../../src/frontend_ir.rs)）と `mCore`（[src/mcore.rs](../../src/mcore.rs)）は、位置指定のコンストラクタ（`MakeCon` と `Case`）および `assumes` に紐づく `erased_params` のみを備えており、行多相レコードのラベル駆動アクセス、一般の QTT `0` 消去、および QTT `1` に対応する静的線形一意性契約を直接受け取れない。
+一方、`mimoid` のフロントエンド境界である `mcore-ir`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）と `mCore`（[src/mcore.rs](../../src/mcore.rs)）は、位置指定のコンストラクタ（`MakeCon` と `Case`）および `assumes` に紐づく `erased_params` のみを備えており、行多相レコードのラベル駆動アクセス、一般の QTT `0` 消去、および QTT `1` に対応する静的線形一意性契約を直接受け取れない。
 
 本 ADR は、`emet` を含む 6 言語フロントエンドが `mcore-ir v2` 経由で安全かつ高効率に降下できるよう、行多相レコード表現、`erased_params` の一般消去契約、および `unique_params` 注釈を `mcore-ir` と `mCore` に定義する。
 
 ## 調査した事項
 
-現行コードベース（[src/frontend_ir.rs](../../src/frontend_ir.rs) および [src/mcore.rs](../../src/mcore.rs)）を調査し、次の 4 点を一次事実として確かめた。
+現行コードベース（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) および [src/mcore.rs](../../src/mcore.rs)）を調査し、次の 4 点を一次事実として確かめた。
 
-- `FrontendCoreModule` と `FrontendFunc`（[src/frontend_ir.rs](../../src/frontend_ir.rs) 58–78 行）は `erased_params: BTreeSet<usize>` を持つが、線形性や一意性を表すパラメータ注釈（`unique_params` 等）を持たない。
-- `MCORE_BIN_KNOWN_FLAGS_V2`（[src/frontend_ir.rs](../../src/frontend_ir.rs) 14–23 行）は 5 ビット（`0x0001` から `0x0010`）を使用しており、上位ビットに拡張フラグを追加できる。
+- `FrontendCoreModule` と `FrontendFunc`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) 58–78 行）は `erased_params: BTreeSet<usize>` を持つが、線形性や一意性を表すパラメータ注釈（`unique_params` 等）を持たない。
+- `MCORE_BIN_KNOWN_FLAGS_V2`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) 14–23 行）は 5 ビット（`0x0001` から `0x0010`）を使用しており、上位ビットに拡張フラグを追加できる。
 - `erase_unused_dependent_params`（[src/mcore.rs](../../src/mcore.rs) 9084–9102 行）は、`func.assumes` に `GtZero`、`GeZero`、または `NeZero` が出現する未使用パラメータだけを `func.erased_params` へ追加している。
   そのため、フロントエンドが `erased_params` を直接指定しても、`strip_erased_call_args`（[src/mcore.rs](../../src/mcore.rs) 1041–1066 行）は `CoreExpr::App` だけを対象としており、`CoreExpr::Closure` による部分適用や関数値捕捉時の引数整合を持たない。
-- `FrontendExpr`（[src/frontend_ir.rs](../../src/frontend_ir.rs) 104–170 行）には、ラベル名でフィールドを射影、拡張、または更新する構造的レコード専用の式変種が存在しない。
+- `FrontendExpr`（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) 104–170 行）には、ラベル名でフィールドを射影、拡張、または更新する構造的レコード専用の式変種が存在しない。
 
 ## 実装すること
 
@@ -94,7 +94,7 @@ pub enum FrontendExpr {
 
 ## 受けいれ条件
 
-- A1: [src/frontend_ir.rs](../../src/frontend_ir.rs) と [src/mcore.rs](../../src/mcore.rs) にレコード 3 変種、`erased_params` 検証と `Closure` 整合、および `unique_params` のシリアライズと検証を実装する。
+- A1: [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) と [src/mcore.rs](../../src/mcore.rs) にレコード 3 変種、`erased_params` 検証と `Closure` 整合、および `unique_params` のシリアライズと検証を実装する。
 - A2: 新規テスト `tests/mcore_ir_records_erasure_adr0091.rs` に `adr0091_i1_` から `adr0091_i3_` を実装し、全 7 ターゲットチェックと Wasm およびネイティブ実行が通過する。
 - A3: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、[docs/specifications.md](../specifications.md) の更新、および `adr-guard` が通過する。
 
