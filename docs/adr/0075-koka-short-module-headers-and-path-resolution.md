@@ -100,7 +100,7 @@ Koka の `read_imports` は同じ解決規則で `import` 先の正規モジュ�
 ## 参考文献
 
 - [ADR 0052](0052-module-qualified-symbols-and-import-resolution.md)
-- [ADR 0056](0056-ocaml-fsharp-nested-modules-and-open.md)
+- [ADR 0056](0056-nested-modules-and-namespaces-in-language-frontends.md)
 - [ADR 0058](0058-koka-standard-library-from-source-and-top-level-values.md)
 - koka-lang/koka `6ae3355` の `src/Compile/Build.hs`（710-721 行と 885-917 行）
 - 調べた版: tett23/mimoid `00dd072` の `languages/koka/src/lower.rs`（105-117 行、214-251 行、361-401 行）、`languages/common/src/names.rs`（114-154 行、264-290 行）

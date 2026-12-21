@@ -14,11 +14,11 @@ Status: accepted
 
 現行コードベース（`main` コミット `aab7e82` 時点）のネイティブバックエンドを確認し、次の 5 点を一次事実として把握した。
 
-- [src/native/aarch64.rs](../../src/native/aarch64.rs)（1173–1217 行）の `emit_ssa_func` は、`num_vregs` 個分の 8 バイト領域をフレームへ確保して `slot_of(v)` で全 `VReg` をスタック配置し、各命令の冒頭と末尾で `T0`–`T2`（`x9`–`x11`）経由のロードおよびストアを繰り返している。同ファイルのレジスタ定義（9–19 行）では、命令選択が使う一時レジスタは `T0`、`T1`、`T2`（`x9`–`x11`）とオフセット計算用の `T6`（`x15`）であり、caller-saved の `x13` と `x14`（`T4`、`T5`）と callee-saved の `x19`–`x28` が関数本体で未使用である。
-- [src/native/x86_64.rs](../../src/native/x86_64.rs)（1128–1176 行）の `emit_ssa_func` も同様に、全 `VReg` を `[RBP - (v + 1) * 8]` のスタック枠へ割り当て、`RAX`、`RCX`、`RDX` を作業レジスタとして毎回メモリ読み書きを行っている。同ファイルのレジスタ定義（9–21 行）およびコード生成（1179–1539 行）では、caller-saved の `R10` と `R11` および callee-saved の `RBX` と `R12`–`R15` が `emit_ssa_inst` と `emit_ssa_term` の範囲で未使用である。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1173–1217 行）の `emit_ssa_func` は、`num_vregs` 個分の 8 バイト領域をフレームへ確保して `slot_of(v)` で全 `VReg` をスタック配置し、各命令の冒頭と末尾で `T0`–`T2`（`x9`–`x11`）経由のロードおよびストアを繰り返している。同ファイルのレジスタ定義（9–19 行）では、命令選択が使う一時レジスタは `T0`、`T1`、`T2`（`x9`–`x11`）とオフセット計算用の `T6`（`x15`）であり、caller-saved の `x13` と `x14`（`T4`、`T5`）と callee-saved の `x19`–`x28` が関数本体で未使用である。
+- [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1128–1176 行）の `emit_ssa_func` も同様に、全 `VReg` を `[RBP - (v + 1) * 8]` のスタック枠へ割り当て、`RAX`、`RCX`、`RDX` を作業レジスタとして毎回メモリ読み書きを行っている。同ファイルのレジスタ定義（9–21 行）およびコード生成（1179–1539 行）では、caller-saved の `R10` と `R11` および callee-saved の `RBX` と `R12`–`R15` が `emit_ssa_inst` と `emit_ssa_term` の範囲で未使用である。
 - 両アーキテクチャともに、`SsaInst::AllocCon`（aarch64 1325–1330 行、x86_64 1279–1284 行）、`SsaInst::AllocReuse`（1336–1350 行、1290–1305 行）、`SsaInst::MakeClosure`（1374–1404 行、1329–1359 行）、および複数引数 `SsaInst::ApplyClosure` / `ApplyClosureStep`（1560–1581 行、1518–1539 行）は、命令内部で `__mimoid_alloc` や `__mimoid_apply1` といったランタイム関数を呼び出した**後**に `fields`、`captures`、あるいは残りの `args` を参照する。
-- [src/native/aarch64.rs](../../src/native/aarch64.rs)（1583–1599 行）および [src/native/x86_64.rs](../../src/native/x86_64.rs) の `emit_branch_assign` は、現在 `tmp_slot` / `tmp_disp` を介してブロック引数をコピーしている。レジスタ割り付け後にブロック引数同士や自己ループ変数間で直接コピーを行うと循環参照（たとえば `swap(a, b)`）で値が上書きされる危険がある。
-- [src/native/aarch64.rs](../../src/native/aarch64.rs)（1503–1523 行）および [src/native/x86_64.rs](../../src/native/x86_64.rs)（1459–1479 行）の `SsaTerm::TailCall` は、AArch64 で 8 引数以下、x86_64 で 6 引数以下の場合にフレーム破棄後に `b` または `jmp` で末尾跳躍するため、callee-saved レジスタ復元は引数レジスタ設定の後かつフレーム破棄の前に安全に行う必要がある。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1583–1599 行）および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の `emit_branch_assign` は、現在 `tmp_slot` / `tmp_disp` を介してブロック引数をコピーしている。レジスタ割り付け後にブロック引数同士や自己ループ変数間で直接コピーを行うと循環参照（たとえば `swap(a, b)`）で値が上書きされる危険がある。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1503–1523 行）および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1459–1479 行）の `SsaTerm::TailCall` は、AArch64 で 8 引数以下、x86_64 で 6 引数以下の場合にフレーム破棄後に `b` または `jmp` で末尾跳躍するため、callee-saved レジスタ復元は引数レジスタ設定の後かつフレーム破棄の前に安全に行う必要がある。
 
 ## 実装すること
 
@@ -71,7 +71,7 @@ pub struct RegAllocConfig<'a> {
 
 ### 3. AArch64 バックエンド（`src/native/aarch64.rs`）のレジスタ対応
 
-[src/native/aarch64.rs](../../src/native/aarch64.rs) に次の割り付け設定を適用する。
+[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) に次の割り付け設定を適用する。
 
 - **レジスタ集合**: `caller_saved = &[13, 14]`（`x13`, `x14`）、`callee_saved = &[19, 20, 21, 22, 23, 24, 25, 26, 27, 28]`（最大 10 本）、`direct_tail_arg_limit = 8`。`x9`–`x11`（`T0`–`T2`）および `x15`（`T6`）は命令内スクラッチ専用として割り付け対象から除外する。
 - **フレーム配置とプロローグ／エピローグ**: 使用した `callee_saved` レジスタ（`plan.used_callee`）の数だけ `[sp + save_base]` に領域を確保し、プロローグで退避し、`Return` および `TailCall` 時に必ず復元してから `ldp_fp_lr_post()` を実行する。直接 `TailCall`（8 引数以下）では、まず全引数 `x0..x7` を一時退避または非干渉順で用意した後に、`x9` 等を壊さず `used_callee` を復元してから `ldp_fp_lr_post()` と `b` を実行する。
@@ -79,10 +79,10 @@ pub struct RegAllocConfig<'a> {
 
 ### 4. x86_64 バックエンド（`src/native/x86_64.rs`）のレジスタ対応
 
-[src/native/x86_64.rs](../../src/native/x86_64.rs) に次の割り付け設定を適用する。
+[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) に次の割り付け設定を適用する。
 
 - **レジスタ集合**: `caller_saved = &[R10, R11]`（`10, 11`）、`callee_saved = &[3, 12, 13, 14, 15]`（`RBX, R12, R13, R14, R15` の 5 本）、`direct_tail_arg_limit = 6`。既存の `idiv_r`/`udiv_r`/`setcc_rax` 等が固定利用する `RAX`、`RCX`、`RDX` と引数レジスタ `RDI`、`RSI`、`R8`、`R9` は命令内スクラッチ専用として割り付け対象から除外する。
-- **レジスタエンコード拡張確認**: [src/native/x86_64.rs](../../src/native/x86_64.rs) の REX プレフィックスおよび SIB（特に `R12` がベースまたはインデックスになる場合の ModRM/SIB や `REX.B` ビット設定）に誤りがないかを既存の `rex_w` および `emit_modrm_disp32` と合わせて単体テストと結合テストで確認する。`emit_modrm_disp32`（229–235 行）は `(base & 7) == 4` で SIB を正しく出す仕様になっているが、レジスタ間演算の `mov_rr`、`add_rr`、`imul_rr`、`cmp_rr`、`cmovne_rr` で `R12`–`R15`（上位 8 本）を用いたエンコードもすべて機械語検査する。
+- **レジスタエンコード拡張確認**: [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の REX プレフィックスおよび SIB（特に `R12` がベースまたはインデックスになる場合の ModRM/SIB や `REX.B` ビット設定）に誤りがないかを既存の `rex_w` および `emit_modrm_disp32` と合わせて単体テストと結合テストで確認する。`emit_modrm_disp32`（229–235 行）は `(base & 7) == 4` で SIB を正しく出す仕様になっているが、レジスタ間演算の `mov_rr`、`add_rr`、`imul_rr`、`cmp_rr`、`cmovne_rr` で `R12`–`R15`（上位 8 本）を用いたエンコードもすべて機械語検査する。
 - **フレーム配置と 16 バイト整列**: 使用した `callee_saved` レジスタを `[RBP - save_base - i * 8]` に保存および復元し、`frame_size` を従来どおり 16 バイト境界へ切り上げる。`TailCall`（6 引数以下）時は、引数レジスタ `ARG_REGS` 設定の安全性を損なわない手順で `used_callee` を復元してから `epilogue()` と `jmp` を発行する。
 
 ## 実装しないこと
@@ -116,7 +116,7 @@ pub struct RegAllocConfig<'a> {
 
 ## テスト設計
 
-- **TDD 手順**: 実装前に `tests/regalloc_adr0007.rs` へ `adr0007_i1_...` から `adr0007_i5_...` のテスト（`RegLoc` と `allocate_linear_scan` のテストおよび `mem_insns <= 1160` アサーションを含む）を先に追加し、API 未定義または現行 `mem_insns == 1934` による失敗を確認してから、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、および [src/native/x86_64.rs](../../src/native/x86_64.rs) を実装する。
+- **TDD 手順**: 実装前に `tests/regalloc_adr0007.rs` へ `adr0007_i1_...` から `adr0007_i5_...` のテスト（`RegLoc` と `allocate_linear_scan` のテストおよび `mem_insns <= 1160` アサーションを含む）を先に追加し、API 未定義または現行 `mem_insns == 1934` による失敗を確認してから、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) を実装する。
 - **I1–I3（レジスタ割り付け健全性と ABI 整合）**: AArch64 については実際に生成した `aarch64-apple-darwin` 実行ファイルをホスト上で実行し、深いスピル（20 変数超）、並列交換ループ、部分適用クロージャ、`AllocCon` と `AllocReuse` の複合、および直接 `TailCall` をテストする。x86_64 については `R12`–`R15`、`RBX`、`R10`、および `R11` が割り付けられる関数の ELF64 オブジェクトを出力して `objdump -d`（または命令バイト検査）で正しい REX/SIB エンコード、プロローグ保存、エピローグ復元、および `TailCall` 命令順序を確認する。
 - **I4 と A2（命令数と実測検証）**: `adr0007_i4` で `measure_aarch64_text_metrics` の `mem_insns <= 1160` を自動検証し、実装完了後に `sh scripts/run-benchmarks.sh` でフル計測して結果を `docs/benchmarks/` へ保存する。
 

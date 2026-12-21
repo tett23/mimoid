@@ -26,7 +26,7 @@ Status: accepted
   そのため、`mold` クレート群は `wasm32-*` ターゲットではビルドできない。
 - `mold/common/error.rs`（15–31 行、63–76 行、124–144 行）は `DEMANGLE`、`COLOR`、`FATAL_WARNINGS`、`SUPPRESS_WARNINGS`、`NOINHIBIT_EXEC`、`HAS_ERROR`、および `OUTPUT_LOCK` をプロセス全体の `static` 変数に置き、`fatal` と `checkpoint` で `libc::_exit(status)`（Windows では `std::process::exit(status)`）を呼ぶ。
   また、`macho/driver.rs`（27–46 行）の `mold_macho::driver::main` は環境変数 `MOLD_NO_FORK` が未設定のとき `fork_child()` を呼び、`elf/driver.rs`（31–35 行、83–114 行）の `mold_elf::driver::main` は `--no-fork` 未指定時の `fork_child()` に加えて `rayon::ThreadPoolBuilder::new()...build_global()` を実行するため、同一プロセス内で 2 回目以降に呼び出すと失敗する。
-- [src/native/aarch64.rs](../../src/native/aarch64.rs)（470–472 行）および [src/native/x86_64.rs](../../src/native/x86_64.rs)（467–468 行）が `--emit obj` で出力するオブジェクトは外部シンボル `calloc` と `free`（Darwin では `_calloc` と `_free`）を参照するため、最終リンク時には C ランタイムライブラリまたは明示的なシンボル定義と組み合わせて解決する必要がある。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（470–472 行）および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（467–468 行）が `--emit obj` で出力するオブジェクトは外部シンボル `calloc` と `free`（Darwin では `_calloc` と `_free`）を参照するため、最終リンク時には C ランタイムライブラリまたは明示的なシンボル定義と組み合わせて解決する必要がある。
 
 ## 実装すること
 

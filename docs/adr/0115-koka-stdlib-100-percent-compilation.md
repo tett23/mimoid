@@ -146,6 +146,6 @@ let accessor_public = c.type_pub || field_pub;
 
 ## 参考文献
 
-- `[P1]` [ADR 0053: 値表現の統一ボックス化](0053-uniform-boxing-and-value-representation.md)。
+- `[P1]` [ADR 0053: 値表現の統一ボックス化](0053-uniform-representation-for-values-in-untyped-positions.md)。
 - `[P2]` [ADR 0058: Koka の標準のライブラリを Koka のソースから下ろし、`extern` を mimoid の組み込みの演算に置き換え、最上位の `val` を下ろす](0058-koka-standard-library-from-source-and-top-level-values.md)。
 - `[P3]` [ADR 0107: OCaml の `PrimitiveDecl` と Koka の `ExternDecl` の組込マップおよび安全スタブによる遅延エラー下ろし](0107-ocaml-koka-external-decl-lowering.md)。

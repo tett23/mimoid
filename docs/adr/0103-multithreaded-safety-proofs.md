@@ -15,18 +15,18 @@ Status: accepted
 
 ## 調査した事項
 
-現行のマルチスレッド実装およびツール環境（[src/runtime.rs](../../src/runtime.rs)、[src/mssa.rs](../../src/mssa.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)、および [src/lib.rs](../../src/lib.rs)）を調査し、次の一次事実を確かめた。
+現行のマルチスレッド実装およびツール環境（[src/runtime.rs](../../crates/mimoid-ir/src/runtime.rs)、[src/mssa.rs](../../src/mssa.rs)、[src/mcore.rs](../../src/mcore.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)、および [src/lib.rs](../../src/lib.rs)）を調査し、次の一次事実を確かめた。
 
 - [src/lib.rs](../../src/lib.rs)（220 行、238 行）の `CompileOptions.concurrency` は [src/mssa.rs](../../src/mssa.rs)（36–40 行）の `ConcurrencyMode` を保持し、既定値を `SingleThread` としている。
 - [src/wasm.rs](../../src/wasm.rs) の `MultiThread` 経路では、`build_rt_drop_reuse`（1397–1458 行）が `atomic.load` で `rc == 1` 判定と `CAS(rc -> rc - 1)` を行い、`build_rt_rc_adjust`（1565–1633 行）が CAS ループで `Dup` と `Drop` を更新する。
   また、`emit_rc_zero_reclaim`（1694–2139 行）は減算前の値が `1` であった単一スレッドのみを呼び出し、スピンロック（2104–2136 行）下で `freelist` へ回収し、`MakeImmortal`（6239–6240 行）は原子ストアで `i32::MAX` を書き込む。
-- [src/native/aarch64.rs](../../src/native/aarch64.rs) は `__mimoid_drop_reuse`（1330–1350 行）、`__mimoid_dup`（1377–1390 行）、および `__mimoid_drop`（1412–1427 行）に `ldaxrw` と `stlxrw` を使い、`SsaInst::DropReuse`（4808–4814 行）に `ldarw`、`MakeImmortal`（4902–4903 行）に `stlrw` を発行している。
-  [src/native/x86_64.rs](../../src/native/x86_64.rs) は `__mimoid_drop_reuse`（1306–1326 行）、`__mimoid_dup`（1353–1366 行）、および `__mimoid_drop`（1388–1402 行）に `lock cmpxchg` を用い、インライン `DropReuse` 判定（4714 行）と `MakeImmortal`（4802 行）には x86 TSO の通常ロードとストアを用いている。
-- 遅延サンク評価（[src/mssa.rs](../../src/mssa.rs) 29–32 行）について、[src/wasm.rs](../../src/wasm.rs)（2244–2617 行）、[src/native/aarch64.rs](../../src/native/aarch64.rs)（1866–2036 行）、および [src/native/x86_64.rs](../../src/native/x86_64.rs)（1856–2021 行）は `UNFORCED` から `EVALUATING` への CAS 勝者 1 スレッドのみに評価させ、`owner_tid` 一致で自己循環エラーを検出し、完了後に `EVALUATED` を公開して待機スレッドに通知または再試行させる。
-  ただし [src/native/x86_64.rs](../../src/native/x86_64.rs) の `EVALUATED` 書き込み（2009 行）は x86 TSO の通常 32 ビットストアを用いている。
-- [src/mssa.rs](../../src/mssa.rs)（7426 行、7643–7690 行）は `AllocReuse.guaranteed_unique` と `AllocCon.is_local` を解析し、各ターゲットは `is_local == true` のセルをスタック上へ配置して `rc = i32::MAX` を設定する（[src/wasm.rs](../../src/wasm.rs) 6077–6085 行、[src/native/aarch64.rs](../../src/native/aarch64.rs) 4794–4797 行、[src/native/x86_64.rs](../../src/native/x86_64.rs) 4699–4702 行）。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) は `__mimoid_drop_reuse`（1330–1350 行）、`__mimoid_dup`（1377–1390 行）、および `__mimoid_drop`（1412–1427 行）に `ldaxrw` と `stlxrw` を使い、`SsaInst::DropReuse`（4808–4814 行）に `ldarw`、`MakeImmortal`（4902–4903 行）に `stlrw` を発行している。
+  [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) は `__mimoid_drop_reuse`（1306–1326 行）、`__mimoid_dup`（1353–1366 行）、および `__mimoid_drop`（1388–1402 行）に `lock cmpxchg` を用い、インライン `DropReuse` 判定（4714 行）と `MakeImmortal`（4802 行）には x86 TSO の通常ロードとストアを用いている。
+- 遅延サンク評価（[src/mssa.rs](../../src/mssa.rs) 29–32 行）について、[src/wasm.rs](../../src/wasm.rs)（2244–2617 行）、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1866–2036 行）、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1856–2021 行）は `UNFORCED` から `EVALUATING` への CAS 勝者 1 スレッドのみに評価させ、`owner_tid` 一致で自己循環エラーを検出し、完了後に `EVALUATED` を公開して待機スレッドに通知または再試行させる。
+  ただし [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の `EVALUATED` 書き込み（2009 行）は x86 TSO の通常 32 ビットストアを用いている。
+- [src/mssa.rs](../../src/mssa.rs)（7426 行、7643–7690 行）は `AllocReuse.guaranteed_unique` と `AllocCon.is_local` を解析し、各ターゲットは `is_local == true` のセルをスタック上へ配置して `rc = i32::MAX` を設定する（[src/wasm.rs](../../src/wasm.rs) 6077–6085 行、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) 4794–4797 行、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) 4699–4702 行）。
 - [src/mcore.rs](../../src/mcore.rs) は `classify_handler_body`（698–707 行）と `is_valid_single_shot_handle`（1546–1548 行）で継続再開回数が `1` 以下の一回継続のみを許可し、`infer_expr_purity_with_funcs`（782–800 行）で `RefNew`、`RefSet`、`ArrayNew`、`ArraySet` 等の可変プリミティブを `Purity::MutOrHostEffect`（12–17 行）へ分類している。
-- [src/runtime.rs](../../src/runtime.rs) は Chase-Lev 型 `WorkStealingDeque`（7–12 行）に `push`（44–58 行）、`pop`（61–85 行）、および `steal`（88–108 行）を実装し、`WorkStealingPool::execute_all`（156–226 行）で全タスクを事前投入後に `std::thread::scope` で並列実行する。
+- [src/runtime.rs](../../crates/mimoid-ir/src/runtime.rs) は Chase-Lev 型 `WorkStealingDeque`（7–12 行）に `push`（44–58 行）、`pop`（61–85 行）、および `steal`（88–108 行）を実装し、`WorkStealingPool::execute_all`（156–226 行）で全タスクを事前投入後に `std::thread::scope` で並列実行する。
 - 本作業環境の Lean は `Lean (version 4.7.0, aarch64-apple-darwin, commit 6fce8f7d5cd1, Release)` であり、Java ランタイムは OpenJDK 27.0.1.1 が存在する一方、`tla2tools.jar` および `tlc` コマンドは未配置である。
 
 ## 実装すること

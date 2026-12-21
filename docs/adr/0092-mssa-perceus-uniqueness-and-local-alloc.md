@@ -12,10 +12,10 @@ Status: accepted
 
 ## 調査した事項
 
-現行コードベース（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、および [src/native/x86_64.rs](../../src/native/x86_64.rs)）を調査し、次の 4 点を一次事実として確かめた。
+現行コードベース（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）を調査し、次の 4 点を一次事実として確かめた。
 
 - `maybe_emit_reuse`（[src/mssa.rs](../../src/mssa.rs) 1550–1567 行）は `Case` 分岐で `contains_matching_alloc`（1569–1586 行）が一致する場合のみ `SsaInst::DropReuse` を出力しており、関数引数が `unique_params` であるかどうかの情報を使わない。
-- `SsaInst::DropReuse` と `SsaInst::AllocReuse`（[src/mssa.rs](../../src/mssa.rs) 119–129 行）は静的確定フラグを持たず、[src/wasm.rs](../../src/wasm.rs)（5086–5152 行）、[src/native/aarch64.rs](../../src/native/aarch64.rs)（4143–4179 行）、および [src/native/x86_64.rs](../../src/native/x86_64.rs)（4039–4080 行）のすべてで、実行時 `rc == 1` 判定と `token != 0` 分岐を無条件に出力している。
+- `SsaInst::DropReuse` と `SsaInst::AllocReuse`（[src/mssa.rs](../../src/mssa.rs) 119–129 行）は静的確定フラグを持たず、[src/wasm.rs](../../src/wasm.rs)（5086–5152 行）、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（4143–4179 行）、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（4039–4080 行）のすべてで、実行時 `rc == 1` 判定と `token != 0` 分岐を無条件に出力している。
 - `SsaInst::AllocCon`（[src/mssa.rs](../../src/mssa.rs) 114–118 行）と `SsaInst::MakeClosure` は常にヒープ割当（Wasm の `rt_alloc` またはネイティブの `__mimoid_alloc`）へ降下し、非脱出の短命値に対するスタックやリージョン割当の区別が無い。
 - Wasm ランタイムの `build_rt_drop_reuse`（[src/wasm.rs](../../src/wasm.rs) 1221–1283 行）は `rc` を 1 減算した後に `0` を返すだけであり、`build_rt_rc_adjust`（[src/wasm.rs](../../src/wasm.rs) 1285–1413 行）が持つ `freelist_base` への返却を行っていない。
 
@@ -25,7 +25,7 @@ Status: accepted
 
 `mSSA` に前方データフローの一意性解析パスを追加し、`unique_params` に含まれる仮引数および単一参照のまま消費される `AllocCon` や `AllocReuse` の出力レジスタを `unique` 集合として追跡する。
 `Case` 分岐の `scrutinee` が `unique` であり分岐内で再使用されない場合、実行時の `rc == 1` 判定を伴う `DropReuse` を省略して `scrut_reg` 自体を直接 `AllocReuse`（`guaranteed_unique: true`）のトークンとして渡す。
-各バックエンド（[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)）は `guaranteed_unique == true` の `AllocReuse` に対して `token != 0` 分岐とフォールバック確保命令を生成せず、無条件のインプレース初期化のみを出力する。
+各バックエンド（[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）は `guaranteed_unique == true` の `AllocReuse` に対して `token != 0` 分岐とフォールバック確保命令を生成せず、無条件のインプレース初期化のみを出力する。
 
 ### 2. 非脱出値の局所（スタック相当）割当
 
@@ -79,7 +79,7 @@ pub enum SsaInst {
 
 ## 受けいれ条件
 
-- A1: [src/mssa.rs](../../src/mssa.rs) に一意性解析と脱出解析を実装し、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、および [src/native/x86_64.rs](../../src/native/x86_64.rs) で分岐無し `AllocReuse` と局所割当、および Wasm フリーリスト回収を実装する。
+- A1: [src/mssa.rs](../../src/mssa.rs) に一意性解析と脱出解析を実装し、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) で分岐無し `AllocReuse` と局所割当、および Wasm フリーリスト回収を実装する。
 - A2: 新規テスト `tests/mssa_perceus_uniqueness_adr0092.rs` に `adr0092_i1_` から `adr0092_i4_` を実装し、Wasm とホストネイティブで全件通過する。
 - A3: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、[docs/specifications.md](../specifications.md) の更新、および `adr-guard` が通過する。
 

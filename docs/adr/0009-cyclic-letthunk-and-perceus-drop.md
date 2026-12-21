@@ -18,8 +18,8 @@ Status: superseded [{"part":"不変条件 I4 における tree_fbip のフリー
 - [src/mssa.rs](../../src/mssa.rs)（589–595 行、617–647 行）の `lower_tail_expr` における `CoreExpr::Case` は、`maybe_emit_reuse` が再利用トークンを返した分岐で `lower_tail_expr` ではなく `lower_val_expr`（591 行）を呼ぶため、`App { is_tail: true, .. }` が自己末尾再帰ループ `Br` へ低下できなくなる。さらに同ファイル（636–647 行、716–840 行）では `contains_matching_alloc` と `lower_val_expr` が `App` および `CallClosure` の引数内にある `MakeCon` へ `reuse_token` を伝播していない。
 - [src/mssa.rs](../../src/mssa.rs)（492–499 行、708–715 行）の `CoreExpr::LetThunk` 低下処理は、常に `value` を先に評価してから `env` へ `name` を束縛しているため、自己参照を含む `ones = ICons 1 ones` で `unbound variable` エラー（676 行）が発生する。
 - [src/mssa.rs](../../src/mssa.rs)（1764–1767 行、1817–1820 行）の `lower_trampolines` は、トランポリン起動用の借用引数パック `pack` に `tag: 0` の `AllocCon` を生成しており、所有フィールドを持つ一般 ADT コンストラクタとタグだけでは識別できない。また `tramp_loop` および `__tramp_thunk` で役目を終えた `Bounce`、クロージャ、およびパックを `Drop` していない。
-- [src/wasm.rs](../../src/wasm.rs)（2147–2175 行）、[src/native/aarch64.rs](../../src/native/aarch64.rs)（1624–1641 行）、および [src/native/x86_64.rs](../../src/native/x86_64.rs)（1631–1648 行）の `emit_init_con_fields` は、いずれもコンストラクタヘッダ 16 バイトのうちオフセット 0（`rc`）、4（`tag`）、8（`arity`）だけを設定し、オフセット 12 の 4 バイト領域が未使用のまま残っている。
-- [src/wasm.rs](../../src/wasm.rs)（1942 行）、[src/native/aarch64.rs](../../src/native/aarch64.rs)（1477 行）、および [src/native/x86_64.rs](../../src/native/x86_64.rs)（1484 行）のいずれでも `SsaInst::Dup` と `SsaInst::Drop` が空処理となっており、ネイティブ（`--emit obj`）用の `__mimoid_dup` および再帰解放付き `__mimoid_drop` ランタイムが存在しない。
+- [src/wasm.rs](../../src/wasm.rs)（2147–2175 行）、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1624–1641 行）、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1631–1648 行）の `emit_init_con_fields` は、いずれもコンストラクタヘッダ 16 バイトのうちオフセット 0（`rc`）、4（`tag`）、8（`arity`）だけを設定し、オフセット 12 の 4 バイト領域が未使用のまま残っている。
+- [src/wasm.rs](../../src/wasm.rs)（1942 行）、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1477 行）、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1484 行）のいずれでも `SsaInst::Dup` と `SsaInst::Drop` が空処理となっており、ネイティブ（`--emit obj`）用の `__mimoid_dup` および再帰解放付き `__mimoid_drop` ランタイムが存在しない。
 
 ## 実装すること
 
@@ -51,12 +51,12 @@ Status: superseded [{"part":"不変条件 I4 における tree_fbip のフリー
 `SsaInst::Dup` と `SsaInst::Drop` のコード生成方針は次のとおりとする。
 
 - **スカラー省略**: `func.vreg_types.get(src) == Some(&ValType::Scalar)` の場合、全ターゲットで `Dup` と `Drop` の命令生成を完全に省略する（`stats.rc_scalar_skipped` へ記録する）。
-- **ネイティブ AArch64 と x86_64 の `--emit obj` 出力**: [src/native/aarch64.rs](../../src/native/aarch64.rs) と [src/native/x86_64.rs](../../src/native/x86_64.rs) の両ランタイムに `__mimoid_dup` と `__mimoid_drop` を生成する。`__mimoid_dup` と `__mimoid_drop` はポインタが `0xFFF` 以下または 8 バイト非整列の値を安全に無視し、ヘッダオフセット 0 の `rc <= 0` または `rc == i32::MAX`（不死オブジェクト）をスキップする。`__mimoid_drop` は `rc` を 1 減らして `0` になった際、`tag != TAG_CLOSURE` ならオフセット 12 の `ptr_mask` の立ちビットごとにフィールドを読み出して再帰的に `__mimoid_drop` を呼び、最後に末尾ジャンプで外部 `_free`（macOS）または `free`（Linux）を呼ぶ。
+- **ネイティブ AArch64 と x86_64 の `--emit obj` 出力**: [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) と [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の両ランタイムに `__mimoid_dup` と `__mimoid_drop` を生成する。`__mimoid_dup` と `__mimoid_drop` はポインタが `0xFFF` 以下または 8 バイト非整列の値を安全に無視し、ヘッダオフセット 0 の `rc <= 0` または `rc == i32::MAX`（不死オブジェクト）をスキップする。`__mimoid_drop` は `rc` を 1 減らして `0` になった際、`tag != TAG_CLOSURE` ならオフセット 12 の `ptr_mask` の立ちビットごとにフィールドを読み出して再帰的に `__mimoid_drop` を呼び、最後に末尾ジャンプで外部 `_free`（macOS）または `free`（Linux）を呼ぶ。
 - **ネイティブ `--emit exe` と Wasm 出力**: 外部 C ライブラリをリンクしないスタンドアロン実行バイナリと Wasm モジュールでは外部 `free` を呼ばないため、`__mimoid_drop` では `rc` 減算による再利用判定（`DropReuse` と `AllocReuse` の連携）と不死保護を保ったうえで外部解放シンボル参照を発行しない。また [src/native/mod.rs](../../src/native/mod.rs) のレジスタ割り付けでは、`SsaInst::Dup` と `SsaInst::Drop` が `vreg_types[src] != Scalar` のとき内部呼出し（`is_call = true`）を伴う扱いを保ち、解放対象以外の生存レジスタを保護する。
 
 ### 4. `StoreField`、`MakeImmortal`、および循環 `LetThunk` のサポート
 
-[src/mssa.rs](../../src/mssa.rs) の `SsaInst` に次の 2 命令を追加し、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)、および [src/native/mod.rs](../../src/native/mod.rs)（`inst_defs_uses`、定義および使用集合）へ対応を追加する。
+[src/mssa.rs](../../src/mssa.rs) の `SsaInst` に次の 2 命令を追加し、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)、および [src/native/mod.rs](../../src/native/mod.rs)（`inst_defs_uses`、定義および使用集合）へ対応を追加する。
 
 ```rust
 StoreField {

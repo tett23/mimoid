@@ -70,6 +70,6 @@ BlockI <- Statements(m) (ImplEnd(m) / RBrace)
 
 ## 参考文献
 
-- [ADR 0060](0060-koka-with-override-and-lambda-syntax.md)
+- [ADR 0060](0060-grammar-gaps-found-by-the-library-trial.md)
 - koka-lang/koka `6ae3355` の `src/Syntax/Layout.hs`（254-266 行、285 行）と `lib/std/time/ut1.kk`（491-551 行、563-1117 行、1121-1160 行）
 - 調べた版: tett23/mimoid `1c161dc` の `languages/koka/grammar/Koka.hpeg`（303-311 行、620-629 行）

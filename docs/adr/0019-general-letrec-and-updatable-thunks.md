@@ -16,10 +16,10 @@ Status: superseded [{"part":"ネイティブおよび Wasm でのポインタ範
 
 ### コンパイラ中核とバックエンドの現行境界
 
-- **`mcore-ir` エンコーディング（[src/frontend_ir.rs](../../src/frontend_ir.rs)）**：`MCORE_IR_SCHEMA_VERSION` は `1`、`MCORE_IR_SCHEMA_VERSION_V2` は `2`、`MCORE_BIN_KNOWN_FLAGS_V2` は `MCORE_BIN_FLAG_HOST_EFFECTS | MCORE_BIN_FLAG_BIGINT_LITS`（`0x0003`）である（10–16 行）。`FrontendExpr` は `LetThunk`（タグ `7`）と `Force`（タグ `8`）のみを持ち（111–115、2154–2169 行）、複数束縛を同時スコープに入れる `LetRec` を持たない。
+- **`mcore-ir` エンコーディング（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）**：`MCORE_IR_SCHEMA_VERSION` は `1`、`MCORE_IR_SCHEMA_VERSION_V2` は `2`、`MCORE_BIN_KNOWN_FLAGS_V2` は `MCORE_BIN_FLAG_HOST_EFFECTS | MCORE_BIN_FLAG_BIGINT_LITS`（`0x0003`）である（10–16 行）。`FrontendExpr` は `LetThunk`（タグ `7`）と `Force`（タグ `8`）のみを持ち（111–115、2154–2169 行）、複数束縛を同時スコープに入れる `LetRec` を持たない。
 - **`mCore` のサンク最適化（[src/mcore.rs](../../src/mcore.rs)）**：`CycleMode` は `StrictCycleError` と `Blackhole` を持つ（16–20 行）。しかし、`strictify_thunks`（5440–5471 行）は `!fv.contains(&name) && val_purity <= Purity::PartialPure` の条件だけで `LetThunk` を先行評価 `Let` へ変換し、`cycle_mode == CycleMode::Blackhole` であっても非再帰の遅延計算を先行評価してしまう。
 - **`mSSA` 降下と循環束縛（[src/mssa.rs](../../src/mssa.rs)）**：`lower_tail_expr`（546–559 行）および `lower_val_expr`（926–953 行）では `CoreExpr::Force(inner)` が素通りであり、`try_lower_cyclic_thunk`（762–807 行）は単一束縛のトップレベル `MakeCon` または `Closure` のみを事前確保して `MakeImmortal` と `StoreField` でパッチする。そのため、複数束縛の相互参照や、関数適用・分岐・`Let` 等を含む計算式が循環する場合は `"unbound variable"` の `LowerError` になる。
-- **ランタイムエラーコードと Perceus RC（[src/wasm.rs](../../src/wasm.rs)、[src/wasm_embed.rs](../../src/wasm_embed.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)）**：[src/wasm_embed.rs](../../src/wasm_embed.rs)（30–34 行）および [src/native/mod.rs](../../src/native/mod.rs)（584–588 行）は `1`（`StepLimit`）、`2`（`DepthLimit`）、`4`（`HeapLimit`）、`5`（`HostEffect`）、`6`（`NumericOverflow`）を定義し、`3` を空けている。また、[src/native/aarch64.rs](../../src/native/aarch64.rs)（823–880 行）の `__mimoid_drop` は `rc == i32::MAX`（`MakeImmortal`）および `TAG_CLOSURE` 以外でオフセット `12` の `ptr_mask` を走査して `16 + idx * 8` の子ポインタを解放する。一方、[src/builtins.rs](../../src/builtins.rs)（24–26 行）の `ValType::trace_in_ptr_mask` は `Unknown` と `Scalar` を `false` とし、整数即値との誤認を防いでいる。
+- **ランタイムエラーコードと Perceus RC（[src/wasm.rs](../../src/wasm.rs)、[src/wasm_embed.rs](../../crates/mimoid-wasm/src/wasm_embed.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）**：[src/wasm_embed.rs](../../crates/mimoid-wasm/src/wasm_embed.rs)（30–34 行）および [src/native/mod.rs](../../src/native/mod.rs)（584–588 行）は `1`（`StepLimit`）、`2`（`DepthLimit`）、`4`（`HeapLimit`）、`5`（`HostEffect`）、`6`（`NumericOverflow`）を定義し、`3` を空けている。また、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（823–880 行）の `__mimoid_drop` は `rc == i32::MAX`（`MakeImmortal`）および `TAG_CLOSURE` 以外でオフセット `12` の `ptr_mask` を走査して `16 + idx * 8` の子ポインタを解放する。一方、[src/builtins.rs](../../src/builtins.rs)（24–26 行）の `ValType::trace_in_ptr_mask` は `Unknown` と `Scalar` を `false` とし、整数即値との誤認を防いでいる。
 
 ### 先行 6 言語の要件との対応
 
@@ -27,11 +27,11 @@ Status: superseded [{"part":"ネイティブおよび Wasm でのポインタ範
 
 ## 実装すること
 
-### 1. `MCOR` v2 の `LetRec` 拡張（[src/frontend_ir.rs](../../src/frontend_ir.rs)）
+### 1. `MCOR` v2 の `LetRec` 拡張（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）
 
 既存の `MCOR` v1（`schema_version = 1`、`flags = 0`）および `LetRec` を使わない v2 バイナリとの完全な後方互換を保ったまま、`FrontendExpr::LetRec` を追加する。
 
-- **IR 型と検証規則**：[src/frontend_ir.rs](../../src/frontend_ir.rs) へ `FrontendRecBinding { name: String, cycle_mode: CycleMode, value: FrontendExpr }` と `FrontendExpr::LetRec { bindings: Vec<FrontendRecBinding>, body: Box<FrontendExpr> }` を定義する。`validate` は同一 `LetRec` 内の重複束縛名を拒否し、空の束縛名および深さ上限 `MCORE_MAX_EXPR_DEPTH` 超過を拒否する。
+- **IR 型と検証規則**：[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) へ `FrontendRecBinding { name: String, cycle_mode: CycleMode, value: FrontendExpr }` と `FrontendExpr::LetRec { bindings: Vec<FrontendRecBinding>, body: Box<FrontendExpr> }` を定義する。`validate` は同一 `LetRec` 内の重複束縛名を拒否し、空の束縛名および深さ上限 `MCORE_MAX_EXPR_DEPTH` 超過を拒否する。
 - **バイナリ形式とフラグ**：`MCORE_BIN_FLAG_LETREC = 0x0004` を追加して `MCORE_BIN_KNOWN_FLAGS_V2` へ含める。式タグ `25` を `LetRec`（`bindings.len(): uleb128`、各要素の `(name_id: uleb128, cycle_mode: u8, value: expr)`、`body: expr`）として定義し、`schema_version >= 2` でのみ許可する。`LetRec` を含むモジュールは `to_binary_bytes` で自動的に `schema_version = 2` と `MCORE_BIN_FLAG_LETREC` を設定する。
 
 ### 2. `mCore` の `CoreExpr::LetRec` と `CycleMode` 意味論（[src/mcore.rs](../../src/mcore.rs)）
@@ -43,7 +43,7 @@ Status: superseded [{"part":"ネイティブおよび Wasm でのポインタ範
   - `CycleMode::StrictCycleError`：従来どおり [ADR 0008](0008-inlining-thunk-sinking-and-ssa-licm-cse.md) の `sink_conditional_thunks` および `strictify_thunks` の対象とし、`StrictCycleError` を含む強連結成分に `MakeCon` および `Closure` 以外の循環右辺が含まれる場合は [ADR 0009](0009-cyclic-letthunk-and-perceus-drop.md) と互換の `LowerError`（`"unbound variable"` を含むメッセージ）で拒否する。
   - `CycleMode::Blackhole`：`strictify_thunks` による無条件先行評価を行わず、遅延計算の意味論を保持する。非再帰かつ未使用の純粋サンク削除および単一分岐への沈降は `sink_conditional_thunks` で継続して許可する。ただし、`Handle` 内で未捕捉の `Perform` を含む `Blackhole` サンク本体は、`lower_algebraic_effects` より前に 0 引数相当のトップレベル `CoreFunc` へ抽出し、トランポリン経由の継続捕捉と整合させる。
 
-### 3. Tarjan SCC 分解と `TAG_THUNK` 実行時状態機械（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/wasm_embed.rs](../../src/wasm_embed.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)）
+### 3. Tarjan SCC 分解と `TAG_THUNK` 実行時状態機械（[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/wasm_embed.rs](../../crates/mimoid-wasm/src/wasm_embed.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）
 
 ```mermaid
 stateDiagram-v2

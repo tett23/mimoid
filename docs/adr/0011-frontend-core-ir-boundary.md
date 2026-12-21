@@ -4,7 +4,7 @@ Status: superseded [{"part":"mcore-ir v1 の JSON シリアライズ形式およ
 
 ## 文脈
 
-現行の `mimoid` は、Emet の構文木（[src/ast.rs](../../src/ast.rs)）を直接の入力契約として構築されており、コンパイラの中核である最適化およびコード生成と Emet 固有のフロントエンド処理が同じクレート内で結合している。
+現行の `mimoid` は、Emet の構文木（[src/ast.rs](../../src/emet/ast.rs)）を直接の入力契約として構築されており、コンパイラの中核である最適化およびコード生成と Emet 固有のフロントエンド処理が同じクレート内で結合している。
 しかし、[Haskell と Scala の PoC 実装による接続方式の実測評価](../research/haskell-and-scala-poc-evaluation.md) で実証されたとおり、GHC STG から直接 `mSSA` へ接続する（H2）と `mCore` の自動 CPS と再利用解析が失われてスタック溢れ（`RangeError`）が起きる一方、他言語フロントエンドが `ast::Module` へ偽装変換する（H1 と S2）と二重の脱糖コストと特例処理の漏れ込みが発生する。
 
 一方で、既存の結合テスト 8 ファイルおよび検証スクリプト（[scripts/build-compiler.sh](../../scripts/build-compiler.sh) や [scripts/run-benchmarks.sh](../../scripts/run-benchmarks.sh) 等）は、すべて `compile_ast_json` と `ast.json` 入力に依存している。
@@ -20,7 +20,7 @@ Status: superseded [{"part":"mcore-ir v1 の JSON シリアライズ形式およ
 - [src/mcore.rs](../../src/mcore.rs)（全 4,805 行）のうち、11–230 行が `mCore` の型定義、240–1891 行が `LowerCtx` による Emet AST からの降下処理、1931–4805 行が言語非依存の `CoreProgram` 最適化および自動 CPS 変換である。
   また、1931–4805 行の最適化パス群は `CoreFunc.constraints`（2267 行、2276 行）の有無判定と消去を除き、`crate::ast` の構文型を一切参照していない。
 - [src/builtins.rs](../../src/builtins.rs)（全 422 行）は、1–80 行が汎用型情報（`ValType`、`CtorInfo`、`BuiltinKind`、および `False` から `Right` の基本コンストラクタ）を定義する一方、86–422 行は `Golem.Emet.Builtins.*` と Emet 標準組込表をハードコードしている。
-- [src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、および [src/native/x86_64.rs](../../src/native/x86_64.rs) が [src/builtins.rs](../../src/builtins.rs) から参照しているのは `ValType` と `CtorInfo` のみであり、`crate::ast` への参照はゼロである。
+- [src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/mod.rs](../../src/native/mod.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) が [src/builtins.rs](../../src/builtins.rs) から参照しているのは `ValType` と `CtorInfo` のみであり、`crate::ast` への参照はゼロである。
 - 既存の結合テスト（[tests/poc_adr0002.rs](../../tests/poc_adr0002.rs) から [tests/mold_link_boundary_adr0010.rs](../../tests/mold_link_boundary_adr0010.rs) までの 8 ファイル）は、`compile_ast_json`、`compile_modules`、および `mimoid::ast` に依存している。
 - [tests/benchmark_and_valtype_adr0006.rs](../../tests/benchmark_and_valtype_adr0006.rs)（741–751 行）と [tests/mold_link_boundary_adr0010.rs](../../tests/mold_link_boundary_adr0010.rs)（119–130 行）は、[Cargo.toml](../../Cargo.toml) を文字列 `"[dependencies]"` で分割して後半が空であることを検査している。
   そのため、`[features]` セクションを `[dependencies]` より前に配置すれば既存の依存ゼロ検査と共存できる。

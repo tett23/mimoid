@@ -17,8 +17,8 @@ Status: accepted
 
 現行 `main`（`11fbee4`）のソースコードとテスト群を調査し、次の 5 点を一次事実として確かめた。
 
-- [src/frontend_ir.rs](../../src/frontend_ir.rs)（全 1,544 行）のうち、594–1544 行（約 950 行）が JSON パーサ `parse_frontend_core_json` と JSON ライター `to_json_string` の実装であり、これを取り除けば同ファイルは DTO 定義と `lower_frontend_core` の検証・変換のみに単純化できる。
-- [src/json.rs](../../src/json.rs) の `parse_json` と `JsonValue` を参照しているのは、[src/emet/ast.rs](../../src/emet/ast.rs)（263 行）、[src/frontend_ir.rs](../../src/frontend_ir.rs)（4 行）、および [src/main.rs](../../src/main.rs)（1 行）の 3 箇所だけである。そのため、`mcore-ir` JSON を廃止すれば `--no-default-features` ビルドから `src/json.rs` 自体を完全に切り離せる。
+- [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)（全 1,544 行）のうち、594–1544 行（約 950 行）が JSON パーサ `parse_frontend_core_json` と JSON ライター `to_json_string` の実装であり、これを取り除けば同ファイルは DTO 定義と `lower_frontend_core` の検証・変換のみに単純化できる。
+- [src/json.rs](../../src/json.rs) の `parse_json` と `JsonValue` を参照しているのは、[src/emet/ast.rs](../../src/emet/ast.rs)（263 行）、[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)（4 行）、および [src/main.rs](../../src/main.rs)（1 行）の 3 箇所だけである。そのため、`mcore-ir` JSON を廃止すれば `--no-default-features` ビルドから `src/json.rs` 自体を完全に切り離せる。
 - [src/mcore.rs](../../src/mcore.rs)（8–53 行）および [src/builtins.rs](../../src/builtins.rs)（3–29 行）には `FrontendCoreModule` 構築に必須の `Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、`ConstraintPred`、`ValType`、および `BuiltinKind` が定義されているが、[src/lib.rs](../../src/lib.rs)（19–22 行）でクレート直下に再エクスポートされているのは `ValType`、`OptimizationStats`、`NativeCodeMetrics`、および `TailCallMode` のみである。
 - [src/lib.rs](../../src/lib.rs)（170–212 行）の公開コンパイル入口は `compile_mcore_json(&str, _)`、`compile_frontend_core(&FrontendCoreModule, _)`、および `compile_frontend_cores(&[FrontendCoreModule], _)` であり、バイト列 `&[u8]` を受け取る入口が存在しない。
 - [src/main.rs](../../src/main.rs)（32–51 行、84–195 行、197–420 行）では、`InputFormat`（`Auto | Ast | McoreIr`）が UTF-8 文字列読み込みと `parse_json` を前提としており、`lower-emet` も JSON 出力のみを行っている。また、[tests/frontend_core_ir_adr0011.rs](../../tests/frontend_core_ir_adr0011.rs) から [tests/closure_and_ctor_unboxing_adr0015.rs](../../tests/closure_and_ctor_unboxing_adr0015.rs) までの 5 テストファイルが `compile_mcore_json` または `to_json_string` を使用している。
@@ -27,7 +27,7 @@ Status: accepted
 
 本 ADR では、外部依存ゼロと第 1 級ターゲット 7 環境の互換性を保ったまま、以下の 4 点を実装する。
 
-### 1. 決定論的バイナリ形式 `mcore-ir`（`MCOR`）の導入（[src/frontend_ir.rs](../../src/frontend_ir.rs)）
+### 1. 決定論的バイナリ形式 `mcore-ir`（`MCOR`）の導入（[src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）
 
 `FrontendCoreModule` の唯一の直列化表現として、バイナリ形式（`MCORE_BIN_MAGIC = b"MCOR"`、`MCORE_IR_SCHEMA_VERSION = 1`）を定義し、`FrontendCoreModule::to_binary_bytes(&self) -> Vec<u8>`、および `parse_frontend_core_binary(bytes: &[u8]) -> Result<FrontendCoreModule, String>`（併せて `FrontendCoreModule::from_binary_bytes`）を実装する。
 
@@ -43,13 +43,13 @@ Status: accepted
 
 ### 2. `mcore-ir` JSON の破棄と `src/json.rs` の Emet 専用隔離
 
-- [src/frontend_ir.rs](../../src/frontend_ir.rs) から `parse_frontend_core_json`、`FrontendCoreModule::to_json_string`、および JSON 専用の変換ヘルパ（594–1544 行）を削除する。
+- [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) から `parse_frontend_core_json`、`FrontendCoreModule::to_json_string`、および JSON 専用の変換ヘルパ（594–1544 行）を削除する。
 - [src/lib.rs](../../src/lib.rs) から `compile_mcore_json` を削除し、`pub mod json;` に `#[cfg(feature = "emet-frontend")]` を付与する。これにより `--no-default-features` ビルドでは JSON パーサコードが一切コンパイルされない。
 - [tests/frontend_core_ir_adr0011.rs](../../tests/frontend_core_ir_adr0011.rs) から [tests/closure_and_ctor_unboxing_adr0015.rs](../../tests/closure_and_ctor_unboxing_adr0015.rs) の `compile_mcore_json` と `to_json_string` 呼び出しを `compile_mcore_binary`、`to_binary_bytes`、および `compile_frontend_core` へ移行し、採択・実装時に [ADR 0011](0011-frontend-core-ir-boundary.md) の JSON 契約部分（`superseded` 記録）を本 ADR へ置換する。
 
-### 3. Rust クレート直接入力 API の整備（[src/lib.rs](../../src/lib.rs) と [src/frontend_ir.rs](../../src/frontend_ir.rs)）
+### 3. Rust クレート直接入力 API の整備（[src/lib.rs](../../src/lib.rs) と [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs)）
 
-- [src/frontend_ir.rs](../../src/frontend_ir.rs) で `FrontendValType`（既存）、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を `pub use` として再エクスポートし、外部 Rust クレートが `crate::mcore` と `crate::builtins` へ依存せず `FrontendCoreModule` と `FrontendExpr` を直接構築できるようにする。
+- [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) で `FrontendValType`（既存）、`BuiltinKind`、`Purity`、`CycleMode`、`HandlerKind`、`PrimOp`、および `ConstraintPred` を `pub use` として再エクスポートし、外部 Rust クレートが `crate::mcore` と `crate::builtins` へ依存せず `FrontendCoreModule` と `FrontendExpr` を直接構築できるようにする。
 - [src/lib.rs](../../src/lib.rs) に `compile_mcore_binary(bytes: &[u8], opts: &CompileOptions) -> Result<CompileOutput, CompileError>` を追加し、既存の `compile_frontend_core` と `compile_frontend_cores` とともにクレートの正規入口として提供する。いずれも `--no-default-features` および `wasm32-wasip1` で動作する。
 
 ### 4. CLI のバイナリ `mcore-ir` 一本化（[src/main.rs](../../src/main.rs)）
@@ -85,7 +85,7 @@ Status: accepted
 
 ## 受けいれ条件
 
-- A1: [src/frontend_ir.rs](../../src/frontend_ir.rs) への `mcore-ir` バイナリ実装と JSON 削除、[src/lib.rs](../../src/lib.rs) の `json` 隔離と `compile_mcore_json` 削除および `compile_mcore_binary` 追加、ならびに [src/main.rs](../../src/main.rs) のバイナリ一本化を実装する。
+- A1: [src/frontend_ir.rs](../../crates/mimoid-ir/src/frontend_ir.rs) への `mcore-ir` バイナリ実装と JSON 削除、[src/lib.rs](../../src/lib.rs) の `json` 隔離と `compile_mcore_json` 削除および `compile_mcore_binary` 追加、ならびに [src/main.rs](../../src/main.rs) のバイナリ一本化を実装する。
 - A2: [tests/frontend_core_ir_adr0011.rs](../../tests/frontend_core_ir_adr0011.rs) から [tests/closure_and_ctor_unboxing_adr0015.rs](../../tests/closure_and_ctor_unboxing_adr0015.rs) の JSON 呼び出しを直接 API とバイナリ API へ移行し、さらに `tests/binary_mcore_and_crate_api_adr0016.rs` に `adr0016_i1_...` から `adr0016_i5_...` のテストを実装して既定と `--no-default-features` の双方で全件成功する。
 - A3: [scripts/build-compiler.sh](../../scripts/build-compiler.sh) でビルドした `mimoid` および `mimoid.wasm` の両方で、`lower-emet` から `compile - --input-format auto` へのバイナリ 2 段パイプラインが正常終了し、1 段実行とバイト一致する。
 - A4: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、全 7 ターゲット（`--no-default-features` 含む）の `cargo check`、全テストスイート、[仕様書](../specifications.md) および `README` の更新、[ADR 0011](0011-frontend-core-ir-boundary.md) の置換記録（`superseded`）、および `adr-guard` 検査が通過する。

@@ -16,7 +16,7 @@ Status: superseded [{"part":"不変条件 I5 における cyclic_ones の扱い"
 
 - [src/builtins.rs](../../src/builtins.rs)（3–8 行）の `CtorInfo` は `tag: u32`、`arity: usize`、`field_names: Vec<String>` だけを持ち、コンストラクタ引数が即値かヒープ参照かを表す型情報を持たない。
 - [src/mcore.rs](../../src/mcore.rs)（307–324 行）の `Decl::Data` 低下処理はフィールド名だけを抽出し、`ConDecl.fields[i].ty`（`TypeExpr`）の情報を破棄している。同ファイル（349–351 行、364 行）では `Decl::Sig` を型クラス単相化用に参照するものの `CoreFunc` へ引数の値種別を引き継がず、`Decl::TypeAlias` も展開せず素通りしている。
-- [src/mssa.rs](../../src/mssa.rs)（21–30 行、250–318 行）の `SsaFunc` は `num_vregs: usize` を持つだけで、`VReg` ごとの値種別配列を持たない。結果として [src/wasm.rs](../../src/wasm.rs)（1942 行）、[src/native/aarch64.rs](../../src/native/aarch64.rs)（1351 行）、および [src/native/x86_64.rs](../../src/native/x86_64.rs)（1306 行）では `SsaInst::Dup` と `SsaInst::Drop` が空処理のまま残っている。
+- [src/mssa.rs](../../src/mssa.rs)（21–30 行、250–318 行）の `SsaFunc` は `num_vregs: usize` を持つだけで、`VReg` ごとの値種別配列を持たない。結果として [src/wasm.rs](../../src/wasm.rs)（1942 行）、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（1351 行）、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)（1306 行）では `SsaInst::Dup` と `SsaInst::Drop` が空処理のまま残っている。
 - [docs/budgets.md](../../docs/budgets.md)（1–5 行）および [bin/check-ci-budget](../../bin/check-ci-budget)（5–20 行）では、`GitHub Actions CI` の単一行（`rows == 1`）を前提に経過秒数 `<= 300` を検査しており、[.github/workflows/ci.yml](../../.github/workflows/ci.yml)（66–69 行）の `changes` ジョブでは文書専用変更時にも `bin/check-ci-budget` が走る。
 - [Cargo.toml](../../Cargo.toml)（1–9 行）の `[dependencies]` は空であり、[.github/workflows/ci.yml](../../.github/workflows/ci.yml)（98–115 行）は全 7 つの第 1 級ターゲットに対して `cargo check --workspace --locked --all-targets` を実行する。そのため、外部クレート追加やターゲット非互換コードを含むベンチマーク専用クレートはそのまま置けない。
 

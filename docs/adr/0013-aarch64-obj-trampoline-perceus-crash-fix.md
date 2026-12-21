@@ -14,20 +14,20 @@ Status: accepted
 現行 `main`（`50785dfd89e1ba0c0ddbfc4730299883bd769702`）上で、OCaml 5 PoC 由来の `bench_run.mcore.json` と切り分けテストを用いて次の事実を確認した。
 
 - [tests/trampoline_adr0004.rs](../../tests/trampoline_adr0004.rs)（492–535 行）の `aarch64-apple-darwin` 実行テストはすべて `NativeEmitMode::Exe`（`as_exe = true`）を使用している。
-  [src/native/aarch64.rs](../../src/native/aarch64.rs)（509–518 行および 700–745 行）では、`as_exe = true` のときは静的アリーナからの確保のみを行い `__mimoid_drop` による `_free` 解放を行わないのに対し、`as_exe = false`（`--emit obj`）のときは `_calloc` と再帰的 `__mimoid_drop` + `_free` を生成する。
+  [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（509–518 行および 700–745 行）では、`as_exe = true` のときは静的アリーナからの確保のみを行い `__mimoid_drop` による `_free` 解放を行わないのに対し、`as_exe = false`（`--emit obj`）のときは `_calloc` と再帰的 `__mimoid_drop` + `_free` を生成する。
 - `bench_run.mcore.json` から `--target aarch64-apple-darwin --emit obj` で生成したオブジェクトを `clang` でリンクして実行したところ、非 CPS 関数（`sum_acc`、`is_even`、`state_effect`、`non_tail_effect`、`abort_direct`）はすべて正答を返し、`exit 0` で終了した。
 - 一方、自動 CPS トランポリンが適用された `sum_non_tail` と `tree_bench` は、`--emit obj` 経路でのみリンク・最適化条件に応じた異常（`clang -O2` では `sum_non_tail(0)` が `exit 139` SIGSEGV、`clang -fsanitize=address -O2` では `sum_non_tail(10)` が `sum_non_tail__cps+0x28` 配下で `SEGV on unknown address 0x000000000020`、`clang -O0` では `0..3` のみ通過）を示した。
 - 単一のヒープ割り当てと解放のみを行う最小プログラム（`mk_box`：`MakeCon` と `Case` を 1 回ずつ実行）は、`--target aarch64-apple-darwin --emit obj` + `clang -O2` で `42`（`exit 0`）を返した。
 - 同じ `bench_run.mcore.json` に `main` を追加して `--target aarch64-apple-darwin`（`--emit exe`）でコンパイル・実行すると、`sum_non_tail(50000)` は `1250025000`（`exit 0`）を返した。
 
-上記より、不具合は通常のヒープ確保・解放一般ではなく、`--emit obj`（`as_exe = false`）の生成経路と自動 CPS トランポリン（[src/mssa.rs](../../src/mssa.rs) の `lower_trampolines`・`__tramp_apply_step_*`、Perceus 参照カウント挿入、および [src/native/aarch64.rs](../../src/native/aarch64.rs) あるいは [src/native/x86_64.rs](../../src/native/x86_64.rs) のトランポリン／クロージャ／ABI 生成）の相互作用にあると特定できる。詳細な命令レベルの根本原因（Perceus 所有権・`Drop` タイミング・`Closure` 解放・またはレジスタ退避や呼び出し規約の不整合）は本 ADR の実装時にデバッグテストにより確定する。
+上記より、不具合は通常のヒープ確保・解放一般ではなく、`--emit obj`（`as_exe = false`）の生成経路と自動 CPS トランポリン（[src/mssa.rs](../../src/mssa.rs) の `lower_trampolines`・`__tramp_apply_step_*`、Perceus 参照カウント挿入、および [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) あるいは [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) のトランポリン／クロージャ／ABI 生成）の相互作用にあると特定できる。詳細な命令レベルの根本原因（Perceus 所有権・`Drop` タイミング・`Closure` 解放・またはレジスタ退避や呼び出し規約の不整合）は本 ADR の実装時にデバッグテストにより確定する。
 
 ## 実装すること
 
 1. **根本原因の特定と再現最小テストの確立**: `--emit obj` で `sum_non_tail(0)`、`sum_non_tail(50000)`、および二分木再帰の CPS トランポリン（`tree_bench(10)` 相当）が `clang -O2` と AddressSanitizer（`-fsanitize=address`）の双方で失敗する最小再現ケースを確定し、原因となる Perceus `Dup`/`Drop` 規則（`TAG_TRAMP_PACK`、`TAG_TRAMP_MORE`、`TAG_TRAMP_DONE`、`TAG_CLOSURE`）またはネイティブコード生成（`aarch64.rs` / `x86_64.rs`）の不整合を特定する。
 2. **修正の適用**:
    - トランポリンステップ関数（`__tramp_thunk`、`__tramp_apply_step_*`）およびトランポリンループにおける Perceus 所有権・参照カウント（キャプチャ配列や `TRAMP_PACK` 内のクロージャ・環境ボックスの解放順、借用注釈との整合）に不備がある場合は [src/mssa.rs](../../src/mssa.rs) を修正する。
-   - ネイティブコード生成の呼出し規約・スタックアラインメント・レジスタ退避（`__mimoid_alloc`、`__mimoid_drop`、`__mimoid_apply1`、`__mimoid_apply1_step`、`__mimoid_dispatch`、あるいはレジスタ割当）に不備がある場合は [src/native/aarch64.rs](../../src/native/aarch64.rs)（同型箇所が [src/native/x86_64.rs](../../src/native/x86_64.rs) にもあれば双方）を修正する。
+   - ネイティブコード生成の呼出し規約・スタックアラインメント・レジスタ退避（`__mimoid_alloc`、`__mimoid_drop`、`__mimoid_apply1`、`__mimoid_apply1_step`、`__mimoid_dispatch`、あるいはレジスタ割当）に不備がある場合は [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)（同型箇所が [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) にもあれば双方）を修正する。
 3. **回帰テストの追加**: `--target aarch64-apple-darwin --emit obj`（およびホストが Linux x86_64/ARM64 の場合は対応ターゲットの `--emit obj`）を `cc` でリンク実行し、CPS トランポリンを伴う線形再帰と二分木再帰が正常値・メモリリーク/UAF なしで完走することをテストスイートに追加する。
 
 ## 実装しないこと

@@ -14,13 +14,13 @@ Status: accepted-pending
 
 ## 調査した事項
 
-現行コードベース（[Cargo.toml](../../Cargo.toml)、[docs/roadmap.md](../roadmap.md)、[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、および [src/native/x86_64.rs](../../src/native/x86_64.rs)）を調査し、次の 5 点を一次事実として確かめた。
+現行コードベース（[Cargo.toml](../../Cargo.toml)、[docs/roadmap.md](../roadmap.md)、[src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)）を調査し、次の 5 点を一次事実として確かめた。
 
 - [Cargo.toml](../../Cargo.toml)（14 行）の `[dependencies]` セクションは空であり、外部クレートへ依存しない構成をとっている。
 - [docs/roadmap.md](../roadmap.md)（21–23 行および 27–28 行）は、「マルチスレッド並行ランタイムの実装」を「マルチスレッドでの動作保障の証明」の後に位置づけ、原子参照カウントとワークスティーリング相当のランタイムを Wasm 共有メモリおよびネイティブターゲットへ実装する方針を示している。
 - [src/mssa.rs](../../src/mssa.rs)（117–166 行）の `SsaInst` は `AllocCon { is_local, .. }`、`DropReuse`、`AllocReuse { guaranteed_unique, .. }`、`Dup`、`Drop`、`MakeImmortal`、`AllocThunk`、および `Force` を定義しているが、スレッド共有の有無や原子的実行を区別する属性を持たない。
 - [src/wasm.rs](../../src/wasm.rs) のメモリセクションおよびインポート定義（802–804 行および 831–833 行）はフラグ `0x00`（最小ページ数のみ）であり、共有メモリフラグを持たない。また、`build_rt_drop_reuse`（1292–1368 行）と `build_rt_rc_adjust`（1370–1475 行）は通常の `i32.load`（`0x28`）と `i32.store`（`0x36`）で `rc` を読み書きしており、`MakeImmortal`（5825–5834 行）も非原子的な `i32.store` で `i32::MAX` を書き込む。さらに `build_rt_force`（1905–2077 行）は `THUNK_STATE_UNFORCED`（`0`）を非原子的に `THUNK_STATE_BLACKHOLE`（`1`）へ書き換えている。
-- [src/native/aarch64.rs](../../src/native/aarch64.rs) および [src/native/x86_64.rs](../../src/native/x86_64.rs) の `__mimoid_alloc`（AArch64 775–900 行、x86_64 741–820 行）、`__mimoid_drop_reuse` と `__mimoid_dup` と `__mimoid_drop`（AArch64 980–1060 行、x86_64 941–1030 行）、および `__mimoid_force`（AArch64 1380–1455 行、x86_64 1355–1430 行）と `MakeImmortal`（AArch64 4353–4357 行、x86_64 4259–4263 行）は、すべて非原子的なロードとストアおよび非同期のアリーナ更新のみを用いており、原子命令エンコーダを持たない。
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs) および [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs) の `__mimoid_alloc`（AArch64 775–900 行、x86_64 741–820 行）、`__mimoid_drop_reuse` と `__mimoid_dup` と `__mimoid_drop`（AArch64 980–1060 行、x86_64 941–1030 行）、および `__mimoid_force`（AArch64 1380–1455 行、x86_64 1355–1430 行）と `MakeImmortal`（AArch64 4353–4357 行、x86_64 4259–4263 行）は、すべて非原子的なロードとストアおよび非同期のアリーナ更新のみを用いており、原子命令エンコーダを持たない。
 
 ## 実装すること
 
@@ -120,7 +120,7 @@ pub struct WorkStealingDeque {
 ## 受けいれ条件
 
 - A1: 先行課題「マルチスレッドでの動作保障の証明」で確立された TLA+ および Lean 4 の不変条件と、本 ADR の I1 から I4 の対応関係に矛盾や抜けがないことを確認する。
-- A2: [src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../src/native/aarch64.rs)、[src/native/x86_64.rs](../../src/native/x86_64.rs)、およびワークスティーリングランタイムへ原子参照カウント、スレッド安全サンク、Wasm 共有メモリ出力、およびワークスティーリング実行を実装し、`Cargo.toml` の `[dependencies]` を空のまま維持する。
+- A2: [src/mssa.rs](../../src/mssa.rs)、[src/wasm.rs](../../src/wasm.rs)、[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs)、[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs)、およびワークスティーリングランタイムへ原子参照カウント、スレッド安全サンク、Wasm 共有メモリ出力、およびワークスティーリング実行を実装し、`Cargo.toml` の `[dependencies]` を空のまま維持する。
 - A3: 新規統合テスト `tests/multithreaded_runtime_adr0095.rs` に `adr0095_i1_` から `adr0095_i5_` を実装し、共有メモリ対応 Wasm ランタイムおよびホストネイティブの複数スレッド実行で全件通過する。
 - A4: `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace --locked --all-targets`、[docs/specifications.md](../specifications.md) と [docs/roadmap.md](../roadmap.md) の更新、および `adr-guard` が通過する。
 

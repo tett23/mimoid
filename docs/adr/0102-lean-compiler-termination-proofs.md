@@ -37,13 +37,13 @@ Status: accepted
 
 ### 3. `mSSA` パスの停止条件と上限（`src/mssa.rs`, `src/mssa/cfg.rs`, `src/mssa/dce.rs`）
 
-`lower_to_ssa_profiled_with_worklist_and_simd`（[src/mssa.rs](../../src/mssa.rs#L491-L602)）から `compact_cfg`（[src/mssa/cfg.rs](../../src/mssa/cfg.rs#L15-L121)）までの各変換は、次のいずれかの停止根拠を持つ。
+`lower_to_ssa_profiled_with_worklist_and_simd`（[src/mssa.rs](../../src/mssa.rs#L491-L602)）から `compact_cfg`（[src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L15-L121)）までの各変換は、次のいずれかの停止根拠を持つ。
 
 - **サンク持ち上げキューの単調消費**：`lower_to_ssa_profiled_with_worklist_and_simd` は全関数を降下した後、`while idx < lifted_thunks.len()`（[src/mssa.rs](../../src/mssa.rs#L545-L580)）を回す。ここでサンク生成は元の `CoreExpr` の `LetThunk` と `LetRec` の部分式のみを切り出すため、生成関数数は元 AST のノード数で上から抑えられる。
-- **命令数および引数数の厳密減少**：`licm_ssa`（[src/mssa.rs](../../src/mssa.rs#L3022-L3146)）の `while changed` ループ（[src/mssa.rs](../../src/mssa.rs#L3105-L3134)）は各反復で必ず 1 個以上の命令を `blocks[1..]` から `blocks[0]` へ移動するため、`blocks[1..]` の残余命令数が真に減少する。`dce_ssa`（[src/mssa.rs](../../src/mssa.rs#L3702-L3726)）、`dce::eliminate_with_worklist`（[src/mssa/dce.rs](../../src/mssa/dce.rs#L21-L74)）、および `prune_loop_block_args_and_dce`（[src/mssa.rs](../../src/mssa.rs#L3977-L3994)）は、各反復で命令数とブロック引数数の和を真に減らす。
+- **命令数および引数数の厳密減少**：`licm_ssa`（[src/mssa.rs](../../src/mssa.rs#L3022-L3146)）の `while changed` ループ（[src/mssa.rs](../../src/mssa.rs#L3105-L3134)）は各反復で必ず 1 個以上の命令を `blocks[1..]` から `blocks[0]` へ移動するため、`blocks[1..]` の残余命令数が真に減少する。`dce_ssa`（[src/mssa.rs](../../src/mssa.rs#L3702-L3726)）、`dce::eliminate_with_worklist`（[src/mssa/dce.rs](../../crates/mimoid-ir/src/mssa/dce.rs#L21-L74)）、および `prune_loop_block_args_and_dce`（[src/mssa.rs](../../src/mssa.rs#L3977-L3994)）は、各反復で命令数とブロック引数数の和を真に減らす。
 - **有限束と明示的反復上限**：`compute_small_int_taint`（[src/mssa.rs](../../src/mssa.rs#L4044)）は `num_vregs` 長の `Vec<bool>` 上の単調拡大であり、`lower_trampolines`（[src/mssa.rs](../../src/mssa.rs#L4545-L4610)）の `loop`（[src/mssa.rs](../../src/mssa.rs#L4587-L4610)）は `BitSet` `participants` を単調拡大する。`analyze_uniqueness_and_branchless_reuse`（[src/mssa.rs](../../src/mssa.rs#L7242-L7330)）の `while changed`（[src/mssa.rs](../../src/mssa.rs#L7300)）は各ブロックの集合 `Option<BTreeSet<VReg>>` を集合積で単調縮小する。`infer_vreg_types`（[src/mssa.rs](../../src/mssa.rs#L5159-L5250)）の外側ループは `max_iters = program.funcs.len() * 2 + 4`（[src/mssa.rs](../../src/mssa.rs#L5204-L5205)）で明示的に打ち切られ、内側の `infer_func_vreg_types`（[src/mssa.rs](../../src/mssa.rs#L5394-L5453)）は高さ 2 の `Option<ValType>` 束を単調上昇する。`analyze_local_allocs`（[src/mssa.rs](../../src/mssa.rs#L7643-L7705)）は非脱出集合 `non_escaping_map` の単調縮小と `local_regs` の単調拡大を行う。
 - **単一パス最適化**：`if_convert_diamonds`（[src/mssa.rs](../../src/mssa.rs#L2582-L2642)）、`cse_ssa_impl`（[src/mssa.rs](../../src/mssa.rs#L3271-L3320)）、`reassociate_int_ops_impl`（[src/mssa.rs](../../src/mssa.rs#L4131-L4200)）、および `vectorize_loops_ssa`（[src/mssa.rs](../../src/mssa.rs#L7708-L7759)）は有限ブロック列または既約構造に対する 1 パス走査である。
-- **CFG 縮約とサイクル検出**：`compact_cfg` 内の `forwarding_targets`（[src/mssa/cfg.rs](../../src/mssa/cfg.rs#L138-L206)）は `Forward::Visiting` 標記により循環を検出して `Forward::Cycle` へ確定し、各 `Pending` ブロックを最大 1 回のみ通過する。また、`merge_next`（[src/mssa/cfg.rs](../../src/mssa/cfg.rs#L51), [src/mssa/cfg.rs](../../src/mssa/cfg.rs#L83-L101)）は `*target > id` の単調増加ブロック番号のみを結合し、`resolve_alias`（[src/mssa/cfg.rs](../../src/mssa/cfg.rs#L208-L219)）は単一先行結合で張られた非循環エイリアス森を辿る。
+- **CFG 縮約とサイクル検出**：`compact_cfg` 内の `forwarding_targets`（[src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L138-L206)）は `Forward::Visiting` 標記により循環を検出して `Forward::Cycle` へ確定し、各 `Pending` ブロックを最大 1 回のみ通過する。また、`merge_next`（[src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L51), [src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L83-L101)）は `*target > id` の単調増加ブロック番号のみを結合し、`resolve_alias`（[src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L208-L219)）は単一先行結合で張られた非循環エイリアス森を辿る。
 
 ### 4. Wasm およびネイティブバックエンド（`src/wasm.rs`, `src/native/{mod,aarch64,x86_64}.rs`）
 
@@ -51,7 +51,7 @@ Status: accepted
 
 - **WebAssembly 低下（`src/wasm.rs`）**：`write_u32_leb`、`write_i32_leb`、および `write_i64_leb`（[src/wasm.rs](../../src/wasm.rs#L1330-L1366)）は反復ごとに 7 ビットずつ右シフトするため最大 10 バイトで停止する。`build_ssa_func_body`（[src/wasm.rs](../../src/wasm.rs#L5126-L5328)）は `emit_structured_control_flow`（[src/wasm.rs](../../src/wasm.rs#L5331-L5340)）または `br_table` による `0..func.blocks.len()` の有限ループを出力する。
 - **ネイティブレジスタ割付と並列コピー解決（`src/native/mod.rs`）**：`allocate_linear_scan_excluding`（[src/native/mod.rs](../../src/native/mod.rs#L225-L290)）は `nb * num_vregs` ビットの `live_in` と `live_out` を単調拡大する。`resolve_parallel_copies`（[src/native/mod.rs](../../src/native/mod.rs#L528-L555)）は非循環移動の `swap_remove` と循環解消ループ（[src/native/mod.rs](../../src/native/mod.rs#L541-L549)）の双方で `reg_moves` の要素数を毎ステップ真に減らす。なお、`DATA_OFF_FUEL`、`DATA_OFF_DEPTH`、`DATA_OFF_HEAP_LIMIT`（[src/native/mod.rs](../../src/native/mod.rs#L768-L771)）および `NATIVE_ERR_*` 定数（[src/native/mod.rs](../../src/native/mod.rs#L787-L790)）は生成バイナリの実行時制限であり、コンパイラの停止条件ではない。
-- **AArch64 および x86_64 エミッタ（`src/native/aarch64.rs`, `src/native/x86_64.rs`）**：`emit_aarch64_program_with_options`（[src/native/aarch64.rs](../../src/native/aarch64.rs#L679)）と `emit_ssa_func`（[src/native/aarch64.rs](../../src/native/aarch64.rs#L4143)）、および `emit_x86_64_program_with_options`（[src/native/x86_64.rs](../../src/native/x86_64.rs#L692)）と `emit_ssa_func`（[src/native/x86_64.rs](../../src/native/x86_64.rs#L3940)）は関数、ブロック、命令の 1 パス走査であり、`ArmAsm::resolve_fixups`（[src/native/aarch64.rs](../../src/native/aarch64.rs#L91-L121)）と `X64Asm::resolve_fixups`（[src/native/x86_64.rs](../../src/native/x86_64.rs#L87-L97)）も `fixups` ベクタの単一走査である。
+- **AArch64 および x86_64 エミッタ（`src/native/aarch64.rs`, `src/native/x86_64.rs`）**：`emit_aarch64_program_with_options`（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs#L679)）と `emit_ssa_func`（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs#L4143)）、および `emit_x86_64_program_with_options`（[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs#L692)）と `emit_ssa_func`（[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs#L3940)）は関数、ブロック、命令の 1 パス走査であり、`ArmAsm::resolve_fixups`（[src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs#L91-L121)）と `X64Asm::resolve_fixups`（[src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs#L87-L97)）も `fixups` ベクタの単一走査である。
 
 ## 実装すること
 
@@ -141,9 +141,9 @@ Rust コンパイラ全体の形式的抽出はコストが過大である一方
 - [src/lib.rs](../../src/lib.rs#L820-L1102)
 - [src/mcore.rs](../../src/mcore.rs#L11-L17)
 - [src/mssa.rs](../../src/mssa.rs#L491-L632)
-- [src/mssa/cfg.rs](../../src/mssa/cfg.rs#L15-L219)
-- [src/mssa/dce.rs](../../src/mssa/dce.rs#L21-L74)
+- [src/mssa/cfg.rs](../../crates/mimoid-ir/src/mssa/cfg.rs#L15-L219)
+- [src/mssa/dce.rs](../../crates/mimoid-ir/src/mssa/dce.rs#L21-L74)
 - [src/wasm.rs](../../src/wasm.rs#L1330-L1366)
 - [src/native/mod.rs](../../src/native/mod.rs#L225-L555)
-- [src/native/aarch64.rs](../../src/native/aarch64.rs#L91-L121)
-- [src/native/x86_64.rs](../../src/native/x86_64.rs#L87-L97)
+- [src/native/aarch64.rs](../../crates/mimoid-native/src/aarch64.rs#L91-L121)
+- [src/native/x86_64.rs](../../crates/mimoid-native/src/x86_64.rs#L87-L97)
