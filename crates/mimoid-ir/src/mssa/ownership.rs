@@ -20,13 +20,22 @@ pub fn analyze_ownership_and_borrowing(
         .map(|f| f.name.clone())
         .collect();
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
+    let mut thunk_abi_targets: BTreeSet<String> = BTreeSet::new();
     for func in &program.funcs {
         for b in &func.blocks {
             for inst in &b.insts {
-                if let SsaInst::MakeClosure { func: target, .. }
-                | SsaInst::MakeBounceClosure { func: target, .. } = inst
-                {
-                    indirect_targets.insert(target.clone());
+                match inst {
+                    SsaInst::MakeClosure { func: target, .. }
+                    | SsaInst::MakeBounceClosure { func: target, .. } => {
+                        indirect_targets.insert(target.clone());
+                    }
+                    SsaInst::AllocThunk { func: target, .. }
+                    | SsaInst::ThunkYield {
+                        cont_func: target, ..
+                    } => {
+                        thunk_abi_targets.insert(target.clone());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -56,6 +65,9 @@ pub fn analyze_ownership_and_borrowing(
     for func in &mut program.funcs {
         if indirect_targets.contains(&func.name) {
             func.borrowed_params = (0..func.params.len()).collect();
+        } else if thunk_abi_targets.contains(&func.name) {
+            // `__mimoid_force` borrows `cur` (param 0) and passes `forced_child` (param 1) owned (root ADR 0160).
+            func.borrowed_params = BTreeSet::from([0]);
         } else if func.is_pub && func.name != "main" {
             func.borrowed_params = func
                 .params
@@ -113,7 +125,7 @@ pub fn analyze_ownership_and_borrowing(
             let is_ind = indirect_targets.contains(&func.name);
             let is_pub_entry = pub_fns.contains(&func.name);
 
-            if !is_ind && !is_pub_entry {
+            if !is_ind && !is_pub_entry && !thunk_abi_targets.contains(&func.name) {
                 for &pi in &func.borrowed_params {
                     let Some(&param_vreg) = func.params.get(pi) else {
                         continue;

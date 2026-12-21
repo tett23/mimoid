@@ -1,4 +1,5 @@
 use super::*;
+use crate::wasm_embed::GL_HEAP_PTR;
 
 pub(super) fn build_rt_alloc(freelist_base: i32, gl_heap_in_use: Option<u32>) -> Vec<u8> {
     build_rt_alloc_impl(false, freelist_base, gl_heap_in_use)
@@ -1177,6 +1178,7 @@ pub(super) fn build_rt_force(
     rt: RtFns,
     force_fn_idx: u32,
     ty_thunk: u32,
+    ty_thunk_cont: u32,
     has_thunk_table: bool,
     thunk_id_table_idx: Option<u32>,
     metering_active: bool,
@@ -1184,8 +1186,22 @@ pub(super) fn build_rt_force(
     exc_active_gl: Option<u32>,
     mt_meta_base: Option<i32>,
     gl_tid: Option<u32>,
+    cont_globals: Option<ThunkContGlobals>,
 ) -> Vec<u8> {
     if mt_meta_base.is_none() {
+        if let Some(cg) = cont_globals {
+            return build_rt_force_iter_cont(
+                rt,
+                ty_thunk,
+                ty_thunk_cont,
+                has_thunk_table,
+                thunk_id_table_idx,
+                metering_active,
+                trap_on_error,
+                exc_active_gl,
+                cg,
+            );
+        }
         return build_rt_force_iter(
             rt,
             ty_thunk,
@@ -2305,6 +2321,993 @@ fn build_rt_force_iter(
         b.push(0x0B); // end $err_done
     }
 
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0B);
+    b
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_rt_force_iter_cont(
+    rt: RtFns,
+    ty_thunk: u32,
+    ty_thunk_cont: u32,
+    has_thunk_table: bool,
+    thunk_id_table_idx: Option<u32>,
+    metering_active: bool,
+    trap_on_error: bool,
+    exc_active_gl: Option<u32>,
+    cg: ThunkContGlobals,
+) -> Vec<u8> {
+    // Explicit chunked ForceContFrame stack state machine (root ADR 0160).
+    // ForceContChunk (4096 B): +0 prev_chunk (u64), +8 capacity (u64 = 168), +16 frames[0..168]
+    // ForceContFrame (24 B):   +0 thunk_ptr (u64), +8 cont_fn (u64), +16 saved_pending_head (u64)
+    const CHUNK_BYTES: i32 = 4096;
+    const CHUNK_CAP: i32 = 168;
+    const FRAME_BYTES: i32 = 24;
+
+    const PHASE_FORCE: i32 = 0;
+    const PHASE_RESUME_CONT: i32 = 1;
+    const PHASE_AFTER_THUNK_RETURNED: i32 = 2;
+    const PHASE_UNWIND_CACHE: i32 = 3;
+    const PHASE_AFTER_CUR_EVALUATED: i32 = 4;
+    const PHASE_DISPATCH_AFTER_VALUE: i32 = 5;
+    const PHASE_ERR_UNWIND: i32 = 6;
+
+    // param 0: val (i64) -> i64
+    // i32 locals: 1 ptr, 2 tmp, 3 meta, 7 base_cont_len, 8 phase, 10 chunk, 11 frame_off, 12 tmp2
+    // i64 locals: 4 tmp_i64, 5 res, 6 pending_head, 9 cur_i64
+    let mut b = Vec::new();
+    // 1..3 (3 x i32), 4..6 (3 x i64), 7..8 (2 x i32), 9 (1 x i64), 10..12 (3 x i32)
+    write_u32_leb(&mut b, 5);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I64);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+
+    let emit_push_frame =
+        |b: &mut Vec<u8>, thunk_ptr_local: u32, cont_fn_local: u32, saved_pending_local: u32| {
+            // tmp2 = cont_len; idx (local 2) = tmp2 % CHUNK_CAP
+            b.push(0x23);
+            write_u32_leb(b, cg.cont_len);
+            b.push(0x22);
+            write_u32_leb(b, 12);
+            b.push(0x41);
+            write_i32_leb(b, CHUNK_CAP);
+            b.push(0x70); // i32.rem_u
+            b.push(0x22);
+            write_u32_leb(b, 2);
+
+            // if idx == 0: pop free chunk or bump allocate CHUNK_BYTES from GL_HEAP_PTR
+            b.push(0x45);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x23);
+            write_u32_leb(b, cg.cont_free);
+            b.push(0x22);
+            write_u32_leb(b, 10);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(b, 10);
+            b.push(0x29);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 0);
+            b.push(0xA7);
+            b.push(0x24);
+            write_u32_leb(b, cg.cont_free);
+            b.push(0x05);
+            // chunk = (GL_HEAP_PTR + 7) & -8
+            b.push(0x23);
+            write_u32_leb(b, GL_HEAP_PTR);
+            b.push(0x41);
+            write_i32_leb(b, 7);
+            b.push(0x6A);
+            b.push(0x41);
+            write_i32_leb(b, -8);
+            b.push(0x71);
+            b.push(0x22);
+            write_u32_leb(b, 10);
+            // new_end (local 11) = chunk + CHUNK_BYTES
+            b.push(0x41);
+            write_i32_leb(b, CHUNK_BYTES);
+            b.push(0x6A);
+            b.push(0x22);
+            write_u32_leb(b, 11);
+            // needed_pages = (new_end + 65535) >> 16; cur_pages (local 12) = memory.size
+            b.push(0x41);
+            write_i32_leb(b, 65535);
+            b.push(0x6A);
+            b.push(0x41);
+            write_i32_leb(b, 16);
+            b.push(0x76);
+            b.push(0x3F);
+            b.push(0x00);
+            b.push(0x22);
+            write_u32_leb(b, 12);
+            b.push(0x4B); // i32.gt_u
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(b, 11);
+            b.push(0x41);
+            write_i32_leb(b, 65535);
+            b.push(0x6A);
+            b.push(0x41);
+            write_i32_leb(b, 16);
+            b.push(0x76);
+            b.push(0x20);
+            write_u32_leb(b, 12);
+            b.push(0x6B);
+            b.push(0x40);
+            b.push(0x00); // memory.grow
+            b.push(0x41);
+            write_i32_leb(b, -1);
+            b.push(0x46);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x00); // unreachable (OOM)
+            b.push(0x0B);
+            b.push(0x0B);
+            b.push(0x20);
+            write_u32_leb(b, 11);
+            b.push(0x24);
+            write_u32_leb(b, GL_HEAP_PTR);
+            b.push(0x0B);
+
+            // [chunk + 0] = extend_u(cont_head); [chunk + 8] = CHUNK_CAP; cont_head = chunk
+            b.push(0x20);
+            write_u32_leb(b, 10);
+            b.push(0x23);
+            write_u32_leb(b, cg.cont_head);
+            b.push(0xAD);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 0);
+            b.push(0x20);
+            write_u32_leb(b, 10);
+            b.push(0x42);
+            write_i64_leb(b, i64::from(CHUNK_CAP));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 8);
+            b.push(0x20);
+            write_u32_leb(b, 10);
+            b.push(0x24);
+            write_u32_leb(b, cg.cont_head);
+            b.push(0x0B);
+
+            // frame_off (local 11) = cont_head + 16 + idx * 24
+            b.push(0x23);
+            write_u32_leb(b, cg.cont_head);
+            b.push(0x41);
+            write_i32_leb(b, 16);
+            b.push(0x6A);
+            b.push(0x20);
+            write_u32_leb(b, 2);
+            b.push(0x41);
+            write_i32_leb(b, FRAME_BYTES);
+            b.push(0x6C);
+            b.push(0x6A);
+            b.push(0x22);
+            write_u32_leb(b, 11);
+
+            // [frame_off + 0] = extend_u(thunk_ptr)
+            b.push(0x20);
+            write_u32_leb(b, thunk_ptr_local);
+            b.push(0xAD);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 0);
+            // [frame_off + 8] = cont_fn
+            b.push(0x20);
+            write_u32_leb(b, 11);
+            b.push(0x20);
+            write_u32_leb(b, cont_fn_local);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 8);
+            // [frame_off + 16] = saved_pending_head
+            b.push(0x20);
+            write_u32_leb(b, 11);
+            b.push(0x20);
+            write_u32_leb(b, saved_pending_local);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+
+            // cont_len += 1
+            b.push(0x23);
+            write_u32_leb(b, cg.cont_len);
+            b.push(0x41);
+            write_i32_leb(b, 1);
+            b.push(0x6A);
+            b.push(0x24);
+            write_u32_leb(b, cg.cont_len);
+        };
+
+    let emit_pop_frame = |b: &mut Vec<u8>| {
+        // tmp2 = cont_len - 1; cont_len = tmp2
+        b.push(0x23);
+        write_u32_leb(b, cg.cont_len);
+        b.push(0x41);
+        write_i32_leb(b, 1);
+        b.push(0x6B);
+        b.push(0x22);
+        write_u32_leb(b, 12);
+        b.push(0x24);
+        write_u32_leb(b, cg.cont_len);
+        // idx (local 2) = tmp2 % CHUNK_CAP
+        b.push(0x20);
+        write_u32_leb(b, 12);
+        b.push(0x41);
+        write_i32_leb(b, CHUNK_CAP);
+        b.push(0x70);
+        b.push(0x21);
+        write_u32_leb(b, 2);
+        // chunk = cont_head
+        b.push(0x23);
+        write_u32_leb(b, cg.cont_head);
+        b.push(0x22);
+        write_u32_leb(b, 10);
+        // frame_off = chunk + 16 + idx * 24
+        b.push(0x41);
+        write_i32_leb(b, 16);
+        b.push(0x6A);
+        b.push(0x20);
+        write_u32_leb(b, 2);
+        b.push(0x41);
+        write_i32_leb(b, FRAME_BYTES);
+        b.push(0x6C);
+        b.push(0x6A);
+        b.push(0x22);
+        write_u32_leb(b, 11);
+        // ptr = i32.wrap([frame_off + 0])
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 0);
+        b.push(0xA7);
+        b.push(0x21);
+        write_u32_leb(b, 1);
+        // tmp_i64 = [frame_off + 8]
+        b.push(0x20);
+        write_u32_leb(b, 11);
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 8);
+        b.push(0x21);
+        write_u32_leb(b, 4);
+        // pending_head = [frame_off + 16]
+        b.push(0x20);
+        write_u32_leb(b, 11);
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 16);
+        b.push(0x21);
+        write_u32_leb(b, 6);
+        // if idx == 0: unlink chunk into cont_free
+        b.push(0x20);
+        write_u32_leb(b, 2);
+        b.push(0x45);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x20);
+        write_u32_leb(b, 10);
+        b.push(0x29);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 0);
+        b.push(0xA7);
+        b.push(0x24);
+        write_u32_leb(b, cg.cont_head);
+        b.push(0x20);
+        write_u32_leb(b, 10);
+        b.push(0x23);
+        write_u32_leb(b, cg.cont_free);
+        b.push(0xAD);
+        b.push(0x37);
+        write_u32_leb(b, 3);
+        write_u32_leb(b, 0);
+        b.push(0x20);
+        write_u32_leb(b, 10);
+        b.push(0x24);
+        write_u32_leb(b, cg.cont_free);
+        b.push(0x0B);
+    };
+
+    let emit_unwind_pending = |b: &mut Vec<u8>| {
+        if let Some(thunk_id_idx) = thunk_id_table_idx {
+            b.push(0x02);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x03);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(b, 6);
+            b.push(0x50);
+            b.push(0x0D);
+            write_u32_leb(b, 1);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0xAD);
+            b.push(0x21);
+            write_u32_leb(b, 4);
+            b.push(0x20);
+            write_u32_leb(b, 6);
+            b.push(0xA7);
+            b.push(0x22);
+            write_u32_leb(b, 1);
+            b.push(0x29);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 24);
+            b.push(0x21);
+            write_u32_leb(b, 6);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x20);
+            write_u32_leb(b, 4);
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 24);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x42);
+            write_i64_leb(b, i64::from(thunk_id_idx));
+            b.push(0x37);
+            write_u32_leb(b, 3);
+            write_u32_leb(b, 16);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x41);
+            write_i32_leb(b, 0x8000_0001_u32 as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 12);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x41);
+            write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x0C);
+            write_u32_leb(b, 0);
+            b.push(0x0B);
+            b.push(0x0B);
+        }
+    };
+
+    let emit_check_exc_and_yield = |b: &mut Vec<u8>, depth_to_sm: u32| {
+        if let Some(ea) = exc_active_gl {
+            b.push(0x23);
+            write_u32_leb(b, ea);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x41);
+            write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x41);
+            write_i32_leb(b, PHASE_ERR_UNWIND);
+            b.push(0x21);
+            write_u32_leb(b, 8);
+            b.push(0x0C);
+            write_u32_leb(b, depth_to_sm + 1);
+            b.push(0x0B);
+        }
+        if metering_active && !trap_on_error {
+            b.push(0x23);
+            write_u32_leb(b, GL_ERROR);
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x20);
+            write_u32_leb(b, 1);
+            b.push(0x41);
+            write_i32_leb(b, THUNK_STATE_UNFORCED as i32);
+            b.push(0x36);
+            write_u32_leb(b, 2);
+            write_u32_leb(b, 8);
+            b.push(0x41);
+            write_i32_leb(b, PHASE_ERR_UNWIND);
+            b.push(0x21);
+            write_u32_leb(b, 8);
+            b.push(0x0C);
+            write_u32_leb(b, depth_to_sm + 1);
+            b.push(0x0B);
+        }
+        b.push(0x23);
+        write_u32_leb(b, cg.yield_cont);
+        b.push(0x50);
+        b.push(0x45);
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        b.push(0x23);
+        write_u32_leb(b, cg.yield_child);
+        b.push(0x21);
+        write_u32_leb(b, 9);
+        b.push(0x23);
+        write_u32_leb(b, cg.yield_cont);
+        b.push(0x42);
+        write_i64_leb(b, 1);
+        b.push(0x7D);
+        b.push(0x21);
+        write_u32_leb(b, 4);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        b.push(0x24);
+        write_u32_leb(b, cg.yield_child);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        b.push(0x24);
+        write_u32_leb(b, cg.yield_cont);
+        emit_push_frame(b, 1, 4, 6);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        b.push(0x21);
+        write_u32_leb(b, 6);
+        b.push(0x41);
+        write_i32_leb(b, PHASE_FORCE);
+        b.push(0x21);
+        write_u32_leb(b, 8);
+        b.push(0x0C);
+        write_u32_leb(b, depth_to_sm + 1);
+        b.push(0x0B);
+    };
+
+    b.push(0x23);
+    write_u32_leb(&mut b, cg.cont_len);
+    b.push(0x21);
+    write_u32_leb(&mut b, 7);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 9);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_FORCE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+
+    // loop $sm
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+
+    // PHASE_FORCE (0)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_FORCE);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x5A); // i64.ge_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_DISPATCH_AFTER_VALUE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x49); // i32.lt_u
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71);
+    b.push(0x45);
+    b.push(0x45);
+    b.push(0x72);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_DISPATCH_AFTER_VALUE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_THUNK as i32);
+    b.push(0x47);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x20);
+    write_u32_leb(&mut b, 9);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_DISPATCH_AFTER_VALUE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_CUR_EVALUATED);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        b.push(0x41);
+        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
+        b.push(0x24);
+        write_u32_leb(&mut b, GL_ERROR);
+    }
+    if trap_on_error {
+        b.push(0x00);
+    } else {
+        b.push(0x41);
+        write_i32_leb(&mut b, PHASE_ERR_UNWIND);
+        b.push(0x21);
+        write_u32_leb(&mut b, 8);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 2);
+    }
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x21);
+    write_u32_leb(&mut b, 4);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_BLACKHOLE as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    if has_thunk_table {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD);
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0xA7);
+        b.push(0x11);
+        write_u32_leb(&mut b, ty_thunk);
+        write_u32_leb(&mut b, 0);
+    } else {
+        b.push(0x00);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+    }
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    emit_check_exc_and_yield(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_THUNK_RETURNED);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B); // end PHASE_FORCE
+
+    // PHASE_RESUME_CONT (1)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_RESUME_CONT);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    emit_pop_frame(&mut b);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    if has_thunk_table {
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0xAD);
+        b.push(0x20);
+        write_u32_leb(&mut b, 5);
+        b.push(0x20);
+        write_u32_leb(&mut b, 4);
+        b.push(0xA7);
+        b.push(0x11);
+        write_u32_leb(&mut b, ty_thunk_cont);
+        write_u32_leb(&mut b, 0);
+    } else {
+        b.push(0x00);
+        b.push(0x42);
+        write_i64_leb(&mut b, 0);
+    }
+    b.push(0x21);
+    write_u32_leb(&mut b, 5);
+    emit_check_exc_and_yield(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_THUNK_RETURNED);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B); // end PHASE_RESUME_CONT
+
+    // PHASE_AFTER_THUNK_RETURNED (2)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_THUNK_RETURNED);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x7FFF_FFFF);
+    b.push(0x71);
+    b.push(0x4F);
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 3);
+    b.push(0x74);
+    b.push(0x6A);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x6A);
+    b.push(0x21);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0x1_0000_0000);
+    b.push(0x54); // i64.lt_u
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, DATA_BASE);
+    b.push(0x4F);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x41);
+    write_i32_leb(&mut b, 7);
+    b.push(0x71);
+    b.push(0x45);
+    b.push(0x71);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 4);
+    b.push(0x41);
+    write_i32_leb(&mut b, TAG_THUNK as i32);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x21);
+    write_u32_leb(&mut b, 9);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_FORCE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_UNWIND_CACHE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B); // end PHASE_AFTER_THUNK_RETURNED
+
+    // PHASE_UNWIND_CACHE (3)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_UNWIND_CACHE);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x37);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_EVALUATED as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_CUR_EVALUATED);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B); // end PHASE_UNWIND_CACHE
+
+    // PHASE_AFTER_CUR_EVALUATED (4)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_AFTER_CUR_EVALUATED);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 3);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x50);
+    b.push(0x45);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0xAD);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0xA7);
+    b.push(0x22);
+    write_u32_leb(&mut b, 1);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 24);
+    b.push(0x21);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x21);
+    write_u32_leb(&mut b, 3);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_UNWIND_CACHE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_DISPATCH_AFTER_VALUE);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 1);
+    b.push(0x0B); // end PHASE_AFTER_CUR_EVALUATED
+
+    // PHASE_DISPATCH_AFTER_VALUE (5)
+    b.push(0x20);
+    write_u32_leb(&mut b, 8);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_DISPATCH_AFTER_VALUE);
+    b.push(0x46);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x23);
+    write_u32_leb(&mut b, cg.cont_len);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x4B);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x41);
+    write_i32_leb(&mut b, PHASE_RESUME_CONT);
+    b.push(0x21);
+    write_u32_leb(&mut b, 8);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 2);
+    b.push(0x0B);
+    b.push(0x20);
+    write_u32_leb(&mut b, 5);
+    b.push(0x0F);
+    b.push(0x0B); // end PHASE_DISPATCH_AFTER_VALUE
+
+    // PHASE_ERR_UNWIND (6)
+    emit_unwind_pending(&mut b);
+    b.push(0x02);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x23);
+    write_u32_leb(&mut b, cg.cont_len);
+    b.push(0x20);
+    write_u32_leb(&mut b, 7);
+    b.push(0x4D); // cont_len <=u base_cont_len
+    b.push(0x0D);
+    write_u32_leb(&mut b, 1);
+    emit_pop_frame(&mut b);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x41);
+    write_i32_leb(&mut b, THUNK_STATE_UNFORCED as i32);
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 8);
+    emit_unwind_pending(&mut b);
+    b.push(0x0C);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
+    b.push(0x0B);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(0x0F);
+
+    b.push(0x0B); // end loop $sm
     b.push(0x42);
     write_i64_leb(&mut b, 0);
     b.push(0x0B);

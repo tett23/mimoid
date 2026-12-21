@@ -220,6 +220,16 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
     },
+    /// Yields a child thunk and continuation function from a split thunk (root ADR 0160).
+    /// On `!is_mt`, records yield state for `__mimoid_force` and sets `dst` to a tagged `0`.
+    /// On `is_mt`, forces `child` and sets `dst` to `cont_func(thunk_self, forced_child)`
+    /// (a tagged `0` when forcing raised an error).
+    ThunkYield {
+        dst: VReg,
+        thunk_self: VReg,
+        child: VReg,
+        cont_func: String,
+    },
     ExcThrow {
         val: VReg,
     },

@@ -154,6 +154,12 @@ pub(crate) fn inst_defs_uses(
             (Some(*dst), Vec::new(), captures.clone(), true)
         }
         SsaInst::Force { dst, src } => (Some(*dst), vec![*src], Vec::new(), true),
+        SsaInst::ThunkYield {
+            dst,
+            thunk_self,
+            child,
+            ..
+        } => (Some(*dst), vec![*thunk_self, *child], Vec::new(), true),
         SsaInst::StoreField { obj, val, .. } => (None, vec![*obj, *val], Vec::new(), false),
         SsaInst::MakeImmortal { obj } => (None, vec![*obj], Vec::new(), false),
         SsaInst::DropReuse { dst_token, src, .. } => {
@@ -967,7 +973,11 @@ pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
 pub(crate) const DATA_OFF_ARENA_HEAD: usize = 120; // intrusive singly-linked list of 16 MiB bump arenas
 pub(crate) const DATA_OFF_FREELIST_BINS: usize = 128; // u64 x 8 bins: [16, 24, 32, 48, 64, 96, 128, 256]
 pub(crate) const DATA_OFF_HEAP_LOCK: usize = 192; // u32 spinlock for is_mt freelist/arena sync
-pub(crate) const NATIVE_DATA_SIZE: usize = 200;
+pub(crate) const DATA_OFF_FORCE_YIELD_CHILD: usize = 200; // !is_mt ThunkYield child thunk/value (root ADR 0160)
+pub(crate) const DATA_OFF_FORCE_YIELD_CONT: usize = 208; // !is_mt ThunkYield cont_fn ptr (0 = none)
+pub(crate) const DATA_OFF_FORCE_CONT_HEAD: usize = 216; // !is_mt ForceContChunk list head (0 = none)
+pub(crate) const DATA_OFF_FORCE_CONT_LEN: usize = 224; // !is_mt live ForceContFrame count
+pub(crate) const NATIVE_DATA_SIZE: usize = 232;
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 pub(crate) const NATIVE_ALLOC_COOKIE_MMAP: u64 = 0x4D49_4D4F_4D4D_4150; // "MIMOMMAP"
 pub(crate) const NATIVE_FREELIST_BIN_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
