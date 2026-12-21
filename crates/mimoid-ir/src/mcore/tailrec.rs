@@ -413,11 +413,21 @@ pub(super) fn find_non_tail_recursive_targets(program: &mut CoreProgram) -> BTre
         .iter()
         .map(|f| program.syms.intern(&f.name))
         .collect();
+    // A reference to a CAF reads its global cell instead of calling it, so it is not a
+    // recursive edge and must keep its callee name (ADR 0162).
+    let caf_syms: BTreeSet<SymId> = program
+        .cafs
+        .iter()
+        .filter_map(|c| program.syms.get(&c.func))
+        .collect();
     let mut adj = vec![Vec::<usize>::new(); n];
     for (i, f) in program.funcs.iter().enumerate() {
         let mut callees = BTreeSet::new();
         collect_referenced_funcs(&f.body, &mut callees);
         for c in callees {
+            if caf_syms.contains(&c) {
+                continue;
+            }
             if let Some(&j) = program.func_by_sym.get(c) {
                 adj[i].push(j);
             }
@@ -578,13 +588,12 @@ pub(super) fn contains_eager_call_in_set(expr: &CoreExpr, targets: &BTreeSet<Sym
             body,
             ..
         } => {
-            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, targets))
+            (!cycle_mode.is_blackhole() && contains_eager_call_in_set(value, targets))
                 || contains_eager_call_in_set(body, targets)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings.iter().any(|b| {
-                b.cycle_mode != CycleMode::Blackhole
-                    && contains_eager_call_in_set(&b.value, targets)
+                !b.cycle_mode.is_blackhole() && contains_eager_call_in_set(&b.value, targets)
             }) || contains_eager_call_in_set(body, targets)
         }
         CoreExpr::Join { body, cont, .. } => {
@@ -675,13 +684,12 @@ pub(super) fn has_non_tail_recursive_call(
             body,
             ..
         } => {
-            (*cycle_mode != CycleMode::Blackhole && contains_eager_call_in_set(value, scc_names))
+            (!cycle_mode.is_blackhole() && contains_eager_call_in_set(value, scc_names))
                 || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
         }
         CoreExpr::LetRec { bindings, body } => {
             bindings.iter().any(|b| {
-                b.cycle_mode != CycleMode::Blackhole
-                    && contains_eager_call_in_set(&b.value, scc_names)
+                !b.cycle_mode.is_blackhole() && contains_eager_call_in_set(&b.value, scc_names)
             }) || has_non_tail_recursive_call(body, scc_names, in_tail_pos)
         }
         CoreExpr::Assume { body, .. } => has_non_tail_recursive_call(body, scc_names, in_tail_pos),
@@ -937,13 +945,14 @@ pub(super) fn contains_non_tail_closure(expr: &CoreExpr) -> bool {
             body,
             ..
         } => {
-            (*cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(value))
+            (!cycle_mode.is_blackhole() && contains_non_tail_closure(value))
                 || contains_non_tail_closure(body)
         }
         CoreExpr::LetRec { bindings, body } => {
-            bindings.iter().any(|b| {
-                b.cycle_mode != CycleMode::Blackhole && contains_non_tail_closure(&b.value)
-            }) || contains_non_tail_closure(body)
+            bindings
+                .iter()
+                .any(|b| !b.cycle_mode.is_blackhole() && contains_non_tail_closure(&b.value))
+                || contains_non_tail_closure(body)
         }
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
@@ -1070,7 +1079,7 @@ pub(super) fn cps_transform_expr(
             value,
             body,
         } => {
-            if cycle_mode == CycleMode::Blackhole || !expr_needs_cps(&value, cps_targets) {
+            if cycle_mode.is_blackhole() || !expr_needs_cps(&value, cps_targets) {
                 CoreExpr::LetThunk {
                     name,
                     cycle_mode,

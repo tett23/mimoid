@@ -455,6 +455,8 @@ fn tail_and_thunk_module() -> FrontendCoreModule {
     );
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0101-test".to_owned()),
         ctors: vec![FrontendCtor {
@@ -626,6 +628,8 @@ int main(void) {
 
 fn non_tail_only_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0101-limit".to_owned()),
         ctors: Vec::new(),
@@ -725,6 +729,9 @@ fn make_sequential_local_alloc_program(count: usize) -> SsaProgram {
     }
 
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "seq_local".to_owned(),
             is_pub: true,

@@ -236,6 +236,7 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::ConstInt { .. } => "ConstInt",
         SsaInst::ConstBool { .. } => "ConstBool",
         SsaInst::ConstStr { .. } => "ConstStr",
+        SsaInst::CafRef { .. } => "CafRef",
         SsaInst::HostOpaqueLit { .. } => "HostOpaqueLit",
         SsaInst::BigIntLit { .. } => "BigIntLit",
         SsaInst::ConstFloat { .. } => "ConstFloat",

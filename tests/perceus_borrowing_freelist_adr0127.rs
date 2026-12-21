@@ -415,6 +415,8 @@ fn adr0127_i2_freelist_minimal_zero_no_stale_ptr() {
         return;
     };
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         builtins: vec![],
         source_lang: None,
@@ -565,6 +567,8 @@ fn adr0127_i3_repeated_parse_bounded_rss() {
         return;
     };
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         builtins: vec![],
         source_lang: None,
@@ -751,6 +755,8 @@ fn adr0127_i4_mt_closure_rc_safety() {
         return;
     };
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         builtins: vec![],
         source_lang: None,

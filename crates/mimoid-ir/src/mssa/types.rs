@@ -53,6 +53,7 @@ pub(super) fn infer_local_vreg_scalar_map(
                 | SsaInst::MakeClosure { dst, .. }
                 | SsaInst::MakeBounceClosure { dst, .. }
                 | SsaInst::AllocThunk { dst, .. }
+                | SsaInst::CafRef { dst, .. }
                 | SsaInst::ConstStr { dst, .. } => Some((*dst, ValType::HeapPtr)),
                 SsaInst::Copy { dst, src } => {
                     Some((*dst, types.get(*src).copied().unwrap_or(ValType::Unknown)))
@@ -519,6 +520,9 @@ pub(super) fn analyze_closed_ctor_fields_for_subset(
         ctors: BTreeMap::new(),
         host_effects: program.host_effects.clone(),
         reachable_ctors: None,
+        origins: Vec::new(),
+        thunk_origins: BTreeMap::new(),
+        cafs: Vec::new(),
     };
     analyze_closed_ctor_fields_with_seeds(&sub_prog, alloc_ctor_fields)
 }
@@ -558,6 +562,7 @@ pub(super) fn analyze_closed_ctor_fields_per_fn_with_seeds(
                     | SsaInst::MakeBounceClosure { func: c, .. }
                     | SsaInst::AllocThunk { func: c, .. }
                     | SsaInst::ThunkYield { cont_func: c, .. } => add_edge(c),
+                    SsaInst::CafRef { caf, .. } => add_edge(&super::caf_entry_name(caf)),
                     _ => {}
                 }
             }
@@ -743,6 +748,13 @@ pub(super) fn infer_vreg_types_impl(
                     }
                     SsaInst::AllocThunk { func, .. } => {
                         if let Some(id) = fn_syms.get(func) {
+                            closure_captured.insert(id.as_usize());
+                            thunk_target_fns.insert(id.as_usize());
+                        }
+                    }
+                    // A CAF cell calls its entry like a thunk; keep the entry's boxed ABI (ADR 0162).
+                    SsaInst::CafRef { caf, .. } => {
+                        if let Some(id) = fn_syms.get(&super::caf_entry_name(caf)) {
                             closure_captured.insert(id.as_usize());
                             thunk_target_fns.insert(id.as_usize());
                         }
@@ -1065,7 +1077,11 @@ pub(super) fn infer_vreg_types_impl(
 
     for (fi, func) in program.funcs.iter_mut().enumerate() {
         let inferred_ret = func_ret_types[func_ids[fi]];
-        if func.ret_type == ValType::Unknown && inferred_ret != ValType::Unknown {
+        // CAF entries are called through the thunk ABI and return uniform values (ADR 0162).
+        if func.ret_type == ValType::Unknown
+            && inferred_ret != ValType::Unknown
+            && !func.name.starts_with(super::CAF_ENTRY_PREFIX)
+        {
             func.ret_type = inferred_ret;
         }
     }
@@ -1356,6 +1372,19 @@ pub(super) fn infer_func_vreg_types(
                         changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
                         let orig = fn_syms
                             .get(callee)
+                            .map_or(ValOrigin::Mixed, |id| ValOrigin::One(id.as_usize()));
+                        if let Some(slot) = thunk_origins.get_mut(*dst) {
+                            let next = ValOrigin::join(*slot, orig);
+                            if next != *slot {
+                                *slot = next;
+                                changed = true;
+                            }
+                        }
+                    }
+                    SsaInst::CafRef { dst, caf } => {
+                        changed |= update_vreg_type(&mut types, *dst, Some(ValType::HeapPtr));
+                        let orig = fn_syms
+                            .get(&super::caf_entry_name(caf))
                             .map_or(ValOrigin::Mixed, |id| ValOrigin::One(id.as_usize()));
                         if let Some(slot) = thunk_origins.get_mut(*dst) {
                             let next = ValOrigin::join(*slot, orig);

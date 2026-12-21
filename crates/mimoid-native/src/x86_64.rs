@@ -1,12 +1,12 @@
 use super::{
-    CopyOp, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE,
-    DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
-    DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT, DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL,
-    DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT,
-    DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX, DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED,
-    DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED, NATIVE_ALLOC_COOKIE,
-    NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK,
-    NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
+    CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
+    DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
+    DATA_OFF_FORCE_CONT_LEN, DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT,
+    DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
+    DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX,
+    DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
+    MIMOID_EXIT_RUNTIME_ERROR, NATIVE_ALLOC_COOKIE, NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES,
+    NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
@@ -17,10 +17,10 @@ use super::{
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, ConcurrencyMode, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
-    TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
-    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg,
+    BlockId, CAF_CELL_BYTES, ConcurrencyMode, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT,
+    TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF,
+    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name,
 };
 use mimoid_ir::mssa::{SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock};
 use mimoid_ir::sym::SymTable;
@@ -844,6 +844,15 @@ pub fn emit_x86_64_program_with_options(
         !host_indices.is_empty(),
         !fn_lookup.bounce_adapter_funcs.is_empty(),
     );
+    if has_thunks {
+        // __mimoid_cyclic_report(cell: rdi): records ERR_CYCLIC_THUNK and its origin (ADR 0161).
+        symbols.push(NativeSymbol {
+            name: "__mimoid_cyclic_report".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_cyclic_report_x64(&mut asm, &rodata.cyclic, os, emit_entry, &user_sym);
+    }
 
     let emit_env = X64EmitEnv {
         os,
@@ -992,8 +1001,8 @@ pub fn emit_x86_64_program_with_options(
 
     Ok(NativeObject {
         text: asm.code,
+        data_size: rodata.data_size(),
         rodata: rodata.bytes,
-        data_size: NATIVE_DATA_SIZE + rodata.closure_data_offsets.len() * 32,
         symbols,
         relocs: asm.relocs,
         extern_imports,
@@ -2379,9 +2388,7 @@ fn emit_rt_helpers(
             asm.pause();
             asm.jmp_label(force_loop);
             asm.bind(cyclic_hit);
-            asm.lea_rip(R8, RelocTarget::Data(0));
-            asm.mov_ri64(R9, NATIVE_ERR_CYCLIC_THUNK as i64);
-            asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+            asm.rt_call_sym("__mimoid_cyclic_report", is_win);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.ud2();
             } else {
@@ -2415,7 +2422,7 @@ fn emit_rt_helpers(
                 asm.test_rr(RCX, RCX);
                 asm.jcc_label(Cc::Ne, rollback_mt);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
                 asm.test_rr(RCX, RCX);
@@ -2449,7 +2456,7 @@ fn emit_rt_helpers(
                 asm.test_rr(RCX, RCX);
                 asm.jcc_label(Cc::Ne, rollback_mt);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
                 asm.test_rr(RCX, RCX);
@@ -2728,9 +2735,7 @@ fn emit_rt_helpers(
             asm.bind(check_bh);
             asm.cmp_ri32(RCX, THUNK_STATE_BLACKHOLE as i32);
             asm.jcc_label(Cc::Ne, eval_cur);
-            asm.lea_rip(R8, RelocTarget::Data(0));
-            asm.mov_ri64(R9, NATIVE_ERR_CYCLIC_THUNK as i64);
-            asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+            asm.rt_call_sym("__mimoid_cyclic_report", is_win);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.ud2();
             } else {
@@ -2755,7 +2760,7 @@ fn emit_rt_helpers(
                 asm.test_rr(RCX, RCX);
                 asm.jcc_label(Cc::Ne, unwind_error_cur);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.lea_rip(R8, RelocTarget::Data(0));
                 asm.load_m64(RCX, R8, DATA_OFF_ERR as i32);
                 asm.test_rr(RCX, RCX);
@@ -3261,6 +3266,7 @@ fn emit_rt_helpers(
                 asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, R9);
                 asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, R9);
             }
+            emit_reset_cyclic_state_x64(asm, &rodata.cyclic);
             asm.epilogue();
             asm.rt_ret(is_win);
         } else if has_thunk_yield && !is_mt {
@@ -3302,6 +3308,7 @@ fn emit_rt_helpers(
             asm.store_m64(R8, DATA_OFF_FORCE_YIELD_CONT as i32, R9);
             asm.store_m64(R8, DATA_OFF_FORCE_CONT_HEAD as i32, R9);
             asm.store_m64(R8, DATA_OFF_FORCE_CONT_LEN as i32, R9);
+            emit_reset_cyclic_state_x64(asm, &rodata.cyclic);
             asm.epilogue();
             asm.rt_ret(is_win);
         } else {
@@ -3311,6 +3318,7 @@ fn emit_rt_helpers(
             asm.mov_ri64(R9, 0);
             asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
             asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+            emit_reset_cyclic_state_x64(asm, &rodata.cyclic);
             asm.rt_ret(is_win);
         }
 
@@ -3330,6 +3338,7 @@ fn emit_rt_helpers(
         asm.store_m64(R8, DATA_OFF_HEAP_USED as i32, R9);
         asm.store_m64(R8, DATA_OFF_HEAP_LIMIT as i32, RDX);
         asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+        asm.store_m64(R8, DATA_OFF_ERR_ORIGIN as i32, R9);
         asm.rt_ret(is_win);
 
         push_rt(symbols, "__mimoid_remaining_fuel", asm.pos());
@@ -3342,6 +3351,14 @@ fn emit_rt_helpers(
         asm.rt_enter(is_win);
         asm.lea_rip(R8, RelocTarget::Data(0));
         asm.load_m64(RAX, R8, DATA_OFF_ERR as i32);
+        asm.rt_ret(is_win);
+
+        // __mimoid_last_error_origin() -> origin of the last error, or -1 (ADR 0161).
+        push_rt(symbols, "__mimoid_last_error_origin", asm.pos());
+        asm.rt_enter(is_win);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m64(RAX, R8, DATA_OFF_ERR_ORIGIN as i32);
+        asm.sub_ri32(RAX, 1);
         asm.rt_ret(is_win);
 
         push_rt(symbols, "__mimoid_heap_in_use", asm.pos());
@@ -5057,6 +5074,143 @@ fn emit_exe_entry(
     asm.syscall();
 }
 
+/// Places the address of a CAF cell in `RDX`, materializing its initial thunk header on first
+/// use (ADR 0162). See `emit_caf_cell_ref_arm` for the layout; x86-64 stores are release-ordered.
+fn emit_caf_cell_ref_x64(asm: &mut X64Asm, data_off: usize, entry_sym: &str, is_mt: bool) {
+    let done = asm.new_label();
+    asm.lea_rip(RDX, RelocTarget::Data(data_off));
+    asm.load_m32z_to_64(RCX, RDX, 4);
+    asm.test_rr(RCX, RCX);
+    asm.jcc_label(Cc::Ne, done);
+    if is_mt {
+        let wait = asm.new_label();
+        let init = asm.new_label();
+        asm.mov_ri64(RAX, 0);
+        asm.mov_ri64(RCX, 1);
+        asm.lock_cmpxchg_m32(RDX, 0, RCX);
+        asm.jcc_label(Cc::E, init);
+        asm.bind(wait);
+        asm.pause();
+        asm.load_m32z_to_64(RCX, RDX, 4);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, wait);
+        asm.jmp_label(done);
+        asm.bind(init);
+    }
+    asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
+    asm.store_m32(RDX, 8, RCX);
+    asm.mov_ri64(RCX, 0x8000_0000);
+    asm.store_m32(RDX, 12, RCX);
+    asm.lea_rip(RCX, RelocTarget::Func(entry_sym.to_owned()));
+    asm.store_m64(RDX, 16, RCX);
+    asm.mov_ri64(RCX, 0);
+    asm.store_m64(RDX, 24, RCX);
+    asm.mov_ri64(RCX, i64::from(i32::MAX));
+    asm.store_m32(RDX, 0, RCX);
+    asm.mov_ri64(RCX, i64::from(TAG_THUNK));
+    asm.store_m32(RDX, 4, RCX);
+    asm.bind(done);
+}
+
+/// Emits `__mimoid_cyclic_report(cell: rdi)` (ADR 0161, ADR 0162). See `emit_cyclic_report_arm`.
+fn emit_cyclic_report_x64<F>(
+    asm: &mut X64Asm,
+    tables: &CyclicReportTables,
+    os: NativeOsKind,
+    emit_exe: bool,
+    user_sym: &F,
+) where
+    F: Fn(&str) -> String,
+{
+    let is_win = os.is_windows();
+    asm.rt_enter(is_win);
+    asm.rt_prologue(32, is_win);
+    asm.lea_rip(R8, RelocTarget::Data(0));
+    asm.mov_ri64(R9, NATIVE_ERR_CYCLIC_THUNK as i64);
+    asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+    asm.mov_ri64(R10, 0);
+    let found = asm.new_label();
+    for cell in &tables.caf_cells {
+        let next = asm.new_label();
+        asm.lea_rip(R11, RelocTarget::Data(cell.data_off));
+        asm.cmp_rr(RDI, R11);
+        asm.jcc_label(Cc::Ne, next);
+        asm.mov_ri64(R10, cell.origin.map_or(0, |o| i64::from(o) + 1));
+        asm.jmp_label(found);
+        asm.bind(next);
+    }
+    if !tables.thunk_origins.is_empty() {
+        asm.load_m64(R9, RDI, 16);
+        for (name, origin) in &tables.thunk_origins {
+            let next = asm.new_label();
+            asm.lea_rip(R11, RelocTarget::Func(user_sym(name)));
+            asm.cmp_rr(R9, R11);
+            asm.jcc_label(Cc::Ne, next);
+            asm.mov_ri64(R10, i64::from(*origin) + 1);
+            asm.jmp_label(found);
+            asm.bind(next);
+        }
+    }
+    asm.bind(found);
+    asm.lea_rip(R8, RelocTarget::Data(0));
+    asm.store_m64(R8, DATA_OFF_ERR_ORIGIN as i32, R10);
+    if !emit_exe {
+        asm.epilogue();
+        asm.rt_ret(is_win);
+        return;
+    }
+    let write = asm.new_label();
+    for (idx, &(off, len)) in tables.origin_msgs.iter().enumerate() {
+        let next = asm.new_label();
+        asm.mov_ri64(R9, idx as i64 + 1);
+        asm.cmp_rr(R10, R9);
+        asm.jcc_label(Cc::Ne, next);
+        asm.lea_rip(RSI, RelocTarget::Rodata(off));
+        asm.mov_ri64(RDX, len as i64);
+        asm.jmp_label(write);
+        asm.bind(next);
+    }
+    asm.lea_rip(RSI, RelocTarget::Rodata(tables.default_msg.0));
+    asm.mov_ri64(RDX, tables.default_msg.1 as i64);
+    asm.bind(write);
+    if is_win {
+        asm.store_m64(RBP, -8, RSI);
+        asm.store_m64(RBP, -16, RDX);
+        asm.mov_ri64(RCX, -12); // STD_ERROR_HANDLE
+        asm.call_sym("GetStdHandle");
+        asm.mov_rr(RCX, RAX);
+        asm.load_m64(RDX, RBP, -8);
+        asm.load_m64(R8, RBP, -16);
+        asm.lea_m64(R9, RBP, -24);
+        asm.mov_ri64(RAX, 0);
+        asm.store_m64(RSP, 32, RAX);
+        asm.call_sym("WriteFile");
+        asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
+        asm.call_sym("ExitProcess");
+    } else {
+        asm.mov_ri64(RDI, 2);
+        asm.mov_ri64(RAX, 1); // __NR_write
+        asm.syscall();
+        asm.mov_ri64(RDI, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
+        asm.mov_ri64(RAX, 60); // __NR_exit
+        asm.syscall();
+    }
+}
+
+/// Resets the cyclic-error origin and every CAF cell to zero (ADR 0161, ADR 0162).
+/// Clobbers `R8` and `R9`.
+fn emit_reset_cyclic_state_x64(asm: &mut X64Asm, tables: &CyclicReportTables) {
+    asm.lea_rip(R8, RelocTarget::Data(0));
+    asm.mov_ri64(R9, 0);
+    asm.store_m64(R8, DATA_OFF_ERR_ORIGIN as i32, R9);
+    for cell in &tables.caf_cells {
+        asm.lea_rip(R8, RelocTarget::Data(cell.data_off));
+        for word in 0..CAF_CELL_BYTES / 8 {
+            asm.store_m64(R8, (word * 8) as i32, R9);
+        }
+    }
+}
+
 fn emit_exe_entry_windows(
     asm: &mut X64Asm,
     main_sym: Option<&str>,
@@ -6054,6 +6208,19 @@ where
             let rd = dst_loc_reg(dl, RAX);
             asm.mov_ri64(rd, *bits as i64);
             store_loc(asm, dl, rd, slot_disp);
+        }
+        SsaInst::CafRef { dst, caf } => {
+            let cell = env
+                .rodata
+                .cyclic
+                .caf_cells
+                .iter()
+                .find(|c| &c.func == caf)
+                .ok_or_else(|| LowerError::new(format!("missing CAF cell for '{caf}'")))?;
+            let entry_sym = (env.user_sym)(&caf_entry_name(caf));
+            let is_mt = env.opts.concurrency == ConcurrencyMode::MultiThread;
+            emit_caf_cell_ref_x64(asm, cell.data_off, &entry_sym, is_mt);
+            store_loc(asm, loc_of(*dst), RDX, slot_disp);
         }
         SsaInst::ConstStr { dst, text } => {
             let off = env

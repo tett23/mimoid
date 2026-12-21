@@ -435,6 +435,8 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
 
 fn build_closure_and_trampoline_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("test".to_owned()),
         builtins: vec![],
@@ -688,6 +690,8 @@ int main(void) {
 
 fn build_end_to_end_workload_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("test".to_owned()),
         builtins: vec![],

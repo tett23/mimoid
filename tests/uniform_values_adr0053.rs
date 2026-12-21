@@ -162,6 +162,8 @@ fn adr0053_i1_integers_across_uniform_positions() {
     // Closure capture + CallClosure, TryCatch/Throw, Join/Jump (block join),
     // Unknown If cond, and Closure wrapping a Scalar->Scalar function.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: vec![FrontendCtor {
@@ -438,6 +440,8 @@ fn adr0053_i2_floats_across_uniform_positions() {
     }
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: vec![FrontendCtor {
@@ -559,6 +563,8 @@ fn adr0053_i4_pure_scalar_float_has_no_boxing() {
 #[test]
 fn adr0067_i1_comparisons_between_uniform_and_raw() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: Vec::new(),
@@ -684,6 +690,8 @@ fn adr0067_i1_comparisons_between_uniform_and_raw() {
 #[test]
 fn adr0067_i2_zero_field_ctor_eq_no_oob() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: vec![FrontendCtor {
@@ -773,6 +781,8 @@ fn adr0067_i2_zero_field_ctor_eq_no_oob() {
 #[test]
 fn adr0067_i7_v1_v2_binary_compat() {
     let v1_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -804,6 +814,8 @@ fn adr0067_i7_v1_v2_binary_compat() {
     );
 
     let v2_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),

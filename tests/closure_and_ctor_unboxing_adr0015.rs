@@ -219,6 +219,8 @@ fn fn_private_val(
 
 fn fsharp_maybe_comp_expr_module(main_a: i64, main_b: i64, main_c: i64) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("fsharp-poc".to_owned()),
         ctors: vec![
@@ -379,6 +381,8 @@ fn fsharp_maybe_comp_expr_module(main_a: i64, main_b: i64, main_c: i64) -> Front
 #[test]
 fn adr0015_i1_known_closure_direct_call_and_partial_app() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0015-test".to_owned()),
         ctors: Vec::new(),
@@ -534,6 +538,8 @@ fn adr0015_i1_i2_fsharp_maybe_comp_expr_unboxed() {
 #[test]
 fn adr0015_i2_case_of_makecon_default_and_case_of_case() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0015-test".to_owned()),
         ctors: vec![
@@ -698,6 +704,8 @@ fn adr0015_i2_case_of_makecon_default_and_case_of_case() {
 #[test]
 fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0015-test".to_owned()),
         ctors: vec![FrontendCtor {

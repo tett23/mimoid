@@ -480,6 +480,8 @@ fn arb_module(u: &mut Unstructured<'_>) -> ArbResult<FrontendCoreModule> {
     }
 
     Ok(FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version,
         source_lang,
         ctors,

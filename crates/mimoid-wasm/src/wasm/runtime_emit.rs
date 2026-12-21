@@ -1181,7 +1181,8 @@ pub(super) fn build_rt_force(
     ty_thunk_cont: u32,
     has_thunk_table: bool,
     thunk_id_table_idx: Option<u32>,
-    metering_active: bool,
+    gl_error: Option<u32>,
+    cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
     mt_meta_base: Option<i32>,
@@ -1196,7 +1197,8 @@ pub(super) fn build_rt_force(
                 ty_thunk_cont,
                 has_thunk_table,
                 thunk_id_table_idx,
-                metering_active,
+                gl_error,
+                cyclic_report_fn,
                 trap_on_error,
                 exc_active_gl,
                 cg,
@@ -1207,7 +1209,8 @@ pub(super) fn build_rt_force(
             ty_thunk,
             has_thunk_table,
             thunk_id_table_idx,
-            metering_active,
+            gl_error,
+            cyclic_report_fn,
             trap_on_error,
             exc_active_gl,
         );
@@ -1380,12 +1383,10 @@ pub(super) fn build_rt_force(
         b.push(0x46); // owner == my_tid
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
-        if metering_active {
-            b.push(0x41);
-            write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
-            b.push(0x24);
-            write_u32_leb(&mut b, GL_ERROR);
-        }
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x10);
+        write_u32_leb(&mut b, cyclic_report_fn); // ADR 0161
         if trap_on_error {
             b.push(0x00); // unreachable
         } else {
@@ -1407,12 +1408,10 @@ pub(super) fn build_rt_force(
         write_u32_leb(&mut b, 1); // br $force_loop
         b.push(0x0B);
     } else {
-        if metering_active {
-            b.push(0x41);
-            write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
-            b.push(0x24);
-            write_u32_leb(&mut b, GL_ERROR);
-        }
+        b.push(0x20);
+        write_u32_leb(&mut b, 1);
+        b.push(0x10);
+        write_u32_leb(&mut b, cyclic_report_fn); // ADR 0161
         if trap_on_error {
             b.push(0x00); // unreachable
         } else {
@@ -1528,9 +1527,11 @@ pub(super) fn build_rt_force(
         b.push(0x0B);
     }
 
-    if metering_active && !trap_on_error {
+    if let Some(gl_err) = gl_error
+        && !trap_on_error
+    {
         b.push(0x23);
-        write_u32_leb(&mut b, GL_ERROR);
+        write_u32_leb(&mut b, gl_err);
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
         b.push(0x20);
@@ -1649,9 +1650,11 @@ pub(super) fn build_rt_force(
             b.push(0x0F);
             b.push(0x0B);
         }
-        if metering_active && !trap_on_error {
+        if let Some(gl_err) = gl_error
+            && !trap_on_error
+        {
             b.push(0x23);
-            write_u32_leb(&mut b, GL_ERROR);
+            write_u32_leb(&mut b, gl_err);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
             b.push(0x20);
@@ -1809,7 +1812,8 @@ fn build_rt_force_iter(
     ty_thunk: u32,
     has_thunk_table: bool,
     thunk_id_table_idx: Option<u32>,
-    metering_active: bool,
+    gl_error: Option<u32>,
+    cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
 ) -> Vec<u8> {
@@ -1935,12 +1939,10 @@ fn build_rt_force_iter(
     b.push(0x46);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    if metering_active {
-        b.push(0x41);
-        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
-        b.push(0x24);
-        write_u32_leb(&mut b, GL_ERROR);
-    }
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, cyclic_report_fn); // ADR 0161
     if trap_on_error {
         b.push(0x00); // unreachable
     } else {
@@ -2009,9 +2011,11 @@ fn build_rt_force_iter(
         write_u32_leb(&mut b, 3); // br $err_unwind
         b.push(0x0B);
     }
-    if metering_active && !trap_on_error {
+    if let Some(gl_err) = gl_error
+        && !trap_on_error
+    {
         b.push(0x23);
-        write_u32_leb(&mut b, GL_ERROR);
+        write_u32_leb(&mut b, gl_err);
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
         b.push(0x20);
@@ -2334,7 +2338,8 @@ fn build_rt_force_iter_cont(
     ty_thunk_cont: u32,
     has_thunk_table: bool,
     thunk_id_table_idx: Option<u32>,
-    metering_active: bool,
+    gl_error: Option<u32>,
+    cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
     cg: ThunkContGlobals,
@@ -2702,9 +2707,11 @@ fn build_rt_force_iter_cont(
             write_u32_leb(b, depth_to_sm + 1);
             b.push(0x0B);
         }
-        if metering_active && !trap_on_error {
+        if let Some(gl_err) = gl_error
+            && !trap_on_error
+        {
             b.push(0x23);
-            write_u32_leb(b, GL_ERROR);
+            write_u32_leb(b, gl_err);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
             b.push(0x20);
@@ -2902,12 +2909,10 @@ fn build_rt_force_iter_cont(
     b.push(0x46);
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    if metering_active {
-        b.push(0x41);
-        write_i32_leb(&mut b, ERR_CYCLIC_THUNK);
-        b.push(0x24);
-        write_u32_leb(&mut b, GL_ERROR);
-    }
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, cyclic_report_fn); // ADR 0161
     if trap_on_error {
         b.push(0x00);
     } else {

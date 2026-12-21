@@ -55,6 +55,8 @@ fn run_mimoid(args: &[&str], stdin_data: Option<&[u8]>) -> Output {
 
 fn sample_non_emet_frontend_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell-core-test".to_owned()),
         ctors: vec![FrontendCtor {
@@ -393,6 +395,8 @@ fn adr0011_i3_invalid_ir_and_cli_mismatches_reject_without_panic() {
     assert!(compile_mcore_binary(&bad_expr, &CompileOptions::default()).is_err());
 
     let bad_arity_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![FrontendCtor {

@@ -33,6 +33,8 @@ fn build_deep_let_module(depth: usize) -> FrontendCoreModule {
     }
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

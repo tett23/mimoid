@@ -223,6 +223,9 @@ fn build_program(tail_apply: bool) -> SsaProgram {
     );
 
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![make_weighted_sum12_func(), caller, main_fn],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),

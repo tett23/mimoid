@@ -531,6 +531,8 @@ pub fn make_module(
     funcs: Vec<FrontendFunc>,
 ) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some(source_lang.to_owned()),
         ctors: ctors.into_frontend_ctors(),

@@ -57,6 +57,8 @@ pub struct CompileOutput {
     pub stats: OptimizationStats,
     pub abi: AbiManifest,
     pub profile: Option<CompileProfile>,
+    /// Runtime origin table passed in by the frontend; `__mimoid_last_error_origin` indexes it (ADR 0161).
+    pub origins: Vec<mcore::RuntimeOrigin>,
 }
 
 /// Machine-readable category for [`CompileError`].
@@ -225,8 +227,28 @@ pub fn link_frontend_modules(
     let mut host_idx: BTreeMap<(Option<String>, String), usize> = BTreeMap::new();
     let mut funcs: Vec<FrontendFunc> = Vec::new();
     let mut func_idx: BTreeMap<String, usize> = BTreeMap::new();
+    // Origins are merged by message so identical prelude functions stay identical (ADR 0161).
+    let mut origins: Vec<frontend_ir::RuntimeOrigin> = Vec::new();
+    let mut origin_idx: BTreeMap<String, u32> = BTreeMap::new();
+    let mut cafs: Vec<frontend_ir::CafDecl> = Vec::new();
+    let mut caf_idx: BTreeMap<String, usize> = BTreeMap::new();
 
     for m in modules {
+        let remap: Vec<frontend_ir::OriginId> = m
+            .origins
+            .iter()
+            .map(|o| {
+                let next = origins.len() as u32;
+                let id = *origin_idx
+                    .entry(o.cyclic_message.clone())
+                    .or_insert_with(|| {
+                        origins.push(o.clone());
+                        next
+                    });
+                frontend_ir::OriginId(id)
+            })
+            .collect();
+        let remap_origin = |o: frontend_ir::OriginId| remap.get(o.0 as usize).copied().unwrap_or(o);
         m.validate_structural()
             .map_err(|msg| CompileError::classify_message(CompileErrorKind::Validation, msg))?;
         if m.schema_version == frontend_ir::MCORE_IR_SCHEMA_VERSION_V2 {
@@ -281,7 +303,39 @@ pub fn link_frontend_modules(
                 host_effects.push(he.clone());
             }
         }
+        for c in &m.cafs {
+            let c = frontend_ir::CafDecl {
+                func: c.func.clone(),
+                origin: c.origin.map(remap_origin),
+            };
+            if let Some(&idx) = caf_idx.get(&c.func) {
+                if cafs[idx] != c {
+                    return Err(CompileError::new(
+                        CompileErrorKind::Validation,
+                        format!(
+                            "conflicting CAF declaration '{}' during module link",
+                            c.func
+                        ),
+                    ));
+                }
+            } else {
+                caf_idx.insert(c.func.clone(), cafs.len());
+                cafs.push(c);
+            }
+        }
         for f in &m.funcs {
+            let mut remapped;
+            let f = if m.origins.is_empty() {
+                f
+            } else {
+                remapped = f.clone();
+                frontend_ir::for_each_cycle_mode_mut(&mut remapped.body, &mut |mode| {
+                    if let frontend_ir::CycleMode::BlackholeAt(o) = mode {
+                        *o = remap_origin(*o);
+                    }
+                });
+                &remapped
+            };
             if let Some(&idx) = func_idx.get(&f.name) {
                 if &funcs[idx] != f {
                     return Err(CompileError::new(
@@ -306,6 +360,8 @@ pub fn link_frontend_modules(
     };
 
     Ok(frontend_ir::FrontendCoreModule {
+        origins,
+        cafs,
         schema_version,
         source_lang,
         ctors,
@@ -576,6 +632,7 @@ fn compile_core_program_with_profile(
         stats,
         abi,
         profile,
+        origins: core.origins.clone(),
     })
 }
 

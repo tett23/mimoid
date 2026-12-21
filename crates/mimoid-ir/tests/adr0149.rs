@@ -94,6 +94,9 @@ fn adr0149_i1_hlir_llir_boundary_and_phase_order() {
     // A program containing an unreachable block and a forwarding block must be compacted
     // before HLIR type inference / LLIR lowering.
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![empty_ssa_func(
             "f",
             vec![0],
@@ -218,6 +221,9 @@ fn adr0149_i2_single_closed_ctor_analysis_and_alloc_ctor_fields_seed() {
         },
     );
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "mk_and_read".to_owned(),
             is_pub: false,
@@ -415,6 +421,9 @@ fn adr0149_i3_rc_scalar_skipped_counts_non_rc_and_reduces_unknown() {
     // Force of an AllocThunk returning HeapPtr and ApplyClosure to a known HeapPtr-returning
     // closure must propagate HeapPtr instead of Unknown.
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "ret_str".to_owned(),
@@ -493,6 +502,9 @@ fn adr0149_i4_tagged_imm63_avoids_boxed_i64_alloc_and_preserves_adr0067() {
 
     // Public Cons puts 42 (63-bit constant) and i64::MAX (overflow) into uniform slots.
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "build_pair".to_owned(),
             is_pub: true,
@@ -585,6 +597,9 @@ fn adr0149_i6_escape_analysis_uses_dominator_loops_and_allows_local_thunk() {
     // Part A: Reverse block numbering without a loop:
     // bb0 -> bb2 -> bb1 -> return (bb1.id < bb2.id, but bb1 does NOT dominate bb2).
     let mut non_loop = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "rev_non_loop".to_owned(),
             is_pub: false,
@@ -644,6 +659,9 @@ fn adr0149_i6_escape_analysis_uses_dominator_loops_and_allows_local_thunk() {
 
     // Part B: Non-escaping AllocThunk capturing a locally allocated AllocCon.
     let mut local_thunk = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "dummy_thunk".to_owned(),
@@ -713,6 +731,9 @@ fn adr0149_i6_escape_analysis_uses_dominator_loops_and_allows_local_thunk() {
 
     // Part C: True dominator backedge (bb1 -> bb1) MUST escape the carried allocation.
     let mut real_loop = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "true_loop".to_owned(),
             is_pub: false,

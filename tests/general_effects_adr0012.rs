@@ -173,6 +173,8 @@ fn let_in(name: &str, value: FrontendExpr, body: FrontendExpr) -> FrontendExpr {
 #[test]
 fn adr0012_i1_intra_tail_resumptive_zero_closure_and_zero_bounce() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -245,6 +247,8 @@ fn adr0012_i2_if_branch_abort_effect_and_general_cont_mcore_ir_v1() {
     // Reproduces the exact OCaml 5 PoC `abort_effect flag` case via mcore-ir v1 binary,
     // plus GeneralCont inside If branches and Let.value = If(...Perform...).
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("ocaml5-poc".to_owned()),
         ctors: Vec::new(),
@@ -408,6 +412,8 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
     ];
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors,
@@ -593,6 +599,8 @@ fn adr0012_i2_case_branches_let_body_args_and_sequential_performs() {
 #[test]
 fn adr0012_i3_cross_function_direct_and_recursive_performs() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -740,6 +748,8 @@ fn adr0012_i3_cross_function_direct_and_recursive_performs() {
 fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
     // 1) Unhandled top-level Perform
     let unhandled = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -758,6 +768,8 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
 
     // 2) Cross-function Perform called outside any Handle
     let uncaught_call = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -793,6 +805,8 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
 
     // 3) Multi-shot Resume (>= 2 Resumes in one handler body) must return structured error
     let multishot = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -830,6 +844,8 @@ fn adr0012_i3_unhandled_top_level_and_multishot_return_structured_error() {
 #[test]
 fn adr0012_i4_pure_functions_unchanged_without_effect_overhead() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -911,6 +927,8 @@ fn adr0012_i4_pure_functions_unchanged_without_effect_overhead() {
 #[test]
 fn adr0012_i2_call_closure_force_and_no_opt() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -975,6 +993,8 @@ fn adr0012_i2_call_closure_force_and_no_opt() {
 #[test]
 fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),
@@ -1070,6 +1090,8 @@ fn adr0012_i3_nested_cross_function_handles_and_multi_arg_perform() {
 #[test]
 fn adr0012_i3_nested_tr_wrapping_general_cont_bubbles_outer_effects() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0012-test".to_owned()),
         ctors: Vec::new(),

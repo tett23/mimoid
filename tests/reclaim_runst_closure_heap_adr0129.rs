@@ -120,6 +120,8 @@ fn adr0129_i1_tail_apply_closure_and_tail_call_reclaim_heap() {
     ];
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("adr0129".to_owned()),
         builtins: Default::default(),
@@ -266,6 +268,8 @@ fn adr0129_i3_apply1_drops_forced_thunk_closure() {
     ];
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("adr0129".to_owned()),
         builtins: Default::default(),
@@ -453,6 +457,8 @@ fn adr0129_i5_large_arity_constructor_drops_fields_above_32_impl() {
     };
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("adr0129".to_owned()),
         builtins: Default::default(),

@@ -14,6 +14,12 @@ pub struct SsaProgram {
     pub ctors: BTreeMap<String, CtorInfo>,
     pub host_effects: Vec<CoreHostEffect>,
     pub reachable_ctors: Option<BTreeSet<String>>,
+    /// Runtime origin table copied from the `CoreProgram` (ADR 0161).
+    pub origins: Vec<crate::mcore::RuntimeOrigin>,
+    /// Lifted thunk functions created from `BlackholeAt(o)` and their origin `o` (ADR 0161).
+    pub thunk_origins: BTreeMap<String, crate::mcore::OriginId>,
+    /// CAFs whose references lower to `CafRef` + `Force` (ADR 0162).
+    pub cafs: Vec<crate::mcore::CafDecl>,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +121,12 @@ pub enum SsaInst {
     ConstStr {
         dst: VReg,
         text: String,
+    },
+    /// Places the address of the global thunk cell of CAF `caf` in `dst` without changing
+    /// reference counts (ADR 0162).
+    CafRef {
+        dst: VReg,
+        caf: String,
     },
     HostOpaqueLit {
         dst: VReg,

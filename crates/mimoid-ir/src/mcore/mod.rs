@@ -14,9 +14,9 @@ pub use effects::{TAG_EVIDENCE_VEC, program_has_effects};
 pub use inline::{InlineBudget, inline_small_funcs, inline_small_funcs_with_budget};
 pub(crate) use ir::expr_result_val_type;
 pub use ir::{
-    ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
-    CoreRecBinding, CycleMode, HandlerKind, InlineHint, LowerError, OptimizationStats, PrimOp,
-    Purity, fmt_core_expr,
+    CafDecl, ConstraintPred, CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreHostEffect, CoreProgram,
+    CoreRecBinding, CycleMode, HandlerKind, InlineHint, LowerError, OptimizationStats, OriginId,
+    PrimOp, Purity, RuntimeOrigin, fmt_core_expr,
 };
 pub use prune::{collect_reachable_ctors, is_internal_ctor_name};
 pub use purity::{classify_handler_body, infer_expr_purity};

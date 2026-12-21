@@ -29,6 +29,7 @@ pub(super) struct WasmEmitEnv<'a> {
     pub(super) string_addrs: &'a SymMap<i32>,
     pub(super) bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
     pub(super) closure_addrs: &'a SymMap<i32>,
+    pub(super) caf_addrs: &'a SymMap<i32>,
     pub(super) host_import_indices: &'a BTreeMap<(String, String), u32>,
     pub(super) opaque_type_ids: &'a BTreeMap<String, u32>,
     pub(super) default_host_module: &'a str,
@@ -51,6 +52,7 @@ struct EmitCtx<'a> {
     string_addrs: &'a SymMap<i32>,
     bigint_addrs: &'a BTreeMap<(bool, Vec<u64>), i32>,
     closure_addrs: &'a SymMap<i32>,
+    caf_addrs: &'a SymMap<i32>,
     host_import_indices: &'a BTreeMap<(String, String), u32>,
     opaque_type_ids: &'a BTreeMap<String, u32>,
     default_host_module: &'a str,
@@ -161,6 +163,7 @@ pub(super) fn build_ssa_func_body(
         string_addrs: env.string_addrs,
         bigint_addrs: env.bigint_addrs,
         closure_addrs: env.closure_addrs,
+        caf_addrs: env.caf_addrs,
         host_import_indices: env.host_import_indices,
         opaque_type_ids: env.opaque_type_ids,
         default_host_module: env.default_host_module,
@@ -472,6 +475,16 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
         SsaInst::ConstBool { dst, val } => {
             b.push(0x42);
             write_i64_leb(b, i64::from(*val));
+            b.push(0x21);
+            write_u32_leb(b, ctx.local_of(*dst));
+        }
+        SsaInst::CafRef { dst, caf } => {
+            let addr = *ctx
+                .caf_addrs
+                .get(caf)
+                .ok_or_else(|| LowerError::new(format!("missing CAF cell for '{caf}'")))?;
+            b.push(0x42);
+            write_i64_leb(b, i64::from(addr));
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }

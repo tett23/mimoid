@@ -293,6 +293,8 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
     }
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0016-all-23".to_owned()),
         ctors: vec![FrontendCtor {
@@ -352,6 +354,8 @@ fn all_23_exprs_roundtrip_module() -> FrontendCoreModule {
 
 fn compilable_23_exprs_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0016-compilable".to_owned()),
         ctors: vec![FrontendCtor {
@@ -503,6 +507,8 @@ fn compilable_23_exprs_module() -> FrontendCoreModule {
 #[test]
 fn adr0016_i1_empty_and_all_23_exprs_roundtrip_and_compile_7_targets() {
     let empty = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![],
@@ -584,6 +590,8 @@ fn adr0016_i2_crate_api_no_deps_and_no_emet_boundary() {
     // Construct FrontendCoreModule using ONLY `mimoid::frontend_ir` re-exports
     // (works under both default and `--no-default-features`).
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("crate-api-test".to_owned()),
         ctors: vec![FrontendCtor {
@@ -849,6 +857,8 @@ fn adr0016_i4_malformed_binary_and_depth_bounds_return_structured_errors() {
 
     // Depth 4096 succeeds, depth 4097 fails cleanly.
     let mod_4096 = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![],

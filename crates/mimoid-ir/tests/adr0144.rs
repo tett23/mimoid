@@ -309,6 +309,8 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
     // Mixes TailResumptive (`ask`), GeneralCont (`choose`), higher-order closure dispatch (`apply`),
     // and HostCall (`rt_putstr`). HostCall must stay HostCall and not be treated as an effect op.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("koka".to_owned()),
         ctors: vec![],
@@ -451,6 +453,8 @@ fn adr0144_i3_bitset_effect_analysis_matches_legacy_for_higher_order_handles() {
 #[test]
 fn adr0144_i4_mcor_roundtrip_preserves_host_call_and_flags() {
     let with_host_call = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![],
@@ -479,6 +483,8 @@ fn adr0144_i4_mcor_roundtrip_preserves_host_call_and_flags() {
     ));
 
     let without_host_call = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![],
@@ -492,6 +498,8 @@ fn adr0144_i4_mcor_roundtrip_preserves_host_call_and_flags() {
     assert_eq!(flags_no_hc & MCORE_BIN_FLAG_HOST_CALL_V2, 0);
 
     let v2_without_host_call = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![],
@@ -508,6 +516,8 @@ fn adr0144_i4_mcor_roundtrip_preserves_host_call_and_flags() {
 fn adr0144_i5_legacy_perform_host_effect_migrates_to_host_call() {
     // Tag 19 (`FrontendExpr::Perform`) carrying a declared host effect `rt_putstr` without Handle.
     let legacy = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![],
@@ -541,6 +551,8 @@ fn adr0144_i5_legacy_perform_host_effect_migrates_to_host_call() {
 
     // Same legacy Perform when an unrelated Handle exists should still normalize to HostCall.
     let legacy_with_other_handle = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("koka".to_owned()),
         ctors: vec![],

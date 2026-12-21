@@ -1174,6 +1174,11 @@ pub fn insert_uniform_boxing_with_layouts(
     }
 
     program.funcs.extend(new_wrappers);
+    for (func, wrap) in &wrapper_names {
+        if let Some(&o) = program.thunk_origins.get(func) {
+            program.thunk_origins.insert(wrap.clone(), o);
+        }
+    }
 
     stats.scalar_vregs = 0;
     stats.heap_ptr_vregs = 0;

@@ -283,6 +283,8 @@ fn adr0091_i1_concrete_and_polymorphic_records_non_destructive() {
 
     let main_fn = make_fn("main", true, vec![], vec![], ValType::Scalar, body);
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -323,6 +325,8 @@ fn adr0091_i2_erased_params_rejects_referenced_and_strips_app_and_closure() {
     bad_fn.erased_params.insert(0);
 
     let bad_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -449,6 +453,8 @@ fn adr0091_i2_erased_params_rejects_referenced_and_strips_app_and_closure() {
     );
 
     let ok_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -485,6 +491,8 @@ fn adr0091_i3_unique_params_bounds_and_v2_flag_compat() {
     );
     bad_fn.unique_params.insert(5);
     let bad_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),
@@ -514,6 +522,8 @@ fn adr0091_i3_unique_params_bounds_and_v2_flag_compat() {
     );
     ok_fn.unique_params.insert(0);
     let ok_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -540,6 +550,8 @@ fn adr0091_i3_unique_params_bounds_and_v2_flag_compat() {
         FrontendExpr::Var("x".to_owned()),
     );
     let v1_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

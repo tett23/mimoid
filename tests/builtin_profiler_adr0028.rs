@@ -28,6 +28,8 @@ fn temp_file(name: &str) -> PathBuf {
 
 fn minimal_frontend_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -71,6 +73,8 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
         args: vec![FrontendExpr::IntLit(1), rec_call],
     };
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

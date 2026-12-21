@@ -246,6 +246,9 @@ fn make_box_program() -> SsaProgram {
     };
 
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![mk_box, dup_drop_box, drop_box],
         ctors,
         host_effects: vec![],
@@ -268,6 +271,9 @@ fn make_thunk_program() -> SsaProgram {
     );
 
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "eval_fn".to_owned(),
@@ -760,6 +766,9 @@ fn adr0095_i3_single_thread_and_unique_local_omit_atomic_rmw() {
         },
     );
     let local_prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "local_only".to_owned(),
             is_pub: true,

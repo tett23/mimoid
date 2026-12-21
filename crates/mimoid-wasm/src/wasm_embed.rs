@@ -2060,3 +2060,140 @@ pub(crate) fn build_rt_exact_arith(unpack_fn: u32, pack_fn: u32, cmp_mag_fn: u32
     b.push(0x0B);
     b
 }
+
+/// Exit status of executables that stop on a reported runtime error (`EX_SOFTWARE`, ADR 0161).
+pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
+/// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
+pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
+
+/// One CAF cell in linear memory (ADR 0162).
+pub(crate) struct WasmCafCell {
+    pub(crate) addr: i32,
+    pub(crate) origin: Option<u32>,
+    /// Initial 32-byte contents, restored by `__mimoid_reset_heap`.
+    pub(crate) init: [u8; 32],
+}
+
+/// WASI P1 executable data used to write the cyclic-thunk message (ADR 0161).
+pub(crate) struct WasmCyclicExe {
+    pub(crate) fd_write: u32,
+    pub(crate) proc_exit: u32,
+    /// Address of the `(ptr, len)` iovec of each `origins[i].cyclic_message`.
+    pub(crate) origin_iovs: Vec<i32>,
+    pub(crate) default_iov: i32,
+    pub(crate) nwritten: i32,
+}
+
+pub(crate) struct WasmCyclicReport<'a> {
+    pub(crate) gl_error: u32,
+    pub(crate) gl_error_origin: u32,
+    pub(crate) caf_cells: &'a [WasmCafCell],
+    /// Function-table index stored at `+16` of a thunk cell and the origin it reports.
+    pub(crate) thunk_keys: &'a [(i64, u32)],
+    pub(crate) exe: Option<WasmCyclicExe>,
+}
+
+/// Builds `$rt_cyclic_report(cell: i32)` (ADR 0161, ADR 0162).
+///
+/// Writes `ERR_CYCLIC_THUNK` and the cell's origin (`-1` when none) without allocating or
+/// forcing. A CAF cell is identified by its address; any other cell by the table index at
+/// `+16`. WASI P1 executables then write the message to fd 2 and call `proc_exit(70)`.
+pub(crate) fn build_rt_cyclic_report(r: &WasmCyclicReport<'_>) -> Vec<u8> {
+    // param 0: cell (i32); local 1: origin (i32); local 2: iovec address (i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 2);
+    b.push(VALTYPE_I32);
+    push_i32_const(&mut b, ERR_CYCLIC_THUNK);
+    push_global_set(&mut b, r.gl_error);
+    push_i32_const(&mut b, -1);
+    push_local_set(&mut b, 1);
+    b.push(0x02); // block $found
+    b.push(BLOCKTYPE_EMPTY);
+    for cell in r.caf_cells {
+        push_local_get(&mut b, 0);
+        push_i32_const(&mut b, cell.addr);
+        b.push(0x46); // i32.eq
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, cell.origin.map_or(-1, |o| o as i32));
+        push_local_set(&mut b, 1);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1); // br $found
+        b.push(0x0B);
+    }
+    for &(key, origin) in r.thunk_keys {
+        push_local_get(&mut b, 0);
+        push_load_i64(&mut b, 16);
+        push_i64_const(&mut b, key);
+        b.push(0x51); // i64.eq
+        b.push(0x04);
+        b.push(BLOCKTYPE_EMPTY);
+        push_i32_const(&mut b, origin as i32);
+        push_local_set(&mut b, 1);
+        b.push(0x0C);
+        write_u32_leb(&mut b, 1); // br $found
+        b.push(0x0B);
+    }
+    b.push(0x0B); // end $found
+    push_local_get(&mut b, 1);
+    push_global_set(&mut b, r.gl_error_origin);
+    if let Some(exe) = &r.exe {
+        push_i32_const(&mut b, exe.default_iov);
+        push_local_set(&mut b, 2);
+        for (idx, &iov) in exe.origin_iovs.iter().enumerate() {
+            push_local_get(&mut b, 1);
+            push_i32_const(&mut b, idx as i32);
+            b.push(0x46); // i32.eq
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            push_i32_const(&mut b, iov);
+            push_local_set(&mut b, 2);
+            b.push(0x0B);
+        }
+        push_i32_const(&mut b, 2);
+        push_local_get(&mut b, 2);
+        push_i32_const(&mut b, 1);
+        push_i32_const(&mut b, exe.nwritten);
+        push_call(&mut b, exe.fd_write);
+        b.push(0x1A); // drop errno
+        push_i32_const(&mut b, MIMOID_EXIT_RUNTIME_ERROR);
+        push_call(&mut b, exe.proc_exit);
+    }
+    b.push(0x0B);
+    b
+}
+
+/// Instructions that reset the error origin to `-1` and restore every CAF cell (ADR 0161,
+/// ADR 0162). Appended to `__mimoid_reset_heap` and `__mimoid_set_limits`.
+pub(crate) fn cyclic_reset_instrs(gl_error_origin: u32, caf_cells: &[WasmCafCell]) -> Vec<u8> {
+    let mut b = Vec::new();
+    push_i32_const(&mut b, -1);
+    push_global_set(&mut b, gl_error_origin);
+    for cell in caf_cells {
+        for (word, chunk) in cell.init.as_chunks::<8>().0.iter().enumerate() {
+            push_i32_const(&mut b, cell.addr);
+            push_i64_const(&mut b, i64::from_le_bytes(*chunk));
+            push_store_i64(&mut b, (word * 8) as u32);
+        }
+    }
+    b
+}
+
+/// Builds a zero-argument function returning the `i32` global `gl`.
+pub(crate) fn build_rt_global_get_i32(gl: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    push_global_get(&mut b, gl);
+    b.push(0x0B);
+    b
+}
+
+/// Inserts `instrs` before the final `end` of a function body.
+pub(crate) fn append_before_end(mut body: Vec<u8>, instrs: &[u8]) -> Vec<u8> {
+    let end = body.pop();
+    debug_assert_eq!(end, Some(0x0B));
+    body.extend_from_slice(instrs);
+    body.push(0x0B);
+    body
+}

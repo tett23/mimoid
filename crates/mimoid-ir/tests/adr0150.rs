@@ -142,6 +142,8 @@ fn sample_effects_and_control_expr() -> FrontendExpr {
 #[test]
 fn adr0150_i1_mcor_v1_v2_wire_roundtrip_unchanged() {
     let empty_v1 = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -156,6 +158,8 @@ fn adr0150_i1_mcor_v1_v2_wire_roundtrip_unchanged() {
     assert_eq!(decoded_empty.to_binary_bytes(), empty_bytes);
 
     let v1_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("emet".to_owned()),
         ctors: vec![FrontendCtor {
@@ -190,6 +194,8 @@ fn adr0150_i1_mcor_v1_v2_wire_roundtrip_unchanged() {
     assert_eq!(v1_decoded.to_binary_bytes(), v1_bytes);
 
     let v2_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: vec![FrontendCtor {
@@ -262,6 +268,8 @@ fn adr0150_i2_core_symid_side_tables_preserve_names() {
         }),
     };
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("test".to_owned()),
         ctors: Vec::new(),

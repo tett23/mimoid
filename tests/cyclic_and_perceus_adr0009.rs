@@ -565,6 +565,9 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
             insts.push(SsaInst::Drop { src: 2 });
         }
         let mut prog = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
             funcs: vec![SsaFunc {
                 name: "scalar_rc_test".to_owned(),
                 is_pub: true,
@@ -625,6 +628,9 @@ fn adr0009_i3_scalar_dup_drop_elision_and_native_runtime() {
 
     // Verify StoreField, MakeImmortal, and HeapPtr Dup/Drop across x86_64 / AArch64 / Wasm
     let mut heap_prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "heap_rc_immortal".to_owned(),
             is_pub: true,

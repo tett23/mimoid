@@ -763,10 +763,7 @@ pub(super) fn strictify_thunks_with_demand(
             let mut fv = BTreeSet::new();
             collect_free_vars(&value, &mut fv);
             let val_purity = infer_expr_purity(&value);
-            let mode_ok = matches!(
-                cycle_mode,
-                CycleMode::StrictCycleError | CycleMode::Blackhole
-            );
+            let mode_ok = cycle_mode == CycleMode::StrictCycleError || cycle_mode.is_blackhole();
             let demand_strict = demand_of_var(name, &body, syms, strict_params) == Demand::Strict;
             let safe_pure = is_terminating_small_pure(&value);
             if mode_ok

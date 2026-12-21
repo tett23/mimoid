@@ -147,6 +147,9 @@ fn parse_ar_elf_symbols(ar: &[u8]) -> (BTreeSet<String>, BTreeSet<String>) {
 
 fn sample_alloc_ssa_program() -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "alloc_echo".to_owned(),
             is_pub: true,
@@ -188,6 +191,8 @@ fn sample_alloc_ssa_program() -> SsaProgram {
 
 fn echo_bytes_frontend_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![FrontendCtor {

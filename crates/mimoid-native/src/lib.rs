@@ -9,8 +9,8 @@ pub use mimoid_ir::NativeCodeMetrics;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg, program_has_exceptions,
-    program_has_mut_ops,
+    BlockId, CAF_CELL_BYTES, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg,
+    caf_entry_name, program_has_exceptions, program_has_mut_ops,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
@@ -70,6 +70,7 @@ pub(crate) fn inst_defs_uses(
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
+        | SsaInst::CafRef { dst, .. }
         | SsaInst::BigIntLit { dst, .. }
         | SsaInst::ConstFloat { dst, .. }
         | SsaInst::ConstTaggedInt { dst, .. } => (Some(*dst), Vec::new(), Vec::new(), false),
@@ -953,6 +954,39 @@ pub struct RodataPool {
     pub offsets: SymMap<usize>,
     pub bigint_offsets: BTreeMap<(bool, Vec<u64>), usize>,
     pub closure_data_offsets: SymMap<usize>,
+    /// Runtime-error reporting tables (ADR 0161, ADR 0162).
+    pub cyclic: CyclicReportTables,
+}
+
+/// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
+/// cells (ADR 0162).
+#[derive(Debug, Clone, Default)]
+pub struct CyclicReportTables {
+    /// `(rodata offset, byte length)` of `origins[i].cyclic_message`.
+    pub origin_msgs: Vec<(usize, usize)>,
+    /// `(rodata offset, byte length)` of [`DEFAULT_CYCLIC_MESSAGE`].
+    pub default_msg: (usize, usize),
+    /// Thunk functions emitted in this object and the origin reported when their cell cycles.
+    pub thunk_origins: Vec<(String, u32)>,
+    /// CAF cells: CAF function name, data offset of the 32-byte cell, and reported origin.
+    pub caf_cells: Vec<NativeCafCell>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NativeCafCell {
+    pub func: String,
+    pub data_off: usize,
+    pub origin: Option<u32>,
+}
+
+impl RodataPool {
+    /// Size of the zero-initialized data section: runtime words, static closures, CAF cells.
+    #[must_use]
+    pub fn data_size(&self) -> usize {
+        NATIVE_DATA_SIZE
+            + self.closure_data_offsets.len() * 32
+            + self.cyclic.caf_cells.len() * CAF_CELL_BYTES
+    }
 }
 
 pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
@@ -977,7 +1011,9 @@ pub(crate) const DATA_OFF_FORCE_YIELD_CHILD: usize = 200; // !is_mt ThunkYield c
 pub(crate) const DATA_OFF_FORCE_YIELD_CONT: usize = 208; // !is_mt ThunkYield cont_fn ptr (0 = none)
 pub(crate) const DATA_OFF_FORCE_CONT_HEAD: usize = 216; // !is_mt ForceContChunk list head (0 = none)
 pub(crate) const DATA_OFF_FORCE_CONT_LEN: usize = 224; // !is_mt live ForceContFrame count
-pub(crate) const NATIVE_DATA_SIZE: usize = 232;
+/// Origin of the last runtime error plus one; `0` means none (ADR 0161).
+pub(crate) const DATA_OFF_ERR_ORIGIN: usize = 232;
+pub(crate) const NATIVE_DATA_SIZE: usize = 240;
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 pub(crate) const NATIVE_ALLOC_COOKIE_MMAP: u64 = 0x4D49_4D4F_4D4D_4150; // "MIMOMMAP"
 pub(crate) const NATIVE_FREELIST_BIN_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
@@ -989,6 +1025,11 @@ pub(crate) const NATIVE_ERR_CYCLIC_THUNK: u64 = 3;
 pub(crate) const NATIVE_ERR_HEAP_LIMIT: u64 = 4;
 pub(crate) const NATIVE_ERR_HOST_EFFECT: u64 = 5;
 pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
+
+/// Exit status of executables that stop on a reported runtime error (`EX_SOFTWARE`, ADR 0161).
+pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
+/// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
+pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
 
 pub(crate) fn host_opaque_type_id(tag: &str) -> u32 {
     let mut h: u32 = 0x811C_9DC5;
@@ -1149,12 +1190,77 @@ impl RodataPool {
                 }
             }
         }
+        let cyclic = collect_cyclic_report_tables(program, &mut bytes, closure_data_offsets.len());
         Self {
             bytes,
             offsets,
             bigint_offsets,
             closure_data_offsets,
+            cyclic,
         }
+    }
+}
+
+fn program_has_thunks(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks.iter().any(|b| {
+            b.insts
+                .iter()
+                .any(|i| matches!(i, SsaInst::AllocThunk { .. } | SsaInst::Force { .. }))
+        })
+    })
+}
+
+fn push_rodata_bytes(bytes: &mut Vec<u8>, raw: &[u8]) -> (usize, usize) {
+    let off = bytes.len();
+    bytes.extend_from_slice(raw);
+    while !bytes.len().is_multiple_of(8) {
+        bytes.push(0);
+    }
+    (off, raw.len())
+}
+
+fn collect_cyclic_report_tables(
+    program: &SsaProgram,
+    bytes: &mut Vec<u8>,
+    closure_count: usize,
+) -> CyclicReportTables {
+    let func_names: BTreeSet<&str> = program.funcs.iter().map(|f| f.name.as_str()).collect();
+    let caf_base = NATIVE_DATA_SIZE + closure_count * 32;
+    let caf_cells: Vec<NativeCafCell> = program
+        .cafs
+        .iter()
+        .filter(|c| func_names.contains(caf_entry_name(&c.func).as_str()))
+        .enumerate()
+        .map(|(k, c)| NativeCafCell {
+            func: c.func.clone(),
+            data_off: caf_base + k * CAF_CELL_BYTES,
+            origin: c.origin.map(|o| o.0),
+        })
+        .collect();
+    if !program_has_thunks(program) && caf_cells.is_empty() {
+        return CyclicReportTables {
+            caf_cells,
+            ..CyclicReportTables::default()
+        };
+    }
+    let origin_msgs = program
+        .origins
+        .iter()
+        .map(|o| push_rodata_bytes(bytes, o.cyclic_message.as_bytes()))
+        .collect();
+    let default_msg = push_rodata_bytes(bytes, DEFAULT_CYCLIC_MESSAGE.as_bytes());
+    let thunk_origins = program
+        .thunk_origins
+        .iter()
+        .filter(|(name, _)| func_names.contains(name.as_str()))
+        .map(|(name, o)| (name.clone(), o.0))
+        .collect();
+    CyclicReportTables {
+        origin_msgs,
+        default_msg,
+        thunk_origins,
+        caf_cells,
     }
 }
 
