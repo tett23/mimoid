@@ -853,7 +853,7 @@ int main(void) {
 /// Every native target emits CAF cells and the cyclic report, including targets the host
 /// cannot run.
 #[test]
-fn adr0162_emits_for_all_native_targets() {
+fn adr0162_a2_emits_for_all_native_targets() {
     for target in [
         TargetTriple::Aarch64AppleDarwin,
         TargetTriple::Aarch64UnknownLinuxGnu,
@@ -893,7 +893,7 @@ fn adr0162_emits_for_all_native_targets() {
 /// value outside the 63-bit immediate range keeps its value and the heap balance across many
 /// references.
 #[test]
-fn adr0162_int_caf_values_survive_repeated_references() {
+fn adr0162_i4_int_caf_values_survive_repeated_references() {
     let Some(target) = host_target() else {
         return;
     };

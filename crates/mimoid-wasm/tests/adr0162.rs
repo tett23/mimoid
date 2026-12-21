@@ -701,7 +701,7 @@ fn adr0162_i6_caf_exception_rollback_and_retry() {
 /// value outside the 63-bit immediate range keeps its value and the heap balance across many
 /// references.
 #[test]
-fn adr0162_int_caf_values_survive_repeated_references() {
+fn adr0162_i4_int_caf_values_survive_repeated_references() {
     let Some(out) = run_lib(
         &int_caf_module(),
         "const h0 = e.__mimoid_heap_in_use();\n\
