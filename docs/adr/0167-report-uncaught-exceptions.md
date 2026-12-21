@@ -1,6 +1,6 @@
 # ADR 0167: 捕まえられなかった例外を、実行形式の標準エラー出力と終了コードで知らせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
