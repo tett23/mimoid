@@ -1,6 +1,6 @@
 # ADR 0168: CAF セルと循環の出自の引き方を実装に合わせて改める
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0162-caf-global-thunk-cells.md"]}
 
 ## 文脈
 
