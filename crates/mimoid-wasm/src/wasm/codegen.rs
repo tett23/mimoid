@@ -668,6 +668,11 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     }
                     b.push(0xBD); // i64.reinterpret_f64
                 }
+                // Floats are kept in `i64` locals, so the bits do not change.
+                PrimOp::FloatToBits | PrimOp::BitsToFloat => {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(*arg));
+                }
                 PrimOp::IntToFloat => {
                     b.push(0x20);
                     write_u32_leb(b, ctx.local_of(*arg));

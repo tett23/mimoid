@@ -108,6 +108,10 @@ pub enum PrimOp {
     IntToFloat,
     FloatToInt,
     FRound32,
+    /// The bits of a binary64 value as a 64-bit integer (root ADR 0181).
+    FloatToBits,
+    /// The binary64 value of 64 bits (root ADR 0181).
+    BitsToFloat,
     StrLen,
     StrByteAt,
     CharToStr,
@@ -191,6 +195,7 @@ impl PrimOp {
                 | Self::FGt
                 | Self::FGe
                 | Self::FloatToInt
+                | Self::FloatToBits
                 | Self::StrLen
                 | Self::StrByteAt
                 | Self::ArrayLen
@@ -893,7 +898,8 @@ pub(crate) fn expr_result_val_type(expr: &CoreExpr) -> ValType {
             | PrimOp::FSqrt
             | PrimOp::FAbs
             | PrimOp::IntToFloat
-            | PrimOp::FRound32 => ValType::Float64,
+            | PrimOp::FRound32
+            | PrimOp::BitsToFloat => ValType::Float64,
             _ => ValType::Scalar,
         },
         CoreExpr::Assume { body, .. } => expr_result_val_type(body),
