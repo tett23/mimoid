@@ -1,9 +1,10 @@
 # For the proto/auto-simd branch only. Do not merge this file into main.
 #
-# Compares the auto-vectorized loops with d1692b9 on an x86_64 machine, because Rosetta does not
+# Compares the auto-vectorized loops with d1692b9 on aarch64 and x86_64 machines, because Rosetta does not
 # show the speed of AVX2, and runs the correctness tests as native code. The Windows job
 # checks that vector loops keep the callee-saved registers of the Windows x64 convention. The
 # test-time job times the new tests with the settings of ci.yml.
+# The default-on jobs run every test of ci.yml with `enable_simd` on by default.
 name: Proto SIMD bench
 
 on:
@@ -27,13 +28,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        os: [ubuntu-latest, macos-15]
+        group: [short, middle, long]
         include:
           - group: short
             sizes: "1 2 3 5 7"
+          - group: middle
+            sizes: "16 23 24 32"
           - group: long
-            sizes: "16 64 1000 100000"
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+            sizes: "64 1000 100000"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
     steps:
       - name: Check out the branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,12 +53,16 @@ jobs:
           persist-credentials: false
       - name: Set up Rust
         run: rustup toolchain install stable --profile minimal
+      - name: Show the CPU
+        if: ${{ runner.os == 'macOS' }}
+        run: sysctl -n machdep.cpu.brand_string | sed 's/^/Model name: /' | tee "$RUNNER_TEMP/cpu.txt"
       - name: Show the CPU and require AVX2
+        if: ${{ runner.os == 'Linux' }}
         run: |
           lscpu | tee "$RUNNER_TEMP/cpu.txt"
           grep -qw avx2 /proc/cpuinfo
       - name: Compare
-        timeout-minutes: 20
+        timeout-minutes: 30
         env:
           SIZES: ${{ matrix.sizes }}
         run: |
@@ -72,7 +81,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: simd-bench-${{ matrix.group }}
+          name: simd-bench-${{ matrix.os }}-${{ matrix.group }}
           path: |
             ${{ runner.temp }}/simd/results.txt
             ${{ runner.temp }}/table.md
@@ -142,3 +151,94 @@ jobs:
       - name: Time the whole workspace
         shell: bash
         run: time cargo +stable test --workspace --locked --all-targets
+
+  default-on:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Turn the conversion on by default
+        shell: bash
+        run: |
+          file=crates/mimoid-ir/src/options.rs
+          sed 's/enable_simd: false,.*/enable_simd: true,/' "$file" > "$RUNNER_TEMP/options.rs"
+          cp "$RUNNER_TEMP/options.rs" "$file"
+          grep -n 'enable_simd: true,' "$file"
+      - name: Test the workspace
+        run: cargo +stable test --workspace --locked --all-targets --no-fail-fast
+
+  default-on-languages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+        lang: [common, haskell, scala3, ocaml, fsharp, koka, idris2, emet]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Turn the conversion on by default
+        shell: bash
+        run: |
+          file=crates/mimoid-ir/src/options.rs
+          sed 's/enable_simd: false,.*/enable_simd: true,/' "$file" > "$RUNNER_TEMP/options.rs"
+          cp "$RUNNER_TEMP/options.rs" "$file"
+          grep -n 'enable_simd: true,' "$file"
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v5
+        with:
+          path: languages/.libpeghs/758ba17
+          key: ${{ runner.os }}-libpeghs-758ba17
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Fetch language stdlib
+        if: contains(fromJSON('["koka", "ocaml", "emet"]'), matrix.lang)
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Test the language
+        shell: bash
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+        run: |
+          if [ "$LANGUAGE" = haskell ]; then export RUST_TEST_THREADS=1; fi
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+            cargo +stable test --manifest-path "languages/$LANGUAGE/Cargo.toml" --all-targets --no-fail-fast
+      - name: Run official smoke tests
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
+        shell: bash
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+        run: |
+          sh scripts/fetch-lang-tests.sh "$LANGUAGE"
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+            cargo +stable build --manifest-path "languages/$LANGUAGE/Cargo.toml"
+          sh scripts/run-official-tests.sh --mode smoke --lang "$LANGUAGE" --timeout 60

@@ -247,6 +247,12 @@ fn options(target: TargetTriple, mode: Mode) -> CompileOptions {
             HostDispatchMode::default()
         },
         optimize: mode != Mode::NoOpt,
+        // The loaders of other platforms do not serve the system calls that reserve a stack.
+        run_stack_bytes: if native_target() == Some(target) {
+            CompileOptions::default().run_stack_bytes
+        } else {
+            0
+        },
         enable_simd: matches!(
             mode,
             Mode::Simd | Mode::NoAvx2 | Mode::Metered { simd: true, .. }
@@ -705,6 +711,7 @@ fn check(
         let what = format!("{name} {runner:?}");
         let list = (calls, want);
         if matches!(runner, Runner::Node) {
+            check_limits(&runner, &dir, &what, m, true, list, None);
             if let Some(floor) = &iterations {
                 check_limits(&runner, &dir, &what, m, false, list, Some(floor));
             }
@@ -1167,6 +1174,63 @@ fn adr0171_i1_i4_fixed_loops_match_constants() {
 
     let counts = check("fixed", &module(fs), &calls, Some(want));
     eprintln!("fixed cases: {} calls, vectorized {counts:?}", calls.len());
+}
+
+/// Exact integers stay scalar also when the loop body itself holds a fast path for immediates.
+#[test]
+fn adr0171_i1_exact_fast_paths_stay_scalar() {
+    let acc = || v("acc");
+    let k = || v("k");
+    let small = |e: E| prim(P::ExactIsSmall, vec![e]);
+    let raw = |e: E| prim(P::ExactSmallVal, vec![e]);
+    let tag = |e: E| prim(P::ExactFromSmall, vec![e]);
+    let sum = || add(raw(acc()), raw(k()));
+    let round_trip = bin(P::AShr, bin(P::Shl, sum(), int(1)), int(1));
+    let fits = bin(P::Eq, round_trip, sum());
+    let checked = if_(
+        bin(P::BitAnd, small(acc()), small(k())),
+        if_(fits, tag(sum()), add(acc(), k())),
+        add(acc(), k()),
+    );
+    let big = |w: i64| E::BigIntLit {
+        neg: false,
+        words: vec![w as u64],
+    };
+    let mut fs = support();
+    let mut calls: Vec<Call> = Vec::new();
+    let mut want = Vec::new();
+    // The first loop leaves the immediates after two iterations; the second never does.
+    for (name, step, start) in [
+        ("x_checked", checked, TWO62 - 10),
+        ("x_tagged", tag(sum()), 5),
+    ] {
+        fs.push(func(
+            name,
+            false,
+            &[("n", T::Scalar), ("k", T::Unknown), ("acc", T::Unknown)],
+            T::Unknown,
+            if_(
+                bin(P::Eq, v("n"), int(0)),
+                acc(),
+                jump(name, vec![bin(P::Sub, v("n"), int(1)), k(), step]),
+            ),
+        ));
+        for n in [0, 1, 2, 5, 40, 100] {
+            let e = format!("e_{name}_{n}");
+            fs.push(entry(
+                &e,
+                &["n"],
+                bin(
+                    P::Eq,
+                    app(name, vec![v("n"), big(7), big(start)]),
+                    big(start + 7 * n),
+                ),
+            ));
+            calls.push((e, vec![n]));
+            want.push(1);
+        }
+    }
+    assert_eq!(check("exact", &module(fs), &calls, Some(want)), (0, 0));
 }
 
 #[test]

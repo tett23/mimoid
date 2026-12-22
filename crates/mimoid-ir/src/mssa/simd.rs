@@ -67,6 +67,11 @@ pub struct SimdOptions {
     /// registers of the scalar loop. Fuel accounting charges backward branches and needs the
     /// other order.
     pub in_front: bool,
+    /// Move the vector loop of a loop over untagged integers alone to another function, which a
+    /// tail call enters, so that a short loop pays for one comparison only.
+    pub split: bool,
+    /// Iterations below which a loop over untagged integers alone stays scalar.
+    pub min_cheap: i64,
 }
 
 impl From<SimdWidth> for SimdOptions {
@@ -75,6 +80,8 @@ impl From<SimdWidth> for SimdOptions {
             width,
             unroll: Unroll::Never,
             in_front: false,
+            split: false,
+            min_cheap: 8,
         }
     }
 }
@@ -105,10 +112,55 @@ pub fn vectorize_loops_ssa(
     options: impl Into<SimdOptions>,
     stats: &mut OptimizationStats,
 ) {
-    let options = options.into();
-    let Some(lp) = match_counted_loop(func) else {
-        return;
+    vectorize_or_split(func, options.into(), stats, &mut |_| {
+        unreachable!("not split")
+    });
+}
+
+/// Like [`vectorize_loops_ssa`] for every function of `funcs`, except that `SimdOptions::split`
+/// appends the vector loops as functions of their own. Returns the index of the function that
+/// each new one comes from.
+pub(super) fn vectorize_program(
+    funcs: &mut Vec<SsaFunc>,
+    options: SimdOptions,
+    stats: &mut OptimizationStats,
+    names: &mut SymTable,
+) -> Vec<usize> {
+    let mut name_for = |name: &str| {
+        let mut cand = format!("__mimoid_simd_{name}");
+        while names.get(&cand).is_some() {
+            cand.push('_');
+        }
+        names.intern(&cand);
+        cand
     };
+    let mut from = Vec::new();
+    let mut added = Vec::new();
+    for (i, func) in funcs.iter_mut().enumerate() {
+        if let Some(vector) = vectorize_or_split(func, options, stats, &mut name_for) {
+            from.push(i);
+            added.push(vector);
+        }
+    }
+    funcs.extend(added);
+    from
+}
+
+fn vectorize_or_split(
+    func: &mut SsaFunc,
+    mut options: SimdOptions,
+    stats: &mut OptimizationStats,
+    name_for: &mut dyn FnMut(&str) -> String,
+) -> Option<SsaFunc> {
+    let lp = match_counted_loop(func)?;
+    // An array argument of the tail call would no longer be borrowed.
+    options.split &= is_untagged(func, &lp)
+        && func
+            .params
+            .iter()
+            .all(|&p| type_of(func, p) == ValType::Scalar)
+        && !func.returns_bounce
+        && func.step_func.is_none();
     if func.vreg_types.len() < func.num_vregs {
         func.vreg_types.resize(func.num_vregs, ValType::Unknown);
     }
@@ -119,9 +171,7 @@ pub fn vectorize_loops_ssa(
         ..options
     };
     for (options, hoist) in [(options, true), (single, true), (single, false)] {
-        let Some(vec) = Emitter::build(func, &lp, options, hoist) else {
-            return;
-        };
+        let vec = Emitter::build(func, &lp, options, hoist)?;
         let mut candidate = vec.install(func);
         if options.in_front {
             let (scalar, vector) = (func.blocks.len(), candidate.blocks.len());
@@ -129,15 +179,67 @@ pub fn vectorize_loops_ssa(
         }
         if assign_simd_regs(&candidate, simd_reg_count(options.width)).is_some() {
             debug_assert_eq!(verify_ssa_dominance(&candidate), Ok(()));
-            *func = candidate;
             stats.vectorized_loops += 1;
-            return;
+            if !options.split {
+                *func = candidate;
+                return None;
+            }
+            candidate.name = name_for(&func.name);
+            candidate.is_pub = false;
+            call_when_long(func, &candidate);
+            debug_assert_eq!(verify_ssa_dominance(func), Ok(()));
+            return Some(candidate);
         }
     }
+    None
+}
+
+/// Makes `func`, a scalar loop, continue in `vector` when block 0 of `vector` enters its vector
+/// loop.
+fn call_when_long(func: &mut SsaFunc, vector: &SsaFunc) {
+    let SsaTerm::CondBr { cond, .. } = vector.blocks[0].term else {
+        unreachable!("block 0 counts the iterations");
+    };
+    func.blocks[0].insts.clone_from(&vector.blocks[0].insts);
+    // The registers that block 0 adds precede those of the vector loop.
+    func.num_vregs = func.blocks[0]
+        .insts
+        .iter()
+        .filter_map(inst_dst)
+        .fold(func.num_vregs, |n, v| n.max(v + 1));
+    func.vreg_types = vector.vreg_types[..func.num_vregs].to_vec();
+    let call_id = func.blocks.len();
+    let short = SsaTerm::CondBr {
+        cond,
+        then_target: call_id,
+        then_args: Vec::new(),
+        else_target: call_id + 1,
+        else_args: Vec::new(),
+    };
+    let enter = std::mem::replace(&mut func.blocks[0].term, short);
+    let call = SsaTerm::TailCall {
+        func: vector.name.clone(),
+        args: func.params.clone(),
+    };
+    for (id, term) in [(call_id, call), (call_id + 1, enter)] {
+        func.blocks.push(SsaBlock {
+            id,
+            params: Vec::new(),
+            insts: Vec::new(),
+            term,
+        });
+    }
+    move_blocks_behind_entry(func, call_id..call_id + 2);
 }
 
 fn type_of(func: &SsaFunc, v: VReg) -> ValType {
     func.vreg_types.get(v).copied().unwrap_or(ValType::Unknown)
+}
+
+/// Whether the loop only carries untagged integers.
+fn is_untagged(func: &SsaFunc, lp: &CountedLoop) -> bool {
+    let untagged = |&p: &VReg| type_of(func, p) == ValType::Scalar;
+    lp.hdr_params.iter().all(untagged)
 }
 
 /// Whether arithmetic on `v` is wrapping 64-bit integer arithmetic.
@@ -335,6 +437,7 @@ struct Emitter<'a> {
     hoist: bool,
     /// Follow an unrolled loop with an iteration for one more vector.
     tail: bool,
+    min_cheap: i64,
     next_vreg: VReg,
     new_types: Vec<ValType>,
     defs: BTreeMap<VReg, &'a SsaInst>,
@@ -391,7 +494,12 @@ impl<'a> Emitter<'a> {
     fn build(
         func: &'a SsaFunc,
         lp: &'a CountedLoop,
-        SimdOptions { width, unroll, .. }: SimdOptions,
+        SimdOptions {
+            width,
+            unroll,
+            min_cheap,
+            ..
+        }: SimdOptions,
         hoist: bool,
     ) -> Option<VectorLoop> {
         let mut defs = BTreeMap::new();
@@ -487,6 +595,7 @@ impl<'a> Emitter<'a> {
             has_mem,
             hoist,
             tail: unroll == Unroll::Always,
+            min_cheap,
             next_vreg: func.num_vregs,
             new_types: Vec::new(),
             defs,
@@ -1157,11 +1266,7 @@ impl<'a> Emitter<'a> {
         let lanes = lane_count(self.width, self.elem);
         let step = copies * lanes;
         // Loops over untagged integers alone cost so little that short ones stay scalar.
-        let cheap = !self.has_mem
-            && lp
-                .hdr_params
-                .iter()
-                .all(|&p| type_of(self.func, p) == ValType::Scalar);
+        let cheap = !self.has_mem && is_untagged(self.func, lp);
         let has_tail = copies > 1 && self.tail;
         let first = if has_tail { lanes } else { step };
         let iv0_arg = lp.entry_args[lp.iv_idx];
@@ -1172,8 +1277,8 @@ impl<'a> Emitter<'a> {
             _ => None,
         });
         // Short loops go straight to the scalar loop: bb0 only counts the iterations.
-        let least = if cheap && !has_tail {
-            first.max(8)
+        let least = if cheap {
+            first.max(self.min_cheap)
         } else {
             first
         };

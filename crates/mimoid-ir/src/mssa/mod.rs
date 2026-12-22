@@ -332,7 +332,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         escape::forward_forces_of_constructors(&mut program);
     }
     split_yield_thunks(&mut program, &mut alloc_ctor_fields);
-    let type_analysis = measure_slot_us(
+    let mut type_analysis = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
         || infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats),
     );
@@ -343,8 +343,15 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
                 .as_deref_mut()
                 .map(|t| &mut t.vectorize_loops_ssa_us),
             || {
-                for func in &mut program.funcs {
-                    vectorize_loops_ssa(func, options, stats);
+                for from in simd::vectorize_program(
+                    &mut program.funcs,
+                    options,
+                    stats,
+                    &mut existing_fn_names,
+                ) {
+                    // The new function keeps the registers of the one it comes from.
+                    let layout = type_analysis.ctor_layouts[from].clone();
+                    type_analysis.ctor_layouts.push(layout);
                 }
             },
         );

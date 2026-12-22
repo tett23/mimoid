@@ -520,6 +520,16 @@ fn compile_core_program_with_profile(
             mssa::Unroll::Always
         },
         in_front: opts.limits.metering == MeteringMode::Disabled,
+        split: opts.limits.metering == MeteringMode::Disabled
+            && opts.target != TargetTriple::Wasm32UnknownUnknown,
+        min_cheap: match opts.target {
+            TargetTriple::Wasm32UnknownUnknown => 8,
+            TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl
+            | TargetTriple::X86_64PcWindowsGnu
+            | TargetTriple::X86_64PcWindowsMsvc => 24,
+            _ => 8,
+        },
     });
     let mut ssa = mssa::lower_to_ssa_profiled_with_worklist_and_simd(
         &core,

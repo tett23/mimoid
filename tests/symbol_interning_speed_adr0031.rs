@@ -813,8 +813,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 single,
                 GoldenExpected {
                     wasm: (
-                        13444,
-                        "f86c192d67b2bdabf283eeafcf94d818cdee153074ba2ba48ba10d684651d3f8",
+                        13325,
+                        "5861c7a5626e7dcebdf2d3bab526939ece28a96196ded946225f0413f24f7279",
                     ),
                     mcore: (
                         13316,
@@ -829,12 +829,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        25222,
-                        "6f82a92a5df823808c736714b25af5c84f44c9d1050ee45488d7de101d5d8260",
+                        25623,
+                        "500137be0948e50397a21257d3f975c73afd76d0d543715a2d31d3e73534aecc",
                     ),
                     x64: (
-                        28528,
-                        "53e083951c20f2f2d12b82dbc87068df941c889964c8982447f025de379f58f6",
+                        29232,
+                        "cde9affb454230d3f49fd020e624605b6a6e12ede085657d3393b93f130ac82b",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -863,8 +863,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 rep50.as_str(),
                 GoldenExpected {
                     wasm: (
-                        450882,
-                        "8efd768abab98df39d014f58c2d4316602fbc32bce3ec1e2cac4736331dea03b",
+                        444932,
+                        "410c4309a72efeab83c61897e44af885e31a0935fe1435b1a03a82089688639d",
                     ),
                     mcore: (
                         683215,
@@ -879,12 +879,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        895585,
-                        "3d7c32a9c451fd68c1b19a3b10333434f83467bf11c92e3fe45e9f74e1af1a37",
+                        916215,
+                        "0cfd062437d9a3006ff98867f29767f9c8f18881366d988d9be528ec0a5c2335",
                     ),
                     x64: (
-                        960440,
-                        "aba87e6c6bfb99617c64d2f788015b2a26faccf7fb9d8f96e48e8b5f6d970f00",
+                        996664,
+                        "02199047f01f0a4a868bf9c6a47f3f310133826f66a16de684c614632dd55d78",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,
