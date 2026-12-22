@@ -4,6 +4,7 @@ enum EntrySink {
     WasiP1 {
         fd_write: u32,
         proc_exit: u32,
+        uncaught: Option<UncaughtReport>,
     },
     Component {
         get_stdout: u32,
@@ -12,13 +13,26 @@ enum EntrySink {
     },
 }
 
-pub(super) fn build_wasip1_start(main_fn: Option<u32>, exc_active_gl: Option<u32>) -> Vec<u8> {
+/// How a WASI P1 executable reports an uncaught exception (ADR 0167).
+pub(super) struct UncaughtReport {
+    /// Global that holds the last runtime error, when the module has one.
+    pub(super) gl_error: Option<u32>,
+    /// Address of the `(ptr, len)` iovec of `UNCAUGHT_EXCEPTION_MESSAGE`.
+    pub(super) iov: i32,
+}
+
+pub(super) fn build_wasip1_start(
+    main_fn: Option<u32>,
+    exc_active_gl: Option<u32>,
+    uncaught: Option<UncaughtReport>,
+) -> Vec<u8> {
     build_entry_func(
         main_fn,
         exc_active_gl,
         EntrySink::WasiP1 {
             fd_write: 0,
             proc_exit: 1,
+            uncaught,
         },
     )
 }
@@ -62,7 +76,25 @@ fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: Entr
             write_u32_leb(&mut b, ea);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
-            b.push(0x00); // unreachable trap on uncaught exception
+            if let EntrySink::WasiP1 {
+                fd_write,
+                proc_exit,
+                uncaught: Some(report),
+            } = &sink
+            {
+                if let Some(gl_error) = report.gl_error {
+                    b.push(0x41);
+                    write_i32_leb(&mut b, ERR_UNCAUGHT_EXCEPTION);
+                    b.push(0x24);
+                    write_u32_leb(&mut b, gl_error);
+                }
+                b.push(0x41);
+                write_i32_leb(&mut b, 2);
+                b.push(0x41);
+                write_i32_leb(&mut b, report.iov);
+                push_runtime_error_exit(&mut b, 16, *fd_write, *proc_exit);
+            }
+            b.push(0x00); // unreachable: components trap; `proc_exit` does not return
             b.push(0x0B);
         }
 

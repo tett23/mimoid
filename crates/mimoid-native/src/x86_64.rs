@@ -14,6 +14,7 @@ use super::{
     pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
     program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
+use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
@@ -795,7 +796,7 @@ pub fn emit_x86_64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let rodata = RodataPool::collect(program, &fn_lookup);
+    let mut rodata = RodataPool::collect(program, &fn_lookup);
     let mut asm = X64Asm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -805,6 +806,8 @@ pub fn emit_x86_64_program_with_options(
     let has_str_ext_prims = program_has_str_ext_prims(program);
     let has_mut_ops = program_has_mut_ops(program);
     let has_exceptions = program_has_exceptions(program);
+    let uncaught_msg = (emit_entry && has_exceptions && !os.is_windows())
+        .then(|| rodata.push_message(UNCAUGHT_EXCEPTION_MESSAGE));
     let has_thunks = program.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts.iter().any(|i| {
@@ -960,6 +963,7 @@ pub fn emit_x86_64_program_with_options(
             entry_sym.as_deref(),
             print_ret,
             has_exceptions,
+            uncaught_msg,
             os,
             emit_standalone_host,
         );
@@ -5048,11 +5052,40 @@ fn emit_bounce_dispatch(asm: &mut X64Asm, count: usize, os: NativeOsKind) {
     }
 }
 
+/// Writes the message at `RSI` (`RDX` bytes) to fd 2 and exits with
+/// `MIMOID_EXIT_RUNTIME_ERROR`, without allocating or forcing (ADR 0161, ADR 0167).
+/// On Windows the caller's frame must hold 24 bytes below `RBP` and 40 bytes above `RSP`.
+fn emit_runtime_error_exit_x64(asm: &mut X64Asm, os: NativeOsKind) {
+    if os.is_windows() {
+        asm.store_m64(RBP, -8, RSI);
+        asm.store_m64(RBP, -16, RDX);
+        asm.mov_ri64(RCX, -12); // STD_ERROR_HANDLE
+        asm.call_sym("GetStdHandle");
+        asm.mov_rr(RCX, RAX);
+        asm.load_m64(RDX, RBP, -8);
+        asm.load_m64(R8, RBP, -16);
+        asm.lea_m64(R9, RBP, -24);
+        asm.mov_ri64(RAX, 0);
+        asm.store_m64(RSP, 32, RAX);
+        asm.call_sym("WriteFile");
+        asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
+        asm.call_sym("ExitProcess");
+    } else {
+        asm.mov_ri64(RDI, 2);
+        asm.mov_ri64(RAX, 1); // __NR_write
+        asm.syscall();
+        asm.mov_ri64(RDI, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
+        asm.mov_ri64(RAX, 60); // __NR_exit
+        asm.syscall();
+    }
+}
+
 fn emit_exe_entry(
     asm: &mut X64Asm,
     main_sym: Option<&str>,
     print_ret: bool,
     has_exceptions: bool,
+    uncaught_msg: Option<(usize, usize)>,
     os: NativeOsKind,
     has_standalone_host_dispatch: bool,
 ) {
@@ -5080,15 +5113,17 @@ fn emit_exe_entry(
     if let Some(m) = main_sym {
         asm.call_sym(m);
         asm.store_m64(RBP, -8, RAX);
-        if has_exceptions {
+        if let Some((off, len)) = uncaught_msg {
             asm.lea_rip(R8, RelocTarget::Data(0));
             asm.load_m64(RCX, R8, DATA_OFF_EXC_ACTIVE as i32);
             let no_exc = asm.new_label();
             asm.test_rr(RCX, RCX);
             asm.jcc_label(Cc::E, no_exc);
-            asm.mov_ri64(RAX, 60); // sys_exit
-            asm.mov_ri64(RDI, 1);
-            asm.syscall();
+            asm.mov_ri64(RCX, NATIVE_ERR_UNCAUGHT_EXCEPTION as i64);
+            asm.store_m64(R8, DATA_OFF_ERR as i32, RCX);
+            asm.lea_rip(RSI, RelocTarget::Rodata(off));
+            asm.mov_ri64(RDX, len as i64);
+            emit_runtime_error_exit_x64(asm, os);
             asm.bind(no_exc);
         }
         if !print_ret {
@@ -5268,28 +5303,7 @@ fn emit_cyclic_report_x64<F>(
     asm.lea_rip(RSI, RelocTarget::Rodata(tables.default_msg.0));
     asm.mov_ri64(RDX, tables.default_msg.1 as i64);
     asm.bind(write);
-    if is_win {
-        asm.store_m64(RBP, -8, RSI);
-        asm.store_m64(RBP, -16, RDX);
-        asm.mov_ri64(RCX, -12); // STD_ERROR_HANDLE
-        asm.call_sym("GetStdHandle");
-        asm.mov_rr(RCX, RAX);
-        asm.load_m64(RDX, RBP, -8);
-        asm.load_m64(R8, RBP, -16);
-        asm.lea_m64(R9, RBP, -24);
-        asm.mov_ri64(RAX, 0);
-        asm.store_m64(RSP, 32, RAX);
-        asm.call_sym("WriteFile");
-        asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
-        asm.call_sym("ExitProcess");
-    } else {
-        asm.mov_ri64(RDI, 2);
-        asm.mov_ri64(RAX, 1); // __NR_write
-        asm.syscall();
-        asm.mov_ri64(RDI, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
-        asm.mov_ri64(RAX, 60); // __NR_exit
-        asm.syscall();
-    }
+    emit_runtime_error_exit_x64(asm, os);
 }
 
 /// Emits `__mimoid_runtime_fail(err: rdi)` for executables (root ADR 0163). See
@@ -5317,28 +5331,7 @@ fn emit_runtime_fail_report_x64(
     }
     asm.ud2();
     asm.bind(write);
-    if is_win {
-        asm.store_m64(RBP, -8, RSI);
-        asm.store_m64(RBP, -16, RDX);
-        asm.mov_ri64(RCX, -12); // STD_ERROR_HANDLE
-        asm.call_sym("GetStdHandle");
-        asm.mov_rr(RCX, RAX);
-        asm.load_m64(RDX, RBP, -8);
-        asm.load_m64(R8, RBP, -16);
-        asm.lea_m64(R9, RBP, -24);
-        asm.mov_ri64(RAX, 0);
-        asm.store_m64(RSP, 32, RAX);
-        asm.call_sym("WriteFile");
-        asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
-        asm.call_sym("ExitProcess");
-    } else {
-        asm.mov_ri64(RDI, 2);
-        asm.mov_ri64(RAX, 1); // __NR_write
-        asm.syscall();
-        asm.mov_ri64(RDI, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
-        asm.mov_ri64(RAX, 60); // __NR_exit
-        asm.syscall();
-    }
+    emit_runtime_error_exit_x64(asm, os);
     asm.ud2();
 }
 
@@ -5391,7 +5384,9 @@ fn emit_exe_entry_windows(
             let no_exc = asm.new_label();
             asm.test_rr(RCX, RCX);
             asm.jcc_label(Cc::E, no_exc);
-            asm.mov_ri64(RCX, 1);
+            asm.mov_ri64(RCX, NATIVE_ERR_UNCAUGHT_EXCEPTION as i64);
+            asm.store_m64(R8, DATA_OFF_ERR as i32, RCX);
+            asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
             asm.call_sym("ExitProcess");
             asm.bind(no_exc);
         }
