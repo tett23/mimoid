@@ -185,8 +185,8 @@ fn adr0163_i7_poc_emet_zero_builtins_are_explicit() {
         compile_modules(std::slice::from_ref(&ast), &opts(target, true))
             .unwrap_or_else(|e| panic!("{target:?}: {e:?}"));
     }
-    let out = compile_ast_json(TAKE_JSON, &opts(TargetTriple::Wasm32Wasip1, true))
-        .expect("wasip1 build");
+    let out =
+        compile_ast_json(TAKE_JSON, &opts(TargetTriple::Wasm32Wasip1, true)).expect("wasip1 build");
     if let Some(wt) = find_tool("wasmtime") {
         let dir = std::env::temp_dir().join(format!("mimoid_adr0163_i7_{}", std::process::id()));
         fs::create_dir_all(&dir).expect("temp dir");

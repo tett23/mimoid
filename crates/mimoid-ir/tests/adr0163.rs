@@ -205,7 +205,6 @@ fn adr0163_i3_failure_builtins_lower_to_runtime_fail() {
 
 /// Returns the failure-builtin calls not nested inside an `If`, `Case`, or `Join` branch.
 fn unguarded_failures(e: &CoreExpr, syms: &SymTable, guarded: bool, out: &mut Vec<String>) {
-    let mut go = |e: &CoreExpr, g: bool| unguarded_failures(e, syms, g, out);
     match e {
         CoreExpr::BuiltinCall { name, args } => {
             let n = syms.resolve(*name);
@@ -213,7 +212,7 @@ fn unguarded_failures(e: &CoreExpr, syms: &SymTable, guarded: bool, out: &mut Ve
                 out.push(n.to_owned());
             }
             for a in args {
-                go(a, guarded);
+                unguarded_failures(a, syms, guarded, out);
             }
         }
         CoreExpr::If {
@@ -221,34 +220,34 @@ fn unguarded_failures(e: &CoreExpr, syms: &SymTable, guarded: bool, out: &mut Ve
             then_br,
             else_br,
         } => {
-            go(cond, guarded);
-            go(then_br, true);
-            go(else_br, true);
+            unguarded_failures(cond, syms, guarded, out);
+            unguarded_failures(then_br, syms, true, out);
+            unguarded_failures(else_br, syms, true, out);
         }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            go(scrutinee, guarded);
+            unguarded_failures(scrutinee, syms, guarded, out);
             for a in alts {
-                go(&a.body, true);
+                unguarded_failures(&a.body, syms, true, out);
             }
             if let Some(d) = default {
-                go(d, true);
+                unguarded_failures(d, syms, true, out);
             }
         }
         CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
-            go(value, guarded);
-            go(body, guarded);
+            unguarded_failures(value, syms, guarded, out);
+            unguarded_failures(body, syms, guarded, out);
         }
         CoreExpr::Join { body, cont, .. } => {
-            go(body, guarded);
-            go(cont, true);
+            unguarded_failures(body, syms, guarded, out);
+            unguarded_failures(cont, syms, true, out);
         }
         CoreExpr::Prim { args, .. } | CoreExpr::App { args, .. } => {
             for a in args {
-                go(a, guarded);
+                unguarded_failures(a, syms, guarded, out);
             }
         }
         _ => {
@@ -317,7 +316,10 @@ fn adr0163_i5_failure_builtin_is_not_pure() {
                 ],
             );
             let core = optimize(&m, true);
-            assert!(format!("{core}").contains(name), "{name} disappeared: {core}");
+            assert!(
+                format!("{core}").contains(name),
+                "{name} disappeared: {core}"
+            );
             for f in &core.funcs {
                 let mut out = Vec::new();
                 unguarded_failures(&f.body, &core.syms, false, &mut out);

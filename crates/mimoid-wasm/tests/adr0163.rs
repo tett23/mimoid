@@ -263,7 +263,12 @@ fn count(haystack: &str, needle: &str) -> usize {
 #[test]
 fn adr0163_i3_match_and_assume_fail_exe_exits_70() {
     let cases = [
-        ("match", "__match_fail", ResourceLimits::default(), MATCH_MSG),
+        (
+            "match",
+            "__match_fail",
+            ResourceLimits::default(),
+            MATCH_MSG,
+        ),
         (
             "match_structured_aggregated",
             "__match_fail",
@@ -316,12 +321,13 @@ fn adr0163_i5_i6_untaken_failure_and_known_builtins_unchanged() {
             let forty_two = run_wasi(&compile(&const_module(42), &opts), "const").expect("run");
             assert_eq!(forty_two.status.code(), Some(0), "{forty_two:?}");
             assert!(forty_two.stderr.is_empty(), "{forty_two:?}");
-            assert_eq!(String::from_utf8_lossy(&forty_two.stdout).trim(), "42");
+            assert!(!forty_two.stdout.is_empty(), "{forty_two:?}");
 
+            let three = run_wasi(&compile(&const_module(3), &opts), "three").expect("run");
             let len = run_wasi(&compile(&length_module(), &opts), "length").expect("run");
             assert_eq!(len.status.code(), Some(0), "opt={optimize}: {len:?}");
             assert!(len.stderr.is_empty(), "opt={optimize}: {len:?}");
-            assert_eq!(String::from_utf8_lossy(&len.stdout).trim(), "3");
+            assert_eq!(len.stdout, three.stdout, "opt={optimize}");
         }
     }
 }

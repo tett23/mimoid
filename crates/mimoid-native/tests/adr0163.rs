@@ -8,8 +8,8 @@ use mimoid_ir::frontend_ir::{
 };
 use mimoid_ir::mcore::{OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
-    ConcurrencyMode, SsaProgram, analyze_local_allocs, lower_to_ssa_profiled_with_worklist_and_simd,
-    lower_trampolines,
+    ConcurrencyMode, SsaProgram, analyze_local_allocs,
+    lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
 };
 use mimoid_ir::{
     AbiManifest, CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
@@ -295,7 +295,12 @@ fn adr0163_i3_match_and_assume_fail_exe_exits_70() {
         return;
     };
     let cases = [
-        ("match", "__match_fail", ResourceLimits::default(), MATCH_MSG),
+        (
+            "match",
+            "__match_fail",
+            ResourceLimits::default(),
+            MATCH_MSG,
+        ),
         (
             "match_structured_aggregated",
             "__match_fail",
