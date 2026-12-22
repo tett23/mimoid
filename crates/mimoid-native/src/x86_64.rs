@@ -6938,7 +6938,7 @@ where
                     asm.load_m8z_disp(rd, RDX, 16);
                     asm.jmp_label(done);
                     asm.bind(oob);
-                    asm.mov_ri64(rd, if *op == PrimOp::BytesGet { 0 } else { -1 });
+                    asm.mov_ri64(rd, -1);
                     asm.bind(done);
                     store_loc(asm, dl, rd, slot_disp);
                 }
