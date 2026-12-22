@@ -419,9 +419,10 @@ fn adr0160_i1_chunk_boundary_168_169_and_depth_20000() {
 #[test]
 fn adr0160_i2_i5_memoized_reforce_and_zero_heap_in_use() {
     // Yield chain over tagged-immediate results, counting cont_fn invocations in a MutRef.
-    // The results are immediates because the Wasm runtime does not drop the cached heap result
-    // of an evaluated result-traced thunk; that leak predates root ADR 0160 and is out of its
-    // scope, so this test checks only the memory the continuation stack and the thunks use.
+    // The results are immediates because, when root ADR 0160 was implemented, the Wasm runtime
+    // did not drop the cached heap result of an evaluated result-traced thunk. Root ADR 0165
+    // fixed that leak, and its `adr0165_i1_a1_memoized_con_results_zero_heap_in_use` checks
+    // this program with `Con1(v)` results; this test keeps checking the immediate results.
     let thunk = make_func(
         "__mimoid_thunk_con_add1",
         false,

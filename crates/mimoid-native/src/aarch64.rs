@@ -309,6 +309,11 @@ impl ArmAsm {
         self.emit(0x9AC0_2000 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
     }
 
+    /// `CLZ Xd, Xn`.
+    fn clz_reg(&mut self, rd: u8, rn: u8) {
+        self.emit(0xDAC0_1000 | (u32::from(rn) << 5) | u32::from(rd));
+    }
+
     fn lsrv_reg(&mut self, rd: u8, rn: u8, rm: u8) {
         self.emit(0x9AC0_2400 | (u32::from(rm) << 16) | (u32::from(rn) << 5) | u32::from(rd));
     }
@@ -1619,198 +1624,7 @@ where
     }
 
     if !as_exe {
-        let do_free = asm.new_label();
-        let array_drop = asm.new_label();
-        let not_array = asm.new_label();
-        let tail_reclaim = asm.new_label();
-        asm.ldrw_base(T1, 0, 4); // tag
-        asm.mov_imm64(T2, u64::from(TAG_CLOSURE));
-        asm.cmp_reg(T1, T2);
-        let is_closure = asm.new_label();
-        let is_tramp_more = asm.new_label();
-        let is_thunk = asm.new_label();
-        let array_drop_count_ready = asm.new_label();
-        asm.b_cond_label(Cond::Eq, is_closure);
-        asm.mov_imm64(T2, u64::from(TAG_TRAMP_MORE));
-        asm.cmp_reg(T1, T2);
-        asm.b_cond_label(Cond::Eq, is_tramp_more);
-        asm.mov_imm64(T2, u64::from(TAG_THUNK));
-        asm.cmp_reg(T1, T2);
-        asm.b_cond_label(Cond::Eq, is_thunk);
-        if has_mut_ops {
-            asm.mov_imm64(T2, u64::from(TAG_MUTARRAY));
-            asm.cmp_reg(T1, T2);
-            asm.b_cond_label(Cond::Ne, not_array);
-            asm.mov_imm64(T0, 0);
-            asm.mov_imm64(T2, 16); // elem_base = 16, non_ptr_mask = 0
-            asm.mov_reg(T3, T0);
-            asm.b_label(array_drop);
-        }
-        asm.b_label(not_array);
-
-        asm.bind(is_thunk);
-        asm.ldrw_base(T1, 0, 8); // state
-        asm.cmp_imm12(T1, THUNK_STATE_UNFORCED);
-        let thunk_not_unforced = asm.new_label();
-        asm.b_cond_label(Cond::Ne, thunk_not_unforced);
-        asm.ldrw_base(T1, 0, 12); // meta
-        asm.mov_imm64(T0, 0x7FFF_FFFF);
-        asm.and_reg(T1, T1, T0); // cap_count
-        asm.cbz_label(T1, do_free);
-        asm.mov_imm64(T3, 0);
-        asm.mov_imm64(T2, 24);
-        asm.b_label(array_drop_count_ready);
-        asm.bind(thunk_not_unforced);
-        asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
-        asm.b_cond_label(Cond::Ne, do_free);
-        asm.ldrw_base(T1, 0, 12); // meta
-        asm.mov_imm64(T0, 0x8000_0000);
-        asm.and_reg(T1, T1, T0); // result_traced
-        asm.cbz_label(T1, do_free);
-        asm.mov_imm64(T1, 1);
-        asm.mov_imm64(T3, 0);
-        asm.mov_imm64(T2, 24);
-        asm.b_label(array_drop_count_ready);
-
-        asm.bind(is_tramp_more);
-        asm.ldrw_base(T3, 0, 12); // non_ptr_mask
-        asm.mov_imm64(T2, 24);
-        asm.b_label(array_drop);
-
-        asm.bind(is_closure);
-        asm.mov_imm64(T3, 0);
-        asm.mov_imm64(T2, 32);
-        asm.bind(array_drop);
-        asm.ldrw_base(T1, 0, 8); // cap_count (TAG_CLOSURE/TAG_TRAMP_MORE) or len (TAG_MUTARRAY)
-        asm.cbz_label(T1, do_free);
-        asm.bind(array_drop_count_ready);
-        asm.stp_fp_lr_pre();
-        asm.sub_sp_imm(64);
-        asm.str_sp_off(19, 0);
-        asm.str_sp_off(20, 8);
-        asm.str_sp_off(21, 16);
-        asm.str_sp_off(22, 24);
-        asm.str_sp_off(23, 32);
-        asm.str_sp_off(T3, 48); // non_ptr_mask
-        asm.mov_reg(19, 0);
-        asm.mov_reg(20, T1);
-        asm.mov_imm64(21, 0);
-        asm.mov_reg(22, T2); // elem_base (16 or 24)
-        asm.mov_imm64(23, 0); // tail_child
-        let marr_loop = asm.new_label();
-        let marr_skip = asm.new_label();
-        let marr_no_prev = asm.new_label();
-        asm.bind(marr_loop);
-        asm.ldr_sp_off(T0, 48);
-        asm.mov_imm64(T1, 1);
-        asm.and_reg(T1, T0, T1);
-        asm.lsr_imm(T0, T0, 1);
-        asm.str_sp_off(T0, 48);
-        asm.cbnz_label(T1, marr_skip);
-        asm.add_reg(T2, 19, 22);
-        asm.lsl_imm(T3, 21, 3);
-        asm.add_reg(T2, T2, T3);
-        asm.ldr_base(0, T2, 0);
-        asm.cmp_imm12(0, 0xFFF);
-        asm.b_cond_label(Cond::Le, marr_skip);
-        asm.mov_imm64(T0, 7);
-        asm.and_reg(T1, 0, T0);
-        asm.cbnz_label(T1, marr_skip);
-        asm.cbz_label(23, marr_no_prev);
-        asm.str_sp_off(0, 40);
-        asm.mov_reg(0, 23);
-        asm.bl_sym("__mimoid_drop");
-        asm.ldr_sp_off(0, 40);
-        asm.bind(marr_no_prev);
-        asm.mov_reg(23, 0);
-        asm.bind(marr_skip);
-        asm.add_imm12(21, 21, 1);
-        asm.cmp_reg(21, 20);
-        asm.b_cond_label(Cond::Cc, marr_loop);
-        asm.b_label(tail_reclaim);
-
-        asm.bind(not_array);
-        asm.ldrw_base(T2, 0, 8); // arity
-        asm.cmp_imm12(T2, 32);
-        let use_ptr_mask = asm.new_label();
-        asm.b_cond_label(Cond::Le, use_ptr_mask);
-        asm.ldrw_base(T1, 0, 4); // tag
-        for &non_con_tag in &[
-            TAG_THUNK,
-            TAG_BYTEARRAY,
-            TAG_STRING,
-            TAG_BIGINT,
-            TAG_BOXED_I64,
-            TAG_BOXED_F64,
-            TAG_HOST_OPAQUE,
-            TAG_TRAMP_DONE,
-        ] {
-            asm.mov_imm64(T2, u64::from(non_con_tag));
-            asm.cmp_reg(T1, T2);
-            asm.b_cond_label(Cond::Eq, use_ptr_mask);
-        }
-        asm.ldrw_base(T1, 0, 12); // ptr_mask (32-bit zero-extended)
-        asm.mov_imm64(T3, 0xFFFF_FFFF);
-        asm.eor_reg(T3, T3, T1); // non_ptr_mask: !ptr_mask for 0..31, 0 for 32..
-        asm.mov_imm64(T2, 16); // elem_base = 16
-        asm.b_label(array_drop);
-        asm.bind(use_ptr_mask);
-        asm.ldrw_base(T1, 0, 12); // ptr_mask
-        asm.cbz_label(T1, do_free);
-
-        asm.stp_fp_lr_pre();
-        asm.sub_sp_imm(48);
-        asm.str_sp_off(19, 0);
-        asm.str_sp_off(20, 8);
-        asm.str_sp_off(21, 16);
-        asm.str_sp_off(22, 24);
-        asm.str_sp_off(23, 32);
-        asm.mov_reg(19, 0);
-        asm.mov_reg(20, T1);
-        asm.mov_imm64(21, 0);
-        asm.mov_imm64(23, 0); // tail_child
-        let mask_loop = asm.new_label();
-        let mask_next = asm.new_label();
-        let mask_no_prev = asm.new_label();
-        asm.bind(mask_loop);
-        asm.mov_imm64(T0, 1);
-        asm.and_reg(T1, 20, T0);
-        asm.cbz_label(T1, mask_next);
-        asm.add_imm12(T2, 19, 16);
-        asm.lsl_imm(T3, 21, 3);
-        asm.add_reg(T2, T2, T3);
-        asm.ldr_base(0, T2, 0);
-        asm.cmp_imm12(0, 0xFFF);
-        asm.b_cond_label(Cond::Le, mask_next);
-        asm.mov_imm64(T0, 7);
-        asm.and_reg(T1, 0, T0);
-        asm.cbnz_label(T1, mask_next);
-        asm.cbz_label(23, mask_no_prev);
-        asm.str_sp_off(0, 40);
-        asm.mov_reg(0, 23);
-        asm.bl_sym("__mimoid_drop");
-        asm.ldr_sp_off(0, 40);
-        asm.bind(mask_no_prev);
-        asm.mov_reg(23, 0);
-        asm.bind(mask_next);
-        asm.lsr_imm(20, 20, 1);
-        asm.add_imm12(21, 21, 1);
-        asm.cbnz_label(20, mask_loop);
-
-        asm.bind(tail_reclaim);
-        asm.mov_reg(0, 19);
-        asm.bl_sym("__mimoid_free_cell");
-        asm.mov_reg(0, 23);
-        asm.ldr_sp_off(19, 0);
-        asm.ldr_sp_off(20, 8);
-        asm.ldr_sp_off(21, 16);
-        asm.ldr_sp_off(22, 24);
-        asm.ldr_sp_off(23, 32);
-        asm.ldp_fp_lr_post();
-        asm.cbz_label(0, drop_done);
-        asm.b_sym("__mimoid_drop");
-
-        asm.bind(do_free);
+        emit_drop_reclaim_arm(asm, is_mt, has_mut_ops);
         symbols.push(NativeSymbol {
             name: "__mimoid_free_cell".to_owned(),
             offset: asm.pos(),
@@ -3664,6 +3478,268 @@ fn emit_update_heap_bounds_arm(asm: &mut ArmAsm) {
     asm.b_cond_label(Cond::Ls, skip);
     asm.str_base(0, T0, DATA_OFF_HEAP_MAX);
     asm.bind(skip);
+}
+
+/// Root ADR 0165 `dec_to_zero(x0)`: decrements the reference count of the heap cell in `x0`
+/// and leaves the cell in `x0` when the count reached zero, and `0` otherwise (not a heap
+/// pointer, `rc <= 0`, or immortal). Clobbers `T0`..`T2` and calls no function.
+fn emit_dec_to_zero_arm(asm: &mut ArmAsm, is_mt: bool) {
+    let zero = asm.new_label();
+    let done = asm.new_label();
+    asm.cmp_imm12(0, 0xFFF);
+    asm.b_cond_label(Cond::Le, zero);
+    asm.mov_imm64(T0, 7);
+    asm.and_reg(T1, 0, T0);
+    asm.cbnz_label(T1, zero);
+    if is_mt {
+        let cas = asm.new_label();
+        asm.bind(cas);
+        asm.ldaxrw(T0, 0);
+        asm.cmp_imm12(T0, 0);
+        asm.b_cond_label(Cond::Le, zero);
+        asm.mov_imm64(T1, i32::MAX as u64);
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Eq, zero);
+        asm.mov_imm64(T2, 1);
+        asm.sub_reg(T1, T0, T2);
+        asm.stlxrw(T2, T1, 0);
+        asm.cbnz_label(T2, cas);
+        // Only the unique thread that decremented rc from 1 to 0 reclaims the cell.
+        asm.cbnz_label(T1, zero);
+    } else {
+        asm.ldrsw_base(T0, 0, 0);
+        asm.cmp_imm12(T0, 0);
+        asm.b_cond_label(Cond::Le, zero);
+        asm.mov_imm64(T1, i32::MAX as u64);
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Eq, zero);
+        asm.mov_imm64(T1, 1);
+        asm.sub_reg(T0, T0, T1);
+        asm.strw_base(T0, 0, 0);
+        asm.cbnz_label(T0, zero);
+    }
+    asm.b_label(done);
+    asm.bind(zero);
+    asm.mov_imm64(0, 0);
+    asm.bind(done);
+}
+
+/// Root ADR 0165 `shape(cell)`: sets `base`, `n`, and `mask` so that slot `i < n` lives at
+/// `cell + base + 8 i` and is dropped when `i >= 32 || (mask >> i) & 1 != 0`.
+/// Clobbers `T0` and `T1`.
+fn emit_drop_shape_arm(asm: &mut ArmAsm, cell: u8, base: u8, n: u8, mask: u8, has_mut_ops: bool) {
+    let done = asm.new_label();
+    let is_closure = asm.new_label();
+    let is_tramp_more = asm.new_label();
+    let is_thunk = asm.new_label();
+    let is_array = asm.new_label();
+    let narrow = asm.new_label();
+    asm.ldrw_base(T0, cell, 4); // tag
+    asm.mov_imm64(T1, u64::from(TAG_CLOSURE));
+    asm.cmp_reg(T0, T1);
+    asm.b_cond_label(Cond::Eq, is_closure);
+    asm.mov_imm64(T1, u64::from(TAG_TRAMP_MORE));
+    asm.cmp_reg(T0, T1);
+    asm.b_cond_label(Cond::Eq, is_tramp_more);
+    asm.mov_imm64(T1, u64::from(TAG_THUNK));
+    asm.cmp_reg(T0, T1);
+    asm.b_cond_label(Cond::Eq, is_thunk);
+    if has_mut_ops {
+        asm.mov_imm64(T1, u64::from(TAG_MUTARRAY));
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Eq, is_array);
+    }
+
+    // Other tags: fields from +16 under ptr_mask; constructors with arity > 32 trace every
+    // field at index 32 and above.
+    asm.mov_imm64(base, 16);
+    asm.ldrw_base(n, cell, 8); // arity
+    asm.ldrw_base(mask, cell, 12); // ptr_mask
+    asm.cmp_imm12(n, 32);
+    asm.b_cond_label(Cond::Le, narrow);
+    for &non_con_tag in &[
+        TAG_THUNK,
+        TAG_BYTEARRAY,
+        TAG_STRING,
+        TAG_BIGINT,
+        TAG_BOXED_I64,
+        TAG_BOXED_F64,
+        TAG_HOST_OPAQUE,
+        TAG_TRAMP_DONE,
+    ] {
+        asm.mov_imm64(T1, u64::from(non_con_tag));
+        asm.cmp_reg(T0, T1);
+        asm.b_cond_label(Cond::Eq, narrow);
+    }
+    asm.b_label(done);
+    asm.bind(narrow);
+    // n = 32 - clz32(ptr_mask) = 64 - clz64(zero-extended ptr_mask)
+    asm.clz_reg(n, mask);
+    asm.mov_imm64(T1, 64);
+    asm.sub_reg(n, T1, n);
+    asm.b_label(done);
+
+    asm.bind(is_closure);
+    asm.mov_imm64(base, 32);
+    asm.ldrw_base(n, cell, 8); // cap_count
+    asm.mov_imm64(mask, 0xFFFF_FFFF);
+    asm.b_label(done);
+
+    asm.bind(is_tramp_more);
+    asm.mov_imm64(base, 24);
+    asm.ldrw_base(n, cell, 8); // cap_count
+    asm.ldrw_base(T1, cell, 12); // non_ptr_mask
+    asm.mov_imm64(mask, 0xFFFF_FFFF);
+    asm.eor_reg(mask, mask, T1);
+    asm.b_label(done);
+
+    if has_mut_ops {
+        asm.bind(is_array);
+        asm.mov_imm64(base, 16);
+        asm.ldrw_base(n, cell, 8); // len
+        asm.mov_imm64(mask, 0xFFFF_FFFF);
+        asm.b_label(done);
+    }
+
+    // TAG_THUNK: captures when unforced, the result when evaluated and result-traced.
+    asm.bind(is_thunk);
+    let not_unforced = asm.new_label();
+    asm.mov_imm64(base, 24);
+    asm.mov_imm64(mask, 0xFFFF_FFFF);
+    asm.ldrw_base(T1, cell, 8); // state
+    asm.cmp_imm12(T1, THUNK_STATE_UNFORCED);
+    asm.b_cond_label(Cond::Ne, not_unforced);
+    asm.ldrw_base(n, cell, 12); // meta
+    asm.mov_imm64(T1, 0x7FFF_FFFF);
+    asm.and_reg(n, n, T1); // cap_count
+    asm.b_label(done);
+    asm.bind(not_unforced);
+    asm.mov_imm64(n, 0);
+    asm.cmp_imm12(T1, THUNK_STATE_EVALUATED);
+    asm.b_cond_label(Cond::Ne, done);
+    asm.ldrw_base(n, cell, 12); // meta
+    asm.lsr_imm(n, n, 31); // result_traced
+    asm.bind(done);
+}
+
+/// `T0 = cell + base + (idx << 3)`.
+fn emit_drop_slot_addr_arm(asm: &mut ArmAsm, cell: u8, base: u8, idx: u8) {
+    asm.add_reg(T0, cell, base);
+    asm.add_reg_lsl(T0, T0, idx, 3);
+}
+
+/// Root ADR 0165 reclamation for a cell (in `x0`) whose reference count just reached zero:
+/// the pointer-reversal walk of the ADR's "アルゴリズム" section. Before descending into a
+/// child that is not in the last slot, it writes `0x8000_0000 | i` into the cell's `rc` word
+/// and the parent pointer into slot `i`; the call stack depth stays constant.
+fn emit_drop_reclaim_arm(asm: &mut ArmAsm, is_mt: bool, has_mut_ops: bool) {
+    const B: u8 = 19;
+    const PARENT: u8 = 20;
+    const I: u8 = 21;
+    const BASE: u8 = 22;
+    const N: u8 = 23;
+    const MASK: u8 = 24;
+    const C: u8 = 25;
+    const CBASE: u8 = 26;
+    const CN: u8 = 27;
+    const CMASK: u8 = 28;
+    const SAVED: [u8; 10] = [B, PARENT, I, BASE, N, MASK, C, CBASE, CN, CMASK];
+
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(80);
+    for (k, &r) in SAVED.iter().enumerate() {
+        asm.str_sp_off(r, k * 8);
+    }
+    asm.mov_reg(B, 0);
+    asm.mov_imm64(PARENT, 0);
+    asm.mov_imm64(I, 0);
+
+    let reshape = asm.new_label();
+    let scan = asm.new_label();
+    let next = asm.new_label();
+    let cell_done = asm.new_label();
+    let descend = asm.new_label();
+    let last = asm.new_label();
+    let enter = asm.new_label();
+    let exit = asm.new_label();
+
+    asm.bind(reshape);
+    emit_drop_shape_arm(asm, B, BASE, N, MASK, has_mut_ops);
+    // Returning to a parent: I holds its scan word; restore the grandparent from the slot.
+    asm.mov_imm64(T1, 0x8000_0000);
+    asm.and_reg(T0, I, T1);
+    asm.cbz_label(T0, scan);
+    asm.eor_reg(I, I, T1);
+    emit_drop_slot_addr_arm(asm, B, BASE, I);
+    asm.ldr_base(PARENT, T0, 0);
+    asm.add_imm12(I, I, 1);
+
+    asm.bind(scan);
+    asm.cmp_reg(I, N);
+    asm.b_cond_label(Cond::Cs, cell_done);
+    // is_ptr(i) = i >= 32 || (mask >> i) & 1
+    let is_ptr = asm.new_label();
+    asm.cmp_imm12(I, 32);
+    asm.b_cond_label(Cond::Cs, is_ptr);
+    asm.lsrv_reg(T0, MASK, I);
+    asm.mov_imm64(T1, 1);
+    asm.and_reg(T0, T0, T1);
+    asm.cbz_label(T0, next);
+    asm.bind(is_ptr);
+    emit_drop_slot_addr_arm(asm, B, BASE, I);
+    asm.ldr_base(0, T0, 0);
+    emit_dec_to_zero_arm(asm, is_mt);
+    asm.cbz_label(0, next);
+    asm.mov_reg(C, 0);
+    emit_drop_shape_arm(asm, C, CBASE, CN, CMASK, has_mut_ops);
+    asm.cbnz_label(CN, descend);
+    // A child without slots is freed without descending.
+    asm.mov_reg(0, C);
+    asm.bl_sym("__mimoid_free_cell");
+    asm.b_label(next);
+
+    asm.bind(descend);
+    asm.add_imm12(T0, I, 1);
+    asm.cmp_reg(T0, N);
+    asm.b_cond_label(Cond::Cs, last);
+    // Not the last slot: record the slot index and the parent, then descend.
+    asm.mov_imm64(T1, 0x8000_0000);
+    asm.orr_reg(T1, T1, I);
+    asm.strw_base(T1, B, 0);
+    emit_drop_slot_addr_arm(asm, B, BASE, I);
+    asm.str_base(PARENT, T0, 0);
+    asm.mov_reg(PARENT, B);
+    asm.b_label(enter);
+    // The last slot: nothing is left to scan in b, so free it before descending.
+    asm.bind(last);
+    asm.mov_reg(0, B);
+    asm.bl_sym("__mimoid_free_cell");
+    asm.bind(enter);
+    asm.mov_reg(B, C);
+    asm.mov_reg(BASE, CBASE);
+    asm.mov_reg(N, CN);
+    asm.mov_reg(MASK, CMASK);
+    asm.mov_imm64(I, 0);
+    asm.b_label(scan);
+
+    asm.bind(next);
+    asm.add_imm12(I, I, 1);
+    asm.b_label(scan);
+
+    asm.bind(cell_done);
+    asm.mov_reg(0, B);
+    asm.bl_sym("__mimoid_free_cell");
+    asm.cbz_label(PARENT, exit);
+    asm.mov_reg(B, PARENT);
+    asm.ldrw_base(I, B, 0);
+    asm.b_label(reshape);
+
+    asm.bind(exit);
+    for (k, &r) in SAVED.iter().enumerate() {
+        asm.ldr_sp_off(r, k * 8);
+    }
+    asm.ldp_fp_lr_post();
+    asm.ret();
 }
 
 fn emit_heap_lock_arm(asm: &mut ArmAsm, tmp_data: u8, tmp_addr: u8, tmp1: u8, tmp2: u8) {

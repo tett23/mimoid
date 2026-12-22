@@ -1,6 +1,6 @@
 # ADR 0165: 評価済みサンクの結果を落とすことと、ポインタ反転による有界スタックの回収
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 
