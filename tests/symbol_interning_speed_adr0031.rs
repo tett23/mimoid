@@ -833,8 +833,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "7f636d4457c8ed83bfe9c99104fa4c27655391751272120946e999d9dfe49ff6",
                     ),
                     x64: (
-                        29584,
-                        "c87ff4210ff24785d5a079ba79fb2c6e0e57b21f67e53d549f115a34d5d0ad58",
+                        29376,
+                        "3e6d52ff0de6b4821b21c9021bb3971e8fb2d31ae35a4fca33bec2cb8197a95f",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -883,8 +883,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "a692dc630b91e04e84bbfc6c07d445821754152d1bc6652933eaf31cb193f50b",
                     ),
                     x64: (
-                        1014216,
-                        "5793a2504c58309c0861a851de46aadeb7964348e774a7b0a410b14a3d8feb86",
+                        1003256,
+                        "8798bd7698fd64ac3e68a7a0cac3f519adbacb4854db56f13073c7a96dee8f4f",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,

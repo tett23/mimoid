@@ -188,7 +188,12 @@ fn vectorize_or_split(
             candidate.is_pub = false;
             call_when_long(func, &candidate);
             // The two blocks of the call are in front of the loop now.
-            unroll_scalar(func, &lp, 3, lp.body_bb + 2, 2);
+            let copies = match options.width {
+                SimdWidth::W128 => 2,
+                // x86_64 would spill the accumulator between two iterations.
+                SimdWidth::W256 => 1,
+            };
+            unroll_scalar(func, &lp, 3, lp.body_bb + 2, copies);
             debug_assert_eq!(verify_ssa_dominance(func), Ok(()));
             return Some(candidate);
         }
@@ -197,8 +202,8 @@ fn vectorize_or_split(
 }
 
 /// Lets a scalar loop, whose block `header` tests the iterations, run `copies` of them between two
-/// backward branches. The first backward branch of a call costs about four iterations, and the
-/// header would add another taken branch to each iteration.
+/// backward branches and test at the end of each. Otherwise an iteration takes two branches. On an
+/// Apple M1 Max the first backward branch of a call also costs about four iterations.
 fn unroll_scalar(
     func: &mut SsaFunc,
     lp: &CountedLoop,
