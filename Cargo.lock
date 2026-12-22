@@ -20,6 +20,7 @@ name = "mimoid-native"
 version = "0.1.0"
 dependencies = [
  "mimoid-ir",
+ "mimoid-wasm",
 ]
 
 [[package]]

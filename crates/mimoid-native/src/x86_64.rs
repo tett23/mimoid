@@ -14,7 +14,12 @@ use super::{
     native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
     program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
+use super::{
+    DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
+    RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
+};
 use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
+use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
@@ -829,11 +834,21 @@ pub fn emit_x86_64_program_with_options(
     let host_indices = collect_host_indices(program);
 
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
-    let user_sym = |name: &str| -> String {
+    let pub_sym = |name: &str| -> String {
         if emit_entry && name == "_start" {
             "__emet_user_start".to_owned()
         } else {
             format!("{prefix}{name}")
+        }
+    };
+    let run_stack = RunStackPlan::new(program, opts, emit_entry);
+    // A wrapped exported function keeps its body under an internal name, and calls inside
+    // the program go to the body (ADR 0182).
+    let user_sym = |name: &str| -> String {
+        if run_stack.wraps(name) {
+            format!("{}{RUN_STACK_BODY_SUFFIX}", pub_sym(name))
+        } else {
+            pub_sym(name)
         }
     };
 
@@ -874,6 +889,10 @@ pub fn emit_x86_64_program_with_options(
         emit_runtime_fail_report_x64(&mut asm, &rodata.runtime_fail_msgs, os);
     }
 
+    if run_stack.bytes != 0 || run_stack.lib {
+        emit_run_stack_runtime(&mut asm, &mut symbols, &run_stack);
+    }
+
     let emit_env = X64EmitEnv {
         os,
         emit_exe: emit_entry,
@@ -885,12 +904,22 @@ pub fn emit_x86_64_program_with_options(
         user_sym: &user_sym,
     };
     for func in &program.funcs {
+        let sname = user_sym(&func.name);
+        let wrapped = run_stack.wraps(&func.name);
         symbols.push(NativeSymbol {
-            name: user_sym(&func.name),
+            name: sname.clone(),
             offset: asm.pos(),
-            is_global: func.is_pub || func.name == "main",
+            is_global: !wrapped && (func.is_pub || func.name == "main"),
         });
         emit_ssa_func(&mut asm, func, &emit_env)?;
+        if wrapped {
+            symbols.push(NativeSymbol {
+                name: pub_sym(&func.name),
+                offset: asm.pos(),
+                is_global: true,
+            });
+            emit_run_stack_switch(&mut asm, func.params.len(), &sname);
+        }
     }
 
     for (idx, func) in fn_lookup.adapter_funcs.iter().enumerate() {
@@ -939,12 +968,6 @@ pub fn emit_x86_64_program_with_options(
         }
     };
     let entry_offset = if emit_entry {
-        let off = asm.pos();
-        symbols.push(NativeSymbol {
-            name: "_start".to_owned(),
-            offset: off,
-            is_global: true,
-        });
         let mimoid_entry_zero = program
             .funcs
             .iter()
@@ -959,9 +982,28 @@ pub fn emit_x86_64_program_with_options(
             (Some(sym), _) => (Some(sym), false),
             (None, main) => (main, true),
         };
+        // The entry calls the user's entry function on the reserved stack (ADR 0182).
+        let entry_call = match &entry_sym {
+            Some(body) if run_stack.bytes != 0 => {
+                symbols.push(NativeSymbol {
+                    name: RUN_STACK_ENTRY_SYM.to_owned(),
+                    offset: asm.pos(),
+                    is_global: false,
+                });
+                emit_run_stack_switch(&mut asm, 0, body);
+                Some(RUN_STACK_ENTRY_SYM.to_owned())
+            }
+            _ => entry_sym,
+        };
+        let off = asm.pos();
+        symbols.push(NativeSymbol {
+            name: "_start".to_owned(),
+            offset: off,
+            is_global: true,
+        });
         emit_exe_entry(
             &mut asm,
-            entry_sym.as_deref(),
+            entry_call.as_deref(),
             print_ret,
             has_exceptions,
             uncaught_msg,
@@ -1006,6 +1048,12 @@ pub fn emit_x86_64_program_with_options(
         }
         None
     };
+
+    if run_stack.mt && run_stack.bytes != 0 {
+        for name in RUN_STACK_MT_IMPORTS {
+            push_import(name.to_owned());
+        }
+    }
 
     if opts.host_dispatch == HostDispatchMode::DirectExtern {
         for func in &program.funcs {
@@ -8562,6 +8610,312 @@ fn max_host_call_slots(func: &SsaFunc) -> usize {
         }
     }
     best
+}
+
+// ---- Run stack switching (ADR 0182) ----
+
+/// Emits the run stack runtime of the Linux targets: reservation, per-thread state, enter and
+/// leave, and, in libraries, `__mimoid_release_run_stack` (ADR 0182).
+fn emit_run_stack_runtime(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, plan: &RunStackPlan) {
+    let bytes = plan.bytes as i64;
+    if plan.bytes == 0 {
+        // Nothing is reserved; the release function stays for hosts that call it.
+        symbols.push(NativeSymbol {
+            name: "__mimoid_release_run_stack".to_owned(),
+            offset: asm.pos(),
+            is_global: true,
+        });
+        asm.mov_ri64(RAX, 0);
+        asm.ret();
+        return;
+    }
+    let munmap = |asm: &mut X64Asm| {
+        asm.mov_ri64(RAX, 11); // __NR_munmap
+        asm.syscall();
+    };
+
+    // __mimoid_rs_reserve() -> rax = base, or 0 when either mapping fails.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_reserve".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let fail = asm.new_label();
+        let guard_fail = asm.new_label();
+        asm.prologue(16);
+        asm.mov_ri64(RAX, 9); // __NR_mmap
+        asm.mov_ri64(RDI, 0);
+        asm.mov_ri64(RSI, bytes);
+        asm.mov_ri64(RDX, 3); // PROT_READ | PROT_WRITE
+        asm.mov_ri64(R10, 0x4022); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+        asm.mov_ri64(R8, -1);
+        asm.mov_ri64(R9, 0);
+        asm.syscall();
+        asm.mov_ri64(RCX, -4095);
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::Ae, fail);
+        asm.store_m64(RBP, -8, RAX);
+        asm.mov_rr(RDI, RAX);
+        asm.mov_ri64(RAX, 9);
+        asm.mov_ri64(RSI, RUN_STACK_GUARD_BYTES as i64);
+        asm.mov_ri64(RDX, 0); // PROT_NONE
+        asm.mov_ri64(R10, 0x32); // MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED
+        asm.mov_ri64(R8, -1);
+        asm.mov_ri64(R9, 0);
+        asm.syscall();
+        asm.mov_ri64(RCX, -4095);
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::Ae, guard_fail);
+        asm.load_m64(RAX, RBP, -8);
+        asm.epilogue();
+        asm.ret();
+        asm.bind(guard_fail);
+        asm.load_m64(RDI, RBP, -8);
+        asm.mov_ri64(RSI, bytes);
+        munmap(asm);
+        asm.bind(fail);
+        asm.mov_ri64(RAX, 0);
+        asm.epilogue();
+        asm.ret();
+    }
+
+    // __mimoid_rs_state() -> rax = &{base, nest} of this thread, or 0.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_state".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    if !plan.mt {
+        asm.lea_rip(RAX, RelocTarget::Data(0));
+        asm.add_ri32(RAX, DATA_OFF_RUN_STACK_BASE as i32);
+        asm.ret();
+    } else {
+        let ready = asm.new_label();
+        let wait = asm.new_label();
+        let created = asm.new_label();
+        let done = asm.new_label();
+        let fail = asm.new_label();
+        let free_fail = asm.new_label();
+        let state = DATA_OFF_RUN_STACK_KEY_STATE as i32;
+        asm.prologue(16);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m32z_to_64(RAX, R8, state);
+        asm.cmp_ri32(RAX, 2);
+        asm.jcc_label(Cc::E, ready);
+        // One thread moves the state from 0 to 1 and creates the key; the others wait.
+        asm.mov_ri64(RAX, 0);
+        asm.mov_ri64(RCX, 1);
+        asm.lock_cmpxchg_m32(R8, state, RCX);
+        asm.jcc_label(Cc::Ne, wait);
+        asm.lea_m64(RDI, R8, DATA_OFF_RUN_STACK_KEY as i32);
+        asm.lea_rip(RSI, RelocTarget::Func("__mimoid_rs_dtor".to_owned()));
+        asm.call_sym("pthread_key_create");
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.mov_ri64(RCX, 2);
+        asm.shl_ri(RAX, 32); // the result is an `int`
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, created);
+        asm.mov_ri64(RCX, 3);
+        asm.bind(created);
+        asm.store_m32(R8, state, RCX);
+        asm.jmp_label(ready);
+        asm.bind(wait);
+        asm.pause();
+        asm.load_m32z_to_64(RAX, R8, state);
+        asm.cmp_ri32(RAX, 1);
+        asm.jcc_label(Cc::E, wait);
+        asm.bind(ready);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.load_m32z_to_64(RAX, R8, state);
+        asm.cmp_ri32(RAX, 2);
+        asm.jcc_label(Cc::Ne, fail);
+        asm.load_m32z_to_64(RDI, R8, DATA_OFF_RUN_STACK_KEY as i32);
+        asm.store_m64(RBP, -8, RDI);
+        asm.call_sym("pthread_getspecific");
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::Ne, done);
+        asm.mov_ri64(RDI, 1);
+        asm.mov_ri64(RSI, 16);
+        asm.call_sym("calloc");
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, fail);
+        asm.store_m64(RBP, -16, RAX);
+        asm.mov_rr(RSI, RAX);
+        asm.load_m64(RDI, RBP, -8);
+        asm.call_sym("pthread_setspecific");
+        asm.shl_ri(RAX, 32);
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::Ne, free_fail);
+        asm.load_m64(RAX, RBP, -16);
+        asm.bind(done);
+        asm.epilogue();
+        asm.ret();
+        asm.bind(free_fail);
+        asm.load_m64(RDI, RBP, -16);
+        asm.call_sym("free");
+        asm.bind(fail);
+        asm.mov_ri64(RAX, 0);
+        asm.epilogue();
+        asm.ret();
+
+        // __mimoid_rs_dtor(state): the key destructor returns the thread's reservation.
+        symbols.push(NativeSymbol {
+            name: "__mimoid_rs_dtor".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        let skip = asm.new_label();
+        asm.prologue(16);
+        asm.store_m64(RBP, -8, RDI);
+        asm.load_m64(RAX, RDI, 0);
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, skip);
+        asm.mov_rr(RDI, RAX);
+        asm.mov_ri64(RSI, bytes);
+        munmap(asm);
+        asm.bind(skip);
+        asm.load_m64(RDI, RBP, -8);
+        asm.call_sym("free");
+        asm.epilogue();
+        asm.ret();
+    }
+
+    // __mimoid_rs_enter() -> rax = top of the reserved stack to switch to (0: stay), rdx = state.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_enter".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let none = asm.new_label();
+        let stay = asm.new_label();
+        let have = asm.new_label();
+        asm.prologue(16);
+        asm.call_sym("__mimoid_rs_state");
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, none);
+        asm.store_m64(RBP, -8, RAX);
+        asm.load_m64(RCX, RAX, 8);
+        asm.mov_rr(RDX, RCX);
+        asm.add_ri32(RDX, 1);
+        asm.store_m64(RAX, 8, RDX); // nest += 1
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::Ne, stay); // already on the reserved stack
+        asm.load_m64(RCX, RAX, 0);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::Ne, have);
+        asm.call_sym("__mimoid_rs_reserve");
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, stay);
+        asm.load_m64(RDX, RBP, -8);
+        asm.store_m64(RDX, 0, RAX);
+        asm.mov_rr(RCX, RAX);
+        asm.bind(have);
+        asm.mov_ri64(RAX, bytes);
+        asm.add_rr(RAX, RCX);
+        asm.load_m64(RDX, RBP, -8);
+        asm.epilogue();
+        asm.ret();
+        asm.bind(stay);
+        asm.mov_ri64(RAX, 0);
+        asm.load_m64(RDX, RBP, -8);
+        asm.epilogue();
+        asm.ret();
+        asm.bind(none);
+        asm.mov_ri64(RDX, 0);
+        asm.epilogue();
+        asm.ret();
+    }
+
+    // __mimoid_rs_leave(state): nest -= 1.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_leave".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let out = asm.new_label();
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, out);
+        asm.load_m64(RAX, RDI, 8);
+        asm.sub_ri32(RAX, 1);
+        asm.store_m64(RDI, 8, RAX);
+        asm.bind(out);
+        asm.ret();
+    }
+
+    if plan.lib {
+        // __mimoid_release_run_stack(): unmaps the reservation when called off it.
+        symbols.push(NativeSymbol {
+            name: "__mimoid_release_run_stack".to_owned(),
+            offset: asm.pos(),
+            is_global: true,
+        });
+        let out = asm.new_label();
+        asm.prologue(16);
+        asm.call_sym("__mimoid_rs_state");
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::E, out);
+        asm.load_m64(RCX, RAX, 8);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::Ne, out);
+        asm.load_m64(RDI, RAX, 0);
+        asm.test_rr(RDI, RDI);
+        asm.jcc_label(Cc::E, out);
+        asm.store_m64(RBP, -8, RAX);
+        asm.mov_ri64(RSI, bytes);
+        munmap(asm);
+        asm.load_m64(RAX, RBP, -8);
+        asm.mov_ri64(RCX, 0);
+        asm.store_m64(RAX, 0, RCX);
+        asm.bind(out);
+        asm.mov_ri64(RAX, 0);
+        asm.epilogue();
+        asm.ret();
+    }
+}
+
+/// Emits a switching function that runs `body` on the reserved stack (ADR 0182). It keeps
+/// the six System V argument registers, copies the arguments past the sixth to the new stack,
+/// and returns `rax`.
+fn emit_run_stack_switch(asm: &mut X64Asm, nparams: usize, body: &str) {
+    let regs = &ARG_REGS_SYSV;
+    let stack_args = nparams.saturating_sub(regs.len());
+    let stack_arg_bytes = ((stack_args * 8 + 15) & !15) as i32;
+    let switch = asm.new_label();
+    asm.prologue(64);
+    for (i, &r) in regs.iter().enumerate() {
+        asm.store_m64(RBP, -8 * (i as i32 + 1), r);
+    }
+    asm.call_sym("__mimoid_rs_enter");
+    asm.store_m64(RBP, -56, RDX);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::Ne, switch);
+    // No switch: stay on this stack, 16-byte aligned for the call.
+    asm.mov_rr(RAX, RSP);
+    asm.mov_ri64(RCX, -16);
+    asm.and_rr(RAX, RCX);
+    asm.bind(switch);
+    if stack_arg_bytes != 0 {
+        asm.sub_ri32(RAX, stack_arg_bytes);
+    }
+    for i in 0..stack_args {
+        asm.load_m64(R10, RBP, 16 + 8 * i as i32);
+        asm.store_m64(RAX, 8 * i as i32, R10);
+    }
+    asm.mov_rr(RSP, RAX);
+    for (i, &r) in regs.iter().enumerate() {
+        asm.load_m64(r, RBP, -8 * (i as i32 + 1));
+    }
+    asm.call_sym(body);
+    asm.lea_m64(RSP, RBP, -64);
+    asm.store_m64(RBP, -64, RAX);
+    asm.load_m64(RDI, RBP, -56);
+    asm.call_sym("__mimoid_rs_leave");
+    asm.load_m64(RAX, RBP, -64);
+    asm.epilogue();
+    asm.ret();
 }
 
 #[cfg(test)]

@@ -7,3 +7,6 @@ publish = false
 
 [dependencies]
 mimoid-ir = { path = "../mimoid-ir" }
+
+[dev-dependencies]
+mimoid-wasm = { path = "../mimoid-wasm" }
