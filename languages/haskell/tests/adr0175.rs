@@ -587,6 +587,175 @@ Integer
 }
 
 #[test]
+fn adr0175_i1_integer_log2() {
+    assert_output(
+        r#"module Main where
+
+import GHC.Num.Integer (integerLog2)
+
+main :: IO ()
+main = do
+  let t = 2 ^ 64 :: Integer
+  print (map integerLog2 [0, -5, 1, 2, 3, t - 1, t, t + 1, 2 ^ 4095, 2 ^ 1000 - 1, 2 ^ 62])
+  print (and [integerLog2 (2 ^ k) == fromIntegral k && integerLog2 (2 ^ (k + 1) - 1) == fromIntegral k | k <- [0 .. 300 :: Int]])
+"#,
+        r#"[0,0,0,1,1,63,64,64,4095,999,62]
+True
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i9_natural_never_goes_negative() {
+    assert_output(
+        r#"module Main where
+
+import Control.Exception
+import Data.Bits
+import Data.Ix
+import Numeric (readHex, showHex)
+import Numeric.Natural
+
+t :: Natural
+t = 2 ^ 64
+
+try' :: Show a => a -> IO ()
+try' x = print x `catch` (\(ErrorCall m) -> putStrLn m)
+
+main :: IO ()
+main = do
+  print [t, t - 1, t * t + 5, 0, signum t, signum 0, abs t, negate 0]
+  print (Just t, showHex t "")
+  print (read "36893488147419103232" :: Natural, read " (0x10) " :: Natural)
+  print (fst (head (readHex "123456789abcdef0123")) :: Natural)
+  print (compare t (t + 1), max t 3, [t < t, t <= t, t > t - 1, t == t, t /= t])
+  print (quotRem (t * 10 + 3) t, divMod (t + 7) 10, (div t 3, mod t 1000))
+  print (gcd (t * 6) (t * 4), lcm 4 6 :: Natural)
+  print (succ t, pred t, (fromEnum (t - 2 ^ 63 - 1), toEnum 5 :: Natural))
+  print (take 3 [t ..], [2 .. 5 :: Natural], [5 .. 2 :: Natural])
+  print ([7, 5 ..] :: [Natural], [7, 4 .. 2] :: [Natural], take 3 [1, 3 ..] :: [Natural])
+  print ([1, 4 .. 11] :: [Natural], length [t, t + 5 .. t + 21], [3, 5 .. 1] :: [Natural])
+  print (range (t, t + 2), index (t, t + 9) (t + 4))
+  print (inRange (t, t + 9) (t + 10), rangeSize (t, t + 9), rangeSize (t, 0))
+  print [(t + 5) .&. 12, t .|. 1, xor (t + 5) t, shiftL t 3, shiftR t 60, shift t (-63)]
+  print (rotate 4 (-1) :: Natural, rotateL 4 1 :: Natural, rotateR 4 1 :: Natural)
+  print ([testBit t 64, testBit t 63, testBit (3 :: Natural) (-1)], popCount (t - 1))
+  print [bit 70, setBit t 0, clearBit (t + 5) 2, clearBit t 5, complementBit t 64]
+  print (bitSizeMaybe t, isSigned t, zeroBits :: Natural)
+  print (fromIntegral t :: Integer, fromIntegral (t + 5) :: Int, fromIntegral t :: Double)
+  print (fromIntegral (7 :: Int) :: Natural, fromIntegral (maxBound :: Word) :: Natural)
+  print (round (2.5e20 :: Double) :: Natural, case t of { 18446744073709551616 -> "big"; _ -> "other" })
+  try' (3 - 5 :: Natural)
+  try' (pred 0 :: Natural)
+  try' (negate t)
+  try' (fromInteger (-1) :: Natural)
+  try' (fromIntegral (-1 :: Int) :: Natural)
+  try' (toEnum (-1) :: Natural)
+  try' (fromEnum t)
+  try' (read "-1" :: Natural)
+  try' (round (-1 :: Double) :: Natural)
+  try' (div t 0)
+  try' (t `divMod` 0)
+  try' (2 ^ (-1 :: Int) :: Natural)
+  try' (complement t)
+  try' (shiftL t (-1))
+"#,
+        r#"[18446744073709551616,18446744073709551615,340282366920938463463374607431768211461,0,1,0,18446744073709551616,0]
+(Just 18446744073709551616,"10000000000000000")
+(36893488147419103232,16)
+5373003642731685151011
+(LT,18446744073709551616,[False,True,True,True,False])
+((10,3),(1844674407370955162,3),(6148914691236517205,616))
+(36893488147419103232,12)
+(18446744073709551617,18446744073709551615,(9223372036854775807,5))
+([18446744073709551616,18446744073709551617,18446744073709551618],[2,3,4,5],[])
+([7,5,3,1],[7,4],[1,3,5])
+([1,4,7,10],5,[])
+([18446744073709551616,18446744073709551617,18446744073709551618],4)
+(False,10,0)
+[4,18446744073709551617,5,147573952589676412928,16,2]
+(2,8,2)
+([True,False,False],64)
+[1180591620717411303424,18446744073709551617,18446744073709551617,18446744073709551616,0]
+(Nothing,False,0)
+(18446744073709551616,5,1.8446744073709552e19)
+(7,18446744073709551615)
+(250000000000000000000,"big")
+arithmetic underflow
+arithmetic underflow
+arithmetic underflow
+arithmetic underflow
+arithmetic underflow
+toEnum: unexpected negative Int
+fromEnum: out of Int range
+Prelude.read: no parse
+arithmetic underflow
+divide by zero
+divide by zero
+Negative exponent
+Bits.complement: Natural complement undefined
+arithmetic overflow
+"#,
+    );
+}
+
+#[test]
+fn adr0175_a3_valid_hex_of_peg_hs() {
+    assert_output(
+        r#"module Main where
+
+import Data.Char (digitToInt)
+import Data.Text (Text)
+import qualified Data.Text as T
+
+-- From peg-hs (packages/peg-grammar/src/Peg/Grammar/SelfHostedSupport.hs).
+validHex :: Text -> Bool
+validHex h = not (T.null h) && T.foldl' (\n d -> n * 16 + toInteger (digitToInt d)) 0 h <= (0x10FFFF :: Integer)
+
+main :: IO ()
+main = print (map (validHex . T.pack) ["10000000000000041", "10FFFF", "110000", "0", ""])
+"#,
+        r#"[False,True,False,True,False]
+"#,
+    );
+}
+
+#[test]
+fn adr0175_a4_isqrt_of_golem() {
+    assert_output(
+        r#"module Main where
+
+import Data.Bits (shiftL)
+import GHC.Num.Integer (integerLog2)
+
+-- From golem (modules/golem-numerals/src/Golem/Numerals/Number.hs).
+isqrt :: Integer -> Integer
+isqrt n
+  | n < 2 = n
+  | otherwise = go start
+  where
+    -- a power of 2 at least the root
+    start = 1 `shiftL` (fromIntegral (integerLog2 n) `div` 2 + 1)
+    go x =
+      let y = (x + n `div` x) `div` 2
+       in if y >= x then x else go y
+
+main :: IO ()
+main = do
+  print (map isqrt [0 .. 40])
+  print (and [r * r <= n && n < (r + 1) * (r + 1) | n <- [0 .. 1000], r <- [isqrt n]])
+  print (sum (map isqrt [0 .. 1000]))
+  print (isqrt (10 ^ 40), isqrt (10 ^ 40 - 1))
+"#,
+        r#"[0,1,1,1,2,2,2,2,2,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,5,5,5,5,5,5,5,5,5,5,5,6,6,6,6,6]
+True
+20615
+(100000000000000000000,99999999999999999999)
+"#,
+    );
+}
+
+#[test]
 fn adr0175_i8_overflow_stops_only_when_used() {
     // Not optimized as well, because an optimization may drop an unused computation.
     let unused = r#"module Main where
@@ -633,6 +802,30 @@ True
         assert_e2e_wasm_and_native_traps(&mods, "");
         assert_wasip1_fails(&mods, "mimoid: runtime error 6: numeric overflow");
     }
+}
+
+/// Checks the lines of a part of the table that `fixtures/adr0175/Generate.hs` wrote with GHC.
+fn assert_generated(part: usize, lines: usize) {
+    let results = include_str!("fixtures/adr0175/results.txt");
+    let table = results
+        .split("\n\n")
+        .nth(part)
+        .expect("a part of the table");
+    let src = include_str!("fixtures/adr0175/Check.hs");
+    assert_output(
+        &src.replace("@ROWS@", &table.replace('\n', "\\n")),
+        &format!("{lines}\n"),
+    );
+}
+
+#[test]
+fn adr0175_i1_generated_values_match_ghc() {
+    assert_generated(0, 400);
+}
+
+#[test]
+fn adr0175_i1_long_generated_values_match_ghc() {
+    assert_generated(1, 10);
 }
 
 #[test]

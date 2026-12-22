@@ -398,6 +398,7 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
+    ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),

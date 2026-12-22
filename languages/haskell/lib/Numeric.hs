@@ -12,7 +12,7 @@ readHex :: (Eq a, Num a) => String -> [(a, String)]
 readHex s =
   case span isHexDigit s of
     ([], _) -> []
-    (ds, rest) -> [(foldl (\acc c -> acc * 16 + fromIntegral (digitToInt c)) 0 ds, rest)]
+    (ds, rest) -> [(foldl' (\acc c -> acc * 16 + fromIntegral (digitToInt c)) 0 ds, rest)]
 
 -- The digits are taken in the type of the number, which may hold more than an Int.
 hexDigits :: Integral a => a -> String -> String
