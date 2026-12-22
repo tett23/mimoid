@@ -522,6 +522,7 @@ fn adr0166_i2_external_call_into_a_later_module_matches_haskell() {
         let [out_a, out_b] = [0, 1].map(|m| HaskellCompileOutput {
             interface: compile_first(&files, m).interface,
             core: core.clone(),
+            ffi: None,
         });
         let one = [hs_int()];
         let to_int = |e| if_else(e, int(1), int(0));

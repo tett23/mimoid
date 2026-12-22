@@ -1,5 +1,6 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
+{-# LANGUAGE CPP #-}
 -- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132).
 module GHC.Exts
   ( Any
@@ -20,6 +21,13 @@ module GHC.Exts
   , MutableByteArray#
   , realWorld#
   , nullAddr#
+#ifdef MIMOID_FFI
+  , FunPtr (..)
+  , rawAddr#
+  , addrToInt#
+  , ffiUncaught#
+  , emptySlots#
+#endif
   , (+#)
   , (-#)
   , (*#)
@@ -88,6 +96,9 @@ type SmallMutableArray# = MutableArray#
 data MutableByteArray# s
 data Addr# = Addr# (MutableByteArray# RealWorld) (MutableArray# RealWorld Any) Int#
 newtype Ptr a = Ptr Addr#
+#ifdef MIMOID_FFI
+newtype FunPtr a = FunPtr Addr#
+#endif
 
 prim'addInt :: Int# -> Int# -> Int#
 prim'subInt :: Int# -> Int# -> Int#
@@ -224,10 +235,81 @@ nullAddr# = Addr# emptyBytes# emptySlots# 0#
 plusAddr# :: Addr# -> Int# -> Addr#
 plusAddr# (Addr# bs slots off) d = Addr# bs slots (off +# d)
 
+#ifdef MIMOID_FFI
+
+-- An address of C memory has an empty byte array, and its offset is the address (ADR 0184).
+foreign import ccall unsafe "mimoid_ffi_address" addrToInt# :: Addr# -> Int#
+foreign import ccall unsafe "mimoid_ffi_uncaught" ffiUncaught# :: IO ()
+foreign import ccall unsafe "mimoid_ffi_load" ffiLoad# :: Addr# -> Int# -> IO Int#
+foreign import ccall unsafe "mimoid_ffi_store" ffiStore# :: Addr# -> Int# -> Int# -> IO ()
+foreign import ccall unsafe "mimoid_ffi_copy" ffiCopy# :: Addr# -> Addr# -> Int# -> IO ()
+
+rawAddr# :: Int# -> Addr#
+rawAddr# a = Addr# emptyBytes# emptySlots# a
+
+minusAddr# :: Addr# -> Addr# -> Int#
+minusAddr# a b = addrToInt# a -# addrToInt# b
+#else
 {-# INLINE minusAddr# #-}
 minusAddr# :: Addr# -> Addr# -> Int#
 minusAddr# (Addr# _ _ off1) (Addr# _ _ off2) = off1 -# off2
+#endif
 
+#ifdef MIMOID_FFI
+readIntOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Int# #)
+readIntOffAddr# a idx s =
+  let !v = prim'runIO (ffiLoad# (plusAddr# a (idx *# 8#)) 8#)
+   in (# s, v #)
+
+writeIntOffAddr# :: Addr# -> Int# -> Int# -> State# s -> State# s
+writeIntOffAddr# a idx val s =
+  prim'seq (prim'runIO (ffiStore# (plusAddr# a (idx *# 8#)) 8# val)) s
+
+-- The bytes hold the C address, and the slot next to them keeps a byte array alive. C may
+-- have written another address since, and then the slot is out of date.
+readAddrOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Addr# #)
+readAddrOffAddr# a idx s =
+  let !(Addr# bs slots off) = plusAddr# a (idx *# 8#)
+      !n = prim'runIO (ffiLoad# (Addr# bs slots off) 8#)
+      slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#)
+   in if prim'ltInt slotIdx (prim'arrayLen slots)
+        then
+          let !kept = slotAddr (prim'arrayGet slots slotIdx)
+           in if prim'eqInt (int2Word# (addrToInt# kept)) (int2Word# n)
+                then (# s, kept #)
+                else (# s, rawAddr# n #)
+        else (# s, rawAddr# n #)
+
+slotAddr :: Any -> Addr#
+slotAddr x = prim'unsafeCoerce x
+
+writeAddrOffAddr# :: Addr# -> Int# -> Addr# -> State# s -> State# s
+writeAddrOffAddr# a idx x s =
+  let !(Addr# bs slots off) = plusAddr# a (idx *# 8#)
+      slotIdx = word2Int# (prim'lshrWord (int2Word# off) 3#)
+      stored = prim'runIO (ffiStore# (Addr# bs slots off) 8# (addrToInt# x))
+   in if prim'ltInt slotIdx (prim'arrayLen slots)
+        then prim'seq stored (prim'seq (prim'runIO (prim'arraySet slots slotIdx (prim'unsafeCoerce x))) s)
+        else prim'seq stored s
+
+readWord8OffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Word8# #)
+readWord8OffAddr# a idx s =
+  let !v = prim'runIO (ffiLoad# (plusAddr# a idx) 1#)
+   in (# s, int2Word# v #)
+
+writeWord8OffAddr# :: Addr# -> Int# -> Word8# -> State# s -> State# s
+writeWord8OffAddr# a idx w8 s =
+  prim'seq (prim'runIO (ffiStore# (plusAddr# a idx) 1# (word2Int# w8))) s
+
+copyAddrToAddrNonOverlapping# :: Addr# -> Addr# -> Int# -> State# s -> State# s
+copyAddrToAddrNonOverlapping# src dst len s = prim'seq (prim'runIO (ffiCopy# dst src len)) s
+
+copyByteArrayToAddr# :: ByteArray# -> Int# -> Addr# -> Int# -> State# s -> State# s
+copyByteArrayToAddr# ba soff dst len s =
+  if prim'eqInt (int2Word# len) 0##
+    then s
+    else prim'seq (prim'runIO (ffiCopy# dst (Addr# (prim'unsafeCoerce ba) emptySlots# soff) len)) s
+#else
 {-# INLINE readIntOffAddr# #-}
 readIntOffAddr# :: Addr# -> Int# -> State# s -> (# State# s, Int# #)
 readIntOffAddr# (Addr# bs _ off) idx s =
@@ -282,6 +364,8 @@ copyAddrToAddrNonOverlapping# (Addr# src _ soff) (Addr# dst _ doff) len s =
 copyByteArrayToAddr# :: ByteArray# -> Int# -> Addr# -> Int# -> State# s -> State# s
 copyByteArrayToAddr# ba soff (Addr# dst _ doff) len s =
   prim'seq (prim'runIO (prim'bytesCopy dst doff (prim'unsafeCoerce ba) soff len)) s
+
+#endif
 
 {-# INLINE indexWord8Array# #-}
 indexWord8Array# :: ByteArray# -> Int# -> Word8#

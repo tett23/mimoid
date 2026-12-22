@@ -450,7 +450,7 @@ fn adr0189_i8_defaults_are_unchanged() {
     assert_eq!(declared("TemplateHaskell, QuasiQuotes, GADTs, Safe"), plain);
     // Every module of the base library passes the checks of its own pragmas.
     for (name, src) in BASE_LIBRARY {
-        if let Err(e) = mimoid_hs::extensions::prepare_library(src) {
+        if let Err(e) = mimoid_hs::extensions::prepare_library(src, false) {
             panic!("{name}: {e}");
         }
     }

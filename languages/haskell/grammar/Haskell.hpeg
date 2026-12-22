@@ -93,6 +93,7 @@ Terminator <- Comma / RBrack / Semi / RBrace / RParen / RUnboxed / Sym<'|'> / Sy
 # Top Declarations ------------------------------------------------------------
 TopDecl(i :: Int) :: ()
 TopDecl <- ImportDecl(i)
+         / ForeignDecl(i)
          / DataDecl(i)
          / NewtypeDecl(i)
          / TypeDecl(i)
@@ -106,6 +107,19 @@ TopDecl <- ImportDecl(i)
 
 ImportDecl(i :: Int) :: ()
 ImportDecl <- Kw<'import'> Kw<'qualified'>? ModId Kw<'qualified'>? (Kw<'as'> ModId)? ImportSpec? AtEnd(i)
+
+ForeignDecl(i :: Int) :: ()
+ForeignDecl <- Kw<'foreign'> (ForeignImport(i) / ForeignExport(i)) AtEnd(i)
+
+ForeignImport(i :: Int) :: ()
+ForeignImport <- Kw<'import'> CallConv (Safety !Sym<'::'>)? StrLit? VarName Sym<'::'> TypeExpr(i)
+
+ForeignExport(i :: Int) :: ()
+ForeignExport <- Kw<'export'> CallConv StrLit? VarName Sym<'::'> TypeExpr(i)
+
+CallConv <- Kw<'ccall'> / Kw<'capi'> / Kw<'stdcall'> / Kw<'prim'> / Kw<'javascript'>
+
+Safety <- Kw<'safe'> / Kw<'unsafe'> / Kw<'interruptible'>
 
 ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
 

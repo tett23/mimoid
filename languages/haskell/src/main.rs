@@ -1,17 +1,49 @@
 use mimoid_hs::extensions::{HaskellExtensionScope, prepare_source};
 use mimoid_hs::lower::{dump_cst_preprocessed, dump_cst_with_path};
-use mimoid_hs::program::{HaskellCompileOptions, compile_program_with_exports_and_options};
-use mimoid_lang_common::cli::{LanguageFlags, SourceText, run_program_compiler_cli_with_flags};
+use mimoid_hs::program::{HaskellCompileOptions, compile_program_to_output};
+use mimoid_lang_common::cli::{
+    CLink, LanguageFlags, SourceText, run_program_compiler_cli_with_flags,
+};
 use std::path::{Path, PathBuf};
 
 const FLAGS_HELP: &str = "  \
   -X<extension>                         turn a GHC extension on (-XNo... turns it off) in every input
   --extensions-for <path>=<ext>[,...]   use these extensions for the inputs under <path> instead of -X
   -D<name>[=<value>]                    define a CPP name (1 without a value) in every input
+  --c-source <file>     compile this C file and link it (native exe and sharedlib)
+  --c-include <dir>     search this directory for the headers of C files and capi imports
+  --link-arg <arg>      pass this argument to the C linker
 ";
 
+/// The options of the compiler, and what the C compiler gets (ADR 0184).
+#[derive(Default)]
+struct Options {
+    haskell: HaskellCompileOptions,
+    c: CLink,
+}
+
+/// Reads the flags for C (ADR 0184), and leaves the others to [`parse_haskell_flag`].
+fn parse_flag(options: &mut Options, args: &[String]) -> Result<usize, String> {
+    let flag = args[0].as_str();
+    if !matches!(flag, "--c-source" | "--c-include" | "--link-arg") {
+        return parse_haskell_flag(&mut options.haskell, args);
+    }
+    let value = args
+        .get(1)
+        .ok_or_else(|| format!("missing argument after {flag}"))?;
+    match flag {
+        "--c-source" => options.c.files.push(PathBuf::from(value)),
+        "--c-include" => options.c.include_dirs.push(PathBuf::from(value)),
+        _ => options.c.args.push(value.clone()),
+    }
+    Ok(2)
+}
+
 /// Reads `-X`, `--extensions-for` and `-D` (ADR 0189).
-fn parse_flag(options: &mut HaskellCompileOptions, args: &[String]) -> Result<usize, String> {
+fn parse_haskell_flag(
+    options: &mut HaskellCompileOptions,
+    args: &[String],
+) -> Result<usize, String> {
     let flag = args[0].as_str();
     if flag == "--extensions-for" {
         let value = args
@@ -99,11 +131,21 @@ fn main() {
             parse: parse_flag,
         },
         |sources, exports, options| {
-            compile_program_with_exports_and_options(sources, exports, options)
+            let out = compile_program_to_output(sources, exports, &options.haskell)?;
+            let mut c = options.c.clone();
+            if let Some(ffi) = out.ffi {
+                c.needed_by = Some(ffi.first_decl);
+                c.sources = ffi.c_sources;
+            }
+            Ok((vec![out.core], c))
         },
         |text, options| {
             let source = SourceText::utf8("", text);
-            let prepared = prepare_source(&source, &options.extensions, &options.cpp_defines)?;
+            let prepared = prepare_source(
+                &source,
+                &options.haskell.extensions,
+                &options.haskell.cpp_defines,
+            )?;
             dump_cst_preprocessed(&prepared.text)
         },
     );
