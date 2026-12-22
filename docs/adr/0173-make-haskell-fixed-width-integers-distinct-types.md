@@ -1,6 +1,6 @@
 # ADR 0173: Haskell の `Word8` や `Int8` などを `Int` の別名から独立した型にし、型の幅で折り返す
 
-Status: superseded-pending [{"part":"`Double` との変換のうち、`round` を `Double -> b` の関数とする型と、`toRational` を `Double` にする決まり（値の決まりは変えない）","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"除算と例外、`Data.Bits` のうち、`0` での除算、最小値を `-1` で割る計算、負の量のシフトと負の位置を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
+Status: superseded [{"part":"`Double` との変換のうち、`round` を `Double -> b` の関数とする型と、`toRational` を `Double` にする決まり（値の決まりは変えない）","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"},{"part":"除算と例外、`Data.Bits` のうち、`0` での除算、最小値を `-1` で割る計算、負の量のシフトと負の位置を `ErrorCall` で投げる部分（文面と条件は変えない）","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
 
 ## 文脈
 
