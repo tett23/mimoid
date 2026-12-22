@@ -1,5 +1,8 @@
 //! ADR 0167: uncaught exceptions are reported on fd 2 with exit status 70.
 
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint,
@@ -17,7 +20,6 @@ use std::fs;
 use std::io::Write;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
 
@@ -168,17 +170,7 @@ fn run_exe(bytes: &[u8]) -> Output {
     file.write_all(bytes).expect("write exe");
     file.sync_all().expect("sync exe");
     drop(file);
-    let mut attempts = 0;
-    let out = loop {
-        match Command::new(&exe).output() {
-            Ok(out) => break out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => panic!("run exe: {err:?}"),
-        }
-    };
+    let out = busy_exe::output(&mut Command::new(&exe));
     let _ = fs::remove_dir_all(&dir);
     out
 }

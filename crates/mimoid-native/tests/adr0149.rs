@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
@@ -43,7 +46,7 @@ fn run_exe(prog: &SsaProgram, opts: CompileOptions) -> std::process::Output {
         perms.set_mode(0o755);
         fs::set_permissions(&tmp, perms).expect("chmod");
     }
-    let out = Command::new(&tmp).output().expect("run temp exe");
+    let out = busy_exe::output(&mut Command::new(&tmp));
     let _ = fs::remove_file(&tmp);
     out
 }

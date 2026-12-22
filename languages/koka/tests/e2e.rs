@@ -1153,7 +1153,7 @@ fn adr0058_run_native(inputs: &[(&str, &str)]) -> (bool, String) {
     };
     mimoid_lang_common::cli::compile_to_host_native_exe(&linked, target, true, &exe)
         .expect("compile native exe");
-    let out = std::process::Command::new(&exe).output().expect("run exe");
+    let out = mimoid_lang_common::busy_exe::output(&mut std::process::Command::new(&exe));
     let _ = std::fs::remove_dir_all(&dir);
     (
         out.status.success(),

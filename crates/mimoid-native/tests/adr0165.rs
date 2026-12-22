@@ -4,6 +4,9 @@
 //! harness, write the layout of each kind of cell by hand, and drop them through the
 //! exported `__mimoid_drop`. This covers every row of the `shape(b)` table in the ADR.
 
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{
@@ -16,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 static TEST_SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -82,20 +85,6 @@ fn write_synced(path: &Path, bytes: &[u8]) {
     drop(file);
 }
 
-fn run_exe_with_retry(exe: &Path) -> Output {
-    let mut attempts = 0usize;
-    loop {
-        match Command::new(exe).output() {
-            Ok(out) => return out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => panic!("run compiled test harness {exe:?}: {err:?}"),
-        }
-    }
-}
-
 /// Links `obj_bytes` with `c_src`, runs it with the default stack, and returns trimmed stdout.
 fn compile_and_run_c(obj_bytes: &[u8], c_src: &str, tag: &str) -> String {
     let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -159,7 +148,7 @@ fn compile_and_run_c(obj_bytes: &[u8], c_src: &str, tag: &str) -> String {
         String::from_utf8_lossy(&cc_out.stdout),
         String::from_utf8_lossy(&cc_out.stderr)
     );
-    let out = run_exe_with_retry(&exe_path);
+    let out = busy_exe::output(&mut Command::new(&exe_path));
     let _ = fs::remove_dir_all(&dir);
     assert!(
         out.status.success(),

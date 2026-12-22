@@ -69,7 +69,7 @@ fn run_native_only(mods: &[FrontendCoreModule]) -> String {
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p));
     });
-    let out = Command::new(&exe).output().expect("run native exe");
+    let out = mimoid_lang_common::busy_exe::output(&mut Command::new(&exe));
     let _ = fs::remove_dir_all(&tmp);
     assert!(
         out.status.success(),

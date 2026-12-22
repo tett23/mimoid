@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
@@ -81,20 +84,6 @@ fn write_synced(path: &Path, bytes: &[u8]) {
     drop(file);
 }
 
-fn run_exe_with_retry(exe: &Path) -> Output {
-    let mut attempts = 0usize;
-    loop {
-        match Command::new(exe).output() {
-            Ok(out) => return out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => panic!("run compiled test harness {exe:?}: {err:?}"),
-        }
-    }
-}
-
 fn compile_and_run_c(artifact_bytes: &[u8], artifact_name: &str, c_src: &str, tag: &str) -> Output {
     let dir = make_temp_dir(tag);
     let art_path = dir.join(artifact_name);
@@ -153,7 +142,7 @@ fn compile_and_run_c(artifact_bytes: &[u8], artifact_name: &str, c_src: &str, ta
         String::from_utf8_lossy(&cc_out.stderr)
     );
 
-    let run_out = run_exe_with_retry(&exe_path);
+    let run_out = busy_exe::output(&mut Command::new(&exe_path));
     let _ = fs::remove_dir_all(&dir);
     run_out
 }

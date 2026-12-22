@@ -1,6 +1,9 @@
 //! ADR 0163: `__match_fail` and `__assume_fail` stop native executables with status 70 and a
 //! fixed message on fd 2; metered `StructuredError` libraries return `0` and set the error.
 
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::{BuiltinKind, ValType};
 use mimoid_ir::frontend_ir::{
     FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc, InlineHint,
@@ -244,15 +247,7 @@ fn write_synced(path: &Path, bytes: &[u8]) {
 
 /// Runs `cmd` with a 10-second limit and returns its output.
 fn run_with_timeout(mut cmd: Command, what: &str) -> Output {
-    let mut child = loop {
-        match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-            Ok(c) => break c,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => panic!("spawn {what}: {err:?}"),
-        }
-    };
+    let mut child = busy_exe::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()));
     let start = Instant::now();
     loop {
         if child.try_wait().expect("poll child").is_some() {

@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_native::macho::{emit_macho_dylib, emit_macho_exe};
 use mimoid_native::{NativeObject, NativeSymbol};
 
@@ -393,17 +396,7 @@ fn adr0155_a3_large_data_macho_executes_on_macos() {
     file.sync_all().expect("sync exe");
     drop(file);
 
-    let mut attempts = 0usize;
-    let out = loop {
-        match Command::new(&exe).output() {
-            Ok(out) => break out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => panic!("run exe: {err:?}"),
-        }
-    };
+    let out = busy_exe::output(&mut Command::new(&exe));
     let _ = fs::remove_dir_all(&tmp);
     assert_eq!(
         out.status.code(),

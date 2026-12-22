@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
@@ -105,20 +108,6 @@ fn write_file_new_synced(path: &Path, bytes: &[u8], executable: bool) {
     file.write_all(bytes).expect("write file");
     file.sync_all().expect("sync file");
     drop(file);
-}
-
-fn run_exe_with_retry(exe: &Path) -> Output {
-    let mut attempts = 0usize;
-    loop {
-        match Command::new(exe).output() {
-            Ok(out) => return out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => panic!("run compiled test exe {exe:?}: {err:?}"),
-        }
-    }
 }
 
 fn make_func(
@@ -360,7 +349,7 @@ fn compile_and_run_c(target: TargetTriple, obj_bytes: &[u8], c_src: &str, tag: &
         String::from_utf8_lossy(&cc_out.stderr)
     );
 
-    let run_out = run_exe_with_retry(&exe_path);
+    let run_out = busy_exe::output(&mut Command::new(&exe_path));
     let _ = fs::remove_dir_all(&dir);
     run_out
 }
@@ -377,7 +366,7 @@ fn run_standalone_exe(program: &SsaProgram, target: TargetTriple, tag: &str) -> 
     let exe_name = if cfg!(windows) { "prog.exe" } else { "prog" };
     let exe_path = dir.join(exe_name);
     write_file_new_synced(&exe_path, &bin, true);
-    let out = run_exe_with_retry(&exe_path);
+    let out = busy_exe::output(&mut Command::new(&exe_path));
     let _ = fs::remove_dir_all(&dir);
     out
 }

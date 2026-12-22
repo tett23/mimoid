@@ -1,3 +1,6 @@
+#[path = "support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     CycleMode, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
@@ -85,9 +88,7 @@ fn run_native_exe(exe_bytes: &[u8], tag: &str) -> String {
         let mut perms = fs::metadata(&exe_path).expect("stat").permissions();
         perms.set_mode(0o755);
         fs::set_permissions(&exe_path, perms).expect("chmod +x");
-        let run_out = Command::new(&exe_path)
-            .output()
-            .expect("execute native exe");
+        let run_out = busy_exe::output(&mut Command::new(&exe_path));
         let _ = fs::remove_dir_all(&dir);
         assert!(
             run_out.status.success(),

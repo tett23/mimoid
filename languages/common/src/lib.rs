@@ -2,6 +2,10 @@
 //! `FrontendCoreModule` builders, and CLI/harness runner for `languages/`.
 
 pub mod ast_kit;
+/// Test support shared with the root workspace.
+#[doc(hidden)]
+#[path = "../../../tests/support/busy_exe.rs"]
+pub mod busy_exe;
 pub mod cli;
 pub mod harness;
 pub mod ir;

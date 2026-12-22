@@ -1,5 +1,9 @@
 //! Emet standard library build driver (`mimoid-emet`, ADR 0112).
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -491,8 +495,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn adr0112_i3_emet_bin_env_overrides_fetched_manifest() {
-        use std::os::unix::fs::PermissionsExt;
-
         let root = unique_temp_dir("adr0112-i3");
         let lib_dir = root.join("lib");
         let stdlib_dir = lib_dir.join("stdlib");
@@ -506,10 +508,7 @@ mod tests {
             "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$*\" >> '{}'\nout=''\nprev=''\nfor arg in \"$@\"; do\n  if [ \"$prev\" = '-o' ]; then\n    out=\"$arg\"\n  fi\n  prev=\"$arg\"\ndone\nif [ -n \"$out\" ]; then\n  mkdir -p \"$(dirname \"$out\")\"\n  printf 'MCOR' > \"$out\"\nfi\n",
             log_file.display()
         );
-        fs::write(&mock_bin, script).expect("write mock-emet");
-        let mut perms = fs::metadata(&mock_bin).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&mock_bin, perms).expect("chmod");
+        crate::busy_exe::write_script(&mock_bin, &script);
 
         let compiler = resolve_compiler_source(&lib_dir, Some(mock_bin.to_str().expect("utf8")));
         assert_eq!(compiler, EmetCompilerSource::ExplicitBin(mock_bin.clone()));
@@ -557,11 +556,7 @@ mod tests {
 
     #[cfg(unix)]
     fn create_mock_emet(script_path: &Path, body: &str) {
-        use std::os::unix::fs::PermissionsExt;
-        fs::write(script_path, body).expect("write mock-emet");
-        let mut perms = fs::metadata(script_path).expect("metadata").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(script_path, perms).expect("chmod");
+        crate::busy_exe::write_script(script_path, body);
     }
 
     #[cfg(unix)]
