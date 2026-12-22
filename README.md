@@ -67,6 +67,8 @@ Exact integers hold values whose absolute value is below `2^4096`. A computation
 
 In the Haskell frontend, `Float` is a type of its own with binary32 results, not an alias of `Double`. `Rational` is still an alias of `Double`. See [ADR 0169](docs/adr/0169-make-haskell-float-binary32.md).
 
+Haskell type classes are told apart by the module that declares them, so two modules can declare classes of the same name. Class names in the source must be in scope and unambiguous. Callers of `HaskellInterface::resolve_instance` pass qualified class names, such as `Prelude.Eq`. See [ADR 0180](docs/adr/0180-identify-haskell-classes-by-qualified-name.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.
