@@ -1,6 +1,6 @@
 # ADR 0161: 循環サンクのエラーをフロントエンドの出自つきで外へ伝える
 
-Status: superseded-pending {"changes":[{"part":"実装すること 2. 出自の表のコード生成のうち、サンク関数の識別子と出自の組の表をデータ領域に置く部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"},{"part":"実装すること 3 の手順 2、実装すること 4、型とデータ構造のうち、ネイティブの DATA_OFF_ERR_ORIGIN に出自をそのまま書き、出自なしと既定と戻す値を -1 とする部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"}]}
+Status: superseded {"changes":[{"part":"実装すること 2. 出自の表のコード生成のうち、サンク関数の識別子と出自の組の表をデータ領域に置く部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"},{"part":"実装すること 3 の手順 2、実装すること 4、型とデータ構造のうち、ネイティブの DATA_OFF_ERR_ORIGIN に出自をそのまま書き、出自なしと既定と戻す値を -1 とする部分","by":["docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md"],"kind":"replace"}]}
 
 ## 文脈
 
