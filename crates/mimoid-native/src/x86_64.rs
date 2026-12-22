@@ -221,6 +221,13 @@ impl X64Asm {
         self.code.push(0xC0 | ((b & 7) << 3) | (a & 7));
     }
 
+    /// `BSR dst, src` (64-bit); `dst` is undefined when `src == 0`.
+    fn bsr_rr(&mut self, dst: u8, src: u8) {
+        self.rex_w(dst, src);
+        self.code.extend_from_slice(&[0x0F, 0xBD]);
+        self.code.push(0xC0 | ((dst & 7) << 3) | (src & 7));
+    }
+
     fn neg_r(&mut self, dst: u8) {
         self.rex_w(0, dst);
         self.code.push(0xF7);
@@ -1695,207 +1702,7 @@ fn emit_rt_helpers(
     }
 
     if !as_exe {
-        let do_free = asm.new_label();
-        let array_drop = asm.new_label();
-        let not_array = asm.new_label();
-        let is_closure = asm.new_label();
-        let is_tramp_more = asm.new_label();
-        let is_thunk = asm.new_label();
-        let array_drop_count_ready = asm.new_label();
-        let tail_reclaim = asm.new_label();
-        asm.load_m32z_to_64(RAX, RDI, 4); // tag
-        asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
-        asm.cmp_rr(RAX, RCX);
-        asm.jcc_label(Cc::E, is_closure);
-        asm.mov_ri64(RCX, i64::from(TAG_TRAMP_MORE));
-        asm.cmp_rr(RAX, RCX);
-        asm.jcc_label(Cc::E, is_tramp_more);
-        asm.mov_ri64(RCX, i64::from(TAG_THUNK));
-        asm.cmp_rr(RAX, RCX);
-        asm.jcc_label(Cc::E, is_thunk);
-        if has_mut_ops {
-            asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
-            asm.cmp_rr(RAX, RCX);
-            asm.jcc_label(Cc::Ne, not_array);
-            asm.mov_ri64(R8, 0);
-            asm.mov_ri64(RDX, 16);
-            asm.jmp_label(array_drop);
-        }
-        asm.jmp_label(not_array);
-
-        asm.bind(is_thunk);
-        asm.load_m32z_to_64(RCX, RDI, 8); // state
-        asm.cmp_ri32(RCX, THUNK_STATE_UNFORCED as i32);
-        let thunk_not_unforced = asm.new_label();
-        asm.jcc_label(Cc::Ne, thunk_not_unforced);
-        asm.load_m32z_to_64(RCX, RDI, 12); // meta
-        asm.mov_ri64(RAX, 0x7FFF_FFFF);
-        asm.and_rr(RCX, RAX); // cap_count
-        asm.test_rr(RCX, RCX);
-        asm.jcc_label(Cc::E, do_free);
-        asm.mov_ri64(R8, 0);
-        asm.mov_ri64(RDX, 24);
-        asm.jmp_label(array_drop_count_ready);
-        asm.bind(thunk_not_unforced);
-        asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
-        asm.jcc_label(Cc::Ne, do_free);
-        asm.load_m32z_to_64(RCX, RDI, 12); // meta
-        asm.mov_ri64(RAX, 0x8000_0000);
-        asm.and_rr(RCX, RAX); // result_traced
-        asm.test_rr(RCX, RCX);
-        asm.jcc_label(Cc::E, do_free);
-        asm.mov_ri64(RCX, 1);
-        asm.mov_ri64(R8, 0);
-        asm.mov_ri64(RDX, 24);
-        asm.jmp_label(array_drop_count_ready);
-
-        asm.bind(is_tramp_more);
-        asm.load_m32z_to_64(R8, RDI, 12); // non_ptr_mask
-        asm.mov_ri64(RDX, 24);
-        asm.jmp_label(array_drop);
-
-        asm.bind(is_closure);
-        asm.mov_ri64(R8, 0);
-        asm.mov_ri64(RDX, 32);
-        asm.bind(array_drop);
-        asm.load_m32z_to_64(RCX, RDI, 8); // cap_count or len
-        asm.test_rr(RCX, RCX);
-        asm.jcc_label(Cc::E, do_free);
-        asm.bind(array_drop_count_ready);
-        asm.rt_prologue(64, is_win);
-        asm.store_m64(RBP, -8, RBX);
-        asm.store_m64(RBP, -16, R12);
-        asm.store_m64(RBP, -24, R13);
-        asm.store_m64(RBP, -32, R14);
-        asm.store_m64(RBP, -40, R15);
-        asm.store_m64(RBP, -56, R8); // non_ptr_mask
-        asm.mov_rr(R12, RDI);
-        asm.mov_rr(RBX, RCX);
-        asm.mov_ri64(R13, 0);
-        asm.mov_rr(R14, RDX);
-        asm.mov_ri64(R15, 0); // tail_child
-        let arr_loop = asm.new_label();
-        let arr_skip = asm.new_label();
-        let arr_no_prev = asm.new_label();
-        asm.bind(arr_loop);
-        asm.load_m64(RAX, RBP, -56);
-        asm.mov_ri64(RCX, 1);
-        asm.and_rr(RCX, RAX);
-        asm.shr_ri(RAX, 1);
-        asm.store_m64(RBP, -56, RAX);
-        asm.test_rr(RCX, RCX);
-        asm.jcc_label(Cc::Ne, arr_skip);
-        asm.mov_rr(RCX, R13);
-        asm.shl_ri(RCX, 3);
-        asm.add_rr(RCX, R12);
-        asm.add_rr(RCX, R14);
-        asm.load_m64(RDI, RCX, 0);
-        asm.cmp_ri32(RDI, 0xFFF);
-        asm.jcc_label(Cc::Le, arr_skip);
-        asm.mov_rr(RAX, RDI);
-        asm.mov_ri64(RCX, 7);
-        asm.and_rr(RAX, RCX);
-        asm.jcc_label(Cc::Ne, arr_skip);
-        asm.test_rr(R15, R15);
-        asm.jcc_label(Cc::E, arr_no_prev);
-        asm.store_m64(RBP, -48, RDI);
-        asm.mov_rr(RDI, R15);
-        asm.rt_call_sym("__mimoid_drop", is_win);
-        asm.load_m64(RDI, RBP, -48);
-        asm.bind(arr_no_prev);
-        asm.mov_rr(R15, RDI);
-        asm.bind(arr_skip);
-        asm.add_ri32(R13, 1);
-        asm.cmp_rr(R13, RBX);
-        asm.jcc_label(Cc::B, arr_loop);
-        asm.jmp_label(tail_reclaim);
-
-        asm.bind(not_array);
-        asm.load_m32z_to_64(RCX, RDI, 8); // arity
-        asm.cmp_ri32(RCX, 32);
-        let use_ptr_mask = asm.new_label();
-        asm.jcc_label(Cc::Le, use_ptr_mask);
-        asm.load_m32z_to_64(RAX, RDI, 4); // tag
-        for &non_con_tag in &[
-            TAG_THUNK,
-            TAG_BYTEARRAY,
-            TAG_STRING,
-            TAG_BIGINT,
-            TAG_BOXED_I64,
-            TAG_BOXED_F64,
-            TAG_HOST_OPAQUE,
-            TAG_TRAMP_DONE,
-        ] {
-            asm.mov_ri64(RCX, i64::from(non_con_tag));
-            asm.cmp_rr(RAX, RCX);
-            asm.jcc_label(Cc::E, use_ptr_mask);
-        }
-        asm.load_m32z_to_64(R8, RDI, 12); // ptr_mask (32-bit zero-extended)
-        asm.mov_ri64(RCX, 0xFFFF_FFFF);
-        asm.xor_rr(R8, RCX); // non_ptr_mask: !ptr_mask for 0..31, 0 for 32..
-        asm.mov_ri64(RDX, 16); // elem_base = 16
-        asm.jmp_label(array_drop);
-        asm.bind(use_ptr_mask);
-        asm.load_m32z_to_64(RAX, RDI, 12); // ptr_mask
-        asm.test_rr(RAX, RAX);
-        asm.jcc_label(Cc::E, do_free);
-
-        asm.rt_prologue(48, is_win);
-        asm.store_m64(RBP, -8, RBX);
-        asm.store_m64(RBP, -16, R12);
-        asm.store_m64(RBP, -24, R13);
-        asm.store_m64(RBP, -32, R14);
-        asm.store_m64(RBP, -40, R15);
-        asm.mov_rr(R12, RDI);
-        asm.mov_rr(RBX, RAX);
-        asm.mov_ri64(R13, 0);
-        asm.mov_ri64(R15, 0); // tail_child
-        let mask_loop = asm.new_label();
-        let mask_next = asm.new_label();
-        let mask_no_prev = asm.new_label();
-        asm.bind(mask_loop);
-        asm.mov_ri64(RCX, 1);
-        asm.test_rr(RBX, RCX);
-        asm.jcc_label(Cc::E, mask_next);
-        asm.mov_rr(RCX, R13);
-        asm.shl_ri(RCX, 3);
-        asm.add_rr(RCX, R12);
-        asm.load_m64(RDI, RCX, 16);
-        asm.cmp_ri32(RDI, 0xFFF);
-        asm.jcc_label(Cc::Le, mask_next);
-        asm.mov_rr(RAX, RDI);
-        asm.mov_ri64(RCX, 7);
-        asm.and_rr(RAX, RCX);
-        asm.jcc_label(Cc::Ne, mask_next);
-        asm.test_rr(R15, R15);
-        asm.jcc_label(Cc::E, mask_no_prev);
-        asm.store_m64(RBP, -48, RDI);
-        asm.mov_rr(RDI, R15);
-        asm.rt_call_sym("__mimoid_drop", is_win);
-        asm.load_m64(RDI, RBP, -48);
-        asm.bind(mask_no_prev);
-        asm.mov_rr(R15, RDI);
-        asm.bind(mask_next);
-        asm.shr_ri(RBX, 1);
-        asm.add_ri32(R13, 1);
-        asm.test_rr(RBX, RBX);
-        asm.jcc_label(Cc::Ne, mask_loop);
-
-        asm.bind(tail_reclaim);
-        asm.mov_rr(RDI, R12);
-        asm.rt_call_sym("__mimoid_free_cell", is_win);
-        asm.mov_rr(RDI, R15);
-        asm.load_m64(RBX, RBP, -8);
-        asm.load_m64(R12, RBP, -16);
-        asm.load_m64(R13, RBP, -24);
-        asm.load_m64(R14, RBP, -32);
-        asm.load_m64(R15, RBP, -40);
-        asm.epilogue();
-        asm.test_rr(RDI, RDI);
-        asm.jcc_label(Cc::E, drop_done);
-        asm.rt_jmp_sym("__mimoid_drop", false, is_win);
-
-        asm.bind(do_free);
+        emit_drop_reclaim_x64(asm, is_mt, has_mut_ops, is_win);
         let free_cell_body = if is_win {
             let lbl = asm.new_label();
             asm.jmp_label(lbl);
@@ -3872,6 +3679,284 @@ fn emit_mut_x64_helpers(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, is_wi
 
     asm.bind(bf_ret);
     asm.mov_ri64(RAX, 0);
+    asm.rt_ret(is_win);
+}
+
+/// Root ADR 0165 `dec_to_zero(rdi)`: decrements the reference count of the heap cell in `rdi`
+/// and leaves the cell in `rdi` when the count reached zero, and `0` otherwise (not a heap
+/// pointer, `rc <= 0`, or immortal). Clobbers `rax` and `rcx` and calls no function.
+fn emit_dec_to_zero_x64(asm: &mut X64Asm, is_mt: bool) {
+    let zero = asm.new_label();
+    let done = asm.new_label();
+    asm.cmp_ri32(RDI, 0xFFF);
+    asm.jcc_label(Cc::Le, zero);
+    asm.mov_rr(RAX, RDI);
+    asm.mov_ri64(RCX, 7);
+    asm.and_rr(RAX, RCX);
+    asm.jcc_label(Cc::Ne, zero);
+    if is_mt {
+        let cas = asm.new_label();
+        asm.load_m32s_to_64(RAX, RDI, 0);
+        asm.bind(cas);
+        asm.cmp_ri32(RAX, 0);
+        asm.jcc_label(Cc::Le, zero);
+        asm.cmp_ri32(RAX, i32::MAX);
+        asm.jcc_label(Cc::E, zero);
+        asm.mov_rr(RCX, RAX);
+        asm.sub_ri32(RCX, 1);
+        asm.lock_cmpxchg_m32(RDI, 0, RCX);
+        asm.jcc_label(Cc::Ne, cas);
+        // Only the unique thread whose CAS observed old rc == 1 reclaims the cell.
+        asm.cmp_ri32(RAX, 1);
+        asm.jcc_label(Cc::Ne, zero);
+    } else {
+        asm.load_m32s_to_64(RAX, RDI, 0);
+        asm.cmp_ri32(RAX, 0);
+        asm.jcc_label(Cc::Le, zero);
+        asm.cmp_ri32(RAX, i32::MAX);
+        asm.jcc_label(Cc::E, zero);
+        asm.sub_ri32(RAX, 1);
+        asm.store_m32(RDI, 0, RAX);
+        asm.test_rr(RAX, RAX);
+        asm.jcc_label(Cc::Ne, zero);
+    }
+    asm.jmp_label(done);
+    asm.bind(zero);
+    asm.mov_ri64(RDI, 0);
+    asm.bind(done);
+}
+
+/// Root ADR 0165 `shape(cell)`: sets `base`, `n`, and `mask` so that slot `i < n` lives at
+/// `cell + base + 8 i` and is dropped when `i >= 32 || (mask >> i) & 1 != 0`.
+/// Clobbers `rax` and `rcx`.
+fn emit_drop_shape_x64(asm: &mut X64Asm, cell: u8, base: u8, n: u8, mask: u8, has_mut_ops: bool) {
+    let done = asm.new_label();
+    let is_closure = asm.new_label();
+    let is_tramp_more = asm.new_label();
+    let is_thunk = asm.new_label();
+    let is_array = asm.new_label();
+    let narrow = asm.new_label();
+    asm.load_m32z_to_64(RAX, cell, 4); // tag
+    asm.mov_ri64(RCX, i64::from(TAG_CLOSURE));
+    asm.cmp_rr(RAX, RCX);
+    asm.jcc_label(Cc::E, is_closure);
+    asm.mov_ri64(RCX, i64::from(TAG_TRAMP_MORE));
+    asm.cmp_rr(RAX, RCX);
+    asm.jcc_label(Cc::E, is_tramp_more);
+    asm.mov_ri64(RCX, i64::from(TAG_THUNK));
+    asm.cmp_rr(RAX, RCX);
+    asm.jcc_label(Cc::E, is_thunk);
+    if has_mut_ops {
+        asm.mov_ri64(RCX, i64::from(TAG_MUTARRAY));
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::E, is_array);
+    }
+
+    // Other tags: fields from +16 under ptr_mask; constructors with arity > 32 trace every
+    // field at index 32 and above.
+    asm.mov_ri64(base, 16);
+    asm.load_m32z_to_64(n, cell, 8); // arity
+    asm.load_m32z_to_64(mask, cell, 12); // ptr_mask
+    asm.cmp_ri32(n, 32);
+    asm.jcc_label(Cc::Le, narrow);
+    for &non_con_tag in &[
+        TAG_THUNK,
+        TAG_BYTEARRAY,
+        TAG_STRING,
+        TAG_BIGINT,
+        TAG_BOXED_I64,
+        TAG_BOXED_F64,
+        TAG_HOST_OPAQUE,
+        TAG_TRAMP_DONE,
+    ] {
+        asm.mov_ri64(RCX, i64::from(non_con_tag));
+        asm.cmp_rr(RAX, RCX);
+        asm.jcc_label(Cc::E, narrow);
+    }
+    asm.jmp_label(done);
+    asm.bind(narrow);
+    // n = ptr_mask == 0 ? 0 : bsr(ptr_mask) + 1
+    asm.mov_ri64(n, 0);
+    asm.test_rr(mask, mask);
+    asm.jcc_label(Cc::E, done);
+    asm.bsr_rr(n, mask);
+    asm.add_ri32(n, 1);
+    asm.jmp_label(done);
+
+    asm.bind(is_closure);
+    asm.mov_ri64(base, 32);
+    asm.load_m32z_to_64(n, cell, 8); // cap_count
+    asm.mov_ri64(mask, 0xFFFF_FFFF);
+    asm.jmp_label(done);
+
+    asm.bind(is_tramp_more);
+    asm.mov_ri64(base, 24);
+    asm.load_m32z_to_64(n, cell, 8); // cap_count
+    asm.load_m32z_to_64(RCX, cell, 12); // non_ptr_mask
+    asm.mov_ri64(mask, 0xFFFF_FFFF);
+    asm.xor_rr(mask, RCX);
+    asm.jmp_label(done);
+
+    if has_mut_ops {
+        asm.bind(is_array);
+        asm.mov_ri64(base, 16);
+        asm.load_m32z_to_64(n, cell, 8); // len
+        asm.mov_ri64(mask, 0xFFFF_FFFF);
+        asm.jmp_label(done);
+    }
+
+    // TAG_THUNK: captures when unforced, the result when evaluated and result-traced.
+    asm.bind(is_thunk);
+    let not_unforced = asm.new_label();
+    asm.mov_ri64(base, 24);
+    asm.mov_ri64(mask, 0xFFFF_FFFF);
+    asm.load_m32z_to_64(RCX, cell, 8); // state
+    asm.cmp_ri32(RCX, THUNK_STATE_UNFORCED as i32);
+    asm.jcc_label(Cc::Ne, not_unforced);
+    asm.load_m32z_to_64(n, cell, 12); // meta
+    asm.mov_ri64(RCX, 0x7FFF_FFFF);
+    asm.and_rr(n, RCX); // cap_count
+    asm.jmp_label(done);
+    asm.bind(not_unforced);
+    asm.mov_ri64(n, 0);
+    asm.cmp_ri32(RCX, THUNK_STATE_EVALUATED as i32);
+    asm.jcc_label(Cc::Ne, done);
+    asm.load_m32z_to_64(n, cell, 12); // meta
+    asm.shr_ri(n, 31); // result_traced
+    asm.bind(done);
+}
+
+/// `rax = cell + base + (idx << 3)`.
+fn emit_drop_slot_addr_x64(asm: &mut X64Asm, cell: u8, base: u8, idx: u8) {
+    asm.mov_rr(RAX, idx);
+    asm.shl_ri(RAX, 3);
+    asm.add_rr(RAX, cell);
+    asm.add_rr(RAX, base);
+}
+
+/// Root ADR 0165 reclamation for a cell (in `rdi`) whose reference count just reached zero:
+/// the pointer-reversal walk of the ADR's "アルゴリズム" section. Before descending into a
+/// child that is not in the last slot, it writes `0x8000_0000 | i` into the cell's `rc` word
+/// and the parent pointer into slot `i`; the call stack depth stays constant. Ends with
+/// `rt_ret`.
+fn emit_drop_reclaim_x64(asm: &mut X64Asm, is_mt: bool, has_mut_ops: bool, is_win: bool) {
+    const B: u8 = R12;
+    const I: u8 = RBX;
+    const BASE: u8 = R13;
+    const N: u8 = R14;
+    const MASK: u8 = R15;
+    const SAVED: [(u8, i32); 5] = [(RBX, -8), (R12, -16), (R13, -24), (R14, -32), (R15, -40)];
+    const PARENT: i32 = -48;
+    const C: i32 = -56;
+    const CBASE: i32 = -64;
+    const CN: i32 = -72;
+    const CMASK: i32 = -80;
+
+    asm.rt_prologue(80, is_win);
+    for &(r, off) in &SAVED {
+        asm.store_m64(RBP, off, r);
+    }
+    asm.mov_rr(B, RDI);
+    asm.mov_ri64(I, 0);
+    asm.mov_ri64(RAX, 0);
+    asm.store_m64(RBP, PARENT, RAX);
+
+    let reshape = asm.new_label();
+    let scan = asm.new_label();
+    let next = asm.new_label();
+    let cell_done = asm.new_label();
+    let descend = asm.new_label();
+    let last = asm.new_label();
+    let enter = asm.new_label();
+    let exit = asm.new_label();
+
+    asm.bind(reshape);
+    emit_drop_shape_x64(asm, B, BASE, N, MASK, has_mut_ops);
+    // Returning to a parent: I holds its scan word; restore the grandparent from the slot.
+    asm.mov_ri64(RAX, 0x8000_0000);
+    asm.test_rr(I, RAX);
+    asm.jcc_label(Cc::E, scan);
+    asm.xor_rr(I, RAX);
+    emit_drop_slot_addr_x64(asm, B, BASE, I);
+    asm.load_m64(RCX, RAX, 0);
+    asm.store_m64(RBP, PARENT, RCX);
+    asm.add_ri32(I, 1);
+
+    asm.bind(scan);
+    asm.cmp_rr(I, N);
+    asm.jcc_label(Cc::Ae, cell_done);
+    // is_ptr(i) = i >= 32 || (mask >> i) & 1
+    let is_ptr = asm.new_label();
+    asm.cmp_ri32(I, 32);
+    asm.jcc_label(Cc::Ae, is_ptr);
+    asm.mov_rr(RAX, MASK);
+    asm.mov_rr(RCX, I);
+    asm.shr_cl(RAX);
+    asm.mov_ri64(RCX, 1);
+    asm.and_rr(RAX, RCX);
+    asm.jcc_label(Cc::E, next);
+    asm.bind(is_ptr);
+    emit_drop_slot_addr_x64(asm, B, BASE, I);
+    asm.load_m64(RDI, RAX, 0);
+    emit_dec_to_zero_x64(asm, is_mt);
+    asm.test_rr(RDI, RDI);
+    asm.jcc_label(Cc::E, next);
+    asm.store_m64(RBP, C, RDI);
+    emit_drop_shape_x64(asm, RDI, R8, R9, R10, has_mut_ops);
+    asm.store_m64(RBP, CBASE, R8);
+    asm.store_m64(RBP, CN, R9);
+    asm.store_m64(RBP, CMASK, R10);
+    asm.test_rr(R9, R9);
+    asm.jcc_label(Cc::Ne, descend);
+    // A child without slots is freed without descending.
+    asm.rt_call_sym("__mimoid_free_cell", is_win);
+    asm.jmp_label(next);
+
+    asm.bind(descend);
+    asm.mov_rr(RAX, I);
+    asm.add_ri32(RAX, 1);
+    asm.cmp_rr(RAX, N);
+    asm.jcc_label(Cc::Ae, last);
+    // Not the last slot: record the slot index and the parent, then descend.
+    asm.mov_ri64(RAX, 0x8000_0000);
+    asm.or_rr(RAX, I);
+    asm.store_m32(B, 0, RAX);
+    emit_drop_slot_addr_x64(asm, B, BASE, I);
+    asm.load_m64(RCX, RBP, PARENT);
+    asm.store_m64(RAX, 0, RCX);
+    asm.store_m64(RBP, PARENT, B);
+    asm.jmp_label(enter);
+    // The last slot: nothing is left to scan in b, so free it before descending.
+    asm.bind(last);
+    asm.mov_rr(RDI, B);
+    asm.rt_call_sym("__mimoid_free_cell", is_win);
+    asm.bind(enter);
+    asm.load_m64(B, RBP, C);
+    asm.load_m64(BASE, RBP, CBASE);
+    asm.load_m64(N, RBP, CN);
+    asm.load_m64(MASK, RBP, CMASK);
+    asm.mov_ri64(I, 0);
+    asm.jmp_label(scan);
+
+    asm.bind(next);
+    asm.add_ri32(I, 1);
+    asm.jmp_label(scan);
+
+    asm.bind(cell_done);
+    asm.mov_rr(RDI, B);
+    asm.rt_call_sym("__mimoid_free_cell", is_win);
+    asm.load_m64(RAX, RBP, PARENT);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::E, exit);
+    asm.mov_rr(B, RAX);
+    asm.load_m32z_to_64(I, B, 0);
+    asm.jmp_label(reshape);
+
+    asm.bind(exit);
+    for &(r, off) in &SAVED {
+        asm.load_m64(r, RBP, off);
+    }
+    asm.epilogue();
     asm.rt_ret(is_win);
 }
 

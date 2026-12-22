@@ -1,19 +1,21 @@
 mod codegen;
 mod entry;
 mod inspect;
+mod runtime_drop;
 mod runtime_emit;
 
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
 use entry::{build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
+use runtime_drop::{build_rt_drop, build_rt_dup};
 use runtime_emit::{
     build_bounce_adapter, build_closure_adapter, build_rt_alloc, build_rt_append, build_rt_apply1,
     build_rt_apply1_step, build_rt_array_get, build_rt_array_new, build_rt_array_set,
     build_rt_bytes_copy, build_rt_bytes_fill, build_rt_bytes_new, build_rt_bytes_set,
     build_rt_bytes_set_u32, build_rt_char_to_str, build_rt_drop_reuse, build_rt_force,
     build_rt_int_to_str, build_rt_list_length, build_rt_list_range, build_rt_list_reverse,
-    build_rt_rc_adjust, build_rt_ref_get, build_rt_ref_new, build_rt_ref_set, build_rt_str_eq,
-    build_rt_str_slice, build_rt_thunk_id,
+    build_rt_ref_get, build_rt_ref_new, build_rt_ref_set, build_rt_str_eq, build_rt_str_slice,
+    build_rt_thunk_id,
 };
 
 use crate::wasm_embed::{
@@ -1417,7 +1419,6 @@ fn emit_wasm_with_flavor(
         flavor,
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport
     );
-    let alloc_cookie = extra_rt.ref_new.is_some() || extra_rt.force.is_some() || lib_mode;
     let mt_meta_opt = if is_mt { Some(mt_meta_base) } else { None };
     let mut helpers: Vec<Vec<u8>> = vec![
         if is_mt {
@@ -1433,7 +1434,7 @@ fn emit_wasm_with_flavor(
         } else {
             build_rt_alloc(freelist_base, gl_heap_in_use)
         },
-        build_rt_drop_reuse(freelist_base, rt.drop, gl_heap_in_use, mt_meta_opt),
+        build_rt_drop_reuse(mt_meta_opt),
         build_rt_append(rt),
         build_rt_str_eq(),
         build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
@@ -1451,24 +1452,8 @@ fn emit_wasm_with_flavor(
             rt,
             extra_rt.force,
         ),
-        build_rt_rc_adjust(
-            true,
-            heap_init,
-            freelist_base,
-            alloc_cookie,
-            rt.drop,
-            gl_heap_in_use,
-            mt_meta_opt,
-        ),
-        build_rt_rc_adjust(
-            false,
-            heap_init,
-            freelist_base,
-            alloc_cookie,
-            rt.drop,
-            gl_heap_in_use,
-            mt_meta_opt,
-        ),
+        build_rt_dup(heap_init, mt_meta_opt),
+        build_rt_drop(heap_init, freelist_base, gl_heap_in_use, mt_meta_opt),
     ];
     if extra_rt.reset_heap.is_some() {
         let reset = build_rt_reset_heap(
