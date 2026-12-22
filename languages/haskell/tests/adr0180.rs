@@ -1075,9 +1075,10 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// ADR 0180 kept the values of the commit before it (`07d8d60`). The number of functions and
-/// the text are now those of ADR 0187, which lifts the local functions, and of ADR 0178, which
-/// drops the base library functions that the program does not reach; the fields are the same.
+/// The fields are those of ADR 0173 on the main branch before ADR 0180 (`255095f`). The number of
+/// functions and the text come from ADR 0173, which changes the base library in the output, ADR
+/// 0187, which lifts the local functions, and ADR 0178, which drops the base library functions
+/// that the program does not reach.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where
@@ -1148,11 +1149,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (271, 2_627_509_256_629_495_483, 7_741_785_997_692_157_423),
+            (273, 2_375_410_909_436_998_544, 16_665_075_856_936_148_960),
         ),
         (
             monads,
-            (214, 7_284_623_808_989_737_119, 11_815_443_086_263_092_918),
+            (216, 3_752_174_707_927_476_193, 5_625_764_778_812_001_861),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);
