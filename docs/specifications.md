@@ -290,7 +290,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show` は、インスタンスの宣言を生成して検査する。ほかのクラスの `deriving` はエラーになる。
+`deriving` の `Eq`、`Ord`、`Show` は、インスタンスの宣言を生成して検査する。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
 入れ子の `forall` で量化した型変数は、どの型とも一致するものとして扱う。
 
 名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
@@ -324,16 +324,16 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 
 | モジュール | 作り |
 | --- | --- |
-| `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。 |
+| `Control.Monad`、`Control.Exception`、`Control.Monad.State.Strict`、`Data.Char`、`Data.IORef` | 既存のプログラムが使う関数を置く。`IORef` は中間表現の参照で作る。`Control.Monad` は `Functor`、`Monad`、`MonadFail` を、`Control.Monad.State.Strict` は `MonadIO` を再公開する。 |
 | `Control.Monad.ST`、`Control.Monad.ST.Unsafe`、`Data.STRef` | `ST s a` は `IO a` の `newtype` で、`runST` はその動作を値が要る所で実行する。`STRef` は `IORef` の `newtype` である。型の引数 `s` で状態のスレッドを分けることは検査しない。 |
 | `Data.Map.Strict`、`Data.IntMap.Strict`、`Data.Set`、`Data.IntSet` | `Data.Map.Internal` と `Data.Set.Internal` の重み平衡木（containers と同じく delta = 3、ratio = 2）で作る。`IntMap` と `IntSet` は、`Int` を鍵にした木の `newtype` である。`Data.Map.Strict` と `Data.IntMap.Strict` は値を評価してから入れる。`union` は、両方にある鍵では左の値を残す。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` および `System.IO` の `Stdin`・`stdin` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `Data.Text`、`Data.Text.Internal`、`Data.Text.Array`、`Data.Text.Unsafe` | `Text` は、text の版 2 と同じく、UTF-8 のバイト列（`Data.Text.Array` の `Array`、`ByteString` の別名）と開始の位置とバイトの数を持つ構築子 `Text` である。定数リテラルの `OverloadedStrings` と `Data.Text.pack` はコンパイル時に静的 UTF-8 `Text` へ展開する（[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`pack` はサロゲートの符号位置を U+FFFD にする。`break` と `Data.Text.Unsafe` の `takeWord8`、`dropWord8` はバイト列を共有する。 |
 | `Data.Text.Encoding`、`Data.Text.Encoding.Error` | Unicode 標準の表 3-7 に合うバイトの並びを、正しい UTF-8 とする。`decodeUtf8Lenient` は、正しくない並びの最大の部分ごとに U+FFFD を置く。 |
 | `Data.Text.Lazy`、`Data.Text.Lazy.Builder` | 遅延の `Text` は正格のものの `newtype`、`Builder` は `Text` の差分リストである。 |
-| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。 |
+| `Data.Array.Unboxed` | `UArray Int e` は、境界と中間表現の配列の組である。`listArray` は要素を評価して入れる。添字は `Int` だけである。`Data.Array` と同じく、`Ix` を再公開する。 |
 | `Data.Word` | `Word8`、`Word16`、`Word32`、`Word64` は `Int` の別名で、型の幅で桁があふれない。`Data.ByteString.Builder` の `word8` などは、幅の分の下位のビットだけを書く。 |
-| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。 |
+| `Data.List`、`Data.Maybe`、`Data.Bits`、`Numeric`、`Data.String` | `sortOn` は安定な併合整列で、鍵を要素ごとに一度だけ計算する。`Data.Bits` の演算は `Int` だけに定義する。`Numeric` は `Floating` を、`GHC.Exts` は `IsString` を再公開する。 |
 | `GHC.Exts`、`Unsafe.Coerce` | `Any` は値の無い型で、`unsafeCoerce` は値を変えない。 |
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
@@ -382,14 +382,25 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown、ライブラリ、`Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
 下ろしは推論の結果に従う（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
+型クラスは、宣言したモジュールと名前をつないだ、修飾した名前（`Prelude.Eq`、`M.Pretty`）で区別する（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
+別々のモジュールが宣言した同じ名前のクラスは、別のクラスである。別のモジュールが再公開しても、クラスの名前は変わらない。
+制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。
+スコープに無い名前は `unknown class 'Pretty'`、型とクラスを合わせて二つ以上に当たる名前は `ambiguous class 'Pretty': M.Pretty, N.Pretty`、型に当たる名前は `'T' is not a class` のエラーになる。
+数のリテラル、`do`、範囲の式、文字列のリテラル、数のクラスの既定は、標準ライブラリのクラスを使う。利用者が同じ名前のクラスを宣言しても、意味は変わらない。
+エラーのメッセージは、`Prelude` のクラスだけを修飾しない名前で、ほかのクラスを修飾した名前で示す。
+
 型クラスは辞書で渡す。
+辞書のコンストラクタは `_Dict_<修飾したクラスの名前>`、インスタンスのシンボルは `<モジュール>__inst_<クラス>_<型>` で、クラスと型には修飾した名前を使う（`Main__inst_Prelude__Show_Main__T`）。
+インスタンスのメソッドはそれに `__<メソッド>` を付け、既定のメソッドは `<クラスを宣言したモジュール>__dm_<クラス>_<メソッド>` とする。
+記号の置き換えでシンボルが重なれば、モジュールを処理する順と宣言の順で後のものに、`_2` から順に、使われていない番号を付ける。
 インスタンスごとに辞書を作る関数とメソッドの関数を置き、クラスの制約を持つ最上位の関数は辞書を引数に取る。
 名前の各出現には、推論した型に合う辞書を渡す。辞書のインスタンスが決まっていれば、そのインスタンスのメソッドの関数を直接呼ぶ。
 
 外の呼び出し元は、`compile_program_with_options` などが返す `HaskellInterface` を使い、クラスの制約を持つ公開関数を辞書つきで呼べる（[ADR 0166](adr/0166-expose-instances-in-haskell-interface.md)）。
 `HaskellInterface::instances` は、読み込んだ全てのモジュールのインスタンスを、型推論が調べる順に並べた表で、公開の一覧では絞らない。
 `HaskellInterface::resolve_instance` は、クラスの名前と型変数の無い型を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
-クラスは修飾しない名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。
+クラスは修飾した名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。クラスの名前には、公開関数の `scheme.preds` の `class` をそのまま渡せる。
+修飾しないクラスの名前は、`Prelude` のクラスでも、知らないクラスとして `NoInstance` を返す（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
 `Int`、`Double`、`Char`、`Bool`、`Ordering`、`IO`、`Maybe`、`Either` は `Prelude.` を省いてもよく、`String` は `[Char]` として扱う。
 型変数を含む型は `OpenType`、インスタンスが無ければ、前提の順の深さ優先で最初に解けなかった制約を持つ `NoInstance`、前提をたどる深さが 64 を超えるか、照合する型の大きさの合計が `2^18` を超えれば `TooDeep` を返す。
 

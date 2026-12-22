@@ -192,15 +192,23 @@ fn gen_name(i: u32) -> String {
 /// A class predicate `C t`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pred {
+    /// The class, qualified by the declaring module (`Prelude.Eq`, ADR 0180).
     pub class: String,
     pub ty: Ty,
 }
 
+/// How messages show a class: only the classes of the Prelude go without their module, so
+/// that a message does not depend on which other modules the program has (ADR 0180).
+pub(crate) fn class_display(qual: &str) -> &str {
+    qual.strip_prefix("Prelude.").unwrap_or(qual)
+}
+
 impl fmt::Display for Pred {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let class = class_display(&self.class);
         match &self.ty {
-            t @ Ty::App(..) => write!(f, "{} ({t})", self.class),
-            t => write!(f, "{} {t}", self.class),
+            t @ Ty::App(..) => write!(f, "{class} ({t})"),
+            t => write!(f, "{class} {t}"),
         }
     }
 }
@@ -227,10 +235,12 @@ impl Scheme {
 /// `Gen(0)` and leave the class predicate out.
 #[derive(Clone, Debug)]
 pub struct ClassInfo {
+    /// The name qualified by `module`.
     pub name: String,
     pub module: String,
     /// The symbol prefix of the declaring module (for default method symbols).
     pub module_sym: String,
+    /// Qualified names.
     pub supers: Vec<String>,
     pub methods: Vec<(String, Scheme)>,
     /// Default methods: name and number of argument patterns.
@@ -246,6 +256,7 @@ impl ClassInfo {
 /// An instance `context => C head`. `head` and `context` use `Gen(0..ngen)`.
 #[derive(Clone, Debug)]
 pub struct InstInfo {
+    /// The qualified name of the class.
     pub class: String,
     pub module: String,
     pub ngen: u32,

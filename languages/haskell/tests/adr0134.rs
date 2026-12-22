@@ -235,16 +235,18 @@ fn hs_export_var<'a>(name: &'a str) -> FixtureNode<'a> {
     )
 }
 
+fn hs_class_decl<'a>(name: &'a str) -> FixtureNode<'a> {
+    let param = rule("TyParam", vec![hs_var_id("a")]);
+    let body = rule("ClassBody", vec![hs_con_id(name), param]);
+    rule("TopDecl", vec![rule("ClassDecl", vec![body])])
+}
+
 fn hs_prelude_cbor() -> Vec<u8> {
     let int_decl = rule("TopDecl", vec![rule("DataDecl", vec![hs_con_id("Int")])]);
     let char_decl = rule("TopDecl", vec![rule("DataDecl", vec![hs_con_id("Char")])]);
-    let cst = rule(
-        "Module",
-        vec![
-            hs_mod_id("Prelude"),
-            rule("Block", vec![int_decl, char_decl]),
-        ],
-    );
+    let mut decls = vec![int_decl, char_decl];
+    decls.extend(["Eq", "Ord", "Show", "Enum", "Bounded"].map(hs_class_decl));
+    let cst = rule("Module", vec![hs_mod_id("Prelude"), rule("Block", decls)]);
     encode_cst_doc(Some(cst), &[])
 }
 
@@ -291,7 +293,9 @@ fn adr0134_i1_compile_user_deriving_with_parser_without_peghs() {
             );
             return Ok(encode_cst_doc(Some(cst), &[]));
         }
-        if src.contains("instance Eq P where") && src.contains("instance Show P where") {
+        if src.contains("instance MimoidDerive.Eq P where")
+            && src.contains("instance MimoidDerive.Show P where")
+        {
             return Ok(hs_empty_block_module_cbor());
         }
         Err(format!("unexpected source in mock parser: {src}"))
@@ -317,7 +321,8 @@ fn adr0134_i1_compile_user_deriving_with_parser_without_peghs() {
     assert!(
         calls
             .iter()
-            .any(|s| s.contains("instance Eq P where") && s.contains("instance Show P where")),
+            .any(|s| s.contains("instance MimoidDerive.Eq P where")
+                && s.contains("instance MimoidDerive.Show P where")),
         "external parser must be called for generated deriving instances: {calls:?}"
     );
 }
@@ -553,8 +558,8 @@ fn adr0134_i1_compile_data_char_general_category_with_parser_without_peghs() {
             );
             return Ok(encode_cst_doc(Some(cst), &[]));
         }
-        if src.contains("instance Eq GeneralCategory where")
-            && src.contains("instance Bounded GeneralCategory where")
+        if src.contains("instance MimoidDerive.Eq GeneralCategory where")
+            && src.contains("instance MimoidDerive.Bounded GeneralCategory where")
         {
             return Ok(hs_empty_block_module_cbor());
         }
@@ -579,10 +584,10 @@ fn adr0134_i1_compile_data_char_general_category_with_parser_without_peghs() {
 
     let calls = seen.borrow();
     assert!(
-        calls
-            .iter()
-            .any(|s| s.contains("instance Eq GeneralCategory where")
-                && s.contains("instance Bounded GeneralCategory where")),
+        calls.iter().any(
+            |s| s.contains("instance MimoidDerive.Eq GeneralCategory where")
+                && s.contains("instance MimoidDerive.Bounded GeneralCategory where")
+        ),
         "external parser must be called for Data.Char GeneralCategory deriving: {calls:?}"
     );
 }
@@ -669,7 +674,7 @@ fn adr0134_i2_derived_instances_with_propagates_parser_error() {
         if src.contains("module ErrDerive") {
             return Ok(cbor.clone());
         }
-        if src.contains("instance Eq P where") {
+        if src.contains("instance MimoidDerive.Eq P where") {
             return Err("mock parse error".to_owned());
         }
         Err(format!("unexpected source: {src}"))
