@@ -1,0 +1,61 @@
+#!/bin/sh
+# Measure the instructions of exact-integer operations on aarch64 macOS (ADR 0185 A3, A4).
+# Usage: exact-int-insns [<row>]. Prints `<row>=<instructions>` lines, or only the number of <row>.
+# The row `koka_loop` needs languages/koka/lib (scripts/fetch-lang-libs.sh).
+set -eu
+
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+row=${1-}
+
+if [ "$(uname -sm)" != 'Darwin arm64' ]; then
+  printf 'exact-int-insns: only aarch64 macOS is supported\n' >&2
+  exit 1
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+# The instructions of a whole run of the Koka loop with $1 iterations.
+koka_run() {
+  /usr/bin/time -l "$work/loop$1" 2>&1 >/dev/null | awk '/instructions retired/ { print $1 }'
+}
+
+koka_loop() {
+  (cd "$repo_root/languages/koka" && cargo build --locked --release --quiet)
+  compiler=${CARGO_TARGET_DIR:-$repo_root/languages/koka/target}/release/mimoid-koka
+  for n in 1 20000000; do
+    cat > "$work/loop$n.kk" <<KOKA
+fun count(i : int, sum : int) : int
+  if i > 0 then count(i - 1, sum + i) else sum
+
+fun main()
+  println(count($n, 0))
+KOKA
+    "$compiler" "$work/loop$n.kk" -o "$work/loop$n" --target aarch64-apple-darwin
+  done
+  for _ in 1 2 3 4 5; do
+    printf '%s %s\n' "$(koka_run 20000000)" "$(koka_run 1)"
+  done | awk '{ printf "%.1f\n", ($1 - $2) / 19999999 }' | sort -n | sed -n 3p
+}
+
+library_rows() {
+  cargo run --locked --quiet --manifest-path "$repo_root/Cargo.toml" -p mimoid-native \
+    --example exact_int_insns -- "$@"
+}
+
+case $row in
+  '')
+    loop=$(koka_loop)
+    printf 'koka_loop=%s\n' "$loop"
+    library_rows
+    ;;
+  koka_loop) koka_loop ;;
+  *)
+    out=$(library_rows "$row")
+    if [ -z "$out" ]; then
+      printf 'exact-int-insns: unknown row %s\n' "$row" >&2
+      exit 1
+    fi
+    printf '%s\n' "${out#*=}"
+    ;;
+esac
