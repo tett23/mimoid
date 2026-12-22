@@ -233,6 +233,9 @@ pub struct CompileOptions {
     pub emit_ir_dumps: bool,
     pub enable_profiling: bool,
     pub link_options: NativeLinkOptions,
+    /// Vectorizes loops automatically (ADR 0098). Off by default for now because the pass can
+    /// change the result of a loop; it goes back on once the verified fix lands
+    /// (<https://github.com/tett23/mimoid/issues/123>).
     pub enable_simd: bool,
     pub concurrency: ConcurrencyMode,
 }
@@ -251,7 +254,7 @@ impl Default for CompileOptions {
             emit_ir_dumps: true,
             enable_profiling: false,
             link_options: NativeLinkOptions::default(),
-            enable_simd: true,
+            enable_simd: false, // Temporary: issue #123.
             concurrency: ConcurrencyMode::SingleThread,
         }
     }
