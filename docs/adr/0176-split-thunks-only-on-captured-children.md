@@ -1,6 +1,6 @@
 # ADR 0176: サンクの分割を、先頭で評価する値が捕捉した値のときに限る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

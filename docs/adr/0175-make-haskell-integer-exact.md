@@ -1,6 +1,6 @@
 # ADR 0175: Haskell の `Integer` と `Natural` を `Int` から独立させ、正確な整数で計算する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
