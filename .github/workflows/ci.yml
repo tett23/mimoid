@@ -286,12 +286,12 @@ jobs:
         run: |
           if [ -z "$RUST_TEST_THREADS" ]; then unset RUST_TEST_THREADS; fi
           if [ "${{ matrix.lang }}" = "haskell" ]; then
-            # Run adr0130+ (adr013*-adr016*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
+            # Run adr0124+ (adr012[4-9]*, adr013*-adr016*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/haskell/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                e2e|adr013*|adr014*|adr015*|adr016*) continue ;;
+                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*) continue ;;
               esac
               args+=(--test "$name")
             done
@@ -381,7 +381,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        shard: [0, 1, 2, 3, 4, 5]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -411,7 +411,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr013*|adr014*|adr015*|adr016*) args+=(--test "$name") ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*) args+=(--test "$name") ;;
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
@@ -420,7 +420,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr013*|adr014*|adr015*|adr016*) ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*) ;;
               *) continue ;;
             esac
             while IFS= read -r t; do
@@ -431,7 +431,7 @@ jobs:
                 | sed -n 's/: test$//p'
             )
           done
-          selected=$(printf '%s\n' "${items[@]}" | LC_ALL=C sort | awk -v s="${{ matrix.shard }}" '(NR - 1) % 6 == s')
+          selected=$(printf '%s\n' "${items[@]}" | LC_ALL=C sort | awk -v s="${{ matrix.shard }}" '(NR - 1) % 8 == s')
           if [ -z "$selected" ]; then
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2
             exit 1
