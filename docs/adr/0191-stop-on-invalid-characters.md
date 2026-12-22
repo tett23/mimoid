@@ -1,6 +1,6 @@
 # ADR 0191: 文字でない符号を文字にしようとしたときに、実行を止める組み込みを足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

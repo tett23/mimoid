@@ -1,6 +1,6 @@
 # ADR 0181: Haskell の `Double` の数学関数を真の値に最も近い値にし、足りない関数を GHC にそろえる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

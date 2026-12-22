@@ -1,6 +1,6 @@
 # ADR 0188: Haskell の `Rational` を正確な分数にし、`RealFrac` を加える
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

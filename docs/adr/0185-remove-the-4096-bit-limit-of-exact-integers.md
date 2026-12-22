@@ -1,6 +1,6 @@
 # ADR 0185: 正確な整数の `2^4096` の上限を無くし、多倍長の計算を IR で一度だけ書く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
