@@ -1,6 +1,6 @@
 # ADR 0190: Haskell の例外の型を調べ、組み込みの失敗を GHC と同じ型の例外にする
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
 
 ## 文脈
 

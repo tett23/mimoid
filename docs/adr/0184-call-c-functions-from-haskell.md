@@ -1,6 +1,6 @@
 # ADR 0184: Haskell の foreign import と foreign export を、生成した C を通してつなぐ
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0189: Haskell の拡張の指定をファイルの外からも受け取り、対応しない拡張を黙って無視しない
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

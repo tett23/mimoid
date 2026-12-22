@@ -1,6 +1,6 @@
 # ADR 0183: golem と peg-hs が使う GHC 拡張の構文と意味に対応する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
 
 ## 文脈
 

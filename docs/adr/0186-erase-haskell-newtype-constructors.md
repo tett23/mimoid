@@ -1,6 +1,6 @@
 # ADR 0186: Haskell の newtype の構築子を、値を包まない恒等の変換にする
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0180: Haskell の型クラスを、宣言したモジュールと名前で区別する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0166-expose-instances-in-haskell-interface.md"]}
 
 ## 文脈
 

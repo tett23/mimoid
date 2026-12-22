@@ -1,6 +1,6 @@
 # ADR 0187: Haskell の局所の関数を直接に呼び、末尾の再帰でスタックを使わない
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
