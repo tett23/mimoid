@@ -6,9 +6,9 @@
 //! modules it imports.
 
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
-use crate::infer::{ModSrc, Program, imports_of, infer_module};
+use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_module_with_parser, parse_module_with_path};
-use crate::types::{Assoc, Scheme, standard_fixities};
+use crate::types::{Assoc, Pred, Scheme, Ty, standard_fixities};
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
@@ -52,12 +52,124 @@ pub struct HaskellDataSig {
     pub constructors: Vec<HaskellCtorSig>,
 }
 
+/// A class instance `context => class head` of any module of the program (ADR 0166).
+/// `head` and `context` use `Gen(0..ngen)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellInstanceSig {
+    pub class: String,
+    /// The module that declares the instance.
+    pub module: String,
+    pub ngen: u32,
+    pub head: Ty,
+    pub context: Vec<Pred>,
+    /// The function from the dictionaries of `context` to the dictionary.
+    pub core_symbol: String,
+}
+
+/// How to build a dictionary: `core_symbol` applied to the dictionaries `args`, each in a
+/// thunk (ADR 0166).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HaskellDict {
+    pub core_symbol: String,
+    pub args: Vec<HaskellDict>,
+}
+
+/// Why `HaskellInterface::resolve_instance` found no dictionary (ADR 0166).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HaskellDictError {
+    /// No instance satisfies this constraint.
+    NoInstance(Pred),
+    /// The type of this constraint, which the caller passed, has type variables.
+    OpenType(Pred),
+    /// Solving this constraint, which the caller passed, goes too deep.
+    TooDeep(Pred),
+}
+
 /// Polymorphic module interface extracted from `TypeInfo` / `ModIface` (ADR 0118).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HaskellInterface {
     pub module_name: String,
     pub exports: Vec<HaskellExportSig>,
     pub data_types: Vec<HaskellDataSig>,
+    /// Every instance of the program, in the order in which type inference tries them.
+    pub instances: Vec<HaskellInstanceSig>,
+}
+
+/// How many contexts below the constraint `resolve_instance` follows.
+const MAX_INSTANCE_DEPTH: usize = 64;
+
+/// How many type nodes `resolve_instance` matches. Contexts that repeat or double a type
+/// variable grow exponentially within `MAX_INSTANCE_DEPTH`.
+const MAX_INSTANCE_WORK: usize = 1 << 18;
+
+impl HaskellInterface {
+    /// The dictionary that type inference chooses for `class ty`. `ty` has no type
+    /// variables and no type synonyms, and names data types as
+    /// `HaskellDataSig::qualified_name` does.
+    pub fn resolve_instance(&self, class: &str, ty: &Ty) -> Result<HaskellDict, HaskellDictError> {
+        let wanted = |ty: &Ty| Pred {
+            class: class.to_owned(),
+            ty: ty.clone(),
+        };
+        if !is_closed(ty) {
+            return Err(HaskellDictError::OpenType(wanted(ty)));
+        }
+        let mut work = MAX_INSTANCE_WORK;
+        self.resolve_pred(&wanted(&normalize_external_ty(ty)), 0, &mut work)
+            .map_err(|e| match e {
+                Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
+                Unresolved::Limit => HaskellDictError::TooDeep(wanted(ty)),
+            })
+    }
+
+    fn resolve_pred(
+        &self,
+        p: &Pred,
+        depth: usize,
+        work: &mut usize,
+    ) -> Result<HaskellDict, Unresolved> {
+        if depth > MAX_INSTANCE_DEPTH {
+            return Err(Unresolved::Limit);
+        }
+        *work = work
+            .checked_sub(type_size(&p.ty))
+            .ok_or(Unresolved::Limit)?;
+        let (inst, context) = self
+            .instances
+            .iter()
+            .find_map(|i| {
+                match_instance(&i.class, &i.head, &i.context, &p.class, &p.ty).map(|c| (i, c))
+            })
+            .ok_or_else(|| Unresolved::NoInstance(p.clone()))?;
+        let args = context
+            .iter()
+            .map(|c| self.resolve_pred(c, depth + 1, work))
+            .collect::<Result<_, _>>()?;
+        Ok(HaskellDict {
+            core_symbol: inst.core_symbol.clone(),
+            args,
+        })
+    }
+}
+
+enum Unresolved {
+    NoInstance(Pred),
+    Limit,
+}
+
+fn is_closed(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) | Ty::Gen(_) => false,
+        Ty::Con(_) => true,
+        Ty::App(f, a) => is_closed(f) && is_closed(a),
+    }
+}
+
+fn type_size(ty: &Ty) -> usize {
+    match ty {
+        Ty::App(f, a) => 1 + type_size(f) + type_size(a),
+        _ => 1,
+    }
 }
 
 /// Combined output of Haskell compilation: polymorphic interface and lowered `FrontendCoreModule`.
@@ -970,11 +1082,24 @@ pub fn compile_base_library_module_with_parser_and_options(
 }
 
 fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterface {
+    let instances = prog
+        .instances
+        .iter()
+        .map(|i| HaskellInstanceSig {
+            class: i.class.clone(),
+            module: i.module.clone(),
+            ngen: i.ngen,
+            head: i.head.clone(),
+            context: i.context.clone(),
+            core_symbol: i.sym.clone(),
+        })
+        .collect();
     let Some(iface) = prog.ifaces.get(module_name) else {
         return HaskellInterface {
             module_name: module_name.to_owned(),
             exports: Vec::new(),
             data_types: Vec::new(),
+            instances,
         };
     };
     let exports = iface
@@ -1020,6 +1145,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         module_name: module_name.to_owned(),
         exports,
         data_types,
+        instances,
     }
 }
 

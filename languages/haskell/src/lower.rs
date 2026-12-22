@@ -553,6 +553,22 @@ fn apply_exports(
         })
     };
 
+    // Dictionaries that an exported function takes before its arguments (ADR 0166). Without
+    // an export list every library function gets a wrapper too, but callers only see the
+    // exports of the entry module.
+    let dict_count = |sym_name: &str| -> usize {
+        prog.ifaces
+            .iter()
+            .filter(|(m, _)| !exports.is_empty() || Some(m.as_str()) == entry_name)
+            .find_map(|(_, iface)| {
+                iface.values.values().find_map(|vi| match &vi.kind {
+                    ValKind::Fn { sym, .. } if sym == sym_name => Some(vi.scheme.preds.len()),
+                    _ => None,
+                })
+            })
+            .unwrap_or(0)
+    };
+
     let resolved: Vec<(String, String, Option<&Ty>)> = if exports.is_empty() {
         if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
             return Ok(());
@@ -621,6 +637,7 @@ fn apply_exports(
             .position(|f| f.name == internal_sym)
             .ok_or_else(|| format!("exported symbol '{exp}' not found"))?;
         let orig_arity = core.funcs[idx].params.len();
+        let n_dicts = dict_count(&internal_sym);
 
         let callee_sym = if internal_sym == exp {
             let inner_name = format!("{exp}__inner");
@@ -634,8 +651,21 @@ fn apply_exports(
 
         if let Some(ty) = ty {
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
-            let param_types = type_param_types(ty);
-            if orig_arity < type_arity {
+            let type_arity = n_dicts + type_arity;
+            let mut param_types = vec![FrontendValType::Unknown; n_dicts];
+            param_types.extend(type_param_types(ty));
+            if n_dicts > 0 && orig_arity < type_arity {
+                // As a call in Haskell: the arguments stay unevaluated, and those that the
+                // definition does not name go to the function value one at a time.
+                let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
+                let callee = app(callee_sym, params[..orig_arity].iter().map(var).collect());
+                let res = params[orig_arity..]
+                    .iter()
+                    .fold(callee, |f, p| call_closure(force(f), vec![var(p)]));
+                let mut wrapper = simple_fn(exp.clone(), true, params, force_return(res, ret_ty));
+                wrapper.param_types = param_types;
+                wrappers.push(wrapper);
+            } else if orig_arity < type_arity {
                 let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
                 let first_args: Vec<E> =
                     params[..orig_arity].iter().map(|p| force(var(p))).collect();
