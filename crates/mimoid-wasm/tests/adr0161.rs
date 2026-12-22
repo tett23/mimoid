@@ -327,7 +327,7 @@ fn assert_cyclic_exit(out: &Output, expected_msg: &str, tag: &str) {
 }
 
 #[test]
-fn adr0161_i1_i2_cyclic_exe_exits_70_with_origin_message() {
+fn adr0161_i1_i2_adr0168_i2_cyclic_exe_exits_70_with_origin_message() {
     let cases = [
         (
             "origin",
@@ -395,7 +395,7 @@ fn adr0161_i4_i5_non_cyclic_unchanged() {
 }
 
 #[test]
-fn adr0161_i6_innermost_cycle_origin_reported() {
+fn adr0161_i6_adr0168_i2_innermost_cycle_origin_reported() {
     let m = module(
         vec![func("main", true, nested_cycle_body())],
         &[MSG_A, MSG_B],

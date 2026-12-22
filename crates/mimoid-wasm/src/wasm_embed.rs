@@ -2095,12 +2095,67 @@ pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
 /// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
 pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
 
-/// One CAF cell in linear memory (ADR 0162).
+/// One CAF cell in linear memory (ADR 0162, ADR 0168).
+#[derive(Clone, Copy)]
 pub(crate) struct WasmCafCell {
     pub(crate) addr: i32,
     pub(crate) origin: Option<u32>,
-    /// Initial 32-byte contents, restored by `__mimoid_reset_heap`.
+    /// Initial 32-byte contents. Single-threaded output places them in the data segment and
+    /// `__mimoid_reset_heap` restores them; multi-threaded output writes them on first use.
     pub(crate) init: [u8; 32],
+    /// Whether the cell lives outside the data segment and starts zeroed (multi-threaded
+    /// output, ADR 0168).
+    pub(crate) lazy: bool,
+}
+
+/// Initializes a lazy (multi-threaded) CAF cell on its first reference (ADR 0168). A zero tag (`+4`) marks an
+/// uninitialized cell; a CAS on `+0` elects one initializer, which writes the remaining
+/// words and publishes the tag last with an atomic store. Losers spin until the tag is set.
+pub(crate) fn emit_caf_cell_init_mt(b: &mut Vec<u8>, cell: &WasmCafCell) {
+    let words = cell.init.as_chunks::<8>().0;
+    b.push(0x02); // block $done
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(b, cell.addr);
+    push_atomic_load_i32(b, 4);
+    b.push(0x0D); // br_if $done
+    write_u32_leb(b, 0);
+    b.push(0x03); // loop $retry
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(b, cell.addr);
+    push_i32_const(b, 0);
+    push_i32_const(b, 1);
+    push_atomic_rmw_cmpxchg_i32(b, 0);
+    b.push(0x45); // i32.eqz (won the CAS)
+    b.push(0x04); // if
+    b.push(BLOCKTYPE_EMPTY);
+    for (word, chunk) in words.iter().enumerate().skip(1) {
+        push_i32_const(b, cell.addr);
+        push_i64_const(b, i64::from_le_bytes(*chunk));
+        push_store_i64(b, (word * 8) as u32);
+    }
+    push_i32_const(b, cell.addr);
+    push_i32_const(
+        b,
+        i32::from_le_bytes(cell.init[0..4].try_into().expect("4 bytes")),
+    );
+    push_atomic_store_i32(b, 0);
+    push_i32_const(b, cell.addr);
+    push_i32_const(
+        b,
+        i32::from_le_bytes(cell.init[4..8].try_into().expect("4 bytes")),
+    );
+    push_atomic_store_i32(b, 4);
+    b.push(0x0C); // br $done
+    write_u32_leb(b, 2);
+    b.push(0x0B); // end if
+    push_i32_const(b, cell.addr);
+    push_atomic_load_i32(b, 4);
+    b.push(0x0D); // br_if $done
+    write_u32_leb(b, 1);
+    b.push(0x0C); // br $retry
+    write_u32_leb(b, 0);
+    b.push(0x0B); // end loop
+    b.push(0x0B); // end block
 }
 
 /// WASI P1 executable data used to write the cyclic-thunk message (ADR 0161).
@@ -2194,15 +2249,22 @@ pub(crate) fn build_rt_cyclic_report(r: &WasmCyclicReport<'_>) -> Vec<u8> {
 }
 
 /// Instructions that reset the error origin to `-1` and restore every CAF cell (ADR 0161,
-/// ADR 0162). Appended to `__mimoid_reset_heap` and `__mimoid_set_limits`.
+/// ADR 0162). Eager cells get their initial contents back; lazy cells are zeroed so the next
+/// reference initializes them (ADR 0168). Appended to `__mimoid_reset_heap` and
+/// `__mimoid_set_limits`.
 pub(crate) fn cyclic_reset_instrs(gl_error_origin: u32, caf_cells: &[WasmCafCell]) -> Vec<u8> {
     let mut b = Vec::new();
     push_i32_const(&mut b, -1);
     push_global_set(&mut b, gl_error_origin);
     for cell in caf_cells {
         for (word, chunk) in cell.init.as_chunks::<8>().0.iter().enumerate() {
+            let value = if cell.lazy {
+                0
+            } else {
+                i64::from_le_bytes(*chunk)
+            };
             push_i32_const(&mut b, cell.addr);
-            push_i64_const(&mut b, i64::from_le_bytes(*chunk));
+            push_i64_const(&mut b, value);
             push_store_i64(&mut b, (word * 8) as u32);
         }
     }
