@@ -1075,8 +1075,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// The fields are those of ADR 0173 on the main branch before ADR 0180 (`255095f`). The number of
-/// functions and the text come from ADR 0173, which changes the base library in the output, ADR
+/// The output contains the base library, so the expected values change with it. ADR 0180 kept
+/// those of the commit before it; the present ones are of ADR 0175, on top of ADR 0173, ADR
 /// 0187, which lifts the local functions, and ADR 0178, which drops the base library functions
 /// that the program does not reach.
 #[test]

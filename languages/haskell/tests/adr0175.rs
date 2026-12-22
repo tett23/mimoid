@@ -1,0 +1,382 @@
+//! ADR 0175: the `Integer` of Haskell is exact and is a type other than `Int`. The expected
+//! output is that of GHC 9.14.1 with `-O0`.
+
+use mimoid_hs::program::compile_program;
+use mimoid_lang_common::cli::SourceText;
+use mimoid_lang_common::harness::{assert_e2e_wasm_and_native, assert_wasip1};
+
+fn assert_output(src: &str, expected: &str) {
+    let mods = compile_program(&[SourceText::utf8("Main.hs", src)]).expect("compile");
+    assert_e2e_wasm_and_native(&mods, expected);
+    assert_wasip1(&mods, expected);
+}
+
+/// The message of the compile error of a module with the declarations `decls`.
+fn compile_error(decls: &str) -> String {
+    let src = format!("module Main where\n{decls}\nmain :: IO ()\nmain = return ()\n");
+    match compile_program(&[SourceText::utf8("Main.hs", &src)]) {
+        Ok(_) => panic!("compiled:\n{src}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn adr0175_i1_integer_operations_match_ghc() {
+    assert_output(
+        r#"module Main where
+
+import Data.Ix
+
+-- Read at run time, so that the compiler does not fold the operations.
+values :: [Integer]
+values =
+  map read . words $
+    "0 1 -1 7 -7 4611686018427387903 4611686018427387904 -4611686018427387904"
+      ++ " -4611686018427387905 9223372036854775807 9223372036854775808 -9223372036854775808"
+      ++ " 18446744073709551615 18446744073709551616 -18446744073709551617"
+      ++ " 340282366920938463463374607431768211456 -123456789012345678901234567890"
+
+t :: Integer
+t = 2 ^ 64
+
+-- The results are hashed as strings, one hash for each operation.
+hash :: String -> Int
+hash = foldl' (\h c -> (h * 131 + fromEnum c) `mod` 1000000007) 7
+
+report :: Show b => String -> [b] -> IO ()
+report op rs = putStrLn (op ++ " " ++ show (hash (concatMap (\r -> show r ++ ";") rs)))
+
+main :: IO ()
+main = do
+  let ps = [(a, b) | a <- values, b <- values]
+      ds = [(a, b) | (a, b) <- ps, b /= 0]
+  report "+" [a + b | (a, b) <- ps]
+  report "-" [a - b | (a, b) <- ps]
+  report "*" [a * b | (a, b) <- ps]
+  report "quotRem" [quotRem a b | (a, b) <- ds]
+  report "quot rem" [(quot a b, rem a b) | (a, b) <- ds]
+  report "divMod" [divMod a b | (a, b) <- ds]
+  report "div mod" [(div a b, mod a b) | (a, b) <- ds]
+  report "compare" [(compare a b, max a b, min a b) | (a, b) <- ps]
+  report "order" [((a < b, a <= b), (a > b, a >= b), (a == b, a /= b)) | (a, b) <- ps]
+  report "unary" [((negate a, abs a, signum a), (succ a, pred a)) | a <- values]
+  print (product [1 .. 25] :: Integer)
+  print (divMod (-t - 1) 10, quotRem (-t - 1) 10, divMod (t + 1) (-10))
+  print ((6364136223846793005 ^ 2) `mod` (1000000007 :: Integer))
+  print (quot (-(2 ^ 62)) (-1) :: Integer, quot (-(2 ^ 63)) (-1) :: Integer)
+  print (gcd 0 0 :: Integer, gcd (-t) 6)
+  print (0 ^ 0 :: Integer)
+  print [[t, t - 1 .. t - 3], [t .. t - 1], [t .. t + 2], take 3 [t ..], take 3 [t, t - 5 ..]]
+  print (index (t, t + 9) (t + 4), inRange (t, t + 9) (t + 10), range (t, t + 2))
+"#,
+        r#"+ 889434601
+- 949508595
+* 350885789
+quotRem 64212086
+quot rem 64212086
+divMod 908946823
+div mod 908946823
+compare 491052030
+order 997230137
+unary 535590304
+15511210043330985984000000
+((-1844674407370955162,3),(-1844674407370955161,-7),(-1844674407370955162,-3))
+250461885
+(4611686018427387904,9223372036854775808)
+(0,2)
+1
+[[18446744073709551616,18446744073709551615,18446744073709551614,18446744073709551613],[],[18446744073709551616,18446744073709551617,18446744073709551618],[18446744073709551616,18446744073709551617,18446744073709551618],[18446744073709551616,18446744073709551611,18446744073709551606]]
+(4,False,[18446744073709551616,18446744073709551617,18446744073709551618])
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i2_show_and_read() {
+    assert_output(
+        r#"module Main where
+
+t :: Integer
+t = 2 ^ 64
+
+readsInteger :: String -> [(Integer, String)]
+readsInteger = reads
+
+main :: IO ()
+main = do
+  print [t, -t, t - 1, 10 ^ 18, 10 ^ 36 + 5, -4611686018427387905]
+  putStrLn (showsPrec 7 (-t) "")
+  putStrLn (showsPrec 6 (-t) "")
+  print (Just (-t))
+  print (map read ["0x1F", "(-5)", "- 5", "  12 ", "0o17", "0b101"] :: [Integer])
+  print (read "123456789012345678901234567890" :: Integer)
+  print (read "-0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF" :: Integer)
+  print (read "000000000000000000000000000000000001000000000000000000000000000000000000" :: Integer)
+  mapM_ (print . readsInteger) ["1e3", "1.5", "0x", "x", "(18446744073709551616) y", ""]
+"#,
+        r#"[18446744073709551616,-18446744073709551616,18446744073709551615,1000000000000000000,1000000000000000000000000000000000005,-4611686018427387905]
+(-18446744073709551616)
+-18446744073709551616
+Just (-18446744073709551616)
+[31,-5,-5,12,15,5]
+123456789012345678901234567890
+-340282366920938463463374607431768211455
+1000000000000000000000000000000000000
+[]
+[]
+[(0,"x")]
+[]
+[(18446744073709551616," y")]
+[]
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i3_equal_values_have_one_representation() {
+    assert_output(
+        r#"module Main where
+
+-- 2^62 made in different ways. An immediate would never equal a heap value.
+values :: [Integer]
+values =
+  [ 2 ^ 62
+  , 4611686018427387904
+  , fromInteger (4611686018427387903 + 1)
+  , read "4611686018427387904"
+  , 2305843009213693952 * 2
+  , negate (-4611686018427387904)
+  , 9223372036854775808 `div` 2
+  , toInteger (4611686018427387904 :: Int)
+  , fromIntegral (4611686018427387904 :: Word)
+  ]
+
+main :: IO ()
+main = do
+  print (and [x == y | x <- values, y <- values])
+  print (and [x - 1 == y - 1 | x <- values, y <- values])
+  print (and [x - 1 == 4611686018427387903 | x <- values])
+  print (or [x == y + 1 | x <- values, y <- values])
+  print (map (compare 4611686018427387903) values)
+"#,
+        r#"True
+True
+True
+False
+[LT,LT,LT,LT,LT,LT,LT,LT,LT]
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i4_literals_and_patterns_of_any_size() {
+    assert_output(
+        r#"module Main where
+
+import Data.Word
+import Numeric.Natural
+
+f :: Num a => a
+f = 14695981039346656037
+
+negated :: Num a => a
+negated = -9223372036854775809
+
+name :: (Eq a, Num a) => a -> String
+name 18446744073709551616 = "big"
+name (-18446744073709551616) = "minus"
+name 5 = "five"
+name _ = "other"
+
+newtype N = N Integer deriving Show
+
+instance Num N where
+  N a + N b = N (a + b)
+  N a * N b = N (a * b)
+  abs = id
+  signum = id
+  negate (N a) = N (negate a)
+  fromInteger = N
+
+main :: IO ()
+main = do
+  print [18446744073709551621, 9223372036854775808, 340282366920938463463374607431768211461 :: Int]
+  print [-9223372036854775809, -340282366920938463463374607431768211461 :: Int]
+  print (18446744073709551616 :: Word64, 0x1000000000000000FF :: Word8, -340282366920938463463374607431768211461 :: Word16)
+  print (f :: Integer, f :: Int, f :: Double)
+  print (negated :: Integer, negated :: Int, negated :: Double)
+  print (18446744073709551616 :: Natural, 36893488147419103232 :: N)
+  print (case (2 ^ 64 :: Integer) of { 18446744073709551616 -> "big"; _ -> "other" })
+  print (case (5 :: Int) of { 18446744073709551621 -> "wrapped"; _ -> "other" })
+  print (map name [2 ^ 64, negate (2 ^ 64), 5, 0 :: Integer])
+  print (name (18446744073709551616 :: Double), name (5 :: Int))
+  print (18446744073709551616 :: Double, 0x100000000000008000001 :: Double, 1267650600228229401496703205377 :: Float)
+"#,
+        r#"[5,-9223372036854775808,5]
+[9223372036854775807,-5]
+(0,255,65531)
+(14695981039346656037,-3750763034362895579,1.4695981039346655e19)
+(-9223372036854775809,9223372036854775807,-9.223372036854776e18)
+(18446744073709551616,N 36893488147419103232)
+"big"
+"wrapped"
+["big","minus","five","other"]
+("big","five")
+(1.8446744073709552e19,1.2089258196146294e24,1.2676506e30)
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i5_ambiguous_integers_default_to_integer() {
+    assert_output(
+        r#"module Main where
+
+half :: Fractional a => a -> a
+half x = x / 2
+
+main :: IO ()
+main = do
+  print (9223372036854775807 + 1)
+  print (2 ^ 64)
+  print (product [1 .. 21])
+  print (sum [2 ^ 62, 2 ^ 62, 2 ^ 62])
+  print (toInteger (maxBound :: Int) + 1)
+  print (let x = 10 in x * 10 ^ 30)
+  print (half 3)
+  print (length (show (3 ^ 200)))
+"#,
+        r#"9223372036854775808
+18446744073709551616
+51090942171709440000
+13835058055282163712
+9223372036854775808
+10000000000000000000000000000000
+1.5
+96
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i7_bits_use_infinite_twos_complement() {
+    assert_output(
+        r#"module Main where
+
+import Control.Exception
+import Data.Bits
+
+values :: [Integer]
+values =
+  map read . words $
+    "0 1 -1 6 -6 4611686018427387903 4611686018427387904 -4611686018427387904"
+      ++ " -4611686018427387905 1152921504606846976 18446744073709551615 -18446744073709551616"
+      ++ " 340282366920938463463374607431768211456 -123456789012345678901234567890"
+
+hash :: String -> Int
+hash = foldl' (\h c -> (h * 131 + fromEnum c) `mod` 1000000007) 7
+
+report :: Show b => String -> [b] -> IO ()
+report op rs = putStrLn (op ++ " " ++ show (hash (concatMap (\r -> show r ++ ";") rs)))
+
+err :: a -> IO ()
+err x = catch (evaluate x >> putStrLn "a value") (\(ErrorCall m) -> putStrLn m)
+
+main :: IO ()
+main = do
+  let ps = [(a, b) | a <- values, b <- values]
+      ns = [(a, n) | a <- values, n <- [0, 1, 59, 60, 61, 62, 63, 64, 65, 127, 128, 200]]
+  report ".&." [a .&. b | (a, b) <- ps]
+  report ".|." [a .|. b | (a, b) <- ps]
+  report "xor" [xor a b | (a, b) <- ps]
+  report "shift" [((shiftL a n, shiftR a n), (shift a n, shift a (negate n)), (rotate a n, rotateR a n)) | (a, n) <- ns]
+  report "bits" [((testBit a n, setBit a n), (clearBit a n, complementBit a n)) | (a, n) <- ns]
+  print [(complement a, popCount a) | a <- values]
+  print (bit 70 :: Integer, zeroBits :: Integer)
+  print (bitSizeMaybe (1 :: Integer), isSigned (1 :: Integer))
+  print (shiftR (-5) 100000 :: Integer, shiftR 5 100000 :: Integer, shiftL 0 (maxBound :: Int) :: Integer)
+  print (testBit (-1 :: Integer) (-1), testBit (-1 :: Integer) 100000, testBit (1 :: Integer) 100000)
+  print [testBit (x :: Integer) n | x <- [5, -5, 2 ^ 70, negate (2 ^ 70)], n <- [-1, -64, minBound]]
+  print (popCount (-1 :: Integer), shiftL 1 70 :: Integer)
+  err (shiftL (1 :: Integer) (-1))
+  err (shiftR (1 :: Integer) (-1))
+"#,
+        r#".&. 361209931
+.|. 13943424
+xor 619040244
+shift 428616758
+bits 774256246
+[(-1,0),(-2,1),(0,-1),(-7,2),(5,-2),(-4611686018427387904,62),(-4611686018427387905,1),(4611686018427387903,-1),(4611686018427387904,-2),(-1152921504606846977,1),(-18446744073709551616,64),(18446744073709551615,-1),(-340282366920938463463374607431768211457,1),(123456789012345678901234567889,-54)]
+(1180591620717411303424,0)
+(Nothing,True)
+(-1,0,0)
+(True,True,False)
+[False,False,False,True,True,True,False,False,False,True,True,True]
+(-1,1180591620717411303424)
+arithmetic overflow
+arithmetic overflow
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i12_integer_and_int_are_distinct() {
+    assert_output(
+        r#"module Main where
+
+class Named a where
+  name :: a -> String
+
+instance Named Int where
+  name _ = "Int"
+
+instance Named Integer where
+  name _ = "Integer"
+
+instance Named a => Named [a] where
+  name xs = "[" ++ name (head xs) ++ "]"
+
+main :: IO ()
+main = do
+  putStrLn (name (1 :: Int))
+  putStrLn (name (1 :: Integer))
+  putStrLn (name [toInteger (1 :: Int)])
+  putStrLn (name [fromInteger 1 :: Int])
+"#,
+        r#"Int
+Integer
+[Integer]
+[Int]
+"#,
+    );
+}
+
+#[test]
+fn adr0175_i4_literals_beyond_the_range_are_rejected() {
+    let beyond = format!("0x1{}", "0".repeat(1024));
+    for decls in [
+        format!("x :: Integer\nx = {beyond}"),
+        format!("x :: Num a => a\nx = {beyond}"),
+        format!("x :: Integer -> Int\nx {beyond} = 1\nx _ = 0"),
+    ] {
+        let e = compile_error(&decls);
+        assert!(e.contains("3:5: ") || e.contains("3:3: "), "{e}");
+        assert!(e.contains("less than 2^4096"), "{e}");
+    }
+    // The types that wrap take a literal of any size.
+    assert_output(
+        &format!("module Main where\nmain :: IO ()\nmain = print ({beyond} :: Int)\n"),
+        "0\n",
+    );
+}
+
+#[test]
+fn adr0175_i12_integer_and_int_do_not_mix() {
+    for decls in [
+        "f :: Int -> Integer\nf x = x",
+        "f :: Int -> Integer -> Int\nf x y = x + y",
+    ] {
+        let e = compile_error(decls);
+        assert!(e.contains("Integer"), "{decls}: {e}");
+    }
+}

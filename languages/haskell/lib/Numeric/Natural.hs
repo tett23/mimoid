@@ -1,16 +1,16 @@
--- Non-negative 64-bit natural numbers with underflow guard (ADR 0135).
+-- Non-negative integers of any size with an underflow guard (ADR 0135, ADR 0175).
 module Numeric.Natural
   ( Natural
   ) where
 
 import Prelude
 
-newtype Natural = Natural Int
+newtype Natural = Natural Integer
 
 underflow :: a
 underflow = error "Arithmetic underflow"
 
-toNatural :: Int -> Natural
+toNatural :: Integer -> Natural
 toNatural n = if n < 0 then underflow else Natural n
 
 instance Eq Natural where
@@ -37,8 +37,8 @@ instance Num Natural where
 instance Enum Natural where
   succ (Natural a) = Natural (a + 1)
   pred (Natural a) = if a <= 0 then underflow else Natural (a - 1)
-  toEnum = toNatural
-  fromEnum (Natural a) = a
+  toEnum n = toNatural (toInteger n)
+  fromEnum (Natural a) = fromEnum a
 
 instance Real Natural where
   toRational (Natural a) = toRational a

@@ -1,4 +1,4 @@
--- Data.Ix (ADR 0069, ADR 0173).
+-- Data.Ix (ADR 0069, ADR 0173, ADR 0175).
 module Data.Ix (Ix (..)) where
 
 import GHC.Int (Int16, Int32, Int64, Int8)
@@ -31,6 +31,13 @@ instance Ix Int where
   index b@(m, _) i
     | inRange b i = i - m
     | otherwise = error "Data.Ix.index: Int out of range"
+  inRange (m, n) i = m <= i && i <= n
+
+instance Ix Integer where
+  range (m, n) = [m .. n]
+  index b@(m, _) i
+    | inRange b i = fromInteger (i - m)
+    | otherwise = error "Data.Ix.index: Integer out of range"
   inRange (m, n) i = m <= i && i <= n
 
 -- The difference of two values may not fit in their type, so it is taken as an Int.

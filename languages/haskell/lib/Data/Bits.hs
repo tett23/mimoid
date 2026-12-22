@@ -1,4 +1,4 @@
--- Bit operations (ADR 0049, ADR 0069, ADR 0173).
+-- Bit operations (ADR 0049, ADR 0069, ADR 0173, ADR 0175).
 module Data.Bits
   ( Bits (..)
   , FiniteBits (..)
@@ -51,6 +51,10 @@ class Eq a => Bits a where
 class Bits a => FiniteBits a where
   finiteBitSize :: a -> Int
   countLeadingZeros, countTrailingZeros :: a -> Int
+
+prim'integerIsSmall :: Integer -> Bool
+prim'integerSmallVal :: Integer -> Int
+prim'intToInteger :: Int -> Integer
 
 -- The operations of `Int`, on 64 bits.
 prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'shiftRInt, prim'lshrWord :: Int -> Int -> Int
@@ -165,6 +169,59 @@ instance FiniteBits Int where
   finiteBitSize _ = 64
   countLeadingZeros x = leadingZeros64 x
   countTrailingZeros x = if x == 0 then 64 else trailingZeros64 x
+
+-- A negative Integer stands for a two's complement with ones above it without end.
+instance Bits Integer where
+  a .&. b = bigBitwise prim'andInt a b
+  a .|. b = bigBitwise prim'orInt a b
+  xor a b = bigBitwise prim'xorInt a b
+  complement x = negate x - 1
+  shift x n = if n >= 0 then shiftL x n else shiftR x (negate n)
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | x == 0 = 0
+    | otherwise = x * powerOfTwo n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 4096 = if x < 0 then -1 else 0
+    | otherwise = x `div` powerOfTwo n
+  rotate = shift
+  rotateL = shiftL
+  rotateR = shiftR
+  zeroBits = 0
+  bit n = shiftL 1 n
+  -- A position below 0 shows the sign, as in GHC.
+  testBit x n = if n < 0 then x < 0 else odd (shiftR x n)
+  popCount x = if x < 0 then negate (onesOf (negate x)) else onesOf x
+  bitSizeMaybe _ = Nothing
+  bitSize _ = error "Data.Bits.bitSize(Integer)"
+  isSigned _ = True
+
+-- 2^n for n >= 0, without a power above the result.
+powerOfTwo :: Int -> Integer
+powerOfTwo n
+  | n < 62 = toInteger (prim'shiftLInt 1 n)
+  | otherwise =
+      let !h = powerOfTwo (prim'shiftRInt n 1)
+      in if prim'andInt n 1 == 0 then h * h else h * h * 2
+
+-- The operation on each bit, 60 bits at a time from the lowest until both numbers are
+-- immediates. The operation of two immediates is an immediate.
+bigBitwise :: (Int -> Int -> Int) -> Integer -> Integer -> Integer
+bigBitwise op !a !b
+  | prim'integerIsSmall a && prim'integerIsSmall b =
+      prim'intToInteger (op (prim'integerSmallVal a) (prim'integerSmallVal b))
+  | otherwise = case (divMod a 1152921504606846976, divMod b 1152921504606846976) of
+      ((qa, ra), (qb, rb)) ->
+        bigBitwise op qa qb * 1152921504606846976
+          + prim'intToInteger (op (prim'integerSmallVal ra) (prim'integerSmallVal rb))
+
+-- The number of ones in n >= 0.
+onesOf :: Integer -> Int
+onesOf !n
+  | prim'integerIsSmall n = popCount64 (prim'integerSmallVal n)
+  | otherwise = case divMod n 1152921504606846976 of
+      (q, r) -> popCount64 (prim'integerSmallVal r) + onesOf q
 
 instance Bits Word where
   (.&.) = prim'andWord

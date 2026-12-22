@@ -35,12 +35,13 @@ use mimoid::frontend_ir::{
 };
 use mimoid::mcore::Purity;
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
+use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
-    CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, host_call,
-    if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module,
-    prim, rt_does_file_exist_host_effect, rt_file_size_host_effect, rt_hget_some_into_host_effect,
-    rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect, rt_putstr,
-    rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
+    CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit,
+    host_call, if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry,
+    make_module, prim, rt_does_file_exist_host_effect, rt_file_size_host_effect,
+    rt_hget_some_into_host_effect, rt_hput_bytes_host_effect, rt_path_is_symlink_host_effect,
+    rt_putstr, rt_read_file_into_host_effect, simple_fn, str_lit, throw_expr, try_catch,
     unescape_haskell_string, unit, var,
 };
 use mimoid_lang_common::peghs::CstNode;
@@ -215,7 +216,10 @@ pub fn lower_program_with_exports(
     exports: &[String],
     keep_all_instances: bool,
 ) -> R<FrontendCoreModule> {
-    let mut out = Out::default();
+    let mut out = Out {
+        exact_names: Fresh::with_prefix("_int"),
+        ..Out::default()
+    };
     register_ctors(prog, &mut out.ctors);
     for m in mods {
         let first_new = out.funcs.len();
@@ -891,6 +895,8 @@ struct Out {
     /// Shared static `Text` literals per module: `(module_sym, text) -> 0-arg fn name`.
     text_lits: BTreeMap<(String, String), String>,
     counter: usize,
+    /// Names for the expressions of `mimoid_lang_common::exact`.
+    exact_names: Fresh,
     /// Functions forced inline via `GHC.Exts.inline`.
     forced_inline: BTreeSet<String>,
     /// User-parameter indices (after dictionary params) that are strict (`!` / unlifted).
@@ -1089,6 +1095,7 @@ fn force(e: E) -> E {
     match e {
         E::Force(_)
         | E::IntLit(_)
+        | E::BigIntLit { .. }
         | E::BoolLit(_)
         | E::FloatLit(_)
         | E::StrLit(_)
@@ -1101,9 +1108,13 @@ fn force(e: E) -> E {
 
 fn is_atomic(e: &E) -> bool {
     match e {
-        E::Var(_) | E::IntLit(_) | E::BoolLit(_) | E::FloatLit(_) | E::StrLit(_) | E::UnitLit => {
-            true
-        }
+        E::Var(_)
+        | E::IntLit(_)
+        | E::BigIntLit { .. }
+        | E::BoolLit(_)
+        | E::FloatLit(_)
+        | E::StrLit(_)
+        | E::UnitLit => true,
         E::Closure { captures, .. } => captures.iter().all(is_atomic),
         E::MakeCon { fields, .. } => fields.iter().all(is_atomic),
         _ => false,
@@ -1284,8 +1295,20 @@ fn hs_error(msg: &str) -> E {
 }
 
 /// The value of an unboxed integer literal, which has the suffix `#` or `##`.
-fn parse_unboxed_int_lit(s: &str) -> R<i64> {
-    IntConst::parse(s.trim_end_matches('#')).int()
+fn parse_unboxed_int_lit(s: &str) -> i64 {
+    IntConst::parse(s.trim_end_matches('#')).fixed(FixedInt::INT)
+}
+
+/// The literal as an exact integer.
+fn exact_lit(i: &IntConst) -> R<E> {
+    let (neg, words) = i.to_exact()?;
+    Ok(exact::lit_words(neg, words))
+}
+
+/// The error `e` at the start of `node`.
+fn located(node: &CstNode, e: &str) -> String {
+    let start = &node.span.start;
+    format!("{}:{}: {e}", start.line, start.column)
 }
 
 /// The boxed integer literal that is the whole of the term `ae`.
@@ -1497,8 +1520,9 @@ impl NumLit {
     fn value(&self, ty: &LitTy) -> R<Option<E>> {
         Ok(Some(match (ty, self) {
             (LitTy::Dict(_), _) => return Ok(None),
-            (LitTy::Int, NumLit::Int(i)) => int(i.int()?),
-            (LitTy::Fixed(t), NumLit::Int(i)) => int(i.fixed(*t)?),
+            (LitTy::Int, NumLit::Int(i)) => int(i.fixed(FixedInt::INT)),
+            (LitTy::Integer, NumLit::Int(i)) => exact_lit(i)?,
+            (LitTy::Fixed(t), NumLit::Int(i)) => int(i.fixed(*t)),
             (LitTy::Double, NumLit::Int(i)) => float_lit(i.double()?),
             (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i.float()?)),
             (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(*float)),
@@ -1534,13 +1558,15 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble" | "eqChar" | "neChar"
         | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
         | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt" | "shiftRInt"
-        | "lshrWord" | "ultWord" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "lshrWord" | "ultWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger"
+        | "ltInteger" | "leInteger" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
         "bytesFill" => 4,
         "bytesCopy" => 5,
-        "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
+        "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "negInt"
+        | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
         | "doubleToFloat" | "floatToDouble" | "ord" | "chr" | "ioPure" | "putStr" | "error"
         | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
         | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
@@ -1591,6 +1617,26 @@ fn unop(name: &str) -> Option<PrimOp> {
         "doubleToFloat" => PrimOp::FRound32,
         _ => return None,
     })
+}
+
+/// The builtin `name` of `Integer` on the arguments that `next` gives (ADR 0175).
+fn exact_prim(names: &mut Fresh, name: &str, next: &mut impl FnMut() -> E) -> Option<E> {
+    let binary: fn(&mut Fresh, E, E) -> E = match name {
+        "addInteger" => exact::add,
+        "subInteger" => exact::sub,
+        "mulInteger" => exact::mul,
+        "eqInteger" => |f, x, y| exact::cmp(f, PrimOp::Eq, x, y),
+        "ltInteger" => |f, x, y| exact::cmp(f, PrimOp::Lt, x, y),
+        "leInteger" => |f, x, y| exact::cmp(f, PrimOp::Le, x, y),
+        "negInteger" => return Some(exact::neg(names, force(next()))),
+        "intToInteger" => return Some(exact::tag(names, force(next()))),
+        "integerIsSmall" => return Some(prim(PrimOp::ExactIsSmall, vec![force(next())])),
+        "integerSmallVal" => return Some(exact::raw(force(next()))),
+        _ => return None,
+    };
+    let x = force(next());
+    let y = force(next());
+    Some(binary(names, x, y))
 }
 
 /// The canonical form of the low bits of `e`, an evaluated 64-bit integer.
@@ -2479,6 +2525,9 @@ impl Lw<'_> {
         if let Some(op) = unop(name) {
             return Ok(prim(op, vec![force(next())]));
         }
+        if let Some(e) = exact_prim(&mut self.out.exact_names, name, &mut next) {
+            return Ok(e);
+        }
         if let Some((op, ty)) = fixed_prim(name) {
             let a = next();
             return Ok(match op.arity() {
@@ -2826,6 +2875,17 @@ impl Lw<'_> {
                     let v = self.prim_body("seq", args)?;
                     return Ok(self.call_value(v, rest));
                 }
+                if o.module == "Unsafe.Coerce"
+                    && o.name == "unsafeCoerce"
+                    && matches!(args.first(), Some(E::BigIntLit { .. }))
+                {
+                    // A mutable cell keeps the optimizer from seeing an exact literal where a
+                    // value of another type is expected.
+                    let mut args = args;
+                    let cell = prim(PrimOp::RefNew, vec![args.remove(0)]);
+                    let coerced = prim(PrimOp::RefGet, vec![cell]);
+                    return Ok(self.call_value(coerced, args));
+                }
                 let dicts: Vec<E> = if o.dicts.is_empty() && o.module == self.module {
                     // A recursive call of an overloaded binding without a signature
                     // passes the binding's own dictionary parameters.
@@ -2920,7 +2980,9 @@ impl Lw<'_> {
             && !matches!(lt, LitTy::Dict(_))
             && let Some(c) = direct_int_lit(ae)
         {
-            return self.num_lit(NumLit::Int(c.negate()), &lt);
+            return self
+                .num_lit(NumLit::Int(c.negate()), &lt)
+                .map_err(|e| located(nt, &e));
         }
         let e = self.app_expr(ae)?;
         if !neg {
@@ -2937,6 +2999,7 @@ impl Lw<'_> {
                 E::IntLit(i) => int(i.wrapping_neg()),
                 _ => prim(PrimOp::Neg, vec![force(e)]),
             },
+            LitTy::Integer => exact::neg(&mut self.out.exact_names, force(e)),
             LitTy::Fixed(t) => normalize(t, prim(PrimOp::Neg, vec![force(e)])),
             LitTy::Double | LitTy::Float => match e {
                 E::FloatLit(f) => float_lit(-f),
@@ -3105,12 +3168,7 @@ impl Lw<'_> {
             return Err("internal: a numeric literal without a value".to_owned());
         };
         match n {
-            NumLit::Int(i) => self.method(
-                "Prelude.Num",
-                "fromInteger",
-                d,
-                vec![int(i.from_integer_arg()?)],
-            ),
+            NumLit::Int(i) => self.method("Prelude.Num", "fromInteger", d, vec![exact_lit(&i)?]),
             NumLit::Frac { double, .. } => self.method(
                 "Prelude.Fractional",
                 "fromRational",
@@ -3124,13 +3182,13 @@ impl Lw<'_> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
             if raw.ends_with('#') {
-                return Ok(int(parse_unboxed_int_lit(&raw)?));
+                return Ok(int(parse_unboxed_int_lit(&raw)));
             }
             let ty = self.info.lits.get(&key(lit)).cloned();
-            return self.num_lit(
-                NumLit::Int(IntConst::parse(&raw)),
-                &ty.ok_or("internal: no type for an integer literal")?,
-            );
+            let ty = ty.ok_or("internal: no type for an integer literal")?;
+            return self
+                .num_lit(NumLit::Int(IntConst::parse(&raw)), &ty)
+                .map_err(|e| located(lit, &e));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             let v = parse_float_lit(&text(f))?;
@@ -3942,9 +4000,13 @@ impl Lw<'_> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
             if raw.ends_with('#') {
-                return Ok(Pat::UnboxedInt(parse_unboxed_int_lit(&raw)?));
+                return Ok(Pat::UnboxedInt(parse_unboxed_int_lit(&raw)));
             }
-            return Ok(Pat::Num(NumLit::Int(IntConst::parse(&raw)), key(lit)));
+            let i = IntConst::parse(&raw);
+            if let Some((LitTy::Integer | LitTy::Dict(_), _)) = self.info.lit_pats.get(&key(lit)) {
+                i.to_exact().map_err(|e| located(lit, &e))?;
+            }
+            return Ok(Pat::Num(NumLit::Int(i), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             return Ok(Pat::Num(parse_float_lit(&text(f))?, key(lit)));
@@ -4121,6 +4183,10 @@ impl Lw<'_> {
                 let lit = self.num_lit(n.clone(), &lt)?;
                 let test = match lt {
                     LitTy::Int | LitTy::Fixed(_) => prim(PrimOp::Eq, vec![force(var(v)), lit]),
+                    LitTy::Integer => {
+                        let names = &mut self.out.exact_names;
+                        exact::cmp(names, PrimOp::Eq, force(var(v)), lit)
+                    }
                     LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
                     LitTy::Dict(_) => {
                         force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit])?)
