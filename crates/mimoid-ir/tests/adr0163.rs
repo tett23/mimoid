@@ -114,6 +114,10 @@ fn adr0163_i1_backend_builtins_table_lists_codegen_pairs() {
             ("String.length", 1),
             ("__match_fail", 0),
             ("__assume_fail", 0),
+            ("__numeric_overflow", 0),
+            ("__division_by_zero", 0),
+            ("__integer_out_of_range", 0),
+            ("__fixed_width_overflow", 0),
         ]
     );
     assert!(is_backend_builtin("List.length", 1));

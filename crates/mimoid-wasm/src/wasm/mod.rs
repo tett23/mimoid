@@ -27,10 +27,10 @@ use crate::wasm_embed::{
     build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32,
     build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
     build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
-    build_rt_set_limits, cyclic_reset_instrs, emit_caf_cell_init_mt, emit_wasm_spin_lock,
-    emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify, push_atomic_rmw_add_i32,
-    push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32, push_atomic_store_i32,
-    push_atomic_wait32, wasm_runtime_fail_code,
+    build_rt_runtime_fail, build_rt_set_limits, cyclic_reset_instrs, emit_caf_cell_init_mt,
+    emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify,
+    push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32,
+    push_atomic_store_i32, push_atomic_wait32, wasm_runtime_fail_code,
 };
 use crate::wasm_embed::{
     ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE, push_runtime_error_exit, push_static_iov,
@@ -43,7 +43,7 @@ use mimoid_ir::mssa::{
     SimdReduceKind, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
     TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
     THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
-    VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
+    VReg, caf_entry_name, const_int_regs, program_has_exceptions, program_has_mut_ops,
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
@@ -131,6 +131,7 @@ pub(super) struct ExtraRtFns {
     pub(super) exact_unpack: Option<u32>,
     pub(super) exact_pack: Option<u32>,
     exact_cmp_mag: Option<u32>,
+    pub(super) runtime_fail: Option<u32>,
     pub(super) exact_cmp: Option<u32>,
     pub(super) exact_neg: Option<u32>,
     pub(super) exact_arith: Option<u32>,
@@ -454,12 +455,20 @@ fn emit_wasm_with_flavor(
     };
 
     // Error globals for cyclic thunks and library readers without metering (ADR 0161).
-    // `SsaTerm::RuntimeFail` also records its error value in `$error` (root ADR 0163).
-    let has_runtime_fail = program.funcs.iter().any(|f| {
-        f.blocks
-            .iter()
-            .any(|b| matches!(b.term, SsaTerm::RuntimeFail { .. }))
-    });
+    // `SsaTerm::RuntimeFail` and the overflow of exact arithmetic also record their error value
+    // in `$error` (root ADR 0163, 0170).
+    let runtime_failures: Vec<RuntimeFailure> = RuntimeFailure::ALL
+        .into_iter()
+        .filter(|&kind| {
+            (kind == RuntimeFailure::NumericOverflow && needs_exact_helpers)
+                || program.funcs.iter().any(|f| {
+                    f.blocks
+                        .iter()
+                        .any(|b| matches!(b.term, SsaTerm::RuntimeFail { code } if code == kind))
+                })
+        })
+        .collect();
+    let has_runtime_fail = !runtime_failures.is_empty();
     let needs_error_globals = has_thunks || lib_mode || has_runtime_fail;
     let base_global_count = (if needs_heap_check { 7 } else { 1 })
         + if has_exceptions { 2 } else { 0 }
@@ -533,6 +542,9 @@ fn emit_wasm_with_flavor(
         extra_rt.exact_cmp = Some(alloc_extra());
         extra_rt.exact_neg = Some(alloc_extra());
         extra_rt.exact_arith = Some(alloc_extra());
+    }
+    if has_runtime_fail {
+        extra_rt.runtime_fail = Some(alloc_extra());
     }
     if has_thunks {
         extra_rt.cyclic_report = Some(alloc_extra());
@@ -846,10 +858,10 @@ fn emit_wasm_with_flavor(
     };
     // Runtime-failure messages and iovecs for WASI P1 executables (root ADR 0163).
     let runtime_fail_exe = if flavor == WasmFlavor::WasiP1 && has_runtime_fail {
-        let mut iovs = [0i32; 2];
-        for (slot, kind) in iovs.iter_mut().zip(RuntimeFailure::ALL) {
-            *slot = push_static_iov(&mut static_data, kind.message().as_bytes());
-        }
+        let iovs = runtime_failures
+            .iter()
+            .map(|&k| (k, push_static_iov(&mut static_data, k.message().as_bytes())))
+            .collect();
         let nwritten = DATA_BASE + static_data.len() as i32;
         static_data.extend_from_slice(&[0u8; 8]);
         Some(WasmRuntimeFailExe {
@@ -1044,6 +1056,9 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i64_i64_to_i64); // exact_cmp
         func_type_indices.push(ty_i64_to_i64); // exact_neg
         func_type_indices.push(ty_i64_i64_i32_to_i64); // exact_arith
+    }
+    if extra_rt.runtime_fail.is_some() {
+        func_type_indices.push(ty_i32_to_void); // runtime_fail (root ADR 0170)
     }
     if extra_rt.cyclic_report.is_some() {
         func_type_indices.push(ty_i32_to_void); // cyclic_report (ADR 0161)
@@ -1536,17 +1551,21 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_bytes_set_u32());
         helpers.push(build_rt_bytes_fill());
     }
-    if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn)) = (
+    if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn), Some(fail_fn)) = (
         extra_rt.exact_unpack,
         extra_rt.exact_pack,
         extra_rt.exact_cmp_mag,
+        extra_rt.runtime_fail,
     ) {
         helpers.push(build_rt_exact_unpack());
-        helpers.push(build_rt_exact_pack(rt.alloc, metering_active));
+        helpers.push(build_rt_exact_pack(rt.alloc, fail_fn));
         helpers.push(build_rt_cmp_mag());
         helpers.push(build_rt_exact_cmp(unpack_fn, cmp_mag_fn));
         helpers.push(build_rt_exact_neg(unpack_fn, pack_fn));
         helpers.push(build_rt_exact_arith(unpack_fn, pack_fn, cmp_mag_fn));
+    }
+    if extra_rt.runtime_fail.is_some() {
+        helpers.push(build_rt_runtime_fail(gl_error, runtime_fail_exe.as_ref()));
     }
     if extra_rt.cyclic_report.is_some() {
         helpers.push(build_rt_cyclic_report(&WasmCyclicReport {
@@ -1586,8 +1605,6 @@ fn emit_wasm_with_flavor(
     };
 
     let mod_env = WasmEmitEnv {
-        gl_error,
-        runtime_fail_exe,
         direct_control_flow: opts.optimize && !metering_active,
         is_mt,
         fn_lookup: &fn_lookup,

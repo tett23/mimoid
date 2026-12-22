@@ -14,7 +14,9 @@ use mimoid_ir::mssa::{
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
-use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple};
+use mimoid_ir::{
+    AbiManifest, CompileOptions, EmitKind, MeteringMode, ResourceLimits, TargetTriple, TrapMode,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -957,7 +959,7 @@ pub struct RodataPool {
     /// Runtime-error reporting tables (ADR 0161, ADR 0162).
     pub cyclic: CyclicReportTables,
     /// `(kind, rodata offset, byte length)` of each runtime-failure message, present only when
-    /// the program has an `SsaTerm::RuntimeFail` (root ADR 0163).
+    /// the program can report one (root ADR 0163, 0170).
     pub runtime_fail_msgs: Vec<(RuntimeFailure, usize, usize)>,
 }
 
@@ -1038,12 +1040,19 @@ pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
 pub(crate) const NATIVE_ERR_MATCH_FAIL: u64 = 7;
 pub(crate) const NATIVE_ERR_ASSUME_FAIL: u64 = 8;
 pub(crate) const NATIVE_ERR_UNCAUGHT_EXCEPTION: u64 = 9;
+pub(crate) const NATIVE_ERR_DIVISION_BY_ZERO: u64 = 10;
+pub(crate) const NATIVE_ERR_INTEGER_OUT_OF_RANGE: u64 = 11;
+pub(crate) const NATIVE_ERR_FIXED_WIDTH_OVERFLOW: u64 = 12;
 
-/// Native error value stored for a runtime failure (root ADR 0163).
+/// Native error value stored for a runtime failure (root ADR 0163, 0170).
 pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
     match kind {
         RuntimeFailure::MatchFail => NATIVE_ERR_MATCH_FAIL,
         RuntimeFailure::AssumeFail => NATIVE_ERR_ASSUME_FAIL,
+        RuntimeFailure::NumericOverflow => NATIVE_ERR_NUMERIC_OVERFLOW,
+        RuntimeFailure::DivisionByZero => NATIVE_ERR_DIVISION_BY_ZERO,
+        RuntimeFailure::IntegerOutOfRange => NATIVE_ERR_INTEGER_OUT_OF_RANGE,
+        RuntimeFailure::FixedWidthOverflow => NATIVE_ERR_FIXED_WIDTH_OVERFLOW,
     }
 }
 
@@ -1084,6 +1093,12 @@ pub(crate) fn collect_host_indices(
         }
     }
     map
+}
+
+/// Whether a library goes on with 0 after an exact overflow. Every other output stops, so that
+/// the caller cannot use a wrong value unnoticed (root ADR 0170).
+pub(crate) fn exact_overflow_continues(limits: &ResourceLimits) -> bool {
+    limits.metering != MeteringMode::Disabled && limits.trap_mode == TrapMode::StructuredError
 }
 
 pub(crate) fn program_has_exact_ops(program: &SsaProgram) -> bool {
@@ -1214,17 +1229,13 @@ impl RodataPool {
             }
         }
         let cyclic = collect_cyclic_report_tables(program, &mut bytes, closure_data_offsets.len());
-        let runtime_fail_msgs = if program_has_runtime_fail(program) {
-            RuntimeFailure::ALL
-                .iter()
-                .map(|&k| {
-                    let (off, len) = push_rodata_bytes(&mut bytes, k.message().as_bytes());
-                    (k, off, len)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let runtime_fail_msgs = reachable_runtime_failures(program)
+            .into_iter()
+            .map(|k| {
+                let (off, len) = push_rodata_bytes(&mut bytes, k.message().as_bytes());
+                (k, off, len)
+            })
+            .collect();
         Self {
             bytes,
             offsets,
@@ -1236,13 +1247,21 @@ impl RodataPool {
     }
 }
 
-/// Returns `true` when any block ends in `SsaTerm::RuntimeFail` (root ADR 0163).
-pub(crate) fn program_has_runtime_fail(program: &SsaProgram) -> bool {
-    program.funcs.iter().any(|f| {
-        f.blocks
-            .iter()
-            .any(|b| matches!(b.term, SsaTerm::RuntimeFail { .. }))
-    })
+/// Failures the program can report: those of its `SsaTerm::RuntimeFail` blocks, and the numeric
+/// overflow of exact arithmetic (root ADR 0163, 0170).
+pub(crate) fn reachable_runtime_failures(program: &SsaProgram) -> Vec<RuntimeFailure> {
+    let in_blocks = |kind: RuntimeFailure| {
+        program.funcs.iter().any(|f| {
+            f.blocks
+                .iter()
+                .any(|b| matches!(b.term, SsaTerm::RuntimeFail { code } if code == kind))
+        })
+    };
+    let has_exact = program_has_exact_ops(program);
+    RuntimeFailure::ALL
+        .into_iter()
+        .filter(|&k| in_blocks(k) || (k == RuntimeFailure::NumericOverflow && has_exact))
+        .collect()
 }
 
 fn program_has_thunks(program: &SsaProgram) -> bool {
