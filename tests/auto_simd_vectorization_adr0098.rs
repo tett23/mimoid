@@ -959,7 +959,19 @@ fn adr0098_i1_default_options_sum_loop_native_matches_scalar() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
     }
-    let out = Command::new(&path).output().expect("run exe");
+    let mut attempts = 0;
+    let out = loop {
+        match Command::new(&path).output() {
+            Ok(out) => break out,
+            // Another test thread that forks while the file is written can keep its write
+            // descriptor open for a moment, and Linux then refuses to run it (ETXTBSY).
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(err) => panic!("run exe: {err}"),
+        }
+    };
     let _ = fs::remove_file(&path);
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55");
 }
