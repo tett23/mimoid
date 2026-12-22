@@ -39,8 +39,9 @@ pub(crate) const ERR_UNCAUGHT_EXCEPTION: i32 = 9;
 pub(crate) const ERR_DIVISION_BY_ZERO: i32 = 10;
 pub(crate) const ERR_INTEGER_OUT_OF_RANGE: i32 = 11;
 pub(crate) const ERR_FIXED_WIDTH_OVERFLOW: i32 = 12;
+pub(crate) const ERR_INVALID_CHAR: i32 = 13;
 
-/// Wasm error value stored for a runtime failure (root ADR 0163, 0170).
+/// Wasm error value stored for a runtime failure (root ADR 0163, 0170, 0191).
 pub(crate) const fn wasm_runtime_fail_code(kind: RuntimeFailure) -> i32 {
     match kind {
         RuntimeFailure::MatchFail => ERR_MATCH_FAIL,
@@ -49,6 +50,7 @@ pub(crate) const fn wasm_runtime_fail_code(kind: RuntimeFailure) -> i32 {
         RuntimeFailure::DivisionByZero => ERR_DIVISION_BY_ZERO,
         RuntimeFailure::IntegerOutOfRange => ERR_INTEGER_OUT_OF_RANGE,
         RuntimeFailure::FixedWidthOverflow => ERR_FIXED_WIDTH_OVERFLOW,
+        RuntimeFailure::InvalidChar => ERR_INVALID_CHAR,
     }
 }
 
@@ -2343,4 +2345,22 @@ pub(crate) fn append_before_end(mut body: Vec<u8>, instrs: &[u8]) -> Vec<u8> {
     body.extend_from_slice(instrs);
     body.push(0x0B);
     body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0191_i4_error_values_match_and_are_distinct() {
+        let mut codes = std::collections::BTreeSet::new();
+        for kind in RuntimeFailure::ALL {
+            let code = kind.error_code();
+            assert_eq!(wasm_runtime_fail_code(kind), code.cast_signed(), "{kind:?}");
+            let prefix = format!("mimoid: runtime error {code}: ");
+            assert!(kind.message().starts_with(&prefix), "{kind:?}");
+            assert!(codes.insert(code), "{kind:?} reuses {code}");
+        }
+        assert!(codes.contains(&13), "{codes:?}");
+    }
 }
