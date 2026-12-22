@@ -3872,9 +3872,13 @@ pub(super) fn build_rt_append(rt: RtFns) -> Vec<u8> {
     b.push(0xA7);
     b.push(0x22);
     write_u32_leb(&mut b, 2);
-    b.push(0x45); // lp == 0 -> return rhs
+    b.push(0x45); // lp == 0 -> return rhs, counting the result's reference (ADR 0195)
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x0F);
@@ -3981,12 +3985,16 @@ pub(super) fn build_rt_append(rt: RtFns) -> Vec<u8> {
     b.push(0x0F); // return out
     b.push(0x0B); // end if TAG_STRING
 
-    // List append: if tag == 0 (Nil) -> return rhs
+    // List append: if tag == 0 (Nil) -> Dup rhs and return it (ADR 0195)
     b.push(0x20);
     write_u32_leb(&mut b, 4);
     b.push(0x45); // tag == 0
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 1);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
     b.push(0x20);
     write_u32_leb(&mut b, 1);
     b.push(0x0F);
@@ -4019,6 +4027,20 @@ pub(super) fn build_rt_append(rt: RtFns) -> Vec<u8> {
     b.push(0x36);
     write_u32_leb(&mut b, 2);
     write_u32_leb(&mut b, 8);
+    // ptr_mask = [lp+12] | 2: the head keeps the lhs bit, the tail is always traced (ADR 0195)
+    b.push(0x20);
+    write_u32_leb(&mut b, 6);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x41);
+    write_i32_leb(&mut b, 2);
+    b.push(0x72); // i32.or
+    b.push(0x36);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
     // field 0 = [lp+16]
     b.push(0x20);
     write_u32_leb(&mut b, 6);
@@ -4030,6 +4052,25 @@ pub(super) fn build_rt_append(rt: RtFns) -> Vec<u8> {
     b.push(0x37);
     write_u32_leb(&mut b, 3);
     write_u32_leb(&mut b, 16);
+    // The copied head gains a reference when the lhs ptr_mask (offset 12) traces slot 0 (ADR 0195).
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x28);
+    write_u32_leb(&mut b, 2);
+    write_u32_leb(&mut b, 12);
+    b.push(0x41);
+    write_i32_leb(&mut b, 1);
+    b.push(0x71); // i32.and
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    b.push(0x20);
+    write_u32_leb(&mut b, 2);
+    b.push(0x29);
+    write_u32_leb(&mut b, 3);
+    write_u32_leb(&mut b, 16);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.dup);
+    b.push(0x0B);
     // field 1 = rt_append([lp+24], rhs)
     b.push(0x20);
     write_u32_leb(&mut b, 6);
