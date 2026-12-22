@@ -1,6 +1,6 @@
 # ADR 0169: Haskell の `Float` を、`Double` の別名から binary32 の独立した型にする
 
-Status: accepted
+Status: superseded [{"part":"演算とインスタンスのうち、`Read` が `Double` の読み取りの結果を丸める部分と、`RealFloat` の三つのほかのメソッドを加えない部分、および実装しないことのうち、`Double` の関数の精度と `Read` の丸めの改善","by":["docs/adr/0181-match-ghc-floating-point-functions.md"],"kind":"replace"},{"part":"`Rational` を `Double` の別名のままとする決定、型が決まらない小数の定数の決まり、`round` を関数とする型、`RealFloat` の上位のクラスを `Real` とする部分、および実装しないことのうち `RealFrac` と `truncate` などを加えない部分","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"}]
 
 ## 文脈
 

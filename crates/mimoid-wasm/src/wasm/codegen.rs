@@ -23,10 +23,6 @@ impl<'a> WasmFuncLookup<'a> {
 }
 
 pub(super) struct WasmEmitEnv<'a> {
-    /// Error global written by `SsaTerm::RuntimeFail` (root ADR 0163).
-    pub(super) gl_error: Option<u32>,
-    /// WASI P1 executable data used to report a runtime failure (root ADR 0163).
-    pub(super) runtime_fail_exe: Option<WasmRuntimeFailExe>,
     pub(super) direct_control_flow: bool,
     pub(super) is_mt: bool,
     pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
@@ -51,8 +47,7 @@ pub(super) struct WasmEmitEnv<'a> {
 }
 
 struct EmitCtx<'a> {
-    gl_error: Option<u32>,
-    runtime_fail_exe: Option<WasmRuntimeFailExe>,
+    const_ints: Vec<Option<i64>>,
     is_mt: bool,
     pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
@@ -164,8 +159,7 @@ pub(super) fn build_ssa_func_body(
     let v128_locals_count = simd_vregs.len() as u32 + extra_v128_temps;
 
     let ctx = EmitCtx {
-        gl_error: env.gl_error,
-        runtime_fail_exe: env.runtime_fail_exe,
+        const_ints: const_int_regs(func),
         is_mt: env.is_mt,
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
@@ -602,7 +596,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                     b.push(0x20);
                     write_u32_leb(b, ctx.local_of(*arg));
                     b.push(0xBF); // f64.reinterpret_i64
-                    b.push(0xB0); // i64.trunc_f64_s
+                    b.extend_from_slice(&[0xFC, 0x06]); // i64.trunc_sat_f64_s (root ADR 0170)
                 }
                 PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen => {
                     b.push(0x20);
@@ -801,6 +795,50 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 b.push(0x20);
                 write_u32_leb(b, ctx.local_of(*rhs));
                 b.push(if *op == PrimOp::UDiv { 0x80 } else { 0x82 });
+                b.push(0x0B);
+                b.push(0x21);
+                write_u32_leb(b, ctx.local_of(*dst));
+                return Ok(());
+            }
+            // `i64.div_s` traps on a divisor of 0 and on `MIN / -1`, and `i64.rem_s` on 0; give
+            // them the values of root ADR 0170 instead.
+            if matches!(op, PrimOp::Div | PrimOp::Mod)
+                && !matches!(ctx.const_ints.get(*rhs), Some(Some(d)) if *d != 0 && *d != -1)
+            {
+                let is_div = *op == PrimOp::Div;
+                let get = |b: &mut Vec<u8>, v: VReg| {
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.local_of(v));
+                };
+                let constant = |b: &mut Vec<u8>, n: i64| {
+                    b.push(0x42);
+                    write_i64_leb(b, n);
+                };
+                get(b, *rhs);
+                b.push(0x50); // i64.eqz
+                b.extend_from_slice(&[0x04, VALTYPE_I64]);
+                if is_div {
+                    constant(b, 0);
+                } else {
+                    get(b, *lhs);
+                }
+                b.push(0x05);
+                if is_div {
+                    get(b, *rhs);
+                    constant(b, -1);
+                    b.push(0x51); // i64.eq
+                    b.extend_from_slice(&[0x04, VALTYPE_I64]);
+                    constant(b, 0);
+                    get(b, *lhs);
+                    b.push(0x7D); // i64.sub
+                    b.push(0x05);
+                }
+                get(b, *lhs);
+                get(b, *rhs);
+                b.push(if is_div { 0x7F } else { 0x81 });
+                if is_div {
+                    b.push(0x0B);
+                }
                 b.push(0x0B);
                 b.push(0x21);
                 write_u32_leb(b, ctx.local_of(*dst));
@@ -2747,19 +2785,14 @@ fn emit_term(
             b.push(0x00);
         }
         SsaTerm::RuntimeFail { code } => {
-            if let Some(g) = ctx.gl_error {
-                b.push(0x41);
-                write_i32_leb(b, wasm_runtime_fail_code(*code));
-                b.push(0x24);
-                write_u32_leb(b, g);
-            }
-            if let Some(exe) = ctx.runtime_fail_exe {
-                b.push(0x41);
-                write_i32_leb(b, 2);
-                b.push(0x41);
-                write_i32_leb(b, exe.iov(*code));
-                push_runtime_error_exit(b, exe.nwritten, exe.fd_write, exe.proc_exit);
-            }
+            let fail_fn = ctx
+                .extra_rt
+                .runtime_fail
+                .ok_or_else(|| LowerError::new("missing runtime_fail helper"))?;
+            b.push(0x41);
+            write_i32_leb(b, wasm_runtime_fail_code(*code));
+            b.push(0x10);
+            write_u32_leb(b, fail_fn);
             b.push(0x00);
         }
     }

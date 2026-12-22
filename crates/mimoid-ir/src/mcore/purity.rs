@@ -66,14 +66,33 @@ pub(super) fn count_resumes(expr: &CoreExpr) -> usize {
     }
 }
 
+/// Infers the purity of `expr`. Every variable counts as a possible exact integer, so an
+/// `Add`, `Sub`, or `Mul` of one is `PartialPure` (root ADR 0170).
 pub fn infer_expr_purity(expr: &CoreExpr) -> Purity {
-    infer_expr_purity_with_funcs(expr, None)
+    infer_expr_purity_with_raw(expr, &RawInts::default())
 }
 
-pub(super) fn infer_expr_purity_with_funcs(
-    expr: &CoreExpr,
-    ctx: Option<(&SymTable, &RefSymTable<'_>, &[Purity], &BitSet)>,
-) -> Purity {
+/// Like [`infer_expr_purity`], knowing which variables hold raw integers (root ADR 0170).
+pub(super) fn infer_expr_purity_with_raw(expr: &CoreExpr, raw: &RawInts) -> Purity {
+    infer_expr_purity_with_funcs(expr, PurityEnv { funcs: None, raw })
+}
+
+/// Purities of the program's functions, for the interprocedural pass.
+#[derive(Clone, Copy)]
+pub(super) struct FuncPurities<'a> {
+    expr_syms: &'a SymTable,
+    fn_syms: &'a RefSymTable<'a>,
+    purities: &'a [Purity],
+    non_rec_funcs: &'a BitSet,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PurityEnv<'a> {
+    funcs: Option<FuncPurities<'a>>,
+    raw: &'a RawInts,
+}
+
+pub(super) fn infer_expr_purity_with_funcs(expr: &CoreExpr, ctx: PurityEnv<'_>) -> Purity {
     match expr {
         CoreExpr::Var(_)
         | CoreExpr::IntLit(_)
@@ -103,7 +122,11 @@ pub(super) fn infer_expr_purity_with_funcs(
                     | PrimOp::BytesFill
             ) {
                 Purity::MutOrHostEffect
-            } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod) {
+            } else if matches!(op, PrimOp::Div | PrimOp::Mod | PrimOp::UDiv | PrimOp::UMod)
+                || (matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul)
+                    && !args.iter().all(|a| ctx.raw.is_raw(a)))
+            {
+                // An exact operation may stop the program (root ADR 0170).
                 Purity::PartialPure
             } else {
                 Purity::TotalPure
@@ -137,8 +160,8 @@ pub(super) fn infer_expr_purity_with_funcs(
         } => infer_expr_purity_with_funcs(cond, ctx)
             .max(infer_expr_purity_with_funcs(then_br, ctx))
             .max(infer_expr_purity_with_funcs(else_br, ctx)),
-        // A zero-argument builtin is `__match_fail` or `__assume_fail` (the only such pairs in
-        // `BACKEND_BUILTINS`); like division it may stop the program (root ADR 0163).
+        // Every zero-argument builtin in `BACKEND_BUILTINS` stops the program (root ADR 0163,
+        // 0170).
         CoreExpr::BuiltinCall { args, .. } if args.is_empty() => Purity::PartialPure,
         CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => {
             fields.iter().fold(Purity::TotalPure, |acc, f| {
@@ -170,7 +193,12 @@ pub(super) fn infer_expr_purity_with_funcs(
             let mut p = args.iter().fold(Purity::TotalPure, |acc, a| {
                 acc.max(infer_expr_purity_with_funcs(a, ctx))
             });
-            let callee_p = if let Some((expr_syms, fn_syms, purities, non_rec_funcs)) = ctx
+            let callee_p = if let Some(FuncPurities {
+                expr_syms,
+                fn_syms,
+                purities,
+                non_rec_funcs,
+            }) = ctx.funcs
                 && let Some(id) = fn_syms.get(expr_syms.resolve(*func))
             {
                 let idx = id.as_usize();
@@ -221,6 +249,12 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
     if program.funcs.is_empty() {
         return;
     }
+    let raw_funcs = raw_int_funcs(program);
+    let raws: Vec<RawInts> = program
+        .funcs
+        .iter()
+        .map(|f| RawInts::of_func(f, &program.syms, &program.ctors, &raw_funcs))
+        .collect();
     let mut fn_syms = RefSymTable::with_capacity(program.funcs.len());
     for f in &program.funcs {
         fn_syms.intern(&f.name);
@@ -230,7 +264,7 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
     let mut purities = vec![Purity::TotalPure; n];
     let mut seen_edges = BitSet::with_bits(n);
     let mut func_ids = Vec::with_capacity(program.funcs.len());
-    for f in &program.funcs {
+    for (f, raw) in program.funcs.iter().zip(&raws) {
         let id = fn_syms.get(&f.name).expect("interned").as_usize();
         func_ids.push(id);
         seen_edges.clear();
@@ -242,7 +276,7 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
             &mut seen_edges,
             &mut adj[id],
         );
-        purities[id] = infer_expr_purity(&f.body);
+        purities[id] = infer_expr_purity_with_raw(&f.body, raw);
     }
 
     let mut non_rec_funcs = BitSet::with_bits(n);
@@ -260,7 +294,15 @@ pub(super) fn propagate_interprocedural_purity(program: &mut CoreProgram) {
             let id = func_ids[idx];
             let next_p = infer_expr_purity_with_funcs(
                 &f.body,
-                Some((&program.syms, &fn_syms, &purities, &non_rec_funcs)),
+                PurityEnv {
+                    funcs: Some(FuncPurities {
+                        expr_syms: &program.syms,
+                        fn_syms: &fn_syms,
+                        purities: &purities,
+                        non_rec_funcs: &non_rec_funcs,
+                    }),
+                    raw: &raws[idx],
+                },
             );
             if purities[id] != next_p {
                 purities[id] = next_p;

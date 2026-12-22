@@ -1,6 +1,6 @@
 # ADR 0137: peg-grammar 向け System.Directory と System.IO.Error および IOException 最小対応
 
-Status: accepted
+Status: superseded [{"part":"実装すること 2 のうち、`mkIOError` の 3 引数の型","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
 
 ## 文脈
 

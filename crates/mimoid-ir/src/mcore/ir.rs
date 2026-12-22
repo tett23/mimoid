@@ -133,6 +133,55 @@ pub enum PrimOp {
     ExactFromSmall,
 }
 
+impl PrimOp {
+    /// Returns `true` for an operation whose result is always a raw 64-bit integer, a boolean,
+    /// or a byte, never an exact integer (root ADR 0170). `Add`, `Sub`, `Mul`, and `Neg` follow
+    /// their operands and are not listed.
+    #[must_use]
+    pub const fn returns_raw_int(self) -> bool {
+        matches!(
+            self,
+            Self::Div
+                | Self::Mod
+                | Self::UDiv
+                | Self::UMod
+                | Self::Eq
+                | Self::Ne
+                | Self::Lt
+                | Self::Le
+                | Self::Gt
+                | Self::Ge
+                | Self::ULt
+                | Self::ULe
+                | Self::UGt
+                | Self::UGe
+                | Self::StrEq
+                | Self::BitAnd
+                | Self::BitOr
+                | Self::BitXor
+                | Self::BitNot
+                | Self::Shl
+                | Self::AShr
+                | Self::LShr
+                | Self::FEq
+                | Self::FNe
+                | Self::FLt
+                | Self::FLe
+                | Self::FGt
+                | Self::FGe
+                | Self::FloatToInt
+                | Self::StrLen
+                | Self::StrByteAt
+                | Self::ArrayLen
+                | Self::BytesLen
+                | Self::BytesGet
+                | Self::BytesGetU32
+                | Self::ExactIsSmall
+                | Self::ExactSmallVal
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConstraintPred {
     GtZero(String),

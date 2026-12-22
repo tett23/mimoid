@@ -10,9 +10,9 @@ use super::{
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
-    allocate_linear_scan, collect_host_indices, host_opaque_type_id, native_runtime_fail_code,
-    pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    allocate_linear_scan, collect_host_indices, exact_overflow_continues, host_opaque_type_id,
+    native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
+    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
@@ -27,6 +27,7 @@ use mimoid_ir::mssa::{
     SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE,
     TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE,
     THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name,
+    const_int_regs,
 };
 use mimoid_ir::mssa::{SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock};
 use mimoid_ir::sym::SymTable;
@@ -3312,7 +3313,7 @@ fn emit_rt_helpers(
     }
 
     if has_exact_ops {
-        emit_exact_int_x64_helpers(asm, symbols, opts, is_win);
+        emit_exact_int_x64_helpers(asm, symbols, opts, as_exe && !is_library, is_win);
     }
     if has_str_ext_prims {
         emit_str_ext_x64_helpers(asm, symbols, is_win);
@@ -4412,6 +4413,7 @@ fn emit_exact_int_x64_helpers(
     asm: &mut X64Asm,
     symbols: &mut Vec<NativeSymbol>,
     opts: &CompileOptions,
+    emit_exe: bool,
     is_win: bool,
 ) {
     // 1. __mimoid_exact_unpack(x: RDI, dst: RSI) -> hdr: RAX
@@ -4577,13 +4579,20 @@ fn emit_exact_int_x64_helpers(
     asm.cmp_ri32(R12, 64);
     let pk_alloc_ok = asm.new_label();
     asm.jcc_label(Cc::Le, pk_alloc_ok);
-    asm.lea_rip(R8, RelocTarget::Data(0));
-    asm.mov_ri64(R9, NATIVE_ERR_NUMERIC_OVERFLOW as i64);
-    asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
-    if opts.limits.trap_mode == TrapMode::WasmTrap {
+    // See `emit_exact_int_arm_helpers` (root ADR 0170).
+    if emit_exe {
+        asm.mov_ri64(RDI, NATIVE_ERR_NUMERIC_OVERFLOW as i64);
+        asm.rt_call_sym("__mimoid_runtime_fail", is_win);
         asm.ud2();
     } else {
-        asm.jmp_label(pk_zero);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.mov_ri64(R9, NATIVE_ERR_NUMERIC_OVERFLOW as i64);
+        asm.store_m64(R8, DATA_OFF_ERR as i32, R9);
+        if exact_overflow_continues(&opts.limits) {
+            asm.jmp_label(pk_zero);
+        } else {
+            asm.ud2();
+        }
     }
     asm.bind(pk_alloc_ok);
     asm.mov_rr(RDI, R12);
@@ -5372,9 +5381,15 @@ fn emit_runtime_fail_report_x64(
         asm.mov_ri64(R9, native_runtime_fail_code(kind) as i64);
         asm.cmp_rr(RDI, R9);
         asm.jcc_label(Cc::Ne, next);
-        asm.lea_rip(RSI, RelocTarget::Rodata(off));
-        asm.mov_ri64(RDX, len as i64);
-        asm.jmp_label(write);
+        if is_win && kind == RuntimeFailure::NumericOverflow {
+            // Windows only sets the exit status for a numeric overflow (root ADR 0170).
+            asm.mov_ri64(RCX, i64::from(MIMOID_EXIT_RUNTIME_ERROR));
+            asm.call_sym("ExitProcess");
+        } else {
+            asm.lea_rip(RSI, RelocTarget::Rodata(off));
+            asm.mov_ri64(RDX, len as i64);
+            asm.jmp_label(write);
+        }
         asm.bind(next);
     }
     asm.ud2();
@@ -6187,6 +6202,7 @@ where
     let tmp_count = max_bargs.max(max_host).max(4);
     let (rel_local_offs, local_bytes) = pack_local_alloc_slots(func, &plan);
     let local_slots = local_bytes / 8;
+    let const_ints = const_int_regs(func);
     let mut local_alloc_disps = BTreeMap::new();
     for bb in &func.blocks {
         for inst in &bb.insts {
@@ -6322,6 +6338,7 @@ where
                 &tmp_disp,
                 tmp_count,
                 &local_alloc_disps,
+                &const_ints,
                 env,
                 bail_label,
             )?;
@@ -6363,6 +6380,7 @@ fn emit_ssa_inst<F, L>(
     tmp_disp: &impl Fn(usize) -> i32,
     tmp_count: usize,
     local_alloc_disps: &BTreeMap<VReg, i32>,
+    const_ints: &[Option<i64>],
     env: &X64EmitEnv<'_, F>,
     bail_label: Option<usize>,
 ) -> Result<(), LowerError>
@@ -6527,8 +6545,25 @@ where
                     asm.movq_r_xmm(rd, 0);
                 }
                 PrimOp::FloatToInt => {
+                    // `cvttsd2si` returns `i64::MIN` for every value it cannot represent;
+                    // saturate, and turn NaN into 0 (root ADR 0170).
+                    let done = asm.new_label();
+                    let nan = asm.new_label();
                     asm.movq_xmm_r(0, ra);
                     asm.cvttsd2si_r(rd, 0);
+                    asm.mov_ri64(RCX, i64::MIN);
+                    asm.cmp_rr(rd, RCX);
+                    asm.jcc_label(Cc::Ne, done);
+                    asm.mov_ri64(RCX, 0);
+                    asm.movq_xmm_r(1, RCX);
+                    asm.ucomisd(0, 1);
+                    asm.jcc_label(Cc::P, nan);
+                    asm.jcc_label(Cc::Be, done);
+                    asm.mov_ri64(rd, i64::MAX);
+                    asm.jmp_label(done);
+                    asm.bind(nan);
+                    asm.mov_ri64(rd, 0);
+                    asm.bind(done);
                 }
                 PrimOp::StrLen | PrimOp::ArrayLen | PrimOp::BytesLen => {
                     let nz = asm.new_label();
@@ -6800,8 +6835,37 @@ where
                         asm.mov_rr(RAX, rl);
                     }
                     let rr = load_loc(asm, loc_of(*rhs), RCX, slot_disp);
+                    let is_div = matches!(op, PrimOp::Div);
+                    let res = if is_div { RAX } else { RDX };
+                    // `idiv` faults on a divisor of 0 and on `MIN / -1`; give both the values of
+                    // root ADR 0170 instead.
+                    let checked =
+                        !matches!(const_ints.get(*rhs), Some(Some(d)) if *d != 0 && *d != -1);
+                    let done = asm.new_label();
+                    if checked {
+                        let not_zero = asm.new_label();
+                        let divide = asm.new_label();
+                        asm.test_rr(rr, rr);
+                        asm.jcc_label(Cc::Ne, not_zero);
+                        if is_div {
+                            asm.mov_ri64(RAX, 0);
+                        } else {
+                            asm.mov_rr(RDX, RAX);
+                        }
+                        asm.jmp_label(done);
+                        asm.bind(not_zero);
+                        asm.cmp_ri32(rr, -1);
+                        asm.jcc_label(Cc::Ne, divide);
+                        if is_div {
+                            asm.neg_r(RAX);
+                        } else {
+                            asm.mov_ri64(RDX, 0);
+                        }
+                        asm.jmp_label(done);
+                        asm.bind(divide);
+                    }
                     asm.idiv_r(rr);
-                    let res = if matches!(op, PrimOp::Div) { RAX } else { RDX };
+                    asm.bind(done);
                     store_loc(asm, dl, res, slot_disp);
                 }
                 PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge => {

@@ -1,6 +1,6 @@
 # ADR 0069: Haskell ベースライブラリの拡充と Enum と Bounded の導出
 
-Status: accepted
+Status: superseded [{"part":"既存ベースライブラリモジュールの拡充のうち、`Double` の `Floating` の関数（`sqrt` を除く）を倍精度演算だけで計算する部分","by":["docs/adr/0181-match-ghc-floating-point-functions.md"],"kind":"replace"}]
 
 ## 文脈
 

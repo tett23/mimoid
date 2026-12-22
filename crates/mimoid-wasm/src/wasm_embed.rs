@@ -36,32 +36,64 @@ pub(crate) const ERR_NUMERIC_OVERFLOW: i32 = 6;
 pub(crate) const ERR_MATCH_FAIL: i32 = 7;
 pub(crate) const ERR_ASSUME_FAIL: i32 = 8;
 pub(crate) const ERR_UNCAUGHT_EXCEPTION: i32 = 9;
+pub(crate) const ERR_DIVISION_BY_ZERO: i32 = 10;
+pub(crate) const ERR_INTEGER_OUT_OF_RANGE: i32 = 11;
+pub(crate) const ERR_FIXED_WIDTH_OVERFLOW: i32 = 12;
 
-/// Wasm error value stored for a runtime failure (root ADR 0163).
+/// Wasm error value stored for a runtime failure (root ADR 0163, 0170).
 pub(crate) const fn wasm_runtime_fail_code(kind: RuntimeFailure) -> i32 {
     match kind {
         RuntimeFailure::MatchFail => ERR_MATCH_FAIL,
         RuntimeFailure::AssumeFail => ERR_ASSUME_FAIL,
+        RuntimeFailure::NumericOverflow => ERR_NUMERIC_OVERFLOW,
+        RuntimeFailure::DivisionByZero => ERR_DIVISION_BY_ZERO,
+        RuntimeFailure::IntegerOutOfRange => ERR_INTEGER_OUT_OF_RANGE,
+        RuntimeFailure::FixedWidthOverflow => ERR_FIXED_WIDTH_OVERFLOW,
     }
 }
 
-/// WASI P1 executable data used to write a runtime-failure message (root ADR 0163).
-#[derive(Debug, Clone, Copy)]
+/// WASI P1 executable data used to write a runtime-failure message (root ADR 0163, 0170).
+#[derive(Debug, Clone)]
 pub(crate) struct WasmRuntimeFailExe {
     pub(crate) fd_write: u32,
     pub(crate) proc_exit: u32,
-    /// Address of the `(ptr, len)` iovec of each message, indexed like `RuntimeFailure::ALL`.
-    pub(crate) iovs: [i32; 2],
+    /// Address of the `(ptr, len)` iovec of the message of each failure the program can report.
+    pub(crate) iovs: Vec<(RuntimeFailure, i32)>,
     pub(crate) nwritten: i32,
 }
 
-impl WasmRuntimeFailExe {
-    pub(crate) const fn iov(&self, kind: RuntimeFailure) -> i32 {
-        match kind {
-            RuntimeFailure::MatchFail => self.iovs[0],
-            RuntimeFailure::AssumeFail => self.iovs[1],
+/// Stops the program with the error value in its parameter (root ADR 0163, 0170).
+///
+/// Records the value in `$error`. A WASI P1 executable then writes the matching message to fd 2
+/// and exits with `MIMOID_EXIT_RUNTIME_ERROR`; every other output traps. Neither allocates nor
+/// forces.
+pub(crate) fn build_rt_runtime_fail(
+    gl_error: Option<u32>,
+    exe: Option<&WasmRuntimeFailExe>,
+) -> Vec<u8> {
+    // params: (err: i32)
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 0);
+    if let Some(g) = gl_error {
+        push_local_get(&mut b, 0);
+        push_global_set(&mut b, g);
+    }
+    if let Some(exe) = exe {
+        for &(kind, iov) in &exe.iovs {
+            push_local_get(&mut b, 0);
+            push_i32_const(&mut b, wasm_runtime_fail_code(kind));
+            b.push(0x46); // i32.eq
+            b.push(0x04);
+            b.push(BLOCKTYPE_EMPTY);
+            push_i32_const(&mut b, 2);
+            push_i32_const(&mut b, iov);
+            push_runtime_error_exit(&mut b, exe.nwritten, exe.fd_write, exe.proc_exit);
+            b.push(0x0B);
         }
     }
+    b.push(0x00);
+    b.push(0x0B);
+    b
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1252,7 +1284,7 @@ pub(crate) fn build_rt_exact_unpack() -> Vec<u8> {
 }
 
 /// Normalizes limbs in `src_addr` (`len`, `neg`) and packs into SmallInt immediate or `TAG_BIGINT`.
-pub(crate) fn build_rt_exact_pack(alloc_fn: u32, metering_active: bool) -> Vec<u8> {
+pub(crate) fn build_rt_exact_pack(alloc_fn: u32, runtime_fail_fn: u32) -> Vec<u8> {
     // params: (src_addr: i32, len: i32, neg: i32) -> i64
     // locals: 3: w0 (i64), 4: ptr (i32), 5: idx (i32)
     let mut b = Vec::new();
@@ -1310,10 +1342,8 @@ pub(crate) fn build_rt_exact_pack(alloc_fn: u32, metering_active: bool) -> Vec<u
     b.push(0x4A); // i32.gt_s
     b.push(0x04);
     b.push(BLOCKTYPE_EMPTY);
-    if metering_active {
-        push_i32_const(&mut b, ERR_NUMERIC_OVERFLOW);
-        push_global_set(&mut b, GL_ERROR);
-    }
+    push_i32_const(&mut b, ERR_NUMERIC_OVERFLOW);
+    push_call(&mut b, runtime_fail_fn);
     b.push(0x00);
     b.push(0x0B);
 

@@ -1121,6 +1121,8 @@ fn adr0008_i3_speculative_licm_cse_folding_and_purity_propagation() {
         13,
         Purity::PartialPure,
     );
+    // Only raw integers may be multiplied before the loop (ADR 0170).
+    direct_func.vreg_types = vec![ValType::Scalar; direct_func.num_vregs];
     let mut licm_stats = OptimizationStats::default();
     licm_ssa(&mut direct_func, &mut licm_stats);
     assert_eq!(licm_stats.licm_hoisted, 2); // Mul + Neg only

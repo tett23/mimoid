@@ -355,12 +355,26 @@ fn adr0017_i1_extra_args_eval_order_and_missing_arg_rejected() {
                 op: "Op".to_owned(),
                 args: vec![
                     FrontendExpr::IntLit(10),
-                    FrontendExpr::Prim {
-                        op: PrimOp::Div,
-                        args: vec![
-                            FrontendExpr::IntLit(100),
-                            FrontendExpr::Var("div_rhs".to_owned()),
-                        ],
+                    // `Div` itself never stops (ADR 0170), so stop explicitly on 0.
+                    FrontendExpr::If {
+                        cond: Box::new(FrontendExpr::Prim {
+                            op: PrimOp::Eq,
+                            args: vec![
+                                FrontendExpr::Var("div_rhs".to_owned()),
+                                FrontendExpr::IntLit(0),
+                            ],
+                        }),
+                        then_br: Box::new(FrontendExpr::BuiltinCall {
+                            name: "__division_by_zero".to_owned(),
+                            args: vec![],
+                        }),
+                        else_br: Box::new(FrontendExpr::Prim {
+                            op: PrimOp::Div,
+                            args: vec![
+                                FrontendExpr::IntLit(100),
+                                FrontendExpr::Var("div_rhs".to_owned()),
+                            ],
+                        }),
                     },
                 ],
             },

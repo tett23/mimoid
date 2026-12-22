@@ -1,6 +1,6 @@
 # ADR 0170: 数の計算の意味をターゲットの間でそろえ、失敗の起こしかたをフロントエンドが選ぶ
 
-Status: accepted-pending
+Status: superseded [{"part":"失敗 `6` になる境を `2^4096` とする部分（文面、終了コード、組み込みは変えない）","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"},{"part":"実装しないことのうち、Haskell の `ArithException` などの例外の型と、Haskell の捕まえない例外の終了コードと文面","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"supplement"},{"part":"型とデータ構造のうち、`RuntimeFailure::ALL` の要素の数を 6 個とする部分に、失敗 `13` を足すこと","by":["docs/adr/0191-stop-on-invalid-characters.md"],"kind":"supplement"}]
 
 ## 文脈
 

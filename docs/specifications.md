@@ -63,7 +63,7 @@ CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis
 到達可能な例外源が存在する場合でも、直接呼び出し（0 引数 `Var` 呼び出しを含む）は `func_may_throw == true` のときのみ、サンク強制（`Force`）と間接呼び出し（`CallClosure`）は対象が既知の非例外値・非例外サンク・非例外クロージャと証明できないときのみ、`ExcCheck` を発行する。
 また、本体が `may_throw == false` と証明された `TryCatch` は `catch_bb` と `ExcTake` を生成せずに本体だけを降格し、到達不能な関数内の `Throw` は `SsaTerm::Trap` へ降格し、降格後の後処理で不要になった `ExcCheck`、`ExcTake`、および到達不能な例外ブロックを `cleanup_dead_exc_checks` で除去する（[ADR 0147](adr/0147-interprocedural-may-throw-exception-analysis.md)）。
 なお、`CoreHostEffect` への `may_throw` 属性追加は `mcore.rs` の競合回避のため未実装であり、すべての `Perform` および `BuiltinCall` は保守的に `may_throw = true` として扱う。
-あわせて最適化パスとして、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM、支配関係に基づく CSE と 64 ビット定数畳み込み、64 ビットラップ整数加減算（`Add` および `Sub`）のループ不変式を含む再結合、未参照純粋命令と不変ループブロック引数を除去する `dce_ssa` および `prune_loop_block_args`、`Case`、`App`、および `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化、前方データフロー一意性解析（`unique_params` および関数内単一所有定義から `DropReuse` を省いて `AllocReuse` の `guaranteed_unique: true` による分岐無しインプレース更新へ変換）、ならびに保守的関数内脱出解析（非脱出の `AllocCon` へ `is_local: true` を設定してフレーム上の固定領域または Wasm 線形メモリ上の局所スタック領域へ確保し、対応する `Dup` と `Drop` を省略）を行う（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md)）。
+あわせて最適化パスとして、`Assume` に基づく恒真分岐畳み込み（`ConstraintElimination`）、純粋条件式の `Select` 化、`bb0 -> bb1` ループに対する非トラップかつ非確保の `TotalPure` 演算限定投機 LICM（正確な整数の `Add`、`Sub`、`Mul` と、生の整数だと分からないものは動かさない、[ADR 0170](adr/0170-report-numeric-failures.md)）、支配関係に基づく CSE と 64 ビット定数畳み込み、64 ビットラップ整数加減算（`Add` および `Sub`）のループ不変式を含む再結合、未参照純粋命令と不変ループブロック引数を除去する `dce_ssa` および `prune_loop_block_args`、`Case`、`App`、および `CallClosure` の末尾文脈へ伝播する FBIP の `AllocReuse` 最適化、前方データフロー一意性解析（`unique_params` および関数内単一所有定義から `DropReuse` を省いて `AllocReuse` の `guaranteed_unique: true` による分岐無しインプレース更新へ変換）、ならびに保守的関数内脱出解析（非脱出の `AllocCon` へ `is_local: true` を設定してフレーム上の固定領域または Wasm 線形メモリ上の局所スタック領域へ確保し、対応する `Dup` と `Drop` を省略）を行う（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md)）。
 
 最適化を有効にし、燃料計量を無効にしたコンパイルのデッド命令除去では、用途数が 0 になった除去可能命令を作業リストに入れる。
 取り除いた命令のオペランドの用途数を更新し、最後に除去対象だけを取り除く。
@@ -84,7 +84,7 @@ CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis
 
 組み込み境界向けの特殊値表現として、`HostOpaque` は 24 バイトの不変オブジェクト `TAG_HOST_OPAQUE = 0x484F_5051`（`ptr_mask = 0`、オフセット 16 に生 `u64` ハンドル）として表し、ホスト境界で自動アンボックス化とボックス化を行う（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 また、外部公開関数および `AbiManifest`（`"mimoid.abi.v1"` の型タグ `6`）のバイト列引数・返却値・コンストラクタフィールド型 `ValType::Bytes` は、Wasm とネイティブ 4 ターゲットで共通の 16 バイトヘッダ `[rc: i32, tag: u32 = 0x4241_5252 ("BARR"), byte_len: u32, ptr_mask: u32 = 0]` に続けてオフセット 16 から `byte_len` バイトを配置（合計サイズは 8 バイト境界へ切り上げ）したヒープオブジェクトとして受け渡し、公開境界の `ValType::Bytes` 引数には外部所有権消費に合わせて借用時 `Drop` とエスケープ時 `Dup` を挿入する（[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
-一方、`ExactInt` 演算と `BigIntLit` は `SmallInt`（最下位ビット `1` の 63 ビット即値 `(n << 1) | 1` と最下位ビット `0` の `TAG_BIGINT = 0x4249_4E54` ヒープ表現）へ降下して `2^4096` 超過時に `NumericOverflow` 状態コードで停止し、有理数（`ExactRat`）は未実装のためホスト側境界として拒否する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
+一方、`ExactInt` 演算と `BigIntLit` は `SmallInt`（最下位ビット `1` の 63 ビット即値 `(n << 1) | 1` と最下位ビット `0` の `TAG_BIGINT = 0x4249_4E54` ヒープ表現）へ降下して 絶対値が `2^4096` 以上になると失敗 `6`（`NumericOverflow`）で止まり（「数の計算と失敗」の節）、有理数（`ExactRat`）は未実装のためホスト側境界として拒否する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)）。
 
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 この降格では、単一ヒープ確保のバウンスクロージャ生成命令 `SsaInst::MakeBounceClosure`（ヘッダタグ `TAG_TRAMP_MORE`）、末尾呼び出し側ステップ関数 `{callee}__tramp_step`、末尾クロージャ適用側ステップ関数 `__tramp_apply_step_{arity}`、バウンス専用呼出 `SsaInst::ApplyBounce`、完了セル `TAG_TRAMP_DONE`、およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags` と `ApplyClosureStep`）を用いる（[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
@@ -110,6 +110,84 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 
 フロントエンドから引き継いだ `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` の各情報はコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` として `CoreFunc` と `CtorInfo` 経由で `mSSA` へ渡される（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
 これに加えて `--dump-mssa` 先頭行および `--stats` へ各値種別分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`、`rc_drops_emitted`、`rc_scalar_skipped`、`branchless_reuse_allocs`、`local_allocs`）を出力し、`CompileOptions::enable_profiling == true` 時は `CompileOutput::profile` へパス時間 `PassTimingUs`、IR サマリ `IrProfileSummary`（全体の `ssa_blocks`、`regular` と `direct_rec` と `cps_tramp` の各カテゴリの `funcs`、`insts`、および `terms`、ならびに命令種別と終端種別の集計）、およびサイズ内訳を返す（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
+
+### 数の計算と失敗
+
+数の計算は、どのターゲットでも同じ意味を持つ。
+フロントエンドは、次の部品から、自分の言語の挙動になるものを選んで組み立てる。
+IR とバックエンドは、言語を見分けて意味を変えることをしない（[ADR 0170](adr/0170-report-numeric-failures.md)）。
+
+| 部品 | 意味 | 使う場面 |
+| --- | --- | --- |
+| 生の `Add`、`Sub`、`Mul`、`Neg` | 64 ビットの 2 の補数で折り返す | 折り返す言語。狭い幅は、符号つきなら `Shl` と `AShr`、符号なしなら `BitAnd` か、`Shl` と `LShr` で切る |
+| 生の `Div`、`Mod`、`FloatToInt` | 止まらない。値は次の表のとおり | 値を返す言語と、除数や範囲を調べた後の計算。床とユークリッドの除算は、商と剰余を符号で直して作る |
+| `UDiv`、`UMod` | `0` で割ると `0` | 同じ |
+| `Shl`、`AShr`、`LShr` | 量を 64 で割った余りを使う | 量の扱いが違う言語は、先に量を調べる |
+| `Throw`、`TryCatch` | 例外を投げ、捕まえる。正格に実行する計算の中では、値を使わなくても消えない | 失敗が、捕まえられる例外になる言語 |
+| 数の失敗の四つの組み込み | 文面を書いて止まる。捕まえられない。値を使わない計算の中では消えてよい | 失敗が、プログラムの停止になる言語 |
+| 正確な `Add`、`Sub`、`Mul` | 絶対値が `2^4096` 未満なら正確に計算し、`2^4096` 以上なら失敗 `6` で止まる | 上限の無い整数を持つ言語 |
+
+生の `Div`、`Mod`、`FloatToInt` の値は次のとおりである。
+定数の畳み込みも同じ値にする。
+
+| 演算 | 値 |
+| --- | --- |
+| `Div` x, 0 | `0` |
+| `Mod` x, 0 | `x` |
+| `Div` 最小値, -1 | 最小値 |
+| `Mod` 最小値, -1 | `0` |
+| ほかの `Div` と `Mod` | `0` の方向へ丸めた商と、その剰余 |
+| `FloatToInt` に 64 ビットの範囲より大きい値 | 最大値 |
+| `FloatToInt` に範囲より小さい値 | 最小値 |
+| `FloatToInt` に NaN | `0` |
+
+数の失敗の四つの組み込みは、引数を取らず、値を返さずに実行を止める。
+
+| 組み込み | 値 | 文面 |
+| --- | --- | --- |
+| `__numeric_overflow` | `6` | `mimoid: runtime error 6: numeric overflow\n` |
+| `__division_by_zero` | `10` | `mimoid: runtime error 10: division by zero\n` |
+| `__integer_out_of_range` | `11` | `mimoid: runtime error 11: integer out of 64-bit range\n` |
+| `__fixed_width_overflow` | `12` | `mimoid: runtime error 12: fixed-width integer overflow\n` |
+
+エラーの値は、ネイティブと Wasm で同じである。
+
+| 値 | 意味 |
+| --- | --- |
+| `1` | 命令数の上限 |
+| `2` | 深さの上限 |
+| `3` | 循環したサンク |
+| `4` | ヒープの上限 |
+| `5` | ホスト効果の失敗 |
+| `6` | 正確な整数の上限の超過 |
+| `7` | パターン照合の失敗（`__match_fail`） |
+| `8` | 仮定の失敗（`__assume_fail`） |
+| `9` | 捕まえない例外 |
+| `10` | 0 での除算 |
+| `11` | 整数が 64 ビットの範囲の外 |
+| `12` | 固定幅の整数のあふれ |
+
+正確な計算の超過は、`__numeric_overflow` と同じ失敗 `6` である。
+macOS と Linux の実行形式と wasm32-wasip1 の実行形式は、`TrapMode` と計量によらず、文面を標準エラー出力に一度書いて終了コード `70` で終わる。
+Windows の実行形式も終了コード `70` で終わるが、失敗 `6` では文面を書かない。
+ほかの出力は、文面を書かず、プロセスを終えない。
+
+| 出力 | 計量 | `TrapMode` | 計算の超過 | 四つの組み込み |
+| --- | --- | --- | --- | --- |
+| ネイティブ | 有効 | `StructuredError` | エラーの値を書き、`0` を結果として続ける | エラーの値を書き、その関数から `0` を返す |
+| ネイティブ | 無効 | `StructuredError` | エラーの値を書き、停止命令で止まる | 同じ |
+| ネイティブ | 問わない | `WasmTrap`（既定） | エラーの値を書き、停止命令で止まる | 同じ |
+| Wasm | 問わない | 問わない | `$error` に値を書き、`unreachable` で止まる | 同じ |
+
+計量が有効な `StructuredError` では、失敗した後の戻り値は正しくない。
+呼び出し元は、戻り値を使う前に `__mimoid_last_error()` を調べ、`0` でなければ戻り値を捨てる。
+
+最適化は、実行しない分岐とループの中や、評価しないサンクの中の正確な計算を、先に実行しない。
+両辺が生の整数だと分からない `Add`、`Sub`、`Mul` は、正確な計算とみなす。
+使わない値の計算は消してよいので、その計算が超過してもプログラムは止まらないことがある。
+
+上限の無い整数を持つ言語では、`2^4096` 以上の値を返すのが正しい挙動である。
+mimoid はその値を表せないので、どの言語でも失敗 `6` で止まり、言語と違う結果になる。
 
 ## 第 1 級ターゲット 9 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
@@ -286,7 +364,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
 `FrontendCoreModule.cafs`（`CafDecl { func, origin }`）に挙げたトップレベルの 0 引数関数は CAF として、実行（ライブラリでは `__mimoid_reset_heap` の間）ごとに高々一度だけ評価する。検証は、引数を持つもの、本体の純粋さが `MutOrHostEffect` のもの（宣言が `ReadOnlyEffect` の外部の効果の呼び出しと `Throw` は許す）、存在しないもの、重複、範囲の外の出自を拒み、バイナリ形式はフラグ `MCORE_BIN_FLAG_CAFS_V2`（`0x0200`）の後ろに表を書く。mSSA は CAF ごとに `__mimoid_caf_<func>` の入口関数（サンク関数の ABI、`InlineHint::Never`）を作り、CAF 自身の入口のほかからの参照を `SsaInst::CafRef` と `Force` に下ろす。CAF への参照は非末尾再帰の CPS 変換の呼び出しグラフに数えない。セルは参照カウントが `i32::MAX` の不滅のサンクセル（32 バイト）で、`+12` の `result_traced` は `func` の型によらず `1` とする。単一スレッドの Wasm はセルを初期値つきの静的データに置く。ネイティブは `.data` のゼロのセルを、マルチスレッドの Wasm は能動的なデータセグメントの外（マルチスレッドの管理の領域の後ろでヒープの前）のゼロのセルを、最初の参照で初期化する（マルチスレッドでは `+0` の比較交換で初期化する者を一人に決め、タグを最後に原子的に公開し、ほかのスレッドはタグが立つまで待つ）。そのため、一つの共有メモリに後からインスタンスを作っても評価済みのセルは書き直されない。`__mimoid_reset_heap` は全てのセルを初期状態（単一スレッドの Wasm は初期値、そのほかはゼロ）に戻し、評価が例外で終わったセルは `UNFORCED` に戻って次の参照で評価し直す。評価中の CAF を同じスレッドが再び強制すると、`CafDecl.origin` を出自として報告する（[ADR 0162](adr/0162-caf-global-thunk-cells.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。
-mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)`）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
+mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名前と引数の数の組が `BACKEND_BUILTINS`（`List.length`/1、`List.reverse`/1、`List.range`/2、`List.isEmpty`/1、`String.length`/1、`__match_fail`/0、`__assume_fail`/0、`__numeric_overflow`/0、`__division_by_zero`/0、`__integer_out_of_range`/0、`__fixed_width_overflow`/0）に無ければ、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` で失敗する。最適化が無効なとき（計量が `Exact` のときを含む）は刈り込みが無いので、到達しない関数の中の呼び出しも拒む。三つのコード生成は、表に無い組の `SsaInst::Builtin` を定数にせず、`backend has no lowering for builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Backend` で失敗する。`__match_fail` と `__assume_fail` は、純粋さの推論で割り算と同じ `PartialPure` とし、mSSA で種類を持つ終端 `SsaTerm::RuntimeFail { code: MatchFail | AssumeFail }` に下ろす。数の失敗の四つの組み込みも同じ形で下ろす（「数の計算と失敗」の節）。`RuntimeFail` はエラーの値 `7`（`8`）を `DATA_OFF_ERR`（Wasm は `$error` の大域変数）に書き、ネイティブと wasm32-wasip1 の実行形式では、`TrapMode` と計量によらず、`mimoid: runtime error 7: match failure\n`（`mimoid: runtime error 8: assumption failed\n`）を標準エラー出力に一度書いて終了コード `70` で終わる（ネイティブは `__mimoid_runtime_fail`、Wasm は `fd_write(2, …)` と `proc_exit(70)` を呼ぶランタイムの関数）。ほかの出力では、計量が有効で `TrapMode::StructuredError` のネイティブは `0` を返して `__mimoid_last_error()` が `7`（`8`）を返し、それ以外（Wasm の全ての設定を含む）は `SsaTerm::Trap` と同じ命令で止まる。Emet の PoC のフロントエンドは、`emet_builtins` に載る名前の呼び出しのうち組が `BACKEND_BUILTINS` に無いものを `CoreExpr::IntLit(0)` に下ろす（[ADR 0163](adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md)）。
 ネイティブ単独実行（`EmitKind::Exe`）では、`SsaInst::HostCall` を含み `HostDispatchMode::ContextTable` の場合に `emit_exe_entry` が `__mimoid_standalone_host_dispatch` を登録するため、C シム（`shim.c`）なしで `rt_putstr`、`rt_does_file_exist`、`rt_path_is_symlink`、`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes` を実行できる（Linux AArch64 / x86_64 は直接システムコール、Darwin AArch64 は既存の `libSystem.B.dylib` から `_write`・`_read`・`_open`・`_close`・`_stat`・`_lstat`・`___error` を直接インポート、Windows x86_64 は非対応スタブで `0` / `-3` を返却し、未知の `op_id` は `*out_err = 1` を設定して `NATIVE_ERR_HOST_EFFECT` で停止する、[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 例外を捕まえないまま `main` から戻ると、mimoid が作る入口はエラー `9`（`UncaughtException`）を記録し、`main` の値を標準出力に書かずに終わる。macOS と Linux の実行形式（`EmitKind::Auto` と `Exe`）と wasm32-wasip1 の実行形式は、`mimoid: runtime error 9: uncaught exception\n` を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。Windows の実行形式は、文面を書かずに終了コード `70` で終わる。wasm32-wasip2 は `unreachable` で止まり、wasm32-unknown-unknown、ライブラリ、`Obj` には報告の処理を入れない（[ADR 0167](adr/0167-report-uncaught-exceptions.md)）。
 
@@ -405,7 +483,7 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `finally(fin, action)` は Koka のソースから下ろさず、`action` が正常に戻るときと例外で抜けるときの両方で `fin` を一度だけ呼び、例外で抜けるときは `fin` の後に同じ例外を投げ直す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 ハンドラーの操作が再開せずに抜けるときは、`fin` は走らない。
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
-`int` は常に mimoid の正確な整数（`ExactInt`）であり、上限は `2^4096` である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
+`int` は常に mimoid の正確な整数（`ExactInt`）であり、上限は `2^4096` である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。上限の無い Koka の `int` と違い、絶対値が `2^4096` 以上になる計算は失敗 `6` で止まる（[ADR 0170](adr/0170-report-numeric-failures.md)）。
 `int` の演算は、二つの値がともに即値なら 64 ビットの演算で、そうでなければ正確な整数の演算で計算する。
 加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果の絶対値が `2^4096` 未満なら、途中の計算で上限を超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
 `int` を `int64`、`int32`、`ssize_t`、`char` などに変える `extern` は、値を 64 ビットの範囲に丸めてから渡し、それらから `int` を返す `extern` の結果は正確な整数にする。

@@ -1,6 +1,6 @@
 # ADR 0068: Haskell の CPP 前処理とライブラリ構文の拡張
 
-Status: accepted
+Status: superseded [{"part":"実装すること CPP 前処理の組込みマクロに、対象から決まる `darwin_HOST_OS` などの名前を足すこと","by":["docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"],"kind":"supplement"},{"part":"実装すること CPP 前処理のうち、`LANGUAGE` プラグマで `CPP` を宣言したファイルだけに前処理を適用する部分に、ファイルの外からの指定と `cpp_defines` を足すこと","by":["docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"],"kind":"supplement"}]
 
 ## 文脈
 
