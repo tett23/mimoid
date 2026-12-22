@@ -234,7 +234,7 @@ console.log(how, exports.__mimoid_last_error());
 ";
 
 #[test]
-fn adr0170_library_failures_set_last_error() {
+fn adr0170_i7_library_failures_set_last_error() {
     let Some(node) = find_tool("node") else {
         return;
     };
