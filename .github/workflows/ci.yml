@@ -314,6 +314,9 @@ jobs:
       - name: Build and test independent language crate
         shell: bash
         env:
+          # GHC 9.10.3 (libpeghs 758ba17) can spin forever in updateRemembSetPushStack under
+          # --nonmoving-gc, the libpeghs default. GHC 9.12.4 has the fix (75e629bf39).
+          GHCRTS: --copying-gc
           RUST_TEST_THREADS: ${{ matrix.lang == 'haskell' && '1' || '' }}
         run: |
           if [ -z "$RUST_TEST_THREADS" ]; then unset RUST_TEST_THREADS; fi
@@ -366,6 +369,8 @@ jobs:
       - name: Run official smoke tests
         if: matrix.lang != 'common' && matrix.lang != 'emet'
         shell: bash
+        env:
+          GHCRTS: --copying-gc
         run: |
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable build --manifest-path "languages/${{ matrix.lang }}/Cargo.toml"
@@ -384,6 +389,8 @@ jobs:
         run: sh scripts/fetch-popular-libs.sh --mode sample --seed "${{ github.run_id }}" "${{ matrix.lang }}"
       - name: Run popular libraries (sample)
         if: matrix.lang != 'common' && matrix.lang != 'emet'
+        env:
+          GHCRTS: --copying-gc
         run: sh scripts/run-popular-libs.sh --lang "${{ matrix.lang }}" --mode sample --seed "${{ github.run_id }}" --timeout 5 --max-seconds 20
       - name: Check out budget checker
         id: budget_tool
@@ -437,6 +444,7 @@ jobs:
       - name: Run Haskell e2e shard
         shell: bash
         env:
+          GHCRTS: --copying-gc
           RUST_TEST_THREADS: '1'
         run: |
           args=()
@@ -447,7 +455,10 @@ jobs:
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
-            cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run
+            cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run \
+              --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | [.target.name, .executable] | @tsv' \
+            > "$RUNNER_TEMP/haskell-e2e-executables"
           items=()
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
@@ -468,15 +479,9 @@ jobs:
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2
             exit 1
           fi
-          by_target=$(printf '%s\n' "$selected" | awk -F'::' '{ print $1 "\t" $2 }')
-          for target in $(printf '%s\n' "$by_target" | cut -f1 | sort -u); do
-            tests=()
-            while IFS= read -r t; do
-              tests+=("$t")
-            done < <(printf '%s\n' "$by_target" | awk -F'\t' -v tgt="$target" '$1 == tgt { print $2 }')
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
-              cargo +stable test --manifest-path "languages/haskell/Cargo.toml" --test "$target" -- --exact "${tests[@]}"
-          done
+          printf '%s\n' "$selected" \
+            | LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+              bash languages/haskell/e2e-run.sh "$RUNNER_TEMP/haskell-e2e-executables"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
@@ -540,6 +545,8 @@ jobs:
         run: sh scripts/fetch-lang-libs.sh koka
       - name: Run Koka test target
         shell: bash
+        env:
+          GHCRTS: --copying-gc
         run: |
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
             cargo +stable test --manifest-path "languages/koka/Cargo.toml" --test "${{ matrix.target }}"

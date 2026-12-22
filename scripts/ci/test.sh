@@ -264,3 +264,46 @@ LC_ALL=C sort "$tmp/e2e-selected" > "$tmp/e2e-sorted"
 assert_eq "haskell-e2e shards: each test is in exactly one shard" "$(cat "$tmp/e2e-all")" "$(cat "$tmp/e2e-sorted")"
 slowest=$(printf 'e2e::a\nadr0182::adr0182_i1_i2_i3_native_run_stack\nadr0139::adr0139_i2_text_utf8_boundaries_and_operations\n' | sh "$shard_script" 0 2)
 assert_eq "haskell-e2e shards: the slowest test does not share a shard with the next" "adr0182::adr0182_i1_i2_i3_native_run_stack" "$slowest"
+
+# haskell-e2e lanes: every test runs once, and a failure or a crash in any lane fails the job.
+mkdir -p "$tmp/e2e-exe"
+cat > "$tmp/e2e-exe/fake" <<'EOF'
+#!/usr/bin/env bash
+shift
+for t in "$@"; do
+  printf 'test %s ... ' "$t"
+  case " ${E2E_FAIL:-} " in *" $t "*) printf 'FAILED\n'; exit 101 ;; esac
+  case " ${E2E_CRASH:-} " in *" $t "*) kill -ABRT $$ ;; esac
+  printf 'ok\n'
+done
+EOF
+chmod +x "$tmp/e2e-exe/fake"
+for t in adr0124 adr0182 adr0182_lib adr0139 e2e; do
+  printf '%s\t%s\n' "$t" "$tmp/e2e-exe/fake"
+done > "$tmp/e2e-exe/list"
+lane_tests='adr0182::adr0182_a
+adr0182_lib::adr0182_b
+adr0139::adr0139_a
+adr0139::adr0139_b
+e2e::a
+e2e::b'
+run_lanes() {
+  printf '%s\n' "$lane_tests" | bash "$repo_root/languages/haskell/e2e-run.sh" "$tmp/e2e-exe/list" > "$tmp/e2e-out" 2>&1
+}
+code=0; run_lanes || code=$?
+assert_eq "haskell-e2e lanes: exit 0 when all tests pass" 0 "$code"
+assert_eq "haskell-e2e lanes: each test runs once" "a adr0139_a adr0139_b adr0182_a adr0182_b b" \
+  "$(sed -n 's/^\[[a-z0-9]*\] test \(.*\) \.\.\. ok$/\1/p' "$tmp/e2e-out" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "haskell-e2e lanes: adr0182 runs alone" "adr0182_a adr0182_b" \
+  "$(sed -n 's/^\[alone\] test \(.*\) \.\.\. ok$/\1/p' "$tmp/e2e-out" | tr '\n' ' ' | sed 's/ $//')"
+for t in adr0182_a adr0139_a adr0139_b a b; do
+  code=0; E2E_FAIL="$t" run_lanes || code=$?
+  assert_eq "haskell-e2e lanes: exit 1 when $t fails" 1 "$code"
+  assert_eq "haskell-e2e lanes: the log names the failed $t" 1 "$(grep -c "\] test $t \.\.\. FAILED" "$tmp/e2e-out")"
+  code=0; E2E_CRASH="$t" run_lanes || code=$?
+  assert_eq "haskell-e2e lanes: exit 1 when $t crashes" 1 "$code"
+  assert_eq "haskell-e2e lanes: the log names the crashed $t" 1 "$(grep -c "\] test $t \.\.\. " "$tmp/e2e-out")"
+done
+lane_tests='adr0999::a'
+code=0; run_lanes || code=$?
+assert_eq "haskell-e2e lanes: exit 1 without an executable" 1 "$code"
