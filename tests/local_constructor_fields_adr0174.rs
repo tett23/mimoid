@@ -1281,10 +1281,14 @@ fn continuation_forms() -> FrontendCoreModule {
 
 #[test]
 fn adr0174_i7_deep_continuations_keep_tail_calls() {
-    let module = continuation_forms();
+    let mut module = continuation_forms();
+    let big_box = add(exact_2_100(), exact_from_small(var("n")));
+    module
+        .funcs
+        .push(func("big_box", true, &[("n", Scalar)], SmallInt, big_box));
     let depth: i64 = 1_000_000;
     let sum = depth * (depth + 1) / 2;
-    let calls = ["sum_deep", "list_deep", "sum_deep_big"].map(|n| (n.to_owned(), depth));
+    let calls = ["sum_deep", "list_deep", "sum_deep_big", "big_box"].map(|n| (n.to_owned(), depth));
     for optimize in [false, true] {
         let native = observe_native(&module, optimize, &calls, 0, "adr0174_i7");
         let wasm = observe_wasm(&module, optimize, &calls, 0, "adr0174_i7");
@@ -1308,8 +1312,11 @@ fn adr0174_i7_deep_continuations_keep_tail_calls() {
                 "{what}"
             );
             assert_eq!(seen[2].value, sum, "{what}");
-            // One 32-byte cell per tail call of a closure; 64 bytes before root ADR 0174.
-            assert!(seen[2].heap <= 32 * (depth + 1), "{what}");
+            // One integer per tail call of a closure; two before root ADR 0174. `big_box` leaves
+            // one integer, whose size depends on the allocator and on root ADR 0185.
+            let one = seen[3].heap;
+            assert!((32..=64).contains(&one), "{what}");
+            assert!(seen[2].heap <= one * (depth + 1), "{what}");
         }
     }
 }
@@ -1361,9 +1368,13 @@ int main(void) {
   for (int i = 0; i < 4; i++) {
     int64_t b = inc2((int64_t)(((uint64_t)INT64_MAX >> 1) * 2 + 1)); /* 2^62 + 1 */
     int64_t before = __mimoid_heap_in_use();
+    int64_t passed = inc2(b); /* as large as the value `inc3` passes on */
+    int64_t box = __mimoid_heap_in_use() - before;
+    __mimoid_drop(passed);
     for (int k = 0; k < 1000; k++) __mimoid_drop(fs[i](b));
-    printf("%d rc=%u heap=%lld\n", i, *(uint32_t *)b,
-           (long long)(__mimoid_heap_in_use() - before));
+    int64_t left = __mimoid_heap_in_use() - before;
+    printf("%d rc=%u boxes=%lld rest=%lld\n", i, *(uint32_t *)b, (long long)(left / box),
+           (long long)(left % box));
     __mimoid_drop(b);
   }
   return 0;
@@ -1373,9 +1384,11 @@ int main(void) {
         let Some(out) = run_with_c(&module, optimize, c_src, "adr0174_i8") else {
             return;
         };
-        // `inc3` leaves the value it passes on (exception of I6): 24 bytes per call, as before.
+        // `inc3` leaves the value it passes on (exception of I6): one per call, as before.
         assert_eq!(
-            out, "0 rc=1 heap=0\n1 rc=1 heap=0\n2 rc=1 heap=24000\n3 rc=1 heap=0\n",
+            out,
+            "0 rc=1 boxes=0 rest=0\n1 rc=1 boxes=0 rest=0\n\
+             2 rc=1 boxes=1000 rest=0\n3 rc=1 boxes=0 rest=0\n",
             "optimize={optimize}"
         );
     }
