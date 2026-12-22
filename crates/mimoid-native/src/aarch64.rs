@@ -11,17 +11,17 @@ use super::{
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
     allocate_linear_scan_excluding, collect_host_indices, host_opaque_type_id,
-    pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops, program_has_exceptions,
-    program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
+    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, CAF_CELL_BYTES, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock,
-    SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY,
-    TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
-    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
-    VReg, caf_entry_name,
+    BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
+    SimdReduceKind, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
+    TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
+    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -783,9 +783,19 @@ pub fn emit_aarch64_program_with_options(
         &user_sym,
     )?;
 
+    if emit_entry && !rodata.runtime_fail_msgs.is_empty() {
+        symbols.push(NativeSymbol {
+            name: "__mimoid_runtime_fail".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_runtime_fail_report_arm(&mut asm, &rodata.runtime_fail_msgs, os);
+    }
+
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
         rodata: &rodata,
+        emit_exe: emit_entry,
         fn_lookup: &fn_lookup,
         host_indices: &host_indices,
         os,
@@ -4948,6 +4958,38 @@ fn emit_reset_cyclic_state_arm(asm: &mut ArmAsm, tables: &CyclicReportTables) {
     }
 }
 
+/// Emits `__mimoid_runtime_fail(err: x0)` for executables (root ADR 0163).
+///
+/// Stores `err` in `DATA_OFF_ERR`, writes the matching message to fd 2 without allocating or
+/// forcing, and exits with `MIMOID_EXIT_RUNTIME_ERROR`. Never returns.
+fn emit_runtime_fail_report_arm(
+    asm: &mut ArmAsm,
+    msgs: &[(RuntimeFailure, usize, usize)],
+    os: NativeOsKind,
+) {
+    asm.stp_fp_lr_pre();
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.str_base(0, T0, DATA_OFF_ERR);
+    let write = asm.new_label();
+    for &(kind, off, len) in msgs {
+        let next = asm.new_label();
+        asm.mov_imm64(T2, native_runtime_fail_code(kind));
+        asm.cmp_reg(0, T2);
+        asm.b_cond_label(Cond::Ne, next);
+        asm.adrp_add(1, RelocTarget::Rodata(off));
+        asm.mov_imm64(2, len as u64);
+        asm.b_label(write);
+        asm.bind(next);
+    }
+    asm.brk();
+    asm.bind(write);
+    asm.mov_imm64(0, 2);
+    emit_os_write(asm, os);
+    asm.mov_imm64(0, MIMOID_EXIT_RUNTIME_ERROR as u64);
+    emit_os_exit(asm, os);
+    asm.brk();
+}
+
 fn emit_os_write(asm: &mut ArmAsm, os: NativeOsKind) {
     match os {
         NativeOsKind::Darwin => asm.bl_sym("_write"),
@@ -5492,6 +5534,8 @@ fn emit_standalone_host_dispatch(
 
 struct ArmEmitEnv<'a, F> {
     rodata: &'a RodataPool,
+    /// Standalone executable: runtime failures report and exit (root ADR 0163).
+    emit_exe: bool,
     fn_lookup: &'a NativeFuncLookup<'a>,
     host_indices: &'a BTreeMap<(Option<String>, String), usize>,
     os: NativeOsKind,
@@ -7154,10 +7198,10 @@ where
                 store_loc(asm, dl, rd, slot_off);
             }
             _ => {
-                let dl = loc_of(*dst);
-                let rd = dst_loc_reg(dl, T0);
-                asm.mov_imm64(rd, 0);
-                store_loc(asm, dl, rd, slot_off);
+                return Err(LowerError::new(format!(
+                    "backend has no lowering for builtin '{name}' with {} argument(s)",
+                    args.len()
+                )));
             }
         },
         SsaInst::HostCall {
@@ -8001,6 +8045,23 @@ where
                 asm.brk();
             }
         }
+        SsaTerm::RuntimeFail { code } => {
+            let err = native_runtime_fail_code(*code);
+            if env.emit_exe {
+                asm.mov_imm64(0, err);
+                asm.bl_sym("__mimoid_runtime_fail");
+                asm.brk();
+            } else {
+                asm.adrp_add(T0, RelocTarget::Data(0));
+                asm.mov_imm64(T1, err);
+                asm.str_base(T1, T0, DATA_OFF_ERR);
+                if let Some(bail) = bail_label {
+                    asm.b_label(bail);
+                } else {
+                    asm.brk();
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -8153,5 +8214,48 @@ mod tests {
         };
         let _ = CoreProgram::new();
         assert!(emit_aarch64_program(&p, NativeOsKind::LinuxGnu, true).is_ok());
+    }
+
+    #[test]
+    fn adr0163_i2_backend_default_arm_errors() {
+        let p = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
+            funcs: vec![SsaFunc {
+                name: "main".to_owned(),
+                is_pub: true,
+                params: vec![],
+                borrowed_params: Default::default(),
+                unique_params: Default::default(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::Builtin {
+                        dst: 0,
+                        name: "nope".to_owned(),
+                        args: vec![],
+                    }],
+                    term: SsaTerm::Return { val: 0 },
+                }],
+                num_vregs: 1,
+                vreg_types: vec![mimoid_ir::builtins::ValType::Unknown],
+                ret_type: mimoid_ir::builtins::ValType::Unknown,
+                purity: mimoid_ir::mcore::Purity::TotalPure,
+            }],
+            ctors: Default::default(),
+            host_effects: vec![],
+            reachable_ctors: None,
+        };
+        for os in [NativeOsKind::Darwin, NativeOsKind::LinuxGnu] {
+            let err = emit_aarch64_program(&p, os, true).expect_err("unknown builtin must fail");
+            assert!(
+                err.message
+                    .contains("backend has no lowering for builtin 'nope' with 0 argument(s)"),
+                "{err:?}"
+            );
+        }
     }
 }

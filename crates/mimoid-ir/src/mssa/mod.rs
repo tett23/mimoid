@@ -26,8 +26,8 @@ pub use hlir::{
 };
 pub use llir::{
     ConcurrencyMode, LlirBlock, LlirFunc, LlirInst, LlirProgram, OwnershipSummary, ReuseSiteInfo,
-    SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock, SsaFunc, SsaInst, SsaProgram,
-    SsaTerm, max_block_arg_count, simd_block_lane_cost,
+    RuntimeFailure, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock, SsaFunc, SsaInst,
+    SsaProgram, SsaTerm, max_block_arg_count, simd_block_lane_cost,
 };
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;

@@ -61,6 +61,8 @@ When optimization is enabled and fuel metering is disabled, the Wasm backend emi
 
 A thunk that forces itself is reported with the origin the frontend passes in `FrontendCoreModule.origins`: native and `wasm32-wasip1` executables write that message to standard error and exit with status `70`, and libraries expose `__mimoid_last_error_origin`. Top-level zero-argument functions listed in `FrontendCoreModule.cafs` are evaluated at most once per run in global thunk cells, including across instances that share one memory in multithreaded Wasm output. See [ADR 0161](docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md), [ADR 0162](docs/adr/0162-caf-global-thunk-cells.md), and [ADR 0168](docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md).
 
+A `BuiltinCall` whose name and argument count are not among the pairs the code generators implement (`BACKEND_BUILTINS`) fails the build with `CompileErrorKind::Lowering` and the message `unknown builtin '<name>' with <n> argument(s)`, instead of becoming the constant `0`. The builtins `__match_fail` and `__assume_fail` stop the program: native and `wasm32-wasip1` executables write `mimoid: runtime error 7: match failure` (or `mimoid: runtime error 8: assumption failed`) to standard error and exit with status `70`. See [ADR 0163](docs/adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.

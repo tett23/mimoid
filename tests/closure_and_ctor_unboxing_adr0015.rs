@@ -1,6 +1,6 @@
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
-    FrontendAlt, FrontendBuiltin, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
+    FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
     MCORE_IR_SCHEMA_VERSION,
 };
 use mimoid::mcore::{PrimOp, Purity};
@@ -715,11 +715,7 @@ fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
             field_names: vec!["fn_val".to_owned(), "num".to_owned()],
             field_types: vec![ValType::HeapPtr, ValType::Scalar],
         }],
-        builtins: vec![FrontendBuiltin {
-            name: "Custom.trace".to_owned(),
-            arity: 1,
-            kind: mimoid::builtins::BuiltinKind::Stub,
-        }],
+        builtins: Vec::new(),
         host_effects: Vec::new(),
         funcs: vec![
             fn_simple(
@@ -807,10 +803,7 @@ fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
                         purity: Some(Purity::PartialPure),
                         body: Box::new(FrontendExpr::Let {
                             name: "keep_effect".to_owned(),
-                            value: Box::new(FrontendExpr::BuiltinCall {
-                                name: "Custom.trace".to_owned(),
-                                args: vec![FrontendExpr::StrLit("kept".to_owned())],
-                            }),
+                            value: Box::new(prim(PrimOp::RefNew, vec![int(0)])),
                             purity: Some(Purity::MutOrHostEffect),
                             body: Box::new(prim(PrimOp::Add, vec![var("x"), int(40)])),
                         }),
@@ -853,9 +846,9 @@ fn adr0015_i3_escaping_closure_and_impure_let_preserved() {
         "TotalPure unused Let binding must be eliminated by DCE:\n{}",
         out.mcore_ir
     );
-    // PartialPure Div and MutOrHostEffect BuiltinCall unused Let bindings must NOT be eliminated.
+    // PartialPure Div and MutOrHostEffect RefNew unused Let bindings must NOT be eliminated.
     assert!(
-        out.mcore_ir.contains("op: Div") && out.mcore_ir.contains("Custom.trace"),
+        out.mcore_ir.contains("op: Div") && out.mcore_ir.contains("op: RefNew"),
         "PartialPure and MutOrHostEffect unused Let bindings must be preserved:\n{}",
         out.mcore_ir
     );

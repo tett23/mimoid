@@ -62,6 +62,8 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 
 自分を強制したサンクは、フロントエンドが `FrontendCoreModule.origins` で渡した出自とともに報告する。ネイティブと `wasm32-wasip1` の実行形式はその文面を標準エラー出力に書いて終了コード `70` で終わり、ライブラリは `__mimoid_last_error_origin` を公開する。`FrontendCoreModule.cafs` に挙げたトップレベルの 0 引数関数は、大域のサンクセルで実行ごとに高々一度だけ評価する。マルチスレッドの Wasm の出力で一つのメモリを共有するインスタンスどうしでも同じである。[ADR 0161](docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0162](docs/adr/0162-caf-global-thunk-cells.md)、[ADR 0168](docs/adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md) を参照。
 
+コード生成が実装する名前と引数の数の組（`BACKEND_BUILTINS`）に無い `BuiltinCall` は、定数 `0` にならず、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` でビルドが失敗する。組み込み `__match_fail` と `__assume_fail` は実行を止め、ネイティブと `wasm32-wasip1` の実行形式は `mimoid: runtime error 7: match failure`（`__assume_fail` では `mimoid: runtime error 8: assumption failed`）を標準エラー出力に書いて終了コード `70` で終わる。[ADR 0163](docs/adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md) を参照。
+
 ## 開発
 
 クローン後、Git のフックを有効化する。

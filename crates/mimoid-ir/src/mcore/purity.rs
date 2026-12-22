@@ -137,6 +137,9 @@ pub(super) fn infer_expr_purity_with_funcs(
         } => infer_expr_purity_with_funcs(cond, ctx)
             .max(infer_expr_purity_with_funcs(then_br, ctx))
             .max(infer_expr_purity_with_funcs(else_br, ctx)),
+        // A zero-argument builtin is `__match_fail` or `__assume_fail` (the only such pairs in
+        // `BACKEND_BUILTINS`); like division it may stop the program (root ADR 0163).
+        CoreExpr::BuiltinCall { args, .. } if args.is_empty() => Purity::PartialPure,
         CoreExpr::MakeCon { fields, .. } | CoreExpr::BuiltinCall { args: fields, .. } => {
             fields.iter().fold(Purity::TotalPure, |acc, f| {
                 acc.max(infer_expr_purity_with_funcs(f, ctx))
