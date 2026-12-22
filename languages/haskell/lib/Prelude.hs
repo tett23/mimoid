@@ -256,22 +256,25 @@ iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
 -- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
--- The integer is taken modulo 2^64; an infinity and a NaN give 0.
 round :: (Real a, Integral b) => a -> b
-round x = fromInteger (prim'intToInteger (prim'roundBits (toRational x)))
+round x = fromInteger (roundToInteger (toRational x))
 
-prim'roundBits :: Double -> Int
-prim'roundBits x
-  | x > (-9.223372036854775808e18) && x < 9.223372036854775808e18 = prim'roundDouble x
-  | x - x /= 0.0 = 0
-  | otherwise = wholeBits x 0
+-- An infinity and a NaN give the integers that GHC gives, whose low 64 bits are 0.
+roundToInteger :: Double -> Integer
+roundToInteger !x
+  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
+      prim'intToInteger (prim'roundDouble x)
+  | x - x == 0.0 = wholeToInteger x 0
+  | x > 0.0 = 2 ^ (1024 :: Int)
+  | x < 0.0 = negate (2 ^ (1024 :: Int))
+  | otherwise = 3 * 2 ^ (1023 :: Int)
 
--- The low 64 bits of x * 2^e, where x is a whole number of at least 2^53 or e > 0.
-wholeBits :: Double -> Int -> Int
-wholeBits x e
-  | e >= 64 = 0
-  | x >= 9007199254740992.0 || x <= (-9007199254740992.0) = wholeBits (x / 2.0) (e + 1)
-  | otherwise = prim'shiftLInt (prim'truncDouble x) e
+-- x * 2^e, where x is a whole number of at least 2^61. Halving it down to 2^61 is exact.
+wholeToInteger :: Double -> Int -> Integer
+wholeToInteger !x !e
+  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
+      prim'intToInteger (prim'truncDouble x) * 2 ^ e
+  | otherwise = wholeToInteger (x / 2.0) (e + 1)
 
 prim'roundDouble :: Double -> Int
 prim'roundDouble x =
@@ -845,6 +848,10 @@ instance Read Word where
 prim'wordBitsToDouble :: Int -> Double
 prim'wordBitsToDouble n =
   if n >= 0 then prim'intToDouble n else 2.0 * prim'intToDouble (prim'halfWordBits n)
+
+prim'wordBitsToFloat :: Int -> Float
+prim'wordBitsToFloat n =
+  if n >= 0 then prim'intToFloat n else 2.0 * prim'intToFloat (prim'halfWordBits n)
 
 prim'halfWordBits :: Int -> Int
 prim'halfWordBits n = prim'orInt (prim'lshrWord n 1) (prim'andInt n 1)
@@ -1542,6 +1549,7 @@ mapM_ f (x:xs) = f x >> mapM_ f xs
 sequence_ :: Monad m => [m a] -> m ()
 sequence_ ms = mapM_ id ms
 
+-- Where both types are builtin number types, the lowering converts directly (ADR 0175).
 fromIntegral :: (Integral a, Num b) => a -> b
 fromIntegral x = fromInteger (toInteger x)
 
@@ -1662,10 +1670,30 @@ asTypeOf :: a -> a -> a
 asTypeOf x _ = x
 
 (^) :: (Num a, Integral b) => a -> b -> a
-x ^ n = if n == 0 then 1 else x * (x ^ (n - 1))
+x ^ n
+  | n < 0 = error "Negative exponent"
+  | n == 0 = 1
+  | otherwise = power x n
+
+-- x to the power n > 0 by squaring. The order of the multiplications is that of GHC, which
+-- decides how a Double is rounded.
+power :: (Num a, Integral b) => a -> b -> a
+power x n
+  | even n = power (x * x) (n `quot` 2)
+  | n == 1 = x
+  | otherwise = powerTimes (x * x) (n `quot` 2) x
+
+powerTimes :: (Num a, Integral b) => a -> b -> a -> a
+powerTimes x n acc
+  | even n = powerTimes (x * x) (n `quot` 2) acc
+  | n == 1 = x * acc
+  | otherwise = powerTimes (x * x) (n `quot` 2) (x * acc)
 
 gcd :: Integral a => a -> a -> a
 gcd a b = if b == 0 then abs a else gcd b (a `rem` b)
+
+lcm :: Integral a => a -> a -> a
+lcm a b = if a == 0 || b == 0 then 0 else abs ((a `quot` gcd a b) * b)
 
 subtract :: Num a => a -> a -> a
 subtract x y = y - x

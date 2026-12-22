@@ -407,10 +407,13 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `Integer` は、`Int` と別の型 `Prelude.Integer` で、値は正確な整数である（[ADR 0175](adr/0175-make-haskell-integer-exact.md)）。
 中間表現の正確な整数で表し、63 ビットに入る値は即値、ほかの値はヒープの値になる。
 両方が即値の加減乗、除算、比較は 64 ビットの命令で計算し、ほかは正確に計算する。
-絶対値が `2^4096` 以上になる計算の値を使うと、GHC と違い、`numeric overflow` の失敗で止まる。
+絶対値が `2^4096` 以上になる計算の値を使うと、GHC と違い、`numeric overflow` の失敗 `6` で止まる。
+この失敗は例外ではないので、`catch` では捕まえられない。
+`mimoid-hs` が作るネイティブの実行形式は、ライブラリと C の `main` をリンクしたものなので、文面を書かず、停止命令で止まる。
 `Int` と固定幅の型の `fromInteger` は、型の幅で折り返す。
 `Integer` の `Enum` のメソッドは `Integer` で計算し、`[a ..]` は終わらない。
 `Integer` の `Bits` のメソッドは、上の桁に符号が限りなく続く 2 の補数の桁ごとに計算する。`FiniteBits` のインスタンスは無い。
+負の位置の `testBit` は、GHC と同じく、値が負なら `True`、ほかは `False` を返す。[ADR 0175](adr/0175-make-haskell-integer-exact.md) の表は、値によらず `False` と書く。
 `Numeric.Natural` の `Natural` は、`Integer` の `newtype` である。
 
 型の決まらない数は、Haskell 2010 と同じく、`Integer`、`Double` の順に選んで決める。
@@ -424,10 +427,14 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | `Double`、`Float` | 書かれた値を一度だけ丸めた値 |
 | 決まらない型、`Natural`、利用者が定義した型 | `Integer` のリテラルを `fromInteger` に渡した値 |
 
-`fromIntegral` は、`Word` と `Word64` の `2^63` 以上の値も、`Double` と `Float` の最も近い値に一度だけ丸める。
-`round` は、丸めた整数の下位の 64 ビットを結果の型の幅で折り返し、無限大と NaN を `0` にする。
+`fromIntegral` の結果は、`fromInteger (toInteger x)` と等しい。
+変換元が `Int` か 9 個の固定幅の型、変換先が `Int`、9 個の固定幅の型、`Double`、`Float` だと分かる式は、`Integer` を作らずに直接変換する。
+`round` は、丸めた整数を `Integer` で作り、`fromInteger` で結果の型にする。
+無限大は符号に合わせて `2^1024` か `-2^1024`、NaN は `3 * 2^1023` に丸める。
+この三つの値の下位の 64 ビットは `0` なので、`Int` と固定幅の型では `0` になる。
 
-`round` の結果の型が `Integer` でも、値は 64 ビットで折り返す。
+`x ^ n` は、GHC と同じ順で 2 乗を繰り返して計算するので、`Double` の丸めも GHC と同じになる。
+`n` が負なら、`Negative exponent` の例外を投げる。
 
 `0` での除算の例外は GHC では `ArithException` だが、ここでは `ErrorCall` なので、`ErrorCall` だけを捕まえる `try` も捕まえる。
 型の幅に入らないリテラルには警告を出さない。

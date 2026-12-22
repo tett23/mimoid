@@ -1567,8 +1567,8 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesCopy" => 5,
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "negInt"
         | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
-        | "doubleToFloat" | "floatToDouble" | "ord" | "chr" | "ioPure" | "putStr" | "error"
-        | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
+        | "doubleToFloat" | "floatToDouble" | "intToInt" | "ord" | "chr" | "ioPure" | "putStr"
+        | "error" | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
         | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
@@ -2556,7 +2556,7 @@ impl Lw<'_> {
         }
         Ok(match name {
             // The result has the same representation as the argument.
-            "ord" | "chr" | "floatToDouble" => force(next()),
+            "ord" | "chr" | "floatToDouble" | "intToInt" => force(next()),
             "error" => {
                 let mut binds = Vec::new();
                 let m = self.delay(next(), &mut binds);
@@ -2879,12 +2879,22 @@ impl Lw<'_> {
                     && o.name == "unsafeCoerce"
                     && matches!(args.first(), Some(E::BigIntLit { .. }))
                 {
-                    // A mutable cell keeps the optimizer from seeing an exact literal where a
-                    // value of another type is expected.
+                    // A literal without a type of its own is an `Integer`, so `unsafeCoerce 0` gives
+                    // an exact literal to a use that may expect the raw bits of an `Int`. The
+                    // optimizer puts the literal into the raw operation, and the backend rejects
+                    // it with a panic ("SmallInt BinOp Add received raw arg"). A value that is
+                    // read from a mutable cell is not moved there.
                     let mut args = args;
                     let cell = prim(PrimOp::RefNew, vec![args.remove(0)]);
                     let coerced = prim(PrimOp::RefGet, vec![cell]);
                     return Ok(self.call_value(coerced, args));
+                }
+                if o.module == "Prelude"
+                    && o.name == "fromIntegral"
+                    && let [from, to] = &o.dicts[..]
+                    && let Some(r) = self.convert_number(from, to, &args)?
+                {
+                    return Ok(r);
                 }
                 let dicts: Vec<E> = if o.dicts.is_empty() && o.module == self.module {
                     // A recursive call of an overloaded binding without a signature
@@ -2910,6 +2920,57 @@ impl Lw<'_> {
                 self.method_with_dicts(class, &o.name, d, &o.dicts[1..], args)
             }
             Resolved::Global(ValKind::Prim) => self.prim_apply(&o.name, args),
+        }
+    }
+
+    /// `fromIntegral` from a type with the `Integral` dictionary `from` to one with the `Num`
+    /// dictionary `to`, when both types are known. An `Int` or a fixed-width integer becomes
+    /// another number of 64 bits without an `Integer` between them (ADR 0175).
+    fn convert_number(&mut self, from: &Dict, to: &Dict, args: &[E]) -> R<Option<E>> {
+        let (Some(source), Some(target)) = (self.dict_type(from), self.dict_type(to)) else {
+            return Ok(None);
+        };
+        let raw = |name: &str| match name {
+            "Prelude.Int" => Some(FixedInt::INT),
+            _ => FixedInt::from_type_name(name),
+        };
+        if let Some(source) = raw(source) {
+            let unsigned = source.is_unsigned_64();
+            let function = match target {
+                "Prelude.Double" if unsigned => Some("prim'wordBitsToDouble"),
+                "Prelude.Float" if unsigned => Some("prim'wordBitsToFloat"),
+                "Prelude.Float" => Some("prim'intToFloat"),
+                _ => None,
+            };
+            if let Some(f) = function {
+                return self.prelude_call(f, Vec::new(), args.to_vec()).map(Some);
+            }
+            let builtin = match target {
+                "Prelude.Int" => Some("prim'intToInt".to_owned()),
+                "Prelude.Double" => Some("prim'intToDouble".to_owned()),
+                _ => raw(target).map(|_| {
+                    let short = target.rsplit('.').next().unwrap_or(target);
+                    format!("prim'narrow{short}")
+                }),
+            };
+            if let Some(b) = builtin {
+                return self.prim_apply(&b, args.to_vec()).map(Some);
+            }
+        }
+        let Some((x, rest)) = args.split_first() else {
+            return Ok(None);
+        };
+        let exact =
+            self.method_with_dicts("Prelude.Integral", "toInteger", from, &[], vec![x.clone()])?;
+        let r = self.method_with_dicts("Prelude.Num", "fromInteger", to, &[], vec![exact])?;
+        Ok(Some(self.call_value(r, rest.to_vec())))
+    }
+
+    /// The type constructor at the head of the instance that `d` names.
+    fn dict_type(&self, d: &Dict) -> Option<&str> {
+        match d {
+            Dict::Inst { inst, .. } => self.prog.instances[*inst].head.head_con(),
+            _ => None,
         }
     }
 
