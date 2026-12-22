@@ -1,12 +1,67 @@
 //! ADR 0169: `Float` is a binary32 type of its own. The expected output is that of GHC 9.14.1.
 
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid::{CompileOptions, TargetTriple, compile_frontend_core, link_frontend_modules};
 use mimoid_hs::program::{HaskellCompileOptions, compile_program, compile_program_with_options};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+use std::fs;
+use std::process::Command;
+
+/// Runs a `wasm32-wasip1` module, which prints through `golem_host.rt_putstr`.
+const RUN_WASIP1: &str = r#"
+import fs from 'node:fs';
+const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const imports = {};
+for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+  (imports[from] ??= {})[name] = () => { throw new Error(`${from}.${name}`); };
+}
+let memory;
+imports.golem_host.rt_putstr = (ptr) => {
+  const at = Number(ptr & 0xffffffffn);
+  if (at) {
+    const len = new DataView(memory.buffer).getUint32(at + 8, true);
+    process.stdout.write(new Uint8Array(memory.buffer, at + 16, len).slice());
+  }
+  return 0n;
+};
+const { exports } = new WebAssembly.Instance(module, imports);
+memory = exports.memory;
+exports.mimoid_entry();
+"#;
+
+fn wasip1_output(mods: &[FrontendCoreModule]) -> String {
+    let linked = link_frontend_modules(mods).expect("link");
+    let options = CompileOptions {
+        optimize: true,
+        target: TargetTriple::Wasm32Wasip1,
+        ..CompileOptions::default()
+    };
+    let out = compile_frontend_core(&linked, &options).expect("compile to wasm32-wasip1");
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("test").replace("::", "_");
+    let dir = std::env::temp_dir().join(format!("mimoid_{name}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    fs::write(dir.join("main.wasm"), &out.artifact).expect("write wasm");
+    fs::write(dir.join("run.mjs"), RUN_WASIP1).expect("write run.mjs");
+    let run = Command::new("node")
+        .arg(dir.join("run.mjs"))
+        .arg(dir.join("main.wasm"))
+        .output()
+        .expect("run node");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "wasm32-wasip1: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout).expect("utf8")
+}
 
 fn assert_output(src: &str, expected: &str) {
     let mods = compile_program(&[SourceText::utf8("Main.hs", src)]).expect("compile");
     assert_e2e_wasm_and_native(&mods, expected);
+    assert_eq!(wasip1_output(&mods), expected, "wasm32-wasip1");
 }
 
 #[test]
