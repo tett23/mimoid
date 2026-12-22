@@ -68,7 +68,7 @@ pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_ms
 
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
-fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
+pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
     let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes);
     assert!(
         wasm_res.status.success(),
