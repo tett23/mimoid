@@ -1,0 +1,144 @@
+# For the proto/auto-simd branch only. Do not merge this file into main.
+#
+# Compares the auto-vectorized loops with d1692b9 on an x86_64 machine, because Rosetta does not
+# show the speed of AVX2, and runs the correctness tests as native code. The Windows job
+# checks that vector loops keep the callee-saved registers of the Windows x64 convention. The
+# test-time job times the new tests with the settings of ci.yml.
+name: Proto SIMD bench
+
+on:
+  push:
+    branches:
+      - proto/auto-simd
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  MIMOID_SIMD_REQUIRE_WASM: "1"
+
+jobs:
+  speed:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: short
+            sizes: "1 2 3 5 7"
+          - group: long
+            sizes: "16 64 1000 100000"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d1692b9f1cffdc0eca5dbcdf45ac9b4e77c73604
+          path: base
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Show the CPU and require AVX2
+        run: |
+          lscpu | tee "$RUNNER_TEMP/cpu.txt"
+          grep -qw avx2 /proc/cpuinfo
+      - name: Compare
+        timeout-minutes: 20
+        env:
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          status=0
+          sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > "$RUNNER_TEMP/table.md" || status=$?
+          cat "$RUNNER_TEMP/table.md"
+          {
+            echo "## Vectorized loops against d1692b9 (least CPU time, ns per call)"
+            echo
+            grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
+            echo
+            cat "$RUNNER_TEMP/table.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Keep the measurements
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simd-bench-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/simd/results.txt
+            ${{ runner.temp }}/table.md
+            ${{ runner.temp }}/cpu.txt
+          if-no-files-found: warn
+
+  correctness:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Require AVX2
+        if: ${{ runner.os == 'Linux' }}
+        run: grep -qw avx2 /proc/cpuinfo
+      - name: Compare generated loops with their scalar builds
+        env:
+          MIMOID_SIMD_BATCHES: "30"
+        run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compare generated loops and check the callee-saved vector registers
+        env:
+          MIMOID_SIMD_BATCHES: "10"
+        run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
+
+  test-time:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build the tests as ci.yml does
+        run: cargo +stable test --workspace --locked --all-targets --no-run
+      - name: Time the new tests
+        shell: bash
+        run: |
+          for batches in 1 3; do
+            echo "batches: $batches"
+            time MIMOID_SIMD_BATCHES=$batches cargo +stable test --locked --test auto_simd_correctness -- --nocapture
+          done
+      - name: Time the whole workspace
+        shell: bash
+        run: time cargo +stable test --workspace --locked --all-targets

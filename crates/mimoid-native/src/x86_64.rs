@@ -1,5 +1,5 @@
 use super::{
-    CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
+    CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_AVX2, DATA_OFF_DEPTH, DATA_OFF_ERR,
     DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
     DATA_OFF_FORCE_CONT_LEN, DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT,
     DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
@@ -10,9 +10,10 @@ use super::{
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
-    allocate_linear_scan, collect_host_indices, exact_overflow_continues, host_opaque_type_id,
-    native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
-    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    allocate_linear_scan_excluding, collect_host_indices, exact_overflow_continues,
+    host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies,
+    program_has_exact_ops, program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims,
+    simd_reg, small_int_imm_native,
 };
 use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
@@ -29,10 +30,12 @@ use mimoid_ir::mssa::{
     THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name,
     const_int_regs,
 };
-use mimoid_ir::mssa::{SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock};
+use mimoid_ir::mssa::{
+    SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock, plan_simd_moves, simd_reg_count,
+};
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const RAX: u8 = 0;
 const RCX: u8 = 1;
@@ -84,6 +87,25 @@ enum Cc {
     Ge = 0x0D,
     Le = 0x0E,
     G = 0x0F,
+}
+
+impl Cc {
+    const fn inverted(self) -> Self {
+        match self {
+            Self::B => Self::Ae,
+            Self::Ae => Self::B,
+            Self::E => Self::Ne,
+            Self::Ne => Self::E,
+            Self::Be => Self::A,
+            Self::A => Self::Be,
+            Self::P => Self::Np,
+            Self::Np => Self::P,
+            Self::L => Self::Ge,
+            Self::Ge => Self::L,
+            Self::Le => Self::G,
+            Self::G => Self::Le,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -331,6 +353,10 @@ impl X64Asm {
         self.code.extend_from_slice(&[0x0F, 0xA2]);
     }
 
+    fn xgetbv(&mut self) {
+        self.code.extend_from_slice(&[0x0F, 0x01, 0xD0]);
+    }
+
     fn push_r(&mut self, r: u8) {
         if r >= 8 {
             self.code.push(0x41);
@@ -358,98 +384,122 @@ impl X64Asm {
         self.code.extend_from_slice(&[0xC5, 0xF8, 0x77]);
     }
 
-    fn vex2_256_66_0f(&mut self, op: u8, yd: u8, yn: u8, ym: u8) {
-        let b1 = 0x80 | ((!yn & 0xF) << 3) | 0x05;
+    /// The VEX prefix, in its short form when that can express the instruction. `map` is 1 for 0F,
+    /// 2 for 0F38, and 3 for 0F3A; `wide` holds the W and L bits as `W << 7 | L << 2`.
+    fn vex(&mut self, map: u8, wide: u8, pp: u8, [reg, vn, index, base]: [u8; 4]) {
+        let last = wide | ((!vn & 0xF) << 3) | pp;
+        let r = u8::from(reg < 8) << 7;
+        if map == 1 && wide & 0x80 == 0 && index < 8 && base < 8 {
+            self.code.extend_from_slice(&[0xC5, r | last]);
+        } else {
+            let xb = (u8::from(index < 8) << 6) | (u8::from(base < 8) << 5);
+            self.code.extend_from_slice(&[0xC4, r | xb | map, last]);
+        }
+    }
+
+    fn vex_rr(&mut self, map: u8, wide: u8, op: u8, reg: u8, vn: u8, rm: u8) {
+        self.vex(map, wide, 1, [reg, vn, 0, rm]);
         self.code
-            .extend_from_slice(&[0xC5, b1, op, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+            .extend_from_slice(&[op, 0xC0 | ((reg & 7) << 3) | (rm & 7)]);
     }
 
-    fn vmovdqu_ymm_load(&mut self, yd: u8, base: u8, disp32: i32) {
-        let b1 = 0xC0 | (if base < 8 { 0x20 } else { 0 }) | 0x01;
-        self.code.extend_from_slice(&[0xC4, b1, 0x7E, 0x6F]);
-        let modrm = 0x80 | ((yd & 7) << 3) | (base & 7);
-        self.code.push(modrm);
-        if (base & 7) == 4 {
-            self.code.push(0x24);
-        }
-        self.code.extend_from_slice(&disp32.to_le_bytes());
+    fn vmovq_xmm_r(&mut self, xmm: u8, r: u8) {
+        self.vex_rr(1, 0x80, 0x6E, xmm, 0, r);
     }
 
-    fn vmovdqu_ymm_store(&mut self, base: u8, disp32: i32, ys: u8) {
-        let b1 = 0xC0 | (if base < 8 { 0x20 } else { 0 }) | 0x01;
-        self.code.extend_from_slice(&[0xC4, b1, 0x7E, 0x7F]);
-        let modrm = 0x80 | ((ys & 7) << 3) | (base & 7);
-        self.code.push(modrm);
-        if (base & 7) == 4 {
-            self.code.push(0x24);
-        }
-        self.code.extend_from_slice(&disp32.to_le_bytes());
+    fn vmovq_r_xmm(&mut self, r: u8, xmm: u8) {
+        self.vex_rr(1, 0x80, 0x7E, xmm, 0, r);
+    }
+
+    fn vex_256_66_0f(&mut self, op: u8, yd: u8, yn: u8, ym: u8) {
+        self.vex_rr(1, 4, op, yd, yn, ym);
+    }
+
+    /// `vmovdqu` between `xmm` and `[RBP + disp]`.
+    fn vmovdqu_xmm_frame(&mut self, op: u8, xmm: u8, disp: i32) {
+        self.vex(1, 0, 2, [xmm, 0, 0, RBP]);
+        self.code.push(op);
+        self.emit_modrm_disp32(xmm, RBP, disp);
+    }
+
+    /// `vmovdqu` between `ymm` and `[base + (index << scale) + disp]`; RSP as the index means
+    /// none.
+    fn vmovdqu_ymm_mem(&mut self, op: u8, ymm: u8, base: u8, index: u8, scale: u8, disp: i32) {
+        self.vex(1, 4, 2, [ymm, 0, index, base]);
+        self.code.extend_from_slice(&[
+            op,
+            0x84 | ((ymm & 7) << 3),
+            (scale << 6) | ((index & 7) << 3) | (base & 7),
+        ]);
+        self.code.extend_from_slice(&disp.to_le_bytes());
+    }
+
+    fn vmovdqu_ymm_load(&mut self, yd: u8, base: u8, index: u8, scale: u8, disp: i32) {
+        self.vmovdqu_ymm_mem(0x6F, yd, base, index, scale, disp);
+    }
+
+    fn vmovdqu_ymm_store(&mut self, base: u8, index: u8, scale: u8, disp: i32, ys: u8) {
+        self.vmovdqu_ymm_mem(0x7F, ys, base, index, scale, disp);
+    }
+
+    /// `yd = ym >> imm8` in 32-bit lanes, keeping the sign.
+    fn vpsrad_ymm_imm(&mut self, yd: u8, ym: u8, imm8: u8) {
+        self.vex_rr(1, 4, 0x72, 4, yd, ym);
+        self.code.push(imm8);
+    }
+
+    /// 32-bit lanes of `ym` where `imm8` has a bit set, of `yn` elsewhere.
+    fn vpblendd_ymm(&mut self, yd: u8, yn: u8, ym: u8, imm8: u8) {
+        self.vex_rr(3, 4, 0x02, yd, yn, ym);
+        self.code.push(imm8);
     }
 
     fn vpbroadcastq(&mut self, yd: u8, xs: u8) {
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x59, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+        self.vex_rr(2, 4, 0x59, yd, 0, xs);
     }
 
     fn vpbroadcastd(&mut self, yd: u8, xs: u8) {
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x58, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+        self.vex_rr(2, 4, 0x58, yd, 0, xs);
     }
 
     fn vpbroadcastb(&mut self, yd: u8, xs: u8) {
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x78, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+        self.vex_rr(2, 4, 0x78, yd, 0, xs);
     }
 
     fn vbroadcastsd(&mut self, yd: u8, xs: u8) {
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, 0x7D, 0x19, 0xC0 | ((yd & 7) << 3) | (xs & 7)]);
+        self.vex_rr(2, 4, 0x19, yd, 0, xs);
     }
 
     fn vextracti128(&mut self, xd: u8, ys: u8, imm8: u8) {
-        self.code.extend_from_slice(&[
-            0xC4,
-            0xE3,
-            0x7D,
-            0x39,
-            0xC0 | ((ys & 7) << 3) | (xd & 7),
-            imm8,
-        ]);
+        self.vex_rr(3, 4, 0x39, ys, 0, xd);
+        self.code.push(imm8);
     }
 
     fn vpsrldq_xmm(&mut self, xd: u8, xs: u8, imm8: u8) {
-        let b1 = 0x80 | ((!xd & 0xF) << 3) | 0x01;
-        self.code
-            .extend_from_slice(&[0xC5, b1, 0x73, 0xD8 | (xs & 7), imm8]);
+        self.vex_rr(1, 0, 0x73, 3, xd, xs);
+        self.code.push(imm8);
     }
 
     fn vpsllq_ymm_imm(&mut self, yd: u8, ym: u8, imm8: u8) {
-        let b1 = 0x80 | ((!yd & 0xF) << 3) | 0x05;
-        self.code
-            .extend_from_slice(&[0xC5, b1, 0x73, 0xF0 | (ym & 7), imm8]);
+        self.vex_rr(1, 4, 0x73, 6, yd, ym);
+        self.code.push(imm8);
     }
 
     fn vpsrlq_ymm_imm(&mut self, yd: u8, ym: u8, imm8: u8) {
-        let b1 = 0x80 | ((!yd & 0xF) << 3) | 0x05;
-        self.code
-            .extend_from_slice(&[0xC5, b1, 0x73, 0xD0 | (ym & 7), imm8]);
-    }
-
-    fn vpcmpgtq_ymm(&mut self, yd: u8, yn: u8, ym: u8) {
-        let b2 = ((!yn & 0xF) << 3) | 0x05;
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, b2, 0x37, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+        self.vex_rr(1, 4, 0x73, 2, yd, ym);
+        self.code.push(imm8);
     }
 
     fn vpmulld_ymm(&mut self, yd: u8, yn: u8, ym: u8) {
-        let b2 = ((!yn & 0xF) << 3) | 0x05;
-        self.code
-            .extend_from_slice(&[0xC4, 0xE2, b2, 0x40, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+        self.vex_rr(2, 4, 0x40, yd, yn, ym);
+    }
+
+    fn vmovmskpd(&mut self, r: u8, ym: u8) {
+        self.vex_rr(1, 4, 0x50, r, 0, ym);
     }
 
     fn vmovdqa_ymm(&mut self, yd: u8, ym: u8) {
-        self.code
-            .extend_from_slice(&[0xC5, 0xFD, 0x6F, 0xC0 | ((yd & 7) << 3) | (ym & 7)]);
+        self.vex_rr(1, 4, 0x6F, yd, 0, ym);
     }
 
     fn shl_ri(&mut self, dst: u8, shift: u8) {
@@ -6217,7 +6267,17 @@ where
     let outgoing_extra = max_call_stack_slots(func, env.os, env.opts.host_dispatch);
     let max_bargs = max_block_arg_count(func);
     let max_host = max_host_call_slots(func);
-    let plan = allocate_linear_scan(func, regalloc_cfg(env.os));
+    let simd_regs = super::assign_simd_locs(func, simd_reg_count(SimdWidth::W256), |r| {
+        if r < SIMD_SCRATCH { r } else { r + 2 }
+    })?;
+    let skip: Vec<bool> = (0..func.num_vregs)
+        .map(|v| simd_regs.contains_key(&v))
+        .collect();
+    let mut plan = allocate_linear_scan_excluding(func, regalloc_cfg(env.os), &skip);
+    for (&v, &loc) in &simd_regs {
+        plan.locs[v] = loc;
+    }
+    let plan = plan;
     let save_base = (plan.spill_count + 1) * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
     let tmp_count = max_bargs.max(max_host).max(4);
@@ -6241,8 +6301,19 @@ where
             }
         }
     }
-    let total_slots =
-        plan.spill_count + plan.used_callee.len() + tmp_count + local_slots + outgoing_extra;
+    let simd = SimdFrame::new(
+        asm,
+        func,
+        env.os,
+        &simd_regs,
+        tmp_base + tmp_count * 8 + local_bytes,
+    );
+    let total_slots = plan.spill_count
+        + plan.used_callee.len()
+        + tmp_count
+        + local_slots
+        + simd.saved.len() * 2
+        + outgoing_extra;
     let frame_size = (((total_slots * 8) + 15) & !15) as u32;
 
     let loc_of = |v: VReg| -> RegLoc { plan.locs[v] };
@@ -6293,9 +6364,19 @@ where
         block_labels.push(asm.new_label());
     }
 
+    let edge_fuel = mimoid_ir::mssa::block_edge_fuel(func, env.opts.limits.metering);
+    let mut cold_edges = Vec::new();
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
-        for inst in &bb.insts {
+        let enters_simd = matches!(bb.term, SsaTerm::CondBr { then_target, .. }
+            if simd.region[then_target]);
+        let vector_test = if !env.metering_active && enters_simd {
+            vector_loop_test(bb)
+        } else {
+            None
+        };
+        let emit_len = bb.insts.len() - usize::from(vector_test.is_some());
+        for inst in &bb.insts[..emit_len] {
             if let SsaInst::ThunkYield {
                 dst,
                 thunk_self,
@@ -6368,8 +6449,10 @@ where
             asm,
             func,
             bb_idx,
-            bb.insts.len(),
+            edge_fuel[bb_idx],
             &bb.term,
+            vector_test,
+            &simd,
             &block_labels,
             &loc_of,
             &slot_disp,
@@ -6378,10 +6461,24 @@ where
             save_base,
             env,
             bail_label,
+            &mut cold_edges,
         )?;
+    }
+    for (label, target, args) in &cold_edges {
+        asm.bind(*label);
+        if !simd.region[*target] {
+            simd.leave(asm);
+        }
+        emit_branch_assign(asm, func, *target, args, &loc_of, &slot_disp, &tmp_disp);
+        asm.jmp_label(block_labels[*target]);
     }
 
     if let Some(bail) = bail_label {
+        if simd.region.contains(&true) {
+            asm.jmp_label(bail);
+            asm.bind(simd.bail);
+            simd.leave(asm);
+        }
         asm.bind(bail);
         asm.mov_ri64(RAX, 0);
         emit_restore_callee(asm, &plan, save_base);
@@ -6411,6 +6508,8 @@ where
 {
     let regs = arg_regs(env.os);
     let (a0, a1, a2) = (regs[0], regs[1], regs[2]);
+    // The four temporary slots that every frame has; memory below RSP is not ours on Windows.
+    let simd_mem = tmp_disp(3);
     let emit_err_check = |asm: &mut X64Asm| {
         if let Some(bail) = bail_label {
             asm.lea_rip(R8, RelocTarget::Data(0));
@@ -8022,9 +8121,9 @@ where
         SsaInst::SimdSplat {
             dst, elem, scalar, ..
         } => {
-            let yd = simd_vreg_of(*dst);
+            let yd = simd_reg(loc_of(*dst));
             let rs = load_loc(asm, loc_of(*scalar), RAX, slot_disp);
-            asm.movq_xmm_r(6, rs);
+            asm.vmovq_xmm_r(6, rs);
             match elem {
                 SimdElem::I8 => asm.vpbroadcastb(yd, 6),
                 SimdElem::I32 => asm.vpbroadcastd(yd, 6),
@@ -8033,14 +8132,14 @@ where
             }
         }
         SsaInst::SimdIota { dst, elem, .. } => {
-            let yd = simd_vreg_of(*dst);
+            let yd = simd_reg(loc_of(*dst));
             match elem {
                 SimdElem::I64 => {
                     for lane in 0..4i32 {
                         asm.mov_ri64(RAX, i64::from(lane));
-                        asm.store_m64(RSP, -32 + lane * 8, RAX);
+                        asm.store_m64(RBP, simd_mem + lane * 8, RAX);
                     }
-                    asm.vmovdqu_ymm_load(yd, RSP, -32);
+                    asm.vmovdqu_ymm_load(yd, RBP, RSP, 0, simd_mem);
                 }
                 _ => {
                     return Err(LowerError::new(format!(
@@ -8057,26 +8156,15 @@ where
             header_bytes,
             ..
         } => {
-            let yd = simd_vreg_of(*dst);
+            let yd = simd_reg(loc_of(*dst));
             let rb = load_loc(asm, loc_of(*base_ptr), RAX, slot_disp);
             let ri = load_loc(asm, loc_of(*index), RCX, slot_disp);
-            if ri != RCX {
-                asm.mov_rr(RCX, ri);
-            }
-            match elem {
-                SimdElem::I64 | SimdElem::F64 => asm.shl_ri(RCX, 3),
-                SimdElem::I32 => asm.shl_ri(RCX, 2),
-                SimdElem::I8 => {}
-            }
-            asm.add_rr(RCX, rb);
-            asm.vmovdqu_ymm_load(yd, RCX, *header_bytes as i32);
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                asm.vex2_256_66_0f(0xEF, 6, 6, 6);
-                asm.vpcmpgtq_ymm(7, 6, yd);
-                asm.vpsllq_ymm_imm(7, 7, 63);
-                asm.vpsrlq_ymm_imm(yd, yd, 1);
-                asm.vex2_256_66_0f(0xEB, yd, yd, 7);
-            }
+            let scale = match elem {
+                SimdElem::I64 | SimdElem::F64 => 3,
+                SimdElem::I32 => 2,
+                SimdElem::I8 => 0,
+            };
+            asm.vmovdqu_ymm_load(yd, rb, ri, scale, *header_bytes as i32);
         }
         SsaInst::SimdStore {
             elem,
@@ -8086,28 +8174,15 @@ where
             val,
             ..
         } => {
-            let ys = simd_vreg_of(*val);
+            let ys = simd_reg(loc_of(*val));
             let rb = load_loc(asm, loc_of(*base_ptr), RAX, slot_disp);
             let ri = load_loc(asm, loc_of(*index), RCX, slot_disp);
-            if ri != RCX {
-                asm.mov_rr(RCX, ri);
-            }
-            match elem {
-                SimdElem::I64 | SimdElem::F64 => asm.shl_ri(RCX, 3),
-                SimdElem::I32 => asm.shl_ri(RCX, 2),
-                SimdElem::I8 => {}
-            }
-            asm.add_rr(RCX, rb);
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                asm.vpsllq_ymm_imm(6, ys, 1);
-                asm.mov_ri64(RDX, 1);
-                asm.movq_xmm_r(7, RDX);
-                asm.vpbroadcastq(7, 7);
-                asm.vex2_256_66_0f(0xEB, 6, 6, 7);
-                asm.vmovdqu_ymm_store(RCX, *header_bytes as i32, 6);
-            } else {
-                asm.vmovdqu_ymm_store(RCX, *header_bytes as i32, ys);
-            }
+            let scale = match elem {
+                SimdElem::I64 | SimdElem::F64 => 3,
+                SimdElem::I32 => 2,
+                SimdElem::I8 => 0,
+            };
+            asm.vmovdqu_ymm_store(rb, ri, scale, *header_bytes as i32, ys);
         }
         SsaInst::SimdBinOp {
             dst,
@@ -8117,50 +8192,50 @@ where
             rhs,
             ..
         } => {
-            let yd = simd_vreg_of(*dst);
-            let yn = simd_vreg_of(*lhs);
-            let ym = simd_vreg_of(*rhs);
+            let yd = simd_reg(loc_of(*dst));
+            let yn = simd_reg(loc_of(*lhs));
+            let ym = simd_reg(loc_of(*rhs));
             match (elem, op) {
-                (_, SimdBinOpKind::BitAnd) => asm.vex2_256_66_0f(0xDB, yd, yn, ym),
-                (_, SimdBinOpKind::BitOr) => asm.vex2_256_66_0f(0xEB, yd, yn, ym),
-                (_, SimdBinOpKind::BitXor) => asm.vex2_256_66_0f(0xEF, yd, yn, ym),
-                (SimdElem::I8, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xFC, yd, yn, ym),
-                (SimdElem::I8, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xF8, yd, yn, ym),
-                (SimdElem::I32, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xFE, yd, yn, ym),
-                (SimdElem::I32, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xFA, yd, yn, ym),
+                (_, SimdBinOpKind::BitAnd) => asm.vex_256_66_0f(0xDB, yd, yn, ym),
+                (_, SimdBinOpKind::BitOr) => asm.vex_256_66_0f(0xEB, yd, yn, ym),
+                (_, SimdBinOpKind::BitXor) => asm.vex_256_66_0f(0xEF, yd, yn, ym),
+                (SimdElem::I8, SimdBinOpKind::Add) => asm.vex_256_66_0f(0xFC, yd, yn, ym),
+                (SimdElem::I8, SimdBinOpKind::Sub) => asm.vex_256_66_0f(0xF8, yd, yn, ym),
+                (SimdElem::I32, SimdBinOpKind::Add) => asm.vex_256_66_0f(0xFE, yd, yn, ym),
+                (SimdElem::I32, SimdBinOpKind::Sub) => asm.vex_256_66_0f(0xFA, yd, yn, ym),
                 (SimdElem::I32, SimdBinOpKind::Mul) => asm.vpmulld_ymm(yd, yn, ym),
-                (SimdElem::I64, SimdBinOpKind::Add) => asm.vex2_256_66_0f(0xD4, yd, yn, ym),
-                (SimdElem::I64, SimdBinOpKind::Sub) => asm.vex2_256_66_0f(0xFB, yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::Add) => asm.vex_256_66_0f(0xD4, yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::Sub) => asm.vex_256_66_0f(0xFB, yd, yn, ym),
                 (SimdElem::I64, SimdBinOpKind::Mul) => {
-                    asm.vmovdqa_ymm(6, yn);
-                    asm.vmovdqa_ymm(7, ym);
-                    asm.movq_r_xmm(RAX, 6);
-                    asm.movq_r_xmm(RCX, 7);
-                    asm.imul_rr(RAX, RCX);
-                    asm.store_m64(RSP, -32, RAX);
-                    asm.vpsrldq_xmm(6, 6, 8);
-                    asm.vpsrldq_xmm(7, 7, 8);
-                    asm.movq_r_xmm(RAX, 6);
-                    asm.movq_r_xmm(RCX, 7);
-                    asm.imul_rr(RAX, RCX);
-                    asm.store_m64(RSP, -24, RAX);
-                    asm.vextracti128(6, yn, 1);
-                    asm.vextracti128(7, ym, 1);
-                    asm.movq_r_xmm(RAX, 6);
-                    asm.movq_r_xmm(RCX, 7);
-                    asm.imul_rr(RAX, RCX);
-                    asm.store_m64(RSP, -16, RAX);
-                    asm.vpsrldq_xmm(6, 6, 8);
-                    asm.vpsrldq_xmm(7, 7, 8);
-                    asm.movq_r_xmm(RAX, 6);
-                    asm.movq_r_xmm(RCX, 7);
-                    asm.imul_rr(RAX, RCX);
-                    asm.store_m64(RSP, -8, RAX);
-                    asm.vmovdqu_ymm_load(yd, RSP, -32);
+                    // low * low + ((high * low + low * high) << 32)
+                    asm.vpsrlq_ymm_imm(6, yn, 32);
+                    asm.vex_256_66_0f(0xF4, 6, 6, ym); // vpmuludq
+                    asm.vpsrlq_ymm_imm(7, ym, 32);
+                    asm.vex_256_66_0f(0xF4, 7, yn, 7);
+                    asm.vex_256_66_0f(0xD4, 6, 6, 7);
+                    asm.vpsllq_ymm_imm(6, 6, 32);
+                    asm.vex_256_66_0f(0xF4, 7, yn, ym);
+                    asm.vex_256_66_0f(0xD4, yd, 6, 7);
                 }
-                (SimdElem::F64, SimdBinOpKind::FAdd) => asm.vex2_256_66_0f(0x58, yd, yn, ym),
-                (SimdElem::F64, SimdBinOpKind::FSub) => asm.vex2_256_66_0f(0x5C, yd, yn, ym),
-                (SimdElem::F64, SimdBinOpKind::FMul) => asm.vex2_256_66_0f(0x59, yd, yn, ym),
+                (SimdElem::I64, SimdBinOpKind::AddBytes) => {
+                    asm.vex_256_66_0f(0xEF, 6, 6, 6);
+                    asm.vex_256_66_0f(0xF6, 6, ym, 6); // vpsadbw against zero
+                    asm.vex_256_66_0f(0xD4, yd, yn, 6);
+                }
+                (SimdElem::I64, SimdBinOpKind::Untag63) => {
+                    // AVX2 has no 64-bit arithmetic right shift: take the high halves from a
+                    // 32-bit one.
+                    asm.vpsrad_ymm_imm(6, yn, 1);
+                    asm.vpsrlq_ymm_imm(yd, yn, 1);
+                    asm.vpblendd_ymm(yd, yd, 6, 0xAA);
+                }
+                (SimdElem::I64, SimdBinOpKind::ImmOk) => {
+                    asm.vpsllq_ymm_imm(6, yn, 63);
+                    asm.vex_256_66_0f(0xDF, yd, ym, 6); // !ym & ymm6
+                }
+                (SimdElem::F64, SimdBinOpKind::FAdd) => asm.vex_256_66_0f(0x58, yd, yn, ym),
+                (SimdElem::F64, SimdBinOpKind::FSub) => asm.vex_256_66_0f(0x5C, yd, yn, ym),
+                (SimdElem::F64, SimdBinOpKind::FMul) => asm.vex_256_66_0f(0x59, yd, yn, ym),
                 _ => {
                     return Err(LowerError::new(format!(
                         "unsupported x86_64 SimdBinOp {elem:?} {op:?}"
@@ -8171,10 +8246,17 @@ where
         SsaInst::SimdReduce {
             dst, elem, op, vec, ..
         } => {
-            let yn = simd_vreg_of(*vec);
+            let yn = simd_reg(loc_of(*vec));
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, RAX);
             match elem {
+                SimdElem::I64
+                    if matches!(op, SimdReduceKind::AllOdd | SimdReduceKind::AllNegative) =>
+                {
+                    emit_lane_mask(asm, rd, *op, yn);
+                    asm.add_ri32(rd, 1); // 0b1111 -> 0b10000
+                    asm.shr_ri(rd, 4);
+                }
                 SimdElem::I64 => {
                     asm.vextracti128(6, yn, 1);
                     let vex_op = match op {
@@ -8182,43 +8264,55 @@ where
                         SimdReduceKind::BitAnd => 0xDB,
                         SimdReduceKind::BitOr => 0xEB,
                         SimdReduceKind::BitXor => 0xEF,
+                        SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => unreachable!(),
                     };
-                    asm.vex2_256_66_0f(vex_op, 6, yn, 6);
-                    asm.movq_r_xmm(rd, 6);
+                    asm.vex_256_66_0f(vex_op, 6, yn, 6);
+                    asm.vmovq_r_xmm(rd, 6);
                     asm.vpsrldq_xmm(7, 6, 8);
-                    asm.movq_r_xmm(RCX, 7);
+                    asm.vmovq_r_xmm(RCX, 7);
                     match op {
                         SimdReduceKind::Add => asm.add_rr(rd, RCX),
                         SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
                         SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
                         SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                        SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => unreachable!(),
                     }
                 }
                 _ => {
-                    asm.vmovdqu_ymm_store(RSP, -32, yn);
+                    asm.vmovdqu_ymm_store(RBP, RSP, 0, simd_mem, yn);
                     match elem {
                         SimdElem::I32 => {
-                            asm.load_m32z_to_64(rd, RSP, -32);
+                            asm.load_m32z_to_64(rd, RBP, simd_mem);
                             for l in 1..8i32 {
-                                asm.load_m32z_to_64(RCX, RSP, -32 + l * 4);
+                                asm.load_m32z_to_64(RCX, RBP, simd_mem + l * 4);
                                 match op {
                                     SimdReduceKind::Add => asm.add_rr(rd, RCX),
                                     SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
                                     SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
                                     SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                                    SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                        return Err(LowerError::new(
+                                            "lane checks need 64-bit lanes",
+                                        ));
+                                    }
                                 }
                             }
                         }
                         SimdElem::I8 => {
                             asm.mov_ri64(rd, 0);
-                            asm.load_m8z_disp(rd, RSP, -32);
+                            asm.load_m8z_disp(rd, RBP, simd_mem);
                             for l in 1..32i32 {
-                                asm.load_m8z_disp(RCX, RSP, -32 + l);
+                                asm.load_m8z_disp(RCX, RBP, simd_mem + l);
                                 match op {
                                     SimdReduceKind::Add => asm.add_rr(rd, RCX),
                                     SimdReduceKind::BitAnd => asm.and_rr(rd, RCX),
                                     SimdReduceKind::BitOr => asm.or_rr(rd, RCX),
                                     SimdReduceKind::BitXor => asm.xor_rr(rd, RCX),
+                                    SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                        return Err(LowerError::new(
+                                            "lane checks need 64-bit lanes",
+                                        ));
+                                    }
                                 }
                             }
                             if *op == SimdReduceKind::Add {
@@ -8232,7 +8326,6 @@ where
                     }
                 }
             }
-            asm.vzeroupper();
             store_loc(asm, dl, rd, slot_disp);
         }
         SsaInst::SimdExtractLane {
@@ -8241,16 +8334,17 @@ where
             vec,
             lane,
         } => {
-            let yn = simd_vreg_of(*vec);
+            let yn = simd_reg(loc_of(*vec));
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, RAX);
-            asm.vmovdqu_ymm_store(RSP, -32, yn);
+            asm.vmovdqu_ymm_store(RBP, RSP, 0, simd_mem, yn);
             match elem {
-                SimdElem::I8 => asm.load_m8z_disp(rd, RSP, -32 + i32::from(*lane)),
-                SimdElem::I32 => asm.load_m32z_to_64(rd, RSP, -32 + i32::from(*lane) * 4),
-                SimdElem::I64 | SimdElem::F64 => asm.load_m64(rd, RSP, -32 + i32::from(*lane) * 8),
+                SimdElem::I8 => asm.load_m8z_disp(rd, RBP, simd_mem + i32::from(*lane)),
+                SimdElem::I32 => asm.load_m32z_to_64(rd, RBP, simd_mem + i32::from(*lane) * 4),
+                SimdElem::I64 | SimdElem::F64 => {
+                    asm.load_m64(rd, RBP, simd_mem + i32::from(*lane) * 8)
+                }
             }
-            asm.vzeroupper();
             store_loc(asm, dl, rd, slot_disp);
         }
     }
@@ -8297,8 +8391,10 @@ fn emit_ssa_term<F, L>(
     asm: &mut X64Asm,
     func: &SsaFunc,
     bb_idx: usize,
-    bb_insts_len: usize,
+    edge_fuel: u64,
     term: &SsaTerm,
+    vector_test: Option<VectorTest>,
+    simd: &SimdFrame,
     block_labels: &[usize],
     loc_of: &L,
     slot_disp: &impl Fn(usize) -> i32,
@@ -8307,6 +8403,7 @@ fn emit_ssa_term<F, L>(
     save_base: usize,
     env: &X64EmitEnv<'_, F>,
     bail_label: Option<usize>,
+    cold_edges: &mut Vec<(usize, BlockId, Vec<VReg>)>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
@@ -8318,25 +8415,20 @@ where
         if env.metering_active
             && (target <= bb_idx || env.opts.limits.metering == MeteringMode::Exact)
         {
-            let base_cost = if env.opts.limits.metering == MeteringMode::Exact {
-                (bb_insts_len as i64).max(1)
-            } else {
-                1
-            };
-            let lane_mult = if target <= bb_idx {
-                simd_block_lane_cost(&func.blocks[bb_idx])
-            } else {
-                1
-            };
-            let cost = base_cost * lane_mult;
-            asm.mov_ri64(a0, cost);
+            asm.mov_ri64(a0, edge_fuel.cast_signed());
             asm.call_sym("__mimoid_consume_fuel");
             if let Some(bail) = bail_label {
+                let bail = if bb_idx != 0 && simd.region[target] {
+                    simd.bail
+                } else {
+                    bail
+                };
                 asm.test_rr(RAX, RAX);
                 asm.jcc_label(Cc::Ne, bail);
             }
         }
     };
+    let leaves_simd = |to: BlockId| bb_idx != 0 && simd.region[bb_idx] && !simd.region[to];
     let user_sym = env.user_sym;
     match term {
         SsaTerm::Return { val } => {
@@ -8406,6 +8498,10 @@ where
             }
         }
         SsaTerm::Br { target, args } => {
+            debug_assert!(bb_idx != 0 || !simd.region[*target]);
+            if leaves_simd(*target) {
+                simd.leave(asm);
+            }
             emit_edge_fuel(asm, *target);
             emit_branch_assign(asm, func, *target, args, loc_of, slot_disp, tmp_disp);
             asm.jmp_label(block_labels[*target]);
@@ -8416,26 +8512,96 @@ where
             then_args,
             else_target,
             else_args,
-        } => {
-            let rc = load_loc(asm, loc_of(*cond), RAX, slot_disp);
-            asm.test_rr(rc, rc);
+        } if !env.metering_active && bb_idx != 0 && simd.region[bb_idx] => {
+            // Inside a vector loop: one branch per block on the repeating path.
+            let repeats = *then_target <= bb_idx
+                && matches!(vector_test, Some(VectorTest::Cmp { lhs, rhs, .. }) if {
+                    let overwritten = &func.blocks[*then_target].params;
+                    [lhs, rhs]
+                        .iter()
+                        .chain(else_args)
+                        .all(|&v| overwritten.iter().all(|&p| loc_of(p) != loc_of(v)))
+                });
+            if repeats {
+                emit_branch_assign(
+                    asm,
+                    func,
+                    *then_target,
+                    then_args,
+                    loc_of,
+                    slot_disp,
+                    tmp_disp,
+                );
+            }
+            let taken = match vector_test {
+                Some(VectorTest::Cmp { cc, lhs, rhs }) => {
+                    let rl = load_loc(asm, loc_of(lhs), RAX, slot_disp);
+                    let rr = load_loc(asm, loc_of(rhs), RCX, slot_disp);
+                    asm.cmp_rr(rl, rr);
+                    cc
+                }
+                Some(VectorTest::AllLanes { op, vec }) => {
+                    emit_lane_mask(asm, RAX, op, simd_reg(loc_of(vec)));
+                    asm.cmp_ri32(RAX, 0b1111);
+                    Cc::E
+                }
+                None => {
+                    let rc = load_loc(asm, loc_of(*cond), RAX, slot_disp);
+                    asm.test_rr(rc, rc);
+                    Cc::Ne
+                }
+            };
             let else_lbl = asm.new_label();
-            asm.jcc_label(Cc::E, else_lbl);
-            if func.blocks[*then_target]
-                .insts
-                .iter()
-                .any(|inst| matches!(inst, SsaInst::SimdSplat { .. }))
-            {
-                // Runtime CPUID AVX2 check (EAX=7, ECX=0 -> EBX bit 5).
-                asm.push_r(RBX);
-                asm.mov_ri64(RAX, 7);
-                asm.xor_rr(RCX, RCX);
-                asm.cpuid();
-                asm.test_ri32(RBX, 1 << 5);
-                asm.pop_r(RBX);
-                asm.jcc_label(Cc::E, else_lbl);
+            cold_edges.push((else_lbl, *else_target, else_args.clone()));
+            if repeats {
+                asm.jcc_label(taken, block_labels[*then_target]);
+                asm.jmp_label(else_lbl);
+            } else {
+                asm.jcc_label(taken.inverted(), else_lbl);
+                emit_branch_assign(
+                    asm,
+                    func,
+                    *then_target,
+                    then_args,
+                    loc_of,
+                    slot_disp,
+                    tmp_disp,
+                );
+                if *then_target != bb_idx + 1 {
+                    asm.jmp_label(block_labels[*then_target]);
+                }
+            }
+        }
+        SsaTerm::CondBr {
+            cond,
+            then_target,
+            then_args,
+            else_target,
+            else_args,
+        } => {
+            let taken = if let Some(VectorTest::Cmp { cc, lhs, rhs }) = vector_test {
+                let rl = load_loc(asm, loc_of(lhs), RAX, slot_disp);
+                let rr = load_loc(asm, loc_of(rhs), RCX, slot_disp);
+                asm.cmp_rr(rl, rr);
+                cc
+            } else {
+                debug_assert!(vector_test.is_none());
+                let rc = load_loc(asm, loc_of(*cond), RAX, slot_disp);
+                asm.test_rr(rc, rc);
+                Cc::Ne
+            };
+            let else_lbl = asm.new_label();
+            asm.jcc_label(taken.inverted(), else_lbl);
+            if bb_idx == 0 && simd.region[*then_target] {
+                emit_avx2_check(asm, else_lbl);
+            }
+            if leaves_simd(*then_target) {
+                simd.leave(asm);
             }
             emit_edge_fuel(asm, *then_target);
+            if bb_idx == 0 && simd.region[*then_target] {
+                simd.save(asm);
+            }
             emit_branch_assign(
                 asm,
                 func,
@@ -8447,6 +8613,9 @@ where
             );
             asm.jmp_label(block_labels[*then_target]);
             asm.bind(else_lbl);
+            if leaves_simd(*else_target) {
+                simd.leave(asm);
+            }
             emit_edge_fuel(asm, *else_target);
             emit_branch_assign(
                 asm,
@@ -8534,14 +8703,205 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     store_loc(asm, loc_of(dst), RAX, slot_disp);
 }
 
-fn simd_vreg_of(v: VReg) -> u8 {
-    // Map SIMD virtual registers into AVX2 scratch bank ymm0..ymm5 (ymm6, ymm7 reserved).
-    (v % 6) as u8
+/// Holds temporaries of a single instruction (with ymm7) and breaks cycles in branch moves.
+const SIMD_SCRATCH: u8 = 6;
+
+/// Whether `bb` operates on SIMD values.
+fn uses_simd(func: &SsaFunc, bb: &SsaBlock) -> bool {
+    let is_simd = |v: VReg| {
+        matches!(
+            func.vreg_types.get(v),
+            Some(ValType::Simd128 | ValType::Simd256)
+        )
+    };
+    let mut found = bb.params.iter().any(|&p| is_simd(p));
+    for inst in &bb.insts {
+        found |= mimoid_ir::mssa::inst_dst(inst).is_some_and(is_simd);
+        mimoid_ir::mssa::for_each_inst_input(inst, |v| found |= is_simd(v));
+    }
+    found
+        || match &bb.term {
+            SsaTerm::Br { args, .. } => args.iter().any(|&v| is_simd(v)),
+            SsaTerm::CondBr {
+                then_args,
+                else_args,
+                ..
+            } => then_args.iter().chain(else_args).any(|&v| is_simd(v)),
+            _ => false,
+        }
 }
 
-#[inline]
-fn simd_block_lane_cost(bb: &SsaBlock) -> i64 {
-    mimoid_ir::mssa::simd_block_lane_cost(bb) as i64
+/// What the vector blocks of a function need from its frame.
+struct SimdFrame {
+    region: Vec<bool>,
+    /// Callee-saved xmm registers that the region uses, with their RBP offsets.
+    saved: Vec<(u8, i32)>,
+    /// Leaves the function from inside the region.
+    bail: usize,
+}
+
+impl SimdFrame {
+    /// `above` is the size of the frame above the save area.
+    fn new(
+        asm: &mut X64Asm,
+        func: &SsaFunc,
+        os: NativeOsKind,
+        regs: &BTreeMap<VReg, RegLoc>,
+        above: usize,
+    ) -> Self {
+        let region = simd_region(func);
+        let mut used: BTreeSet<u8> = regs.values().map(|&loc| simd_reg(loc)).collect();
+        used.extend([SIMD_SCRATCH, SIMD_SCRATCH + 1]);
+        let saved = if os.is_windows() && region.contains(&true) {
+            // Windows x64 keeps the low halves of xmm6-xmm15 across calls.
+            let callee_saved = used.into_iter().filter(|&r| r >= 6);
+            (1..)
+                .zip(callee_saved)
+                .map(|(n, r)| (r, -((above + n * 16) as i32)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            region,
+            saved,
+            bail: asm.new_label(),
+        }
+    }
+
+    fn save(&self, asm: &mut X64Asm) {
+        for &(xmm, disp) in &self.saved {
+            asm.vmovdqu_xmm_frame(0x7F, xmm, disp);
+        }
+    }
+
+    fn leave(&self, asm: &mut X64Asm) {
+        asm.vzeroupper();
+        for &(xmm, disp) in &self.saved {
+            asm.vmovdqu_xmm_frame(0x6F, xmm, disp);
+        }
+    }
+}
+
+/// Blocks that use SIMD values or lead to one that does. Block 0 is the only way in, and vector
+/// registers may be live anywhere else in the region.
+fn simd_region(func: &SsaFunc) -> Vec<bool> {
+    let mut region: Vec<bool> = func.blocks.iter().map(|bb| uses_simd(func, bb)).collect();
+    if !region.contains(&true) {
+        return region;
+    }
+    loop {
+        let mut changed = false;
+        for (id, bb) in func.blocks.iter().enumerate() {
+            let leads = match &bb.term {
+                SsaTerm::Br { target, .. } => region[*target],
+                SsaTerm::CondBr {
+                    then_target,
+                    else_target,
+                    ..
+                } => region[*then_target] || region[*else_target],
+                _ => false,
+            };
+            if leads && !region[id] {
+                region[id] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            return region;
+        }
+    }
+}
+
+/// Jumps to `missing` without AVX2. The answer is kept because `cpuid` leaves the guest in a
+/// virtual machine.
+fn emit_avx2_check(asm: &mut X64Asm, missing: usize) {
+    let known = asm.new_label();
+    asm.lea_rip(RAX, RelocTarget::Data(0));
+    asm.load_m32z_to_64(RAX, RAX, DATA_OFF_AVX2 as i32);
+    asm.test_rr(RAX, RAX);
+    asm.jcc_label(Cc::Ne, known);
+    asm.push_r(RBX);
+    let absent = asm.new_label();
+    let require = |asm: &mut X64Asm, reg: u8, bits: i64| {
+        asm.mov_ri64(RDX, bits);
+        asm.and_rr(reg, RDX);
+        asm.cmp_rr(reg, RDX);
+        asm.jcc_label(Cc::Ne, absent);
+    };
+    // CPUID leaf 0: EAX is the largest leaf.
+    asm.xor_rr(RAX, RAX);
+    asm.cpuid();
+    asm.cmp_ri32(RAX, 7);
+    asm.jcc_label(Cc::L, absent);
+    // CPUID leaf 1: ECX bits 27 (OSXSAVE) and 28 (AVX).
+    asm.mov_ri64(RAX, 1);
+    asm.cpuid();
+    require(asm, RCX, 0x1800_0000);
+    // XCR0 bits 1 and 2: the system saves the xmm and ymm registers.
+    asm.xor_rr(RCX, RCX);
+    asm.xgetbv();
+    require(asm, RAX, 0b110);
+    // CPUID leaf 7, subleaf 0: EBX bit 5 (AVX2).
+    asm.mov_ri64(RAX, 7);
+    asm.xor_rr(RCX, RCX);
+    asm.cpuid();
+    require(asm, RBX, 1 << 5);
+    asm.mov_ri64(RAX, 2);
+    let decided = asm.new_label();
+    asm.jmp_label(decided);
+    asm.bind(absent);
+    asm.mov_ri64(RAX, 1);
+    asm.bind(decided);
+    asm.pop_r(RBX);
+    asm.lea_rip(RCX, RelocTarget::Data(0));
+    asm.store_m32(RCX, DATA_OFF_AVX2 as i32, RAX);
+    asm.bind(known);
+    asm.cmp_ri32(RAX, 2);
+    asm.jcc_label(Cc::Ne, missing);
+}
+
+/// Sets bit `i` of `rd` when 64-bit lane `i` of `yn` passes `op`.
+fn emit_lane_mask(asm: &mut X64Asm, rd: u8, op: SimdReduceKind, yn: u8) {
+    let signs = if op == SimdReduceKind::AllOdd {
+        asm.vpsllq_ymm_imm(SIMD_SCRATCH, yn, 63);
+        SIMD_SCRATCH
+    } else {
+        yn
+    };
+    asm.vmovmskpd(rd, signs);
+}
+
+/// A test that ends a vector loop block and that only the branch of the block reads.
+#[derive(Clone, Copy)]
+enum VectorTest {
+    Cmp { cc: Cc, lhs: VReg, rhs: VReg },
+    AllLanes { op: SimdReduceKind, vec: VReg },
+}
+
+fn vector_loop_test(bb: &SsaBlock) -> Option<VectorTest> {
+    let SsaTerm::CondBr { cond, .. } = &bb.term else {
+        return None;
+    };
+    // `vectorize_loops_ssa` gives these conditions a single use.
+    match bb.insts.last()? {
+        SsaInst::BinOp { dst, op, lhs, rhs } if dst == cond => {
+            let cc = match op {
+                PrimOp::Le => Cc::Le,
+                PrimOp::Ge => Cc::Ge,
+                _ => return None,
+            };
+            let (lhs, rhs) = (*lhs, *rhs);
+            Some(VectorTest::Cmp { cc, lhs, rhs })
+        }
+        SsaInst::SimdReduce {
+            dst,
+            op: op @ (SimdReduceKind::AllOdd | SimdReduceKind::AllNegative),
+            vec,
+            ..
+        } if dst == cond => Some(VectorTest::AllLanes { op: *op, vec: *vec }),
+        _ => None,
+    }
 }
 
 fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
@@ -8555,19 +8915,19 @@ fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
 ) {
     let params = &func.blocks[target].params;
     let mut pairs: Vec<(RegLoc, RegLoc)> = Vec::new();
+    let mut simd_moves: Vec<(u8, u8)> = Vec::new();
     for (i, a) in args.iter().enumerate() {
         if matches!(
             func.vreg_types.get(params[i]),
             Some(ValType::Simd128 | ValType::Simd256)
         ) {
-            let yd = simd_vreg_of(params[i]);
-            let ys = simd_vreg_of(*a);
-            if yd != ys {
-                asm.vmovdqa_ymm(yd, ys);
-            }
+            simd_moves.push((simd_reg(loc_of(params[i])), simd_reg(loc_of(*a))));
         } else {
             pairs.push((loc_of(params[i]), loc_of(*a)));
         }
+    }
+    for (yd, ys) in plan_simd_moves(&simd_moves, SIMD_SCRATCH) {
+        asm.vmovdqa_ymm(yd, ys);
     }
     emit_parallel_copies(asm, &pairs, slot_disp, tmp_disp);
 }

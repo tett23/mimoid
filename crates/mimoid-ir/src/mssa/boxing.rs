@@ -966,6 +966,29 @@ pub fn insert_uniform_boxing_with_layouts(
                             }
                         }
                     }
+                    SsaInst::SimdSplat { elem, scalar, .. } => {
+                        let raw = if *elem == SimdElem::F64 {
+                            ValType::Float64
+                        } else {
+                            ValType::Scalar
+                        };
+                        *scalar = ensure_raw_vreg(
+                            *scalar,
+                            raw,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
+                    SsaInst::SimdLoad { index, .. } | SsaInst::SimdStore { index, .. } => {
+                        *index = ensure_raw_vreg(
+                            *index,
+                            ValType::Scalar,
+                            &mut vreg_types,
+                            &mut num_vregs,
+                            &mut new_insts,
+                        );
+                    }
                     SsaInst::Copy { dst, src } => {
                         let dst_ty = vreg_types.get(*dst).copied().unwrap_or(ValType::Unknown);
                         if is_raw_val_type(dst_ty) {
@@ -1260,7 +1283,7 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                         }
                     }
                     SsaInst::UntagImm63 { dst, src } => {
-                        if ty_of(*src) != ValType::TaggedImm63 || ty_of(*dst) != ValType::Scalar {
+                        if is_raw_val_type(ty_of(*src)) || ty_of(*dst) != ValType::Scalar {
                             return Err(format!("{}: invalid UntagImm63 types", f.name));
                         }
                     }
@@ -1274,6 +1297,35 @@ pub fn verify_uniform_representation(program: &SsaProgram) -> Result<(), String>
                         };
                         if ty_of(*dst) != expected {
                             return Err(format!("{}: invalid Simd dst type", f.name));
+                        }
+                        let operands_ok = match inst {
+                            SsaInst::SimdSplat { elem, scalar, .. } => {
+                                ty_of(*scalar)
+                                    == if *elem == SimdElem::F64 {
+                                        ValType::Float64
+                                    } else {
+                                        ValType::Scalar
+                                    }
+                            }
+                            SsaInst::SimdLoad { index, .. } => ty_of(*index) == ValType::Scalar,
+                            SsaInst::SimdBinOp { lhs, rhs, .. } => {
+                                ty_of(*lhs) == expected && ty_of(*rhs) == expected
+                            }
+                            _ => true,
+                        };
+                        if !operands_ok {
+                            return Err(format!("{}: invalid Simd operand type", f.name));
+                        }
+                    }
+                    SsaInst::SimdStore {
+                        width, index, val, ..
+                    } => {
+                        let expected = match width {
+                            SimdWidth::W128 => ValType::Simd128,
+                            SimdWidth::W256 => ValType::Simd256,
+                        };
+                        if ty_of(*index) != ValType::Scalar || ty_of(*val) != expected {
+                            return Err(format!("{}: invalid SimdStore operand type", f.name));
                         }
                     }
                     SsaInst::SimdReduce { dst, elem, vec, .. }

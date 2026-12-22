@@ -503,24 +503,31 @@ fn compile_core_program_with_profile(
     } else {
         String::new()
     };
-    let simd_width = if effective_opt && opts.enable_simd {
-        Some(match opts.target {
+    let simd = (effective_opt && opts.enable_simd).then(|| mssa::SimdOptions {
+        width: match opts.target {
             TargetTriple::X86_64UnknownLinuxGnu
             | TargetTriple::X86_64UnknownLinuxMusl
             | TargetTriple::X86_64PcWindowsGnu
             | TargetTriple::X86_64PcWindowsMsvc => mssa::SimdWidth::W256,
             _ => mssa::SimdWidth::W128,
-        })
-    } else {
-        None
-    };
+        },
+        // Fuel is charged per block for a single vector.
+        unroll: if opts.limits.metering != MeteringMode::Disabled {
+            mssa::Unroll::Never
+        } else if opts.target == TargetTriple::Wasm32UnknownUnknown {
+            mssa::Unroll::Arithmetic
+        } else {
+            mssa::Unroll::Always
+        },
+        in_front: opts.limits.metering == MeteringMode::Disabled,
+    });
     let mut ssa = mssa::lower_to_ssa_profiled_with_worklist_and_simd(
         &core,
         effective_opt,
         &mut stats,
         prof_ctx.as_mut().map(|(_, t)| t),
         opts.limits.metering == MeteringMode::Disabled,
-        simd_width,
+        simd,
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;

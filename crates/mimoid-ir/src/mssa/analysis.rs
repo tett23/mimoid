@@ -318,3 +318,22 @@ pub fn const_int_regs(func: &SsaFunc) -> Vec<Option<i64>> {
         .map(|(v, n)| v.filter(|_| n == 1))
         .collect()
 }
+
+/// Verifies that every use in `func` is dominated by its definition: a value that is not would be
+/// live on entry without being a parameter.
+pub fn verify_ssa_dominance(func: &SsaFunc) -> Result<(), String> {
+    let mut cfg = CfgAnalysis::new();
+    cfg.ensure_liveness(func);
+    let undefined: Vec<VReg> = cfg.live_in[0]
+        .iter()
+        .filter(|v| !func.params.contains(v))
+        .collect();
+    if undefined.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: used before definition: {undefined:?}",
+            func.name
+        ))
+    }
+}
