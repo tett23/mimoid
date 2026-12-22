@@ -1,6 +1,6 @@
 # ADR 0181: Haskell の `Double` の数学関数を真の値に最も近い値にし、足りない関数を GHC にそろえる
 
-Status: accepted-pending
+Status: superseded-pending {"changes":[{"part":"`RealFloat` の上位のクラスを `Real` のままとする部分","by":["docs/adr/0188-make-haskell-rational-exact.md"],"kind":"replace"}],"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0175-make-haskell-integer-exact.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
 
 ## 文脈
 

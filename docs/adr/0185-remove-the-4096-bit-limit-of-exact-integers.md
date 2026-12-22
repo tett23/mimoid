@@ -1,6 +1,6 @@
 # ADR 0185: 正確な整数の `2^4096` の上限を無くし、多倍長の計算を IR で一度だけ書く
 
-Status: accepted-pending
+Status: accepted-pending {"depends":["docs/adr/0170-report-numeric-failures.md","docs/adr/0172-fix-koka-exact-integer-edges.md","docs/adr/0174-keep-local-constructor-fields-alive.md","docs/adr/0175-make-haskell-integer-exact.md"]}
 
 ## 文脈
 

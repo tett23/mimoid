@@ -1,6 +1,6 @@
 # ADR 0018: 外部ホストエフェクト境界、決定論的燃料計量、ライブラリ組み込み ABI、および多倍長整数と有理数の接続方針
 
-Status: accepted
+Status: superseded [{"part":"`ExactInt` の表現のうち「最大 64 ワード」と、`2^4096` を超えたら `NumericOverflow` で止める決定、および不変条件 I7 の範囲","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"}]
 
 ## 文脈
 
