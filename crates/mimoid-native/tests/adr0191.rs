@@ -5,6 +5,9 @@ mod cases;
 #[path = "../../mimoid-ir/tests/support/adr0191_cases.rs"]
 mod invalid;
 
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use cases::{FailCase, ValueCase, library, lower, module, structured_aggregated};
 use invalid::*;
 use mimoid_ir::frontend_ir::FrontendCoreModule;
@@ -73,15 +76,7 @@ fn write_synced(path: &Path, bytes: &[u8]) {
 
 /// Runs `cmd` with a 10-second limit and returns its output.
 fn run_with_timeout(mut cmd: Command, what: &str) -> Output {
-    let mut child = loop {
-        match cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
-            Ok(c) => break c,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => panic!("spawn {what}: {err:?}"),
-        }
-    };
+    let mut child = busy_exe::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()));
     let start = Instant::now();
     loop {
         if child.try_wait().expect("poll child").is_some() {

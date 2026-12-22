@@ -1,3 +1,6 @@
+#[path = "support/busy_exe.rs"]
+mod busy_exe;
+
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -96,16 +99,10 @@ fn adr0113_i3_check_ci_budget_handles_multiple_rows() {
     fs::write(tmp.join("docs/budgets.md"), "# 予算\n").expect("write dummy budgets");
 
     let mock_ok = dot_bin.join("budget-check");
-    fs::write(
+    busy_exe::write_script(
         &mock_ok,
         "#!/bin/sh\nout=''\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in --measure-to) shift; out=\"$1\" ;; esac\n  shift\ndone\nprintf 'H\\0371\\nR\\037GitHub Actions CI\\037ADR 0001 A2\\037<=\\037300\\037s\\037<=\\037120\\nR\\037テストの skip 件数\\037ADR 0113 A1\\037<=\\0370\\037count\\037<=\\0370\\n' > \"$out\"\n",
-    )
-    .expect("write mock budget-check ok");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&mock_ok, fs::Permissions::from_mode(0o755)).expect("chmod mock");
-    }
+    );
 
     let gh_out = tmp.join("gh_out.txt");
     let res_ok = shell_command("bin/check-ci-budget")
@@ -122,11 +119,10 @@ fn adr0113_i3_check_ci_budget_handles_multiple_rows() {
     let gh_text = fs::read_to_string(&gh_out).expect("read GITHUB_OUTPUT");
     assert_eq!(gh_text.trim(), "elapsed_seconds=120");
 
-    fs::write(
+    busy_exe::write_script(
         &mock_ok,
         "#!/bin/sh\nout=''\nwhile [ \"$#\" -gt 0 ]; do\n  case \"$1\" in --measure-to) shift; out=\"$1\" ;; esac\n  shift\ndone\nprintf 'H\\0371\\nR\\037GitHub Actions CI\\037ADR 0001 A2\\037<=\\037300\\037s\\037<=\\037120\\nR\\037テストの skip 件数\\037ADR 0113 A1\\037<=\\0370\\037count\\037<=\\0371\\n' > \"$out\"\n",
-    )
-    .expect("write mock budget-check fail");
+    );
 
     let res_fail = shell_command("bin/check-ci-budget")
         .current_dir(&tmp)

@@ -82,10 +82,8 @@ fn run_native_exe(mods: &[FrontendCoreModule], use_c_shim: bool) -> Vec<u8> {
             .join()
             .unwrap_or_else(|p| std::panic::resume_unwind(p));
     });
-    let out = Command::new(&exe)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("run native exe");
+    let out =
+        mimoid_lang_common::busy_exe::output(Command::new(&exe).stdin(std::process::Stdio::null()));
     let _ = fs::remove_dir_all(&tmp);
     assert!(
         out.status.success(),

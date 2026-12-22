@@ -65,7 +65,7 @@ fn run_native_exe_with_mode(
         perms.set_mode(0o755);
         fs::set_permissions(&exe, perms).expect("chmod");
     }
-    let res = Command::new(&exe).output().expect("run exe");
+    let res = mimoid_lang_common::busy_exe::output(&mut Command::new(&exe));
     let _ = fs::remove_dir_all(&tmp);
     assert!(
         res.status.success(),

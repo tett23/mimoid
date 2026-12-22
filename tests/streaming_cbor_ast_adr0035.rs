@@ -1,3 +1,7 @@
+#[cfg(all(unix, feature = "emet-frontend"))]
+#[path = "support/busy_exe.rs"]
+mod busy_exe;
+
 #[cfg(feature = "emet-frontend")]
 use std::process::Output;
 use std::process::{Command, Stdio};
@@ -264,8 +268,6 @@ fn adr0035_i3_cbor_errors_distinguish_wire_syntax_and_ast_shape() {
 #[cfg(all(unix, feature = "emet-frontend"))]
 #[test]
 fn adr0035_i1_a1_cbor_imports_use_existing_json_parser() {
-    use std::os::unix::fs::PermissionsExt;
-
     let scratch = Scratch::new();
     let root = AST
         .replacen(
@@ -285,8 +287,7 @@ fn adr0035_i1_a1_cbor_imports_use_existing_json_parser() {
     )
     .unwrap();
     let parser = scratch.0.join("parse-emet");
-    fs::write(&parser, b"#!/bin/sh\ncat \"$1\"\n").unwrap();
-    fs::set_permissions(parser, fs::Permissions::from_mode(0o755)).unwrap();
+    busy_exe::write_script(&parser, "#!/bin/sh\ncat \"$1\"\n");
 
     let mut input = Vec::new();
     encode_value(&parse_json(&root).unwrap(), false, &mut input);

@@ -208,7 +208,7 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
     let native_exe = tmp.join("native_bin");
     compile_to_host_native_exe(&linked, native_target, true, &native_exe)
         .expect("compile host native exe");
-    let native_res = Command::new(&native_exe).output().expect("run native exe");
+    let native_res = crate::busy_exe::output(&mut Command::new(&native_exe));
     let _ = fs::remove_dir_all(&tmp);
     (wasm_res, native_res)
 }

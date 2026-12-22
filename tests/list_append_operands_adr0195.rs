@@ -2,6 +2,9 @@
 //! borrowed `Drop` of its operands, and the x86_64 `__mimoid_append` frame holds every slot it
 //! stores.
 
+#[path = "support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid::builtins::ValType;
 use mimoid::frontend_ir::{
     FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, InlineHint,
@@ -338,11 +341,7 @@ fn find_tool(name: &str) -> Option<PathBuf> {
 }
 
 fn run_with_timeout(mut cmd: Command) -> Output {
-    let mut child = cmd
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn");
+    let mut child = busy_exe::spawn(cmd.stdout(Stdio::piped()).stderr(Stdio::piped()));
     let start = Instant::now();
     loop {
         if child.try_wait().expect("poll child").is_some() {

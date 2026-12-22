@@ -1,3 +1,6 @@
+#[path = "../../../tests/support/busy_exe.rs"]
+mod busy_exe;
+
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
@@ -74,17 +77,7 @@ fn run_exe(prog: &SsaProgram, target: TargetTriple) -> String {
     file.write_all(&bin).expect("write exe");
     file.sync_all().expect("sync exe");
     drop(file);
-    let mut attempts = 0usize;
-    let out = loop {
-        match Command::new(&exe).output() {
-            Ok(out) => break out,
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 10 => {
-                attempts += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(err) => panic!("run exe: {err:?}"),
-        }
-    };
+    let out = busy_exe::output(&mut Command::new(&exe));
     let _ = fs::remove_dir_all(&tmp);
     assert!(
         out.status.success(),
