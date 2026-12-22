@@ -1,6 +1,6 @@
 # ADR 0177: 純粋な呼び出しをまとめても、参照カウントと一意性を壊さない
 
-Status: accepted-pending {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md"]}
+Status: accepted {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md"]}
 
 ## 文脈
 

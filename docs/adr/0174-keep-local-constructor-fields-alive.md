@@ -1,6 +1,6 @@
 # ADR 0174: 局所の構築子を分解した後も、そのフィールドを使い終わるまで解放しない
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
