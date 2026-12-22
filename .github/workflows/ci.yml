@@ -112,6 +112,9 @@ jobs:
     timeout-minutes: 5
     env:
       MIMOID_CI_PREVIOUS_SECONDS: ${{ needs.changes.outputs.elapsed_seconds }}
+      # CI always builds from scratch, so incremental data and debug info only cost time.
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - name: Start CI timer
         shell: bash
@@ -128,8 +131,37 @@ jobs:
       - name: Run Clippy
         if: matrix.os == 'ubuntu-latest'
         run: cargo +stable clippy --workspace --locked --all-targets -- -D warnings
-      - name: Build and test native target
+      # Tests of ADR 0010 and ADR 0099 run `cargo build` on linker/, which compiles the mold crates.
+      # Its sources (~/.cargo/git) are cached too: a fresh checkout would make Cargo rebuild them.
+      - name: Name the mimoid-link cache
+        id: linker-key
         shell: bash
+        run: printf 'key=%s-%s-mimoid-link-v1-%s-%s\n' "$RUNNER_OS" "$RUNNER_ARCH" "$(rustc +stable --version | tr -cs 'A-Za-z0-9.\n' '-')" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+        env:
+          LOCK_HASH: ${{ hashFiles('linker/Cargo.toml', 'linker/Cargo.lock') }}
+      - name: Restore mimoid-link
+        id: linker-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            linker/target
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: ${{ steps.linker-key.outputs.key }}
+      - name: Build mimoid-link
+        run: cargo +stable build --manifest-path linker/Cargo.toml --locked
+      - name: Save mimoid-link
+        if: steps.linker-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            linker/target
+            ~/.cargo/git
+            ~/.cargo/registry
+          key: ${{ steps.linker-key.outputs.key }}
+      - name: Build tests
+        run: cargo +stable test --workspace --locked --all-targets --no-run
+      - name: Run tests
         run: cargo +stable test --workspace --locked --all-targets
       - name: Check Tier-1 targets
         if: matrix.os == 'ubuntu-latest'
