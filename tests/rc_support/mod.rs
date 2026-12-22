@@ -18,6 +18,9 @@ use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "../support/busy_exe.rs"]
+mod busy_exe;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type E = FrontendExpr;
@@ -268,7 +271,8 @@ impl Drop for TempDir {
 }
 
 fn stdout_of(mut cmd: Command, what: &str) -> String {
-    let out = cmd.output().unwrap_or_else(|e| panic!("start {what}: {e}"));
+    let out =
+        busy_exe::retry_while_busy(|| cmd.output()).unwrap_or_else(|e| panic!("start {what}: {e}"));
     assert!(
         out.status.success(),
         "{what} failed ({}): {}{}",
