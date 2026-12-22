@@ -92,11 +92,17 @@ jobs:
                       out.write(line + "\n")
           PY
           fi
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
       - name: Compare Koka programs on base and head
         env:
           LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/758ba17
         run: |
-          sudo apt-get install --yes --no-install-recommends valgrind
+          sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
           (cd head && sh scripts/fetch-libpeghs.sh)
           for tree in base head; do
             (cd "$tree" && sh scripts/fetch-lang-libs.sh koka)
