@@ -1,6 +1,6 @@
 # ADR 0178: Haskell の基本ライブラリから到達しない関数のフロントエンドでの除去
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

@@ -215,6 +215,7 @@ pub fn lower_program_with_exports(
     let mut out = Out::default();
     register_ctors(prog, &mut out.ctors);
     for m in mods {
+        let first_new = out.funcs.len();
         let mut lw = Lw {
             prog,
             info: m.info,
@@ -235,6 +236,13 @@ pub fn lower_program_with_exports(
                 e
             }
         })?;
+        if m.is_lib {
+            let added: Vec<String> = out.funcs[first_new..]
+                .iter()
+                .map(|f| f.name.clone())
+                .collect();
+            out.lib_funcs.extend(added);
+        }
     }
     for f in &mut out.funcs {
         if out.forced_inline.contains(&f.name) && f.inline_hint != InlineHint::Never {
@@ -393,7 +401,51 @@ pub fn lower_program_with_exports(
             }
         }
     }
+    drop_unreachable_lib_funcs(&mut core, &out.lib_funcs, !exports.is_empty());
     Ok(core)
+}
+
+/// Drops the base library functions that no root reaches (ADR 0178). The roots are
+/// `mimoid_entry`, the public functions when `exports` were given, and every function
+/// outside `lib_funcs`. Library builds without `mimoid_entry` and exports keep everything.
+fn drop_unreachable_lib_funcs(
+    core: &mut FrontendCoreModule,
+    lib_funcs: &BTreeSet<String>,
+    has_exports: bool,
+) {
+    let has_entry = core.funcs.iter().any(|f| f.name == "mimoid_entry");
+    if !has_entry && !has_exports {
+        return;
+    }
+    let by_name: BTreeMap<&str, &FrontendFunc> =
+        core.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut stack: Vec<&str> = core
+        .funcs
+        .iter()
+        .filter(|f| {
+            f.name == "mimoid_entry" || (has_exports && f.is_pub) || !lib_funcs.contains(&f.name)
+        })
+        .map(|f| f.name.as_str())
+        .collect();
+    let mut reached: BTreeSet<String> = BTreeSet::new();
+    while let Some(name) = stack.pop() {
+        if !reached.insert(name.to_owned()) {
+            continue;
+        }
+        if let Some(f) = by_name.get(name) {
+            let mut refs = BTreeSet::new();
+            collect_expr_refs(&f.body, &mut refs);
+            for r in refs {
+                if !reached.contains(&r)
+                    && let Some((key, _)) = by_name.get_key_value(r.as_str())
+                {
+                    stack.push(key);
+                }
+            }
+        }
+    }
+    core.funcs
+        .retain(|f| !lib_funcs.contains(&f.name) || reached.contains(&f.name));
 }
 
 fn type_arity_and_ret(ty: &Ty) -> (usize, &Ty) {
@@ -842,6 +894,8 @@ struct Out {
     uses_hput_bytes: bool,
     /// Top-level function names emitted from non-library (user) modules.
     user_funcs: BTreeSet<String>,
+    /// Names of every function pushed to `funcs` while lowering a base library module (ADR 0178).
+    lib_funcs: BTreeSet<String>,
 }
 
 fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
@@ -949,8 +1003,10 @@ fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
             collect_expr_refs(record, out);
             collect_expr_refs(value, out);
         }
-        E::Var(_)
-        | E::IntLit(_)
+        E::Var(name) => {
+            out.insert(name.clone());
+        }
+        E::IntLit(_)
         | E::BoolLit(_)
         | E::StrLit(_)
         | E::HostOpaqueLit { .. }
