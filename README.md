@@ -63,6 +63,8 @@ A thunk that forces itself is reported with the origin the frontend passes in `F
 
 A `BuiltinCall` whose name and argument count are not among the pairs the code generators implement (`BACKEND_BUILTINS`) fails the build with `CompileErrorKind::Lowering` and the message `unknown builtin '<name>' with <n> argument(s)`, instead of becoming the constant `0`. The builtins `__match_fail` and `__assume_fail` stop the program: native and `wasm32-wasip1` executables write `mimoid: runtime error 7: match failure` (or `mimoid: runtime error 8: assumption failed`) to standard error and exit with status `70`. See [ADR 0163](docs/adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md).
 
+Exact integers hold values whose absolute value is below `2^4096`. A computation that exceeds the limit stops the program: native and `wasm32-wasip1` executables write `mimoid: runtime error 6: numeric overflow` to standard error and exit with status `70`. Frontends can stop the program with `__numeric_overflow`, `__division_by_zero`, `__integer_out_of_range`, and `__fixed_width_overflow` in the same way. Raw `Div`, `Mod`, and `FloatToInt` never trap and give the same values on every target. See [ADR 0170](docs/adr/0170-report-numeric-failures.md).
+
 In the Haskell frontend, `Float` is a type of its own with binary32 results, not an alias of `Double`. `Rational` is still an alias of `Double`. See [ADR 0169](docs/adr/0169-make-haskell-float-binary32.md).
 
 ## Development
