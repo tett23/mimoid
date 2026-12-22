@@ -443,7 +443,11 @@ fn uses_simd(mssa: &str, name: &str) -> bool {
         "b_a_rec" => vec!["map_add".to_owned(), "sum_array".to_owned()],
         _ => vec![name.replacen("b_", "f_", 1)],
     };
-    loops.iter().all(|f| function(mssa, f).contains("Simd"))
+    // Loops on typed integers only have their vector loop in a function of its own.
+    loops.iter().all(|f| {
+        function(mssa, f).contains("Simd")
+            || function(mssa, &format!("__mimoid_simd_{f}")).contains("Simd")
+    })
 }
 
 /// The text of the function `name` in `mssa`, or nothing when it has none.
