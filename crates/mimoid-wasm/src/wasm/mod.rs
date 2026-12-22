@@ -25,17 +25,17 @@ use crate::wasm_embed::{
     build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32, build_rt_heap_in_use,
     build_rt_heap_in_use_mt, build_rt_last_error, build_rt_list_range_precheck,
     build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits, cyclic_reset_instrs,
-    emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify,
-    push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32,
-    push_atomic_store_i32, push_atomic_wait32,
+    emit_caf_cell_init_mt, emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32,
+    push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
+    push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32,
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK,
-    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    BlockId, CAF_CELL_BYTES, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaFunc,
+    SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE,
+    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
     THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, program_has_exceptions,
     program_has_mut_ops,
 };
@@ -778,9 +778,10 @@ fn emit_wasm_with_flavor(
     while !static_data.len().is_multiple_of(8) {
         static_data.push(0);
     }
-    // CAF cells (ADR 0162): immortal thunk cells initialized in the data segment.
-    let mut caf_addrs: SymMap<i32> = SymMap::new();
-    let mut caf_cells: Vec<WasmCafCell> = Vec::new();
+    // CAF cells (ADR 0162): immortal thunk cells. Single-threaded output initializes them in
+    // the data segment; multi-threaded output places them after the data segment, zeroed, and
+    // initializes them on first reference so a later instance does not rewrite them (ADR 0168).
+    let mut caf_cells: Vec<(String, WasmCafCell)> = Vec::new();
     for (caf, origin, entry) in &caf_entry_names {
         let table_idx = fn_syms
             .get(entry)
@@ -793,13 +794,18 @@ fn emit_wasm_with_flavor(
         init[8..12].copy_from_slice(&THUNK_STATE_UNFORCED.to_le_bytes());
         init[12..16].copy_from_slice(&0x8000_0000_u32.to_le_bytes());
         init[16..24].copy_from_slice(&i64::from(table_idx).to_le_bytes());
-        static_data.extend_from_slice(&init);
-        caf_addrs.insert(caf, addr);
-        caf_cells.push(WasmCafCell {
-            addr,
-            origin: *origin,
-            init,
-        });
+        if !is_mt {
+            static_data.extend_from_slice(&init);
+        }
+        caf_cells.push((
+            caf.clone(),
+            WasmCafCell {
+                addr,
+                origin: *origin,
+                init,
+                lazy: is_mt,
+            },
+        ));
     }
     // Cyclic-thunk messages and iovecs for WASI P1 executables (ADR 0161).
     let cyclic_exe = if flavor == WasmFlavor::WasiP1 && has_thunks {
@@ -846,7 +852,25 @@ fn emit_wasm_with_flavor(
         static_data.extend_from_slice(&[0u8; 32]);
     }
     let mt_meta_base = freelist_base + 32;
-    let heap_init = mt_meta_base + if is_mt { 16 } else { 0 };
+    let mt_caf_base = mt_meta_base + 16;
+    if is_mt {
+        for (i, (_, cell)) in caf_cells.iter_mut().enumerate() {
+            cell.addr = mt_caf_base + (i * CAF_CELL_BYTES) as i32;
+        }
+    }
+    let heap_init = if is_mt {
+        mt_caf_base + (caf_cells.len() * CAF_CELL_BYTES) as i32
+    } else {
+        mt_meta_base
+    };
+    let caf_addrs: SymMap<WasmCafCell> =
+        caf_cells
+            .iter()
+            .fold(SymMap::new(), |mut map, (caf, cell)| {
+                map.insert(caf, *cell);
+                map
+            });
+    let caf_cells: Vec<WasmCafCell> = caf_cells.into_iter().map(|(_, cell)| cell).collect();
     let min_pages = (heap_init as u32).div_ceil(65536).max(1);
     let max_pages = opts
         .limits

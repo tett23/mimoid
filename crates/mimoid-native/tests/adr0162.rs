@@ -674,7 +674,7 @@ fn adr0162_i1_i4_productive_cycle_returns_2814() {
 }
 
 #[test]
-fn adr0162_i2_caf_cycle_exits_70() {
+fn adr0162_i2_adr0168_i2_caf_cycle_exits_70() {
     let Some(target) = host_target() else {
         return;
     };
@@ -749,7 +749,7 @@ int main(void) {
 }
 
 #[test]
-fn adr0162_i5_reset_heap_reinitializes_caf_cells() {
+fn adr0162_i5_adr0168_i4_reset_heap_reinitializes_caf_cells() {
     let Some(target) = host_target() else {
         return;
     };
@@ -783,7 +783,7 @@ int main(void) {
 }
 
 #[test]
-fn adr0162_i6_caf_exception_rollback_and_retry() {
+fn adr0162_i6_adr0168_i5_caf_exception_rollback_and_retry() {
     let Some(target) = host_target() else {
         return;
     };
@@ -893,7 +893,7 @@ fn adr0162_a2_emits_for_all_native_targets() {
 /// value outside the 63-bit immediate range keeps its value and the heap balance across many
 /// references.
 #[test]
-fn adr0162_i4_int_caf_values_survive_repeated_references() {
+fn adr0168_i1_int_caf_values_survive_repeated_references() {
     let Some(target) = host_target() else {
         return;
     };
