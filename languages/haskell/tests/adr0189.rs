@@ -10,7 +10,7 @@ use mimoid_hs::program::{
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::run_wasm_and_native;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn scope(path: Option<&str>, names: &[&str]) -> HaskellExtensionScope {
     HaskellExtensionScope {
@@ -291,6 +291,129 @@ fn adr0189_i5_table_covers_ghc_9_10_3() {
     {
         assert!(known(name), "{name}");
     }
+}
+
+#[test]
+fn adr0189_i6_unsupported_declarations_are_errors() {
+    let main = "main :: IO ()\nmain = print 1\n";
+    for e in EXTENSIONS
+        .iter()
+        .filter(|e| e.support == ExtensionSupport::RejectDeclaration)
+    {
+        let name = e.name;
+        let expected = format!("extension {name} is not supported (ADR 0189)");
+        let pragma = format!("{{-# LANGUAGE {name} #-}}\n{main}");
+        assert_eq!(
+            error(&pragma, &HaskellCompileOptions::default()),
+            format!("M.hs:1: {expected}")
+        );
+        assert_eq!(
+            error(main, &options(vec![scope(None, &[name])], &[])),
+            format!("M.hs: -X{name}: {expected}")
+        );
+        assert!(!is_on(
+            "M.hs",
+            &format!("{{-# LANGUAGE No{name} #-}}\n{main}"),
+            &[],
+            name
+        ));
+    }
+    let err = error(
+        &format!("{{-# LANGUAGE NoMonomorphismRestriction #-}}\n{main}"),
+        &HaskellCompileOptions::default(),
+    );
+    assert_eq!(
+        err,
+        "M.hs:1: extension NoMonomorphismRestriction is not supported (ADR 0189)"
+    );
+}
+
+/// A program that uses the extension, in the syntax of GHC 9.10.3.
+fn use_of(name: &str) -> Option<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/adr0189/uses");
+    std::fs::read_to_string(dir.join(format!("{name}.hs"))).ok()
+}
+
+#[test]
+fn adr0189_i7_unsupported_syntax_is_an_error() {
+    let with = |names: &[&str]| options(vec![scope(None, names)], &[]);
+    for syntax in [
+        "$(f)",
+        "$f",
+        "$$(f)",
+        "$$f",
+        "[|1|]",
+        "[||1||]",
+        "[e|1|]",
+        "[d|x = 1|]",
+        "[t|Int|]",
+        "[p|x|]",
+    ] {
+        let src = format!("main = print ()\n\nx = id {syntax}\n");
+        assert_eq!(
+            error(&src, &with(&["TemplateHaskell"])),
+            "M.hs:3: TemplateHaskell syntax is not supported (ADR 0189)",
+            "{syntax}"
+        );
+    }
+    for syntax in ["[x|x <- xs]", "[x||y]", "[M.sql|a|]"] {
+        let src = format!("main = print ()\nx = {syntax}\n");
+        assert_eq!(
+            error(&src, &with(&["QuasiQuotes"])),
+            "M.hs:2: QuasiQuotes syntax is not supported (ADR 0189)",
+            "{syntax}"
+        );
+    }
+
+    // The same characters are ordinary Haskell where the extension gives them no meaning.
+    let plain = "main :: IO ()
+main = do
+  let f = (+ 1)
+      x = 2 :: Int
+      xs = [1, 2, 3]
+  print $(f x)
+  print $x
+  print [x|x <- xs]
+";
+    assert_eq!(
+        output(plain, &HaskellCompileOptions::default()),
+        "3\n2\n[1,2,3]\n"
+    );
+    let spaced = "{- $(a) [q|b|] -} -- $(c)
+main :: IO ()
+main = do
+  let f = (+ 1)
+      x = 2 :: Int
+      x' = 3 :: Int
+      g = f.f$x
+  print $ (f x)
+  print$x'
+  print [ x | x <- [g] ]
+  putStrLn \"$(d) [q|e|] \\\" $f\"
+  print ['$', '\\'', '\"']
+";
+    assert_eq!(
+        output(spaced, &with(&["TemplateHaskell", "QuasiQuotes"])),
+        "3\n3\n[4]\n$(d) [q|e|] \" $f\n\"$'\\\"\"\n"
+    );
+
+    for e in EXTENSIONS
+        .iter()
+        .filter(|e| e.support == ExtensionSupport::RejectUse)
+    {
+        let src = use_of(e.name).unwrap_or_else(|| panic!("no program that uses {}", e.name));
+        assert!(
+            compile("Main.hs", &src, &HaskellCompileOptions::default()).is_err(),
+            "{} is supported now: change its row in EXTENSIONS",
+            e.name
+        );
+    }
+    let hint = error(
+        "{-# LANGUAGE Arrows #-}\nmain = proc x -> f -< x\n",
+        &HaskellCompileOptions::default(),
+    );
+    assert!(hint.contains("note: these extensions are on"), "{hint}");
+    assert!(hint.contains("Arrows"), "{hint}");
 }
 
 #[test]

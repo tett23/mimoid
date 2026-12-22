@@ -5,7 +5,9 @@
 //! inferred in import order, so that each one is checked against the interfaces of the
 //! modules it imports.
 
-use crate::extensions::{HaskellExtensionScope, check_scopes, prepare_library, prepare_source};
+use crate::extensions::{
+    HaskellExtensionScope, check_scopes, prepare_library, prepare_source, syntax_error_hint,
+};
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
@@ -836,7 +838,10 @@ fn load_sources(
         }
         let prepared = prepare_source(src, &options.extensions, &options.cpp_defines)
             .map_err(|e| with_source_path(&src.path, &e))?;
-        let root = parse_fn(&prepared.text).map_err(|e| with_source_path(&src.path, &e))?;
+        let root = parse_fn(&prepared.text).map_err(|e| {
+            let hint = syntax_error_hint(&prepared.extensions);
+            with_source_path(&src.path, &format!("{e}{hint}"))
+        })?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
         let root = crate::derive::derived_instances_with(&root, parse_fn)
             .map_err(|e| with_source_path(&src.path, &e))?;

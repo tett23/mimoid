@@ -438,6 +438,11 @@ pub const EDITIONS: &[(&str, &[&str])] = &[
     ),
 ];
 
+/// Extensions that are on by default and that mimoid cannot turn off: turning them off is an
+/// error. Without `MonomorphismRestriction`, defaulting picks other types. Without
+/// `FieldSelectors`, a function may have the name of a field.
+const REJECT_OFF: &[&str] = &["FieldSelectors", "MonomorphismRestriction"];
+
 /// The extensions that are on in a source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExtensionSet {
@@ -513,6 +518,10 @@ fn lookup(name: &str) -> Option<Named> {
         .map(|i| Named::Extension(i, false))
 }
 
+fn unsupported(name: &str) -> String {
+    format!("extension {name} is not supported (ADR 0189)")
+}
+
 /// Applies the settings in order. Unknown names are skipped when `lenient`.
 fn apply(settings: &[Setting], lenient: bool) -> Result<ExtensionSet, String> {
     let mut edition = default_edition();
@@ -548,6 +557,19 @@ fn apply(settings: &[Setting], lenient: bool) -> Result<ExtensionSet, String> {
             for (name, implied) in i.implies {
                 set(name, *implied, origin);
             }
+        }
+    }
+    if lenient {
+        return Ok(ExtensionSet { on });
+    }
+    for (name, origin) in &on {
+        if info(name).is_some_and(|i| i.support == RejectDeclaration) {
+            return Err(origin.message(&unsupported(name)));
+        }
+    }
+    for (name, origin) in &off {
+        if REJECT_OFF.contains(name) {
+            return Err(origin.message(&unsupported(&format!("No{name}"))));
         }
     }
     Ok(ExtensionSet { on })
@@ -670,6 +692,7 @@ fn prepare(
         source.to_owned()
     };
     let extensions = apply(&settings(&text), false)?;
+    check_uses(&text, &extensions)?;
     Ok(PreparedSource { text, extensions })
 }
 
@@ -677,6 +700,23 @@ fn prepare(
 #[must_use]
 pub fn pragmas_enable_cpp(source: &str) -> bool {
     apply(&header_settings(source), true).is_ok_and(|s| s.is_on("CPP"))
+}
+
+/// The extensions that are on and whose syntax is an error, as a hint for a syntax error.
+#[must_use]
+pub fn syntax_error_hint(extensions: &ExtensionSet) -> String {
+    let names: Vec<&str> = extensions
+        .names()
+        .filter(|n| info(n).is_some_and(|i| i.support == RejectUse))
+        .collect();
+    if names.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\nnote: these extensions are on, and their syntax is not supported (ADR 0189): {}",
+            names.join(", ")
+        )
+    }
 }
 
 fn line_at(src: &str, offset: usize) -> usize {
@@ -826,4 +866,136 @@ fn pragma_words(src: &str, start: usize, end: usize) -> Vec<(usize, &str)> {
         }
     }
     out
+}
+
+/// Finds the syntax that would otherwise be read as ordinary Haskell although an extension
+/// that is on gives it another meaning, or that deserves a message naming the extension.
+fn check_uses(src: &str, extensions: &ExtensionSet) -> Result<(), String> {
+    let quotes = if extensions.is_on("TemplateHaskell") {
+        Some("TemplateHaskell")
+    } else if extensions.is_on("TemplateHaskellQuotes") {
+        Some("TemplateHaskellQuotes")
+    } else {
+        None
+    };
+    let splices = extensions.is_on("TemplateHaskell");
+    let quasi = extensions.is_on("QuasiQuotes");
+    let static_word = extensions.is_on("StaticPointers");
+    if quotes.is_none() && !quasi && !static_word {
+        return Ok(());
+    }
+    let bytes = src.as_bytes();
+    let fail = |at: usize, name: &str| {
+        Err(format!(
+            "{}: {name} syntax is not supported (ADR 0189)",
+            line_at(src, at)
+        ))
+    };
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if is_line_comment(bytes, i) {
+            i = line_end(src, i);
+        } else if bytes[i..].starts_with(b"{-") {
+            i = block_comment_end(src, i);
+        } else if b == b'"' {
+            i = string_end(bytes, i);
+        } else if b == b'\'' {
+            i = char_end(src, i);
+        } else if is_ident_byte(b) {
+            let len = bytes[i..]
+                .iter()
+                .take_while(|c| is_ident_byte(**c) || **c == b'\'')
+                .count();
+            let qualified = i > 0 && bytes[i - 1] == b'.' && i > 1 && is_ident_byte(bytes[i - 2]);
+            if static_word && &src[i..i + len] == "static" && !qualified {
+                return fail(i, "StaticPointers");
+            }
+            i += len;
+        } else if b == b'[' {
+            if let Some(name) = quotes
+                && is_quote_open(&bytes[i + 1..])
+            {
+                return fail(i, name);
+            }
+            if quasi && is_quasi_quote_open(&bytes[i + 1..]) {
+                return fail(i, "QuasiQuotes");
+            }
+            i += 1;
+        } else if is_op_char(b) {
+            let len = bytes[i..].iter().take_while(|c| is_op_char(**c)).count();
+            let prefix = !i
+                .checked_sub(1)
+                .map(|p| bytes[p])
+                .is_some_and(is_closing_byte);
+            if splices
+                && prefix
+                && matches!(&bytes[i..i + len], b"$" | b"$$")
+                && bytes
+                    .get(i + len)
+                    .is_some_and(|c| *c == b'(' || (is_ident_byte(*c) && !c.is_ascii_digit()))
+            {
+                return fail(i, "TemplateHaskell");
+            }
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    Ok(())
+}
+
+const fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+/// A byte that ends an expression: an operator right after it is not a prefix.
+const fn is_closing_byte(b: u8) -> bool {
+    is_ident_byte(b) || matches!(b, b'\'' | b'"' | b')' | b']' | b'}')
+}
+
+fn string_end(bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'"' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    bytes.len()
+}
+
+/// The end of a character literal at `start`, or the next byte when the quote is not one.
+fn char_end(src: &str, start: usize) -> usize {
+    let rest = &src[start + 1..];
+    if let Some(escape) = rest.strip_prefix('\\') {
+        let first = escape.chars().next().map_or(0, char::len_utf8);
+        return escape[first..]
+            .find('\'')
+            .map_or(src.len(), |n| start + 2 + first + n + 1);
+    }
+    let first = rest.chars().next().map_or(0, char::len_utf8);
+    if rest[first..].starts_with('\'') {
+        start + 1 + first + 1
+    } else {
+        start + 1
+    }
+}
+
+/// `[|`, `[||`, `[e|`, `[d|`, `[t|`, `[p|`, after the bracket.
+fn is_quote_open(rest: &[u8]) -> bool {
+    matches!(rest, [b'|', ..] | [b'e' | b'd' | b't' | b'p', b'|', ..])
+}
+
+/// `[name|` with no space, after the bracket. The name may be qualified.
+fn is_quasi_quote_open(rest: &[u8]) -> bool {
+    let len = rest
+        .iter()
+        .take_while(|b| is_ident_byte(**b) || matches!(**b, b'\'' | b'.'))
+        .count();
+    let last = rest[..len].rsplit(|b| *b == b'.').next().unwrap_or(&[]);
+    last.first()
+        .is_some_and(|b| b.is_ascii_lowercase() || *b == b'_')
+        && rest.get(len) == Some(&b'|')
 }
