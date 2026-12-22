@@ -841,7 +841,8 @@ fn adr0021_i4_try_catch_unwind_closures_and_thunks() {
     let wasm_exe = compile_frontend_core(
         &uncaught_mod,
         &CompileOptions {
-            target: TargetTriple::Wasm32UnknownUnknown,
+            // The wasm32-unknown-unknown output has no `_start` (ADR 0167).
+            target: TargetTriple::Wasm32Wasip1,
             emit: EmitKind::Exe,
             limits: ResourceLimits {
                 metering: MeteringMode::Disabled,
@@ -864,7 +865,7 @@ fn adr0021_i4_try_catch_unwind_closures_and_thunks() {
                  const wasi = new WASI({{ version: 'preview1' }});\n\
                  const mod = await WebAssembly.compile(fs.readFileSync({:?}));\n\
                  const inst = await WebAssembly.instantiate(mod, {{ wasi_snapshot_preview1: wasi.wasiImport }});\n\
-                 try {{ wasi.start(inst); process.exit(0); }} catch {{ process.exit(9); }}",
+                 process.exit(wasi.start(inst));",
                 wp.display()
             ),
         )
@@ -875,9 +876,11 @@ fn adr0021_i4_try_catch_unwind_closures_and_thunks() {
             .expect("node uncaught");
         let _ = fs::remove_file(&wp);
         let _ = fs::remove_file(&jp);
-        assert!(
-            out.status.code() != Some(0),
-            "uncaught Wasm exception must not exit 0"
+        assert_eq!(
+            out.status.code(),
+            Some(70),
+            "uncaught Wasm exception must exit 70 (ADR 0167): {}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 

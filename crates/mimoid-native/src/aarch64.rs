@@ -14,6 +14,7 @@ use super::{
     native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
     program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
+use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
@@ -709,7 +710,7 @@ pub fn emit_aarch64_program_with_options(
     as_exe: bool,
 ) -> Result<NativeObject, LowerError> {
     let fn_lookup = NativeFuncLookup::from_program(program);
-    let rodata = RodataPool::collect(program, &fn_lookup);
+    let mut rodata = RodataPool::collect(program, &fn_lookup);
     let mut asm = ArmAsm::default();
     let mut symbols = Vec::new();
     let is_library = opts.emit.is_library();
@@ -719,6 +720,8 @@ pub fn emit_aarch64_program_with_options(
     let has_str_ext_prims = program_has_str_ext_prims(program);
     let has_mut_ops = program_has_mut_ops(program);
     let has_exceptions = program_has_exceptions(program);
+    let uncaught_msg =
+        (emit_entry && has_exceptions).then(|| rodata.push_message(UNCAUGHT_EXCEPTION_MESSAGE));
     let has_thunks = program.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts.iter().any(|i| {
@@ -890,7 +893,7 @@ pub fn emit_aarch64_program_with_options(
             entry_sym.as_deref(),
             print_ret,
             os,
-            has_exceptions,
+            uncaught_msg,
             emit_standalone_host,
         );
         if os == NativeOsKind::Darwin {
@@ -4632,12 +4635,21 @@ fn emit_bounce_dispatch(asm: &mut ArmAsm, count: usize) {
     }
 }
 
+/// Writes the message at `x1` (`x2` bytes) to fd 2 and exits with `MIMOID_EXIT_RUNTIME_ERROR`,
+/// without allocating or forcing (ADR 0161, ADR 0167).
+fn emit_runtime_error_exit_arm(asm: &mut ArmAsm, os: NativeOsKind) {
+    asm.mov_imm64(0, 2);
+    emit_os_write(asm, os);
+    asm.mov_imm64(0, MIMOID_EXIT_RUNTIME_ERROR as u64);
+    emit_os_exit(asm, os);
+}
+
 fn emit_exe_entry(
     asm: &mut ArmAsm,
     main_sym: Option<&str>,
     print_ret: bool,
     os: NativeOsKind,
-    has_exceptions: bool,
+    uncaught_msg: Option<(usize, usize)>,
     has_standalone_host_dispatch: bool,
 ) {
     asm.stp_fp_lr_pre();
@@ -4655,13 +4667,16 @@ fn emit_exe_entry(
     if let Some(m) = main_sym {
         asm.bl_sym(m);
         asm.str_sp_off(0, 0); // save res
-        if has_exceptions {
+        if let Some((off, len)) = uncaught_msg {
             asm.adrp_add(T0, RelocTarget::Data(0));
             asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
             let exc_ok = asm.new_label();
             asm.cbz_label(T1, exc_ok);
-            asm.mov_imm64(0, 1);
-            emit_os_exit(asm, os);
+            asm.mov_imm64(T1, NATIVE_ERR_UNCAUGHT_EXCEPTION);
+            asm.str_base(T1, T0, DATA_OFF_ERR);
+            asm.adrp_add(1, RelocTarget::Rodata(off));
+            asm.mov_imm64(2, len as u64);
+            emit_runtime_error_exit_arm(asm, os);
             asm.bind(exc_ok);
             asm.ldr_sp_off(0, 0);
         }
@@ -4862,10 +4877,7 @@ fn emit_cyclic_report_arm<F>(
     asm.adrp_add(1, RelocTarget::Rodata(tables.default_msg.0));
     asm.mov_imm64(2, tables.default_msg.1 as u64);
     asm.bind(write);
-    asm.mov_imm64(0, 2);
-    emit_os_write(asm, os);
-    asm.mov_imm64(0, MIMOID_EXIT_RUNTIME_ERROR as u64);
-    emit_os_exit(asm, os);
+    emit_runtime_error_exit_arm(asm, os);
 }
 
 /// Resets the cyclic-error origin and every CAF cell to its zero (uninitialized) state
@@ -4907,10 +4919,7 @@ fn emit_runtime_fail_report_arm(
     }
     asm.brk();
     asm.bind(write);
-    asm.mov_imm64(0, 2);
-    emit_os_write(asm, os);
-    asm.mov_imm64(0, MIMOID_EXIT_RUNTIME_ERROR as u64);
-    emit_os_exit(asm, os);
+    emit_runtime_error_exit_arm(asm, os);
     asm.brk();
 }
 

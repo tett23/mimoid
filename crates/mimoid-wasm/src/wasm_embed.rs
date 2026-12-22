@@ -35,6 +35,7 @@ pub(crate) const ERR_HOST_EFFECT: i32 = 5;
 pub(crate) const ERR_NUMERIC_OVERFLOW: i32 = 6;
 pub(crate) const ERR_MATCH_FAIL: i32 = 7;
 pub(crate) const ERR_ASSUME_FAIL: i32 = 8;
+pub(crate) const ERR_UNCAUGHT_EXCEPTION: i32 = 9;
 
 /// Wasm error value stored for a runtime failure (root ADR 0163).
 pub(crate) const fn wasm_runtime_fail_code(kind: RuntimeFailure) -> i32 {
@@ -2094,6 +2095,36 @@ pub(crate) fn build_rt_exact_arith(unpack_fn: u32, pack_fn: u32, cmp_mag_fn: u32
 pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
 /// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
 pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
+/// Message written to fd 2 when `main` returns with an uncaught exception (ADR 0167).
+pub(crate) const UNCAUGHT_EXCEPTION_MESSAGE: &str = "mimoid: runtime error 9: uncaught exception\n";
+
+/// Appends `text` and its `(ptr, len)` iovec to the static data and returns the iovec address.
+pub(crate) fn push_static_iov(static_data: &mut Vec<u8>, text: &[u8]) -> i32 {
+    let text_addr = DATA_BASE + static_data.len() as i32;
+    static_data.extend_from_slice(text);
+    static_data.resize(static_data.len().next_multiple_of(8), 0);
+    let iov = DATA_BASE + static_data.len() as i32;
+    static_data.extend_from_slice(&text_addr.to_le_bytes());
+    static_data.extend_from_slice(&(text.len() as i32).to_le_bytes());
+    iov
+}
+
+/// Writes the message whose iovec address is on the operand stack, above the constant `2`
+/// (fd 2), and calls `proc_exit(MIMOID_EXIT_RUNTIME_ERROR)`, without allocating or forcing
+/// (ADR 0161, ADR 0163, ADR 0167).
+pub(crate) fn push_runtime_error_exit(
+    b: &mut Vec<u8>,
+    nwritten: i32,
+    fd_write: u32,
+    proc_exit: u32,
+) {
+    push_i32_const(b, 1);
+    push_i32_const(b, nwritten);
+    push_call(b, fd_write);
+    b.push(0x1A); // drop errno
+    push_i32_const(b, MIMOID_EXIT_RUNTIME_ERROR);
+    push_call(b, proc_exit);
+}
 
 /// One CAF cell in linear memory (ADR 0162, ADR 0168).
 #[derive(Clone, Copy)]
@@ -2237,12 +2268,7 @@ pub(crate) fn build_rt_cyclic_report(r: &WasmCyclicReport<'_>) -> Vec<u8> {
         }
         push_i32_const(&mut b, 2);
         push_local_get(&mut b, 2);
-        push_i32_const(&mut b, 1);
-        push_i32_const(&mut b, exe.nwritten);
-        push_call(&mut b, exe.fd_write);
-        b.push(0x1A); // drop errno
-        push_i32_const(&mut b, MIMOID_EXIT_RUNTIME_ERROR);
-        push_call(&mut b, exe.proc_exit);
+        push_runtime_error_exit(&mut b, exe.nwritten, exe.fd_write, exe.proc_exit);
     }
     b.push(0x0B);
     b

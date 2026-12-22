@@ -992,6 +992,13 @@ impl RodataPool {
     }
 }
 
+impl RodataPool {
+    /// Appends a message padded to 8 bytes and returns its `(offset, byte length)`.
+    pub(crate) fn push_message(&mut self, text: &str) -> (usize, usize) {
+        push_rodata_bytes(&mut self.bytes, text.as_bytes())
+    }
+}
+
 pub(crate) const DATA_OFF_HEAP_BASE: usize = 0;
 pub(crate) const DATA_OFF_HEAP_CUR: usize = 8;
 pub(crate) const DATA_OFF_HEAP_END: usize = 16;
@@ -1030,6 +1037,7 @@ pub(crate) const NATIVE_ERR_HOST_EFFECT: u64 = 5;
 pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
 pub(crate) const NATIVE_ERR_MATCH_FAIL: u64 = 7;
 pub(crate) const NATIVE_ERR_ASSUME_FAIL: u64 = 8;
+pub(crate) const NATIVE_ERR_UNCAUGHT_EXCEPTION: u64 = 9;
 
 /// Native error value stored for a runtime failure (root ADR 0163).
 pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
@@ -1043,6 +1051,8 @@ pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
 pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
 /// Message written to fd 2 when a cyclic thunk has no origin (ADR 0161).
 pub const DEFAULT_CYCLIC_MESSAGE: &str = "mimoid: runtime error 3: cyclic thunk\n";
+/// Message written to fd 2 when `main` returns with an uncaught exception (ADR 0167).
+pub(crate) const UNCAUGHT_EXCEPTION_MESSAGE: &str = "mimoid: runtime error 9: uncaught exception\n";
 
 pub(crate) fn host_opaque_type_id(tag: &str) -> u32 {
     let mut h: u32 = 0x811C_9DC5;

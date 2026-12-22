@@ -4,7 +4,7 @@ mod inspect;
 mod runtime_emit;
 
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
-use entry::{build_wasip1_start, build_wasip2_run};
+use entry::{UncaughtReport, build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
 use runtime_emit::{
     build_bounce_adapter, build_closure_adapter, build_rt_alloc, build_rt_append, build_rt_apply1,
@@ -17,18 +17,21 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, MIMOID_EXIT_RUNTIME_ERROR,
-    SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport,
-    WasmRuntimeFailExe, append_before_end, build_rt_alloc_checked, build_rt_alloc_impl,
-    build_rt_alloc_mt, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
-    build_rt_cyclic_report, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
-    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
-    build_rt_global_get_i32, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
+    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR,
+    SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport, WasmRuntimeFailExe,
+    append_before_end, build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt,
+    build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel, build_rt_cyclic_report,
+    build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg,
+    build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32,
+    build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
     build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
     build_rt_set_limits, cyclic_reset_instrs, emit_caf_cell_init_mt, emit_wasm_spin_lock,
     emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify, push_atomic_rmw_add_i32,
     push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32, push_atomic_store_i32,
     push_atomic_wait32, wasm_runtime_fail_code,
+};
+use crate::wasm_embed::{
+    ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE, push_runtime_error_exit, push_static_iov,
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
@@ -782,6 +785,11 @@ fn emit_wasm_with_flavor(
             }
         }
     }
+    let uncaught_report =
+        (flavor == WasmFlavor::WasiP1 && has_exceptions).then(|| UncaughtReport {
+            gl_error,
+            iov: push_static_iov(&mut static_data, UNCAUGHT_EXCEPTION_MESSAGE.as_bytes()),
+        });
     while !static_data.len().is_multiple_of(8) {
         static_data.push(0);
     }
@@ -816,23 +824,12 @@ fn emit_wasm_with_flavor(
     }
     // Cyclic-thunk messages and iovecs for WASI P1 executables (ADR 0161).
     let cyclic_exe = if flavor == WasmFlavor::WasiP1 && has_thunks {
-        let push_iov = |static_data: &mut Vec<u8>, text: &[u8]| -> i32 {
-            let text_addr = DATA_BASE + static_data.len() as i32;
-            static_data.extend_from_slice(text);
-            while !static_data.len().is_multiple_of(8) {
-                static_data.push(0);
-            }
-            let iov = DATA_BASE + static_data.len() as i32;
-            static_data.extend_from_slice(&text_addr.to_le_bytes());
-            static_data.extend_from_slice(&(text.len() as i32).to_le_bytes());
-            iov
-        };
         let origin_iovs = program
             .origins
             .iter()
-            .map(|o| push_iov(&mut static_data, o.cyclic_message.as_bytes()))
+            .map(|o| push_static_iov(&mut static_data, o.cyclic_message.as_bytes()))
             .collect();
-        let default_iov = push_iov(&mut static_data, DEFAULT_CYCLIC_MESSAGE.as_bytes());
+        let default_iov = push_static_iov(&mut static_data, DEFAULT_CYCLIC_MESSAGE.as_bytes());
         let nwritten = DATA_BASE + static_data.len() as i32;
         static_data.extend_from_slice(&[0u8; 8]);
         Some(WasmCyclicExe {
@@ -849,15 +846,7 @@ fn emit_wasm_with_flavor(
     let runtime_fail_exe = if flavor == WasmFlavor::WasiP1 && has_runtime_fail {
         let mut iovs = [0i32; 2];
         for (slot, kind) in iovs.iter_mut().zip(RuntimeFailure::ALL) {
-            let text = kind.message().as_bytes();
-            let text_addr = DATA_BASE + static_data.len() as i32;
-            static_data.extend_from_slice(text);
-            while !static_data.len().is_multiple_of(8) {
-                static_data.push(0);
-            }
-            *slot = DATA_BASE + static_data.len() as i32;
-            static_data.extend_from_slice(&text_addr.to_le_bytes());
-            static_data.extend_from_slice(&(text.len() as i32).to_le_bytes());
+            *slot = push_static_iov(&mut static_data, kind.message().as_bytes());
         }
         let nwritten = DATA_BASE + static_data.len() as i32;
         static_data.extend_from_slice(&[0u8; 8]);
@@ -1661,7 +1650,7 @@ fn emit_wasm_with_flavor(
     match flavor {
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
         WasmFlavor::WasiP1 => {
-            let body = build_wasip1_start(main_zero_arg, exc_active_gl);
+            let body = build_wasip1_start(main_zero_arg, exc_active_gl, uncaught_report);
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
         }

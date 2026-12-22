@@ -2754,22 +2754,11 @@ fn emit_term(
                 write_u32_leb(b, g);
             }
             if let Some(exe) = ctx.runtime_fail_exe {
-                // fd_write(2, iov, 1, nwritten); proc_exit(70)
                 b.push(0x41);
                 write_i32_leb(b, 2);
                 b.push(0x41);
                 write_i32_leb(b, exe.iov(*code));
-                b.push(0x41);
-                write_i32_leb(b, 1);
-                b.push(0x41);
-                write_i32_leb(b, exe.nwritten);
-                b.push(0x10);
-                write_u32_leb(b, exe.fd_write);
-                b.push(0x1A);
-                b.push(0x41);
-                write_i32_leb(b, MIMOID_EXIT_RUNTIME_ERROR);
-                b.push(0x10);
-                write_u32_leb(b, exe.proc_exit);
+                push_runtime_error_exit(b, exe.nwritten, exe.fd_write, exe.proc_exit);
             }
             b.push(0x00);
         }
