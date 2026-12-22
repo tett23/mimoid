@@ -1,4 +1,4 @@
-use crate::builtins::{BuiltinFnInfo, BuiltinKind, CtorInfo, ValType};
+use crate::builtins::{BuiltinFnInfo, BuiltinKind, CtorInfo, ValType, is_backend_builtin};
 use crate::emet::ast::{
     self, Binding, Constraint, Decl, Equation, Expr, HandlerClause, Module, Pat, Rhs, Signature,
     TypeExpr,
@@ -92,6 +92,9 @@ impl LowerCtx {
                     op: PrimOp::Div,
                     args,
                 }
+            } else if !is_backend_builtin(name, arity) {
+                // No code generator implements this pair: its value is 0 (root ADR 0163).
+                CoreExpr::IntLit(0)
             } else {
                 CoreExpr::BuiltinCall {
                     name: self.syms.intern(name),
@@ -1484,6 +1487,10 @@ fn lower_expr(
                                 func: ctx.intern(&wrapper),
                                 captures: lowered_args,
                             });
+                        }
+                        if !is_backend_builtin(&q, lowered_args.len()) {
+                            // No code generator implements this pair: its value is 0 (root ADR 0163).
+                            return Ok(CoreExpr::IntLit(0));
                         }
                         return Ok(CoreExpr::BuiltinCall {
                             name: ctx.intern(&q),

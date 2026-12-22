@@ -9,8 +9,8 @@ pub use mimoid_ir::NativeCodeMetrics;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, CAF_CELL_BYTES, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, VReg,
-    caf_entry_name, program_has_exceptions, program_has_mut_ops,
+    BlockId, CAF_CELL_BYTES, RuntimeFailure, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT,
+    VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
@@ -252,7 +252,7 @@ pub(crate) fn term_uses_succs(
             uses.extend_from_slice(else_args);
             (uses, Vec::new(), vec![*then_target, *else_target], false)
         }
-        SsaTerm::Trap => (Vec::new(), Vec::new(), Vec::new(), false),
+        SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => (Vec::new(), Vec::new(), Vec::new(), false),
     }
 }
 
@@ -956,6 +956,9 @@ pub struct RodataPool {
     pub closure_data_offsets: SymMap<usize>,
     /// Runtime-error reporting tables (ADR 0161, ADR 0162).
     pub cyclic: CyclicReportTables,
+    /// `(kind, rodata offset, byte length)` of each runtime-failure message, present only when
+    /// the program has an `SsaTerm::RuntimeFail` (root ADR 0163).
+    pub runtime_fail_msgs: Vec<(RuntimeFailure, usize, usize)>,
 }
 
 /// Rodata and data-section layout used to report cyclic thunks (ADR 0161) and to place CAF
@@ -1025,6 +1028,16 @@ pub(crate) const NATIVE_ERR_CYCLIC_THUNK: u64 = 3;
 pub(crate) const NATIVE_ERR_HEAP_LIMIT: u64 = 4;
 pub(crate) const NATIVE_ERR_HOST_EFFECT: u64 = 5;
 pub(crate) const NATIVE_ERR_NUMERIC_OVERFLOW: u64 = 6;
+pub(crate) const NATIVE_ERR_MATCH_FAIL: u64 = 7;
+pub(crate) const NATIVE_ERR_ASSUME_FAIL: u64 = 8;
+
+/// Native error value stored for a runtime failure (root ADR 0163).
+pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
+    match kind {
+        RuntimeFailure::MatchFail => NATIVE_ERR_MATCH_FAIL,
+        RuntimeFailure::AssumeFail => NATIVE_ERR_ASSUME_FAIL,
+    }
+}
 
 /// Exit status of executables that stop on a reported runtime error (`EX_SOFTWARE`, ADR 0161).
 pub const MIMOID_EXIT_RUNTIME_ERROR: i32 = 70;
@@ -1191,14 +1204,35 @@ impl RodataPool {
             }
         }
         let cyclic = collect_cyclic_report_tables(program, &mut bytes, closure_data_offsets.len());
+        let runtime_fail_msgs = if program_has_runtime_fail(program) {
+            RuntimeFailure::ALL
+                .iter()
+                .map(|&k| {
+                    let (off, len) = push_rodata_bytes(&mut bytes, k.message().as_bytes());
+                    (k, off, len)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             bytes,
             offsets,
             bigint_offsets,
             closure_data_offsets,
             cyclic,
+            runtime_fail_msgs,
         }
     }
+}
+
+/// Returns `true` when any block ends in `SsaTerm::RuntimeFail` (root ADR 0163).
+pub(crate) fn program_has_runtime_fail(program: &SsaProgram) -> bool {
+    program.funcs.iter().any(|f| {
+        f.blocks
+            .iter()
+            .any(|b| matches!(b.term, SsaTerm::RuntimeFail { .. }))
+    })
 }
 
 fn program_has_thunks(program: &SsaProgram) -> bool {

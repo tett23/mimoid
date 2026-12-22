@@ -253,6 +253,11 @@ pub fn emet_ctors() -> BTreeMap<String, CtorInfo> {
     m
 }
 
+/// Builtins the PoC Emet frontend accepts.
+///
+/// A call whose `(name, argument count)` pair is not in
+/// [`BACKEND_BUILTINS`](crate::builtins::BACKEND_BUILTINS) is lowered to the value `0`
+/// (`CoreExpr::IntLit(0)`), because no code generator implements it (root ADR 0163).
 pub fn emet_builtins() -> BTreeMap<String, BuiltinFnInfo> {
     let mut m = default_builtins();
     let mut reg = |name: &str, arity: usize, kind: BuiltinKind| {

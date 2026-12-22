@@ -3,7 +3,7 @@ use crate::wasm::{
     write_u32_leb,
 };
 use mimoid_ir::mcore::Purity;
-use mimoid_ir::mssa::{TAG_BIGINT, TAG_HOST_OPAQUE};
+use mimoid_ir::mssa::{RuntimeFailure, TAG_BIGINT, TAG_HOST_OPAQUE};
 
 pub(crate) const SCRATCH_RESERVED_BYTES: i32 = 2560;
 pub(crate) const SCRATCH_HOST_COST_ADDR: i32 = DATA_BASE;
@@ -33,6 +33,35 @@ pub(crate) const ERR_CYCLIC_THUNK: i32 = 3;
 pub(crate) const ERR_HEAP_LIMIT: i32 = 4;
 pub(crate) const ERR_HOST_EFFECT: i32 = 5;
 pub(crate) const ERR_NUMERIC_OVERFLOW: i32 = 6;
+pub(crate) const ERR_MATCH_FAIL: i32 = 7;
+pub(crate) const ERR_ASSUME_FAIL: i32 = 8;
+
+/// Wasm error value stored for a runtime failure (root ADR 0163).
+pub(crate) const fn wasm_runtime_fail_code(kind: RuntimeFailure) -> i32 {
+    match kind {
+        RuntimeFailure::MatchFail => ERR_MATCH_FAIL,
+        RuntimeFailure::AssumeFail => ERR_ASSUME_FAIL,
+    }
+}
+
+/// WASI P1 executable data used to write a runtime-failure message (root ADR 0163).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WasmRuntimeFailExe {
+    pub(crate) fd_write: u32,
+    pub(crate) proc_exit: u32,
+    /// Address of the `(ptr, len)` iovec of each message, indexed like `RuntimeFailure::ALL`.
+    pub(crate) iovs: [i32; 2],
+    pub(crate) nwritten: i32,
+}
+
+impl WasmRuntimeFailExe {
+    pub(crate) const fn iov(&self, kind: RuntimeFailure) -> i32 {
+        match kind {
+            RuntimeFailure::MatchFail => self.iovs[0],
+            RuntimeFailure::AssumeFail => self.iovs[1],
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HostImportSpec {

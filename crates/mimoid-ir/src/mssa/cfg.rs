@@ -775,7 +775,7 @@ pub(super) fn rewrite_term_uses_with<F: FnMut(&mut VReg)>(term: &mut SsaTerm, mu
             then_args.iter_mut().for_each(&mut sub);
             else_args.iter_mut().for_each(sub);
         }
-        SsaTerm::Trap => {}
+        SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => {}
     }
 }
 
@@ -1401,7 +1401,7 @@ pub(super) fn term_inputs(term: &SsaTerm) -> Vec<VReg> {
             u.extend_from_slice(else_args);
             u
         }
-        SsaTerm::Trap => Vec::new(),
+        SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => Vec::new(),
     }
 }
 
@@ -1660,7 +1660,7 @@ pub(super) fn prune_loop_block_args(func: &mut SsaFunc) -> bool {
                     mark_edge(*then_target, then_args, &mut used);
                     mark_edge(*else_target, else_args, &mut used);
                 }
-                SsaTerm::Trap => {}
+                SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => {}
             }
         }
         let keep: Vec<bool> = params.iter().map(|&p| p < used.len() && used[p]).collect();

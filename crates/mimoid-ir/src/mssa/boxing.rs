@@ -1162,7 +1162,7 @@ pub fn insert_uniform_boxing_with_layouts(
                         );
                     }
                 }
-                SsaTerm::Trap => {}
+                SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => {}
             }
 
             bb.insts = new_insts;

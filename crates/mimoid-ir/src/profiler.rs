@@ -297,6 +297,7 @@ const fn ssa_term_kind_name(term: &SsaTerm) -> &'static str {
         SsaTerm::TailApplyClosure { .. } => "TailApplyClosure",
         SsaTerm::Return { .. } => "Return",
         SsaTerm::Trap => "Trap",
+        SsaTerm::RuntimeFail { .. } => "RuntimeFail",
     }
 }
 
