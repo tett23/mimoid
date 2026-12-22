@@ -391,6 +391,33 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
         "Foreign.Marshal.Utils",
         include_str!("../lib/Foreign/Marshal/Utils.hs"),
     ),
+    (
+        "Data.ByteString.CString",
+        include_str!("../lib/Data/ByteString/CString.hs"),
+    ),
+    ("Foreign", include_str!("../lib/Foreign.hs")),
+    (
+        "Foreign.C.ConstPtr",
+        include_str!("../lib/Foreign/C/ConstPtr.hs"),
+    ),
+    ("Foreign.C.Error", include_str!("../lib/Foreign/C/Error.hs")),
+    (
+        "Foreign.C.String",
+        include_str!("../lib/Foreign/C/String.hs"),
+    ),
+    ("Foreign.C.Types", include_str!("../lib/Foreign/C/Types.hs")),
+    (
+        "Foreign.ForeignPtr",
+        include_str!("../lib/Foreign/ForeignPtr.hs"),
+    ),
+    (
+        "Foreign.Marshal.Array",
+        include_str!("../lib/Foreign/Marshal/Array.hs"),
+    ),
+    (
+        "Foreign.StablePtr",
+        include_str!("../lib/Foreign/StablePtr.hs"),
+    ),
     ("Foreign.Ptr", include_str!("../lib/Foreign/Ptr.hs")),
     (
         "Foreign.Storable",
@@ -400,8 +427,10 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.Int", include_str!("../lib/GHC/Int.hs")),
     ("GHC.Word", include_str!("../lib/GHC/Word.hs")),
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
+    ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
+    ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),
     ("GHC.ST", include_str!("../lib/GHC/ST.hs")),
     ("GHC.Stack", include_str!("../lib/GHC/Stack.hs")),
@@ -775,6 +804,20 @@ struct LoadedProgram {
 /// Parses text that CPP has already gone through.
 type ParseModuleFn<'a> = dyn FnMut(&str) -> Result<CstNode, String> + 'a;
 
+/// The library modules that only work with `MIMOID_FFI`. A program that imports one has the
+/// library of a program with `foreign` declarations (ADR 0184).
+const FFI_LIBRARY: &[&str] = &[
+    "Foreign",
+    "Foreign.C.ConstPtr",
+    "Foreign.C.Error",
+    "Foreign.C.String",
+    "Foreign.C.Types",
+    "Foreign.ForeignPtr",
+    "Foreign.Marshal.Array",
+    "Foreign.StablePtr",
+    "GHC.Foreign",
+];
+
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
     ext: &mut BTreeMap<String, bool>,
@@ -784,7 +827,8 @@ fn load_transitive_library_imports(
     let mut queue: Vec<String> = loaded.iter().flat_map(|l| imports_of(&l.root)).collect();
     let ffi = loaded
         .iter()
-        .any(|l| crate::ffi::has_foreign_decls(&l.root));
+        .any(|l| crate::ffi::has_foreign_decls(&l.root))
+        || queue.iter().any(|m| FFI_LIBRARY.contains(&m.as_str()));
     if ext.values().any(|b| *b) {
         queue.push("Data.String".to_owned());
     }
