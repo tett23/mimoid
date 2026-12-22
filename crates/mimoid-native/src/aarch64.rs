@@ -8078,4 +8078,47 @@ mod tests {
         let _ = CoreProgram::new();
         assert!(emit_aarch64_program(&p, NativeOsKind::LinuxGnu, true).is_ok());
     }
+
+    #[test]
+    fn adr0163_i2_backend_default_arm_errors() {
+        let p = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
+            funcs: vec![SsaFunc {
+                name: "main".to_owned(),
+                is_pub: true,
+                params: vec![],
+                borrowed_params: Default::default(),
+                unique_params: Default::default(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::Builtin {
+                        dst: 0,
+                        name: "nope".to_owned(),
+                        args: vec![],
+                    }],
+                    term: SsaTerm::Return { val: 0 },
+                }],
+                num_vregs: 1,
+                vreg_types: vec![mimoid_ir::builtins::ValType::Unknown],
+                ret_type: mimoid_ir::builtins::ValType::Unknown,
+                purity: mimoid_ir::mcore::Purity::TotalPure,
+            }],
+            ctors: Default::default(),
+            host_effects: vec![],
+            reachable_ctors: None,
+        };
+        for os in [NativeOsKind::Darwin, NativeOsKind::LinuxGnu] {
+            let err = emit_aarch64_program(&p, os, true).expect_err("unknown builtin must fail");
+            assert!(
+                err.message
+                    .contains("backend has no lowering for builtin 'nope' with 0 argument(s)"),
+                "{err:?}"
+            );
+        }
+    }
 }

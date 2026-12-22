@@ -2793,3 +2793,52 @@ fn emit_edge_args(
         write_u32_leb(b, ctx.local_of(*param));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{TailCallMode, emit_wasm_wasip1};
+    use mimoid_ir::builtins::ValType;
+    use mimoid_ir::mcore::Purity;
+    use mimoid_ir::mssa::{SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
+
+    #[test]
+    fn adr0163_i2_backend_default_arm_errors() {
+        let p = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
+            funcs: vec![SsaFunc {
+                name: "main".to_owned(),
+                is_pub: true,
+                params: vec![],
+                borrowed_params: Default::default(),
+                unique_params: Default::default(),
+                returns_bounce: false,
+                step_func: None,
+                blocks: vec![SsaBlock {
+                    id: 0,
+                    params: vec![],
+                    insts: vec![SsaInst::Builtin {
+                        dst: 0,
+                        name: "nope".to_owned(),
+                        args: vec![],
+                    }],
+                    term: SsaTerm::Return { val: 0 },
+                }],
+                num_vregs: 1,
+                vreg_types: vec![ValType::Unknown],
+                ret_type: ValType::Unknown,
+                purity: Purity::TotalPure,
+            }],
+            ctors: Default::default(),
+            host_effects: vec![],
+            reachable_ctors: None,
+        };
+        let err = emit_wasm_wasip1(&p, TailCallMode::PlainCall).expect_err("unknown builtin");
+        assert!(
+            err.message
+                .contains("backend has no lowering for builtin 'nope' with 0 argument(s)"),
+            "{err:?}"
+        );
+    }
+}
