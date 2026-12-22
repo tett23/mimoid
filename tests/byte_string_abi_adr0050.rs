@@ -100,6 +100,8 @@ fn wasm_custom_section(wasm: &[u8], name: &str) -> Option<Vec<u8>> {
 
 fn build_bytes_module(bytes_ty: FrontendValType) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![FrontendCtor {

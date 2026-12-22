@@ -1,12 +1,12 @@
 use super::{
-    CopyOp, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR, DATA_OFF_EXC_ACTIVE,
-    DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD, DATA_OFF_FORCE_CONT_LEN,
-    DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT, DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL,
-    DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR, DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT,
-    DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX, DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED,
-    DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED, NATIVE_ALLOC_COOKIE,
-    NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES, NATIVE_DATA_SIZE, NATIVE_ERR_CYCLIC_THUNK,
-    NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
+    CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
+    DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
+    DATA_OFF_FORCE_CONT_LEN, DATA_OFF_FORCE_YIELD_CHILD, DATA_OFF_FORCE_YIELD_CONT,
+    DATA_OFF_FREELIST_BINS, DATA_OFF_FUEL, DATA_OFF_HEAP_BASE, DATA_OFF_HEAP_CUR,
+    DATA_OFF_HEAP_END, DATA_OFF_HEAP_LIMIT, DATA_OFF_HEAP_LOCK, DATA_OFF_HEAP_MAX,
+    DATA_OFF_HEAP_MIN, DATA_OFF_HEAP_USED, DATA_OFF_HOST_CTX, DATA_OFF_HOST_FN, DATA_OFF_INITED,
+    MIMOID_EXIT_RUNTIME_ERROR, NATIVE_ALLOC_COOKIE, NATIVE_ALLOC_COOKIE_MMAP, NATIVE_ARENA_BYTES,
+    NATIVE_ERR_CYCLIC_THUNK, NATIVE_ERR_DEPTH_LIMIT, NATIVE_ERR_HEAP_LIMIT, NATIVE_ERR_HOST_EFFECT,
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
@@ -17,10 +17,11 @@ use super::{
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE,
-    TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE,
-    THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg,
+    BlockId, CAF_CELL_BYTES, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaBlock,
+    SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY,
+    TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
+    THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
+    VReg, caf_entry_name,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -932,8 +933,8 @@ pub fn emit_aarch64_program_with_options(
 
     Ok(NativeObject {
         text: asm.code,
+        data_size: rodata.data_size(),
         rodata: rodata.bytes,
-        data_size: NATIVE_DATA_SIZE + rodata.closure_data_offsets.len() * 32,
         symbols,
         relocs: asm.relocs,
         extern_imports,
@@ -960,7 +961,7 @@ fn emit_rt_helpers<F>(
     has_host_calls: bool,
     _adapter_funcs: &[&SsaFunc],
     _has_bounces: bool,
-    _user_sym: &F,
+    user_sym: &F,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
@@ -2203,6 +2204,14 @@ where
     asm.ret();
 
     if has_thunks {
+        // 6a9. __mimoid_cyclic_report(cell: x0): records ERR_CYCLIC_THUNK and its origin (ADR 0161).
+        symbols.push(NativeSymbol {
+            name: "__mimoid_cyclic_report".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_cyclic_report_arm(asm, &rodata.cyclic, os, as_exe && !is_library, user_sym);
+
         // 6b0. __mimoid_thunk_id(thunk_ptr: x0) -> x0 (used when rolling back pending chains on error)
         symbols.push(NativeSymbol {
             name: "__mimoid_thunk_id".to_owned(),
@@ -2271,9 +2280,7 @@ where
             asm.yield_insn();
             asm.b_label(force_loop);
             asm.bind(cyclic_hit);
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
-            asm.str_base(T2, T0, DATA_OFF_ERR);
+            emit_cyclic_report_call_arm(asm, 0);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.brk();
             } else {
@@ -2311,7 +2318,7 @@ where
                 asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
                 asm.cbnz_label(T1, rollback_mt);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.adrp_add(T0, RelocTarget::Data(0));
                 asm.ldr_base(T1, T0, DATA_OFF_ERR);
                 asm.cbnz_label(T1, rollback_mt);
@@ -2341,7 +2348,7 @@ where
                 asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
                 asm.cbnz_label(T1, rollback_mt);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.adrp_add(T0, RelocTarget::Data(0));
                 asm.ldr_base(T1, T0, DATA_OFF_ERR);
                 asm.cbnz_label(T1, rollback_mt);
@@ -2432,9 +2439,7 @@ where
             asm.bind(root_not_eval);
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, do_eval);
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
-            asm.str_base(T2, T0, DATA_OFF_ERR);
+            emit_cyclic_report_call_arm(asm, 0);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.brk();
             } else {
@@ -2627,9 +2632,7 @@ where
             asm.bind(check_bh);
             asm.cmp_imm12(T1, THUNK_STATE_BLACKHOLE);
             asm.b_cond_label(Cond::Ne, eval_cur);
-            asm.adrp_add(T0, RelocTarget::Data(0));
-            asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
-            asm.str_base(T2, T0, DATA_OFF_ERR);
+            emit_cyclic_report_call_arm(asm, 19);
             if opts.limits.trap_mode == TrapMode::WasmTrap {
                 asm.brk();
             } else {
@@ -2650,7 +2653,7 @@ where
                 asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
                 asm.cbnz_label(T1, unwind_error_cur);
             }
-            if metering_active && opts.limits.trap_mode == TrapMode::StructuredError {
+            if opts.limits.trap_mode == TrapMode::StructuredError {
                 asm.adrp_add(T0, RelocTarget::Data(0));
                 asm.ldr_base(T1, T0, DATA_OFF_ERR);
                 asm.cbnz_label(T1, unwind_error_cur);
@@ -3106,6 +3109,7 @@ where
                 asm.str_base(T1, T0, DATA_OFF_FORCE_CONT_HEAD);
                 asm.str_base(T1, T0, DATA_OFF_FORCE_CONT_LEN);
             }
+            emit_reset_cyclic_state_arm(asm, &rodata.cyclic);
             asm.ldp_fp_lr_post();
             asm.ret();
         } else {
@@ -3115,6 +3119,7 @@ where
             asm.mov_imm64(T1, 0);
             asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
             asm.str_base(T1, T0, DATA_OFF_ERR);
+            emit_reset_cyclic_state_arm(asm, &rodata.cyclic);
             asm.ret();
         }
 
@@ -3132,6 +3137,7 @@ where
         asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
         asm.str_base(2, T0, DATA_OFF_HEAP_LIMIT);
         asm.str_base(T1, T0, DATA_OFF_ERR);
+        asm.str_base(T1, T0, DATA_OFF_ERR_ORIGIN);
         asm.ret();
 
         push_rt(symbols, "__mimoid_remaining_fuel", asm.pos());
@@ -3142,6 +3148,13 @@ where
         push_rt(symbols, "__mimoid_last_error", asm.pos());
         asm.adrp_add(T0, RelocTarget::Data(0));
         asm.ldr_base(0, T0, DATA_OFF_ERR);
+        asm.ret();
+
+        // __mimoid_last_error_origin() -> origin of the last error, or -1 (ADR 0161).
+        push_rt(symbols, "__mimoid_last_error_origin", asm.pos());
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.ldr_base(0, T0, DATA_OFF_ERR_ORIGIN);
+        asm.sub_imm12(0, 0, 1);
         asm.ret();
 
         push_rt(symbols, "__mimoid_heap_in_use", asm.pos());
@@ -4714,6 +4727,151 @@ fn emit_exe_entry(
     emit_os_exit(asm, os);
 }
 
+/// Places the address of a CAF cell in `T0`, materializing its initial thunk header on first
+/// use (ADR 0162). The zeroed cell (tag `0`) is the initial state; the first reference writes
+/// `rc = i32::MAX`, `TAG_THUNK`, `UNFORCED`, `result_traced`, and the entry address. In
+/// multi-threaded output a CAS on `+0` elects one initializer and the tag is published last.
+fn emit_caf_cell_ref_arm(asm: &mut ArmAsm, data_off: usize, entry_sym: &str, is_mt: bool) {
+    let done = asm.new_label();
+    asm.adrp_add(T0, RelocTarget::Data(data_off));
+    asm.add_imm12(T1, T0, 4);
+    if is_mt {
+        asm.ldarw(T2, T1);
+    } else {
+        asm.ldrw_base(T2, T0, 4);
+    }
+    asm.cbnz_label(T2, done);
+    if is_mt {
+        let claim = asm.new_label();
+        let wait = asm.new_label();
+        let init = asm.new_label();
+        asm.bind(claim);
+        asm.ldaxrw(T2, T0);
+        asm.cbnz_label(T2, wait);
+        asm.mov_imm64(T2, 1);
+        asm.stlxrw(T6, T2, T0);
+        asm.cbnz_label(T6, claim);
+        asm.b_label(init);
+        asm.bind(wait);
+        asm.ldarw(T2, T1);
+        asm.cbnz_label(T2, done);
+        asm.yield_insn();
+        asm.b_label(wait);
+        asm.bind(init);
+    }
+    asm.mov_imm64(T2, u64::from(THUNK_STATE_UNFORCED));
+    asm.strw_base(T2, T0, 8);
+    asm.mov_imm64(T2, 0x8000_0000);
+    asm.strw_base(T2, T0, 12);
+    asm.adrp_add(T2, RelocTarget::Func(entry_sym.to_owned()));
+    asm.str_base(T2, T0, 16);
+    asm.mov_imm64(T2, 0);
+    asm.str_base(T2, T0, 24);
+    asm.mov_imm64(T2, i32::MAX as u64);
+    asm.strw_base(T2, T0, 0);
+    asm.mov_imm64(T2, u64::from(TAG_THUNK));
+    if is_mt {
+        asm.stlrw(T2, T1);
+    } else {
+        asm.strw_base(T2, T0, 4);
+    }
+    asm.bind(done);
+}
+
+/// Calls `__mimoid_cyclic_report` with the cyclic cell in `cell_reg` (ADR 0161).
+/// Saves the link register so the call is valid before or after the force frame is set up.
+fn emit_cyclic_report_call_arm(asm: &mut ArmAsm, cell_reg: u8) {
+    asm.stp_fp_lr_pre();
+    if cell_reg != 0 {
+        asm.mov_reg(0, cell_reg);
+    }
+    asm.bl_sym("__mimoid_cyclic_report");
+    asm.ldp_fp_lr_post();
+}
+
+/// Emits the body of `__mimoid_cyclic_report(cell: x0)` (ADR 0161, ADR 0162).
+///
+/// Writes `ERR_CYCLIC_THUNK` and the origin of `cell` plus one (`0` when none) without
+/// allocating or forcing. Executables then write the origin message (or the default) to fd 2
+/// and exit with `MIMOID_EXIT_RUNTIME_ERROR`; other outputs return to the caller.
+fn emit_cyclic_report_arm<F>(
+    asm: &mut ArmAsm,
+    tables: &CyclicReportTables,
+    os: NativeOsKind,
+    emit_exe: bool,
+    user_sym: &F,
+) where
+    F: Fn(&str) -> String,
+{
+    asm.stp_fp_lr_pre();
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.mov_imm64(T2, NATIVE_ERR_CYCLIC_THUNK);
+    asm.str_base(T2, T0, DATA_OFF_ERR);
+    asm.mov_imm64(T1, 0);
+    let found = asm.new_label();
+    for cell in &tables.caf_cells {
+        let next = asm.new_label();
+        asm.adrp_add(T3, RelocTarget::Data(cell.data_off));
+        asm.cmp_reg(0, T3);
+        asm.b_cond_label(Cond::Ne, next);
+        asm.mov_imm64(T1, cell.origin.map_or(0, |o| u64::from(o) + 1));
+        asm.b_label(found);
+        asm.bind(next);
+    }
+    if !tables.thunk_origins.is_empty() {
+        asm.ldr_base(T2, 0, 16);
+        for (name, origin) in &tables.thunk_origins {
+            let next = asm.new_label();
+            asm.adrp_add(T3, RelocTarget::Func(user_sym(name)));
+            asm.cmp_reg(T2, T3);
+            asm.b_cond_label(Cond::Ne, next);
+            asm.mov_imm64(T1, u64::from(*origin) + 1);
+            asm.b_label(found);
+            asm.bind(next);
+        }
+    }
+    asm.bind(found);
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.str_base(T1, T0, DATA_OFF_ERR_ORIGIN);
+    if !emit_exe {
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        return;
+    }
+    let write = asm.new_label();
+    for (idx, &(off, len)) in tables.origin_msgs.iter().enumerate() {
+        let next = asm.new_label();
+        asm.mov_imm64(T2, idx as u64 + 1);
+        asm.cmp_reg(T1, T2);
+        asm.b_cond_label(Cond::Ne, next);
+        asm.adrp_add(1, RelocTarget::Rodata(off));
+        asm.mov_imm64(2, len as u64);
+        asm.b_label(write);
+        asm.bind(next);
+    }
+    asm.adrp_add(1, RelocTarget::Rodata(tables.default_msg.0));
+    asm.mov_imm64(2, tables.default_msg.1 as u64);
+    asm.bind(write);
+    asm.mov_imm64(0, 2);
+    emit_os_write(asm, os);
+    asm.mov_imm64(0, MIMOID_EXIT_RUNTIME_ERROR as u64);
+    emit_os_exit(asm, os);
+}
+
+/// Resets the cyclic-error origin and every CAF cell to its zero (uninitialized) state
+/// (ADR 0161, ADR 0162). Clobbers `T0` and `T1`.
+fn emit_reset_cyclic_state_arm(asm: &mut ArmAsm, tables: &CyclicReportTables) {
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.mov_imm64(T1, 0);
+    asm.str_base(T1, T0, DATA_OFF_ERR_ORIGIN);
+    for cell in &tables.caf_cells {
+        asm.adrp_add(T0, RelocTarget::Data(cell.data_off));
+        for word in 0..CAF_CELL_BYTES / 8 {
+            asm.str_base(T1, T0, word * 8);
+        }
+    }
+}
+
 fn emit_os_write(asm: &mut ArmAsm, os: NativeOsKind) {
     match os {
         NativeOsKind::Darwin => asm.bl_sym("_write"),
@@ -5828,6 +5986,19 @@ where
             let rd = dst_loc_reg(dl, T0);
             asm.mov_imm64(rd, *bits);
             store_loc(asm, dl, rd, slot_off);
+        }
+        SsaInst::CafRef { dst, caf } => {
+            let cell = env
+                .rodata
+                .cyclic
+                .caf_cells
+                .iter()
+                .find(|c| &c.func == caf)
+                .ok_or_else(|| LowerError::new(format!("missing CAF cell for '{caf}'")))?;
+            let entry_sym = (env.user_sym)(&caf_entry_name(caf));
+            let is_mt = env.opts.concurrency == ConcurrencyMode::MultiThread;
+            emit_caf_cell_ref_arm(asm, cell.data_off, &entry_sym, is_mt);
+            store_loc(asm, loc_of(*dst), T0, slot_off);
         }
         SsaInst::ConstStr { dst, text } => {
             let off = env
@@ -7878,6 +8049,9 @@ mod tests {
     fn adrp_and_call26_patching_ranges() {
         // Sanity check empty program compiles cleanly.
         let p = SsaProgram {
+            origins: Vec::new(),
+            thunk_origins: Default::default(),
+            cafs: Vec::new(),
             funcs: vec![SsaFunc {
                 name: "f".to_owned(),
                 is_pub: true,

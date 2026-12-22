@@ -281,6 +281,8 @@ pub fn lower_module_to_frontend_core(module: &Module) -> Result<FrontendCoreModu
         .collect();
 
     Ok(FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("emet".to_owned()),
         ctors,

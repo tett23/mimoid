@@ -48,6 +48,8 @@ fn fn_simple(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
 
 fn module_with_funcs(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0017-test".to_owned()),
         ctors: Vec::new(),

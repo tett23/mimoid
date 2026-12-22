@@ -59,6 +59,8 @@ For these languages, `mimoid` weakens support for mutability to maximize guarant
 
 When optimization is enabled and fuel metering is disabled, the Wasm backend emits structured branches and loops for simple control-flow graphs. Other multi-block functions use the dispatcher. See [ADR 0046](docs/adr/0046-wasm-structured-simple-control-flow.md).
 
+A thunk that forces itself is reported with the origin the frontend passes in `FrontendCoreModule.origins`: native and `wasm32-wasip1` executables write that message to standard error and exit with status `70`, and libraries expose `__mimoid_last_error_origin`. Top-level zero-argument functions listed in `FrontendCoreModule.cafs` are evaluated at most once per run in global thunk cells. See [ADR 0161](docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md) and [ADR 0162](docs/adr/0162-caf-global-thunk-cells.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.

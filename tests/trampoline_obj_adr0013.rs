@@ -356,6 +356,8 @@ fn tree_and_sum_module(with_main_expr: Option<FrontendExpr>) -> FrontendCoreModu
         funcs.push(make_func("main", true, &[], ValType::Scalar, expr));
     }
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("ocaml5-poc-regression".to_owned()),
         ctors: vec![

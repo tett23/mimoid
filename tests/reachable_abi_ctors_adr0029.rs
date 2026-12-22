@@ -72,6 +72,8 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
     // Construct one ctor (`PairA`) via MakeCon and match another (`PairB`) via Case,
     // while leaving a sibling ctor (`UnusedCtor`) completely unreferenced.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: vec![
@@ -238,6 +240,8 @@ fn adr0029_i1_used_makecon_and_case_ctors_remain_in_abi_manifest() {
 fn adr0029_i2_unused_emet_builtin_ctors_pruned_from_abi_and_shrinks_wasm() {
     // 1. Minimal 1-function module using no constructors => abi.ctors empty, custom section <= 300 B.
     let minimal = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -345,6 +349,8 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
     // so `__TrampEnv` MakeCon/Case nodes are synthesized in CoreProgram, plus an explicit
     // `__TrampEnv` entry in ctors to ensure it never leaks into AbiManifest.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: vec![
@@ -476,6 +482,8 @@ fn adr0029_i3_internal_tramp_ctors_excluded_and_mabi_roundtrips() {
 fn adr0029_i4_existing_workloads_and_host_roundtrip_preserve_behavior() {
     // 1. MCOR binary compilation & host roundtrip with Cons/Nil preserves used ctors and runtime behavior.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),

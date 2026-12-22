@@ -159,6 +159,8 @@ fn run_arm64_c_driver(obj: &[u8], c_src: &str) {
 fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
     // Plain module without LetRec still encodes v1 / flags = 0.
     let v1_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -185,6 +187,8 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
 
     // Module with LetRec auto-promotes to schema_version=2 + MCORE_BIN_FLAG_LETREC.
     let letrec_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -248,6 +252,8 @@ fn adr0019_i1_i2_mcor_letrec_roundtrip_and_validation() {
 
     // Duplicate names in a single LetRec must fail validate().
     let dup_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -293,6 +299,8 @@ fn mutual_closures_and_data_module() -> FrontendCoreModule {
     // sum_stream(xs, k) = if k == 0 then 0 else case xs of Cons(h, t) -> h + sum_stream(t, k - 1)
     use mimoid::frontend_ir::{FrontendAlt, FrontendCtor};
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![FrontendCtor {
@@ -599,6 +607,8 @@ fn adr0019_i3_strict_cycle_error_preserved() {
 
 fn memo_and_lazy_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -782,6 +792,8 @@ fn adr0019_i4_blackhole_memoization_and_lazy_non_strictification() {
 
 fn cyclic_blackhole_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -960,6 +972,8 @@ fn adr0019_i5_cyclic_blackhole_detection_wasm_and_native() {
 #[test]
 fn adr0053_i1_force_integers_safety_and_empty_deps() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: Vec::new(),

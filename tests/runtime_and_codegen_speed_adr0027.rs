@@ -47,6 +47,8 @@ fn find_tool(name: &str) -> Option<String> {
 
 fn simple_frontend_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -358,6 +360,9 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
         purity: Purity::TotalPure,
     });
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs,
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
@@ -369,6 +374,9 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
 fn adr0027_i2_native_dispatch_jump_table_o1_and_oob_returns_zero() {
     // count == 0 case: only zero-arg functions
     let zero_prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "zero_fn".to_owned(),
             is_pub: true,
@@ -797,6 +805,9 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
     ];
 
     let prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: std::mem::take(&mut funcs),
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
@@ -942,6 +953,9 @@ int main(void) {
 
 fn build_drop_reuse_ssa() -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "mk_node".to_owned(),
@@ -1162,6 +1176,8 @@ fn non_tail_frontend_module() -> FrontendCoreModule {
     // small_mix x y = small_inc x + small_inc y - 2
     // non_tail_mix n = n <= 0 ? 0 : small_mix (non_tail_mix (n - 1)) 1
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -1375,6 +1391,8 @@ console.log('LIB_OK');
 
     // 3. Metering + alloc_cookie (via RefNew) + heap_limit compatibility
     let metered_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![FrontendCtor {

@@ -189,6 +189,8 @@ fn adr0022_i1_module_linking_and_conflict_rejection() {
     };
 
     let mod_a = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![box_ctor.clone()],
@@ -241,6 +243,8 @@ fn adr0022_i1_module_linking_and_conflict_rejection() {
     };
 
     let mod_b = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("scala".to_owned()),
         ctors: vec![box_ctor.clone()],
@@ -317,6 +321,8 @@ fn adr0022_i1_module_linking_and_conflict_rejection() {
     };
 
     let mod_c = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("idris2".to_owned()),
         ctors: Vec::new(),
@@ -395,6 +401,8 @@ fn adr0022_i1_module_linking_and_conflict_rejection() {
 #[test]
 fn adr0022_i2_i3_cli_link_and_dead_private_pruning() {
     let mod_lib = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("ocaml".to_owned()),
         ctors: Vec::new(),
@@ -430,6 +438,8 @@ fn adr0022_i2_i3_cli_link_and_dead_private_pruning() {
         ],
     };
     let mod_main = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("koka".to_owned()),
         ctors: Vec::new(),
@@ -566,6 +576,8 @@ fn adr0022_i2_i3_cli_link_and_dead_private_pruning() {
 #[test]
 fn adr0022_i3_handle_trycatch_and_while_bounce() {
     let mod_eff = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("ocaml5".to_owned()),
         ctors: Vec::new(),
@@ -790,6 +802,8 @@ fn adr0022_i3_lazy_foldr_letthunk_cps() {
         },
     ];
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: list_ctors,
@@ -996,6 +1010,8 @@ fn adr0022_i4_field_borrowed_scrutinee_and_nested_thunk_whnf() {
     let var = |s: &str| FrontendExpr::Var(s.to_owned());
     let lit_i = |n: i64| FrontendExpr::IntLit(n);
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![

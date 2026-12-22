@@ -175,6 +175,8 @@ fn fn_stub(
 #[test]
 fn adr0020_i2_mcor_v2_float64_and_ext_prims_roundtrip() {
     let m = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -231,6 +233,8 @@ fn adr0020_i2_mcor_v2_float64_and_ext_prims_roundtrip() {
 #[test]
 fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
     let m = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("scala".to_owned()),
         ctors: Vec::new(),
@@ -501,6 +505,8 @@ fn adr0020_i1_i3_float_bitwise_and_unsigned_wasm_and_native() {
 #[test]
 fn adr0020_i4_string_and_char_prims_wasm_and_native() {
     let m = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("idris2".to_owned()),
         ctors: Vec::new(),

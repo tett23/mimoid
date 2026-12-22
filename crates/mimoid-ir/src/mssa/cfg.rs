@@ -358,6 +358,7 @@ pub(super) fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
+        | SsaInst::CafRef { dst, .. }
         | SsaInst::HostOpaqueLit { dst, .. }
         | SsaInst::BigIntLit { dst, .. }
         | SsaInst::ConstFloat { dst, .. }
@@ -415,6 +416,7 @@ pub(super) fn inst_dst(inst: &SsaInst) -> Option<VReg> {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
         | SsaInst::ConstStr { dst, .. }
+        | SsaInst::CafRef { dst, .. }
         | SsaInst::HostOpaqueLit { dst, .. }
         | SsaInst::BigIntLit { dst, .. }
         | SsaInst::ConstFloat { dst, .. }
@@ -472,6 +474,7 @@ pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
         | SsaInst::ConstStr { .. }
+        | SsaInst::CafRef { .. }
         | SsaInst::HostOpaqueLit { .. }
         | SsaInst::BigIntLit { .. }
         | SsaInst::ConstFloat { .. }
@@ -614,6 +617,7 @@ pub(super) fn rewrite_inst_uses_with<F: FnMut(&mut VReg)>(inst: &mut SsaInst, mu
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
         | SsaInst::ConstStr { .. }
+        | SsaInst::CafRef { .. }
         | SsaInst::HostOpaqueLit { .. }
         | SsaInst::BigIntLit { .. }
         | SsaInst::ConstFloat { .. }

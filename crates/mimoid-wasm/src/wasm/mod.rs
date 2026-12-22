@@ -17,15 +17,17 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    ERR_CYCLIC_THUNK, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES,
+    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR,
+    SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport, append_before_end,
     build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque,
-    build_rt_cmp_mag, build_rt_consume_fuel, build_rt_enter_call, build_rt_exact_arith,
-    build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack,
-    build_rt_exit_call, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
-    build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
-    build_rt_set_limits, emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32,
-    push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
-    push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32,
+    build_rt_cmp_mag, build_rt_consume_fuel, build_rt_cyclic_report, build_rt_enter_call,
+    build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack,
+    build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32, build_rt_heap_in_use,
+    build_rt_heap_in_use_mt, build_rt_last_error, build_rt_list_range_precheck,
+    build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits, cyclic_reset_instrs,
+    emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify,
+    push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32,
+    push_atomic_store_i32, push_atomic_wait32,
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
@@ -34,7 +36,7 @@ use mimoid_ir::mssa::{
     BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaFunc, SsaInst,
     SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK,
     TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, program_has_exceptions,
+    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, program_has_exceptions,
     program_has_mut_ops,
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
@@ -137,6 +139,12 @@ pub(super) struct ExtraRtFns {
     pub(super) bytes_copy: Option<u32>,
     pub(super) bytes_set_u32: Option<u32>,
     pub(super) bytes_fill: Option<u32>,
+    /// `$rt_cyclic_report(cell: i32)` (ADR 0161).
+    cyclic_report: Option<u32>,
+    /// `__mimoid_last_error` for library output without metering (ADR 0161).
+    last_error_lib: Option<u32>,
+    /// `__mimoid_last_error_origin` (ADR 0161).
+    last_error_origin: Option<u32>,
 }
 
 pub(super) const RT_HELPER_COUNT: u32 = 11;
@@ -439,6 +447,23 @@ fn emit_wasm_with_flavor(
         None
     };
 
+    // Error globals for cyclic thunks and library readers without metering (ADR 0161).
+    let needs_error_globals = has_thunks || lib_mode;
+    let base_global_count = (if needs_heap_check { 7 } else { 1 })
+        + if has_exceptions { 2 } else { 0 }
+        + u32::from(gl_heap_in_use.is_some())
+        + u32::from(gl_local_sp.is_some())
+        + u32::from(gl_tid.is_some())
+        + if cont_globals.is_some() { 5 } else { 0 };
+    let gl_error_extra = (needs_error_globals && !needs_heap_check).then_some(base_global_count);
+    let gl_error = if needs_heap_check {
+        Some(GL_ERROR)
+    } else {
+        gl_error_extra
+    };
+    let gl_error_origin =
+        needs_error_globals.then(|| base_global_count + u32::from(gl_error_extra.is_some()));
+
     let mut extra_rt = ExtraRtFns::default();
     let mut next_rt = import_func_count + RT_HELPER_COUNT;
     let mut alloc_extra = || {
@@ -462,7 +487,9 @@ fn emit_wasm_with_flavor(
         extra_rt.box_opaque = Some(alloc_extra());
     }
     let trap_on_error = !metering_active || opts.limits.trap_mode == TrapMode::WasmTrap;
-    let needs_thunk_id = !is_mt && has_thunks && (has_exceptions || !trap_on_error);
+    // Cyclic thunks are reported regardless of metering; only `TrapMode` decides the trap (ADR 0161).
+    let force_trap = opts.limits.trap_mode == TrapMode::WasmTrap;
+    let needs_thunk_id = !is_mt && has_thunks && (has_exceptions || !trap_on_error || !force_trap);
     if has_thunks {
         extra_rt.force = Some(alloc_extra());
         if needs_thunk_id {
@@ -495,6 +522,15 @@ fn emit_wasm_with_flavor(
         extra_rt.exact_neg = Some(alloc_extra());
         extra_rt.exact_arith = Some(alloc_extra());
     }
+    if has_thunks {
+        extra_rt.cyclic_report = Some(alloc_extra());
+    }
+    if lib_mode {
+        if !metering_active {
+            extra_rt.last_error_lib = Some(alloc_extra());
+        }
+        extra_rt.last_error_origin = Some(alloc_extra());
+    }
     let user_fn_base = next_rt;
 
     let mut closure_target_names: BTreeSet<&str> = BTreeSet::new();
@@ -519,6 +555,25 @@ fn emit_wasm_with_flavor(
                     _ => {}
                 }
             }
+        }
+    }
+    // CAF entries live in the thunk table so a CAF cell can hold their index at `+16` (ADR 0162).
+    let func_name_set: BTreeSet<&str> = program.funcs.iter().map(|f| f.name.as_str()).collect();
+    let caf_entry_names: Vec<(String, Option<u32>, String)> = program
+        .cafs
+        .iter()
+        .map(|c| {
+            (
+                c.func.clone(),
+                c.origin.map(|o| o.0),
+                caf_entry_name(&c.func),
+            )
+        })
+        .filter(|(_, _, entry)| func_name_set.contains(entry.as_str()))
+        .collect();
+    for (_, _, entry) in &caf_entry_names {
+        if let Some(name) = func_name_set.get(entry.as_str()) {
+            thunk_target_names.insert(name);
         }
     }
     let mut changed = true;
@@ -723,6 +778,69 @@ fn emit_wasm_with_flavor(
     while !static_data.len().is_multiple_of(8) {
         static_data.push(0);
     }
+    // CAF cells (ADR 0162): immortal thunk cells initialized in the data segment.
+    let mut caf_addrs: SymMap<i32> = SymMap::new();
+    let mut caf_cells: Vec<WasmCafCell> = Vec::new();
+    for (caf, origin, entry) in &caf_entry_names {
+        let table_idx = fn_syms
+            .get(entry)
+            .and_then(|id| fn_meta[id.as_usize()].thunk_table_idx)
+            .ok_or_else(|| LowerError::new(format!("missing CAF entry table index for '{caf}'")))?;
+        let addr = DATA_BASE + static_data.len() as i32;
+        let mut init = [0u8; 32];
+        init[0..4].copy_from_slice(&i32::MAX.to_le_bytes());
+        init[4..8].copy_from_slice(&TAG_THUNK.to_le_bytes());
+        init[8..12].copy_from_slice(&THUNK_STATE_UNFORCED.to_le_bytes());
+        init[12..16].copy_from_slice(&0x8000_0000_u32.to_le_bytes());
+        init[16..24].copy_from_slice(&i64::from(table_idx).to_le_bytes());
+        static_data.extend_from_slice(&init);
+        caf_addrs.insert(caf, addr);
+        caf_cells.push(WasmCafCell {
+            addr,
+            origin: *origin,
+            init,
+        });
+    }
+    // Cyclic-thunk messages and iovecs for WASI P1 executables (ADR 0161).
+    let cyclic_exe = if flavor == WasmFlavor::WasiP1 && has_thunks {
+        let push_iov = |static_data: &mut Vec<u8>, text: &[u8]| -> i32 {
+            let text_addr = DATA_BASE + static_data.len() as i32;
+            static_data.extend_from_slice(text);
+            while !static_data.len().is_multiple_of(8) {
+                static_data.push(0);
+            }
+            let iov = DATA_BASE + static_data.len() as i32;
+            static_data.extend_from_slice(&text_addr.to_le_bytes());
+            static_data.extend_from_slice(&(text.len() as i32).to_le_bytes());
+            iov
+        };
+        let origin_iovs = program
+            .origins
+            .iter()
+            .map(|o| push_iov(&mut static_data, o.cyclic_message.as_bytes()))
+            .collect();
+        let default_iov = push_iov(&mut static_data, DEFAULT_CYCLIC_MESSAGE.as_bytes());
+        let nwritten = DATA_BASE + static_data.len() as i32;
+        static_data.extend_from_slice(&[0u8; 8]);
+        Some(WasmCyclicExe {
+            fd_write: 0,
+            proc_exit: 1,
+            origin_iovs,
+            default_iov,
+            nwritten,
+        })
+    } else {
+        None
+    };
+    let thunk_keys: Vec<(i64, u32)> = program
+        .thunk_origins
+        .iter()
+        .filter_map(|(name, o)| {
+            let id = fn_syms.get(name)?;
+            let idx = fn_meta[id.as_usize()].thunk_table_idx?;
+            Some((i64::from(idx), o.0))
+        })
+        .collect();
     let freelist_base = DATA_BASE + static_data.len() as i32;
     if !is_mt {
         static_data.extend_from_slice(&[0u8; 32]);
@@ -880,6 +998,15 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i64_to_i64); // exact_neg
         func_type_indices.push(ty_i64_i64_i32_to_i64); // exact_arith
     }
+    if extra_rt.cyclic_report.is_some() {
+        func_type_indices.push(ty_i32_to_void); // cyclic_report (ADR 0161)
+    }
+    if extra_rt.last_error_lib.is_some() {
+        func_type_indices.push(ty_empty_to_i32); // last_error (ADR 0161)
+    }
+    if extra_rt.last_error_origin.is_some() {
+        func_type_indices.push(ty_empty_to_i32); // last_error_origin (ADR 0161)
+    }
     for func in &program.funcs {
         let params = vec![VALTYPE_I64; func.params.len()];
         func_type_indices.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
@@ -1007,7 +1134,9 @@ fn emit_wasm_with_flavor(
         + u32::from(gl_heap_in_use.is_some())
         + u32::from(gl_local_sp.is_some())
         + u32::from(gl_tid.is_some())
-        + if cont_globals.is_some() { 5 } else { 0 };
+        + if cont_globals.is_some() { 5 } else { 0 }
+        + u32::from(gl_error_extra.is_some())
+        + u32::from(gl_error_origin.is_some());
     if needs_heap_check {
         write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
@@ -1133,6 +1262,22 @@ fn emit_wasm_with_flavor(
         write_i32_leb(&mut sec_global, 0);
         sec_global.push(0x0B);
     }
+    if gl_error_extra.is_some() {
+        // $error (mut i32) when metering globals are absent (ADR 0161)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+    }
+    if gl_error_origin.is_some() {
+        // $error_origin (mut i32), -1 when the last error has no origin (ADR 0161)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, -1);
+        sec_global.push(0x0B);
+    }
     emit_section(&mut out, 6, &sec_global);
 
     // Section 7: Export
@@ -1168,6 +1313,12 @@ fn emit_wasm_with_flavor(
         if let Some(le) = extra_rt.last_error {
             exports.push(("__mimoid_last_error".to_owned(), 0x00, le));
         }
+    }
+    if let Some(le) = extra_rt.last_error_lib {
+        exports.push(("__mimoid_last_error".to_owned(), 0x00, le));
+    }
+    if let Some(leo) = extra_rt.last_error_origin {
+        exports.push(("__mimoid_last_error_origin".to_owned(), 0x00, leo));
     }
     for (i, func) in program.funcs.iter().enumerate() {
         if func.is_pub || func.name == "main" {
@@ -1264,7 +1415,7 @@ fn emit_wasm_with_flavor(
         ),
     ];
     if extra_rt.reset_heap.is_some() {
-        helpers.push(build_rt_reset_heap(
+        let reset = build_rt_reset_heap(
             heap_init,
             freelist_base,
             needs_heap_check,
@@ -1278,7 +1429,19 @@ fn emit_wasm_with_flavor(
                     g.cont_free,
                 )
             }),
-        ));
+        );
+        helpers.push(match gl_error_origin {
+            Some(g) => {
+                let mut extra = Vec::new();
+                if let Some(e) = gl_error_extra {
+                    extra.extend_from_slice(&[0x41, 0x00, 0x24]);
+                    write_u32_leb(&mut extra, e);
+                }
+                extra.extend_from_slice(&cyclic_reset_instrs(g, &caf_cells));
+                append_before_end(reset, &extra)
+            }
+            None => reset,
+        });
     }
     if extra_rt.heap_in_use.is_some()
         && let Some(g) = gl_heap_in_use
@@ -1290,7 +1453,10 @@ fn emit_wasm_with_flavor(
         }
     }
     if let Some(consume_fn) = extra_rt.consume_fuel {
-        helpers.push(build_rt_set_limits());
+        helpers.push(match gl_error_origin {
+            Some(g) => append_before_end(build_rt_set_limits(), &cyclic_reset_instrs(g, &[])),
+            None => build_rt_set_limits(),
+        });
         helpers.push(build_rt_remaining_fuel());
         helpers.push(build_rt_last_error());
         helpers.push(build_rt_consume_fuel());
@@ -1308,8 +1474,11 @@ fn emit_wasm_with_flavor(
             ty_i64_i64_to_i64,
             !thunk_table_funcs.is_empty(),
             thunk_id_table_idx,
-            metering_active,
-            trap_on_error,
+            gl_error,
+            extra_rt
+                .cyclic_report
+                .expect("cyclic report helper allocated with force"),
+            force_trap,
             exc_active_gl,
             mt_meta_opt,
             gl_tid,
@@ -1349,6 +1518,25 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_exact_neg(unpack_fn, pack_fn));
         helpers.push(build_rt_exact_arith(unpack_fn, pack_fn, cmp_mag_fn));
     }
+    if extra_rt.cyclic_report.is_some() {
+        helpers.push(build_rt_cyclic_report(&WasmCyclicReport {
+            gl_error: gl_error.expect("error global allocated with thunks"),
+            gl_error_origin: gl_error_origin.expect("error origin global allocated with thunks"),
+            caf_cells: &caf_cells,
+            thunk_keys: &thunk_keys,
+            exe: cyclic_exe,
+        }));
+    }
+    if extra_rt.last_error_lib.is_some() {
+        helpers.push(build_rt_global_get_i32(
+            gl_error.expect("error global allocated in library mode"),
+        ));
+    }
+    if extra_rt.last_error_origin.is_some() {
+        helpers.push(build_rt_global_get_i32(
+            gl_error_origin.expect("error origin global allocated in library mode"),
+        ));
+    }
 
     let total_funcs = helpers.len()
         + program.funcs.len()
@@ -1374,6 +1562,7 @@ fn emit_wasm_with_flavor(
         string_addrs: &string_addrs,
         bigint_addrs: &bigint_addrs,
         closure_addrs: &closure_addrs,
+        caf_addrs: &caf_addrs,
         host_import_indices: &host_import_indices,
         opaque_type_ids: &opaque_type_ids,
         default_host_module: &opts.host_import_module,

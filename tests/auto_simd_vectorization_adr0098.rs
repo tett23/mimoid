@@ -470,6 +470,8 @@ fn vector_test_module() -> FrontendCoreModule {
     );
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -701,6 +703,8 @@ fn adr0098_i4_impure_or_small_int_loops_are_not_vectorized() {
     );
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

@@ -208,6 +208,9 @@ fn make_func(
 
 fn make_program(funcs: Vec<SsaFunc>) -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs,
         ctors: Default::default(),
         host_effects: vec![],

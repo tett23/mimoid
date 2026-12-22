@@ -784,6 +784,9 @@ int main(void) {{
 fn adr0092_i3_wasm_drop_reuse_and_freelist_reclaim() {
     use mimoid::mssa::{SsaBlock, SsaFunc, SsaTerm};
     let prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "mk_pair".to_owned(),

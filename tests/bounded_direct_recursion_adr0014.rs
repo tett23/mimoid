@@ -445,6 +445,8 @@ fn bounded_test_module() -> FrontendCoreModule {
     ];
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0014-test".to_owned()),
         ctors: vec![
@@ -471,6 +473,8 @@ fn bounded_test_module() -> FrontendCoreModule {
 
 fn tail_only_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("adr0014-tail-only".to_owned()),
         ctors: Vec::new(),

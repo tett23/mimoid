@@ -22,6 +22,8 @@ fn target_triple_from_env() -> TargetTriple {
 
 fn echo_bytes_ir_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![FrontendCtor {

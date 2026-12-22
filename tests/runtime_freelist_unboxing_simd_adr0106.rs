@@ -39,6 +39,9 @@ fn temp_file(name: &str) -> PathBuf {
 
 fn sample_alloc_ssa_program() -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "alloc_pair".to_owned(),
             is_pub: true,
@@ -72,6 +75,8 @@ fn sample_alloc_ssa_program() -> SsaProgram {
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn minimal_echo_module() -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -489,6 +494,8 @@ fn closed_ilist_module(expose_pub: bool) -> FrontendCoreModule {
     );
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors,
@@ -585,6 +592,9 @@ fn adr0106_i5_escaping_or_mixed_ctor_keeps_uniform_boxing() {
 
     // 2. Mixed Scalar and Unknown values at different AllocCon sites
     let mut mixed_ssa = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "mk_scalar".to_owned(),
@@ -760,6 +770,8 @@ fn adr0106_i6_scalar_reduction_simd_matches_scalar() {
 
     // DownByOne (sum_loop): if n == 0 then acc else sum_loop(n - 1, acc + n)
     let sum_module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),

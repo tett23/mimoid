@@ -12,10 +12,48 @@ pub enum Purity {
     MutOrHostEffect,
 }
 
+/// Index into the runtime origin table `origins` (ADR 0161).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct OriginId(pub u32);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CycleMode {
     StrictCycleError,
     Blackhole,
+    /// Evaluated like `Blackhole`; reports `origins[id]` when a cycle is detected (ADR 0161).
+    BlackholeAt(OriginId),
+}
+
+impl CycleMode {
+    /// True for `Blackhole` and `BlackholeAt` (ADR 0161).
+    #[must_use]
+    pub const fn is_blackhole(self) -> bool {
+        matches!(self, Self::Blackhole | Self::BlackholeAt(_))
+    }
+
+    /// The origin attached by `BlackholeAt`, if any (ADR 0161).
+    #[must_use]
+    pub const fn origin(self) -> Option<OriginId> {
+        match self {
+            Self::BlackholeAt(o) => Some(o),
+            Self::StrictCycleError | Self::Blackhole => None,
+        }
+    }
+}
+
+/// Frontend-supplied runtime diagnostic for one origin (ADR 0161).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuntimeOrigin {
+    /// Text written verbatim to fd 2 by executables when a cycle is detected, including any trailing newline.
+    pub cyclic_message: String,
+}
+
+/// A top-level zero-argument function evaluated once through a global thunk cell (ADR 0162).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CafDecl {
+    pub func: String,
+    /// Origin reported on a cycle (ADR 0161). `None` uses the default message.
+    pub origin: Option<OriginId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -202,6 +240,10 @@ pub struct CoreProgram {
     pub func_by_sym: SymIdMap<usize>,
     pub ctors: SymIdMap<CtorInfo>,
     pub host_effects: Vec<CoreHostEffect>,
+    /// Runtime origin table (ADR 0161).
+    pub origins: Vec<RuntimeOrigin>,
+    /// Functions evaluated as CAFs (ADR 0162).
+    pub cafs: Vec<CafDecl>,
 }
 
 impl CoreProgram {
@@ -214,6 +256,8 @@ impl CoreProgram {
             func_by_sym: SymIdMap::new(),
             ctors: SymIdMap::new(),
             host_effects: Vec::new(),
+            origins: Vec::new(),
+            cafs: Vec::new(),
         }
     }
 
@@ -226,6 +270,8 @@ impl CoreProgram {
             func_by_sym: SymIdMap::new(),
             ctors: SymIdMap::new(),
             host_effects: Vec::new(),
+            origins: Vec::new(),
+            cafs: Vec::new(),
         }
     }
 
@@ -253,6 +299,8 @@ impl CoreProgram {
             func_by_sym,
             ctors: ctor_map,
             host_effects,
+            origins: Vec::new(),
+            cafs: Vec::new(),
         }
     }
 

@@ -138,6 +138,8 @@ fn wasm_custom_section(wasm: &[u8], name: &str) -> Option<Vec<u8>> {
 
 fn empty_module(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("test".to_owned()),
         ctors: Vec::new(),
@@ -175,6 +177,8 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
     assert_eq!(parse_frontend_core_binary(&v1_bytes).unwrap(), v1);
 
     let v2 = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -239,6 +243,8 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
 
     // Reject BigIntLit >= 2^4096 (MAX_EXACT_INT_WORDS + 1)
     let too_big = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),
@@ -273,6 +279,8 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
 
     // Reject TotalPure on FrontendHostEffect
     let pure_host = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),
@@ -297,6 +305,8 @@ fn adr0018_i1_mcor_v1_compat_and_v2_schema_flags() {
 fn adr0018_i2_host_effects_purity_and_wasm_imports() {
     // 1. Closed State.get lowers statically, declared Host.bump emits import, MutOrHostEffect preserves order.
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -520,6 +530,8 @@ if (!trappedNegCost || inst.exports.__mimoid_last_error() !== 5) throw new Error
 fn adr0018_i3_host_opaque_perceus_safety_and_roundtrip() {
     // Pass HostOpaque with raw handle 4096 (looks like DATA_BASE-above aligned ptr!) through Cons & Just
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),
@@ -762,6 +774,8 @@ if (!e || (code !== 4 && code !== 1)) throw new Error('expected HeapLimitExceede
 #[test]
 fn adr0018_i5_library_modes_abi_and_value_exchange() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("emet".to_owned()),
         ctors: Vec::new(),
@@ -990,6 +1004,8 @@ int main(void) {{
 
         // Also verify Native StructuredError infinite-loop exit, HostOpaque ContextTable dispatch, and ExactInt (> 2^64)
         let rich_mod = FrontendCoreModule {
+            origins: Vec::new(),
+            cafs: Vec::new(),
             schema_version: MCORE_IR_SCHEMA_VERSION_V2,
             source_lang: Some("native-abi".to_owned()),
             ctors: Vec::new(),
@@ -1263,6 +1279,8 @@ fn adr0018_i6_crate_api_zero_deps_and_embedding_options() {
 fn adr0018_i7_exact_int_smallint_and_overflow() {
     // Crossing 2^62 immediate boundary & holding ExactInt inside List (`ValType::Unknown`) safely
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),

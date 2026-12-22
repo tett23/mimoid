@@ -195,6 +195,8 @@ fn fn_def(
 #[test]
 fn adr0021_i5_mcor_mut_exc_roundtrip_and_v1_reject() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("scala".to_owned()),
         ctors: Vec::new(),
@@ -320,6 +322,8 @@ fn adr0021_i5_mcor_mut_exc_roundtrip_and_v1_reject() {
 #[test]
 fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("ocaml".to_owned()),
         ctors: vec![FrontendCtor {
@@ -621,6 +625,8 @@ fn adr0021_i1_i2_i3_refs_arrays_bytes_and_while() {
 #[test]
 fn adr0021_i4_try_catch_unwind_closures_and_thunks() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("haskell".to_owned()),
         ctors: Vec::new(),
@@ -817,6 +823,8 @@ fn adr0021_i4_try_catch_unwind_closures_and_thunks() {
     let _ = arm_obj;
 
     let uncaught_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

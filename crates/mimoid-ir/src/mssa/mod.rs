@@ -76,6 +76,50 @@ pub const THUNK_STATE_UNFORCED: u32 = 0;
 pub const THUNK_STATE_EVALUATING: u32 = 1;
 pub const THUNK_STATE_BLACKHOLE: u32 = THUNK_STATE_EVALUATING;
 pub const THUNK_STATE_EVALUATED: u32 = 2;
+/// Name prefix of the thunk entry `__mimoid_caf_{func}` evaluated through a CAF cell (ADR 0162).
+pub const CAF_ENTRY_PREFIX: &str = "__mimoid_caf_";
+/// Size in bytes of one CAF cell (ADR 0162).
+pub const CAF_CELL_BYTES: usize = 32;
+
+/// Returns the CAF entry function name for `func` (ADR 0162).
+#[must_use]
+pub fn caf_entry_name(func: &str) -> String {
+    format!("{CAF_ENTRY_PREFIX}{func}")
+}
+
+/// Builds the thunk entry `__mimoid_caf_{func}` for each declared CAF whose function
+/// survived optimization with no parameters (ADR 0162).
+fn build_caf_entries(core: &CoreProgram) -> Vec<(crate::mcore::CafDecl, CoreFunc)> {
+    core.cafs
+        .iter()
+        .filter_map(|caf| {
+            let f = core.funcs.iter().find(|f| f.name == caf.func)?;
+            if !f.params.is_empty() {
+                return None;
+            }
+            let func_id = core.syms.get(&caf.func)?;
+            let entry = CoreFunc {
+                name: caf_entry_name(&caf.func),
+                is_pub: false,
+                params: vec!["__thunk_self".to_owned()],
+                param_types: vec![ValType::HeapPtr],
+                ret_type: ValType::Unknown,
+                erased_params: BTreeSet::new(),
+                unique_params: BTreeSet::new(),
+                constraints: Vec::new(),
+                assumes: Vec::new(),
+                inline_hint: crate::frontend_ir::InlineHint::Never,
+                purity: f.purity,
+                body: CoreExpr::App {
+                    func: func_id,
+                    args: Vec::new(),
+                    is_tail: false,
+                },
+            };
+            Some((caf.clone(), entry))
+        })
+        .collect()
+}
 
 pub fn lower_to_ssa(
     core: &CoreProgram,
@@ -131,6 +175,10 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     }
 
     let exc_analysis = analyze_exceptions(core);
+    let caf_entries = build_caf_entries(core);
+    for (caf, _) in &caf_entries {
+        env.register_caf(&caf.func);
+    }
     let mut lifted_thunks: Vec<LiftedThunk> = Vec::new();
     let mut thunk_counter: usize = 0;
     let mut ssa_funcs = Vec::with_capacity(core.funcs.len());
@@ -158,6 +206,43 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
                     stats,
                 )
             },
+        )?;
+        if optimize {
+            optimize_ssa_func(
+                &mut ssa,
+                &env,
+                &mut ctor_fields,
+                stats,
+                timings.as_deref_mut(),
+                worklist_dce,
+                simd_width,
+            );
+        }
+        for (v, fts) in ctor_fields {
+            alloc_ctor_fields.insert((ssa.name.clone(), v), fts);
+        }
+        ssa_funcs.push(ssa);
+    }
+    for (caf, entry) in &caf_entries {
+        env.register(entry, false);
+        existing_fn_names.intern(&entry.name);
+        let is_reachable = exc_analysis.is_func_reachable(&caf.func);
+        let in_checked_context = exc_analysis.any_reachable_throw && is_reachable;
+        let (mut ssa, mut ctor_fields) = lower_func(
+            entry,
+            &core.syms,
+            &[],
+            &[],
+            &ctor_map,
+            &core.host_effects,
+            &env,
+            &exc_analysis,
+            is_reachable,
+            in_checked_context,
+            &mut lifted_thunks,
+            &mut thunk_counter,
+            &mut existing_fn_names,
+            stats,
         )?;
         if optimize {
             optimize_ssa_func(
@@ -222,6 +307,12 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         ctors: ctor_map,
         host_effects: core.host_effects.clone(),
         reachable_ctors: Some(crate::mcore::collect_reachable_ctors(core)),
+        origins: core.origins.clone(),
+        thunk_origins: lifted_thunks
+            .iter()
+            .filter_map(|t| t.origin.map(|o| (t.func.name.clone(), o)))
+            .collect(),
+        cafs: caf_entries.iter().map(|(caf, _)| caf.clone()).collect(),
     };
     cleanup_dead_exc_checks(&mut program);
     if optimize && worklist_dce {

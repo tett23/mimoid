@@ -220,6 +220,8 @@ fn multi_capture_module() -> FrontendCoreModule {
     );
 
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: vec![FrontendCtor {
@@ -701,6 +703,8 @@ fn adr0032_i4_exceptions_and_fuel_metering_work_with_consolidated_frames() {
     // 1. Deep multi-capture non-tail recursion + TryCatch/Throw (has_exceptions = true)
     // 2. RefNew (enables alloc_cookie in Wasm) and LetThunk/Force (enables alloc_cookie + has_thunks)
     let exc_cookie_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: None,
         ctors: Vec::new(),

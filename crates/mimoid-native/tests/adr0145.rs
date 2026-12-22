@@ -114,6 +114,9 @@ fn run_exe(prog: &SsaProgram, opts: CompileOptions) -> std::process::Output {
 
 fn prog(funcs: Vec<SsaFunc>) -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs,
         ctors: std::collections::BTreeMap::new(),
         host_effects: Vec::new(),

@@ -247,6 +247,9 @@ fn adr0140_i1_standalone_exe_host_dispatch() {
     vreg_types[4] = ValType::HeapPtr;
     vreg_types[6] = ValType::HeapPtr;
     let prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "main".to_owned(),
             is_pub: true,
@@ -301,6 +304,9 @@ fn adr0140_i1_standalone_exe_unknown_op_traps() {
         return;
     };
     let prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "main".to_owned(),
             is_pub: true,

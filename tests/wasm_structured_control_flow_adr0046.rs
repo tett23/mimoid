@@ -135,6 +135,9 @@ fn program() -> SsaProgram {
         })
         .collect();
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![diamond, choice, rotating_loop, complex],
         ctors: Default::default(),
         host_effects,

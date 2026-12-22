@@ -77,6 +77,8 @@ fn adr0128_a1_frontend_ir_roundtrip_and_mssa() {
     };
 
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
         source_lang: Some("haskell".to_owned()),
         ctors: vec![],

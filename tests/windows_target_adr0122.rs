@@ -36,6 +36,8 @@ fn make_func(name: &str, params: Vec<&str>, body: FrontendExpr) -> FrontendFunc 
 
 fn make_module(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         ctors: vec![],
         builtins: vec![],

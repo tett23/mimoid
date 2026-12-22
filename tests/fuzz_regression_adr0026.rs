@@ -296,6 +296,8 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
     };
 
     let helper_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("fuzz-test-a".to_owned()),
         ctors: vec![base_ctor.clone()],
@@ -312,6 +314,8 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
     };
 
     let entry_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: Some("fuzz-test-b".to_owned()),
         ctors: vec![base_ctor],
@@ -360,6 +364,8 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
     }
 
     let conflicting_func_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -379,6 +385,8 @@ fn adr0026_i4_structured_multi_module_regression_cases() {
     assert_eq!(err_func.kind, CompileErrorKind::Validation);
 
     let conflicting_ctor_mod = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![FrontendCtor {

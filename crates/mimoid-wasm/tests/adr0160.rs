@@ -57,6 +57,9 @@ fn make_func(name: &str, is_pub: bool, params: Vec<usize>, blocks: Vec<SsaBlock>
 
 fn prog(funcs: Vec<SsaFunc>) -> SsaProgram {
     SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs,
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),

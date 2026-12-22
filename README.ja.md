@@ -60,6 +60,8 @@ README.ja.md はその日本語訳である。
 Wasm の通常最適化では、燃料計量を無効にしている場合に、単純な制御フローを構造化した分岐とループとして出力する。
 ほかの複数ブロック関数はディスパッチ方式で出力する（[ADR 0046](docs/adr/0046-wasm-structured-simple-control-flow.md)）。
 
+自分を強制したサンクは、フロントエンドが `FrontendCoreModule.origins` で渡した出自とともに報告する。ネイティブと `wasm32-wasip1` の実行形式はその文面を標準エラー出力に書いて終了コード `70` で終わり、ライブラリは `__mimoid_last_error_origin` を公開する。`FrontendCoreModule.cafs` に挙げたトップレベルの 0 引数関数は、大域のサンクセルで実行ごとに高々一度だけ評価する。[ADR 0161](docs/adr/0161-report-cyclic-thunk-with-frontend-origin.md) と [ADR 0162](docs/adr/0162-caf-global-thunk-cells.md) を参照。
+
 ## 開発
 
 クローン後、Git のフックを有効化する。

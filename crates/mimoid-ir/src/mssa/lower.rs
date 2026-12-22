@@ -7,6 +7,7 @@ pub(super) struct SsaFuncEnv {
     purities: Vec<Purity>,
     zero_arity: BitSet,
     small_int: BitSet,
+    cafs: BTreeSet<String>,
 }
 
 impl SsaFuncEnv {
@@ -17,7 +18,17 @@ impl SsaFuncEnv {
             purities: Vec::with_capacity(cap),
             zero_arity: BitSet::with_bits(cap),
             small_int: BitSet::with_bits(cap),
+            cafs: BTreeSet::new(),
         }
+    }
+
+    /// Marks `name` as a CAF whose references lower to `CafRef` + `Force` (ADR 0162).
+    pub(super) fn register_caf(&mut self, name: &str) {
+        self.cafs.insert(name.to_owned());
+    }
+
+    pub(super) fn is_caf(&self, name: &str) -> bool {
+        self.cafs.contains(name)
     }
 
     pub(super) fn register(&mut self, func: &CoreFunc, mark_zero_arity: bool) {
@@ -151,6 +162,8 @@ pub(super) struct LiftedThunk {
     pub(super) cap_exc_facts: Vec<LocalExcFact>,
     pub(super) parent_is_reachable: bool,
     pub(super) parent_in_checked_context: bool,
+    /// Origin of the `BlackholeAt` binding this thunk was lifted from (ADR 0161).
+    pub(super) origin: Option<crate::mcore::OriginId>,
 }
 
 pub(super) struct FuncBuilder<'a> {
@@ -2230,6 +2243,13 @@ pub(super) fn lower_tail_expr(
     mut reuse_token: Option<(VReg, usize)>,
 ) -> Result<(), LowerError> {
     match expr {
+        CoreExpr::App { func, args, .. }
+            if args.is_empty() && is_caf_reference(b, b.syms.resolve(*func)) =>
+        {
+            let val = lower_caf_force(b, b.syms.resolve(*func));
+            b.set_term(SsaTerm::Return { val });
+            Ok(())
+        }
         CoreExpr::App {
             func,
             args,
@@ -2763,6 +2783,7 @@ pub(super) fn outline_blackhole_thunk(
     value: &CoreExpr,
     env: &BTreeMap<String, VReg>,
     extra_names: &BTreeSet<&str>,
+    origin: Option<crate::mcore::OriginId>,
 ) -> (String, Vec<String>, Vec<VReg>) {
     let mut fv = BTreeSet::new();
     crate::mcore::collect_free_vars(value, &mut fv);
@@ -2822,8 +2843,35 @@ pub(super) fn outline_blackhole_thunk(
         cap_exc_facts,
         parent_is_reachable: b.is_reachable_func,
         parent_in_checked_context: b.in_checked_context,
+        origin,
     });
     (fn_name, cap_names, cap_regs)
+}
+
+/// True when a zero-argument reference to `name` reads the CAF cell instead of calling (ADR 0162).
+/// The CAF entry `__mimoid_caf_{name}` itself still calls `name`.
+fn is_caf_reference(b: &FuncBuilder<'_>, name: &str) -> bool {
+    b.fn_env.is_caf(name)
+        && b.func_name
+            .strip_prefix(CAF_ENTRY_PREFIX)
+            .is_none_or(|caf| caf != name)
+}
+
+/// Lowers a CAF reference to `CafRef` + `Force` (ADR 0162).
+fn lower_caf_force(b: &mut FuncBuilder<'_>, name: &str) -> VReg {
+    let cell = b.fresh_vreg();
+    b.set_seed_type(cell, ValType::HeapPtr);
+    b.emit(SsaInst::CafRef {
+        dst: cell,
+        caf: name.to_owned(),
+    });
+    let dst = b.fresh_vreg();
+    b.emit(SsaInst::Force { dst, src: cell });
+    b.forced_from.insert(dst, cell);
+    if b.exc_should_check_func(name) {
+        emit_exc_unwind_check(b);
+    }
+    dst
 }
 
 pub(super) fn emit_alloc_blackhole_thunk(
@@ -2831,10 +2879,12 @@ pub(super) fn emit_alloc_blackhole_thunk(
     value: &CoreExpr,
     env: &BTreeMap<String, VReg>,
     immortal: bool,
+    origin: Option<crate::mcore::OriginId>,
 ) -> VReg {
     let (val_throws, val_fact) = b.exc_expr_may_throw_and_fact(value, env);
     let empty_extra = BTreeSet::new();
-    let (fn_name, _cap_names, cap_regs) = outline_blackhole_thunk(b, value, env, &empty_extra);
+    let (fn_name, _cap_names, cap_regs) =
+        outline_blackhole_thunk(b, value, env, &empty_extra, origin);
     let thunk_reg = b.fresh_vreg();
     b.set_seed_type(thunk_reg, ValType::HeapPtr);
     if !val_throws {
@@ -2880,7 +2930,7 @@ pub(super) fn lower_let_thunk_binding(
         next_env.insert(name.to_owned(), thunk_cell);
         let empty_extra = BTreeSet::new();
         let (fn_name, _cap_names, cap_regs) =
-            outline_blackhole_thunk(b, value, &next_env, &empty_extra);
+            outline_blackhole_thunk(b, value, &next_env, &empty_extra, cycle_mode.origin());
         let placeholders = vec![zero; cap_regs.len()];
         b.emit(SsaInst::AllocThunk {
             dst: thunk_cell,
@@ -2899,10 +2949,8 @@ pub(super) fn lower_let_thunk_binding(
         return Ok(next_env);
     }
 
-    if cycle_mode == crate::mcore::CycleMode::Blackhole
-        && !is_direct_whnf_non_computed(b.syms, value)
-    {
-        let thunk_reg = emit_alloc_blackhole_thunk(b, value, env, false);
+    if cycle_mode.is_blackhole() && !is_direct_whnf_non_computed(b.syms, value) {
+        let thunk_reg = emit_alloc_blackhole_thunk(b, value, env, false, cycle_mode.origin());
         let mut next_env = env.clone();
         next_env.insert(name.to_owned(), thunk_reg);
         return Ok(next_env);
@@ -3038,8 +3086,13 @@ pub(super) fn lower_letrec_bindings(
                     }
                     let cell = b.fresh_vreg();
                     b.set_seed_type(cell, ValType::HeapPtr);
-                    let (fn_name, cap_names, _cap_regs) =
-                        outline_blackhole_thunk(b, other, &cur_env, &scc_names);
+                    let (fn_name, cap_names, _cap_regs) = outline_blackhole_thunk(
+                        b,
+                        other,
+                        &cur_env,
+                        &scc_names,
+                        bind.cycle_mode.origin(),
+                    );
                     b.emit(SsaInst::AllocThunk {
                         dst: cell,
                         func: fn_name,
@@ -3171,6 +3224,8 @@ pub(super) fn lower_val_expr(
             let name = b.syms.resolve(*name_id);
             if let Some(&r) = env.get(name) {
                 Ok(r)
+            } else if is_caf_reference(b, name) {
+                Ok(lower_caf_force(b, name))
             } else if b.fn_env.is_zero_arity(name) {
                 let dst = b.fresh_vreg();
                 b.emit(SsaInst::Call {
@@ -3457,6 +3512,11 @@ pub(super) fn lower_val_expr(
                 is_local: false,
             });
             Ok(dst)
+        }
+        CoreExpr::App { func, args, .. }
+            if args.is_empty() && is_caf_reference(b, b.syms.resolve(*func)) =>
+        {
+            Ok(lower_caf_force(b, b.syms.resolve(*func)))
         }
         CoreExpr::App { func, args, .. } => {
             let mut rt = reuse_token;

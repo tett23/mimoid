@@ -72,6 +72,9 @@ fn adr0105_i1_workspace_has_no_external_dependencies() {
 fn adr0105_i3_bitset_escape_and_uniqueness_preserve_local_allocs() {
     // 1. Empty program & empty function (0 blocks) must not panic.
     let mut empty_prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "empty".to_owned(),
             params: vec![],
@@ -103,6 +106,9 @@ fn adr0105_i3_bitset_escape_and_uniqueness_preserve_local_allocs() {
     //    Meanwhile, `local_only()` allocates `a = AllocCon(...)` and returns 42 without escaping `a`,
     //    so `a` MUST be marked `is_local = true`.
     let mut prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![
             SsaFunc {
                 name: "f".to_owned(),

@@ -13,6 +13,8 @@ fn choose_module() -> FrontendCoreModule {
     let prim = |op, args| FrontendExpr::Prim { op, args };
     let x = || FrontendExpr::Var("x".into());
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: vec![],
@@ -262,6 +264,9 @@ fn adr0034_i5_preserve_abi_and_wasm_host_imports() {
         purity: Purity::MutOrHostEffect,
     };
     let baseline = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![func],
         ctors: Default::default(),
         host_effects: vec![],

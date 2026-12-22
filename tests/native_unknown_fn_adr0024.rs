@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 
 fn make_module(fn_name: &str, body: FrontendExpr) -> FrontendCoreModule {
     FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),

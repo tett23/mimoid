@@ -274,6 +274,8 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
     //    - duplicate pure expression (`let dup_a = n + 3; let dup_b = n + 3; ...`) -> CSE dead vreg
     //    - ignored side-effecting host call (`let _ = ping(n)`) that MUST NOT be deleted
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -431,6 +433,9 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
     // Also verify `cse_ssa` + `dce_ssa` + `infer_vreg_types` on synthetic SsaFunc removes CSE-dead vregs
     // from `unknown_vregs` and removes `Scalar` Dup/Drop while counting `rc_scalar_skipped`.
     let mut ssa_prog = SsaProgram {
+        origins: Vec::new(),
+        thunk_origins: Default::default(),
+        cafs: Vec::new(),
         funcs: vec![SsaFunc {
             name: "cse_dead_and_rc".to_owned(),
             is_pub: true,
@@ -571,6 +576,8 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
 #[test]
 fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -933,6 +940,8 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
 #[test]
 fn adr0030_i3_aarch64_absorbed_constint_skips_materialization_safely() {
     let module = FrontendCoreModule {
+        origins: Vec::new(),
+        cafs: Vec::new(),
         schema_version: MCORE_IR_SCHEMA_VERSION,
         source_lang: None,
         ctors: Vec::new(),
@@ -1163,6 +1172,8 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
     {
         // Equivalent Core check for --no-default-features builds
         let module = FrontendCoreModule {
+            origins: Vec::new(),
+            cafs: Vec::new(),
             schema_version: MCORE_IR_SCHEMA_VERSION,
             source_lang: None,
             ctors: Vec::new(),
