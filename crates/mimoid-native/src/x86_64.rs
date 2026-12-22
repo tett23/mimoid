@@ -1889,11 +1889,16 @@ fn emit_rt_helpers(
         is_global: false,
     });
     asm.rt_enter(is_win);
-    asm.rt_prologue(32, is_win);
+    // Slots rbp-8 .. rbp-40 fit in a 48-byte frame that keeps rsp 16-byte aligned (ADR 0195).
+    asm.rt_prologue(48, is_win);
     let lp_nz = asm.new_label();
     asm.test_rr(RDI, RDI);
     asm.jcc_label(Cc::Ne, lp_nz);
-    asm.mov_rr(RAX, RSI);
+    // The result is rhs itself: count its reference (ADR 0195).
+    asm.store_m64(RBP, -16, RSI);
+    asm.mov_rr(RDI, RSI);
+    asm.rt_call_sym("__mimoid_dup", is_win);
+    asm.load_m64(RAX, RBP, -16);
     asm.epilogue();
     asm.rt_ret(is_win);
     asm.bind(lp_nz);
@@ -1980,8 +1985,21 @@ fn emit_rt_helpers(
     asm.mov_ri64(RCX, 2);
     asm.store_m32(RAX, 8, RCX);
     asm.load_m64(RCX, RBP, -8);
+    // ptr_mask = lhs ptr_mask | 2: the head keeps the lhs bit, the tail is traced (ADR 0195).
+    asm.load_m32z_to_64(R8, RCX, 12);
+    asm.mov_ri64(R9, 2);
+    asm.or_rr(R9, R8);
+    asm.store_m32(RAX, 12, R9);
     asm.load_m64(RDX, RCX, 16);
     asm.store_m64(RAX, 16, RDX);
+    // The copied head gains a reference when the lhs ptr_mask traces slot 0 (ADR 0195).
+    let hd_raw = asm.new_label();
+    asm.test_ri32(R8, 1);
+    asm.jcc_label(Cc::E, hd_raw);
+    asm.mov_rr(RDI, RDX);
+    asm.rt_call_sym("__mimoid_dup", is_win);
+    asm.bind(hd_raw);
+    asm.load_m64(RCX, RBP, -8);
     asm.load_m64(RDI, RCX, 24);
     asm.load_m64(RSI, RBP, -16);
     asm.rt_call_sym("__mimoid_append", is_win);
@@ -1991,6 +2009,9 @@ fn emit_rt_helpers(
     asm.epilogue();
     asm.rt_ret(is_win);
     asm.bind(is_nil);
+    // The result is rhs itself: count its reference (ADR 0195).
+    asm.load_m64(RDI, RBP, -16);
+    asm.rt_call_sym("__mimoid_dup", is_win);
     asm.load_m64(RAX, RBP, -16);
     asm.epilogue();
     asm.rt_ret(is_win);
