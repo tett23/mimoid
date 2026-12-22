@@ -293,7 +293,14 @@ pub fn lower_program_with_exports(
     }
     let mut core = make_module("haskell", out.ctors, out.funcs);
     let entry_name = mods.iter().find(|m| m.is_entry).map(|m| m.name);
-    apply_exports(&mut core, prog, entry_name, exports)?;
+    // The modules whose exports a caller can use: those that it passed, and the entry, which is
+    // a library module when that is what the caller compiles.
+    let caller_modules: BTreeSet<&str> = mods
+        .iter()
+        .filter(|m| m.is_entry || !m.is_lib)
+        .map(|m| m.name)
+        .collect();
+    apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
     let any_optional_io = out.uses_does_file_exist
         || out.uses_path_is_symlink
         || out.uses_file_size
@@ -542,6 +549,7 @@ fn apply_exports(
     core: &mut FrontendCoreModule,
     prog: &Program,
     entry_name: Option<&str>,
+    caller_modules: &BTreeSet<&str>,
     exports: &[String],
 ) -> R<()> {
     let find_fn_ty_by_sym = |sym_name: &str| -> Option<&Ty> {
@@ -551,6 +559,22 @@ fn apply_exports(
                 _ => None,
             })
         })
+    };
+
+    // Dictionaries that an exported function takes before its arguments (ADR 0166). Without
+    // an export list every library function gets a wrapper too, but callers only use the
+    // exports of `caller_modules`.
+    let dict_count = |sym_name: &str| -> usize {
+        prog.ifaces
+            .iter()
+            .filter(|(m, _)| !exports.is_empty() || caller_modules.contains(m.as_str()))
+            .find_map(|(_, iface)| {
+                iface.values.values().find_map(|vi| match &vi.kind {
+                    ValKind::Fn { sym, .. } if sym == sym_name => Some(vi.scheme.preds.len()),
+                    _ => None,
+                })
+            })
+            .unwrap_or(0)
     };
 
     let resolved: Vec<(String, String, Option<&Ty>)> = if exports.is_empty() {
@@ -621,6 +645,7 @@ fn apply_exports(
             .position(|f| f.name == internal_sym)
             .ok_or_else(|| format!("exported symbol '{exp}' not found"))?;
         let orig_arity = core.funcs[idx].params.len();
+        let n_dicts = dict_count(&internal_sym);
 
         let callee_sym = if internal_sym == exp {
             let inner_name = format!("{exp}__inner");
@@ -634,8 +659,21 @@ fn apply_exports(
 
         if let Some(ty) = ty {
             let (type_arity, ret_ty) = type_arity_and_ret(ty);
-            let param_types = type_param_types(ty);
-            if orig_arity < type_arity {
+            let type_arity = n_dicts + type_arity;
+            let mut param_types = vec![FrontendValType::Unknown; n_dicts];
+            param_types.extend(type_param_types(ty));
+            if n_dicts > 0 && orig_arity < type_arity {
+                // As a call in Haskell: the arguments stay unevaluated, and those that the
+                // definition does not name go to the function value one at a time.
+                let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
+                let callee = app(callee_sym, params[..orig_arity].iter().map(var).collect());
+                let res = params[orig_arity..]
+                    .iter()
+                    .fold(callee, |f, p| call_closure(force(f), vec![var(p)]));
+                let mut wrapper = simple_fn(exp.clone(), true, params, force_return(res, ret_ty));
+                wrapper.param_types = param_types;
+                wrappers.push(wrapper);
+            } else if orig_arity < type_arity {
                 let params: Vec<String> = (0..type_arity).map(|i| format!("_arg{i}")).collect();
                 let first_args: Vec<E> =
                     params[..orig_arity].iter().map(|p| force(var(p))).collect();

@@ -953,6 +953,30 @@ fn match_head(pat: &Ty, t: &Ty, sub: &mut BTreeMap<u32, Ty>) -> bool {
     }
 }
 
+/// Matches the constraint `class t` against the instance `context => inst_class head`:
+/// the context at the types of the match, or `None` when the instance does not apply.
+/// Instances are tried in declaration order and the first that matches is chosen.
+pub(crate) fn match_instance(
+    inst_class: &str,
+    head: &Ty,
+    context: &[Pred],
+    class: &str,
+    t: &Ty,
+) -> Option<Vec<Pred>> {
+    let mut sub = BTreeMap::new();
+    (inst_class == class && match_head(head, t, &mut sub)).then(|| {
+        context
+            .iter()
+            .map(|c| Pred {
+                class: c.class.clone(),
+                ty: c
+                    .ty
+                    .map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g))),
+            })
+            .collect()
+    })
+}
+
 const NUMERIC_CLASSES: &[&str] = &[
     "Num",
     "Integral",
@@ -1020,23 +1044,7 @@ impl Infer<'_> {
     fn find_instance(&self, p: &Pred) -> Option<(usize, Vec<Pred>)> {
         let t = self.zonk(&p.ty);
         self.all_instances().find_map(|(i, inst)| {
-            if inst.class != p.class {
-                return None;
-            }
-            let mut sub = BTreeMap::new();
-            if !match_head(&inst.head, &t, &mut sub) {
-                return None;
-            }
-            let ctx = inst
-                .context
-                .iter()
-                .map(|c| Pred {
-                    class: c.class.clone(),
-                    ty: c
-                        .ty
-                        .map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g))),
-                })
-                .collect();
+            let ctx = match_instance(&inst.class, &inst.head, &inst.context, &p.class, &t)?;
             Some((i, ctx))
         })
     }
