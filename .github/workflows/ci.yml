@@ -455,7 +455,10 @@ jobs:
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
-            cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run
+            cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}" --no-run \
+              --message-format=json-render-diagnostics \
+            | jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | [.target.name, .executable] | @tsv' \
+            > "$RUNNER_TEMP/haskell-e2e-executables"
           items=()
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
@@ -476,15 +479,9 @@ jobs:
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2
             exit 1
           fi
-          by_target=$(printf '%s\n' "$selected" | awk -F'::' '{ print $1 "\t" $2 }')
-          for target in $(printf '%s\n' "$by_target" | cut -f1 | sort -u); do
-            tests=()
-            while IFS= read -r t; do
-              tests+=("$t")
-            done < <(printf '%s\n' "$by_target" | awk -F'\t' -v tgt="$target" '$1 == tgt { print $2 }')
-            LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
-              cargo +stable test --manifest-path "languages/haskell/Cargo.toml" --test "$target" -- --exact "${tests[@]}"
-          done
+          printf '%s\n' "$selected" \
+            | LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+              bash languages/haskell/e2e-run.sh "$RUNNER_TEMP/haskell-e2e-executables"
       - name: Check out budget checker
         id: budget_tool
         if: ${{ !cancelled() && steps.project.outcome == 'success' }}
