@@ -1,6 +1,6 @@
 # ADR 0104: 汎用 Perceus 参照カウント挿入とクロージャ捕捉領域の解放
 
-Status: accepted
+Status: superseded [{"part":"I2 のうち、is_local == true の AllocCon の部分","by":["docs/adr/0174-keep-local-constructor-fields-alive.md"],"kind":"replace"},{"part":"「局所割当との連携」の、Dup と Drop を削除する既存の処理を維持するという部分","by":["docs/adr/0174-keep-local-constructor-fields-alive.md"],"kind":"replace"},{"part":"SmallInt を参照カウントの対象から除くという部分","by":["docs/adr/0174-keep-local-constructor-fields-alive.md"],"kind":"replace"}]
 
 ## 文脈
 

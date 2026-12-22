@@ -5,7 +5,8 @@ use mimoid::frontend_ir::{
 };
 use mimoid::mcore::{CoreAlt, CoreExpr, CoreFunc, CoreProgram, OptimizationStats, PrimOp, Purity};
 use mimoid::mssa::{SsaInst, SsaProgram, analyze_local_allocs, lower_to_ssa};
-use mimoid::{CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
+use mimoid::wasm::emit_wasm_with_options;
+use mimoid::{AbiManifest, CompileOptions, EmitKind, TargetTriple, compile_frontend_core};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -386,17 +387,53 @@ fn adr0104_i2_immortal_local_and_reused_skip_duplicate_drop() {
         .iter()
         .find(|f| f.name == "local_pair_sum")
         .unwrap();
-    let has_local = local_fn
-        .blocks
-        .iter()
-        .flat_map(|b| b.insts.iter())
-        .any(|i| matches!(i, SsaInst::AllocCon { is_local: true, .. }));
-    assert!(has_local, "SPair in local_pair_sum should be local");
-    assert_eq!(
-        count_drops(&ssa, "local_pair_sum"),
-        0,
+    let local_insts = || local_fn.blocks.iter().flat_map(|b| b.insts.iter());
+    let local = local_insts()
+        .find_map(|i| match i {
+            SsaInst::AllocCon {
+                dst,
+                is_local: true,
+                ..
+            } => Some(*dst),
+            _ => None,
+        })
+        .expect("SPair in local_pair_sum should be local");
+    // The constructor itself is not counted, but its fields are released (root ADR 0174).
+    assert!(
+        !local_insts()
+            .any(|i| matches!(i, SsaInst::Dup { src } | SsaInst::Drop { src } if *src == local)),
         "local AllocCon must not retain Drop: {local_fn:#?}"
     );
+    if let Some(node) = find_tool("node") {
+        let opts = CompileOptions {
+            emit: EmitKind::StaticLib,
+            ..CompileOptions::for_embedding()
+        };
+        let wasm =
+            emit_wasm_with_options(&ssa, &opts, &AbiManifest::from_ssa(&ssa)).expect("emit wasm");
+        let wasm_path = temp_file("adr0104_i2.wasm");
+        let js_path = temp_file("adr0104_i2.mjs");
+        fs::write(&wasm_path, wasm).unwrap();
+        let js = format!(
+            r#"import fs from 'node:fs';
+const {{ instance: inst }} = await WebAssembly.instantiate(fs.readFileSync({wasm_path:?}), {{}});
+const x = 2n ** 62n;
+for (let i = 0; i < 1000; i++) {{
+  const r = inst.exports.local_pair_sum(x);
+  if (r !== x + 1n) throw new Error('unexpected result: ' + r);
+}}
+const inUse = BigInt(inst.exports.__mimoid_heap_in_use());
+if (inUse !== 0n) throw new Error('boxed field leaked: ' + inUse);
+"#
+        );
+        fs::write(&js_path, js).unwrap();
+        let out = Command::new(&node).arg(&js_path).output().unwrap();
+        assert!(
+            out.status.success(),
+            "wasm i2 failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 
     let reuse_fn = ssa.funcs.iter().find(|f| f.name == "reused_pair").unwrap();
     let has_guaranteed_reuse = reuse_fn

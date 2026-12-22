@@ -162,7 +162,8 @@ jobs:
       - name: Build tests
         run: cargo +stable test --workspace --locked --all-targets --no-run
       - name: Run tests
-        run: cargo +stable test --workspace --locked --all-targets
+        # The differential matrix of root ADR 0174 runs in rc-balance.
+        run: cargo +stable test --workspace --locked --all-targets -- --skip adr0174_i1_optimized
       - name: Check Tier-1 targets
         if: matrix.os == 'ubuntu-latest'
         shell: bash
@@ -202,6 +203,24 @@ jobs:
           name: budget-results-rust-${{ matrix.os }}
           path: ${{ runner.temp }}/mimoid-budget-results
           if-no-files-found: ignore
+
+  rc-balance:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compare values and heap use with and without optimisation
+        run: cargo +stable test --locked --test local_constructor_fields_adr0174 adr0174_i1_optimized
 
   formal:
     needs: changes
@@ -321,24 +340,24 @@ jobs:
         run: |
           if [ -z "$RUST_TEST_THREADS" ]; then unset RUST_TEST_THREADS; fi
           if [ "${{ matrix.lang }}" = "haskell" ]; then
-            # Run adr0124+ (adr012[4-9]*, adr013*-adr016*, adr018*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
+            # Run adr0124+ (adr012[4-9]*, adr013*-adr018*) and e2e.rs in parallel shards in haskell-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/haskell/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr018*) continue ;;
+                e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*) continue ;;
               esac
               args+=(--test "$name")
             done
             LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
               cargo +stable test --manifest-path "languages/haskell/Cargo.toml" "${args[@]}"
           elif [ "${{ matrix.lang }}" = "koka" ]; then
-            # Run heavy test targets (adr0065, adr0115, adr0172, e2e) in koka-e2e to stay within the 300s CI budget.
+            # Run heavy test targets (adr0065, adr0115, adr0172, adr0174, e2e) in koka-e2e to stay within the 300s CI budget.
             args=(--lib --bins)
             for f in languages/koka/tests/*.rs; do
               name=$(basename "$f" .rs)
               case "$name" in
-                adr0065|adr0115|adr0172|e2e) continue ;;
+                adr0065|adr0115|adr0172|adr0174|e2e) continue ;;
               esac
               args+=(--test "$name")
             done
@@ -451,7 +470,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr018*) args+=(--test "$name") ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*) args+=(--test "$name") ;;
             esac
           done
           LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" CARGO_INCREMENTAL=0 \
@@ -463,7 +482,7 @@ jobs:
           for f in languages/haskell/tests/*.rs; do
             name=$(basename "$f" .rs)
             case "$name" in
-              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr018*) ;;
+              e2e|adr012[4-9]*|adr013*|adr014*|adr015*|adr016*|adr017*|adr018*) ;;
               *) continue ;;
             esac
             while IFS= read -r t; do
@@ -510,7 +529,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        target: [adr0065, adr0115, adr0172, e2e]
+        target: [adr0065, adr0115, adr0172, adr0174, e2e]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:

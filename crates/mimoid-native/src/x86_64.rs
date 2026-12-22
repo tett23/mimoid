@@ -7237,10 +7237,19 @@ where
                 .is_none_or(|t| t.may_be_heap_ptr())
             {
                 let rs = load_loc(asm, loc_of(*src), a0, slot_disp);
+                let done = asm.new_label();
+                if matches!(
+                    func.vreg_types.get(*src),
+                    None | Some(ValType::SmallInt | ValType::Unknown)
+                ) {
+                    asm.test_ri32(rs, 1);
+                    asm.jcc_label(Cc::Ne, done);
+                }
                 if rs != a0 {
                     asm.mov_rr(a0, rs);
                 }
                 asm.call_sym("__mimoid_dup");
+                asm.bind(done);
             }
         }
         SsaInst::Drop { src } => {
@@ -7250,10 +7259,19 @@ where
                 .is_none_or(|t| t.may_be_heap_ptr())
             {
                 let rs = load_loc(asm, loc_of(*src), a0, slot_disp);
+                let done = asm.new_label();
+                if matches!(
+                    func.vreg_types.get(*src),
+                    None | Some(ValType::SmallInt | ValType::Unknown)
+                ) {
+                    asm.test_ri32(rs, 1);
+                    asm.jcc_label(Cc::Ne, done);
+                }
                 if rs != a0 {
                     asm.mov_rr(a0, rs);
                 }
                 asm.call_sym("__mimoid_drop");
+                asm.bind(done);
             }
         }
         SsaInst::LoadTag { dst, src } => {
