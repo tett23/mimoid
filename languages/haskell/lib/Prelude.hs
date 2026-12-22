@@ -15,11 +15,11 @@ data Either a b = Left a | Right b
 data Ordering = LT | EQ | GT
 data Int
 data Double
+data Float
 data Char
 newtype IO a = IO (GHC.Prim.State# GHC.Prim.RealWorld -> (# GHC.Prim.State# GHC.Prim.RealWorld, a #))
 
 type Integer = Int
-type Float = Double
 type Word = Int
 type Rational = Double
 type String = [Char]
@@ -36,6 +36,8 @@ prim'negDouble, prim'absDouble, prim'sqrtDouble :: Double -> Double
 prim'eqDouble, prim'neDouble, prim'ltDouble, prim'leDouble, prim'gtDouble, prim'geDouble :: Double -> Double -> Bool
 prim'intToDouble :: Int -> Double
 prim'truncDouble :: Double -> Int
+prim'doubleToFloat :: Double -> Float
+prim'floatToDouble :: Float -> Double
 prim'eqChar, prim'neChar, prim'ltChar, prim'leChar, prim'gtChar, prim'geChar :: Char -> Char -> Bool
 prim'ord :: Char -> Int
 prim'chr :: Int -> Char
@@ -197,8 +199,11 @@ iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
 -- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
-round :: Double -> Int
-round x =
+round :: Real a => a -> Int
+round x = prim'roundDouble (toRational x)
+
+prim'roundDouble :: Double -> Int
+prim'roundDouble x =
   let n = prim'truncDouble x
       r = x - prim'intToDouble n
       half = if x < 0.0 then 0.0 - r else r
@@ -273,6 +278,9 @@ class Fractional a => Floating a where
   asinh x = log (x + sqrt (x * x + 1.0))
   acosh x = log (x + sqrt (x * x - 1.0))
   atanh x = 0.5 * log ((1.0 + x) / (1.0 - x))
+
+class (Real a, Floating a) => RealFloat a where
+  isNaN, isInfinite, isNegativeZero :: a -> Bool
 
 class Enum a where
   succ, pred :: a -> a
@@ -520,7 +528,7 @@ expDouble x
   | x > 709.78 = 1.0 / 0.0
   | x < (-745.0) = 0.0
   | otherwise =
-      let k = round (x / ln2)
+      let k = prim'roundDouble (x / ln2)
           r = x - prim'intToDouble k * ln2
           t = expSeries 1 1.0 1.0 r
       in scalePow2 k t
@@ -567,7 +575,7 @@ logSeries n term acc y2
 wrapPi :: Double -> Double
 wrapPi x =
   let twoPi = 6.283185307179586
-      k = round (x / twoPi)
+      k = prim'roundDouble (x / twoPi)
   in x - prim'intToDouble k * twoPi
 
 sinDouble :: Double -> Double
@@ -622,6 +630,83 @@ instance Show Double where
   showsPrec d x
     | x < 0.0 || isNegativeZero x = showParen (d > 6) (showString (prim'showDouble x))
     | otherwise = showString (prim'showDouble x)
+
+-- A Float is a Double that binary32 can represent (ADR 0169). One operation on such values
+-- in binary64, rounded to binary32, gives the correctly rounded binary32 result.
+
+prim'viaDouble :: (Double -> Double) -> Float -> Float
+prim'viaDouble f x = prim'doubleToFloat (f (prim'floatToDouble x))
+
+instance Eq Float where
+  x == y = prim'eqDouble (prim'floatToDouble x) (prim'floatToDouble y)
+  x /= y = prim'neDouble (prim'floatToDouble x) (prim'floatToDouble y)
+
+instance Ord Float where
+  x < y = prim'ltDouble (prim'floatToDouble x) (prim'floatToDouble y)
+  x <= y = prim'leDouble (prim'floatToDouble x) (prim'floatToDouble y)
+  x > y = prim'gtDouble (prim'floatToDouble x) (prim'floatToDouble y)
+  x >= y = prim'geDouble (prim'floatToDouble x) (prim'floatToDouble y)
+  compare x y = compare (prim'floatToDouble x) (prim'floatToDouble y)
+
+instance Num Float where
+  x + y = prim'doubleToFloat (prim'addDouble (prim'floatToDouble x) (prim'floatToDouble y))
+  x - y = prim'doubleToFloat (prim'subDouble (prim'floatToDouble x) (prim'floatToDouble y))
+  x * y = prim'doubleToFloat (prim'mulDouble (prim'floatToDouble x) (prim'floatToDouble y))
+  negate x = prim'doubleToFloat (prim'negDouble (prim'floatToDouble x))
+  abs x = prim'doubleToFloat (prim'absDouble (prim'floatToDouble x))
+  signum = prim'viaDouble signum
+  fromInteger n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
+
+-- An Int that converts to binary64 exactly and rounds to the same binary32 value as n.
+-- Beyond 2^53, the low 10 bits are replaced by making the bit above them odd, which keeps
+-- the value on the same side of every midpoint between two Floats.
+prim'stickyInt :: Int -> Int
+prim'stickyInt n
+  | (-9007199254740992) <= n && n <= 9007199254740992 = n
+  | prim'remInt n 1024 == 0 = n
+  | otherwise =
+      let q = prim'quotInt n 1024
+      in 1024 * (if prim'remInt q 2 /= 0 then q else if n < 0 then q - 1 else q + 1)
+
+instance Fractional Float where
+  x / y = prim'doubleToFloat (prim'divDouble (prim'floatToDouble x) (prim'floatToDouble y))
+  fromRational x = prim'doubleToFloat x
+
+instance Real Float where
+  toRational x = prim'floatToDouble x
+
+instance Floating Float where
+  pi = 3.1415927
+  sqrt = prim'viaDouble prim'sqrtDouble
+  exp = prim'viaDouble exp
+  log = prim'viaDouble log
+  x ** y = prim'doubleToFloat (prim'floatToDouble x ** prim'floatToDouble y)
+  logBase x y = prim'doubleToFloat (logBase (prim'floatToDouble x) (prim'floatToDouble y))
+  sin = prim'viaDouble sin
+  cos = prim'viaDouble cos
+  tan = prim'viaDouble tan
+  asin = prim'viaDouble asin
+  acos = prim'viaDouble acos
+  atan = prim'viaDouble atan
+  sinh = prim'viaDouble sinh
+  cosh = prim'viaDouble cosh
+  tanh = prim'viaDouble tanh
+  asinh = prim'viaDouble asinh
+  acosh = prim'viaDouble acosh
+  atanh = prim'viaDouble atanh
+
+instance RealFloat Float where
+  isNaN x = isNaN (prim'floatToDouble x)
+  isInfinite x = isInfinite (prim'floatToDouble x)
+  isNegativeZero x = isNegativeZero (prim'floatToDouble x)
+
+instance Read Float where
+  readsPrec d s = [ (prim'doubleToFloat x, rest) | (x, rest) <- readsPrec d s ]
+
+instance Show Float where
+  showsPrec d x
+    | x < 0.0 || isNegativeZero x = showParen (d > 6) (showString (prim'showFloat x))
+    | otherwise = showString (prim'showFloat x)
 
 instance Eq Char where
   (==) = prim'eqChar
@@ -1223,14 +1308,10 @@ enumFromThenToInt n n' m
 
 -- Double ----------------------------------------------------------------------------
 
-isNaN :: Double -> Bool
-isNaN x = x /= x
-
-isInfinite :: Double -> Bool
-isInfinite x = x /= 0.0 && x == x * 2.0
-
-isNegativeZero :: Double -> Bool
-isNegativeZero x = x == 0.0 && 1.0 / x < 0.0
+instance RealFloat Double where
+  isNaN x = x /= x
+  isInfinite x = x /= 0.0 && x == x * 2.0
+  isNegativeZero x = x == 0.0 && 1.0 / x < 0.0
 
 -- `show` of a Double as GHC writes it: the shortest digits that read back as the same
 -- number (floatToDigits of GHC.Float, after Burger and Dybvig), in positional notation
@@ -1238,15 +1319,24 @@ isNegativeZero x = x == 0.0 && 1.0 / x < 0.0
 -- representation has no conversion from a Double to a string, so this is written here
 -- on top of the arithmetic builtins.
 prim'showDouble :: Double -> String
-prim'showDouble x
+prim'showDouble x = showFloating 53 (-1074) x
+
+-- `show` of a Float: the shortest digits that read back as the same binary32 number.
+prim'showFloat :: Float -> String
+prim'showFloat x = showFloating 24 (-149) (prim'floatToDouble x)
+
+-- `show` of a number of the binary format with p digits in the significand and the least
+-- exponent minE of the last digit.
+showFloating :: Int -> Int -> Double -> String
+showFloating p minE x
   | isNaN x = "NaN"
   | isInfinite x = if x < 0.0 then "-Infinity" else "Infinity"
-  | x < 0.0 || isNegativeZero x = '-' : showPosDouble (negate x)
-  | otherwise = showPosDouble x
+  | x < 0.0 || isNegativeZero x = '-' : showPosFloating p minE (negate x)
+  | otherwise = showPosFloating p minE x
 
-showPosDouble :: Double -> String
-showPosDouble x =
-  let (is, e) = floatToDigits x
+showPosFloating :: Int -> Int -> Double -> String
+showPosFloating p minE x =
+  let (is, e) = floatToDigits p minE x
       ds = map (\d -> prim'chr (d + 48)) is
   in if e < 0 || e > 7 then showDigitsExp ds e else showDigitsFixed ds e
 
@@ -1271,27 +1361,25 @@ digitsOrZero :: String -> String
 digitsOrZero [] = "0"
 digitsOrZero ls = ls
 
--- The mantissa and the exponent of a positive finite Double, as GHC's decodeFloat:
--- x = m * 2^e with 2^52 <= m < 2^53. Halving and doubling are exact.
-decodeDouble :: Double -> (Int, Int)
-decodeDouble x = decodeGo x 0
-
-decodeGo :: Double -> Int -> (Int, Int)
-decodeGo y e
-  | y >= 9007199254740992.0 = decodeGo (y / 2.0) (e + 1)
-  | y < 4503599627370496.0 = decodeGo (y * 2.0) (e - 1)
+-- The mantissa and the exponent of a positive finite number with p digits, as GHC's
+-- decodeFloat: x = m * 2^e with low = 2^(p-1) <= m < 2^p. Halving and doubling are exact.
+decodeGo :: Double -> Double -> Int -> (Int, Int)
+decodeGo low y e
+  | y >= low * 2.0 = decodeGo low (y / 2.0) (e + 1)
+  | y < low = decodeGo low (y * 2.0) (e - 1)
   | otherwise = (prim'truncDouble y, e)
 
--- GHC.Float.floatToDigits 10 for a Double x >= 0.
-floatToDigits :: Double -> ([Int], Int)
-floatToDigits x
+-- GHC.Float.floatToDigits 10 for x >= 0 in the format of p and minE.
+floatToDigits :: Int -> Int -> Double -> ([Int], Int)
+floatToDigits p minE x
   | x == 0.0 = ([0], 0)
   | otherwise =
-      let (f0, e0) = decodeDouble x
-          n = (-1074) - e0
+      let low = pow2Int (p - 1)
+          (f0, e0) = decodeGo (prim'intToDouble low) x 0
+          n = minE - e0
           f = if n > 0 then prim'quotInt f0 (pow2Int n) else f0
           e = if n > 0 then e0 + n else e0
-          hidden = f == 4503599627370496
+          hidden = f == low
           bf = bnFromInt f
           (r, s, mUp, mDn) =
             if e >= 0 then
@@ -1299,10 +1387,10 @@ floatToDigits x
               if hidden
                 then (bnMulPow2 (e + 2) bf, bnFromInt 4, bnMulPow2 1 be, be)
                 else (bnMulPow2 (e + 1) bf, bnFromInt 2, be, be)
-            else if e > (-1074) && hidden
+            else if e > minE && hidden
               then (bnMulPow2 2 bf, bnPow2 (negate e + 2), bnFromInt 2, bnFromInt 1)
               else (bnMulPow2 1 bf, bnPow2 (negate e + 1), bnFromInt 1, bnFromInt 1)
-          lx = 52 + e0
+          lx = p - 1 + e0
           k1 = prim'quotInt (lx * 8651) 28738
           k0 = if lx >= 0 then k1 + 1 else k1
           k = fdFixup r s mUp k0
