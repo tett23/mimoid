@@ -33,7 +33,7 @@ use mimoid::frontend_ir::{
     InlineHint, PrimOp,
 };
 use mimoid::mcore::Purity;
-use mimoid_lang_common::ast_kit::collect_free_vars;
+use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
 use mimoid_lang_common::ir::{
     CtorRegistry, app, bool_lit, call_closure, case_expr, closure, ctor_hash, float_lit, host_call,
     if_else, int, join_expr, jump_expr, let_in, let_rec, make_con, make_mimoid_entry, make_module,
@@ -226,6 +226,7 @@ pub fn lower_program_with_exports(
             out: &mut out,
             scopes: Vec::new(),
             whnf_vars: BTreeSet::new(),
+            local_fns: BTreeMap::new(),
         };
         lw.lower_module(m.is_entry).map_err(|e| {
             if m.is_lib {
@@ -452,6 +453,18 @@ fn force_return(res: E, ret_ty: &Ty) -> E {
 }
 
 fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
+    visit_mut(e, &mut |e| {
+        if let E::App { func, .. } | E::Closure { func, .. } = e
+            && let Some(new) = renames.get(func)
+        {
+            *func = new.clone();
+        }
+    });
+}
+
+/// Applies `f` to `e` and to every expression in it.
+fn visit_mut(e: &mut E, f: &mut dyn FnMut(&mut E)) {
+    f(e);
     match e {
         E::Var(_)
         | E::IntLit(_)
@@ -463,28 +476,28 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
         | E::UnitLit
         | E::Erased => {}
         E::Let { value, body, .. } | E::LetThunk { value, body, .. } => {
-            rename_func_refs_map(value, renames);
-            rename_func_refs_map(body, renames);
+            visit_mut(value, f);
+            visit_mut(body, f);
         }
         E::LetRec { bindings, body } => {
             for b in bindings {
-                rename_func_refs_map(&mut b.value, renames);
+                visit_mut(&mut b.value, f);
             }
-            rename_func_refs_map(body, renames);
+            visit_mut(body, f);
         }
-        E::Force(x) | E::Resume(x) | E::Throw(x) => rename_func_refs_map(x, renames),
+        E::Force(x) | E::Resume(x) | E::Throw(x) => visit_mut(x, f),
         E::Join { body, cont, .. } => {
-            rename_func_refs_map(body, renames);
-            rename_func_refs_map(cont, renames);
+            visit_mut(body, f);
+            visit_mut(cont, f);
         }
         E::Jump { args, .. } | E::Prim { args, .. } | E::BuiltinCall { args, .. } => {
             for a in args {
-                rename_func_refs_map(a, renames);
+                visit_mut(a, f);
             }
         }
         E::MakeCon { fields, .. } => {
-            for f in fields {
-                rename_func_refs_map(f, renames);
+            for x in fields {
+                visit_mut(x, f);
             }
         }
         E::Case {
@@ -492,12 +505,12 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
             alts,
             default,
         } => {
-            rename_func_refs_map(scrutinee, renames);
+            visit_mut(scrutinee, f);
             for a in alts {
-                rename_func_refs_map(&mut a.body, renames);
+                visit_mut(&mut a.body, f);
             }
             if let Some(d) = default {
-                rename_func_refs_map(d, renames);
+                visit_mut(d, f);
             }
         }
         E::If {
@@ -505,35 +518,29 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
             then_br,
             else_br,
         } => {
-            rename_func_refs_map(cond, renames);
-            rename_func_refs_map(then_br, renames);
-            rename_func_refs_map(else_br, renames);
+            visit_mut(cond, f);
+            visit_mut(then_br, f);
+            visit_mut(else_br, f);
         }
-        E::App { func, args, .. } => {
-            if let Some(new) = renames.get(func) {
-                *func = new.clone();
-            }
+        E::App { args, .. } => {
             for a in args {
-                rename_func_refs_map(a, renames);
+                visit_mut(a, f);
             }
         }
-        E::Closure { func, captures } => {
-            if let Some(new) = renames.get(func) {
-                *func = new.clone();
-            }
+        E::Closure { captures, .. } => {
             for c in captures {
-                rename_func_refs_map(c, renames);
+                visit_mut(c, f);
             }
         }
         E::CallClosure { closure, args, .. } => {
-            rename_func_refs_map(closure, renames);
+            visit_mut(closure, f);
             for a in args {
-                rename_func_refs_map(a, renames);
+                visit_mut(a, f);
             }
         }
         E::HostCall { args, .. } | E::Perform { args, .. } => {
             for a in args {
-                rename_func_refs_map(a, renames);
+                visit_mut(a, f);
             }
         }
         E::Handle {
@@ -541,32 +548,32 @@ fn rename_func_refs_map(e: &mut E, renames: &BTreeMap<String, String>) {
             handlers,
             ret,
         } => {
-            rename_func_refs_map(body, renames);
+            visit_mut(body, f);
             for h in handlers {
-                rename_func_refs_map(&mut h.body, renames);
+                visit_mut(&mut h.body, f);
             }
             if let Some((_, r)) = ret {
-                rename_func_refs_map(r, renames);
+                visit_mut(r, f);
             }
         }
-        E::Assume { body, .. } => rename_func_refs_map(body, renames),
+        E::Assume { body, .. } => visit_mut(body, f),
         E::While { cond, body } => {
-            rename_func_refs_map(cond, renames);
-            rename_func_refs_map(body, renames);
+            visit_mut(cond, f);
+            visit_mut(body, f);
         }
         E::TryCatch { body, handler, .. } => {
-            rename_func_refs_map(body, renames);
-            rename_func_refs_map(handler, renames);
+            visit_mut(body, f);
+            visit_mut(handler, f);
         }
         E::RecordMake { fields } => {
             for (_, v) in fields {
-                rename_func_refs_map(v, renames);
+                visit_mut(v, f);
             }
         }
-        E::RecordGet { record, .. } => rename_func_refs_map(record, renames),
+        E::RecordGet { record, .. } => visit_mut(record, f),
         E::RecordSet { record, value, .. } => {
-            rename_func_refs_map(record, renames);
-            rename_func_refs_map(value, renames);
+            visit_mut(record, f);
+            visit_mut(value, f);
         }
     }
 }
@@ -1755,6 +1762,80 @@ struct Lw<'a> {
     scopes: Vec<BTreeMap<String, String>>,
     /// IR variables known to already be in weak head normal form (ADR 0146).
     whnf_vars: BTreeSet<String>,
+    /// The local functions lifted so far, by IR variable (ADR 0187).
+    local_fns: BTreeMap<String, LocalFn>,
+}
+
+/// A local function lifted to the top level (ADR 0187).
+struct LocalFn {
+    /// The lifted function.
+    sym: String,
+    /// The outer variables it takes before its own arguments. `None` until its group is
+    /// lowered. A capture list can contain the `captures_of` of another function.
+    captures: Option<BTreeSet<String>>,
+    arity: usize,
+    /// The closure for the function used as a value, once made.
+    value: Option<E>,
+}
+
+/// A variable that stands for the captures of the lifted function `ir`. They are not known
+/// while the function itself is lowered; `expand_captures` replaces it in the end.
+fn captures_of(ir: &str) -> String {
+    format!("{CAPTURES_OF}{ir}")
+}
+
+/// No IR variable starts with this.
+const CAPTURES_OF: &str = "%captures:";
+
+/// `vars` without the variables that stand for captures, and without repetition.
+fn expand_captures<'v>(
+    vars: impl IntoIterator<Item = &'v String>,
+    fns: &'v BTreeMap<String, LocalFn>,
+) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    let mut stack: Vec<&String> = vars.into_iter().collect();
+    stack.reverse();
+    while let Some(v) = stack.pop() {
+        if !seen.insert(v) {
+            continue;
+        }
+        match v.strip_prefix(CAPTURES_OF) {
+            Some(ir) => stack.extend(fns[ir].captures.iter().flatten().rev()),
+            None => out.push(v.clone()),
+        }
+    }
+    out
+}
+
+fn expand_captures_in(e: &mut E, fns: &BTreeMap<String, LocalFn>) {
+    let expand = |vars: &[E]| -> Vec<E> {
+        let names: Vec<String> = vars.iter().filter_map(var_name).cloned().collect();
+        expand_captures(&names, fns).into_iter().map(var).collect()
+    };
+    visit_mut(e, &mut |e| match e {
+        // A call of a lifted function has them as its first argument.
+        E::App { args, .. } if args.first().is_some_and(stands_for_captures) => {
+            let captures = expand(&args[..1]);
+            args.splice(..1, captures);
+        }
+        // `make_lambda` made this closure, so it captures only variables.
+        E::Closure { captures, .. } if captures.iter().any(stands_for_captures) => {
+            *captures = expand(captures);
+        }
+        _ => {}
+    });
+}
+
+fn var_name(e: &E) -> Option<&String> {
+    match e {
+        E::Var(v) => Some(v),
+        _ => None,
+    }
+}
+
+fn stands_for_captures(e: &E) -> bool {
+    var_name(e).is_some_and(|v| v.starts_with(CAPTURES_OF))
 }
 
 impl Lw<'_> {
@@ -1989,12 +2070,115 @@ impl Lw<'_> {
         name
     }
 
+    /// The free variables of `e` other than `bound`. The captures of a lifted function whose
+    /// group is not finished are one variable, the `captures_of` the function.
+    fn free_vars(&self, e: &E, bound: &[String]) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        let bound = bound.iter().cloned().collect();
+        collect_free_vars_with(e, &bound, &|v| self.known_captures(v), &mut out);
+        out
+    }
+
+    fn known_captures(&self, v: &str) -> Option<Vec<String>> {
+        let captures = self.local_fns[v.strip_prefix(CAPTURES_OF)?]
+            .captures
+            .as_ref()?;
+        Some(
+            captures
+                .iter()
+                .flat_map(|c| self.known_captures(c).unwrap_or_else(|| vec![c.clone()]))
+                .collect(),
+        )
+    }
+
+    /// The local function `ir`, lifted to the top level, applied to `args`.
+    fn call_local_fn(&mut self, ir: String, args: Vec<E>) -> E {
+        let f = &self.local_fns[&ir];
+        let (sym, arity) = (f.sym.clone(), f.arity);
+        if args.len() >= arity {
+            return self.call_known(&sym, vec![var(captures_of(&ir))], args, arity);
+        }
+        // A lifted function of the group does not have the closures of the group.
+        let f = if f.captures.is_none() {
+            self.local_fn_value(&ir)
+        } else {
+            var(ir)
+        };
+        self.call_value(f, args)
+    }
+
+    /// A closure that calls the lifted local function `ir`.
+    fn local_fn_value(&mut self, ir: &str) -> E {
+        let f = &self.local_fns[ir];
+        if let Some(e) = &f.value {
+            return e.clone();
+        }
+        let (sym, arity) = (f.sym.clone(), f.arity);
+        let xs: Vec<String> = (0..arity).map(|_| self.fresh("_a")).collect();
+        let args = [captures_of(ir)].iter().chain(&xs).map(var).collect();
+        let e = self.make_lambda(xs, app(sym, args));
+        if let Some(f) = self.local_fns.get_mut(ir) {
+            f.value = Some(e.clone());
+        }
+        e
+    }
+
+    /// Lifts the local functions `fns` of one group, given as the IR variable, the name and
+    /// the clauses. Their names are in scope.
+    fn lift_local_fns(&mut self, fns: &[(String, &str, &[&CstNode], usize)]) -> R<()> {
+        for (ir, _, _, arity) in fns {
+            let f = LocalFn {
+                sym: format!("{}__{ir}", self.msym),
+                captures: None,
+                arity: *arity,
+                value: None,
+            };
+            self.local_fns.insert(ir.clone(), f);
+        }
+        let mut captures = BTreeMap::new();
+        for (ir, name, cls, arity) in fns {
+            let xs: Vec<String> = (0..*arity).map(|_| self.fresh("_a")).collect();
+            let body = self.fun_body(name, cls, &xs)?;
+            captures.insert(captures_of(ir), self.free_vars(&body, &xs));
+            let params = [captures_of(ir)].into_iter().chain(xs).collect();
+            let sym = self.local_fns[ir].sym.clone();
+            self.out.funcs.push(simple_fn(sym, false, params, body));
+        }
+        for (ir, ..) in fns {
+            // What a function captures includes what the functions that it calls capture.
+            let mut seen = BTreeSet::new();
+            let mut stack = vec![captures_of(ir)];
+            while let Some(v) = stack.pop() {
+                if seen.insert(v.clone()) {
+                    stack.extend(captures.get(&v).into_iter().flatten().cloned());
+                }
+            }
+            seen.retain(|v| !captures.contains_key(v));
+            if let Some(f) = self.local_fns.get_mut(ir) {
+                f.captures = Some(seen);
+            }
+        }
+        Ok(())
+    }
+
+    /// Replaces the variables that stand for captures in the functions from `start` on.
+    fn finish_local_fns(&mut self, start: usize) {
+        for f in &mut self.out.funcs[start..] {
+            if f.params.iter().any(|p| p.starts_with(CAPTURES_OF)) {
+                f.params = expand_captures(&f.params, &self.local_fns);
+                f.param_types = vec![FrontendValType::Unknown; f.params.len()];
+            }
+            expand_captures_in(&mut f.body, &self.local_fns);
+        }
+    }
+
     /// A lambda of one argument per parameter, lifted to top-level functions.
     fn make_lambda(&mut self, params: Vec<String>, body: E) -> E {
         params.into_iter().rev().fold(body, |e, p| {
-            let mut fv = BTreeSet::new();
-            collect_free_vars(&e, &BTreeSet::from([p.clone()]), &mut fv);
-            let caps: Vec<String> = fv.into_iter().collect();
+            let caps: Vec<String> = self
+                .free_vars(&e, std::slice::from_ref(&p))
+                .into_iter()
+                .collect();
             let name = self.lifted_name();
             let fparams: Vec<String> = caps.iter().cloned().chain([p]).collect();
             self.out
@@ -2394,7 +2578,11 @@ impl Lw<'_> {
         match &o.resolved {
             Resolved::Local => {
                 let v = self.lookup_local(&o.name)?;
-                Ok(self.call_value(var(v), args))
+                Ok(if self.local_fns.contains_key(&v) {
+                    self.call_local_fn(v, args)
+                } else {
+                    self.call_value(var(v), args)
+                })
             }
             Resolved::Global(ValKind::Ctor) => {
                 let c = self.ctor(&o.module, &o.name)?;
@@ -3849,20 +4037,19 @@ impl Lw<'_> {
                 let ir = s.fresh(n);
                 s.bind_local(n, &ir);
             }
-            let mut binds: Vec<(String, CycleMode, E)> = Vec::new();
+            let mut lifted: Vec<(String, &str, &[&CstNode], usize)> = Vec::new();
+            let mut values: Vec<(String, &str, &[&CstNode])> = Vec::new();
             for (n, cls) in &g.funs {
                 let ir = s.lookup_local(n)?;
-                let arity = cls
-                    .first()
-                    .and_then(|fb| funbind_head(fb))
-                    .map_or(0, |h| h.1);
-                let v = if arity == 0 {
-                    force(s.fun_body(n, cls, &[])?)
-                } else {
-                    let xs: Vec<String> = (0..arity).map(|_| s.fresh("_a")).collect();
-                    let b = s.fun_body(n, cls, &xs)?;
-                    s.make_lambda(xs, b)
-                };
+                match cls.first().and_then(|fb| funbind_head(fb)) {
+                    Some((_, arity)) if arity > 0 => lifted.push((ir, n, cls, arity)),
+                    _ => values.push((ir, n, cls)),
+                }
+            }
+            s.lift_local_fns(&lifted)?;
+            let mut binds: Vec<(String, CycleMode, E)> = Vec::new();
+            for (ir, n, cls) in values {
+                let v = force(s.fun_body(n, cls, &[])?);
                 binds.push((ir, CycleMode::Blackhole, v));
             }
             if g.funs.is_empty() && g.pats.len() == 1 {
@@ -3935,6 +4122,17 @@ impl Lw<'_> {
                 }
             }
             let mut b = body(s)?;
+            // Only a function that is used as a value needs a closure.
+            let mut used = BTreeSet::new();
+            for e in binds.iter().map(|(_, _, e)| e).chain([&b]) {
+                collect_free_vars(e, &BTreeSet::new(), &mut used);
+            }
+            for (ir, ..) in &lifted {
+                if used.contains(ir) {
+                    let v = s.local_fn_value(ir);
+                    binds.push((ir.clone(), CycleMode::Blackhole, v));
+                }
+            }
             for sv in strict_vars.into_iter().rev() {
                 let t = s.fresh("_bang");
                 b = let_strict(t, force(var(sv)), b);
@@ -3978,6 +4176,13 @@ impl Lw<'_> {
     // -- modules -----------------------------------------------------------------
 
     fn lower_module(&mut self, is_entry: bool) -> R<()> {
+        let start = self.out.funcs.len();
+        self.lower_decls(is_entry)?;
+        self.finish_local_fns(start);
+        Ok(())
+    }
+
+    fn lower_decls(&mut self, is_entry: bool) -> R<()> {
         let root = self.root;
         let decls = top_decls(root);
         let binds: Vec<&CstNode> = decls

@@ -14,11 +14,21 @@ pub fn collect_free_vars(
     bound: &BTreeSet<String>,
     out: &mut BTreeSet<String>,
 ) {
+    collect_free_vars_with(expr, bound, &|_| None, out);
+}
+
+/// `collect_free_vars` for an expression in which some variables stand for others:
+/// `resolve` gives the variables that such a variable stands for.
+pub fn collect_free_vars_with(
+    expr: &FrontendExpr,
+    bound: &BTreeSet<String>,
+    resolve: &dyn Fn(&str) -> Option<Vec<String>>,
+    out: &mut BTreeSet<String>,
+) {
     match expr {
         FrontendExpr::Var(v) => {
-            if !bound.contains(v) {
-                out.insert(v.clone());
-            }
+            let vars = resolve(v).unwrap_or_else(|| vec![v.clone()]);
+            out.extend(vars.into_iter().filter(|v| !bound.contains(v)));
         }
         FrontendExpr::IntLit(_)
         | FrontendExpr::BoolLit(_)
@@ -34,10 +44,10 @@ pub fn collect_free_vars(
         | FrontendExpr::LetThunk {
             name, value, body, ..
         } => {
-            collect_free_vars(value, bound, out);
+            collect_free_vars_with(value, bound, resolve, out);
             let mut b2 = bound.clone();
             b2.insert(name.clone());
-            collect_free_vars(body, &b2, out);
+            collect_free_vars_with(body, &b2, resolve, out);
         }
         FrontendExpr::LetRec { bindings, body } => {
             let mut b2 = bound.clone();
@@ -45,23 +55,23 @@ pub fn collect_free_vars(
                 b2.insert(b.name.clone());
             }
             for b in bindings {
-                collect_free_vars(&b.value, &b2, out);
+                collect_free_vars_with(&b.value, &b2, resolve, out);
             }
-            collect_free_vars(body, &b2, out);
+            collect_free_vars_with(body, &b2, resolve, out);
         }
         FrontendExpr::Force(e)
         | FrontendExpr::Resume(e)
         | FrontendExpr::Throw(e)
-        | FrontendExpr::Assume { body: e, .. } => collect_free_vars(e, bound, out),
+        | FrontendExpr::Assume { body: e, .. } => collect_free_vars_with(e, bound, resolve, out),
         FrontendExpr::Join {
             params, body, cont, ..
         } => {
-            collect_free_vars(cont, bound, out);
+            collect_free_vars_with(cont, bound, resolve, out);
             let mut b2 = bound.clone();
             for p in params {
                 b2.insert(p.clone());
             }
-            collect_free_vars(body, &b2, out);
+            collect_free_vars_with(body, &b2, resolve, out);
         }
         FrontendExpr::Jump { args, .. }
         | FrontendExpr::Prim { args, .. }
@@ -71,18 +81,18 @@ pub fn collect_free_vars(
         | FrontendExpr::HostCall { args, .. }
         | FrontendExpr::Perform { args, .. } => {
             for a in args {
-                collect_free_vars(a, bound, out);
+                collect_free_vars_with(a, bound, resolve, out);
             }
         }
         FrontendExpr::Closure { captures, .. } => {
             for c in captures {
-                collect_free_vars(c, bound, out);
+                collect_free_vars_with(c, bound, resolve, out);
             }
         }
         FrontendExpr::CallClosure { closure, args, .. } => {
-            collect_free_vars(closure, bound, out);
+            collect_free_vars_with(closure, bound, resolve, out);
             for a in args {
-                collect_free_vars(a, bound, out);
+                collect_free_vars_with(a, bound, resolve, out);
             }
         }
         FrontendExpr::If {
@@ -90,71 +100,71 @@ pub fn collect_free_vars(
             then_br,
             else_br,
         } => {
-            collect_free_vars(cond, bound, out);
-            collect_free_vars(then_br, bound, out);
-            collect_free_vars(else_br, bound, out);
+            collect_free_vars_with(cond, bound, resolve, out);
+            collect_free_vars_with(then_br, bound, resolve, out);
+            collect_free_vars_with(else_br, bound, resolve, out);
         }
         FrontendExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            collect_free_vars(scrutinee, bound, out);
+            collect_free_vars_with(scrutinee, bound, resolve, out);
             for alt in alts {
                 let mut b2 = bound.clone();
                 for bd in &alt.bindings {
                     b2.insert(bd.clone());
                 }
-                collect_free_vars(&alt.body, &b2, out);
+                collect_free_vars_with(&alt.body, &b2, resolve, out);
             }
             if let Some(d) = default {
-                collect_free_vars(d, bound, out);
+                collect_free_vars_with(d, bound, resolve, out);
             }
         }
         FrontendExpr::While { cond, body } => {
-            collect_free_vars(cond, bound, out);
-            collect_free_vars(body, bound, out);
+            collect_free_vars_with(cond, bound, resolve, out);
+            collect_free_vars_with(body, bound, resolve, out);
         }
         FrontendExpr::TryCatch {
             body,
             catch_var,
             handler,
         } => {
-            collect_free_vars(body, bound, out);
+            collect_free_vars_with(body, bound, resolve, out);
             let mut b2 = bound.clone();
             b2.insert(catch_var.clone());
-            collect_free_vars(handler, &b2, out);
+            collect_free_vars_with(handler, &b2, resolve, out);
         }
         FrontendExpr::Handle {
             body,
             handlers,
             ret,
         } => {
-            collect_free_vars(body, bound, out);
+            collect_free_vars_with(body, bound, resolve, out);
             for h in handlers {
                 let mut b2 = bound.clone();
                 for p in &h.params {
                     b2.insert(p.clone());
                 }
-                collect_free_vars(&h.body, &b2, out);
+                collect_free_vars_with(&h.body, &b2, resolve, out);
             }
             if let Some((rp, rb)) = ret {
                 let mut b2 = bound.clone();
                 b2.insert(rp.clone());
-                collect_free_vars(rb, &b2, out);
+                collect_free_vars_with(rb, &b2, resolve, out);
             }
         }
         FrontendExpr::RecordMake { fields, .. } => {
             for (_, v) in fields {
-                collect_free_vars(v, bound, out);
+                collect_free_vars_with(v, bound, resolve, out);
             }
         }
         FrontendExpr::RecordGet { record, .. } => {
-            collect_free_vars(record, bound, out);
+            collect_free_vars_with(record, bound, resolve, out);
         }
         FrontendExpr::RecordSet { record, value, .. } => {
-            collect_free_vars(record, bound, out);
-            collect_free_vars(value, bound, out);
+            collect_free_vars_with(record, bound, resolve, out);
+            collect_free_vars_with(value, bound, resolve, out);
         }
     }
 }

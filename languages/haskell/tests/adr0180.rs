@@ -1056,7 +1056,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// The expected values are those of the commit before ADR 0180 (`07d8d60`).
+/// ADR 0180 kept the values of the commit before it (`07d8d60`). The number of functions and
+/// the text are now those of ADR 0187, which lifts the local functions; the fields are the same.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where
@@ -1127,11 +1128,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (1103, 13_654_347_818_894_545_292, 7_741_785_997_692_157_423),
+            (1102, 5_871_592_291_235_585_856, 7_741_785_997_692_157_423),
         ),
         (
             monads,
-            (1242, 14_870_807_220_589_842_821, 11_815_443_086_263_092_918),
+            (1237, 5_159_017_813_180_452_103, 11_815_443_086_263_092_918),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);
