@@ -1,6 +1,6 @@
 # ADR 0170: 数の計算の意味をターゲットの間でそろえ、失敗の起こしかたをフロントエンドが選ぶ
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

@@ -418,13 +418,21 @@ pub enum SsaTerm {
     },
 }
 
-/// Kind of failure carried by [`SsaTerm::RuntimeFail`] (root ADR 0163).
+/// Kind of failure carried by [`SsaTerm::RuntimeFail`] (root ADR 0163, 0170).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RuntimeFailure {
     /// `__match_fail`: runtime error value 7.
     MatchFail,
     /// `__assume_fail`: runtime error value 8.
     AssumeFail,
+    /// `__numeric_overflow` and exact arithmetic beyond the limit: runtime error value 6.
+    NumericOverflow,
+    /// `__division_by_zero`: runtime error value 10.
+    DivisionByZero,
+    /// `__integer_out_of_range`: runtime error value 11.
+    IntegerOutOfRange,
+    /// `__fixed_width_overflow`: runtime error value 12.
+    FixedWidthOverflow,
 }
 
 impl RuntimeFailure {
@@ -434,6 +442,10 @@ impl RuntimeFailure {
         match self {
             Self::MatchFail => 7,
             Self::AssumeFail => 8,
+            Self::NumericOverflow => 6,
+            Self::DivisionByZero => 10,
+            Self::IntegerOutOfRange => 11,
+            Self::FixedWidthOverflow => 12,
         }
     }
 
@@ -443,11 +455,22 @@ impl RuntimeFailure {
         match self {
             Self::MatchFail => "mimoid: runtime error 7: match failure\n",
             Self::AssumeFail => "mimoid: runtime error 8: assumption failed\n",
+            Self::NumericOverflow => "mimoid: runtime error 6: numeric overflow\n",
+            Self::DivisionByZero => "mimoid: runtime error 10: division by zero\n",
+            Self::IntegerOutOfRange => "mimoid: runtime error 11: integer out of 64-bit range\n",
+            Self::FixedWidthOverflow => "mimoid: runtime error 12: fixed-width integer overflow\n",
         }
     }
 
     /// Every failure kind, in error-value order.
-    pub const ALL: [Self; 2] = [Self::MatchFail, Self::AssumeFail];
+    pub const ALL: [Self; 6] = [
+        Self::NumericOverflow,
+        Self::MatchFail,
+        Self::AssumeFail,
+        Self::DivisionByZero,
+        Self::IntegerOutOfRange,
+        Self::FixedWidthOverflow,
+    ];
 }
 
 /// Low-level representation SSA aliases (root ADR 0149).

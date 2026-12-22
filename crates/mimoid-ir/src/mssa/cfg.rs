@@ -219,7 +219,12 @@ pub(super) fn resolve_alias(aliases: &mut [VReg], reg: VReg) {
 
 // --- Integrated CFG optimization passes (root ADR 0150) ---
 
-pub(super) fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationStats) {
+pub(super) fn if_convert_diamonds(
+    func: &mut SsaFunc,
+    env: Option<&SsaFuncEnv>,
+    stats: &mut OptimizationStats,
+) {
+    let raw = compute_raw_ints(func, env);
     for bb_idx in 0..func.blocks.len() {
         let SsaTerm::CondBr {
             cond,
@@ -252,7 +257,9 @@ pub(super) fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationSt
         if jt1 != jt2 || ja1.len() != 1 || ja2.len() != 1 {
             continue;
         }
-        if !is_pure_inline_block(&then_bb.insts) || !is_pure_inline_block(&else_bb.insts) {
+        if !is_pure_inline_block(&then_bb.insts, &raw)
+            || !is_pure_inline_block(&else_bb.insts, &raw)
+        {
             continue;
         }
         let then_insts = then_bb.insts.clone();
@@ -281,8 +288,8 @@ pub(super) fn if_convert_diamonds(func: &mut SsaFunc, stats: &mut OptimizationSt
     }
 }
 
-pub(super) fn is_pure_inline_block(insts: &[SsaInst]) -> bool {
-    insts.len() <= 2 && insts.iter().all(is_pure_hoistable_inst)
+fn is_pure_inline_block(insts: &[SsaInst], raw: &[bool]) -> bool {
+    insts.len() <= 2 && insts.iter().all(|i| is_speculatable_inst(i, raw))
 }
 
 pub(super) fn term_targets(term: &SsaTerm) -> Vec<BlockId> {
@@ -315,7 +322,98 @@ pub(super) fn compute_reachable_blocks(blocks: &[SsaBlock]) -> Vec<bool> {
     reachable
 }
 
-pub(super) fn is_pure_hoistable_inst(inst: &SsaInst) -> bool {
+/// Whether `inst` may run before it is known to be needed: outside its branch or before its
+/// loop. An exact `Add`, `Sub`, or `Mul` may stop the program, so it may not (root ADR 0170).
+fn is_speculatable_inst(inst: &SsaInst, raw: &[bool]) -> bool {
+    let is_raw = |v: &VReg| raw.get(*v).copied().unwrap_or(false);
+    match inst {
+        SsaInst::BinOp {
+            op: PrimOp::Add | PrimOp::Sub | PrimOp::Mul,
+            lhs,
+            rhs,
+            ..
+        } => is_raw(lhs) && is_raw(rhs),
+        _ => is_reusable_inst(inst),
+    }
+}
+
+/// Computes which virtual registers surely hold a raw 64-bit integer (root ADR 0170). `env`
+/// gives the declared results of calls; without it a call result counts as unknown.
+fn compute_raw_ints(func: &SsaFunc, env: Option<&SsaFuncEnv>) -> Vec<bool> {
+    let n = func.num_vregs;
+    let declared = |v: VReg| func.vreg_types.get(v) == Some(&ValType::Scalar);
+    // Start from "raw" and remove registers until nothing changes, so that a loop counter that
+    // only depends on itself and raw values stays raw.
+    let mut raw = vec![true; n];
+    for &p in &func.params {
+        raw[p] = declared(p);
+    }
+    loop {
+        let mut changed = false;
+        let mut drop_unless = |raw: &mut Vec<bool>, v: VReg, ok: bool| {
+            if raw[v] && !ok && !declared(v) {
+                raw[v] = false;
+                changed = true;
+            }
+        };
+        for bb in &func.blocks {
+            for inst in &bb.insts {
+                let Some(dst) = inst_dst(inst) else {
+                    continue;
+                };
+                let ok = match inst {
+                    SsaInst::ConstInt { .. }
+                    | SsaInst::ConstBool { .. }
+                    | SsaInst::UntagImm63 { .. }
+                    | SsaInst::LoadTag { .. } => true,
+                    SsaInst::Copy { src, .. } => raw[*src],
+                    SsaInst::Select {
+                        then_val, else_val, ..
+                    } => raw[*then_val] && raw[*else_val],
+                    SsaInst::UnOp { op, arg, .. } => {
+                        op.returns_raw_int() || (*op == PrimOp::Neg && raw[*arg])
+                    }
+                    SsaInst::BinOp { op, lhs, rhs, .. } => {
+                        op.returns_raw_int()
+                            || (matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul)
+                                && raw[*lhs]
+                                && raw[*rhs])
+                    }
+                    SsaInst::Call { func: callee, .. } => env.is_some_and(|e| e.is_scalar(callee)),
+                    _ => false,
+                };
+                drop_unless(&mut raw, dst, ok);
+            }
+            let mut pass = |raw: &mut Vec<bool>, target: BlockId, args: &[VReg]| {
+                for (&p, &a) in func.blocks[target].params.iter().zip(args) {
+                    let ok = raw[a];
+                    drop_unless(raw, p, ok);
+                }
+            };
+            match &bb.term {
+                SsaTerm::Br { target, args } => pass(&mut raw, *target, args),
+                SsaTerm::CondBr {
+                    then_target,
+                    then_args,
+                    else_target,
+                    else_args,
+                    ..
+                } => {
+                    pass(&mut raw, *then_target, then_args);
+                    pass(&mut raw, *else_target, else_args);
+                }
+                _ => {}
+            }
+        }
+        if !changed {
+            return raw;
+        }
+    }
+}
+
+/// Whether the result of an earlier, already executed `inst` may stand for a later equal one.
+/// Reuse never adds an execution, so exact operations qualify too (root ADR 0170).
+fn is_reusable_inst(inst: &SsaInst) -> bool {
     match inst {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }
@@ -788,6 +886,14 @@ pub(super) fn rewrite_term_uses(term: &mut SsaTerm, map: &BTreeMap<VReg, VReg>) 
 }
 
 pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
+    licm_ssa_impl(func, None, stats);
+}
+
+pub(super) fn licm_ssa_impl(
+    func: &mut SsaFunc,
+    env: Option<&SsaFuncEnv>,
+    stats: &mut OptimizationStats,
+) {
     if func.blocks.len() < 2 {
         return;
     }
@@ -869,6 +975,7 @@ pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
         }
     }
 
+    let raw = compute_raw_ints(func, env);
     let mut changed = true;
     while changed {
         changed = false;
@@ -879,7 +986,7 @@ pub fn licm_ssa(func: &mut SsaFunc, stats: &mut OptimizationStats) {
             let mut hoisted = Vec::new();
             let mut remaining = Vec::with_capacity(func.blocks[bb_idx].insts.len());
             for inst in std::mem::take(&mut func.blocks[bb_idx].insts) {
-                let mut all_inv = is_pure_hoistable_inst(&inst);
+                let mut all_inv = is_speculatable_inst(&inst, &raw);
                 if all_inv {
                     for_each_inst_input(&inst, |r| {
                         if !inv_vregs.contains(subst.get(&r).unwrap_or(&r)) {
@@ -1123,7 +1230,7 @@ pub(super) fn cse_ssa_impl(
                     local_bools[*dst] = Some(*val);
                 }
                 SsaInst::BinOp { dst, op, lhs, rhs }
-                    if is_pure_hoistable_inst(&inst)
+                    if is_reusable_inst(&inst)
                         || matches!(
                             op,
                             PrimOp::BitAnd
@@ -1196,7 +1303,7 @@ pub(super) fn cse_ssa_impl(
                             continue;
                         }
                     }
-                    if is_pure_hoistable_inst(&inst) {
+                    if is_reusable_inst(&inst) {
                         let (mut l, mut r) = (*lhs, *rhs);
                         if matches!(
                             op,
@@ -1371,10 +1478,14 @@ pub(super) const fn eval_const_int_arith(op: PrimOp, cl: i64, cr: i64) -> Option
         PrimOp::Shl => Some(cl.wrapping_shl((cr as u32) & 63)),
         PrimOp::AShr => Some(cl.wrapping_shr((cr as u32) & 63)),
         PrimOp::LShr => Some(((cl as u64).wrapping_shr((cr as u32) & 63)) as i64),
-        PrimOp::Div if cr != 0 && !(cl == i64::MIN && cr == -1) => Some(cl / cr),
-        PrimOp::Mod if cr != 0 && !(cl == i64::MIN && cr == -1) => Some(cl % cr),
-        PrimOp::UDiv if cr != 0 => Some(((cl as u64) / (cr as u64)) as i64),
-        PrimOp::UMod if cr != 0 => Some(((cl as u64) % (cr as u64)) as i64),
+        // Zero divisors and `MIN / -1` follow the table of root ADR 0170.
+        PrimOp::Div if cr == 0 => Some(0),
+        PrimOp::Div => Some(cl.wrapping_div(cr)),
+        PrimOp::Mod if cr == 0 => Some(cl),
+        PrimOp::Mod => Some(cl.wrapping_rem(cr)),
+        PrimOp::UDiv | PrimOp::UMod if cr == 0 => Some(0),
+        PrimOp::UDiv => Some(((cl as u64) / (cr as u64)) as i64),
+        PrimOp::UMod => Some(((cl as u64) % (cr as u64)) as i64),
         _ => None,
     }
 }

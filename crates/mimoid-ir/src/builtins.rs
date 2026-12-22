@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
 mod backend;
-pub use backend::{ASSUME_FAIL_BUILTIN, BACKEND_BUILTINS, MATCH_FAIL_BUILTIN, is_backend_builtin};
+pub use backend::{
+    ASSUME_FAIL_BUILTIN, BACKEND_BUILTINS, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
+    INTEGER_OUT_OF_RANGE_BUILTIN, MATCH_FAIL_BUILTIN, NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ValType {

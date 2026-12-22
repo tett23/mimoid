@@ -14,7 +14,7 @@ mod trampoline;
 mod types;
 mod uniqueness;
 
-pub use analysis::{CfgAnalysis, compute_liveness_bitsets, tarjan_sccs};
+pub use analysis::{CfgAnalysis, compute_liveness_bitsets, const_int_regs, tarjan_sccs};
 pub use boxing::{
     insert_uniform_boxing, insert_uniform_boxing_with_layouts, verify_uniform_representation,
 };
@@ -380,10 +380,10 @@ fn optimize_ssa_func(
         timings
             .as_deref_mut()
             .map(|t| &mut t.if_convert_diamonds_us),
-        || if_convert_diamonds(ssa, stats),
+        || if_convert_diamonds(ssa, Some(env), stats),
     );
     measure_slot_us(timings.as_deref_mut().map(|t| &mut t.licm_ssa_us), || {
-        licm_ssa(ssa, stats);
+        licm_ssa_impl(ssa, Some(env), stats);
     });
     measure_slot_us(timings.as_deref_mut().map(|t| &mut t.cse_ssa_us), || {
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);

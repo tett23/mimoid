@@ -1,5 +1,8 @@
 use super::*;
-use crate::builtins::{ASSUME_FAIL_BUILTIN, MATCH_FAIL_BUILTIN, is_backend_builtin};
+use crate::builtins::{
+    ASSUME_FAIL_BUILTIN, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
+    INTEGER_OUT_OF_RANGE_BUILTIN, MATCH_FAIL_BUILTIN, NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
+};
 use crate::sym::SymId;
 
 pub(super) struct SsaFuncEnv {
@@ -8,6 +11,7 @@ pub(super) struct SsaFuncEnv {
     purities: Vec<Purity>,
     zero_arity: BitSet,
     small_int: BitSet,
+    scalar: BitSet,
     cafs: BTreeSet<String>,
 }
 
@@ -19,6 +23,7 @@ impl SsaFuncEnv {
             purities: Vec::with_capacity(cap),
             zero_arity: BitSet::with_bits(cap),
             small_int: BitSet::with_bits(cap),
+            scalar: BitSet::with_bits(cap),
             cafs: BTreeSet::new(),
         }
     }
@@ -43,6 +48,9 @@ impl SsaFuncEnv {
         self.purities[idx] = func.purity;
         if func.ret_type == ValType::SmallInt {
             self.small_int.insert(idx);
+        }
+        if func.ret_type == ValType::Scalar {
+            self.scalar.insert(idx);
         }
         if mark_zero_arity && func.params.is_empty() {
             self.zero_arity.insert(idx);
@@ -71,6 +79,14 @@ impl SsaFuncEnv {
         self.syms
             .get(name)
             .is_some_and(|id| self.small_int.contains(id.as_usize()))
+    }
+
+    /// Whether `name` is declared to return a raw integer (root ADR 0170).
+    #[inline]
+    pub(super) fn is_scalar(&self, name: &str) -> bool {
+        self.syms
+            .get(name)
+            .is_some_and(|id| self.scalar.contains(id.as_usize()))
     }
 }
 
@@ -3549,6 +3565,10 @@ pub(super) fn lower_val_expr(
             let failure = match name.as_str() {
                 MATCH_FAIL_BUILTIN => Some(RuntimeFailure::MatchFail),
                 ASSUME_FAIL_BUILTIN => Some(RuntimeFailure::AssumeFail),
+                NUMERIC_OVERFLOW_BUILTIN => Some(RuntimeFailure::NumericOverflow),
+                DIVISION_BY_ZERO_BUILTIN => Some(RuntimeFailure::DivisionByZero),
+                INTEGER_OUT_OF_RANGE_BUILTIN => Some(RuntimeFailure::IntegerOutOfRange),
+                FIXED_WIDTH_OVERFLOW_BUILTIN => Some(RuntimeFailure::FixedWidthOverflow),
                 _ => None,
             };
             if let Some(code) = failure {

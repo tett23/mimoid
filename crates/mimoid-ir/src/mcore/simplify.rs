@@ -126,6 +126,8 @@ pub(super) struct SimplifyCtx<'a> {
     fresh: &'a mut usize,
     pub(super) stats: &'a mut OptimizationStats,
     pub(super) changed: bool,
+    /// Variables known to hold raw integers (root ADR 0170).
+    raw: RawInts,
 }
 
 impl<'a> SimplifyCtx<'a> {
@@ -140,7 +142,12 @@ impl<'a> SimplifyCtx<'a> {
             fresh,
             stats,
             changed: false,
+            raw: RawInts::default(),
         }
+    }
+
+    pub(super) fn with_raw(self, raw: RawInts) -> Self {
+        Self { raw, ..self }
     }
 }
 
@@ -308,10 +315,10 @@ pub(super) fn is_whnf_expr(expr: &CoreExpr) -> bool {
     }
 }
 
-pub(super) fn is_pure_demote_whnf(expr: &CoreExpr) -> bool {
+pub(super) fn is_pure_demote_whnf(expr: &CoreExpr, raw: &RawInts) -> bool {
     !matches!(expr, CoreExpr::Force(_))
         && is_whnf_expr(expr)
-        && infer_expr_purity(expr) == Purity::TotalPure
+        && infer_expr_purity_with_raw(expr, raw) == Purity::TotalPure
 }
 
 pub(super) fn is_atomic_pure(expr: &CoreExpr) -> bool {
@@ -1194,7 +1201,7 @@ pub(super) fn simplify_core(
             };
 
             let mut body_scope = if pre_lets.is_empty()
-                && infer_expr_purity(&val) == Purity::TotalPure
+                && infer_expr_purity_with_raw(&val, &ctx.raw) == Purity::TotalPure
                 && !contains_builtin_call(&val)
             {
                 let mut s = scope.clone();
@@ -1314,16 +1321,19 @@ pub(super) fn simplify_core(
                 ctx.changed = true;
                 return wrap_lets(pre_lets, body);
             }
-            let inferred_p = infer_expr_purity(&val);
-            let eff_purity = if purity == Purity::MutOrHostEffect
+            let declared_p = if purity == Purity::MutOrHostEffect
                 || (purity == Purity::PartialPure && matches!(val, CoreExpr::Force(_)))
                 || contains_builtin_call(&val)
             {
-                purity.max(inferred_p)
+                purity
             } else {
-                inferred_p
+                Purity::TotalPure
             };
-            if eff_purity == Purity::TotalPure && !occurs_in_expr(name, &body) {
+            let eff_purity = declared_p.max(infer_expr_purity_with_raw(&val, &ctx.raw));
+            // An exact operation may be dropped with its unused value (root ADR 0170).
+            let drop_purity =
+                declared_p.max(infer_expr_purity_with_raw(&val, &RawInts::everything()));
+            if drop_purity == Purity::TotalPure && !occurs_in_expr(name, &body) {
                 ctx.changed = true;
                 return wrap_lets(pre_lets, body);
             }
@@ -1432,7 +1442,7 @@ pub(super) fn simplify_core(
             if kept.len() == 1 && !occurs_in_expr(kept[0].name, &kept[0].value) {
                 let b = kept.pop().expect("len == 1");
                 ctx.changed = true;
-                if is_pure_demote_whnf(&b.value) {
+                if is_pure_demote_whnf(&b.value, &ctx.raw) {
                     return CoreExpr::Let {
                         name: b.name,
                         value: Box::new(b.value),

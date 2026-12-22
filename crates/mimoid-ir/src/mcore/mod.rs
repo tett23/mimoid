@@ -4,6 +4,7 @@ mod inline;
 mod ir;
 mod prune;
 mod purity;
+mod raw_ints;
 mod records;
 mod simplify;
 mod tailrec;
@@ -32,6 +33,7 @@ use effects::*;
 use inline::*;
 use prune::*;
 use purity::*;
+use raw_ints::*;
 use records::*;
 use simplify::*;
 use tailrec::*;
@@ -128,12 +130,15 @@ fn run_phase1_passes(
                 );
             }
             let strict_params = compute_strict_params(program);
+            let raw_funcs = raw_int_funcs(program);
             let syms = &program.syms;
             for func in &mut program.funcs {
+                let raw = RawInts::of_func(func, syms, &program.ctors, &raw_funcs);
                 func.body = strictify_thunks_with_demand(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                     syms,
                     &strict_params,
+                    &raw,
                     stats,
                 );
             }
@@ -141,10 +146,12 @@ fn run_phase1_passes(
     );
 
     let func_arities = collect_func_arities(program);
+    let raw_funcs = raw_int_funcs(program);
     let mut erased_map: BTreeMap<SymId, BTreeSet<usize>> = BTreeMap::new();
     let mut erased_by_name: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
     for func in &mut program.funcs {
-        let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+        let raw = RawInts::of_func(func, &program.syms, &program.ctors, &raw_funcs);
+        let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats).with_raw(raw);
         let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
         measure_slot_us(
             timings.as_deref_mut().map(|t| &mut t.simplify_core_us),
@@ -242,9 +249,11 @@ fn run_phase1_passes(
             let (inlined, grown) = inline_small_funcs_budget_tracked(program, fresh, stats, budget);
             remaining_growth = remaining_growth.saturating_sub(grown);
             let func_arities = collect_func_arities(program);
+            let raw_funcs = raw_int_funcs(program);
             let mut simplified = false;
             for func in &mut program.funcs {
-                let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+                let raw = RawInts::of_func(func, &program.syms, &program.ctors, &raw_funcs);
+                let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats).with_raw(raw);
                 let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
                 func.body = simplify_core(
                     std::mem::replace(&mut func.body, CoreExpr::UnitLit),
@@ -270,17 +279,21 @@ fn run_phase1_passes(
             );
         }
         let strict_params = compute_strict_params(program);
+        let raw_funcs = raw_int_funcs(program);
         for func in &mut program.funcs {
+            let raw = RawInts::of_func(func, &program.syms, &program.ctors, &raw_funcs);
             func.body = strictify_thunks_with_demand(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),
                 &program.syms,
                 &strict_params,
+                &raw,
                 stats,
             );
         }
         let func_arities = collect_func_arities(program);
         for func in &mut program.funcs {
-            let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats);
+            let raw = RawInts::of_func(func, &program.syms, &program.ctors, &raw_funcs);
+            let mut ctx = SimplifyCtx::new(&mut program.syms, fresh, stats).with_raw(raw);
             let mut scope = SimplifyScope::new(&func.params, &func_arities, ctx.vars);
             func.body = simplify_core(
                 std::mem::replace(&mut func.body, CoreExpr::UnitLit),

@@ -455,9 +455,9 @@ pub(super) fn expr_may_effect_or_force(expr: &CoreExpr) -> bool {
     }
 }
 
-pub(super) fn is_terminating_small_pure(expr: &CoreExpr) -> bool {
+pub(super) fn is_terminating_small_pure(expr: &CoreExpr, raw: &RawInts) -> bool {
     !expr_may_effect_or_force(expr)
-        && infer_expr_purity(expr) == Purity::TotalPure
+        && infer_expr_purity_with_raw(expr, raw) == Purity::TotalPure
         && expr_node_count(expr) <= 8
 }
 
@@ -744,13 +744,20 @@ pub(super) fn compute_strict_params(program: &CoreProgram) -> SymMap<BitSet> {
 
 pub fn strictify_thunks(expr: CoreExpr, stats: &mut OptimizationStats) -> CoreExpr {
     let empty_syms = SymTable::new();
-    strictify_thunks_with_demand(expr, &empty_syms, &SymMap::new(), stats)
+    strictify_thunks_with_demand(
+        expr,
+        &empty_syms,
+        &SymMap::new(),
+        &RawInts::default(),
+        stats,
+    )
 }
 
 pub(super) fn strictify_thunks_with_demand(
     expr: CoreExpr,
     syms: &SymTable,
     strict_params: &SymMap<BitSet>,
+    raw: &RawInts,
     stats: &mut OptimizationStats,
 ) -> CoreExpr {
     rewrite_bottom_up(expr, &mut |e| match e {
@@ -762,10 +769,10 @@ pub(super) fn strictify_thunks_with_demand(
         } => {
             let mut fv = BTreeSet::new();
             collect_free_vars(&value, &mut fv);
-            let val_purity = infer_expr_purity(&value);
+            let val_purity = infer_expr_purity_with_raw(&value, raw);
             let mode_ok = cycle_mode == CycleMode::StrictCycleError || cycle_mode.is_blackhole();
             let demand_strict = demand_of_var(name, &body, syms, strict_params) == Demand::Strict;
-            let safe_pure = is_terminating_small_pure(&value);
+            let safe_pure = is_terminating_small_pure(&value, raw);
             if mode_ok
                 && !fv.contains(&name)
                 && val_purity <= Purity::PartialPure

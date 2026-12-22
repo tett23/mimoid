@@ -13,6 +13,10 @@ pub const BACKEND_BUILTINS: &[(&str, usize)] = &[
     ("String.length", 1),
     ("__match_fail", 0),
     ("__assume_fail", 0),
+    ("__numeric_overflow", 0),
+    ("__division_by_zero", 0),
+    ("__integer_out_of_range", 0),
+    ("__fixed_width_overflow", 0),
 ];
 
 /// Returns `true` when `(name, arity)` is listed in [`BACKEND_BUILTINS`].
@@ -27,3 +31,14 @@ pub fn is_backend_builtin(name: &str, arity: usize) -> bool {
 pub const MATCH_FAIL_BUILTIN: &str = "__match_fail";
 /// Builtin reached when an `assume` condition is false; stops the program (root ADR 0163).
 pub const ASSUME_FAIL_BUILTIN: &str = "__assume_fail";
+/// Builtin reached when an exact integer would exceed the limit; stops the program
+/// (root ADR 0170).
+pub const NUMERIC_OVERFLOW_BUILTIN: &str = "__numeric_overflow";
+/// Builtin reached when a divisor is zero; stops the program (root ADR 0170).
+pub const DIVISION_BY_ZERO_BUILTIN: &str = "__division_by_zero";
+/// Builtin reached when an exact integer does not fit in 64 bits; stops the program
+/// (root ADR 0170).
+pub const INTEGER_OUT_OF_RANGE_BUILTIN: &str = "__integer_out_of_range";
+/// Builtin reached when a fixed-width integer result does not fit its type; stops the program
+/// (root ADR 0170).
+pub const FIXED_WIDTH_OVERFLOW_BUILTIN: &str = "__fixed_width_overflow";

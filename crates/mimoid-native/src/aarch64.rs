@@ -10,9 +10,10 @@ use super::{
     NATIVE_ERR_NUMERIC_OVERFLOW, NATIVE_ERR_STEP_LIMIT, NATIVE_FREELIST_BIN_SIZES,
     NativeFuncLookup, NativeObject, NativeOsKind, NativeReloc, NativeSymbol, RegAllocConfig,
     RegAllocPlan, RegLoc, RelocKind, RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING,
-    allocate_linear_scan_excluding, collect_host_indices, host_opaque_type_id,
-    native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
-    program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
+    allocate_linear_scan_excluding, collect_host_indices, exact_overflow_continues,
+    host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies,
+    program_has_exact_ops, program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims,
+    small_int_imm_native,
 };
 use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
 use mimoid_ir::builtins::ValType;
@@ -22,7 +23,7 @@ use mimoid_ir::mssa::{
     SimdReduceKind, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
     TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
     TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
-    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name,
+    THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, const_int_regs,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -3064,7 +3065,7 @@ where
     }
 
     if has_exact_ops {
-        emit_exact_int_arm_helpers(asm, symbols, opts);
+        emit_exact_int_arm_helpers(asm, symbols, opts, as_exe && !is_library);
     }
     if has_str_ext_prims {
         emit_str_ext_arm_helpers(asm, symbols);
@@ -4112,6 +4113,7 @@ fn emit_exact_int_arm_helpers(
     asm: &mut ArmAsm,
     symbols: &mut Vec<NativeSymbol>,
     opts: &CompileOptions,
+    emit_exe: bool,
 ) {
     // 1. __mimoid_exact_unpack(x: x0, dst: x1) -> hdr: x0
     symbols.push(NativeSymbol {
@@ -4260,13 +4262,21 @@ fn emit_exact_int_arm_helpers(
     asm.cmp_imm12(20, 64);
     let pk_alloc_ok = asm.new_label();
     asm.b_cond_label(Cond::Ls, pk_alloc_ok);
-    asm.adrp_add(T0, RelocTarget::Data(0));
-    asm.mov_imm64(T1, NATIVE_ERR_NUMERIC_OVERFLOW);
-    asm.str_base(T1, T0, DATA_OFF_ERR);
-    if opts.limits.trap_mode == TrapMode::WasmTrap {
+    // Stops like `SsaTerm::RuntimeFail`, except that a metered `StructuredError` library goes on
+    // with 0 (root ADR 0170).
+    if emit_exe {
+        asm.mov_imm64(0, NATIVE_ERR_NUMERIC_OVERFLOW);
+        asm.bl_sym("__mimoid_runtime_fail");
         asm.brk();
     } else {
-        asm.b_label(pk_zero);
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.mov_imm64(T1, NATIVE_ERR_NUMERIC_OVERFLOW);
+        asm.str_base(T1, T0, DATA_OFF_ERR);
+        if exact_overflow_continues(&opts.limits) {
+            asm.b_label(pk_zero);
+        } else {
+            asm.brk();
+        }
     }
     asm.bind(pk_alloc_ok);
     asm.lsl_imm(0, 20, 3);
@@ -5689,40 +5699,14 @@ fn count_cmp_reg_uses(
 }
 
 fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>, Vec<bool>) {
-    let mut const_state: Vec<Option<Option<i64>>> = vec![None; func.num_vregs];
+    let const_ints = const_int_regs(func);
     let mut uses = vec![0usize; func.num_vregs];
-    let poison = |state: &mut Vec<Option<Option<i64>>>, v: VReg| {
-        if v < state.len() {
-            state[v] = Some(None);
-        }
-    };
-    for &p in &func.params {
-        poison(&mut const_state, p);
-    }
     for bb in &func.blocks {
-        for &p in &bb.params {
-            poison(&mut const_state, p);
-        }
         for inst in &bb.insts {
-            let (def, pre_uses, post_uses, _) = super::inst_defs_uses(inst, &func.vreg_types);
+            let (_, pre_uses, post_uses, _) = super::inst_defs_uses(inst, &func.vreg_types);
             for u in pre_uses.into_iter().chain(post_uses) {
                 if u < uses.len() {
                     uses[u] += 1;
-                }
-            }
-            match inst {
-                SsaInst::ConstInt { dst, val } => {
-                    if *dst < const_state.len() {
-                        match const_state[*dst] {
-                            None => const_state[*dst] = Some(Some(*val)),
-                            Some(_) => const_state[*dst] = Some(None),
-                        }
-                    }
-                }
-                _ => {
-                    if let Some(d) = def {
-                        poison(&mut const_state, d);
-                    }
                 }
             }
         }
@@ -5733,7 +5717,6 @@ fn collect_const_ints_and_uses(func: &SsaFunc) -> (Vec<Option<i64>>, Vec<usize>,
             }
         }
     }
-    let const_ints: Vec<Option<i64>> = const_state.into_iter().map(Option::flatten).collect();
 
     let mut reg_uses = vec![0usize; func.num_vregs];
     let bump_reg = |reg_uses: &mut Vec<usize>, v: VReg| {

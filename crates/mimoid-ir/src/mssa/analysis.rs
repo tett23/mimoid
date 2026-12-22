@@ -289,3 +289,32 @@ pub(super) fn dominates(idom: &[usize], a: BlockId, mut b: BlockId) -> bool {
         b = parent;
     }
 }
+
+/// The value of each register that a single `ConstInt` defines, and nothing else.
+#[must_use]
+pub fn const_int_regs(func: &SsaFunc) -> Vec<Option<i64>> {
+    let mut defs = vec![0u32; func.num_vregs];
+    let mut vals = vec![None; func.num_vregs];
+    let params = func
+        .params
+        .iter()
+        .chain(func.blocks.iter().flat_map(|b| &b.params));
+    for &p in params {
+        if let Some(d) = defs.get_mut(p) {
+            *d += 1;
+        }
+    }
+    for inst in func.blocks.iter().flat_map(|b| &b.insts) {
+        let Some(dst) = inst_dst(inst).filter(|&d| d < func.num_vregs) else {
+            continue;
+        };
+        defs[dst] += 1;
+        if let SsaInst::ConstInt { val, .. } = inst {
+            vals[dst] = Some(*val);
+        }
+    }
+    vals.into_iter()
+        .zip(defs)
+        .map(|(v, n)| v.filter(|_| n == 1))
+        .collect()
+}
