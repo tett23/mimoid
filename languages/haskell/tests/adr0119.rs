@@ -557,6 +557,7 @@ fn adr0119_i1_i4_compile_program_with_parser_and_options_without_peghs() {
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let poly_src = hs_src(
         "PolyMod.hs",
@@ -598,6 +599,7 @@ fn adr0119_i1_i4_compile_program_with_parser_and_options_without_peghs() {
             core_symbol: "emet_inc".to_owned(),
             scheme: Scheme::mono(fun(tcon("Int"), tcon("Int"))),
         }],
+        ..HaskellCompileOptions::default()
     };
     let caller_out =
         compile_program_with_parser_and_options(&[caller_src], &caller_opts, &mock_parser)
@@ -666,6 +668,7 @@ unbox (Box x) = x
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let expected = compile_program_with_options(std::slice::from_ref(&poly_src), &opts)
         .expect("compile_program_with_options should succeed");
@@ -690,6 +693,7 @@ hsDoubleAdd x y = emetAdd x y + emetAdd x y
             core_symbol: "emet_add".to_owned(),
             scheme: Scheme::mono(funs(vec![tcon("Int"), tcon("Int")], tcon("Int"))),
         }],
+        ..HaskellCompileOptions::default()
     };
     let expected_caller =
         compile_program_with_options(std::slice::from_ref(&caller_src), &caller_opts)

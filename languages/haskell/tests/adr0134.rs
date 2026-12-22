@@ -304,6 +304,7 @@ fn adr0134_i1_compile_user_deriving_with_parser_without_peghs() {
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let user_src = hs_src(
         "UserDerive.hs",
@@ -569,6 +570,7 @@ fn adr0134_i1_compile_data_char_general_category_with_parser_without_peghs() {
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let use_char_src = hs_src(
         "UseChar.hs",
@@ -682,6 +684,7 @@ fn adr0134_i2_derived_instances_with_propagates_parser_error() {
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let src = hs_src(
         "ErrDerive.hs",

@@ -32,6 +32,7 @@ unbox (Box x) = x
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let out = compile_program_with_options(&[src], &opts).expect("StrictHaskell2010 should pass");
     assert_eq!(out.interface.module_name, "PolyMod");
@@ -75,6 +76,7 @@ f x = x
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let err = compile_program_with_options(&[rank_n], &opts)
         .expect_err("RankNTypes pragma must be rejected in StrictHaskell2010");
@@ -116,6 +118,7 @@ hsDoubleAdd x y = emetAdd x y + emetAdd x y
             core_symbol: "emet_add".to_owned(),
             scheme: Scheme::mono(funs(vec![tcon("Int"), tcon("Int")], tcon("Int"))),
         }],
+        ..HaskellCompileOptions::default()
     };
     let out = compile_program_with_options(&[src], &opts)
         .expect("external symbol injection should allow compiling call to EmetHost.emetAdd");
@@ -147,6 +150,7 @@ takeRepeatOne n = take n (repeat 1)
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
     let mut out = compile_program_with_options(&[src], &opts)
         .expect("LazyList should compile under StrictHaskell2010");

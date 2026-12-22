@@ -19,6 +19,7 @@ fn compile_hs_strict(src: &str) -> FrontendCoreModule {
         &HaskellCompileOptions {
             policy: HaskellSubsetPolicy::StrictHaskell2010,
             external_symbols: Vec::new(),
+            ..HaskellCompileOptions::default()
         },
     )
     .expect("compile_program_with_options(StrictHaskell2010)")

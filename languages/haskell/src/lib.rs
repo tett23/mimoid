@@ -1,10 +1,12 @@
 pub mod cpp;
 pub mod derive;
+pub mod extensions;
 pub mod infer;
 pub mod lower;
 pub mod program;
 pub mod types;
 
+pub use extensions::HaskellExtensionScope;
 pub use lower::HASKELL_GRAMMAR;
 pub use program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellCtorSig, HaskellDataSig, HaskellDict,

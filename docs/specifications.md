@@ -303,6 +303,48 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 `import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の名前として扱う。
 `import qualified M as L` や `import M qualified as L` の後の `L.f` は、修飾を外した `f` の公開の名前を指す。
 
+呼び出し元は、GHC の拡張の指定をソースの外から渡せる（[ADR 0189](adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md)）。
+`mimoid-hs` は cabal ファイルを読まない。
+
+| コマンドのオプション | `HaskellCompileOptions` | 意味 |
+| --- | --- | --- |
+| `-X<名前>` | `extensions` の、パスを省いた要素 | 渡した全てのソースに当てる |
+| `--extensions-for <パス>=<名前>[,<名前>...]` | `extensions` の、パスを書いた要素 | そのファイルか、そのディレクトリの下のファイルに当てる |
+| `-D<名前>[=<値>]` | `cpp_defines` | `CPP` を有効にした全てのソースで、CPP の名前を定義する。値を省くと `1` で、同じ名前は後のものを使う |
+
+一つのソースには、当たる要素のうち、パスが最も長い一つだけを使う。
+パスは渡された文字列のまま、`.` を除いたコンポーネントごとに比べ、絶対パスと相対パスを直して比べることはしない。
+同じパスの要素が二つあると、エラーにする。
+標準のライブラリのモジュールは、自分のプラグマだけに従う。
+
+有効な拡張は、次の順に決める。
+
+1. 言語の版（`Haskell98`、`Haskell2010`、`GHC2021`、`GHC2024`）を、プラグマの最後のもの、渡された一覧の最後のもの、`GHC2021` の順に選び、その版の拡張を有効にする。
+2. 渡された一覧の名前を、書かれた順に当てる。
+3. ファイルのプラグマの名前を、書かれた順に当てる。
+
+`No` で始まる名前は拡張を無効にする。伴う拡張と別名は GHC 9.10.3 に従う。
+プラグマは、`module` か最初の宣言より前の `LANGUAGE` と、`OPTIONS_GHC` の `-X` を読む。
+`CPP` を有効にしたソースでは、前処理の後の本文のプラグマを使う。
+`Safe`、`Trustworthy`、`Unsafe` は受け付けて無視する。
+表に無い名前は `Unsupported extension: <名前>` のエラーにする。
+`StrictHaskell2010` では、`extensions` が空でないとエラーにする。
+
+拡張の表は `languages/haskell/src/extensions.rs` の `EXTENSIONS` にあり、次の四つに分ける。
+
+| 扱い | 拡張 |
+| --- | --- |
+| 有効か無効かで、同じソースの意味を変える | `CPP`、`OverloadedStrings` |
+| 指定に関わらず構文を読む | `AutoDeriveTypeable`、`BangPatterns`、`CUSKs`、`ConstrainedClassMethods`、`DeepSubsumption`、`DerivingStrategies`、`DisambiguateRecordFields`、`DoAndIfThenElse`、`DuplicateRecordFields`、`EmptyCase`、`EmptyDataDecls`、`EmptyDataDeriving`、`ExplicitForAll`、`FieldSelectors`、`FlexibleContexts`、`FlexibleInstances`、`ImplicitPrelude`、`ImportQualifiedPost`、`InstanceSigs`、`KindSignatures`、`LambdaCase`、`ListTuplePuns`、`MagicHash`、`MonoLocalBinds`、`MonomorphismRestriction`、`MultiWayIf`、`NamedFieldPuns`、`NondecreasingIndentation`、`PatternGuards`、`PatternSynonyms`、`PolyKinds`、`RankNTypes`、`RecordWildCards`、`RelaxedPolyRec`、`RoleAnnotations`、`ScopedTypeVariables`、`TraditionalRecordSyntax`、`TupleSections`、`TypeInType`、`TypeSynonymInstances`、`UnboxedSums`、`UnboxedTuples`、`UndecidableInstances`、`UndecidableSuperClasses`、`UnliftedNewtypes`、`ViewPatterns` |
+| 宣言は受け付け、使うとエラーにする | `AllowAmbiguousTypes`、`Arrows`、`BinaryLiterals`、`BlockArguments`、`CApiFFI`、`ConstraintKinds`、`DataKinds`、`DatatypeContexts`、`DefaultSignatures`、`DeriveAnyClass`、`DeriveDataTypeable`、`DeriveFoldable`、`DeriveFunctor`、`DeriveGeneric`、`DeriveLift`、`DeriveTraversable`、`DerivingVia`、`ExistentialQuantification`、`ExplicitNamespaces`、`ExtendedLiterals`、`ForeignFunctionInterface`、`FunctionalDependencies`、`GADTSyntax`、`GADTs`、`GHCForeignImportPrim`、`GeneralizedNewtypeDeriving`、`HexFloatLiterals`、`ImplicitParams`、`ImpredicativeTypes`、`IncoherentInstances`、`InterruptibleFFI`、`LiberalTypeSynonyms`、`LinearTypes`、`MultiParamTypeClasses`、`NPlusKPatterns`、`NamedWildCards`、`NullaryTypeClasses`、`NumericUnderscores`、`OverlappingInstances`、`PackageImports`、`ParallelArrays`、`ParallelListComp`、`PartialTypeSignatures`、`PostfixOperators`、`QualifiedDo`、`QuantifiedConstraints`、`QuasiQuotes`、`RecursiveDo`、`RequiredTypeArguments`、`StandaloneDeriving`、`StandaloneKindSignatures`、`StarIsType`、`StaticPointers`、`TemplateHaskell`、`TemplateHaskellQuotes`、`TransformListComp`、`TypeAbstractions`、`TypeApplications`、`TypeData`、`TypeFamilies`、`TypeFamilyDependencies`、`TypeOperators`、`UnicodeSyntax`、`UnliftedDatatypes`、`UnliftedFFITypes` |
+| 有効にするとエラーにする | `AlternativeLayoutRule`、`AlternativeLayoutRuleTransitional`、`ApplicativeDo`、`ExtendedDefaultRules`、`JavaScriptFFI`、`LexicalNegation`、`MonadComprehensions`、`NegativeLiterals`、`NumDecimals`、`OverloadedLabels`、`OverloadedLists`、`OverloadedRecordDot`、`OverloadedRecordUpdate`、`RebindableSyntax`、`RelaxedLayout`、`Strict`、`StrictData` |
+
+有効にするとエラーにする拡張の文面は `extension <名前> is not supported (ADR 0189)` である。
+初めから有効な `FieldSelectors` と `MonomorphismRestriction` は、無効にすると同じ文面のエラーにする。
+使うとエラーにする拡張のうち、`TemplateHaskell` の接合と引用、`QuasiQuotes` の引用、`StaticPointers` の `static` は `<拡張> syntax is not supported (ADR 0189)` のエラーにする。
+ほかは、構文、型、名前のエラーになる。構文のエラーには、そのソースで有効な、この扱いの拡張の名前を添える。
+拡張を無効にしても、GHC と違い、その構文を読む。たとえば `LambdaCase` を有効にしていないソースの `\case` も受け付ける。
+
 `prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
 
 標準のライブラリは Haskell のソースで書いて `languages/haskell/lib/` に置き、バイナリに埋め込む。
@@ -417,8 +459,8 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 `pure` と `return` は、推論した型の `Monad` のインスタンスのものを使う。
 `do` は、そのブロックの型の `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
 `do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
-文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
-同じく `{-# LANGUAGE OverloadedStrings #-}` のあるモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
+文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `OverloadedStrings` を有効にしたモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
+同じく `OverloadedStrings` を有効にしたモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
 値は遅延して評価する。関数の引数、構築子の欄、`let` と `where` の束縛はサンクにし、値が要る所で評価する。
 `Int`、`Char`、`Double`、および一様な位置の値は、バックエンドの一様表現（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0067](adr/0067-uniform-value-comparisons-and-exactint-ops.md)）に従う。
 引数の無い最上位の定義は共有せず、参照するたびに評価する。

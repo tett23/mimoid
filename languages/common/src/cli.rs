@@ -559,9 +559,42 @@ where
     G: Fn(&[SourceText], &[String]) -> Result<Vec<FrontendCoreModule>, String> + Sync,
     D: Fn(&str) -> Result<String, String> + Sync,
 {
+    let flags = LanguageFlags {
+        help: "",
+        parse: |(), _| Ok(0),
+    };
+    run_program_compiler_cli_with_flags(
+        lang,
+        &flags,
+        |sources, exports, ()| compile_all(sources, exports),
+        |src, ()| dump_cst_fn(src),
+    )
+}
+
+/// The flags that only one language's compiler has (ADR 0189).
+pub struct LanguageFlags<O> {
+    /// Lines for `--help`, after the usage line.
+    pub help: &'static str,
+    /// Reads a flag at the start of the arguments into the options, and returns how many
+    /// arguments it took: `0` for a flag it does not know.
+    pub parse: fn(&mut O, &[String]) -> Result<usize, String>,
+}
+
+/// Like [`run_program_compiler_cli_with_exports`], with flags of the language's own.
+pub fn run_program_compiler_cli_with_flags<O, G, D>(
+    lang: &str,
+    flags: &LanguageFlags<O>,
+    compile_all: G,
+    dump_cst_fn: D,
+) -> !
+where
+    O: Default,
+    G: Fn(&[SourceText], &[String], &O) -> Result<Vec<FrontendCoreModule>, String> + Sync,
+    D: Fn(&str, &O) -> Result<String, String> + Sync,
+{
     exit_with(
         lang,
-        with_compile_stack(|| run_inner_with_exports(lang, &compile_all, &dump_cst_fn)),
+        with_compile_stack(|| run_inner_with_flags(lang, flags, &compile_all, &dump_cst_fn)),
     )
 }
 
@@ -777,19 +810,35 @@ where
     F: Fn(&[SourceText]) -> Result<Vec<FrontendCoreModule>, String>,
     D: Fn(&str) -> Result<String, String> + Sync,
 {
-    run_inner_with_exports(lang, |s, _| compile_all(s), dump_cst_fn)
+    let flags = LanguageFlags {
+        help: "",
+        parse: |(), _| Ok(0),
+    };
+    run_inner_with_flags(
+        lang,
+        &flags,
+        |s, _, ()| compile_all(s),
+        |src, ()| dump_cst_fn(src),
+    )
 }
 
-fn run_inner_with_exports<F, D>(lang: &str, compile_all: F, dump_cst_fn: D) -> Result<(), String>
+fn run_inner_with_flags<O, F, D>(
+    lang: &str,
+    flags: &LanguageFlags<O>,
+    compile_all: F,
+    dump_cst_fn: D,
+) -> Result<(), String>
 where
-    F: Fn(&[SourceText], &[String]) -> Result<Vec<FrontendCoreModule>, String>,
-    D: Fn(&str) -> Result<String, String> + Sync,
+    O: Default,
+    F: Fn(&[SourceText], &[String], &O) -> Result<Vec<FrontendCoreModule>, String>,
+    D: Fn(&str, &O) -> Result<String, String> + Sync,
 {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         eprintln!(
             "usage: mimoid-{lang} <main_src> [<dep_src> ...] -o <out> [--target <triple>] [--emit <auto|exe|obj|staticlib|sharedlib|mcor>] [--export <symbol>] [--dump-cst] [--dump-mcore] [--dump-mssa] [--stats] [--no-opt]"
         );
+        eprint!("{}", flags.help);
         return if args.is_empty() {
             Err("no input files".to_owned())
         } else {
@@ -807,6 +856,7 @@ where
     let mut dump_mcore = false;
     let mut dump_mssa = false;
     let mut show_stats = false;
+    let mut options = O::default();
 
     let mut i = 0;
     while i < args.len() {
@@ -844,7 +894,10 @@ where
             "--dump-mcore" => dump_mcore = true,
             "--dump-mssa" => dump_mssa = true,
             "--stats" => show_stats = true,
-            s if s.starts_with('-') => return Err(format!("unknown flag '{s}'")),
+            s if s.starts_with('-') => match (flags.parse)(&mut options, &args[i..])? {
+                0 => return Err(format!("unknown flag '{s}'")),
+                taken => i += taken - 1,
+            },
             p => inputs.push(PathBuf::from(p)),
         }
         i += 1;
@@ -871,7 +924,7 @@ where
     if dump_cst {
         for src in &sources {
             println!("=== CST {} ===", src.path.display());
-            print!("{}", dump_cst_fn(&src.text)?);
+            print!("{}", dump_cst_fn(&src.text, &options)?);
         }
         if out_path.is_none() {
             return Ok(());
@@ -880,7 +933,7 @@ where
 
     let out_p = out_path.ok_or("missing required -o <output>")?;
 
-    let mods = compile_all(&sources, &exports)?;
+    let mods = compile_all(&sources, &exports, &options)?;
 
     let linked = if mods.len() == 1 {
         mods.into_iter().next().unwrap()

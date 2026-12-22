@@ -88,8 +88,7 @@ pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, S
     #[cfg(feature = "peghs")]
     {
         let preprocessed = crate::cpp::preprocess(source, path)?;
-        let out = grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?;
-        Ok(out.cst.debug_tree(8))
+        dump_cst_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
     {
@@ -98,15 +97,33 @@ pub fn dump_cst_with_path(source: &str, path: Option<&Path>) -> Result<String, S
     }
 }
 
+/// [`dump_cst`] for text that CPP has already gone through (ADR 0189).
+pub fn dump_cst_preprocessed(text: &str) -> Result<String, String> {
+    Ok(parse_preprocessed(text)?.debug_tree(8))
+}
+
 pub fn parse_module_with_path(source: &str, path: Option<&Path>) -> Result<CstNode, String> {
     #[cfg(feature = "peghs")]
     {
         let preprocessed = crate::cpp::preprocess(source, path)?;
-        Ok(grammar()?.parse_cst(&preprocessed, HASKELL_TRIVIA)?.cst)
+        parse_preprocessed(&preprocessed)
     }
     #[cfg(not(feature = "peghs"))]
     {
         let _ = (source, path);
+        Err(peghs_disabled_err())
+    }
+}
+
+/// Parses text that CPP has already gone through (ADR 0189).
+pub(crate) fn parse_preprocessed(text: &str) -> Result<CstNode, String> {
+    #[cfg(feature = "peghs")]
+    {
+        Ok(grammar()?.parse_cst(text, HASKELL_TRIVIA)?.cst)
+    }
+    #[cfg(not(feature = "peghs"))]
+    {
+        let _ = text;
         Err(peghs_disabled_err())
     }
 }
@@ -123,7 +140,16 @@ pub fn parse_module_with_parser(
     parser: &CborParserFn,
 ) -> Result<CstNode, String> {
     let preprocessed = crate::cpp::preprocess(source, path)?;
-    let cbor = parser(HASKELL_GRAMMAR, &preprocessed)?;
+    parse_preprocessed_with_parser(&preprocessed, parser)
+}
+
+/// [`parse_preprocessed`] with an external parser.
+#[allow(clippy::type_complexity)]
+pub(crate) fn parse_preprocessed_with_parser(
+    text: &str,
+    parser: &CborParserFn,
+) -> Result<CstNode, String> {
+    let cbor = parser(HASKELL_GRAMMAR, text)?;
     mimoid_lang_common::peghs::decode_cbor_cst(&cbor, HASKELL_TRIVIA)
 }
 
