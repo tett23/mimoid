@@ -2589,8 +2589,10 @@ impl Lw<'_> {
         let n = self.fresh("_n");
         let d = self.fresh("_d");
         let is = |v: &String, i: i64| prim(PrimOp::Eq, vec![var(v), int(i)]);
-        let mut body = self.quotient(op, ty, var(&n), var(&d));
-        if ty.signed {
+        let by_zero = |rest| if_else(is(&d, 0), hs_error("divide by zero"), rest);
+        let quotient = self.quotient(op, ty, var(&n), var(&d));
+        // GHC evaluates the dividend after the check for zero.
+        let body = if ty.signed {
             let by_minus_one = match op {
                 FixedOp::Rem | FixedOp::Mod => int(0),
                 _ => if_else(
@@ -2599,11 +2601,22 @@ impl Lw<'_> {
                     prim(PrimOp::Neg, vec![var(&n)]),
                 ),
             };
-            body = if_else(is(&d, -1), by_minus_one, body);
-        }
-        let body = let_strict(n, force(a), body);
-        let body = if_else(is(&d, 0), hs_error("divide by zero"), body);
-        let_strict(d, force(b), body)
+            if is_atomic(&a) {
+                // One unsigned comparison finds both 0 and -1.
+                let above = prim(PrimOp::Add, vec![var(&d), int(1)]);
+                if_else(
+                    prim(PrimOp::ULt, vec![above, int(2)]),
+                    by_zero(let_strict(n.clone(), force(a.clone()), by_minus_one)),
+                    let_strict(n.clone(), force(a), quotient),
+                )
+            } else {
+                let checked = if_else(is(&d, -1), by_minus_one, quotient);
+                by_zero(let_strict(n.clone(), force(a), checked))
+            }
+        } else {
+            by_zero(let_strict(n.clone(), force(a), quotient))
+        };
+        let_strict(d.clone(), force(b), body)
     }
 
     /// The division of two values that are evaluated, by a divisor that needs no check.
