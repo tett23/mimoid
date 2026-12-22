@@ -1,6 +1,6 @@
 # ADR 0180: Haskell の型クラスを、宣言したモジュールと名前で区別する
 
-Status: superseded-pending {"changes":[{"part":"`deriving` に書けるクラスを `Prelude` の対応するクラスだけに限る部分のうち、`newtype` の宣言の導出について","by":["docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"],"kind":"replace"}],"depends":["docs/adr/0166-expose-instances-in-haskell-interface.md"]}
+Status: superseded [{"part":"`deriving` に書けるクラスを `Prelude` の対応するクラスだけに限る部分のうち、`newtype` の宣言の導出について","by":["docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"],"kind":"replace"}]
 
 ## 文脈
 
