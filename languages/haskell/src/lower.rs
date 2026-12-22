@@ -293,7 +293,14 @@ pub fn lower_program_with_exports(
     }
     let mut core = make_module("haskell", out.ctors, out.funcs);
     let entry_name = mods.iter().find(|m| m.is_entry).map(|m| m.name);
-    apply_exports(&mut core, prog, entry_name, exports)?;
+    // The modules whose exports a caller can use: those that it passed, and the entry, which is
+    // a library module when that is what the caller compiles.
+    let caller_modules: BTreeSet<&str> = mods
+        .iter()
+        .filter(|m| m.is_entry || !m.is_lib)
+        .map(|m| m.name)
+        .collect();
+    apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
     let any_optional_io = out.uses_does_file_exist
         || out.uses_path_is_symlink
         || out.uses_file_size
@@ -542,6 +549,7 @@ fn apply_exports(
     core: &mut FrontendCoreModule,
     prog: &Program,
     entry_name: Option<&str>,
+    caller_modules: &BTreeSet<&str>,
     exports: &[String],
 ) -> R<()> {
     let find_fn_ty_by_sym = |sym_name: &str| -> Option<&Ty> {
@@ -554,12 +562,12 @@ fn apply_exports(
     };
 
     // Dictionaries that an exported function takes before its arguments (ADR 0166). Without
-    // an export list every library function gets a wrapper too, but callers only see the
-    // exports of the entry module.
+    // an export list every library function gets a wrapper too, but callers only use the
+    // exports of `caller_modules`.
     let dict_count = |sym_name: &str| -> usize {
         prog.ifaces
             .iter()
-            .filter(|(m, _)| !exports.is_empty() || Some(m.as_str()) == entry_name)
+            .filter(|(m, _)| !exports.is_empty() || caller_modules.contains(m.as_str()))
             .find_map(|(_, iface)| {
                 iface.values.values().find_map(|vi| match &vi.kind {
                     ValKind::Fn { sym, .. } if sym == sym_name => Some(vi.scheme.preds.len()),

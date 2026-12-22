@@ -1,7 +1,7 @@
 //! ADR 0166: instances in `HaskellInterface` and calls with dictionaries from outside.
 
 use mimoid::frontend_ir::{
-    CycleMode, FrontendCoreModule, FrontendExpr, PrimOp, wrap_thunk_boundary,
+    CycleMode, FrontendCoreModule, FrontendExpr, FrontendValType, PrimOp, wrap_thunk_boundary,
 };
 use mimoid_hs::program::{
     HaskellCompileOptions, HaskellCompileOutput, HaskellDict, HaskellDictError,
@@ -299,6 +299,19 @@ fn print_line(e: FrontendExpr, rest: FrontendExpr) -> FrontendExpr {
     }
 }
 
+/// Runs `core` with an entry that prints the integers `lines`.
+fn assert_lines(core: &FrontendCoreModule, lines: Vec<FrontendExpr>, expected: &str) {
+    let body = lines
+        .into_iter()
+        .rev()
+        .fold(unit(), |rest, e| print_line(e, rest));
+    let mut core = core.clone();
+    core.funcs
+        .push(simple_fn("_ext_main".to_owned(), false, Vec::new(), body));
+    core.funcs.push(make_mimoid_entry("_ext_main"));
+    assert_e2e_wasm_and_native(&[core], expected);
+}
+
 #[test]
 fn adr0166_i2_external_call_with_dictionary_matches_haskell() {
     let out = compile(&[(
@@ -407,17 +420,158 @@ here _ = strictFirst (4 :: Int) 5
         lines.push(c.call("here", &[], false, vec![int(i as i64)]));
     }
 
-    let body = lines
-        .into_iter()
-        .rev()
-        .fold(unit(), |rest, e| print_line(e, rest));
-    let mut core = out.core.clone();
-    core.funcs
-        .push(simple_fn("_ext_main".to_owned(), false, Vec::new(), body));
-    core.funcs.push(make_mimoid_entry("_ext_main"));
-
     let round = "1\n0\n1\n10\n5\n6\n7\n7\n9\n6\n";
-    assert_e2e_wasm_and_native(&[core], &round.repeat(3));
+    assert_lines(&out.core, lines, &round.repeat(3));
+}
+
+/// The number of parameters of the function `core_symbol`, and which of them are bytes.
+fn params_of(core: &FrontendCoreModule, core_symbol: &str) -> (usize, Vec<usize>) {
+    let f = core
+        .funcs
+        .iter()
+        .find(|f| f.name == core_symbol)
+        .unwrap_or_else(|| panic!("missing {core_symbol}"));
+    let bytes = (0..f.param_types.len())
+        .filter(|&i| f.param_types[i] == FrontendValType::Bytes)
+        .collect();
+    (f.params.len(), bytes)
+}
+
+/// `files` with `first` moved to the front: its interface describes the exports of `first`,
+/// and its symbols are those of a program that lists the same modules in another order.
+fn compile_first(files: &[(&str, &str)], first: usize) -> HaskellCompileOutput {
+    let mut files = files.to_vec();
+    files[..=first].rotate_right(1);
+    compile(&files)
+}
+
+const MODULE_A: &str = r#"module A (eta, sized, shared, plain) where
+
+import qualified Data.ByteString as B
+
+eta :: Eq a => a -> a -> Bool
+eta = (==)
+
+sized :: Eq a => a -> B.ByteString -> Int
+sized x = \b -> if x == x then B.length b else 0
+
+shared :: Ord a => a -> a -> Int
+shared x = \y -> if x < y then 1 else 2
+
+plain :: Int -> Int -> Int
+plain x = \y -> x + y
+"#;
+
+/// Imports nothing of `A`, and has a function of the same name with another constraint.
+const MODULE_B: &str = r#"module B where
+
+eta :: Eq a => a -> a -> Bool
+eta = (==)
+
+shared :: (Show b, Eq a) => a -> a -> b -> Int
+shared x y = \z -> if x == y then length (show z) else 0
+"#;
+
+/// No function has a constraint.
+const MODULE_C: &str = "module C (inc) where\n\ninc :: Int -> Int -> Int\ninc = (+)\n";
+
+#[test]
+fn adr0166_i2_every_given_module_follows_the_dictionary_convention() {
+    let (a, b, c) = (("A.hs", MODULE_A), ("B.hs", MODULE_B), ("C.hs", MODULE_C));
+    // The number of parameters with the dictionaries, and the parameters that are bytes.
+    let expected = [
+        ("A__eta", 3, vec![]),
+        ("A__sized", 3, vec![2]),
+        ("A__shared", 3, vec![]),
+        ("A__plain", 2, vec![]),
+        ("B__eta", 3, vec![]),
+        ("B__shared", 5, vec![]),
+        ("C__inc", 2, vec![]),
+    ];
+    for files in [
+        vec![a, b],
+        vec![b, a],
+        vec![a, c],
+        vec![c, a],
+        vec![c, b, a],
+    ] {
+        let core = compile(&files).core;
+        let order: Vec<&str> = files.iter().map(|f| f.0).collect();
+        for (symbol, count, bytes) in &expected {
+            if files.iter().any(|f| f.0[..1] == symbol[..1]) {
+                assert_eq!(
+                    params_of(&core, symbol),
+                    (*count, bytes.clone()),
+                    "{symbol} in {order:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn adr0166_i2_external_call_into_a_later_module_matches_haskell() {
+    let files = [("A.hs", MODULE_A), ("B.hs", MODULE_B)];
+    for first in [0, 1] {
+        let core = compile_first(&files, first).core;
+        // The caller reads the interface of each module from a compilation that puts it first.
+        let [out_a, out_b] = [0, 1].map(|m| HaskellCompileOutput {
+            interface: compile_first(&files, m).interface,
+            core: core.clone(),
+        });
+        let one = [hs_int()];
+        let to_int = |e| if_else(e, int(1), int(0));
+        let mut a = Caller {
+            out: &out_a,
+            fresh: 0,
+        };
+        let mut lines = vec![
+            to_int(a.call("eta", &one, true, vec![int(3), int(3)])),
+            a.call("shared", &one, true, vec![int(3), int(4)]),
+            a.call("plain", &[], true, vec![int(3), int(4)]),
+        ];
+        let mut b = Caller {
+            out: &out_b,
+            fresh: 100,
+        };
+        lines.push(to_int(b.call("eta", &one, true, vec![int(3), int(4)])));
+        lines.push(b.call(
+            "shared",
+            &[hs_int(), hs_int()],
+            true,
+            vec![int(3), int(3), int(12345)],
+        ));
+        assert_lines(&core, lines, "1\n1\n7\n0\n5\n");
+    }
+}
+
+/// A module with `main` first makes the program an executable, whose functions have no export
+/// wrappers. In another place it changes nothing.
+#[test]
+fn adr0166_i2_main_module_turns_the_convention_off_only_as_the_entry() {
+    let main = (
+        "Main.hs",
+        "module Main where\n\nimport B\n\nmain :: IO ()\nmain = print (eta 'a' 'a')\n",
+    );
+    let b = ("B.hs", MODULE_B);
+    assert_eq!(params_of(&compile(&[main, b]).core, "B__eta").0, 1);
+    assert_eq!(params_of(&compile(&[b, main]).core, "B__eta").0, 3);
+}
+
+/// The convention is for the modules that the caller passes: `sort`, whose definition names no
+/// argument, still takes its dictionary only, wherever the module that imports it is.
+#[test]
+fn adr0166_i2_i6_library_functions_are_not_rewritten() {
+    let sorted = (
+        "S.hs",
+        "module S (sorted) where\n\nimport Data.List (sort)\n\nsorted :: Ord a => [a] -> [a]\nsorted = sort\n",
+    );
+    let c = ("C.hs", MODULE_C);
+    for files in [[sorted, c], [c, sorted]] {
+        let core = compile(&files).core;
+        assert_eq!(params_of(&core, "S__sorted").0, 2);
+        assert_eq!(params_of(&core, "Data__List__sort").0, 1);
+    }
 }
 
 // -- I3, I4: errors ------------------------------------------------------------------
