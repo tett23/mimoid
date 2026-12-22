@@ -1,5 +1,5 @@
 //! Builders and runners shared by the reference-count tests of root ADR 0174, 0176, and 0177.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr, FrontendFunc,
@@ -21,7 +21,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub type E = FrontendExpr;
-pub use mimoid::ValType::{HeapPtr, Scalar, SmallInt, Unknown};
+pub use mimoid::ValType::{Float64, HeapPtr, Scalar, SmallInt, Unknown};
 
 // --- expression builders ---
 
