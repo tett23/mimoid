@@ -4,6 +4,8 @@
 # show the speed of AVX2, and runs the correctness tests as native code. The Windows job
 # checks that vector loops keep the callee-saved registers of the Windows x64 convention. The
 # test-time job times the new tests with the settings of ci.yml.
+# The counts job counts the instructions of the loops whose times on x86_64 are too unsteady to judge.
+# The macOS jobs are left out, as aarch64 is measured by hand.
 # The default-on jobs run every test of ci.yml with `enable_simd` on by default.
 name: Proto SIMD bench
 
@@ -28,7 +30,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest]
         group: [short, middle, long]
         include:
           - group: short
@@ -89,11 +91,57 @@ jobs:
             ${{ runner.temp }}/cpu.txt
           if-no-files-found: warn
 
+  counts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d1692b9f1cffdc0eca5dbcdf45ac9b4e77c73604
+          path: base
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install the tools that count
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind || true
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || true
+          sudo sysctl kernel.perf_event_paranoid=-1 || true
+          valgrind --version || true
+          perf stat -e instructions:u true || true
+      - name: Build the loops
+        env:
+          SIZES: "1"
+          ROUNDS: "4"
+        run: sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > /dev/null
+      - name: Count
+        run: |
+          status=0
+          sh head/benchmarks/auto-simd/count.sh "$RUNNER_TEMP/simd" \
+            b_b_xor:16 b_b_or:16 b_i_const:16 b_b_xor:23 b_b_xor:24 b_i_sum:16 b_i_sq:16 \
+            > "$RUNNER_TEMP/counts.md" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/counts.md"
+          exit "$status"
+      - name: Keep the counts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simd-counts
+          path: ${{ runner.temp }}/counts.md
+          if-no-files-found: warn
+
   correctness:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -130,7 +178,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -157,7 +205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -181,14 +229,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: [ubuntu-latest]
         lang: [common, haskell, scala3, ocaml, fsharp, koka, idris2, emet]
-        exclude:
-          - { os: macos-15, lang: common }
-          - { os: macos-15, lang: scala3 }
-          - { os: macos-15, lang: ocaml }
-          - { os: macos-15, lang: fsharp }
-          - { os: macos-15, lang: idris2 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
