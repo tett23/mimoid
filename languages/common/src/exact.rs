@@ -3,10 +3,9 @@
 //! An exact integer is the tagged immediate `(n << 1) | 1` when `n` fits in 63 bits, and otherwise
 //! a `TAG_BIGINT` heap value. The backend computes `Add`, `Sub`, `Mul`, `Neg` and the comparisons
 //! exactly when one operand is known to be exact, which `x + 0` with an exact zero literal makes
-//! so. Each operation takes a fast path on two immediates with the 64-bit operations of mimoid,
-//! and otherwise the exact operations.
+//! so, with a fast path on two immediates (root ADR 0185).
 
-use crate::ir::{Fresh, and, bind, if_else, int, p1, p2, var};
+use crate::ir::{Fresh, bind, if_else, int, p1, p2, var};
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 
 /// The exact integer `v`.
@@ -112,59 +111,69 @@ pub fn bind2(
     bind(f, x, |f, x| bind(f, y, |f, y| body(f, x, y)))
 }
 
-/// `x + y` or `x - y`.
-fn add_sub(f: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |f, x, y| {
-        let fast = bind(f, p2(op, raw(var(x)), raw(var(y))), |_, s| {
-            if_else(fits(var(s)), tag_fit(var(s)), ex(op, var(x), var(y)))
-        });
-        if_else(both_small(x, y), fast, ex(op, var(x), var(y)))
-    })
+#[must_use]
+pub fn add(_: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    ex(P::Add, x, y)
 }
 
 #[must_use]
-pub fn add(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    add_sub(f, P::Add, x, y)
+pub fn sub(_: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    ex(P::Sub, x, y)
 }
 
 #[must_use]
-pub fn sub(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    add_sub(f, P::Sub, x, y)
-}
-
-#[must_use]
-pub fn mul(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |_, x, y| {
-        // Both factors in `-2^31 .. 2^31`: the product fits in 64 bits, and in 63 bits unless
-        // both are `-2^31`.
-        let in31 = |v: &str| p2(P::ULt, p2(P::Add, raw(var(v)), int(1 << 31)), int(1 << 32));
-        let product = || p2(P::Mul, raw(var(x)), raw(var(y)));
-        let fast = and(
-            both_small(x, y),
-            and(in31(x), and(in31(y), fits(product()))),
-        );
-        if_else(fast, tag_fit(product()), ex(P::Mul, var(x), var(y)))
-    })
+pub fn mul(_: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    ex(P::Mul, x, y)
 }
 
 /// A comparison (`Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`).
 #[must_use]
-pub fn cmp(f: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |_, x, y| {
-        if_else(
-            both_small(x, y),
-            p2(op, raw(var(x)), raw(var(y))),
-            ex(op, var(x), var(y)),
-        )
-    })
+pub fn cmp(_: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    ex(op, x, y)
 }
 
 #[must_use]
-pub fn neg(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    bind(f, x, |f, x| {
-        let fast = tag(f, p2(P::Sub, int(0), raw(var(x))));
-        if_else(is_small(x), fast, p1(P::Neg, exact(var(x))))
-    })
+pub fn neg(_: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
+    p1(P::Neg, exact(x))
+}
+
+/// The builtin `__exact_<name>` of the exact-integer library of mimoid (root ADR 0185).
+#[must_use]
+pub fn builtin(name: &str, args: Vec<FrontendExpr>) -> FrontendExpr {
+    FrontendExpr::BuiltinCall {
+        name: format!("__exact_{name}"),
+        args,
+    }
+}
+
+/// The quotient truncated toward zero, and `0` for a zero divisor.
+#[must_use]
+pub fn quot(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    builtin("quot", vec![x, y])
+}
+
+/// The remainder of [`quot`], and `x` for a zero divisor.
+#[must_use]
+pub fn rem(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    builtin("rem", vec![x, y])
+}
+
+/// `x * 2^n` for a 64-bit `n >= 0`.
+#[must_use]
+pub fn shl(x: FrontendExpr, n: FrontendExpr) -> FrontendExpr {
+    builtin("shl", vec![x, n])
+}
+
+/// `x / 2^n`, rounded down, for a 64-bit `n >= 0`.
+#[must_use]
+pub fn shr(x: FrontendExpr, n: FrontendExpr) -> FrontendExpr {
+    builtin("shr", vec![x, n])
+}
+
+/// The bits of `|x|`, as a 64-bit integer.
+#[must_use]
+pub fn bit_length(x: FrontendExpr) -> FrontendExpr {
+    builtin("bit_length", vec![x])
 }
 
 #[cfg(test)]

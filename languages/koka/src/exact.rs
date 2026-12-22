@@ -1,26 +1,22 @@
 //! Koka's `int` as the exact integers of mimoid (ADR 0065).
 //!
-//! A Koka `int` is always a value of mimoid's exact integer. The literals, the additions, the
-//! multiplications and the comparisons are those of [`mimoid_lang_common::exact`]; division,
-//! `show` and the conversions here build on them. The other integer types (`int64`, `int32`,
-//! `ssize_t`, `char`) stay raw 64-bit integers: the `extern`s convert with [`tag`] and [`untag`]
-//! where a Koka `int` meets them.
+//! A Koka `int` is always a value of mimoid's exact integer. The literals, the arithmetic and the
+//! calls of the `__exact_*` builtins (mimoid ADR 0185) are those of
+//! [`mimoid_lang_common::exact`]. The other integer types (`int64`, `int32`, `ssize_t`, `char`)
+//! stay raw 64-bit integers: the `extern`s convert with [`tag`] and [`untag`] where a Koka `int`
+//! meets them.
 
 use crate::externs::{
-    and, bind, cell, cons, euclid, for_list, get, nil, not, or, p1, p2, pad_left_zeros, seq, set,
-    trailing_zeros, tuple2,
+    and, bind, cell, euclid, get, not, or, p1, p2, seq, set, trailing_zeros, tuple2,
 };
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
 pub(crate) use mimoid_lang_common::exact::{
     add, bind2, cmp, is_small, lit, lit_words, mul, neg, sub, tag,
 };
-use mimoid_lang_common::exact::{both_small, ex, raw, tag_fit};
-use mimoid_lang_common::ir::{
-    Fresh, bool_lit, float_lit, if_else, int, str_lit, unit, var, while_loop,
+use mimoid_lang_common::exact::{
+    bit_length, both_small, builtin, ex, quot, raw, rem, shl, shr, tag_fit,
 };
-
-/// `10^18`, the largest power of ten below `2^62`: the chunk of `show`.
-const CHUNK: i64 = 1_000_000_000_000_000_000;
+use mimoid_lang_common::ir::{Fresh, bool_lit, float_lit, if_else, int, var, while_loop};
 
 /// The 64-bit integer of the exact integer `x`, clamped to the 64-bit range
 /// (`kk_integer_clamp64`).
@@ -64,52 +60,6 @@ pub(crate) fn is_zero(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
-/// Bind `q` and `r` (cells) of the truncated division of `a >= 0` by `b > 0`, by binary long
-/// division with the exact operations. No intermediate value exceeds `a` (ADR 0172).
-fn divmod_mag(
-    f: &mut Fresh,
-    a: &str,
-    b: &str,
-    body: impl FnOnce(&mut Fresh, &str, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    cell(f, nil(), |f, ds| {
-        cell(f, var(b), |f, d| {
-            // `ds` becomes `b * 2^k`, ..., `2 * b`, `b`, all at most `a`.
-            let first = if_else(
-                ex(P::Le, var(b), var(a)),
-                set(ds, cons(var(b), nil())),
-                unit(),
-            );
-            let up = while_loop(
-                ex(P::Le, get(d), ex(P::Sub, var(a), get(d))),
-                seq(
-                    f,
-                    vec![set(d, ex(P::Add, get(d), get(d)))],
-                    set(ds, cons(get(d), get(ds))),
-                ),
-            );
-            cell(f, lit(0), |f, q| {
-                cell(f, var(a), |f, r| {
-                    let down = for_list(f, get(ds), |f, dk| {
-                        let take = seq(
-                            f,
-                            vec![set(r, ex(P::Sub, get(r), var(dk)))],
-                            set(q, ex(P::Add, get(q), lit(1))),
-                        );
-                        seq(
-                            f,
-                            vec![set(q, ex(P::Add, get(q), get(q)))],
-                            if_else(ex(P::Ge, get(r), var(dk)), take, unit()),
-                        )
-                    });
-                    let rest = body(f, q, r);
-                    seq(f, vec![first, up, down], rest)
-                })
-            })
-        })
-    })
-}
-
 /// What [`divmod`] returns.
 #[derive(Clone, Copy)]
 pub(crate) enum Want {
@@ -143,33 +93,38 @@ pub(crate) fn divmod(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want: Want
             )
         };
         let zero = out(f, lit(0), var(x));
-        let slow = {
-            let ax = abs(f, var(x));
-            let ay = abs(f, var(y));
-            bind2(f, ax, ay, |f, ax, ay| {
-                divmod_mag(f, ax, ay, |f, q, r| {
-                    let xn = lt0(f, var(x));
-                    let yn = lt0(f, var(y));
-                    bind2(f, xn, yn, |f, xn, yn| {
-                        let nq = neg(f, get(q));
-                        let qt = if_else(p2(P::Ne, var(xn), var(yn)), nq, get(q));
-                        let nr = neg(f, get(r));
-                        let rt = if_else(var(xn), nr, get(r));
-                        bind2(f, qt, rt, |f, qt, rt| {
-                            let rneg = lt0(f, var(rt));
-                            let ypos = cmp(f, P::Gt, var(y), lit(0));
-                            let q1 = sub(f, var(qt), lit(1));
-                            let r1 = add(f, var(rt), var(y));
-                            let q2 = add(f, var(qt), lit(1));
-                            let r2 = sub(f, var(rt), var(y));
-                            let a1 = out(f, q1, r1);
-                            let a2 = out(f, q2, r2);
-                            let a0 = out(f, var(qt), var(rt));
-                            if_else(rneg, if_else(ypos, a1, a2), a0)
-                        })
-                    })
-                })
-            })
+        // The truncated division, corrected when the remainder is negative, which it is only for
+        // a negative `x`.
+        let slow = match want {
+            Want::Mod => bind(f, rem(var(x), var(y)), |f, r| {
+                let up = if_else(
+                    cmp(f, P::Gt, var(y), lit(0)),
+                    add(f, var(r), var(y)),
+                    sub(f, var(r), var(y)),
+                );
+                if_else(lt0(f, var(r)), up, var(r))
+            }),
+            Want::Div | Want::Both => bind(f, quot(var(x), var(y)), |f, q| {
+                let correct = |f: &mut Fresh, r: &str| {
+                    let ypos = cmp(f, P::Gt, var(y), lit(0));
+                    let q1 = sub(f, var(q), lit(1));
+                    let r1 = add(f, var(r), var(y));
+                    let q2 = add(f, var(q), lit(1));
+                    let r2 = sub(f, var(r), var(y));
+                    let below = out(f, q1, r1);
+                    let above = out(f, q2, r2);
+                    let exact = out(f, var(q), var(r));
+                    if_else(lt0(f, var(r)), if_else(ypos, below, above), exact)
+                };
+                let product = mul(f, var(q), var(y));
+                let r = sub(f, var(x), product);
+                let corrected = bind(f, r, correct);
+                if matches!(want, Want::Div) {
+                    if_else(lt0(f, var(x)), corrected, var(q))
+                } else {
+                    corrected
+                }
+            }),
         };
         let small = and(both_small(x, y), not(is_zero(f, var(y))));
         if_else(small, fast, if_else(is_zero(f, var(y)), zero, slow))
@@ -178,43 +133,12 @@ pub(crate) fn divmod(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr, want: Want
 
 /// `kk_integer_to_string`: the decimal digits, with `-` for a negative number.
 pub(crate) fn show(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    bind(f, x, |f, x| {
-        let big = {
-            let isn = lt0(f, var(x));
-            let ax = abs(f, var(x));
-            bind2(f, isn, ax, |f, isn, ax| {
-                cell(f, var(ax), |f, m| {
-                    cell(f, nil(), |f, parts| {
-                        let chunk = lit(i128::from(CHUNK));
-                        let step = bind(f, get(m), |f, mv| {
-                            bind(f, chunk.clone(), |f, ch| {
-                                divmod_mag(f, mv, ch, |f, q, r| {
-                                    seq(
-                                        f,
-                                        vec![set(parts, cons(get(r), get(parts)))],
-                                        set(m, get(q)),
-                                    )
-                                })
-                            })
-                        });
-                        let lp = while_loop(ex(P::Ge, get(m), chunk), step);
-                        // After the loop, `m` is the leading chunk.
-                        let text = cell(f, p1(P::IntToStr, raw(get(m))), |f, s| {
-                            let join = for_list(f, get(parts), |f, part| {
-                                let digits = p1(P::IntToStr, raw(var(part)));
-                                let padded = pad_left_zeros(f, digits, int(18));
-                                set(s, p2(P::Append, get(s), padded))
-                            });
-                            let text =
-                                if_else(var(isn), p2(P::Append, str_lit("-"), get(s)), get(s));
-                            seq(f, vec![join], text)
-                        });
-                        seq(f, vec![lp], text)
-                    })
-                })
-            })
-        };
-        if_else(is_small(x), p1(P::IntToStr, raw(var(x))), big)
+    bind(f, x, |_, x| {
+        if_else(
+            is_small(x),
+            p1(P::IntToStr, raw(var(x))),
+            builtin("to_decimal", vec![var(x)]),
+        )
     })
 }
 
@@ -249,51 +173,14 @@ pub(crate) fn trailing_decimal_zeros(f: &mut Fresh, x: FrontendExpr) -> Frontend
 /// `kk_integer_pow`: `i` to the power `e`. A negative exponent gives zero unless `i` is `1` or
 /// `-1` (ADR 0172).
 pub(crate) fn pow(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
-    if matches!(&i, FrontendExpr::BigIntLit { words, .. } if words.len() > 1 || words[0] > 1) {
-        return pow_beyond_one(f, i, e);
-    }
     bind2(f, i, e, |f, b, e| {
-        let powered = pow_beyond_one(f, var(b), var(e));
-        // The parity is that of the exponent before `untag` clamps it.
         let odd = is_odd(f, var(e));
         let minus_one = if_else(odd, lit(-1), lit(1));
-        let is_minus_one = cmp(f, P::Eq, var(b), lit(-1));
         let is_one = cmp(f, P::Eq, var(b), lit(1));
-        let zero_or_one = or(is_zero(f, var(b)), is_one);
-        let nonzero = if_else(
-            zero_or_one,
-            var(b),
-            if_else(is_minus_one, minus_one, powered),
-        );
-        if_else(is_zero(f, var(e)), lit(1), nonzero)
-    })
-}
-
-/// [`pow`] for `|i| >= 2`, by repeated squaring. An exponent that `untag` clamps from above
-/// exceeds the range with any such `i`.
-fn pow_beyond_one(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
-    let en = untag(f, e);
-    bind2(f, i, en, |f, b, en| {
-        let lp = cell(f, lit(1), |f, r| {
-            cell(f, var(b), |f, base| {
-                cell(f, var(en), |f, k| {
-                    let odd = p2(P::Eq, p2(P::BitAnd, get(k), int(1)), int(1));
-                    let rm = mul(f, get(r), get(base));
-                    let bm = mul(f, get(base), get(base));
-                    let body = seq(
-                        f,
-                        vec![
-                            if_else(odd, set(r, rm), unit()),
-                            set(k, p2(P::AShr, get(k), int(1))),
-                        ],
-                        if_else(p2(P::Gt, get(k), int(0)), set(base, bm), unit()),
-                    );
-                    let w = while_loop(p2(P::Gt, get(k), int(0)), body);
-                    seq(f, vec![w], get(r))
-                })
-            })
-        });
-        if_else(p2(P::Lt, var(en), int(0)), lit(0), lp)
+        let is_minus_one = cmp(f, P::Eq, var(b), lit(-1));
+        let inverse = if_else(is_one, lit(1), if_else(is_minus_one, minus_one, lit(0)));
+        let power = builtin("pow", vec![var(b), var(e)]);
+        if_else(lt0(f, var(e)), inverse, power)
     })
 }
 
@@ -306,11 +193,11 @@ pub(crate) fn mul_exp10(f: &mut Fresh, i: FrontendExpr, n: FrontendExpr) -> Fron
         let magnitude = abs(f, var(i));
         let places = neg(f, var(n));
         let divisor = pow(f, lit(10), places);
-        let quotient = bind2(f, magnitude, divisor, |f, a, b| {
-            divmod_mag(f, a, b, |_, q, _| get(q))
-        });
-        // `10^1234` is above `2^4096`, and so above `|i|`.
-        let vanishes = cmp(f, P::Le, var(n), lit(-1234));
+        let quotient = quot(magnitude, divisor);
+        // `10^k` is above `2^(3 k)`, and so above `|i|` when `3 k` is at least the bits of `i`.
+        let third = p2(P::Div, bit_length(var(i)), int(3));
+        let bound = tag_fit(p2(P::Sub, int(-1), third));
+        let vanishes = cmp(f, P::Le, var(n), bound);
         let quotient = if_else(vanishes, lit(0), quotient);
         let divided = bind(f, quotient, |f, q| {
             let minus_q = neg(f, var(q));
@@ -326,11 +213,11 @@ pub(crate) fn mul_exp10(f: &mut Fresh, i: FrontendExpr, n: FrontendExpr) -> Fron
 /// `kk_integer_is_odd`.
 pub(crate) fn is_odd(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     bind(f, x, |f, x| {
-        let m = divmod(f, var(x), lit(2), Want::Mod);
+        let odd = not(is_zero(f, rem(var(x), lit(2))));
         if_else(
             is_small(x),
             p2(P::Ne, p2(P::BitAnd, raw(var(x)), int(1)), int(0)),
-            not(is_zero(f, m)),
+            odd,
         )
     })
 }
@@ -344,41 +231,29 @@ pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
         let isn = lt0(f, var(x));
         let ax = abs(f, var(x));
         let big = bind2(f, isn, ax, |f, isn, ax| {
-            // The quotient by `2^k` below `2^62`, with a sticky bit for a non-zero
-            // remainder: its rounding to 53 bits is the rounding of `|x|`.
-            cell(f, lit(1), |f, p| {
-                cell(f, int(0), |f, k| {
-                    let up = while_loop(
-                        ex(P::Ge, var(ax), ex(P::Mul, get(p), lit(1 << 62))),
-                        seq(
-                            f,
-                            vec![set(p, ex(P::Add, get(p), get(p)))],
-                            set(k, p2(P::Add, get(k), int(1))),
-                        ),
-                    );
-                    let conv = bind(f, get(p), |f, pv| {
-                        divmod_mag(f, ax, pv, |f, q, r| {
-                            let sticky = if_else(is_zero(f, get(r)), int(0), int(1));
-                            let qs = p2(P::BitOr, raw(get(q)), sticky);
-                            cell(f, p1(P::IntToFloat, qs), |f, acc| {
-                                let scale = while_loop(
-                                    p2(P::Gt, get(k), int(0)),
-                                    seq(
-                                        f,
-                                        vec![set(acc, p2(P::FMul, get(acc), float_lit(2.0)))],
-                                        set(k, p2(P::Sub, get(k), int(1))),
-                                    ),
-                                );
-                                let v = if_else(
-                                    var(isn),
-                                    p2(P::FSub, float_lit(0.0), get(acc)),
-                                    get(acc),
-                                );
-                                seq(f, vec![scale], v)
-                            })
+            // The top 62 bits, with a sticky bit for the ones below: their rounding to 53 bits
+            // is the rounding of `|x|`.
+            let below = p2(P::Sub, bit_length(var(ax)), int(62));
+            bind(f, below, |f, k| {
+                bind(f, shr(var(ax), var(k)), |f, q| {
+                    let inexact = cmp(f, P::Ne, shl(var(q), var(k)), var(ax));
+                    let sticky = if_else(inexact, int(1), int(0));
+                    let top = p1(P::IntToFloat, p2(P::BitOr, raw(var(q)), sticky));
+                    cell(f, top, |f, acc| {
+                        cell(f, var(k), |f, k| {
+                            let scale = while_loop(
+                                p2(P::Gt, get(k), int(0)),
+                                seq(
+                                    f,
+                                    vec![set(acc, p2(P::FMul, get(acc), float_lit(2.0)))],
+                                    set(k, p2(P::Sub, get(k), int(1))),
+                                ),
+                            );
+                            let v =
+                                if_else(var(isn), p2(P::FSub, float_lit(0.0), get(acc)), get(acc));
+                            seq(f, vec![scale], v)
                         })
-                    });
-                    seq(f, vec![up], conv)
+                    })
                 })
             })
         });
@@ -426,9 +301,7 @@ pub(crate) fn from_float(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
                         ),
                     );
                     let m = tag_fit(p1(P::FloatToInt, get(fr)));
-                    let p = pow(f, lit(2), tag_fit(get(e)));
-                    let v = mul(f, m, p);
-                    seq(f, vec![lp], v)
+                    seq(f, vec![lp], shl(m, get(e)))
                 })
             });
             if_else(
@@ -446,7 +319,7 @@ mod tests {
     use super::*;
     use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
     use mimoid_lang_common::ir::{
-        CtorRegistry, let_in, make_mimoid_entry, make_module, rt_putstr, simple_fn,
+        CtorRegistry, let_in, make_mimoid_entry, make_module, rt_putstr, simple_fn, str_lit, unit,
     };
 
     #[test]

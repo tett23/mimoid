@@ -1,5 +1,5 @@
 //! ADR 0172: `*`, `/`, `%`, `show`, `pow`, `float64` and `mul-exp10` of Koka's `int` at the
-//! ends of the 63-bit immediates and of the `2^4096` range. The expected values are constants
+//! ends of the 63-bit immediates and around `2^4096`. The expected values are constants
 //! or come from [`Nat`], which shares no code with the operations under test. Each program runs
 //! natively and on Wasm.
 
@@ -11,10 +11,6 @@ use mimoid_lang_common::harness::{
 };
 use std::cmp::Ordering;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
-
-/// Held by the tests that use gigabytes, so that only one of them runs at a time.
-static LARGE_MEMORY: Mutex<()> = Mutex::new(());
 
 /// A non-negative integer in base `10^9`, the low digit first, without high zero digits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,7 +144,6 @@ fn adr0172_i1_products_at_the_immediate_limit() {
 
 #[test]
 fn adr0172_i1_division_and_show_at_the_upper_limit() {
-    let _guard = LARGE_MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
     let max = Nat::pow2_minus_1(4096).show();
     let max_less_1 = {
         let mut digits = Nat::pow2_minus_1(4096).0;
@@ -158,7 +153,6 @@ fn adr0172_i1_division_and_show_at_the_upper_limit() {
     let half = Nat::pow2(4095).show();
     let exp10_1233 = format!("1{}", "0".repeat(1233));
     assert_eq!((max.len(), half.len()), (1234, 1233));
-    // A program that shows such an integer uses gigabytes, so compare instead of showing.
     let equal = |expr: String, value: &str| row(format!("{expr} == {value}"), "True");
     assert_rows(&[
         equal(format!("{half} / 1"), &half),
@@ -179,17 +173,14 @@ fn adr0172_i1_division_and_show_at_the_upper_limit() {
         row(format!("is-odd({half})"), "False"),
         row(format!("is-odd({max})"), "True"),
     ]);
-    // These work on the decimal digits. One program each, for the memory.
-    for program in [
+    assert_rows(&[
         row(max.clone(), &max),
         row(format!("-{max}"), format!("-{max}")),
         row(format!("count-digits({max})"), "1234"),
         row(format!("count-digits(-{half})"), "1233"),
         row(format!("is-exp10({exp10_1233})"), "1233"),
         row(format!("is-exp10({max})"), "0"),
-    ] {
-        assert_rows(&[program]);
-    }
+    ]);
 }
 
 /// SplitMix64.
@@ -229,9 +220,6 @@ type Pair = (bool, Nat, bool, Nat);
 
 #[test]
 fn adr0172_i1_generated_divisions_satisfy_the_identity() {
-    let _guard = LARGE_MEMORY.lock().unwrap_or_else(PoisonError::into_inner);
-    // `show` keeps the memory of its intermediate values, which grows with the cube of the
-    // length: one program for the 504 short dividends and one for each of the 8 long ones.
     const SHORT: u32 = 504;
     let mut rng = Rng(172);
     let mut pair = |i: u32, x_bits: u32, y_limit: u32| -> Pair {
@@ -239,12 +227,13 @@ fn adr0172_i1_generated_divisions_satisfy_the_identity() {
         let y_bits = 1 + (rng.next() % u64::from(y_limit)) as u32;
         (i & 1 != 0, x, i & 2 != 0, rng.nat(y_bits))
     };
-    let short: Vec<Pair> = (0..SHORT).map(|i| pair(i, i * 512 / SHORT, 512)).collect();
-    assert_identity(&short);
-    // Four of the full length, where doubling the divisor past the dividend can overflow.
-    for (i, x_bits) in (0..).zip([1024, 2048, 3072, 3584, 4096, 4096, 4096, 4096]) {
-        assert_identity(&[pair(i, x_bits, 4096)]);
-    }
+    let short = (0..SHORT).map(|i| (i, i * 512 / SHORT, 512));
+    let long = (0..).zip([1024, 2048, 3072, 3584, 4096, 4096, 4096, 4096]);
+    let pairs: Vec<Pair> = short
+        .chain(long.map(|(i, x_bits)| (i, x_bits, 4096)))
+        .map(|(i, x_bits, y_limit)| pair(i, x_bits, y_limit))
+        .collect();
+    assert_identity(&pairs);
 }
 
 /// Divide each pair in Koka and check the identity with [`Nat`].
@@ -302,7 +291,12 @@ fn adr0172_i2_pow_matches_kklib() {
             "True",
         ),
     ]);
-    assert_stops("pow(2, 4096)");
+    // Exact above the `2^4096` of before ADR 0185, up to `2^32` bits.
+    assert_rows(&[row(
+        format!("pow(2, 4096) == {}", Nat::pow2(4096).show()),
+        "True",
+    )]);
+    assert_stops("pow(2, 4294967296)");
 }
 
 #[test]
@@ -342,7 +336,10 @@ fn adr0172_i5_mul_exp10_follows_the_table() {
             format!("mul-exp10(1, 1233) == 1{}", "0".repeat(1233)),
             "True",
         ),
+        row(
+            format!("mul-exp10(1, 1234) == 1{}", "0".repeat(1234)),
+            "True",
+        ),
     ]);
-    assert_stops("mul-exp10(1, 1234)");
     assert_stops("mul-exp10(5, 18446744073709551616)");
 }

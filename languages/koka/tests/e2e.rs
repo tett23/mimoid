@@ -1194,16 +1194,13 @@ fn adr0058_i2_int64_addition_overflow_wraps_like_koka_c() {
 }
 
 #[test]
-fn adr0058_i2_int_beyond_2_pow_4096_stops_with_numeric_overflow() {
+fn adr0058_i2_int_beyond_2_pow_4096_is_exact() {
     let (ok, out) = adr0058_run_native(&[(
         "main.kk",
         // A literal beyond 64 bits makes the integer exact (`docs/specifications.md`).
-        "fun dbl(x : int, i : int) : int\n  if i == 0 then x else dbl(x * 2, i - 1)\n\nfun main()\n  println(\"a\")\n  if dbl(18446744073709551616, 4097) > 0 then println(\"b\")\n",
+        "fun dbl(x : int, i : int) : int\n  if i == 0 then x else dbl(x * 2, i - 1)\n\nfun main()\n  println(\"a\")\n  if dbl(18446744073709551616, 4097) / dbl(1, 4096) == 36893488147419103232 then println(\"b\")\n",
     )]);
-    assert!(
-        !out.contains('b'),
-        "must stop before `b`: ok={ok} out={out:?}"
-    );
+    assert!(ok && out == "a\nb\n", "ok={ok} out={out:?}");
 }
 
 #[test]
