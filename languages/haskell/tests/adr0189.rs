@@ -1,0 +1,399 @@
+//! ADR 0189: extensions given from outside a source, and extensions mimoid does not support.
+
+use mimoid::frontend_ir::FrontendCoreModule;
+use mimoid_hs::extensions::{
+    ALIASES, EDITIONS, EXTENSIONS, ExtensionSupport, HaskellExtensionScope, prepare_source,
+};
+use mimoid_hs::program::{
+    BASE_LIBRARY, HaskellCompileOptions, HaskellSubsetPolicy, compile_program_with_options,
+};
+use mimoid_lang_common::cli::SourceText;
+use mimoid_lang_common::harness::run_wasm_and_native;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+fn scope(path: Option<&str>, names: &[&str]) -> HaskellExtensionScope {
+    HaskellExtensionScope {
+        path: path.map(PathBuf::from),
+        names: names.iter().map(|n| (*n).to_owned()).collect(),
+    }
+}
+
+fn options(
+    extensions: Vec<HaskellExtensionScope>,
+    defines: &[(&str, &str)],
+) -> HaskellCompileOptions {
+    HaskellCompileOptions {
+        extensions,
+        cpp_defines: defines
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        ..HaskellCompileOptions::default()
+    }
+}
+
+fn compile(
+    path: &str,
+    src: &str,
+    options: &HaskellCompileOptions,
+) -> Result<FrontendCoreModule, String> {
+    compile_program_with_options(&[SourceText::utf8(path, src)], options).map(|out| out.core)
+}
+
+fn error(src: &str, options: &HaskellCompileOptions) -> String {
+    compile("M.hs", src, options).expect_err("the source should be an error")
+}
+
+fn output(src: &str, options: &HaskellCompileOptions) -> String {
+    let core = compile("M.hs", src, options).expect("the source should compile");
+    let (wasm, native) = run_wasm_and_native(&[core], false);
+    assert_eq!(wasm, native);
+    String::from_utf8(wasm).expect("UTF-8 output")
+}
+
+/// Whether an extension is on in a source, without compiling it.
+fn is_on(path: &str, src: &str, scopes: &[HaskellExtensionScope], name: &str) -> bool {
+    prepare_source(&SourceText::utf8(path, src), scopes, &[])
+        .expect("the extensions should be accepted")
+        .extensions
+        .is_on(name)
+}
+
+const TEXT_MAIN: &str = "module Main where
+import qualified Data.Text as T
+main :: IO ()
+main = print (T.length \"abc\")
+";
+
+const CPP_MAIN: &str = "module Main where
+#if 1
+main :: IO ()
+main = print (1 :: Int)
+#endif
+";
+
+fn semantic() -> Vec<&'static str> {
+    EXTENSIONS
+        .iter()
+        .filter(|e| e.support == ExtensionSupport::Semantic)
+        .map(|e| e.name)
+        .collect()
+}
+
+#[test]
+fn adr0189_i1_flag_api_and_pragma_agree() {
+    let cases = [("OverloadedStrings", TEXT_MAIN), ("CPP", CPP_MAIN)];
+    assert_eq!(
+        semantic().into_iter().collect::<BTreeSet<_>>(),
+        cases.iter().map(|(n, _)| *n).collect(),
+        "every extension that changes the meaning of a source needs a case"
+    );
+    for (name, src) in cases {
+        assert!(compile("M.hs", src, &HaskellCompileOptions::default()).is_err());
+        // The pragma goes on the first line, so that the lines stay the same.
+        let by_pragma = compile(
+            "M.hs",
+            &format!("{{-# LANGUAGE {name} #-}} {src}"),
+            &HaskellCompileOptions::default(),
+        )
+        .unwrap();
+        let by_option = compile("M.hs", src, &options(vec![scope(None, &[name])], &[])).unwrap();
+        assert_eq!(
+            by_pragma.to_binary_bytes(),
+            by_option.to_binary_bytes(),
+            "{name}"
+        );
+
+        let dir =
+            std::env::temp_dir().join(format!("mimoid-adr0189-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("M.hs"), src).unwrap();
+        let run = |flags: &[&str]| {
+            let status = std::process::Command::new(env!("CARGO_BIN_EXE_mimoid-hs"))
+                .current_dir(&dir)
+                .args(flags)
+                .args(["M.hs", "--emit", "mcor", "-o", "out.mcor"])
+                .output()
+                .unwrap();
+            assert!(
+                status.status.success(),
+                "{}",
+                String::from_utf8_lossy(&status.stderr)
+            );
+            std::fs::read(dir.join("out.mcor")).unwrap()
+        };
+        let flag = run(&[&format!("-X{name}")]);
+        let scoped = run(&["-XNoCPP", "--extensions-for", &format!("./M.hs={name}")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(flag, by_option.to_binary_bytes(), "{name}");
+        assert_eq!(flag, scoped, "{name}");
+    }
+}
+
+#[test]
+fn adr0189_i2_longest_path_wins() {
+    let on = |path: &str, scopes: &[HaskellExtensionScope]| {
+        let names: Vec<&str> = ["OverloadedStrings", "CPP", "LambdaCase"]
+            .into_iter()
+            .filter(|n| is_on(path, "main = x\n", scopes, n))
+            .collect();
+        names
+    };
+    let all = scope(None, &["OverloadedStrings"]);
+    let src = scope(Some("a/src"), &["CPP"]);
+    let sub = scope(Some("a/src/sub"), &["LambdaCase"]);
+    assert_eq!(on("a/src/M.hs", &[all.clone(), src.clone()]), ["CPP"]);
+    assert_eq!(on("./a/src/M.hs", &[src.clone(), all.clone()]), ["CPP"]);
+    assert_eq!(on("a/src/sub/M.hs", &[src.clone(), sub]), ["LambdaCase"]);
+    assert!(on("a/src2/M.hs", std::slice::from_ref(&src)).is_empty());
+    assert_eq!(
+        on("a/src2/M.hs", &[all.clone(), src.clone()]),
+        ["OverloadedStrings"]
+    );
+    assert_eq!(
+        on(
+            "a/src/M.hs",
+            &[scope(Some("a/src/M.hs"), &["LambdaCase"]), src.clone()]
+        ),
+        ["LambdaCase"]
+    );
+    assert!(on("a/src/M.hs", &[all.clone(), scope(Some("a/src"), &[])]).is_empty());
+
+    let twice = [src, scope(Some("./a/src/"), &[])];
+    let err = error("main = print 1\n", &options(twice.to_vec(), &[]));
+    assert!(err.contains("given twice"), "{err}");
+    let err = error("main = print 1\n", &options(vec![all.clone(), all], &[]));
+    assert!(err.contains("given twice"), "{err}");
+}
+
+#[test]
+fn adr0189_i3_last_setting_wins() {
+    const NAMES: [&str; 2] = ["OverloadedStrings", "NoOverloadedStrings"];
+    let mut lists: Vec<Vec<&str>> = vec![Vec::new()];
+    for len in 1..=3usize {
+        for bits in 0..1usize << len {
+            lists.push((0..len).map(|i| NAMES[bits >> i & 1]).collect());
+        }
+    }
+    for given in &lists {
+        for pragmas in &lists {
+            let src = if pragmas.is_empty() {
+                "main = x\n".to_owned()
+            } else {
+                format!("{{-# LANGUAGE {} #-}}\nmain = x\n", pragmas.join(", "))
+            };
+            let last = given.iter().chain(pragmas).last();
+            assert_eq!(
+                is_on("M.hs", &src, &[scope(None, given)], "OverloadedStrings"),
+                last == Some(&"OverloadedStrings"),
+                "{given:?} then {pragmas:?}"
+            );
+        }
+    }
+    // The edition is decided before the other names, wherever it is written.
+    let src = "{-# LANGUAGE NoLambdaCase, GHC2024 #-}\nmain = x\n";
+    assert!(!is_on("M.hs", src, &[], "LambdaCase"));
+    assert!(is_on(
+        "M.hs",
+        src,
+        &[scope(None, &["Haskell2010"])],
+        "DataKinds"
+    ));
+    assert!(!is_on(
+        "M.hs",
+        "main = x\n",
+        &[scope(None, &["Haskell2010"])],
+        "TupleSections"
+    ));
+    assert!(is_on("M.hs", "main = x\n", &[], "TupleSections"));
+    // Implied extensions and aliases follow GHC.
+    let on = |names: &[&str], name: &str| is_on("M.hs", "main = x\n", &[scope(None, names)], name);
+    assert!(on(&["Haskell2010", "Rank2Types"], "ExplicitForAll"));
+    assert!(!on(
+        &["Haskell2010", "RankNTypes", "NoExplicitForAll"],
+        "ExplicitForAll"
+    ));
+    assert!(on(
+        &["Haskell2010", "ExplicitForAll", "NoRankNTypes"],
+        "ExplicitForAll"
+    ));
+}
+
+#[test]
+fn adr0189_i4_unknown_name_is_an_error() {
+    let main = "main :: IO ()\nmain = print 1\n";
+    let none = HaskellCompileOptions::default();
+    let err = error(
+        &format!("\n{{-# LANGUAGE LambdaCase,\n  NoSuchExtension #-}}\n{main}"),
+        &none,
+    );
+    assert_eq!(err, "M.hs:3: Unsupported extension: NoSuchExtension");
+    let err = error(
+        &format!("{{-# OPTIONS_GHC -Wall -XNoSuchExtension #-}}\n{main}"),
+        &none,
+    );
+    assert_eq!(err, "M.hs:1: Unsupported extension: NoSuchExtension");
+    let err = error(main, &options(vec![scope(None, &["NoSuchExtension"])], &[]));
+    assert_eq!(
+        err,
+        "-XNoSuchExtension: Unsupported extension: NoSuchExtension"
+    );
+    // A name for a path that no source is under is still checked.
+    let err = error(
+        main,
+        &options(vec![scope(Some("b"), &["overloadedStrings"])], &[]),
+    );
+    assert_eq!(
+        err,
+        "--extensions-for b=overloadedStrings: Unsupported extension: overloadedStrings"
+    );
+}
+
+#[test]
+fn adr0189_i5_table_covers_ghc_9_10_3() {
+    let mut ghc: BTreeSet<String> = BTreeSet::new();
+    let supported: BTreeSet<&str> = include_str!("adr0189/ghc-9.10.3-supported-extensions.txt")
+        .lines()
+        .collect();
+    for name in &supported {
+        if EDITIONS.iter().any(|(n, _)| n == name)
+            || matches!(*name, "Safe" | "Trustworthy" | "Unsafe")
+        {
+            continue;
+        }
+        // A `No` form without its positive form is an extension of another platform.
+        match name.strip_prefix("No") {
+            Some(positive) if *name != "NondecreasingIndentation" => {
+                ghc.insert(positive.to_owned());
+            }
+            _ => {
+                ghc.insert((*name).to_owned());
+            }
+        }
+    }
+    let table: Vec<&str> = EXTENSIONS
+        .iter()
+        .map(|e| e.name)
+        .chain(ALIASES.iter().map(|(alias, _)| *alias))
+        .collect();
+    let unique: BTreeSet<String> = table.iter().map(|n| (*n).to_owned()).collect();
+    assert_eq!(unique.len(), table.len(), "a name is in the table twice");
+    assert_eq!(unique, ghc);
+    let known = |name: &str| EXTENSIONS.iter().any(|e| e.name == name);
+    for (_, target) in ALIASES {
+        assert!(known(target), "{target}");
+    }
+    for name in EXTENSIONS
+        .iter()
+        .flat_map(|e| e.implies.iter().map(|(n, _)| *n))
+        .chain(EDITIONS.iter().flat_map(|(_, names)| names.iter().copied()))
+    {
+        assert!(known(name), "{name}");
+    }
+}
+
+#[test]
+fn adr0189_i8_defaults_are_unchanged() {
+    let main = "module Main where\nmain :: IO ()\nmain = print (static 1)\n\nstatic :: Int -> Int\nstatic x = x + 1\n";
+    let none = HaskellCompileOptions::default();
+    assert_eq!(output(main, &none), "2\n");
+    let plain = compile("M.hs", main, &none).unwrap().to_binary_bytes();
+    let declared = |names: &str| {
+        compile("M.hs", &format!("{{-# LANGUAGE {names} #-}} {main}"), &none)
+            .unwrap()
+            .to_binary_bytes()
+    };
+    assert_eq!(declared("GHC2021"), plain);
+    assert_eq!(declared("NoRebindableSyntax, NoStrict"), plain);
+    assert_eq!(declared("TemplateHaskell, QuasiQuotes, GADTs, Safe"), plain);
+    // Every module of the base library passes the checks of its own pragmas.
+    for (name, src) in BASE_LIBRARY {
+        if let Err(e) = mimoid_hs::extensions::prepare_library(src) {
+            panic!("{name}: {e}");
+        }
+    }
+    let err = compile_program_with_options(
+        &[SourceText::utf8("M.hs", main)],
+        &HaskellCompileOptions {
+            policy: HaskellSubsetPolicy::StrictHaskell2010,
+            ..options(vec![scope(None, &["LambdaCase"])], &[])
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("StrictHaskell2010"), "{err}");
+}
+
+#[test]
+fn adr0189_i9_cpp_defines() {
+    let src = |cond: &str| {
+        format!(
+            "{{-# LANGUAGE CPP #-}}\nmodule Main where\nmain :: IO ()\n{cond}\nmain = putStrLn \"yes\"\n#else\nmain = putStrLn \"no\"\n#endif\n"
+        )
+    };
+    let none = HaskellCompileOptions::default();
+    let run = |cond: &str, defines: &[(&str, &str)]| output(&src(cond), &options(vec![], defines));
+    assert_eq!(output(&src("#ifdef A"), &none), "no\n");
+    assert_eq!(run("#ifdef A", &[("A", "1")]), "yes\n");
+    assert_eq!(run("#if A == 2", &[("A", "2")]), "yes\n");
+    assert_eq!(run("#if A == 2", &[("A", "2"), ("A", "3")]), "no\n");
+    assert_eq!(
+        run(
+            "#if __GLASGOW_HASKELL__ == 1",
+            &[("__GLASGOW_HASKELL__", "1")]
+        ),
+        "yes\n"
+    );
+
+    // As if every source with CPP began with the definition.
+    let text = src("#if A == 2");
+    let given = compile("M.hs", &text, &options(vec![], &[("A", "2")])).unwrap();
+    let written = compile("M.hs", &format!("#define A 2\n{text}"), &none).unwrap();
+    assert_eq!(given.to_binary_bytes(), written.to_binary_bytes());
+
+    // Without CPP, the lines are not touched, so this one is a syntax error.
+    let err = error(
+        "main = print 1\n#ifdef A\n#endif\n",
+        &options(vec![], &[("A", "1")]),
+    );
+    assert!(err.contains("syntax error"), "{err}");
+
+    // The base library does not see the names: this one would break Data.Text.
+    let text =
+        "import qualified Data.Text as T\nmain :: IO ()\nmain = print (T.length (T.pack \"ab\"))\n";
+    let plain = compile("M.hs", text, &none).unwrap();
+    let defined = compile(
+        "M.hs",
+        text,
+        &options(vec![], &[("where", "?"), ("Text", "?")]),
+    )
+    .unwrap();
+    assert_eq!(plain.to_binary_bytes(), defined.to_binary_bytes());
+}
+
+#[test]
+fn adr0189_a1_pragma_positions() {
+    let on = |src: &str, name: &str| is_on("M.hs", src, &[], name);
+    for src in [
+        "{-# LANGUAGE LambdaCase,\n  OverloadedStrings #-}\nmain = x\n",
+        "{- a\n {- b -}\n c -}\n{-# LANGUAGE OverloadedStrings #-}\nmain = x\n",
+        "#!/usr/bin/env runghc\n-- c\n{-# language OverloadedStrings #-} module M where\n",
+        "{-# OPTIONS_GHC -Wall -XOverloadedStrings #-}\nmain = x\n",
+        "{-# LANGUAGE CPP #-}\n#define A 1\n#ifdef A\n{-# LANGUAGE OverloadedStrings #-}\n#endif\nmain = x\n",
+        "{-# INLINE f #-}\n{-# LANGUAGE OverloadedStrings #-}\nmain = x\n",
+    ] {
+        assert!(on(src, "OverloadedStrings"), "{src}");
+    }
+    for src in [
+        "module M where\n{-# LANGUAGE OverloadedStrings #-}\nmain = x\n",
+        "import A\n{-# LANGUAGE OverloadedStrings #-}\nmain = x\n",
+        "{- {-# LANGUAGE OverloadedStrings #-} -}\nmain = x\n",
+        "-- {-# LANGUAGE OverloadedStrings #-}\nmain = x\n",
+        "{-# LANGUAGE CPP #-}\n#ifdef A\n{-# LANGUAGE OverloadedStrings, NoSuchExtension #-}\n#endif\nmain = x\n",
+        "{-# LANGUAGE NoOverloadedStrings #-}\nmain = x\n",
+        "{-# LANGUAGE OverloadedStrings #-}\n{-# LANGUAGE NoOverloadedStrings #-}\nmain = x\n",
+    ] {
+        assert!(!on(src, "OverloadedStrings"), "{src}");
+    }
+    assert!(!on("main = \"{-# LANGUAGE CPP #-}\"\n", "CPP"));
+}

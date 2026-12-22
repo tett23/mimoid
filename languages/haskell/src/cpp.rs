@@ -100,36 +100,26 @@ fn known_pkg_version(pkg: &str) -> Option<(i64, i64, i64)> {
     })
 }
 
-/// Returns `true` when `source` enables the `CPP` language extension via a `LANGUAGE` pragma.
-pub fn has_cpp_pragma(source: &str) -> bool {
-    let mut rest = source;
-    while let Some(start) = rest.find("{-#") {
-        let after = &rest[start + 3..];
-        let Some(end) = after.find("#-}") else {
-            break;
-        };
-        let pragma = &after[..end];
-        let mut words = pragma
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .filter(|w| !w.is_empty());
-        if words
-            .next()
-            .is_some_and(|w| w.eq_ignore_ascii_case("LANGUAGE"))
-            && words.any(|w| w == "CPP")
-        {
-            return true;
-        }
-        rest = &after[end + 3..];
-    }
-    false
-}
-
-/// Applies CPP preprocessing when `source` declares `{-# LANGUAGE CPP #-}`.
+/// Applies CPP preprocessing when the pragmas at the top of `source` turn `CPP` on.
 pub fn preprocess(source: &str, source_path: Option<&Path>) -> Result<String, String> {
-    if !has_cpp_pragma(source) {
+    if !crate::extensions::pragmas_enable_cpp(source) {
         return Ok(source.to_owned());
     }
+    preprocess_with_defines(source, source_path, &[])
+}
+
+/// Applies CPP preprocessing, with `defines` after the names that the target decides
+/// (ADR 0189). Of two definitions of one name, the later one counts.
+pub fn preprocess_with_defines(
+    source: &str,
+    source_path: Option<&Path>,
+    defines: &[(String, String)],
+) -> Result<String, String> {
     let mut env = CppEnv::standard();
+    for (name, value) in defines {
+        env.macros
+            .insert(name.clone(), MacroDef::Object(value.clone()));
+    }
     preprocess_with_env(source, source_path, &mut env, false)
 }
 

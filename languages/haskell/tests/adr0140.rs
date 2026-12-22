@@ -436,6 +436,7 @@ fn adr0140_i5_compile_base_library_module_api() {
     let opts = HaskellCompileOptions {
         policy: HaskellSubsetPolicy::StrictHaskell2010,
         external_symbols: Vec::new(),
+        ..HaskellCompileOptions::default()
     };
 
     let dir_out = compile_base_library_module_with_parser_and_options(

@@ -5,15 +5,15 @@
 //! inferred in import order, so that each one is checked against the interfaces of the
 //! modules it imports.
 
+use crate::extensions::{HaskellExtensionScope, check_scopes, prepare_library, prepare_source};
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
-use crate::lower::{clean_hs_sym, parse_module_with_parser, parse_module_with_path};
+use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
 use crate::types::{Assoc, Pred, Scheme, Ty, standard_fixities};
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 
 /// Policy controlling which Haskell language subset is accepted for user modules.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -197,6 +197,10 @@ pub struct HaskellExternalSymbol {
 pub struct HaskellCompileOptions {
     pub policy: HaskellSubsetPolicy,
     pub external_symbols: Vec<HaskellExternalSymbol>,
+    /// Extensions for the sources the caller gives, not for the base library (ADR 0189).
+    pub extensions: Vec<HaskellExtensionScope>,
+    /// Names CPP defines in every source the caller gives, with their values (ADR 0189).
+    pub cpp_defines: Vec<(String, String)>,
 }
 
 /// The base library: module name and source.
@@ -387,15 +391,6 @@ struct Loaded {
 fn module_name(root: &CstNode) -> String {
     root.child_rule("ModId")
         .map_or_else(|| "Main".to_owned(), |m| m.collect_text().trim().to_owned())
-}
-
-fn has_pragma(src: &str, ext: &str) -> bool {
-    src.lines()
-        .take_while(|l| {
-            let t = l.trim();
-            t.is_empty() || t.starts_with("{-#") || t.starts_with("--")
-        })
-        .any(|l| l.contains("LANGUAGE") && l.contains(ext))
 }
 
 /// Collects `{-# INLINE ... #-}`, `{-# INLINABLE ... #-}`, and `{-# NOINLINE ... #-}` pragmas
@@ -735,7 +730,8 @@ struct LoadedProgram {
     external_modules: BTreeSet<String>,
 }
 
-type ParseModuleFn<'a> = dyn FnMut(&str, Option<&Path>) -> Result<CstNode, String> + 'a;
+/// Parses text that CPP has already gone through.
+type ParseModuleFn<'a> = dyn FnMut(&str) -> Result<CstNode, String> + 'a;
 
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
@@ -752,13 +748,13 @@ fn load_transitive_library_imports(
             continue;
         }
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
-            let root =
-                parse_fn(src, None).map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::derived_instances_with(&root, &mut |gen_src| {
-                parse_fn(gen_src, None)
-            })
-            .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            ext.insert(m.clone(), has_pragma(src, "OverloadedStrings"));
+            let prepared =
+                prepare_library(src).map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = parse_fn(&prepared.text)
+                .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            let root = crate::derive::derived_instances_with(&root, parse_fn)
+                .map_err(|e| format!("in the base library module {m}: {e}"))?;
+            ext.insert(m.clone(), prepared.extensions.is_on("OverloadedStrings"));
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root));
             loaded.push(Loaded {
@@ -785,12 +781,17 @@ fn load_base_library_module(
     let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == module_name) else {
         return Err(format!("unknown base library module '{module_name}'"));
     };
-    let root = parse_fn(src, None)
+    let prepared = prepare_library(src)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::derived_instances_with(&root, &mut |gen_src| parse_fn(gen_src, None))
+    let root = parse_fn(&prepared.text)
+        .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
+    let root = crate::derive::derived_instances_with(&root, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
-    ext.insert(module_name.to_owned(), has_pragma(src, "OverloadedStrings"));
+    ext.insert(
+        module_name.to_owned(),
+        prepared.extensions.is_on("OverloadedStrings"),
+    );
     let inline_hints = collect_inline_pragmas(src);
     let mut loaded = vec![Loaded {
         name: module_name.to_owned(),
@@ -825,16 +826,20 @@ fn load_sources(
 ) -> Result<LoadedProgram, String> {
     let mut loaded: Vec<Loaded> = Vec::new();
     let mut ext: BTreeMap<String, bool> = BTreeMap::new();
+    if options.policy == HaskellSubsetPolicy::StrictHaskell2010 && !options.extensions.is_empty() {
+        return Err("StrictHaskell2010 rejects GHC extensions given by the caller".to_owned());
+    }
+    check_scopes(&options.extensions)?;
     for src in files {
         if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
             validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
         }
-        let root =
-            parse_fn(&src.text, Some(&src.path)).map_err(|e| with_source_path(&src.path, &e))?;
+        let prepared = prepare_source(src, &options.extensions, &options.cpp_defines)
+            .map_err(|e| with_source_path(&src.path, &e))?;
+        let root = parse_fn(&prepared.text).map_err(|e| with_source_path(&src.path, &e))?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
-        let root =
-            crate::derive::derived_instances_with(&root, &mut |gen_src| parse_fn(gen_src, None))
-                .map_err(|e| with_source_path(&src.path, &e))?;
+        let root = crate::derive::derived_instances_with(&root, parse_fn)
+            .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
             .file_stem()
@@ -845,7 +850,7 @@ fn load_sources(
         if loaded.iter().any(|l| l.name == name) {
             return Err(format!("module '{name}' is given twice"));
         }
-        ext.insert(name.clone(), has_pragma(&src.text, "OverloadedStrings"));
+        ext.insert(name.clone(), prepared.extensions.is_on("OverloadedStrings"));
         let inline_hints = collect_inline_pragmas(&src.text);
         loaded.push(Loaded {
             name,
@@ -878,7 +883,7 @@ fn analyze_sources(
     files: &[SourceText],
     options: &HaskellCompileOptions,
 ) -> Result<(Program, Vec<Analyzed>), String> {
-    let lp = load_sources(files, options, &mut parse_module_with_path)?;
+    let lp = load_sources(files, options, &mut parse_preprocessed)?;
     analyze_loaded(lp, options)
 }
 
@@ -1035,7 +1040,19 @@ pub fn compile_program_with_exports<I: ToSourceText>(
     exports: &[String],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
-    with_compile_stack(|| compile_sources_with_exports(&sources, exports))
+    with_compile_stack(|| {
+        compile_sources_with_exports(&sources, exports, &HaskellCompileOptions::default())
+    })
+}
+
+/// [`compile_program_with_exports`] with the options of the caller (ADR 0189).
+pub fn compile_program_with_exports_and_options<I: ToSourceText>(
+    files: &[I],
+    exports: &[String],
+    options: &HaskellCompileOptions,
+) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
+    let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
+    with_compile_stack(|| compile_sources_with_exports(&sources, exports, options))
 }
 
 /// Type-checks and lowers Haskell sources with the given subset policy and external
@@ -1058,8 +1075,8 @@ pub fn compile_program_with_parser_and_options<I: ToSourceText>(
     parser: &crate::lower::CborParserFn,
 ) -> Result<HaskellCompileOutput, String> {
     let sources: Vec<SourceText> = files.iter().map(ToSourceText::to_source_text).collect();
-    let loaded = load_sources(&sources, options, &mut |text, path| {
-        parse_module_with_parser(text, path, parser)
+    let loaded = load_sources(&sources, options, &mut |text| {
+        parse_preprocessed_with_parser(text, parser)
     })?;
     let options = options.clone();
     with_compile_stack(move || compile_loaded_with_options(loaded, &options))
@@ -1074,8 +1091,8 @@ pub fn compile_base_library_module_with_parser_and_options(
     options: &HaskellCompileOptions,
     parser: &crate::lower::CborParserFn,
 ) -> Result<HaskellCompileOutput, String> {
-    let loaded = load_base_library_module(module_name, options, &mut |text, path| {
-        parse_module_with_parser(text, path, parser)
+    let loaded = load_base_library_module(module_name, options, &mut |text| {
+        parse_preprocessed_with_parser(text, parser)
     })?;
     let options = options.clone();
     with_compile_stack(move || compile_loaded_with_options(loaded, &options))
@@ -1152,16 +1169,16 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
 fn compile_sources(
     files: &[SourceText],
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    compile_sources_with_exports(files, &[])
+    compile_sources_with_exports(files, &[], &HaskellCompileOptions::default())
 }
 
 fn compile_sources_with_exports(
     files: &[SourceText],
     exports: &[String],
+    options: &HaskellCompileOptions,
 ) -> Result<Vec<mimoid::frontend_ir::FrontendCoreModule>, String> {
-    let options = HaskellCompileOptions::default();
-    let lp = load_sources(files, &options, &mut parse_module_with_path)?;
-    let out = compile_loaded_with_options_and_exports(lp, &options, exports)?;
+    let lp = load_sources(files, options, &mut parse_preprocessed)?;
+    let out = compile_loaded_with_options_and_exports(lp, options, exports)?;
     Ok(vec![out.core])
 }
 
@@ -1169,7 +1186,7 @@ fn compile_sources_with_options(
     files: &[SourceText],
     options: &HaskellCompileOptions,
 ) -> Result<HaskellCompileOutput, String> {
-    let lp = load_sources(files, options, &mut parse_module_with_path)?;
+    let lp = load_sources(files, options, &mut parse_preprocessed)?;
     compile_loaded_with_options(lp, options)
 }
 
