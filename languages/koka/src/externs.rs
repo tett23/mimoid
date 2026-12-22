@@ -1031,10 +1031,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/core/int/pow" => |f, x| exact::pow(f, a(x, 0), a(x, 1)),
         "std/core/int/is-exp10" => |f, x| exact::trailing_decimal_zeros(f, a(x, 0)),
         "std/core/int/count-digits" => |f, x| exact::count_digits(f, a(x, 0)),
-        "std/core/int/mul-exp10" => |f, x| {
-            let p = exact::pow(f, exact::lit(10), a(x, 1));
-            exact::mul(f, a(x, 0), p)
-        },
+        "std/core/int/mul-exp10" => |f, x| exact::mul_exp10(f, a(x, 0), a(x, 1)),
         "std/core/int/show" => |f, x| exact::show(f, a(x, 0)),
         "std/core/int/uint8" => |f, x| clamp(f, a(x, 0), int(0), int(255)),
         "std/core/int/int8" => |f, x| clamp_bits(f, a(x, 0), 8),

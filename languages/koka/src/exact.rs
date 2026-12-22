@@ -10,7 +10,7 @@
 //! [`tag`] and [`untag`] where a Koka `int` meets them.
 
 use crate::externs::{
-    and, bind, cell, cons, euclid, for_list, get, nil, not, p1, p2, pad_left_zeros, seq, set,
+    and, bind, cell, cons, euclid, for_list, get, nil, not, or, p1, p2, pad_left_zeros, seq, set,
     trailing_zeros, tuple2,
 };
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
@@ -86,12 +86,9 @@ fn tag_fit(n: FrontendExpr) -> FrontendExpr {
     p1(P::ExactFromSmall, n)
 }
 
-fn fits(n: &str) -> FrontendExpr {
-    p2(
-        P::Eq,
-        p2(P::AShr, p2(P::Shl, var(n), int(1)), int(1)),
-        var(n),
-    )
+/// Whether the 64-bit integer `n`, which is evaluated twice, fits in 63 bits.
+fn fits(n: FrontendExpr) -> FrontendExpr {
+    p2(P::Eq, p2(P::AShr, p2(P::Shl, n.clone(), int(1)), int(1)), n)
 }
 
 /// The exact integer of the 64-bit integer `n`.
@@ -100,7 +97,7 @@ pub(crate) fn tag(f: &mut Fresh, n: FrontendExpr) -> FrontendExpr {
         let half = tag_fit(p2(P::AShr, var(n), int(1)));
         let low = tag_fit(p2(P::BitAnd, var(n), int(1)));
         if_else(
-            fits(n),
+            fits(var(n)),
             tag_fit(var(n)),
             ex(P::Add, ex(P::Mul, half, lit(2)), low),
         )
@@ -143,7 +140,7 @@ fn bind2(
 fn add_sub(f: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     bind2(f, x, y, |f, x, y| {
         let fast = bind(f, p2(op, raw(var(x)), raw(var(y))), |_, s| {
-            if_else(fits(s), tag_fit(var(s)), ex(op, var(x), var(y)))
+            if_else(fits(var(s)), tag_fit(var(s)), ex(op, var(x), var(y)))
         });
         if_else(both_small(x, y), fast, ex(op, var(x), var(y)))
     })
@@ -159,14 +156,15 @@ pub(crate) fn sub(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendEx
 
 pub(crate) fn mul(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
     bind2(f, x, y, |_, x, y| {
-        // Both factors within 31 bits: the product fits in 63 bits.
+        // Both factors in `-2^31 .. 2^31`: the product fits in 64 bits, and in 63 bits unless
+        // both are `-2^31`.
         let in31 = |v: &str| p2(P::ULt, p2(P::Add, raw(var(v)), int(1 << 31)), int(1 << 32));
-        let fast = and(both_small(x, y), and(in31(x), in31(y)));
-        if_else(
-            fast,
-            tag_fit(p2(P::Mul, raw(var(x)), raw(var(y)))),
-            ex(P::Mul, var(x), var(y)),
-        )
+        let product = || p2(P::Mul, raw(var(x)), raw(var(y)));
+        let fast = and(
+            both_small(x, y),
+            and(in31(x), and(in31(y), fits(product()))),
+        );
+        if_else(fast, tag_fit(product()), ex(P::Mul, var(x), var(y)))
     })
 }
 
@@ -208,7 +206,7 @@ pub(crate) fn is_zero(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
 }
 
 /// Bind `q` and `r` (cells) of the truncated division of `a >= 0` by `b > 0`, by binary long
-/// division with the exact operations.
+/// division with the exact operations. No intermediate value exceeds `a` (ADR 0172).
 fn divmod_mag(
     f: &mut Fresh,
     a: &str,
@@ -217,12 +215,18 @@ fn divmod_mag(
 ) -> FrontendExpr {
     cell(f, nil(), |f, ds| {
         cell(f, var(b), |f, d| {
+            // `ds` becomes `b * 2^k`, ..., `2 * b`, `b`, all at most `a`.
+            let first = if_else(
+                ex(P::Le, var(b), var(a)),
+                set(ds, cons(var(b), nil())),
+                unit(),
+            );
             let up = while_loop(
-                ex(P::Le, get(d), var(a)),
+                ex(P::Le, get(d), ex(P::Sub, var(a), get(d))),
                 seq(
                     f,
-                    vec![set(ds, cons(get(d), get(ds)))],
-                    set(d, ex(P::Add, get(d), get(d))),
+                    vec![set(d, ex(P::Add, get(d), get(d)))],
+                    set(ds, cons(get(d), get(ds))),
                 ),
             );
             cell(f, lit(0), |f, q| {
@@ -240,7 +244,7 @@ fn divmod_mag(
                         )
                     });
                     let rest = body(f, q, r);
-                    seq(f, vec![up, down], rest)
+                    seq(f, vec![first, up, down], rest)
                 })
             })
         })
@@ -383,12 +387,34 @@ pub(crate) fn trailing_decimal_zeros(f: &mut Fresh, x: FrontendExpr) -> Frontend
     })
 }
 
-/// `kk_integer_pow`: `i` to the power `exp`; a negative exponent gives zero (one for `i == 1`).
+/// `kk_integer_pow`: `i` to the power `e`. A negative exponent gives zero unless `i` is `1` or
+/// `-1` (ADR 0172).
 pub(crate) fn pow(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
+    if matches!(&i, FrontendExpr::BigIntLit { words, .. } if words.len() > 1 || words[0] > 1) {
+        return pow_beyond_one(f, i, e);
+    }
+    bind2(f, i, e, |f, b, e| {
+        let powered = pow_beyond_one(f, var(b), var(e));
+        // The parity is that of the exponent before `untag` clamps it.
+        let odd = is_odd(f, var(e));
+        let minus_one = if_else(odd, lit(-1), lit(1));
+        let is_minus_one = cmp(f, P::Eq, var(b), lit(-1));
+        let is_one = cmp(f, P::Eq, var(b), lit(1));
+        let zero_or_one = or(is_zero(f, var(b)), is_one);
+        let nonzero = if_else(
+            zero_or_one,
+            var(b),
+            if_else(is_minus_one, minus_one, powered),
+        );
+        if_else(is_zero(f, var(e)), lit(1), nonzero)
+    })
+}
+
+/// [`pow`] for `|i| >= 2`, by repeated squaring. An exponent that `untag` clamps from above
+/// exceeds the range with any such `i`.
+fn pow_beyond_one(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendExpr {
     let en = untag(f, e);
     bind2(f, i, en, |f, b, en| {
-        let one = cmp(f, P::Eq, var(b), lit(1));
-        let negative = if_else(one, lit(1), lit(0));
         let lp = cell(f, lit(1), |f, r| {
             cell(f, var(b), |f, base| {
                 cell(f, var(en), |f, k| {
@@ -408,7 +434,33 @@ pub(crate) fn pow(f: &mut Fresh, i: FrontendExpr, e: FrontendExpr) -> FrontendEx
                 })
             })
         });
-        if_else(p2(P::Lt, var(en), int(0)), negative, lp)
+        if_else(p2(P::Lt, var(en), int(0)), lit(0), lp)
+    })
+}
+
+/// `kk_integer_mul_pow10`: `i * 10^n`. For a negative `n`, the quotient truncated toward zero,
+/// less one when `i` is negative (ADR 0172).
+pub(crate) fn mul_exp10(f: &mut Fresh, i: FrontendExpr, n: FrontendExpr) -> FrontendExpr {
+    bind2(f, i, n, |f, i, n| {
+        let power = pow(f, lit(10), var(n));
+        let scaled = mul(f, var(i), power);
+        let magnitude = abs(f, var(i));
+        let places = neg(f, var(n));
+        let divisor = pow(f, lit(10), places);
+        let quotient = bind2(f, magnitude, divisor, |f, a, b| {
+            divmod_mag(f, a, b, |_, q, _| get(q))
+        });
+        // `10^1234` is above `2^4096`, and so above `|i|`.
+        let vanishes = cmp(f, P::Le, var(n), lit(-1234));
+        let quotient = if_else(vanishes, lit(0), quotient);
+        let divided = bind(f, quotient, |f, q| {
+            let minus_q = neg(f, var(q));
+            let below = sub(f, minus_q, lit(1));
+            if_else(lt0(f, var(i)), below, var(q))
+        });
+        let unchanged = or(is_zero(f, var(n)), is_zero(f, var(i)));
+        let negative = lt0(f, var(n));
+        if_else(unchanged, var(i), if_else(negative, divided, scaled))
     })
 }
 
@@ -427,7 +479,7 @@ pub(crate) fn is_odd(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
 /// `2^62` as a `float64`.
 const TWO62: f64 = 4_611_686_018_427_387_904.0;
 
-/// `kk_integer_as_double`: the nearest `float64`.
+/// `kk_integer_as_double`: the nearest `float64`, an infinity from `2^1024` on (ADR 0172).
 pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     bind(f, x, |f, x| {
         let isn = lt0(f, var(x));
@@ -471,7 +523,20 @@ pub(crate) fn to_float(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
                 })
             })
         });
-        if_else(is_small(x), p1(P::IntToFloat, raw(var(x))), big)
+        let mut words = vec![0; 17];
+        words[16] = 1;
+        let p1024 = lit_words(false, words.clone());
+        let minus_p1024 = lit_words(true, words);
+        let huge = if_else(
+            ex(P::Ge, var(x), p1024),
+            float_lit(f64::INFINITY),
+            if_else(
+                ex(P::Le, var(x), minus_p1024),
+                float_lit(f64::NEG_INFINITY),
+                big,
+            ),
+        );
+        if_else(is_small(x), p1(P::IntToFloat, raw(var(x))), huge)
     })
 }
 
@@ -515,4 +580,61 @@ pub(crate) fn from_float(f: &mut Fresh, d: FrontendExpr) -> FrontendExpr {
         });
         if_else(finite, conv, lit(0))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
+    use mimoid_lang_common::ir::{
+        CtorRegistry, let_in, make_mimoid_entry, make_module, rt_putstr, simple_fn,
+    };
+
+    #[test]
+    fn adr0172_i4_values_are_immediate_exactly_when_they_fit() {
+        let mut fresh = Fresh::with_prefix("t");
+        let f = &mut fresh;
+        let min31 = || lit(-(1 << 31));
+        let p62 = || lit(1 << 62);
+        let max = || lit_words(false, vec![u64::MAX; 64]);
+        let min = || lit_words(true, vec![u64::MAX; 64]);
+        // Each value with whether it is an immediate.
+        let rows = vec![
+            (mul(f, min31(), min31()), false),
+            (mul(f, min31(), lit((1 << 31) - 1)), true),
+            (mul(f, min31(), lit(1 << 31)), true),
+            (mul(f, lit(-(1 << 31) - 1), min31()), false),
+            (divmod(f, p62(), lit(1), Want::Div), false),
+            (divmod(f, p62(), lit(2), Want::Div), true),
+            (divmod(f, lit(-(1 << 62)), lit(-1), Want::Div), false),
+            (divmod(f, max(), max(), Want::Div), true),
+            (divmod(f, max(), lit(3), Want::Mod), true),
+            (divmod(f, min(), lit(2), Want::Div), false),
+            (abs(f, lit(-(1 << 62))), false),
+            (neg(f, p62()), true),
+            (add(f, lit((1 << 62) - 1), lit(1)), false),
+            (sub(f, p62(), lit(1)), true),
+            (pow(f, lit(2), lit(61)), true),
+            (pow(f, lit(2), lit(62)), false),
+            (pow(f, lit(-2), lit(62)), false),
+            (pow(f, lit(-1), lit((1 << 64) + 1)), true),
+        ];
+        let expected: String = rows
+            .iter()
+            .map(|(_, small)| if *small { "1" } else { "0" })
+            .collect();
+        let body = rows.into_iter().rev().fold(unit(), |rest, (value, _)| {
+            let digit = bind(f, value, |_, x| {
+                if_else(is_small(x), str_lit("1"), str_lit("0"))
+            });
+            let_in(f.fresh("_print"), rt_putstr(digit), rest)
+        });
+        let main = simple_fn("test_main", true, Vec::new(), body);
+        let module = make_module(
+            "koka",
+            CtorRegistry::new(),
+            vec![make_mimoid_entry("test_main"), main],
+        );
+        assert_e2e_wasm_and_native(&[module], &expected);
+    }
 }

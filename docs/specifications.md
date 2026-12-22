@@ -375,8 +375,12 @@ Koka のフロントエンドは、標準のライブラリを、実行ファイ
 `std/core/exn` の `throw-exn` は mimoid の例外を投げ、`final ctl throw-exn` の節はそれを捕まえる。
 `int` は常に mimoid の正確な整数（`ExactInt`）であり、上限は `2^4096` である（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 `int` の演算は、二つの値がともに即値なら 64 ビットの演算で、そうでなければ正確な整数の演算で計算する。
+加減乗除、剰余、`abs`、`is-odd`、`show`、`count-digits`、`is-exp10` は、引数と正しい結果の絶対値が `2^4096` 未満なら、途中の計算で上限を超えて止まることはない（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
 `int` を `int64`、`int32`、`ssize_t`、`char` などに変える `extern` は、値を 64 ビットの範囲に丸めてから渡し、それらから `int` を返す `extern` の結果は正確な整数にする。
 `int` の `/` と `%` は、`std/core/int` の `(/)` と `(%)` と同じユークリッドの除算であり、0 での除算は商が 0、余りが割られる数になる。
+`pow(i, e)` は、`e` が 0 なら 1、`i` が 0 か 1 なら `i`、`i` が -1 なら `e` の偶奇で 1 か -1 を返し、ほかの `i` では、負の `e` に 0 を返す（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
+`mul-exp10(i, n)` は `i * 10^n` を返す。`n` が負なら、`|i|` を `10^(-n)` で割った商を `q` として、`i` が正なら `q`、負なら（割り切れるときも）`-q - 1` を返す。`i` か `n` が 0 なら `i` を返す（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
+`int` から `float64` への変換は止まらず、絶対値が `2^1024` 以上なら、符号に合う無限大を返す（[ADR 0172](adr/0172-fix-koka-exact-integer-edges.md)）。
 `int64` の演算は 64 ビットで、`int32` の演算は 32 ビットで折り返す。
 `float64` の `show-fixedx` と `show-expx` は、koka-lang/koka `6ae3355` の `kk_double_show_fixed` と `kk_double_show_exp` と同じ文字列を返す（[ADR 0065](adr/0065-koka-int-finally-and-float-show-match-koka.md)）。
 精度が負のときは、読み戻すと元の値になる最短の指数表記の桁を使い、値の 2 進の正確な値を正確な整数で偶数への丸めをする。
