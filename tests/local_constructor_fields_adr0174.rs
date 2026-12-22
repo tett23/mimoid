@@ -1337,3 +1337,31 @@ int main(void) {
         );
     }
 }
+
+/// A function with many counted integers must not make V8 take gigabytes: a branch for each
+/// `Drop` costs memory for every local of the function.
+#[test]
+fn adr0174_large_wasm_function_compiles_in_little_memory() {
+    const STEPS: u64 = 1500;
+    let name = |i: u64| format!("b{i}");
+    let sum = (1..=STEPS)
+        .rev()
+        .fold(exact_to_small(var(&name(STEPS))), |body, i| {
+            let_(&name(i), add(var(&name(i - 1)), exact(&[i])), body)
+        });
+    let module = module(vec![func(
+        "sum",
+        true,
+        &[("n", Scalar)],
+        Scalar,
+        let_("b0", exact_from_small(var("n")), sum),
+    )]);
+    let body = "const v = ex.sum(5n);\n\
+                console.log(`${v} ${process.resourceUsage().maxRSS >> 10}`);\n";
+    let out = run_with_js(&module, true, body, "adr0174_large");
+    let (value, mib) = out.trim().split_once(' ').expect("two numbers");
+    assert_eq!(value, (5 + STEPS * (STEPS + 1) / 2).to_string());
+    let mib: u64 = mib.parse().expect("MiB");
+    println!("node used {mib} MiB");
+    assert!(mib < 200, "node used {mib} MiB");
+}

@@ -77,6 +77,34 @@ struct EmitCtx<'a> {
     tmp_i64_base: u32,
     tmp_v128_base: u32,
     heap_init: i32,
+    /// Whether `Dup` and `Drop` of a `SmallInt` test for an immediate before the call.
+    inline_small_int_test: bool,
+}
+
+/// The most locals times inline tests of `SmallInt` `Dup` and `Drop` in one function. Both
+/// compilers of V8 keep a state of every local for every branch (about 27 bytes per local and
+/// branch), so a large function would take gigabytes. Above the limit, only the runtime tests
+/// the value.
+const MAX_LOCALS_TIMES_SMALL_INT_TESTS: usize = 1 << 20;
+
+fn small_int_rc_count(func: &SsaFunc) -> usize {
+    func.blocks
+        .iter()
+        .flat_map(|bb| &bb.insts)
+        .filter(|inst| {
+            matches!(inst, SsaInst::Dup { src } | SsaInst::Drop { src }
+                if func.vreg_types.get(*src) == Some(&ValType::SmallInt))
+        })
+        .count()
+}
+
+/// Whether `Dup` and `Drop` of a value of the type call the runtime without a test.
+fn calls_rc_directly(ctx: &EmitCtx<'_>, ty: Option<ValType>) -> bool {
+    match ty {
+        Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque) => true,
+        Some(ValType::SmallInt) => !ctx.inline_small_int_test,
+        _ => false,
+    }
 }
 
 impl<'a> EmitCtx<'a> {
@@ -189,6 +217,8 @@ pub(super) fn build_ssa_func_body(
         tmp_i64_base,
         tmp_v128_base,
         heap_init: env.heap_init,
+        inline_small_int_test: small_int_rc_count(func).saturating_mul(next_local as usize)
+            <= MAX_LOCALS_TIMES_SMALL_INT_TESTS,
     };
 
     let mut b = Vec::new();
@@ -1313,11 +1343,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             let src_ty = ctx.vreg_types.get(*src).copied();
             if src_ty.is_none_or(ValType::may_be_heap_ptr) {
                 let s = ctx.local_of(*src);
-                let known_heap_ptr = matches!(
-                    src_ty,
-                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
-                );
-                if known_heap_ptr {
+                if calls_rc_directly(ctx, src_ty) {
                     b.push(0x20);
                     write_u32_leb(b, s);
                     b.push(0x10);
@@ -1343,11 +1369,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             let src_ty = ctx.vreg_types.get(*src).copied();
             if src_ty.is_none_or(ValType::may_be_heap_ptr) {
                 let s = ctx.local_of(*src);
-                let known_heap_ptr = matches!(
-                    src_ty,
-                    Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
-                );
-                if known_heap_ptr {
+                if calls_rc_directly(ctx, src_ty) {
                     b.push(0x20);
                     write_u32_leb(b, s);
                     b.push(0x10);
