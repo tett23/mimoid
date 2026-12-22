@@ -131,6 +131,24 @@ fn adr0189_i1_flag_api_and_pragma_agree() {
     }
 }
 
+/// The instance of `IsString` for `String` is visible whatever the module imports, as in GHC.
+#[test]
+fn adr0189_i1_string_literals_need_no_import() {
+    let lib = "module Greeting where\n\ngreeting :: String\ngreeting = \"hello\"\n";
+    let main = "module Main where\nimport Greeting\nmain :: IO ()\nmain = putStrLn greeting\n";
+    let sources = [
+        SourceText::utf8("Main.hs", main),
+        SourceText::utf8("Greeting.hs", lib),
+    ];
+    let given = options(vec![scope(None, &["OverloadedStrings"])], &[]);
+    let core = compile_program_with_options(&sources, &given)
+        .expect("a String literal should compile")
+        .core;
+    let (wasm, native) = run_wasm_and_native(&[core], false);
+    assert_eq!(wasm, b"hello\n");
+    assert_eq!(native, b"hello\n");
+}
+
 #[test]
 fn adr0189_i2_longest_path_wins() {
     let on = |path: &str, scopes: &[HaskellExtensionScope]| {

@@ -901,7 +901,7 @@ fn analyze_loaded(
         ext,
         external_modules,
     } = lp;
-    let order = topo_order(&loaded, &external_modules)?;
+    let order = topo_order(&loaded, &ext, &external_modules)?;
     let mut prog = Program {
         fixities: standard_fixities(),
         ..Program::default()
@@ -948,8 +948,19 @@ fn analyze_loaded(
     Ok((prog, mods))
 }
 
+/// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
+/// instances of `IsString`, which are visible whatever the module imports.
+fn dependencies(l: &Loaded, ext: &BTreeMap<String, bool>) -> Vec<String> {
+    let mut out = imports_of(&l.root);
+    if !l.is_lib && ext.get(&l.name) == Some(&true) {
+        out.push("Data.String".to_owned());
+    }
+    out
+}
+
 fn topo_order(
     loaded: &[Loaded],
+    ext: &BTreeMap<String, bool>,
     external_modules: &BTreeSet<String>,
 ) -> Result<Vec<usize>, String> {
     let index: BTreeMap<&str, usize> = loaded
@@ -957,12 +968,16 @@ fn topo_order(
         .enumerate()
         .map(|(i, l)| (l.name.as_str(), i))
         .collect();
+    let modules: Vec<(&str, Vec<String>)> = loaded
+        .iter()
+        .map(|l| (l.name.as_str(), dependencies(l, ext)))
+        .collect();
     let mut done = BTreeSet::new();
     let mut visiting = BTreeSet::new();
     let mut out = Vec::new();
     fn visit(
         i: usize,
-        loaded: &[Loaded],
+        modules: &[(&str, Vec<String>)],
         index: &BTreeMap<&str, usize>,
         external_modules: &BTreeSet<String>,
         done: &mut BTreeSet<usize>,
@@ -973,12 +988,12 @@ fn topo_order(
             return Ok(());
         }
         if !visiting.insert(i) {
-            return Err(format!("import cycle through module '{}'", loaded[i].name));
+            return Err(format!("import cycle through module '{}'", modules[i].0));
         }
-        for m in imports_of(&loaded[i].root) {
+        for m in &modules[i].1 {
             if let Some(&j) = index.get(m.as_str()) {
-                visit(j, loaded, index, external_modules, done, visiting, out)?;
-            } else if !external_modules.contains(&m) {
+                visit(j, modules, index, external_modules, done, visiting, out)?;
+            } else if !external_modules.contains(m) {
                 return Err(format!("unknown module '{m}'"));
             }
         }
@@ -990,7 +1005,7 @@ fn topo_order(
     for i in 0..loaded.len() {
         visit(
             i,
-            loaded,
+            &modules,
             &index,
             external_modules,
             &mut done,
