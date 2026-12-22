@@ -20,6 +20,7 @@ pub use ir::{
     PrimOp, Purity, RuntimeOrigin, fmt_core_expr,
 };
 pub use prune::{collect_reachable_ctors, is_internal_ctor_name};
+pub(crate) use purity::infer_expr_purity_with_syms;
 pub use purity::{classify_handler_body, infer_expr_purity};
 pub(crate) use simplify::map_expr_children;
 pub use simplify::rewrite_bottom_up;

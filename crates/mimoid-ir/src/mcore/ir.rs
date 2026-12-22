@@ -131,6 +131,27 @@ pub enum PrimOp {
     ExactIsSmall,
     ExactSmallVal,
     ExactFromSmall,
+    /// The operations below are only for the exact-integer library (root ADR 0185). They have no
+    /// binary tag, and a frontend may not use them. The high word of the unsigned 128-bit product.
+    UMulHi,
+    /// The number of words of a box; 0 for null.
+    ExactLen,
+    /// `1` for a negative box.
+    ExactNeg,
+    /// A word of a box. The index is not checked.
+    ExactWord,
+    /// A new box of the given number of words, which are not set; null without the memory.
+    ExactNew,
+    /// Sets a word of a box that nothing else refers to. The index is not checked.
+    ExactSetWord,
+    /// Makes an exact integer of the first words of a box and a sign.
+    ExactFinish,
+    /// Makes a string of the first bytes of a box.
+    ExactToStr,
+    /// Whether a box is null.
+    ExactIsNull,
+    /// Whether the error value is set. The operand only gives the place in the order.
+    ExactFailed,
 }
 
 impl PrimOp {
@@ -178,6 +199,30 @@ impl PrimOp {
                 | Self::BytesGetU32
                 | Self::ExactIsSmall
                 | Self::ExactSmallVal
+                | Self::UMulHi
+                | Self::ExactLen
+                | Self::ExactNeg
+                | Self::ExactWord
+                | Self::ExactIsNull
+                | Self::ExactFailed
+        )
+    }
+
+    /// Whether only the exact-integer library may use the operation (root ADR 0185).
+    #[must_use]
+    pub const fn is_exact_library_only(self) -> bool {
+        matches!(
+            self,
+            Self::UMulHi
+                | Self::ExactLen
+                | Self::ExactNeg
+                | Self::ExactWord
+                | Self::ExactNew
+                | Self::ExactSetWord
+                | Self::ExactFinish
+                | Self::ExactToStr
+                | Self::ExactIsNull
+                | Self::ExactFailed
         )
     }
 }

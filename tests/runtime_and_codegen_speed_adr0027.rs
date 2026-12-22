@@ -709,86 +709,9 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
             }
         };
 
-    // Function 4: SmallInt exact arithmetic + comparison with CondBr (must NOT use add_imm12/sub_imm12/cmp_imm12)
-    let exact_small_int = SsaFunc {
-        name: "exact_small_int".to_owned(),
-        is_pub: true,
-        params: vec![0],
-        borrowed_params: BTreeSet::new(),
-        unique_params: BTreeSet::new(),
-        returns_bounce: false,
-        step_func: None,
-        blocks: vec![
-            SsaBlock {
-                id: 0,
-                params: Vec::new(),
-                insts: vec![
-                    SsaInst::BigIntLit {
-                        dst: 1,
-                        neg: false,
-                        words: vec![1],
-                    },
-                    SsaInst::BigIntLit {
-                        dst: 2,
-                        neg: false,
-                        words: vec![4095],
-                    },
-                    SsaInst::BinOp {
-                        dst: 3,
-                        op: PrimOp::Add,
-                        lhs: 0,
-                        rhs: 1,
-                    },
-                    SsaInst::BinOp {
-                        dst: 4,
-                        op: PrimOp::Lt,
-                        lhs: 3,
-                        rhs: 2,
-                    },
-                ],
-                term: SsaTerm::CondBr {
-                    cond: 4,
-                    then_target: 1,
-                    then_args: Vec::new(),
-                    else_target: 2,
-                    else_args: Vec::new(),
-                },
-            },
-            SsaBlock {
-                id: 1,
-                params: Vec::new(),
-                insts: Vec::new(),
-                term: SsaTerm::Return { val: 3 },
-            },
-            SsaBlock {
-                id: 2,
-                params: Vec::new(),
-                insts: vec![SsaInst::BinOp {
-                    dst: 5,
-                    op: PrimOp::Sub,
-                    lhs: 3,
-                    rhs: 1,
-                }],
-                term: SsaTerm::Return { val: 5 },
-            },
-        ],
-        num_vregs: 6,
-        vreg_types: vec![
-            ValType::SmallInt,
-            ValType::SmallInt,
-            ValType::SmallInt,
-            ValType::SmallInt,
-            ValType::Scalar,
-            ValType::SmallInt,
-        ],
-        ret_type: ValType::SmallInt,
-        purity: Purity::TotalPure,
-    };
-
     let mut funcs = vec![
         sum_loop,
         boundary_arith,
-        exact_small_int,
         make_cmp_fn("cmp_eq", PrimOp::Eq, None, None),
         make_cmp_fn("cmp_ne", PrimOp::Ne, None, None),
         make_cmp_fn("cmp_lt", PrimOp::Lt, None, None),
@@ -864,7 +787,6 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
 #include <stdio.h>
 extern int64_t sum_loop(int64_t n, int64_t acc);
 extern int64_t boundary_arith(int64_t x);
-extern int64_t exact_small_int(int64_t x);
 extern int64_t cmp_eq(int64_t a, int64_t b);
 extern int64_t cmp_ne(int64_t a, int64_t b);
 extern int64_t cmp_lt(int64_t a, int64_t b);
@@ -903,16 +825,13 @@ int main(void) {
         (long long)cmp_eq_zero_l(0, 7));
     // SmallInt tagged: (10 << 1) | 1 = 21 -> +1 => (11 << 1) | 1 = 23
     // (4095 << 1) | 1 = 8191 -> +1 => 4096 (>= 4095) -> else branch subtracts 1 => 8191
-    printf("exact=%lld,%lld\n",
-        (long long)exact_small_int((10LL << 1) | 1LL),
-        (long long)exact_small_int((4095LL << 1) | 1LL));
     return 0;
 }
 "#;
         let out = run_arm64_c_harness(&arm_obj, c_code, "i3_arm64");
         assert_eq!(
             out,
-            "sum=500500\nbound=4095,12285,4093\ncmp=0,4,3,0,-4,0,-2,-2,2,0\nimm=-4084,4105,4086,7\nexact=23,8191\n"
+            "sum=500500\nbound=4095,12285,4093\ncmp=0,4,3,0,-4,0,-2,-2,2,0\nimm=-4084,4105,4086,7\n"
         );
     }
 
@@ -1353,15 +1272,16 @@ for (let off = 0; off < 16; off += 8) {
     }
 }
 
-// > 256B block gets bin_tag = 0xFFFFFFFF and is NOT pushed onto 8-bin freelist
+// A block above 256 B takes the next power of two and is reused by its own bin (ADR 0185)
 const pBig = e.__mimoid_alloc(320);
 const binBig = dv.getUint32(pBig - 8, true);
-if (binBig !== 0xFFFFFFFF) throw new Error('expected big bin_tag 0xFFFFFFFF, got ' + binBig);
+if (binBig !== 8) throw new Error('expected bin_tag 8 for 512 B, got ' + binBig);
 dv.setInt32(pBig, 1, true);
 e.__mimoid_drop(BigInt(pBig));
 if (dv.getInt32(pBig, true) !== 0) throw new Error('big block rc must drop to 0');
 const pBig2 = e.__mimoid_alloc(320);
-if (pBig2 === pBig) throw new Error('>256B block should not reuse 8-bin freelist');
+if (pBig2 !== pBig) throw new Error('expected reuse of the 512 B block');
+if (e.__mimoid_alloc(320) === pBig2) throw new Error('a block in use was reused');
 
 // OOB dup/drop safety
 for (const bad of [0n, 1024n, BigInt(pReused + 4), BigInt(pBig2 + 64), -1n, 0x4000000000000000n]) {

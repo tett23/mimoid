@@ -260,6 +260,7 @@ fn compile(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
             worklist_dce: unmetered,
             simd_width: None,
             count_cycles: opts.reclaims_cycles(),
+            continues_after_failure: false,
         },
     )
     .expect("lower to SSA");

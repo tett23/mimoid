@@ -3,6 +3,7 @@ mod boxing;
 mod cfg;
 mod dce;
 mod escape;
+mod exact;
 mod hlir;
 mod llir;
 mod locals;
@@ -167,6 +168,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
         worklist_dce,
         simd_width,
         count_cycles: false,
+        continues_after_failure: false,
     };
     lower_to_ssa_with_options(core, optimize, stats, timings, options)
 }
@@ -179,6 +181,10 @@ pub struct LowerToSsaOptions {
     /// Counts the cells of recursive bindings, for outputs whose runtime reclaims cycles
     /// (ADR 0209, `CompileOptions::reclaims_cycles`). They are immortal otherwise.
     pub count_cycles: bool,
+    /// Whether the output goes on after a runtime failure
+    /// ([`crate::CompileOptions::continues_after_failure`]). The exact-integer library then
+    /// looks for a failure after every step (root ADR 0185).
+    pub continues_after_failure: bool,
 }
 
 pub fn lower_to_ssa_with_options(
@@ -192,6 +198,7 @@ pub fn lower_to_ssa_with_options(
         worklist_dce,
         simd_width,
         count_cycles,
+        continues_after_failure,
     } = options;
     let owned_core;
     let core = if crate::mcore::has_cyclic_closure_letrec(core) {
@@ -367,16 +374,22 @@ pub fn lower_to_ssa_with_options(
     let type_analysis = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
         || {
-            let analysis = infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats);
+            let mut analysis =
+                infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats);
+            exact::expand_exact_ops(&mut program, continues_after_failure, stats)?;
+            // The library makes no constructors.
+            analysis
+                .ctor_layouts
+                .resize_with(program.funcs.len(), Default::default);
             insert_uniform_boxing_with_layouts(
                 &mut program,
                 &alloc_ctor_fields,
                 &analysis.ctor_layouts,
                 stats,
             );
-            analysis
+            Ok::<_, LowerError>(analysis)
         },
-    );
+    )?;
     debug_assert_eq!(type_analysis.closed_ctor_analysis_runs, 1);
     let ownership = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),

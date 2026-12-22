@@ -359,6 +359,17 @@ impl CompileOptions {
             | TargetTriple::X86_64PcWindowsMsvc => 0,
         }
     }
+
+    /// Whether the output goes on after a runtime failure, with 0 as the result of the function
+    /// that failed: a metered native library with [`TrapMode::StructuredError`]. Every other
+    /// output stops (root ADR 0170).
+    #[must_use]
+    pub fn continues_after_failure(&self) -> bool {
+        self.target.is_native()
+            && !matches!(self.emit, EmitKind::Auto | EmitKind::Exe)
+            && self.limits.metering != MeteringMode::Disabled
+            && self.limits.trap_mode == TrapMode::StructuredError
+    }
 }
 
 /// Native machine code instruction metrics.

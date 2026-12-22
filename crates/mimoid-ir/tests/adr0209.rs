@@ -35,6 +35,7 @@ fn ssa(module: &FrontendCoreModule, optimize: bool, count_cycles: bool) -> SsaPr
         worklist_dce: true,
         simd_width: None,
         count_cycles,
+        continues_after_failure: false,
     };
     lower_to_ssa_with_options(&core, optimize, &mut stats, None, options).expect("lower to SSA")
 }

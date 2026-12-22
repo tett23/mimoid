@@ -2,6 +2,7 @@
 
 pub mod builtins;
 pub mod cycle_rt;
+pub mod exact;
 pub mod expr;
 pub mod frontend_ir;
 pub mod mcore;

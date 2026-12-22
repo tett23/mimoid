@@ -10,7 +10,7 @@ use entry::{EntryTarget, UncaughtReport, build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
 use runtime_drop::{build_rt_drop, build_rt_dup};
 use runtime_emit::{
-    build_bounce_adapter, build_closure_adapter, build_rt_alloc, build_rt_append, build_rt_apply1,
+    build_bounce_adapter, build_closure_adapter, build_rt_append, build_rt_apply1,
     build_rt_apply1_step, build_rt_array_get, build_rt_array_new, build_rt_array_set,
     build_rt_bytes_copy, build_rt_bytes_fill, build_rt_bytes_new, build_rt_bytes_set,
     build_rt_bytes_set_u32, build_rt_char_to_str, build_rt_drop_reuse, build_rt_force,
@@ -20,13 +20,13 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, LibExitGlobals, SCRATCH_HOST_COST_ADDR,
-    SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport, WasmRuntimeFailExe,
-    append_before_end, build_lib_exit_wrapper, build_rt_alloc_checked, build_rt_alloc_impl,
-    build_rt_alloc_mt, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
-    build_rt_cyclic_report, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
-    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
-    build_rt_global_get_i32, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
+    DEFAULT_CYCLIC_MESSAGE, FREELIST_BINS, FREELIST_TABLE_BYTES, GL_ERROR, HostImportSpec,
+    LibExitGlobals, OnAllocFailure, SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, WasmCafCell,
+    WasmCyclicExe, WasmCyclicReport, WasmRuntimeFailExe, append_before_end, build_lib_exit_wrapper,
+    build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque, build_rt_consume_fuel,
+    build_rt_cyclic_report, build_rt_enter_call, build_rt_exact_finish, build_rt_exact_new,
+    build_rt_exact_to_str, build_rt_exact_umulh, build_rt_exit_call, build_rt_global_get_i32,
+    build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
     build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
     build_rt_runtime_fail, build_rt_set_limits, cyclic_reset_instrs, emit_caf_cell_init_mt,
     emit_wasm_spin_lock, emit_wasm_spin_unlock, exc_reset_instrs, push_atomic_load_i32,
@@ -114,6 +114,17 @@ pub(super) struct ThunkContGlobals {
     pub(super) cont_free: u32,   // mut i32 (freelist head of emptied ForceContChunks)
 }
 
+/// Helpers of the exact-integer library (root ADR 0185).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct ExactRt {
+    /// The allocator that returns 0 without the memory.
+    alloc: u32,
+    pub(super) new: u32,
+    pub(super) finish: u32,
+    pub(super) to_str: u32,
+    pub(super) umulh: u32,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ExtraRtFns {
     reset_heap: Option<u32>,
@@ -130,13 +141,8 @@ pub(super) struct ExtraRtFns {
     pub(super) char_to_str: Option<u32>,
     pub(super) int_to_str: Option<u32>,
     pub(super) str_slice: Option<u32>,
-    pub(super) exact_unpack: Option<u32>,
-    pub(super) exact_pack: Option<u32>,
-    exact_cmp_mag: Option<u32>,
     pub(super) runtime_fail: Option<u32>,
-    pub(super) exact_cmp: Option<u32>,
-    pub(super) exact_neg: Option<u32>,
-    pub(super) exact_arith: Option<u32>,
+    pub(super) exact: Option<ExactRt>,
     pub(super) ref_new: Option<u32>,
     pub(super) ref_get: Option<u32>,
     pub(super) ref_set: Option<u32>,
@@ -376,8 +382,7 @@ fn emit_wasm_with_flavor(
             })
     });
     let needs_heap_check = metering_active || opts.limits.heap_limit_bytes.is_some();
-    let needs_scratch =
-        needs_exact_helpers || (metering_active && host_imports.iter().any(|h| h.metered));
+    let needs_scratch = metering_active && host_imports.iter().any(|h| h.metered);
     let has_thunks = program.funcs.iter().any(|f| {
         f.blocks.iter().any(|b| {
             b.insts.iter().any(|i| {
@@ -468,17 +473,15 @@ fn emit_wasm_with_flavor(
     };
 
     // Error globals for cyclic thunks and library readers without metering (ADR 0161).
-    // `SsaTerm::RuntimeFail` and the overflow of exact arithmetic also record their error value
-    // in `$error` (root ADR 0163, 0170).
+    // `SsaTerm::RuntimeFail` also records its error value in `$error` (root ADR 0163).
     let runtime_failures: Vec<RuntimeFailure> = RuntimeFailure::ALL
         .into_iter()
         .filter(|&kind| {
-            (kind == RuntimeFailure::NumericOverflow && needs_exact_helpers)
-                || program.funcs.iter().any(|f| {
-                    f.blocks
-                        .iter()
-                        .any(|b| matches!(b.term, SsaTerm::RuntimeFail { code } if code == kind))
-                })
+            program.funcs.iter().any(|f| {
+                f.blocks
+                    .iter()
+                    .any(|b| matches!(b.term, SsaTerm::RuntimeFail { code } if code == kind))
+            })
         })
         .collect();
     let has_runtime_fail = !runtime_failures.is_empty();
@@ -556,12 +559,13 @@ fn emit_wasm_with_flavor(
         extra_rt.bytes_fill = Some(alloc_extra());
     }
     if needs_exact_helpers {
-        extra_rt.exact_unpack = Some(alloc_extra());
-        extra_rt.exact_pack = Some(alloc_extra());
-        extra_rt.exact_cmp_mag = Some(alloc_extra());
-        extra_rt.exact_cmp = Some(alloc_extra());
-        extra_rt.exact_neg = Some(alloc_extra());
-        extra_rt.exact_arith = Some(alloc_extra());
+        extra_rt.exact = Some(ExactRt {
+            alloc: alloc_extra(),
+            new: alloc_extra(),
+            finish: alloc_extra(),
+            to_str: alloc_extra(),
+            umulh: alloc_extra(),
+        });
     }
     if has_runtime_fail {
         extra_rt.runtime_fail = Some(alloc_extra());
@@ -916,9 +920,9 @@ fn emit_wasm_with_flavor(
         .collect();
     let freelist_base = DATA_BASE + static_data.len() as i32;
     if !is_mt {
-        static_data.extend_from_slice(&[0u8; 32]);
+        static_data.extend_from_slice(&[0u8; FREELIST_TABLE_BYTES as usize]);
     }
-    let mt_meta_base = freelist_base + 32;
+    let mt_meta_base = freelist_base + FREELIST_TABLE_BYTES;
     let mt_caf_base = mt_meta_base + 16;
     if is_mt {
         for (i, (_, cell)) in caf_cells.iter_mut().enumerate() {
@@ -980,29 +984,9 @@ fn emit_wasm_with_flavor(
         vec![VALTYPE_I32, VALTYPE_I64],
         vec![VALTYPE_I64],
     );
-    let ty_i64_i32_to_i32 = intern_type(
-        &mut types,
-        vec![VALTYPE_I64, VALTYPE_I32],
-        vec![VALTYPE_I32],
-    );
-    let ty_i32_i32_i32_to_i64 = intern_type(
-        &mut types,
-        vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
-        vec![VALTYPE_I64],
-    );
-    let ty_i32_x4_to_i32 = intern_type(
-        &mut types,
-        vec![VALTYPE_I32, VALTYPE_I32, VALTYPE_I32, VALTYPE_I32],
-        vec![VALTYPE_I32],
-    );
     let ty_i64_i64_i64_to_i64 = intern_type(
         &mut types,
         vec![VALTYPE_I64, VALTYPE_I64, VALTYPE_I64],
-        vec![VALTYPE_I64],
-    );
-    let ty_i64_i64_i32_to_i64 = intern_type(
-        &mut types,
-        vec![VALTYPE_I64, VALTYPE_I64, VALTYPE_I32],
         vec![VALTYPE_I64],
     );
     let ty_fd_write = intern_type(
@@ -1081,13 +1065,12 @@ fn emit_wasm_with_flavor(
         let ty_i64_x4_to_i64 = intern_type(&mut types, vec![VALTYPE_I64; 4], vec![VALTYPE_I64]);
         func_type_indices.push(ty_i64_x4_to_i64); // bytes_fill
     }
-    if extra_rt.exact_arith.is_some() {
-        func_type_indices.push(ty_i64_i32_to_i32); // exact_unpack
-        func_type_indices.push(ty_i32_i32_i32_to_i64); // exact_pack
-        func_type_indices.push(ty_i32_x4_to_i32); // exact_cmp_mag
-        func_type_indices.push(ty_i64_i64_to_i64); // exact_cmp
-        func_type_indices.push(ty_i64_to_i64); // exact_neg
-        func_type_indices.push(ty_i64_i64_i32_to_i64); // exact_arith
+    if extra_rt.exact.is_some() {
+        func_type_indices.push(ty_i32_to_i32); // exact.alloc
+        func_type_indices.push(ty_i64_to_i64); // exact.new
+        func_type_indices.push(ty_i64_i64_i64_to_i64); // exact.finish
+        func_type_indices.push(ty_i64_i64_to_i64); // exact.to_str
+        func_type_indices.push(ty_i64_i64_to_i64); // exact.umulh
     }
     if extra_rt.runtime_fail.is_some() {
         func_type_indices.push(ty_i32_to_void); // runtime_fail (root ADR 0170)
@@ -1508,7 +1491,7 @@ fn emit_wasm_with_flavor(
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport
     );
     let mt_meta_opt = if is_mt { Some(mt_meta_base) } else { None };
-    let mut helpers: Vec<Vec<u8>> = vec![
+    let alloc_body = |on_failure: OnAllocFailure| {
         if is_mt {
             build_rt_alloc_mt(
                 metering_active,
@@ -1516,12 +1499,19 @@ fn emit_wasm_with_flavor(
                 mt_meta_base,
                 heap_init,
                 gl_heap_in_use.is_some(),
+                on_failure,
             )
-        } else if needs_heap_check {
-            build_rt_alloc_checked(metering_active, freelist_base, gl_heap_in_use)
         } else {
-            build_rt_alloc(freelist_base, gl_heap_in_use)
-        },
+            build_rt_alloc_impl(
+                needs_heap_check && metering_active,
+                freelist_base,
+                gl_heap_in_use,
+                on_failure,
+            )
+        }
+    };
+    let mut helpers: Vec<Vec<u8>> = vec![
+        alloc_body(OnAllocFailure::Trap),
         build_rt_drop_reuse(mt_meta_opt),
         build_rt_append(rt),
         build_rt_str_eq(),
@@ -1640,18 +1630,12 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_bytes_set_u32());
         helpers.push(build_rt_bytes_fill());
     }
-    if let (Some(unpack_fn), Some(pack_fn), Some(cmp_mag_fn), Some(fail_fn)) = (
-        extra_rt.exact_unpack,
-        extra_rt.exact_pack,
-        extra_rt.exact_cmp_mag,
-        extra_rt.runtime_fail,
-    ) {
-        helpers.push(build_rt_exact_unpack());
-        helpers.push(build_rt_exact_pack(rt.alloc, fail_fn));
-        helpers.push(build_rt_cmp_mag());
-        helpers.push(build_rt_exact_cmp(unpack_fn, cmp_mag_fn));
-        helpers.push(build_rt_exact_neg(unpack_fn, pack_fn));
-        helpers.push(build_rt_exact_arith(unpack_fn, pack_fn, cmp_mag_fn));
+    if let Some(exact) = extra_rt.exact {
+        helpers.push(alloc_body(OnAllocFailure::ReturnNull));
+        helpers.push(build_rt_exact_new(exact.alloc));
+        helpers.push(build_rt_exact_finish());
+        helpers.push(build_rt_exact_to_str());
+        helpers.push(build_rt_exact_umulh());
     }
     if extra_rt.runtime_fail.is_some() {
         helpers.push(build_rt_runtime_fail(gl_error, runtime_fail_exe.as_ref()));

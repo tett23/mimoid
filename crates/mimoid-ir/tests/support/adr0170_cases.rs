@@ -8,7 +8,7 @@ use mimoid_ir::frontend_ir::{
 };
 use mimoid_ir::mcore::{CycleMode, OptimizationStats, PrimOp, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
-    SsaProgram, analyze_local_allocs, lower_to_ssa_profiled_with_worklist_and_simd,
+    LowerToSsaOptions, SsaProgram, analyze_local_allocs, lower_to_ssa_with_options,
     lower_trampolines,
 };
 use mimoid_ir::{CompileOptions, MeteringMode, ResourceLimits, TrapMode};
@@ -109,7 +109,7 @@ pub fn pow2(neg: bool, bits: usize) -> E {
     E::BigIntLit { neg, words }
 }
 
-/// `2^4096 - 1`, or its negation: the largest exact integer.
+/// `2^4096 - 1`, or its negation: the largest exact integer before root ADR 0185.
 pub fn max_exact(neg: bool) -> E {
     E::BigIntLit {
         neg,
@@ -137,6 +137,17 @@ pub fn entry(body: E) -> FrontendFunc {
     func("main", &[], ValType::Scalar, body)
 }
 
+const EXACT_BUILTINS: [(&str, usize); 8] = [
+    ("__exact_quot", 2),
+    ("__exact_rem", 2),
+    ("__exact_shl", 2),
+    ("__exact_shr", 2),
+    ("__exact_pow", 2),
+    ("__exact_bit_length", 1),
+    ("__exact_to_decimal", 1),
+    ("__exact_from_decimal", 1),
+];
+
 pub fn module(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
     FrontendCoreModule {
         schema_version: MCORE_IR_SCHEMA_VERSION_V2,
@@ -150,9 +161,11 @@ pub fn module(funcs: Vec<FrontendFunc>) -> FrontendCoreModule {
         }],
         builtins: FAILURES
             .iter()
-            .map(|f| FrontendBuiltin {
-                name: f.0.to_owned(),
-                arity: 0,
+            .map(|f| (f.0, 0))
+            .chain(EXACT_BUILTINS)
+            .map(|(name, arity)| FrontendBuiltin {
+                name: name.to_owned(),
+                arity,
                 kind: BuiltinKind::Stub,
             })
             .collect(),
@@ -206,17 +219,43 @@ pub fn exact(op: PrimOp, x: E, y: E) -> Vec<FrontendFunc> {
     ]
 }
 
+/// `2^n`, computed at run time.
+fn shifted_one(n: i64) -> E {
+    E::BuiltinCall {
+        name: "__exact_shl".to_owned(),
+        args: vec![prim(PrimOp::ExactFromSmall, vec![int(1)]), int(n)],
+    }
+}
+
+/// A program that stops because the result has more than `2^32` bits (root ADR 0185).
+pub fn too_large() -> Vec<FrontendFunc> {
+    vec![entry(prim(
+        PrimOp::Gt,
+        vec![shifted_one(1 << 32), pow2(false, 1)],
+    ))]
+}
+
 pub fn overflow_cases() -> Vec<FailCase> {
-    let small = |n: i64| prim(PrimOp::ExactFromSmall, vec![int(n)]);
-    let cases = vec![
-        ("add_1", exact(PrimOp::Add, max_exact(false), small(1))),
-        ("sub_1", exact(PrimOp::Sub, max_exact(true), small(1))),
-        (
-            "mul",
-            exact(PrimOp::Mul, pow2(false, 2048), pow2(false, 2048)),
+    let taken_branch = vec![
+        func(
+            "f",
+            &[("c", S), ("k", X)],
+            S,
+            prim(
+                PrimOp::Eq,
+                vec![
+                    if_(
+                        prim(PrimOp::Eq, vec![var("c"), int(0)]),
+                        var("k"),
+                        shifted_one(1 << 40),
+                    ),
+                    var("k"),
+                ],
+            ),
         ),
-        ("taken_branch", untaken_square(1, X)),
+        entry(app("f", vec![int(1), pow2(false, 4000)])),
     ];
+    let cases = vec![("shl", too_large()), ("taken_branch", taken_branch)];
     cases
         .into_iter()
         .map(|(name, funcs)| FailCase {
@@ -409,10 +448,28 @@ pub fn limit_cases() -> Vec<ValueCase> {
             entry(prim(PrimOp::Eq, vec![app("op", vec![x, y]), r])),
         ]
     };
+    // The last three stopped before root ADR 0185.
     vec![
         (
             "max_plus_0",
             equal(PrimOp::Add, max_exact(false), small(0), max_exact(false)),
+        ),
+        (
+            "max_plus_1",
+            equal(PrimOp::Add, max_exact(false), small(1), pow2(false, 4096)),
+        ),
+        (
+            "min_minus_1",
+            equal(PrimOp::Sub, max_exact(true), small(1), pow2(true, 4096)),
+        ),
+        (
+            "mul_4096",
+            equal(
+                PrimOp::Mul,
+                pow2(false, 2048),
+                pow2(false, 2048),
+                pow2(false, 4096),
+            ),
         ),
         (
             "mul_4094",
@@ -564,13 +621,17 @@ pub fn lower(module: &FrontendCoreModule, opts: &CompileOptions) -> SsaProgram {
     let effective_opt = opts.optimize && opts.limits.metering != MeteringMode::Exact;
     let (core, mut stats): (_, OptimizationStats) =
         optimize_core_program_profiled(core, effective_opt, None);
-    let mut ssa = lower_to_ssa_profiled_with_worklist_and_simd(
+    let mut ssa = lower_to_ssa_with_options(
         &core,
         effective_opt,
         &mut stats,
         None,
-        opts.limits.metering == MeteringMode::Disabled,
-        None,
+        LowerToSsaOptions {
+            worklist_dce: opts.limits.metering == MeteringMode::Disabled,
+            simd_width: None,
+            count_cycles: opts.reclaims_cycles(),
+            continues_after_failure: opts.continues_after_failure(),
+        },
     )
     .expect("lower to SSA");
     lower_trampolines(

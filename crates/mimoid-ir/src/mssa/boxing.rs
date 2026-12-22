@@ -640,7 +640,8 @@ pub fn insert_uniform_boxing_with_layouts(
                             | PrimOp::IntToFloat
                             | PrimOp::CharToStr
                             | PrimOp::IntToStr
-                            | PrimOp::BytesNew => {
+                            | PrimOp::BytesNew
+                            | PrimOp::ExactNew => {
                                 *arg = ensure_raw_vreg(
                                     *arg,
                                     ValType::Scalar,
@@ -718,6 +719,8 @@ pub fn insert_uniform_boxing_with_layouts(
                                 | PrimOp::ArrayGet
                                 | PrimOp::BytesGet
                                 | PrimOp::BytesGetU32
+                                | PrimOp::ExactWord
+                                | PrimOp::ExactToStr
                         ) {
                             *rhs = ensure_raw_vreg(
                                 *rhs,
@@ -834,7 +837,11 @@ pub fn insert_uniform_boxing_with_layouts(
                                     &mut new_insts,
                                 );
                             }
-                            PrimOp::StrSlice | PrimOp::BytesSet | PrimOp::BytesSetU32 => {
+                            PrimOp::StrSlice
+                            | PrimOp::BytesSet
+                            | PrimOp::BytesSetU32
+                            | PrimOp::ExactSetWord
+                            | PrimOp::ExactFinish => {
                                 *arg2 = ensure_raw_vreg(
                                     *arg2,
                                     ValType::Scalar,

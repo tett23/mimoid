@@ -1,7 +1,7 @@
 use crate::builtins::{BuiltinFnInfo, CtorInfo, ValType, default_builtins, default_ctors};
 use crate::mcore::{
     CoreAlt, CoreExpr, CoreFunc, CoreHandler, CoreProgram, LowerError, collect_free_vars,
-    infer_expr_purity,
+    infer_expr_purity_with_syms,
 };
 use crate::sym::SymId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -39,7 +39,8 @@ pub const MCORE_BIN_KNOWN_FLAGS_V2: u16 = MCORE_BIN_FLAG_HOST_EFFECTS
     | MCORE_BIN_FLAG_ORIGINS_V2
     | MCORE_BIN_FLAG_CAFS_V2;
 pub const MCORE_MAX_EXPR_DEPTH: usize = 4096;
-pub const MAX_EXACT_INT_WORDS: usize = 64;
+/// The most 64-bit words of a `BigIntLit` (root ADR 0185).
+pub const MAX_EXACT_INT_WORDS: usize = 65_536;
 
 pub type FrontendValType = ValType;
 
@@ -1189,7 +1190,7 @@ pub fn lower_frontend_core(module: &FrontendCoreModule) -> Result<CoreProgram, L
                 }
             }
         }
-        let purity = infer_expr_purity(&body);
+        let purity = infer_expr_purity_with_syms(&body, &syms);
         let func_id = syms.intern(&f.name);
         func_by_sym.insert(func_id, funcs.len());
         funcs.push(CoreFunc {
@@ -1373,7 +1374,7 @@ fn normalize_legacy_performs(
     })
 }
 
-fn lower_frontend_expr(
+pub(crate) fn lower_frontend_expr(
     expr: &FrontendExpr,
     builtins: &BTreeMap<String, BuiltinFnInfo>,
     syms: &mut SymTable,
@@ -1402,7 +1403,7 @@ fn lower_frontend_expr(
         } => {
             let v = lower_frontend_expr(value, builtins, syms)?;
             let b = lower_frontend_expr(body, builtins, syms)?;
-            let p = purity.unwrap_or_else(|| infer_expr_purity(&v));
+            let p = purity.unwrap_or_else(|| infer_expr_purity_with_syms(&v, syms));
             Ok(CoreExpr::Let {
                 name: syms.intern(name),
                 value: Box::new(v),
@@ -1725,6 +1726,15 @@ impl FrontendCoreModule {
             }
             check_expr_depth(&f.body, MCORE_MAX_EXPR_DEPTH)?;
             check_expr_bigint_bounds(&f.body)?;
+            if expr_any(
+                &f.body,
+                &|e| matches!(e, FrontendExpr::Prim { op, .. } if op.is_exact_library_only()),
+            ) {
+                return Err(format!(
+                    "func '{}' uses an operation of the exact-integer library",
+                    f.name
+                ));
+            }
         }
 
         Ok(())
@@ -1779,7 +1789,7 @@ impl FrontendCoreModule {
             },
             e => e,
         });
-        Ok(infer_expr_purity(&body) == Purity::MutOrHostEffect)
+        Ok(infer_expr_purity_with_syms(&body, &syms) == Purity::MutOrHostEffect)
     }
 
     /// Rejects `CafDecl`s naming missing, parameterized, `MutOrHostEffect`, or duplicated
@@ -3413,6 +3423,16 @@ const fn prim_op_tag(op: PrimOp) -> u8 {
         PrimOp::BytesGetU32 => 63,
         PrimOp::BytesSetU32 => 64,
         PrimOp::BytesFill => 65,
+        PrimOp::UMulHi
+        | PrimOp::ExactLen
+        | PrimOp::ExactNeg
+        | PrimOp::ExactWord
+        | PrimOp::ExactNew
+        | PrimOp::ExactSetWord
+        | PrimOp::ExactFinish
+        | PrimOp::ExactToStr
+        | PrimOp::ExactIsNull
+        | PrimOp::ExactFailed => panic!("an operation of the exact-integer library has no tag"),
     }
 }
 
