@@ -1,6 +1,7 @@
 -- The strict state monad (ADR 0049).
 module Control.Monad.State.Strict
-  ( State
+  ( MonadIO (..)
+  , State
   , runState
   , evalState
   , execState
@@ -16,6 +17,7 @@ module Control.Monad.State.Strict
   ) where
 
 import Control.Monad (when)
+import Control.Monad.IO.Class (MonadIO (..))
 
 newtype State s a = State (s -> (a, s))
 

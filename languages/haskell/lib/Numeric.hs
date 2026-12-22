@@ -1,5 +1,5 @@
 -- Showing and reading numbers (ADR 0049).
-module Numeric (readHex, showHex) where
+module Numeric (Floating (..), readHex, showHex) where
 
 import Data.Char (digitToInt, isHexDigit)
 

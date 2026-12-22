@@ -1,5 +1,5 @@
 -- Monad utilities (ADR 0049).
-module Control.Monad (when, unless, ap, liftM, forM, forM_, mapM, mapM_, foldM, void, replicateM_) where
+module Control.Monad (Functor (..), Monad (..), MonadFail (..), when, unless, ap, liftM, forM, forM_, mapM, mapM_, foldM, void, replicateM_) where
 
 when :: Applicative f => Bool -> f () -> f ()
 when b m = if b then m else pure ()

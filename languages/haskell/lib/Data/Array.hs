@@ -1,11 +1,14 @@
 -- Immutable boxed arrays indexed by Int (ADR 0135).
 module Data.Array
-  ( Array
+  ( Ix (range, index, inRange, rangeSize)
+  , Array
   , listArray
   , bounds
   , (!)
   , elems
   ) where
+
+import Data.Ix (Ix (..))
 
 data Arr e
 

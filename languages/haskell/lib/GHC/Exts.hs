@@ -3,6 +3,7 @@
 -- GHC.Exts (ADR 0049, ADR 0069, ADR 0120, ADR 0132).
 module GHC.Exts
   ( Any
+  , IsString (..)
   , Int (..)
   , Word (..)
   , Int#
@@ -74,6 +75,7 @@ module GHC.Exts
   ) where
 
 import GHC.Prim (RealWorld, State#)
+import Data.String (IsString (..))
 
 data Any
 data Int#
