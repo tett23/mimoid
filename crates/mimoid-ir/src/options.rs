@@ -8,6 +8,17 @@ use crate::mssa::{self, ConcurrencyMode};
 /// Default host import module name for Wasm targets.
 pub const DEFAULT_HOST_IMPORT_MODULE: &str = "golem_host";
 
+/// Stack bytes a native entry or exported function runs on (ADR 0182): 1 GiB, reserved
+/// per thread and committed on touch.
+pub const DEFAULT_RUN_STACK_BYTES: u64 = 1 << 30;
+/// Inaccessible bytes at the low end of the reserved stack (ADR 0182).
+pub const RUN_STACK_GUARD_BYTES: u64 = 1 << 20;
+/// Smallest nonzero `run_stack_bytes` (ADR 0182).
+pub const MIN_RUN_STACK_BYTES: u64 = 2 << 20;
+/// Nonzero `run_stack_bytes` must be a multiple of this (ADR 0182): every page size of the
+/// targets (4 KiB, 16 KiB, 64 KiB) divides it.
+pub const RUN_STACK_ALIGN_BYTES: u64 = 64 << 10;
+
 /// Tier-1 compilation targets supported by `mimoid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TargetTriple {
@@ -238,6 +249,9 @@ pub struct CompileOptions {
     /// (<https://github.com/tett23/mimoid/issues/123>).
     pub enable_simd: bool,
     pub concurrency: ConcurrencyMode,
+    /// Stack bytes native entries and exported functions run on (ADR 0182). `0` keeps the
+    /// caller's stack. Nonzero values must be at least 2 MiB and a multiple of 64 KiB.
+    pub run_stack_bytes: u64,
 }
 
 impl Default for CompileOptions {
@@ -256,6 +270,7 @@ impl Default for CompileOptions {
             link_options: NativeLinkOptions::default(),
             enable_simd: false, // Temporary: issue #123.
             concurrency: ConcurrencyMode::SingleThread,
+            run_stack_bytes: DEFAULT_RUN_STACK_BYTES,
         }
     }
 }
@@ -267,6 +282,38 @@ impl CompileOptions {
         Self {
             emit_ir_dumps: false,
             ..Self::default()
+        }
+    }
+
+    /// Checks `run_stack_bytes` (ADR 0182): `0`, or at least 2 MiB and a multiple of 64 KiB.
+    pub fn check_run_stack_bytes(&self) -> Result<(), String> {
+        let bytes = self.run_stack_bytes;
+        if bytes == 0
+            || (bytes >= MIN_RUN_STACK_BYTES && bytes.is_multiple_of(RUN_STACK_ALIGN_BYTES))
+        {
+            Ok(())
+        } else {
+            Err(format!(
+                "run_stack_bytes {bytes} must be 0, or at least {MIN_RUN_STACK_BYTES} and a \
+                 multiple of {RUN_STACK_ALIGN_BYTES}"
+            ))
+        }
+    }
+
+    /// Stack bytes the native output switches to (ADR 0182): `run_stack_bytes` on the Darwin
+    /// and Linux targets, and `0` (no switch) on Windows and Wasm.
+    #[must_use]
+    pub fn effective_run_stack_bytes(&self) -> u64 {
+        match self.target {
+            TargetTriple::Aarch64AppleDarwin
+            | TargetTriple::Aarch64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl => self.run_stack_bytes,
+            TargetTriple::Wasm32UnknownUnknown
+            | TargetTriple::Wasm32Wasip1
+            | TargetTriple::Wasm32Wasip2
+            | TargetTriple::X86_64PcWindowsGnu
+            | TargetTriple::X86_64PcWindowsMsvc => 0,
         }
     }
 }

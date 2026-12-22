@@ -14,7 +14,12 @@ use super::{
     native_runtime_fail_code, pack_local_alloc_slots, plan_parallel_copies, program_has_exact_ops,
     program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims, small_int_imm_native,
 };
+use super::{
+    DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
+    RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
+};
 use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
+use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
@@ -756,11 +761,21 @@ pub fn emit_aarch64_program_with_options(
         }
     };
     let prefix = opts.symbol_prefix.as_deref().unwrap_or("");
-    let user_sym = |name: &str| -> String {
+    let pub_sym = |name: &str| -> String {
         if emit_entry && name == "main" {
             sym_name("__emet_main")
         } else {
             sym_name(&format!("{prefix}{name}"))
+        }
+    };
+    let run_stack = RunStackPlan::new(program, opts, emit_entry);
+    // A wrapped exported function keeps its body under an internal name, and calls inside
+    // the program go to the body (ADR 0182).
+    let user_sym = |name: &str| -> String {
+        if run_stack.wraps(name) {
+            format!("{}{RUN_STACK_BODY_SUFFIX}", pub_sym(name))
+        } else {
+            pub_sym(name)
         }
     };
 
@@ -795,6 +810,10 @@ pub fn emit_aarch64_program_with_options(
         emit_runtime_fail_report_arm(&mut asm, &rodata.runtime_fail_msgs, os);
     }
 
+    if run_stack.bytes != 0 || run_stack.lib {
+        emit_run_stack_runtime(&mut asm, &mut symbols, os, &run_stack);
+    }
+
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
         rodata: &rodata,
@@ -808,12 +827,21 @@ pub fn emit_aarch64_program_with_options(
     };
     for func in &program.funcs {
         let sname = user_sym(&func.name);
+        let wrapped = run_stack.wraps(&func.name);
         symbols.push(NativeSymbol {
-            name: sname,
+            name: sname.clone(),
             offset: asm.pos(),
-            is_global: func.is_pub || func.name == "main",
+            is_global: !wrapped && (func.is_pub || func.name == "main"),
         });
         emit_ssa_func(&mut asm, func, &emit_env)?;
+        if wrapped {
+            symbols.push(NativeSymbol {
+                name: pub_sym(&func.name),
+                offset: asm.pos(),
+                is_global: true,
+            });
+            emit_run_stack_switch(&mut asm, func.params.len(), &sname)?;
+        }
     }
 
     // Emit closure and bounce adapters (direct call, no __mimoid_dispatch).
@@ -866,7 +894,6 @@ pub fn emit_aarch64_program_with_options(
         }
     };
     let entry_offset = if emit_entry {
-        let entry_off = asm.pos();
         let entry_name = match os {
             NativeOsKind::Darwin => "_main".to_owned(),
             NativeOsKind::LinuxGnu
@@ -874,11 +901,6 @@ pub fn emit_aarch64_program_with_options(
             | NativeOsKind::WindowsGnu
             | NativeOsKind::WindowsMsvc => "_start".to_owned(),
         };
-        symbols.push(NativeSymbol {
-            name: entry_name,
-            offset: entry_off,
-            is_global: true,
-        });
         let mimoid_entry_zero = program
             .funcs
             .iter()
@@ -893,9 +915,28 @@ pub fn emit_aarch64_program_with_options(
             (Some(sym), _) => (Some(sym), false),
             (None, main) => (main, true),
         };
+        // The entry calls the user's entry function on the reserved stack (ADR 0182).
+        let entry_call = match &entry_sym {
+            Some(body) if run_stack.bytes != 0 => {
+                symbols.push(NativeSymbol {
+                    name: RUN_STACK_ENTRY_SYM.to_owned(),
+                    offset: asm.pos(),
+                    is_global: false,
+                });
+                emit_run_stack_switch(&mut asm, 0, body)?;
+                Some(RUN_STACK_ENTRY_SYM.to_owned())
+            }
+            _ => entry_sym,
+        };
+        let entry_off = asm.pos();
+        symbols.push(NativeSymbol {
+            name: entry_name,
+            offset: entry_off,
+            is_global: true,
+        });
         emit_exe_entry(
             &mut asm,
-            entry_sym.as_deref(),
+            entry_call.as_deref(),
             print_ret,
             os,
             uncaught_msg,
@@ -934,6 +975,12 @@ pub fn emit_aarch64_program_with_options(
         }
         None
     };
+
+    if run_stack.mt && run_stack.bytes != 0 {
+        for name in RUN_STACK_MT_IMPORTS {
+            push_import(sym_name(name));
+        }
+    }
 
     if opts.host_dispatch == HostDispatchMode::DirectExtern {
         for func in &program.funcs {
@@ -8183,6 +8230,341 @@ fn max_host_call_slots(func: &SsaFunc) -> usize {
         }
     }
     best
+}
+
+// ---- Run stack switching (ADR 0182) ----
+
+/// `munmap(x0, x1)`.
+fn emit_run_stack_munmap(asm: &mut ArmAsm, os: NativeOsKind) {
+    if os == NativeOsKind::Darwin {
+        asm.bl_sym("_munmap");
+    } else {
+        asm.mov_imm64(8, 215); // __NR_munmap
+        asm.svc(0);
+    }
+}
+
+/// `mmap(x0, x1, x2, flags, -1, 0)`; branches to `fail` when it fails.
+fn emit_run_stack_mmap(asm: &mut ArmAsm, os: NativeOsKind, fixed: bool, fail: usize) {
+    asm.mov_imm64(4, u64::MAX);
+    asm.mov_imm64(5, 0);
+    if os == NativeOsKind::Darwin {
+        // MAP_PRIVATE | MAP_ANON (| MAP_FIXED)
+        asm.mov_imm64(3, if fixed { 0x1012 } else { 0x1002 });
+        asm.bl_sym("_mmap");
+        asm.mov_imm64(T1, u64::MAX);
+        asm.cmp_reg(0, T1);
+        asm.b_cond_label(Cond::Eq, fail);
+    } else {
+        // MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, or MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE
+        asm.mov_imm64(3, if fixed { 0x32 } else { 0x4022 });
+        asm.mov_imm64(8, 222); // __NR_mmap
+        asm.svc(0);
+        asm.mov_imm64(T1, (-4095i64) as u64);
+        asm.cmp_reg(0, T1);
+        asm.b_cond_label(Cond::Cs, fail);
+    }
+}
+
+/// Emits the run stack runtime: reservation, per-thread state, enter and leave, and, in
+/// libraries, `__mimoid_release_run_stack` (ADR 0182).
+fn emit_run_stack_runtime(
+    asm: &mut ArmAsm,
+    symbols: &mut Vec<NativeSymbol>,
+    os: NativeOsKind,
+    plan: &RunStackPlan,
+) {
+    let darwin = os == NativeOsKind::Darwin;
+    let ext = |n: &str| {
+        if darwin {
+            format!("_{n}")
+        } else {
+            n.to_owned()
+        }
+    };
+    let release_sym = ext("__mimoid_release_run_stack");
+    let bytes = plan.bytes;
+    if bytes == 0 {
+        // Nothing is reserved; the release function stays for hosts that call it.
+        symbols.push(NativeSymbol {
+            name: release_sym,
+            offset: asm.pos(),
+            is_global: true,
+        });
+        asm.mov_imm64(0, 0);
+        asm.ret();
+        return;
+    }
+
+    // __mimoid_rs_reserve() -> x0 = base, or 0 when either mapping fails.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_reserve".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let fail = asm.new_label();
+        let guard_fail = asm.new_label();
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.mov_imm64(0, 0);
+        asm.mov_imm64(1, bytes);
+        asm.mov_imm64(2, 3); // PROT_READ | PROT_WRITE
+        emit_run_stack_mmap(asm, os, false, fail);
+        asm.str_sp_off(0, 0);
+        asm.mov_imm64(1, RUN_STACK_GUARD_BYTES);
+        asm.mov_imm64(2, 0); // PROT_NONE
+        emit_run_stack_mmap(asm, os, true, guard_fail);
+        asm.ldr_sp_off(0, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(guard_fail);
+        // A Darwin executable leaves the mapping in place: it does not import `_munmap`
+        // (ADR 0159 A4), and the process ends when the entry function returns.
+        if !(darwin && !plan.lib) {
+            asm.ldr_sp_off(0, 0);
+            asm.mov_imm64(1, bytes);
+            emit_run_stack_munmap(asm, os);
+        }
+        asm.bind(fail);
+        asm.mov_imm64(0, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+    }
+
+    // __mimoid_rs_state() -> x0 = &{base, nest} of this thread, or 0.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_state".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    if !plan.mt {
+        asm.adrp_add(0, RelocTarget::Data(0));
+        asm.add_imm12(0, 0, DATA_OFF_RUN_STACK_BASE as u32);
+        asm.ret();
+    } else {
+        let ready = asm.new_label();
+        let lp = asm.new_label();
+        let wait = asm.new_label();
+        let created = asm.new_label();
+        let done = asm.new_label();
+        let fail = asm.new_label();
+        let free_fail = asm.new_label();
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.add_imm12(T3, T0, DATA_OFF_RUN_STACK_KEY_STATE as u32);
+        asm.ldarw(T1, T3);
+        asm.cmp_imm12(T1, 2);
+        asm.b_cond_label(Cond::Eq, ready);
+        // One thread moves the state from 0 to 1 and creates the key; the others wait.
+        asm.bind(lp);
+        asm.ldaxrw(T1, T3);
+        asm.cbnz_label(T1, wait);
+        asm.mov_imm64(T2, 1);
+        asm.stlxrw(T4, T2, T3);
+        asm.cbnz_label(T4, lp);
+        asm.add_imm12(0, T0, DATA_OFF_RUN_STACK_KEY as u32);
+        asm.adrp_add(1, RelocTarget::Func("__mimoid_rs_dtor".to_owned()));
+        asm.bl_sym(&ext("pthread_key_create"));
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.add_imm12(T3, T0, DATA_OFF_RUN_STACK_KEY_STATE as u32);
+        asm.mov_imm64(T2, 2);
+        asm.cbz_label(0, created);
+        asm.mov_imm64(T2, 3);
+        asm.bind(created);
+        asm.stlrw(T2, T3);
+        asm.b_label(ready);
+        asm.bind(wait);
+        asm.yield_insn();
+        asm.ldarw(T1, T3);
+        asm.cmp_imm12(T1, 1);
+        asm.b_cond_label(Cond::Eq, wait);
+        asm.bind(ready);
+        asm.adrp_add(T0, RelocTarget::Data(0));
+        asm.add_imm12(T3, T0, DATA_OFF_RUN_STACK_KEY_STATE as u32);
+        asm.ldarw(T1, T3);
+        asm.cmp_imm12(T1, 2);
+        asm.b_cond_label(Cond::Ne, fail);
+        if darwin {
+            asm.ldr_base(0, T0, DATA_OFF_RUN_STACK_KEY);
+        } else {
+            asm.ldrw_base(0, T0, DATA_OFF_RUN_STACK_KEY);
+        }
+        asm.str_sp_off(0, 0);
+        asm.bl_sym(&ext("pthread_getspecific"));
+        asm.cbnz_label(0, done);
+        asm.mov_imm64(0, 1);
+        asm.mov_imm64(1, 16);
+        asm.bl_sym(&ext("calloc"));
+        asm.cbz_label(0, fail);
+        asm.str_sp_off(0, 8);
+        asm.mov_reg(1, 0);
+        asm.ldr_sp_off(0, 0);
+        asm.bl_sym(&ext("pthread_setspecific"));
+        asm.cbnz_label(0, free_fail);
+        asm.ldr_sp_off(0, 8);
+        asm.bind(done);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(free_fail);
+        asm.ldr_sp_off(0, 8);
+        asm.bl_sym(&ext("free"));
+        asm.bind(fail);
+        asm.mov_imm64(0, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+
+        // __mimoid_rs_dtor(state): the key destructor returns the thread's reservation.
+        symbols.push(NativeSymbol {
+            name: "__mimoid_rs_dtor".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        let skip = asm.new_label();
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.str_sp_off(0, 0);
+        asm.ldr_base(T0, 0, 0);
+        asm.cbz_label(T0, skip);
+        asm.mov_reg(0, T0);
+        asm.mov_imm64(1, bytes);
+        emit_run_stack_munmap(asm, os);
+        asm.bind(skip);
+        asm.ldr_sp_off(0, 0);
+        asm.bl_sym(&ext("free"));
+        asm.ldp_fp_lr_post();
+        asm.ret();
+    }
+
+    // __mimoid_rs_enter() -> x0 = top of the reserved stack to switch to (0: stay), x1 = state.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_enter".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let none = asm.new_label();
+        let stay = asm.new_label();
+        let have = asm.new_label();
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.bl_sym("__mimoid_rs_state");
+        asm.cbz_label(0, none);
+        asm.str_sp_off(0, 0);
+        asm.ldr_base(T0, 0, 8);
+        asm.add_imm12(T1, T0, 1);
+        asm.str_base(T1, 0, 8); // nest += 1
+        asm.cbnz_label(T0, stay); // already on the reserved stack
+        asm.ldr_base(T1, 0, 0);
+        asm.cbnz_label(T1, have);
+        asm.bl_sym("__mimoid_rs_reserve");
+        asm.cbz_label(0, stay);
+        asm.ldr_sp_off(1, 0);
+        asm.str_base(0, 1, 0);
+        asm.mov_reg(T1, 0);
+        asm.bind(have);
+        asm.mov_imm64(T2, bytes);
+        asm.add_reg(0, T1, T2);
+        asm.ldr_sp_off(1, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(stay);
+        asm.mov_imm64(0, 0);
+        asm.ldr_sp_off(1, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+        asm.bind(none);
+        asm.mov_imm64(1, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+    }
+
+    // __mimoid_rs_leave(state): nest -= 1.
+    symbols.push(NativeSymbol {
+        name: "__mimoid_rs_leave".to_owned(),
+        offset: asm.pos(),
+        is_global: false,
+    });
+    {
+        let out = asm.new_label();
+        asm.cbz_label(0, out);
+        asm.ldr_base(T0, 0, 8);
+        asm.sub_imm12(T0, T0, 1);
+        asm.str_base(T0, 0, 8);
+        asm.bind(out);
+        asm.ret();
+    }
+
+    if plan.lib {
+        // __mimoid_release_run_stack(): unmaps the reservation when called off it.
+        symbols.push(NativeSymbol {
+            name: release_sym,
+            offset: asm.pos(),
+            is_global: true,
+        });
+        let out = asm.new_label();
+        asm.stp_fp_lr_pre();
+        asm.sub_sp_imm(16);
+        asm.bl_sym("__mimoid_rs_state");
+        asm.cbz_label(0, out);
+        asm.ldr_base(T0, 0, 8);
+        asm.cbnz_label(T0, out);
+        asm.ldr_base(T1, 0, 0);
+        asm.cbz_label(T1, out);
+        asm.str_sp_off(0, 0);
+        asm.mov_reg(0, T1);
+        asm.mov_imm64(1, bytes);
+        emit_run_stack_munmap(asm, os);
+        asm.ldr_sp_off(0, 0);
+        asm.mov_imm64(T0, 0);
+        asm.str_base(T0, 0, 0);
+        asm.bind(out);
+        asm.mov_imm64(0, 0);
+        asm.ldp_fp_lr_post();
+        asm.ret();
+    }
+}
+
+/// Emits a switching function that runs `body` on the reserved stack (ADR 0182). It keeps
+/// `x0`..`x7`, copies the arguments past the eighth to the new stack, and returns `x0`.
+fn emit_run_stack_switch(asm: &mut ArmAsm, nparams: usize, body: &str) -> Result<(), LowerError> {
+    let stack_args = nparams.saturating_sub(8);
+    let stack_arg_bytes = (stack_args * 8 + 15) & !15;
+    if stack_arg_bytes > 0xFFF {
+        return Err(LowerError::new(format!(
+            "exported function `{body}` has too many parameters to switch stacks ({nparams})"
+        )));
+    }
+    let switch = asm.new_label();
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(80);
+    for i in 0..8u8 {
+        asm.str_sp_off(i, usize::from(i) * 8);
+    }
+    asm.bl_sym("__mimoid_rs_enter");
+    asm.str_sp_off(1, 64);
+    asm.cbnz_label(0, switch);
+    asm.mov_reg(0, REG_SP);
+    asm.bind(switch);
+    asm.sub_imm12(16, 0, stack_arg_bytes as u32);
+    for i in 0..stack_args {
+        asm.ldr_base(17, REG_FRAME, 16 + i * 8);
+        asm.str_base(17, 16, i * 8);
+    }
+    for i in 0..8u8 {
+        asm.ldr_sp_off(i, usize::from(i) * 8);
+    }
+    asm.mov_reg(REG_SP, 16);
+    asm.bl_sym(body);
+    asm.sub_imm12(REG_SP, REG_FRAME, 80);
+    asm.str_sp_off(0, 72);
+    asm.ldr_sp_off(0, 64);
+    asm.bl_sym("__mimoid_rs_leave");
+    asm.ldr_sp_off(0, 72);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+    Ok(())
 }
 
 #[cfg(test)]

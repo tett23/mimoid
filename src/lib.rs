@@ -34,9 +34,9 @@ pub use frontend_ir::{
 };
 pub use mcore::{OptimizationStats, PrimOp, Purity};
 pub use mimoid_ir::{
-    AbiCtorSig, AbiFuncSig, AbiManifest, CompileOptions, DEFAULT_HOST_IMPORT_MODULE, EmitKind,
-    HostDispatchMode, MeteringMode, NativeCodeMetrics, ResourceLimits, TailCallMode, TargetTriple,
-    TrapMode,
+    AbiCtorSig, AbiFuncSig, AbiManifest, CompileOptions, DEFAULT_HOST_IMPORT_MODULE,
+    DEFAULT_RUN_STACK_BYTES, EmitKind, HostDispatchMode, MeteringMode, NativeCodeMetrics,
+    ResourceLimits, TailCallMode, TargetTriple, TrapMode,
 };
 pub use mssa::ConcurrencyMode;
 pub use native::measure_aarch64_text_metrics;
@@ -488,6 +488,8 @@ fn compile_core_program_with_profile(
             "wasm32-wasip2 does not support StaticLib/SharedLib emit modes",
         ));
     }
+    opts.check_run_stack_bytes()
+        .map_err(|msg| CompileError::new(CompileErrorKind::Validation, msg))?;
     let effective_opt = opts.optimize && opts.limits.metering != MeteringMode::Exact;
     let (core, mut stats) = mcore::optimize_core_program_profiled(
         program,

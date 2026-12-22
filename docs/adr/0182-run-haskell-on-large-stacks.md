@@ -1,6 +1,6 @@
 # ADR 0182: 深い再帰を持つプログラムを、コードを変換せずに大きなスタックの上で動かす
 
-Status: proposed
+Status: accepted
 
 ## 文脈
 

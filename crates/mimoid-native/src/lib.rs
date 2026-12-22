@@ -9,8 +9,8 @@ pub use mimoid_ir::NativeCodeMetrics;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, CAF_CELL_BYTES, RuntimeFailure, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT,
-    VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
+    BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
+    SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
@@ -844,6 +844,68 @@ pub(crate) struct NativeFuncMeta {
     pub step_adapter_idx: Option<usize>,
 }
 
+/// Suffix of the internal symbol that keeps the body of a wrapped exported function (ADR 0182).
+pub(crate) const RUN_STACK_BODY_SUFFIX: &str = "__mimoid_rs_body";
+/// Local switching function the executable entry calls the user's entry function through
+/// (ADR 0182).
+pub(crate) const RUN_STACK_ENTRY_SYM: &str = "__mimoid_run_stack_entry";
+/// libc functions a multithreaded library imports for its per-thread run stack (ADR 0182).
+pub(crate) const RUN_STACK_MT_IMPORTS: [&str; 5] = [
+    "pthread_key_create",
+    "pthread_getspecific",
+    "pthread_setspecific",
+    "calloc",
+    "free",
+];
+
+/// Where a native output switches to the reserved run stack (ADR 0182).
+pub(crate) struct RunStackPlan {
+    /// Reserved bytes; `0` means the output does not switch.
+    pub(crate) bytes: u64,
+    /// A library output (`StaticLib`, `SharedLib`, `Obj`) on a target that switches; it
+    /// exports `__mimoid_release_run_stack`.
+    pub(crate) lib: bool,
+    /// The state is per thread (POSIX thread-specific data) rather than in the data section.
+    pub(crate) mt: bool,
+    wrapped: BTreeSet<String>,
+}
+
+impl RunStackPlan {
+    pub(crate) fn new(program: &SsaProgram, opts: &CompileOptions, emit_entry: bool) -> Self {
+        let switching_target = matches!(
+            opts.target,
+            TargetTriple::Aarch64AppleDarwin
+                | TargetTriple::Aarch64UnknownLinuxGnu
+                | TargetTriple::X86_64UnknownLinuxGnu
+                | TargetTriple::X86_64UnknownLinuxMusl
+        );
+        let bytes = opts.effective_run_stack_bytes();
+        let lib = switching_target && !emit_entry;
+        let mt = lib && opts.concurrency == ConcurrencyMode::MultiThread;
+        let wrapped = if bytes != 0 && lib {
+            program
+                .funcs
+                .iter()
+                .filter(|f| f.is_pub || f.name == "main")
+                .map(|f| f.name.clone())
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        Self {
+            bytes,
+            lib,
+            mt,
+            wrapped,
+        }
+    }
+
+    /// Whether the exported function `name` gets a switching function.
+    pub(crate) fn wraps(&self, name: &str) -> bool {
+        self.wrapped.contains(name)
+    }
+}
+
 pub(crate) struct NativeFuncLookup<'a> {
     syms: RefSymTable<'a>,
     meta: Vec<NativeFuncMeta>,
@@ -1023,7 +1085,18 @@ pub(crate) const DATA_OFF_FORCE_CONT_HEAD: usize = 216; // !is_mt ForceContChunk
 pub(crate) const DATA_OFF_FORCE_CONT_LEN: usize = 224; // !is_mt live ForceContFrame count
 /// Origin of the last runtime error plus one; `0` means none (ADR 0161).
 pub(crate) const DATA_OFF_ERR_ORIGIN: usize = 232;
-pub(crate) const NATIVE_DATA_SIZE: usize = 240;
+/// Base of the reserved run stack of the single-threaded runtime and of executables;
+/// `0` while none is reserved (ADR 0182).
+pub(crate) const DATA_OFF_RUN_STACK_BASE: usize = 240;
+/// Switching functions running on the reserved stack (ADR 0182).
+pub(crate) const DATA_OFF_RUN_STACK_NEST: usize = 248;
+/// `pthread_key_t` of the per-thread run stack state of multithreaded libraries (ADR 0182).
+pub(crate) const DATA_OFF_RUN_STACK_KEY: usize = 256;
+/// Key state (`u32`): `0` none, `1` being created, `2` ready, `3` failed (ADR 0182).
+pub(crate) const DATA_OFF_RUN_STACK_KEY_STATE: usize = 264;
+pub(crate) const NATIVE_DATA_SIZE: usize = 272;
+// The switching code reads `nest` at `base + 8`, as in the per-thread state.
+const _: () = assert!(DATA_OFF_RUN_STACK_NEST == DATA_OFF_RUN_STACK_BASE + 8);
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
 pub(crate) const NATIVE_ALLOC_COOKIE_MMAP: u64 = 0x4D49_4D4F_4D4D_4150; // "MIMOMMAP"
 pub(crate) const NATIVE_FREELIST_BIN_SIZES: [usize; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
@@ -1457,6 +1530,7 @@ pub fn emit_native_with_options_profiled(
     _abi: &AbiManifest,
     collect_profile: bool,
 ) -> Result<(Vec<u8>, Option<NativeArtifactProfile>), LowerError> {
+    opts.check_run_stack_bytes().map_err(LowerError::new)?;
     let target = opts.target;
     let emit = opts.emit;
     let as_exe = matches!(emit, EmitKind::Auto | EmitKind::Exe);

@@ -56,15 +56,32 @@ pub fn compile_to_host_native_exe(
     optimize: bool,
     out_path: &Path,
 ) -> Result<(), String> {
+    compile_to_host_native_exe_with_options(
+        module,
+        &CompileOptions {
+            optimize,
+            target,
+            ..CompileOptions::default()
+        },
+        out_path,
+    )
+}
+
+/// [`compile_to_host_native_exe`] with the compile options taken from `base`: the target, the
+/// optimization flag, and the other fields (such as `run_stack_bytes`, ADR 0182). The emit
+/// kind and the host dispatch are chosen here.
+pub fn compile_to_host_native_exe_with_options(
+    module: &FrontendCoreModule,
+    base: &CompileOptions,
+    out_path: &Path,
+) -> Result<(), String> {
     let needs_host = !module.host_effects.is_empty();
     if !needs_host {
         let out = compile_frontend_core(
             module,
             &CompileOptions {
-                optimize,
-                target,
                 emit: EmitKind::Exe,
-                ..CompileOptions::default()
+                ..base.clone()
             },
         )
         .map_err(|e| format!("mimoid compile error: {e}"))?;
@@ -80,11 +97,9 @@ pub fn compile_to_host_native_exe(
     let out = compile_frontend_core(
         module,
         &CompileOptions {
-            optimize,
-            target,
             emit: EmitKind::StaticLib,
             host_dispatch: HostDispatchMode::ContextTable,
-            ..CompileOptions::default()
+            ..base.clone()
         },
     )
     .map_err(|e| format!("mimoid compile error: {e}"))?;

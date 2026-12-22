@@ -652,6 +652,8 @@ fn adr0044_i2_i3_modes_and_abi() {
 fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     // Root ADR 0165 replaced the library-mode `__mimoid_drop` of Wasm, AArch64, and x86_64 with
     // pointer-reversal reclamation, so the `wasm`, `arm`, and `x64` goldens were updated.
+    // Root ADR 0182 wraps every exported function of a native library in a function that
+    // switches to the reserved run stack, so the `arm` and `x64` goldens were updated again.
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
         (
             "empty",
@@ -674,12 +676,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     "2507e444ecb6d506be3f6595c183b5967d6d7199513446b8e37bdeecd8848527",
                 ),
                 arm: (
-                    5901,
-                    "42c12b0a44ad36f52e6e3e1a59803e18bee258070f25a623889a668c100df1b2",
+                    6635,
+                    "d67d59405c0c000ca8d29edb058f145f8e37951f41410cdc53564a93f788d759",
                 ),
                 x64: (
-                    7792,
-                    "1e4bf82991ed57b7498797059970fa0e3596903c50171961ae584310d786976d",
+                    8600,
+                    "a6958d55eea361aed6bb0f2e67364710b980c3bc7b24b1e394fd5745fa249939",
                 ),
                 stats: OptimizationStats::default(),
             },
@@ -705,12 +707,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     "75b454599f23d20bc4651f26d077a2d44cbe774ec6a956ef7bba679fa40ccef9",
                 ),
                 arm: (
-                    5956,
-                    "c489e0ee60696d51003eaa8242b9b91034ca1e074f70370a9b7017e7c06d59fa",
+                    6889,
+                    "35644f33d00494a18bb5e4d466acc6da8344d70b46d9fdf2d6673c1e917350ce",
                 ),
                 x64: (
-                    7872,
-                    "ad654242601277a6d69bf07286e84afcfa077ae5170dab83bfb8e5482377d411",
+                    8880,
+                    "0d2c1617594a01de89feb2f90a7f75ad45f15eebe360002aced02a6384dc12b5",
                 ),
                 stats: OptimizationStats {
                     branches_eliminated: 1,
@@ -743,12 +745,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     "33cf9c19e0be4966886d817d679feb302e60e4ea96e7cce2ca57e63e51859f01",
                 ),
                 arm: (
-                    13410,
-                    "62bd05d5b705717f93399a3a86dde5de470a2ae0610e585fcd05cef6b75404b0",
+                    14545,
+                    "c9a8313bd2f9c4d1db1b8adebf56f7c4154a76bb6f2b1e13959feb090e6108ac",
                 ),
                 x64: (
-                    14896,
-                    "58056d96354af93027659d685987aea8aa6bb58efe2a48b55a0f84bda41135c5",
+                    16144,
+                    "381ceedc4a4d4e967c812568595c05833a30f85a31537f3585a1b748d7265d67",
                 ),
                 stats: OptimizationStats {
                     tail_resumptive_handlers: 1,
@@ -821,12 +823,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "398fcf847faa93e5447a8a0a43ddbe2e994b5086b1cf773c21973a1e9bca9886",
                     ),
                     arm: (
-                        22350,
-                        "096bc72622abca1f3fb06d4f7302d776141d9cacc5ce6cd78704047fe35a02dd",
+                        25142,
+                        "5a9f9991a42e565b707f2ce9366aece4904ddf84dc1f22289f49abe732e1a2f7",
                     ),
                     x64: (
-                        25176,
-                        "eedf98cdd1b792e92917f838e7a0828d42a85919ad78f857cd7c1aa7dbde95e7",
+                        28240,
+                        "16c0b701de59328b5ae6fecd5033a5a064048fda3807dbb30ede2b83ad6ecea6",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -870,12 +872,12 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "0c8b9cc4235f88542aad9cea9b9d4448f026b6aa410bf7a846cdc6abd99a5d21",
                     ),
                     arm: (
-                        789979,
-                        "f7a057e099d258b29371f4d07dd3a9aff6314ff8136512ed0d65add602069554",
+                        895513,
+                        "166ed8eeb756dc164d252e24e4c161a9cca87adce2ab925e780c730d2bf20bfd",
                     ),
                     x64: (
-                        834248,
-                        "d7a72bdd71ea630cd3d3c2a902f0ef936b89d401e2ff3d4612791222bb529a63",
+                        950840,
+                        "f37b48b0b07c310fd19ee7e48af4bf1a940de302a798efceae8d0d25a07e7d70",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,

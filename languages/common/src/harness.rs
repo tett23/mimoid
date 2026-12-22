@@ -291,3 +291,129 @@ pub fn assert_cst_snapshot(
         }
     }
 }
+
+/// Stack, in MiB, of the Node.js `Worker` that [`run_wasm_in_worker`] runs a program in
+/// (ADR 0182).
+pub const WORKER_STACK_SIZE_MB: u32 = 1024;
+
+/// Runs `mimoid_entry` of a `wasm32-unknown-unknown` program under Node.js inside a `Worker`
+/// whose `resourceLimits.stackSizeMb` is [`WORKER_STACK_SIZE_MB`] (ADR 0182). An exception in
+/// the `Worker` writes its message to stderr and ends the process with exit code `1`.
+/// `files` maps the names the program reads (`rt_file_size`, `rt_read_file_into`) to files.
+pub fn run_wasm_in_worker(wasm: &[u8], files: &[(&str, &std::path::Path)]) -> std::process::Output {
+    run_wasm_with_files(wasm, files, Some(WORKER_STACK_SIZE_MB))
+}
+
+/// Like [`run_wasm_in_worker`], on the main thread with the default stack of Node.js.
+pub fn run_wasm_on_main_thread(
+    wasm: &[u8],
+    files: &[(&str, &std::path::Path)],
+) -> std::process::Output {
+    run_wasm_with_files(wasm, files, None)
+}
+
+fn run_wasm_with_files(
+    wasm: &[u8],
+    files: &[(&str, &std::path::Path)],
+    worker_stack_mb: Option<u32>,
+) -> std::process::Output {
+    let seq = E2E_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("mimoid_wasm_run_{}_{}", std::process::id(), seq));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).expect("create wasm run temp dir");
+    let wasm_path = tmp.join("mod.wasm");
+    let js_path = tmp.join("run.mjs");
+    fs::write(&wasm_path, wasm).expect("write wasm");
+    let files_js: Vec<String> = files
+        .iter()
+        .map(|(name, path)| format!("{:?}: {:?}", name, path.to_string_lossy()))
+        .collect();
+    let js_src = WASM_FILES_RUNNER_JS
+        .replace(
+            "__WASM_PATH__",
+            &format!("{:?}", wasm_path.to_string_lossy()),
+        )
+        .replace("__FILES__", &format!("{{{}}}", files_js.join(", ")))
+        .replace(
+            "__STACK_MB__",
+            &worker_stack_mb.map_or_else(|| "0".to_owned(), |mb| mb.to_string()),
+        );
+    fs::write(&js_path, js_src).expect("write run.mjs");
+    let out = Command::new("node")
+        .arg(&js_path)
+        .output()
+        .expect("spawn node for wasm run");
+    let _ = fs::remove_dir_all(&tmp);
+    out
+}
+
+/// Node.js runner of [`run_wasm_with_files`]. With a nonzero stack, the main thread starts
+/// this module again as a `Worker` with that stack and waits for it.
+const WASM_FILES_RUNNER_JS: &str = r#"import fs from 'node:fs';
+import { Worker, isMainThread } from 'node:worker_threads';
+const STACK_MB = __STACK_MB__;
+if (isMainThread && STACK_MB > 0) {
+  const worker = new Worker(new URL(import.meta.url), {
+    resourceLimits: { stackSizeMb: STACK_MB },
+  });
+  worker.on('error', (e) => {
+    process.stderr.write(String(e && e.stack ? e.stack : e) + '\n');
+    process.exitCode = 1;
+  });
+  worker.on('exit', (code) => {
+    if (code !== 0 && !process.exitCode) process.exitCode = code;
+  });
+} else {
+  const files = __FILES__;
+  const bytes = fs.readFileSync(__WASM_PATH__);
+  let mem = null;
+  const dec = new TextDecoder('utf-8');
+  const strBytes = (ptrBig) => {
+    const p = Number(ptrBig & 0xffffffffn);
+    if (!p) return new Uint8Array(0);
+    const len = new DataView(mem.buffer).getUint32(p + 8, true);
+    return new Uint8Array(mem.buffer, p + 16, len);
+  };
+  const readStr = (ptrBig) => dec.decode(strBytes(ptrBig));
+  const lookup = (pPtr) => {
+    const name = readStr(pPtr);
+    return Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
+  };
+  const imports = {
+    golem_host: {
+      rt_putstr(sPtr) { process.stdout.write(readStr(sPtr)); return 0n; },
+      rt_does_file_exist(pPtr) { return lookup(pPtr) === null ? 0n : 1n; },
+      rt_path_is_symlink(_pPtr) { return 0n; },
+      rt_file_size(pPtr) {
+        const path = lookup(pPtr);
+        return path === null ? -1n : BigInt(fs.statSync(path).size);
+      },
+      rt_read_file_into(pPtr, bPtr, maxLen) {
+        const path = lookup(pPtr);
+        if (path === null) return -1n;
+        const data = fs.readFileSync(path);
+        const b = Number(bPtr & 0xffffffffn);
+        if (!b) return -1n;
+        const bufLen = new DataView(mem.buffer).getUint32(b + 8, true);
+        const n = Math.max(0, Math.min(Number(maxLen), bufLen, data.length));
+        new Uint8Array(mem.buffer, b + 16, n).set(data.subarray(0, n));
+        return BigInt(n);
+      },
+      rt_hget_some_into(fdBig, _bPtr, _maxLen) { return Number(fdBig) === 0 ? 0n : -1n; },
+      rt_hput_bytes(fdBig, bPtr, lenBig) {
+        const fd = Number(fdBig);
+        if (fd !== 1 && fd !== 2) return -1n;
+        const chunk = strBytes(bPtr).slice(0, Math.max(0, Number(lenBig)));
+        if (fd === 1) process.stdout.write(chunk); else process.stderr.write(chunk);
+        return 0n;
+      },
+    },
+  };
+  const { instance } = await WebAssembly.instantiate(bytes, imports);
+  mem = instance.exports.memory;
+  const rc = instance.exports['mimoid_entry']();
+  if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0)) {
+    process.exitCode = Number(rc);
+  }
+}
+"#;
