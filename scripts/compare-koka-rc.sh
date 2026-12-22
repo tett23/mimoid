@@ -55,13 +55,24 @@ instructions() {
   fi
 }
 
-# Median, minimum, and maximum of the wall-clock seconds.
-seconds() {
+# Runs $1.base and $1.head by turns, so that both see the same load, and writes the
+# wall-clock seconds to $1.<side>.seconds.
+time_both() {
+  : >"$1.base.seconds"
+  : >"$1.head.seconds"
   i=0
   while [ "$i" -lt "$runs" ]; do
-    { /usr/bin/time -p "$1" >/dev/null; } 2>&1 | awk '$1 == "real" { print $2 }'
+    for side in base head; do
+      { /usr/bin/time -p "$1.$side" >/dev/null; } 2>&1 |
+        awk '$1 == "real" { print $2 }' >>"$1.$side.seconds"
+    done
     i=$((i + 1))
-  done | sort -n |
+  done
+}
+
+# Median, minimum, and maximum of a file of numbers.
+spread() {
+  sort -n "$1" |
     awk '{ t[NR] = $1 } END { printf "%s (%s-%s)", t[int((NR + 1) / 2)], t[1], t[NR] }'
 }
 
@@ -80,8 +91,12 @@ for src in "$script_dir"/../benchmarks/koka-rc/*.kk "$@"; do
   else
     cp "$src" "$out/$name.kk"
   fi
-  "$BASE_KOKA" "$out/$name.kk" -o "$out/$name.base" --dump-mssa 2>"$out/$name.base.mssa"
-  "$HEAD_KOKA" "$out/$name.kk" -o "$out/$name.head" --dump-mssa 2>"$out/$name.head.mssa"
+  # With --dump-mssa the compiler writes a different executable, one that never reuses freed
+  # cells, so the dump is a separate run.
+  "$BASE_KOKA" "$out/$name.kk" -o "$out/$name.base"
+  "$BASE_KOKA" "$out/$name.kk" -o "$out/$name.base.dump" --dump-mssa >"$out/$name.base.mssa"
+  "$HEAD_KOKA" "$out/$name.kk" -o "$out/$name.head"
+  "$HEAD_KOKA" "$out/$name.kk" -o "$out/$name.head.dump" --dump-mssa >"$out/$name.head.mssa"
   "$HEAD_KOKA" "$out/$name.kk" -o "$out/$name.no-opt" --no-opt
 
   # The unoptimised output of HEAD_TREE is the reference.
@@ -94,9 +109,10 @@ for src in "$script_dir"/../benchmarks/koka-rc/*.kk "$@"; do
       failed=1
     fi
   done
+  time_both "$out/$name"
   printf '| %s | %s | %s | %s | %s | %s | %s |\n' "$name" \
     "$(instructions "$out/$name.base")" "$(instructions "$out/$name.head")" \
-    "$(seconds "$out/$name.base")" "$(seconds "$out/$name.head")" \
+    "$(spread "$out/$name.base.seconds")" "$(spread "$out/$name.head.seconds")" \
     "$(counts "$out/$name.base.mssa")" "$(counts "$out/$name.head.mssa")"
 done
 exit "$failed"
