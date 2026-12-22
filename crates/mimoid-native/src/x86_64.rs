@@ -7086,7 +7086,7 @@ where
                 let have_tok = asm.new_label();
                 asm.test_rr(RAX, RAX);
                 asm.jcc_label(Cc::Ne, have_tok);
-                asm.mov_ri64(RDI, (16 + fields.len() * 8) as i64);
+                asm.mov_ri64(a0, (16 + fields.len() * 8) as i64);
                 asm.call_sym("__mimoid_alloc_uninit");
                 if let Some(bail) = bail_label {
                     asm.test_rr(RAX, RAX);
@@ -7735,7 +7735,7 @@ where
             asm.bind(slow);
             asm.sub_ri32(RSP, 16);
             asm.store_m64(RSP, 0, rs);
-            asm.mov_ri64(RDI, 24);
+            asm.mov_ri64(a0, 24);
             asm.call_sym("__mimoid_alloc");
             asm.load_m64(RCX, RSP, 0);
             asm.add_ri32(RSP, 16);
@@ -7764,7 +7764,7 @@ where
             let rd = dst_loc_reg(dl, RAX);
             asm.sub_ri32(RSP, 16);
             asm.store_m64(RSP, 0, rs);
-            asm.mov_ri64(RDI, 24);
+            asm.mov_ri64(a0, 24);
             asm.call_sym("__mimoid_alloc");
             asm.load_m64(RCX, RSP, 0);
             asm.add_ri32(RSP, 16);
