@@ -7,6 +7,7 @@ pub mod ast_kit;
 #[path = "../../../tests/support/busy_exe.rs"]
 pub mod busy_exe;
 pub mod cli;
+pub mod exact;
 pub mod harness;
 pub mod ir;
 pub mod names;

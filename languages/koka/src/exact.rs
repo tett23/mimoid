@@ -1,108 +1,26 @@
 //! Koka's `int` as the exact integers of mimoid (ADR 0065).
 //!
-//! A Koka `int` is always a value of mimoid's exact integer (`ExactInt`): the tagged immediate
-//! `(n << 1) | 1` when `n` fits in 63 bits, and otherwise a `TAG_BIGINT` heap value. The
-//! backend computes `Add`, `Sub`, `Mul`, `Neg` and the comparisons exactly when one operand is
-//! known to be exact, which `x + 0` with an exact zero literal makes so. Each operation takes a
-//! fast path on two immediates with the 64-bit operations of mimoid, and otherwise the exact
-//! operations; division, `show` and the conversions build on them. The other integer types
-//! (`int64`, `int32`, `ssize_t`, `char`) stay raw 64-bit integers: the `extern`s convert with
-//! [`tag`] and [`untag`] where a Koka `int` meets them.
+//! A Koka `int` is always a value of mimoid's exact integer. The literals, the additions, the
+//! multiplications and the comparisons are those of [`mimoid_lang_common::exact`]; division,
+//! `show` and the conversions here build on them. The other integer types (`int64`, `int32`,
+//! `ssize_t`, `char`) stay raw 64-bit integers: the `extern`s convert with [`tag`] and [`untag`]
+//! where a Koka `int` meets them.
 
 use crate::externs::{
     and, bind, cell, cons, euclid, for_list, get, nil, not, or, p1, p2, pad_left_zeros, seq, set,
     trailing_zeros, tuple2,
 };
 use mimoid::frontend_ir::{FrontendExpr, PrimOp as P};
+pub(crate) use mimoid_lang_common::exact::{
+    add, bind2, cmp, is_small, lit, lit_words, mul, neg, sub, tag,
+};
+use mimoid_lang_common::exact::{both_small, ex, raw, tag_fit};
 use mimoid_lang_common::ir::{
     Fresh, bool_lit, float_lit, if_else, int, str_lit, unit, var, while_loop,
 };
 
 /// `10^18`, the largest power of ten below `2^62`: the chunk of `show`.
 const CHUNK: i64 = 1_000_000_000_000_000_000;
-
-/// The exact integer `v`.
-pub(crate) fn lit(v: i128) -> FrontendExpr {
-    let m = v.unsigned_abs();
-    let words = if m == 0 {
-        vec![0]
-    } else if m >> 64 == 0 {
-        vec![m as u64]
-    } else {
-        vec![m as u64, (m >> 64) as u64]
-    };
-    FrontendExpr::BigIntLit { neg: v < 0, words }
-}
-
-/// The exact integer of the little-endian 64-bit words of a magnitude.
-pub(crate) fn lit_words(neg: bool, words: Vec<u64>) -> FrontendExpr {
-    let mut w = words;
-    while w.last() == Some(&0) {
-        w.pop();
-    }
-    match w.as_slice() {
-        [] => lit(0),
-        [x] => lit(if neg { -i128::from(*x) } else { i128::from(*x) }),
-        _ => FrontendExpr::BigIntLit { neg, words: w },
-    }
-}
-
-fn big0() -> FrontendExpr {
-    FrontendExpr::BigIntLit {
-        neg: false,
-        words: vec![0],
-    }
-}
-
-/// `x` as an operand the backend computes on exactly.
-fn exact(x: FrontendExpr) -> FrontendExpr {
-    p2(P::Add, x, big0())
-}
-
-/// The exact `op` (`Add`, `Sub`, `Mul` or a comparison).
-fn ex(op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    p2(op, exact(x), y)
-}
-
-fn is_small(x: &str) -> FrontendExpr {
-    p1(P::ExactIsSmall, var(x))
-}
-
-fn both_small(x: &str, y: &str) -> FrontendExpr {
-    p2(
-        P::BitAnd,
-        p1(P::ExactIsSmall, var(x)),
-        p1(P::ExactIsSmall, var(y)),
-    )
-}
-
-/// The 64-bit integer of an immediate.
-fn raw(x: FrontendExpr) -> FrontendExpr {
-    p1(P::ExactSmallVal, x)
-}
-
-/// The immediate of a 64-bit integer that fits in 63 bits.
-fn tag_fit(n: FrontendExpr) -> FrontendExpr {
-    p1(P::ExactFromSmall, n)
-}
-
-/// Whether the 64-bit integer `n`, which is evaluated twice, fits in 63 bits.
-fn fits(n: FrontendExpr) -> FrontendExpr {
-    p2(P::Eq, p2(P::AShr, p2(P::Shl, n.clone(), int(1)), int(1)), n)
-}
-
-/// The exact integer of the 64-bit integer `n`.
-pub(crate) fn tag(f: &mut Fresh, n: FrontendExpr) -> FrontendExpr {
-    bind(f, n, |_, n| {
-        let half = tag_fit(p2(P::AShr, var(n), int(1)));
-        let low = tag_fit(p2(P::BitAnd, var(n), int(1)));
-        if_else(
-            fits(var(n)),
-            tag_fit(var(n)),
-            ex(P::Add, ex(P::Mul, half, lit(2)), low),
-        )
-    })
-}
 
 /// The 64-bit integer of the exact integer `x`, clamped to the 64-bit range
 /// (`kk_integer_clamp64`).
@@ -127,67 +45,8 @@ pub(crate) fn untag(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
-fn bind2(
-    f: &mut Fresh,
-    x: FrontendExpr,
-    y: FrontendExpr,
-    body: impl FnOnce(&mut Fresh, &str, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    bind(f, x, |f, x| bind(f, y, |f, y| body(f, x, y)))
-}
-
-/// `x + y` or `x - y`.
-fn add_sub(f: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |f, x, y| {
-        let fast = bind(f, p2(op, raw(var(x)), raw(var(y))), |_, s| {
-            if_else(fits(var(s)), tag_fit(var(s)), ex(op, var(x), var(y)))
-        });
-        if_else(both_small(x, y), fast, ex(op, var(x), var(y)))
-    })
-}
-
-pub(crate) fn add(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    add_sub(f, P::Add, x, y)
-}
-
-pub(crate) fn sub(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    add_sub(f, P::Sub, x, y)
-}
-
-pub(crate) fn mul(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |_, x, y| {
-        // Both factors in `-2^31 .. 2^31`: the product fits in 64 bits, and in 63 bits unless
-        // both are `-2^31`.
-        let in31 = |v: &str| p2(P::ULt, p2(P::Add, raw(var(v)), int(1 << 31)), int(1 << 32));
-        let product = || p2(P::Mul, raw(var(x)), raw(var(y)));
-        let fast = and(
-            both_small(x, y),
-            and(in31(x), and(in31(y), fits(product()))),
-        );
-        if_else(fast, tag_fit(product()), ex(P::Mul, var(x), var(y)))
-    })
-}
-
-/// A comparison (`Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`).
-pub(crate) fn cmp(f: &mut Fresh, op: P, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    bind2(f, x, y, |_, x, y| {
-        if_else(
-            both_small(x, y),
-            p2(op, raw(var(x)), raw(var(y))),
-            ex(op, var(x), var(y)),
-        )
-    })
-}
-
 fn lt0(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     cmp(f, P::Lt, x, lit(0))
-}
-
-pub(crate) fn neg(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
-    bind(f, x, |f, x| {
-        let fast = tag(f, p2(P::Sub, int(0), raw(var(x))));
-        if_else(is_small(x), fast, p1(P::Neg, exact(var(x))))
-    })
 }
 
 pub(crate) fn abs(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
