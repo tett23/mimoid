@@ -280,7 +280,7 @@ fn adr0167_i4_cyclic_thunk_is_not_reported_as_exception() {
 
 /// Only wasm32-wasip1 executables carry the message.
 #[test]
-fn adr0167_message_is_only_in_wasip1_executables() {
+fn adr0167_i1_message_is_only_in_wasip1_executables() {
     let has_msg = |target, emit| {
         let opts = opts(target, emit, MeteringMode::Disabled);
         compile(&main_module(throw(int(7)), false), &opts)

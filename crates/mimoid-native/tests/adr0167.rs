@@ -249,7 +249,7 @@ fn adr0167_i4_cyclic_thunk_is_not_reported_as_exception() {
 
 /// Only macOS and Linux executables carry the message; objects, libraries and Windows do not.
 #[test]
-fn adr0167_message_is_only_in_macos_and_linux_executables() {
+fn adr0167_i1_message_is_only_in_macos_and_linux_executables() {
     let has_msg = |body: FrontendExpr, target, emit| {
         compile(body, target, emit, true)
             .windows(UNCAUGHT_MSG.len())
