@@ -1154,10 +1154,13 @@ fn parse_int_lit(s: &str) -> R<i64> {
     r.map_err(|e| format!("bad integer literal '{s}': {e}"))
 }
 
-fn parse_float_lit(s: &str) -> R<f64> {
-    s.replace('_', "")
-        .parse::<f64>()
-        .map_err(|e| format!("bad floating literal '{s}': {e}"))
+fn parse_float_lit(s: &str) -> R<NumLit> {
+    let digits = s.replace('_', "");
+    let bad = |e| format!("bad floating literal '{s}': {e}");
+    Ok(NumLit::Frac {
+        double: digits.parse().map_err(bad)?,
+        float: digits.parse().map_err(bad)?,
+    })
 }
 
 fn str_lit_text(lit: &CstNode) -> R<String> {
@@ -1324,15 +1327,35 @@ fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
 #[derive(Clone, Copy, Debug)]
 enum NumLit {
     Int(i64),
-    Float(f64),
+    /// The written number, rounded once to each of the two formats.
+    Frac {
+        double: f64,
+        float: f32,
+    },
 }
 
 impl NumLit {
     fn negate(self) -> Self {
         match self {
             NumLit::Int(i) => NumLit::Int(i.wrapping_neg()),
-            NumLit::Float(f) => NumLit::Float(-f),
+            NumLit::Frac { double, float } => NumLit::Frac {
+                double: -double,
+                float: -float,
+            },
         }
+    }
+
+    /// The value of the literal in a type whose literals are values. `None` for a type that
+    /// goes through `fromInteger` or `fromRational`.
+    fn value(self, ty: &LitTy) -> Option<E> {
+        Some(match (ty, self) {
+            (LitTy::Dict(_), _) => return None,
+            (LitTy::Int, NumLit::Int(i)) => int(i),
+            (LitTy::Double, NumLit::Int(i)) => float_lit(i as f64),
+            (LitTy::Float, NumLit::Int(i)) => float_lit(f64::from(i as f32)),
+            (LitTy::Float, NumLit::Frac { float, .. }) => float_lit(f64::from(float)),
+            (LitTy::Int | LitTy::Double, NumLit::Frac { double, .. }) => float_lit(double),
+        })
     }
 }
 
@@ -1371,9 +1394,9 @@ fn prim_arity(name: &str) -> Option<usize> {
         "bytesFill" => 4,
         "bytesCopy" => 5,
         "negInt" | "negDouble" | "absDouble" | "sqrtDouble" | "intToDouble" | "truncDouble"
-        | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef" | "throwIO"
-        | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew" | "doesFileExist"
-        | "pathIsSymbolicLink" | "fileSize" => 1,
+        | "doubleToFloat" | "floatToDouble" | "ord" | "chr" | "ioPure" | "putStr" | "error"
+        | "newIORef" | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO"
+        | "unsafeCoerce" | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return None,
     })
 }
@@ -1420,6 +1443,7 @@ fn unop(name: &str) -> Option<PrimOp> {
         "sqrtDouble" => PrimOp::FSqrt,
         "intToDouble" => PrimOp::IntToFloat,
         "truncDouble" => PrimOp::FloatToInt,
+        "doubleToFloat" => PrimOp::FRound32,
         _ => return None,
     })
 }
@@ -2130,8 +2154,8 @@ impl Lw<'_> {
             return Ok(wrap(binds, closure(h, caps)));
         }
         Ok(match name {
-            "ord" => force(next()),
-            "chr" => force(next()),
+            // The result has the same representation as the argument.
+            "ord" | "chr" | "floatToDouble" => force(next()),
             "error" => {
                 let mut binds = Vec::new();
                 let m = self.delay(next(), &mut binds);
@@ -2413,7 +2437,7 @@ impl Lw<'_> {
                 E::IntLit(i) => int(i.wrapping_neg()),
                 _ => prim(PrimOp::Neg, vec![force(e)]),
             },
-            LitTy::Double => match e {
+            LitTy::Double | LitTy::Float => match e {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
             },
@@ -2567,6 +2591,21 @@ impl Lw<'_> {
         }
     }
 
+    fn num_lit(&mut self, n: NumLit, ty: &LitTy) -> R<E> {
+        if let Some(e) = n.value(ty) {
+            return Ok(e);
+        }
+        let LitTy::Dict(d) = ty else {
+            return Err("internal: a numeric literal without a value".to_owned());
+        };
+        match n {
+            NumLit::Int(i) => self.method("Num", "fromInteger", d, vec![int(i)]),
+            NumLit::Frac { double, .. } => {
+                self.method("Fractional", "fromRational", d, vec![float_lit(double)])
+            }
+        }
+    }
+
     fn literal(&mut self, lit: &CstNode) -> R<E> {
         if let Some(i) = lit.child_rule("IntLit") {
             let raw = text(i);
@@ -2574,21 +2613,16 @@ impl Lw<'_> {
             if raw.ends_with('#') {
                 return Ok(int(v));
             }
-            return match self.info.lits.get(&key(lit)).cloned() {
-                Some(LitTy::Int) => Ok(int(v)),
-                Some(LitTy::Double) => Ok(float_lit(v as f64)),
-                Some(LitTy::Dict(d)) => self.method("Num", "fromInteger", &d, vec![int(v)]),
-                None => Err("internal: no type for an integer literal".to_owned()),
-            };
+            let ty = self.info.lits.get(&key(lit)).cloned();
+            return self.num_lit(
+                NumLit::Int(v),
+                &ty.ok_or("internal: no type for an integer literal")?,
+            );
         }
         if let Some(f) = lit.child_rule("FloatLit") {
             let v = parse_float_lit(&text(f))?;
-            return match self.info.lits.get(&key(lit)).cloned() {
-                Some(LitTy::Dict(d)) => {
-                    self.method("Fractional", "fromRational", &d, vec![float_lit(v)])
-                }
-                _ => Ok(float_lit(v)),
-            };
+            let ty = self.info.lits.get(&key(lit)).cloned();
+            return self.num_lit(v, &ty.unwrap_or(LitTy::Double));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(int(parse_hs_char(&text(c))?));
@@ -3406,10 +3440,7 @@ impl Lw<'_> {
             return Ok(Pat::Num(NumLit::Int(v), key(lit)));
         }
         if let Some(f) = lit.child_rule("FloatLit") {
-            return Ok(Pat::Num(
-                NumLit::Float(parse_float_lit(&text(f))?),
-                key(lit),
-            ));
+            return Ok(Pat::Num(parse_float_lit(&text(f))?, key(lit)));
         }
         if let Some(c) = lit.child_rule("CharLit") {
             return Ok(Pat::Char(parse_hs_char(&text(c))?));
@@ -3580,27 +3611,11 @@ impl Lw<'_> {
                     .get(lk)
                     .cloned()
                     .ok_or("internal: no type for a literal pattern")?;
-                let test = match (lt, *n) {
-                    (LitTy::Int, NumLit::Int(i)) => prim(PrimOp::Eq, vec![force(var(v)), int(i)]),
-                    (LitTy::Double, NumLit::Int(i)) => {
-                        prim(PrimOp::FEq, vec![force(var(v)), float_lit(i as f64)])
-                    }
-                    (LitTy::Double, NumLit::Float(f)) => {
-                        prim(PrimOp::FEq, vec![force(var(v)), float_lit(f)])
-                    }
-                    (lt, n) => {
-                        let lit = match (lt, n) {
-                            (LitTy::Dict(d), NumLit::Int(i)) => {
-                                self.method("Num", "fromInteger", &d, vec![int(i)])?
-                            }
-                            (LitTy::Dict(d), NumLit::Float(f)) => {
-                                self.method("Fractional", "fromRational", &d, vec![float_lit(f)])?
-                            }
-                            (_, NumLit::Int(i)) => int(i),
-                            (_, NumLit::Float(f)) => float_lit(f),
-                        };
-                        force(self.method("Eq", "==", &eq, vec![var(v), lit])?)
-                    }
+                let lit = self.num_lit(*n, &lt)?;
+                let test = match lt {
+                    LitTy::Int => prim(PrimOp::Eq, vec![force(var(v)), lit]),
+                    LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
+                    LitTy::Dict(_) => force(self.method("Eq", "==", &eq, vec![var(v), lit])?),
                 };
                 let yes = k(self)?;
                 Ok(if_else(test, yes, fail.clone()))
@@ -4057,18 +4072,7 @@ impl Lw<'_> {
                     .get(lk)
                     .cloned()
                     .ok_or("internal: no type for a literal pattern")?;
-                match (lt, *n) {
-                    (LitTy::Int, NumLit::Int(i)) => Ok(int(i)),
-                    (LitTy::Double, NumLit::Int(i)) => Ok(float_lit(i as f64)),
-                    (LitTy::Double, NumLit::Float(f)) => Ok(float_lit(f)),
-                    (LitTy::Dict(d), NumLit::Int(i)) => {
-                        self.method("Num", "fromInteger", &d, vec![int(i)])
-                    }
-                    (LitTy::Dict(d), NumLit::Float(f)) => {
-                        self.method("Fractional", "fromRational", &d, vec![float_lit(f)])
-                    }
-                    (LitTy::Int, NumLit::Float(f)) => Ok(float_lit(f)),
-                }
+                self.num_lit(*n, &lt)
             }
             Pat::Str(s, lk) => {
                 let (is_string, _) = self

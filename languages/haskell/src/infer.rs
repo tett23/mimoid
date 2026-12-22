@@ -180,6 +180,7 @@ pub struct Occ {
 pub enum LitTy {
     Int,
     Double,
+    Float,
     /// Another type: `fromInteger` / `fromRational` through this `Num` / `Fractional`
     /// dictionary.
     Dict(Dict),
@@ -4405,6 +4406,7 @@ impl<'p> Infer<'p> {
         match head.as_deref() {
             Some("Prelude.Int") => LitTy::Int,
             Some("Prelude.Double") => LitTy::Double,
+            Some("Prelude.Float") => LitTy::Float,
             _ => LitTy::Dict(d),
         }
     }

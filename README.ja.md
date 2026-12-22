@@ -64,6 +64,8 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 
 コード生成が実装する名前と引数の数の組（`BACKEND_BUILTINS`）に無い `BuiltinCall` は、定数 `0` にならず、`unknown builtin '<名前>' with <引数の数> argument(s)` の `CompileErrorKind::Lowering` でビルドが失敗する。組み込み `__match_fail` と `__assume_fail` は実行を止め、ネイティブと `wasm32-wasip1` の実行形式は `mimoid: runtime error 7: match failure`（`__assume_fail` では `mimoid: runtime error 8: assumption failed`）を標準エラー出力に書いて終了コード `70` で終わる。[ADR 0163](docs/adr/0163-reject-unknown-builtins-and-abort-on-match-failure.md) を参照。
 
+Haskell のフロントエンドでは、`Float` は `Double` の別名でなく、結果を binary32 に丸める独立した型である。`Rational` は `Double` の別名のままである（[ADR 0169](docs/adr/0169-make-haskell-float-binary32.md)）。
+
 ## 開発
 
 クローン後、Git のフックを有効化する。
