@@ -893,3 +893,93 @@ int main(void) {
         );
     }
 }
+
+/// `go n acc = if n == 0 then acc else go (n - 1) (acc + n)` with untyped parameters, plus a
+/// `main` that returns `go 10 0`.
+fn untyped_sum_module() -> FrontendCoreModule {
+    let go = fn_def(
+        "go",
+        true,
+        vec![
+            ("n", FrontendValType::Unknown),
+            ("acc", FrontendValType::Unknown),
+        ],
+        FrontendValType::Unknown,
+        if_(
+            prim(PrimOp::Eq, vec![var("n"), lit_i(0)]),
+            var("acc"),
+            app_tail(
+                "go",
+                vec![
+                    prim(PrimOp::Sub, vec![var("n"), lit_i(1)]),
+                    prim(PrimOp::Add, vec![var("acc"), var("n")]),
+                ],
+            ),
+        ),
+    );
+    let main = fn_def(
+        "main",
+        true,
+        vec![],
+        FrontendValType::Scalar,
+        app("go", vec![lit_i(10), lit_i(0)]),
+    );
+    FrontendCoreModule {
+        funcs: vec![go, main],
+        ..vector_test_module()
+    }
+}
+
+fn default_exe_opts(target: TargetTriple) -> CompileOptions {
+    CompileOptions {
+        target,
+        emit: EmitKind::Exe,
+        ..CompileOptions::default()
+    }
+}
+
+/// The default options must not miscompile a plain accumulator loop
+/// (<https://github.com/tett23/mimoid/issues/123>).
+#[test]
+fn adr0098_i1_default_options_sum_loop_native_matches_scalar() {
+    let target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        TargetTriple::Aarch64AppleDarwin
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        TargetTriple::X86_64UnknownLinuxGnu
+    } else {
+        return;
+    };
+    let exe = compile_frontend_core(&untyped_sum_module(), &default_exe_opts(target))
+        .expect("compile native")
+        .artifact;
+    let path = temp_file("sum");
+    fs::write(&path, exe).expect("write exe");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+    let out = Command::new(&path).output().expect("run exe");
+    let _ = fs::remove_file(&path);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55");
+}
+
+#[test]
+fn adr0098_i1_default_options_sum_loop_wasm_matches_scalar() {
+    let Some(wasmtime) = find_tool("wasmtime") else {
+        return;
+    };
+    let opts = default_exe_opts(TargetTriple::Wasm32Wasip1);
+    let wasm = compile_frontend_core(&untyped_sum_module(), &opts)
+        .expect("compile wasm")
+        .artifact;
+    let path = temp_file("sum.wasm");
+    fs::write(&path, wasm).expect("write wasm");
+    let out = Command::new(wasmtime)
+        .args(["run", "-W", "tail-call=y"])
+        .arg(&path)
+        .output()
+        .expect("run wasmtime");
+    let _ = fs::remove_file(&path);
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "55");
+}

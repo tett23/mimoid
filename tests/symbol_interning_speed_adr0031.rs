@@ -484,6 +484,15 @@ fn workloads_50x_json() -> String {
     out
 }
 
+/// The goldens were recorded with automatic SIMD on. It is off by default for now
+/// (<https://github.com/tett23/mimoid/issues/123>).
+fn golden_options() -> CompileOptions {
+    CompileOptions {
+        enable_simd: true,
+        ..CompileOptions::default()
+    }
+}
+
 struct GoldenExpected {
     wasm: (usize, &'static str),
     mcore: (usize, &'static str),
@@ -763,13 +772,13 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     ];
 
     for (label, m, exp) in fc_cases {
-        let w = compile_frontend_core(&m, &CompileOptions::default()).expect("compile wasm");
+        let w = compile_frontend_core(&m, &golden_options()).expect("compile wasm");
         let a = compile_frontend_core(
             &m,
             &CompileOptions {
                 target: TargetTriple::Aarch64AppleDarwin,
                 emit: EmitKind::Obj,
-                ..CompileOptions::default()
+                ..golden_options()
             },
         )
         .expect("compile aarch64 obj");
@@ -778,7 +787,7 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
             &CompileOptions {
                 target: TargetTriple::X86_64UnknownLinuxGnu,
                 emit: EmitKind::Obj,
-                ..CompileOptions::default()
+                ..golden_options()
             },
         )
         .expect("compile x86_64 obj");
@@ -892,13 +901,13 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
         ];
 
         for (label, src, exp) in ast_cases {
-            let w = compile_ast_json(src, &CompileOptions::default()).expect("compile wasm");
+            let w = compile_ast_json(src, &golden_options()).expect("compile wasm");
             let a = compile_ast_json(
                 src,
                 &CompileOptions {
                     target: TargetTriple::Aarch64AppleDarwin,
                     emit: EmitKind::Obj,
-                    ..CompileOptions::default()
+                    ..golden_options()
                 },
             )
             .expect("compile aarch64 obj");
@@ -907,7 +916,7 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                 &CompileOptions {
                     target: TargetTriple::X86_64UnknownLinuxGnu,
                     emit: EmitKind::Obj,
-                    ..CompileOptions::default()
+                    ..golden_options()
                 },
             )
             .expect("compile x86_64 obj");
