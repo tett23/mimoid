@@ -155,6 +155,8 @@ fn adr0034_a2_workloads_reduce_mssa_terminators() {
 
     let opts = CompileOptions {
         enable_profiling: true,
+        // The counts below are those of the other passes; vectorizing adds functions and blocks.
+        enable_simd: false,
         ..CompileOptions::default()
     };
     let input = include_str!("../benchmarks/workloads.json");

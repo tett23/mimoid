@@ -546,6 +546,8 @@ fn adr0032_i2_i3_consolidated_trampoline_cuts_allocs_and_thunk_functions() {
                 target: TargetTriple::Wasm32UnknownUnknown,
                 emit_ir_dumps: true,
                 enable_profiling: true,
+                // The counts below are those of the other passes; vectorizing adds functions and blocks.
+                enable_simd: false,
                 ..CompileOptions::default()
             },
         )
@@ -570,6 +572,7 @@ fn adr0032_i2_i3_consolidated_trampoline_cuts_allocs_and_thunk_functions() {
                     emit: EmitKind::Obj,
                     emit_ir_dumps: true,
                     enable_profiling: true,
+                    enable_simd: false,
                     ..CompileOptions::default()
                 },
             )

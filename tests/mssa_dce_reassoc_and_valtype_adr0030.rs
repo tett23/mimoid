@@ -750,6 +750,8 @@ fn adr0030_i2_int64_reassociation_preserves_wrapping_and_skips_float64() {
 
     let opts_opt = CompileOptions {
         optimize: true,
+        // Vectorizing changes the blocks of the loop that this test reads.
+        enable_simd: false,
         target: TargetTriple::Wasm32UnknownUnknown,
         ..CompileOptions::default()
     };
@@ -1111,6 +1113,8 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
 
         let arm_opts = CompileOptions {
             optimize: true,
+            // Vectorizing changes the blocks of the loop that this test reads.
+            enable_simd: false,
             target: TargetTriple::Aarch64AppleDarwin,
             emit: EmitKind::Obj,
             ..CompileOptions::default()
@@ -1286,6 +1290,8 @@ fn adr0030_i4_workloads_reduce_sum_licm_insns_and_unknown_vregs() {
         };
         let arm_opts = CompileOptions {
             optimize: true,
+            // Vectorizing changes the blocks of the loop that this test reads.
+            enable_simd: false,
             target: TargetTriple::Aarch64AppleDarwin,
             emit: EmitKind::Obj,
             ..CompileOptions::default()
