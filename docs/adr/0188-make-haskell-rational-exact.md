@@ -230,7 +230,7 @@ realToFrac x = prim'fromReal (prim'toReal x)
 ```
 
 `prim'fromReal` の既定の実装は、`Prim'D d` を `fromRational (toRational d)` にする。
-ADR 0184（提案中）の `CDouble` と `CFloat` のインスタンスも、`Prim'D` を使う。
+[ADR 0184](0184-call-c-functions-from-haskell.md)（提案中）の `CDouble` と `CFloat` のインスタンスも、`Prim'D` を使う。
 C から受け取った NaN、無限大、`-0.0` を、`realToFrac` で `Double` にしても保つためである。
 
 型クラスで渡すので、型が決まる場所でも決まらない場所でも、同じ値になる。
@@ -452,7 +452,7 @@ emet の `Rat` と行き来する関数は、この ADR では足さない。
 - [ADR 0175](0175-make-haskell-integer-exact.md)
 - [ADR 0176](0176-split-thunks-only-on-captured-children.md)
 - [ADR 0181](0181-match-ghc-floating-point-functions.md)
-- ADR 0184（提案中）
+- [ADR 0184](0184-call-c-functions-from-haskell.md)（提案中）
 - [ADR 0185](0185-remove-the-4096-bit-limit-of-exact-integers.md)
 - `tett23/emet ADR 0146`
 - GHC 9.14.1: `libraries/ghc-internal/src/GHC/Internal/Real.hs`、`Float.hs`、`Numeric.hs`
