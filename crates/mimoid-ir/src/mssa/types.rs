@@ -893,7 +893,10 @@ pub(super) fn infer_vreg_types_impl(
                         mark_escape(a, &origins, &mut closure_escapes);
                     }
                 }
-                SsaTerm::Br { .. } | SsaTerm::CondBr { .. } | SsaTerm::Trap => {}
+                SsaTerm::Br { .. }
+                | SsaTerm::CondBr { .. }
+                | SsaTerm::Trap
+                | SsaTerm::RuntimeFail { .. } => {}
             }
         }
         all_closure_origins.push(origins);
@@ -1659,7 +1662,8 @@ pub(super) fn infer_func_vreg_types(
                 SsaTerm::TailCall { .. }
                 | SsaTerm::TailApplyClosure { .. }
                 | SsaTerm::Return { .. }
-                | SsaTerm::Trap => {}
+                | SsaTerm::Trap
+                | SsaTerm::RuntimeFail { .. } => {}
             }
         }
         if !changed {

@@ -412,6 +412,42 @@ pub enum SsaTerm {
         val: VReg,
     },
     Trap,
+    /// Stops the program with a typed runtime failure; has no successor (root ADR 0163).
+    RuntimeFail {
+        code: RuntimeFailure,
+    },
+}
+
+/// Kind of failure carried by [`SsaTerm::RuntimeFail`] (root ADR 0163).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeFailure {
+    /// `__match_fail`: runtime error value 7.
+    MatchFail,
+    /// `__assume_fail`: runtime error value 8.
+    AssumeFail,
+}
+
+impl RuntimeFailure {
+    /// Runtime error value stored in the error word (`DATA_OFF_ERR` / `GL_ERROR`).
+    #[must_use]
+    pub const fn error_code(self) -> u32 {
+        match self {
+            Self::MatchFail => 7,
+            Self::AssumeFail => 8,
+        }
+    }
+
+    /// Message executables write to fd 2 before exiting with status 70.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::MatchFail => "mimoid: runtime error 7: match failure\n",
+            Self::AssumeFail => "mimoid: runtime error 8: assumption failed\n",
+        }
+    }
+
+    /// Every failure kind, in error-value order.
+    pub const ALL: [Self; 2] = [Self::MatchFail, Self::AssumeFail];
 }
 
 /// Low-level representation SSA aliases (root ADR 0149).

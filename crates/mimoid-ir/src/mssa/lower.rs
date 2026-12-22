@@ -1,4 +1,5 @@
 use super::*;
+use crate::builtins::{ASSUME_FAIL_BUILTIN, MATCH_FAIL_BUILTIN, is_backend_builtin};
 use crate::sym::SymId;
 
 pub(super) struct SsaFuncEnv {
@@ -3538,6 +3539,26 @@ pub(super) fn lower_val_expr(
             Ok(dst)
         }
         CoreExpr::BuiltinCall { name, args } => {
+            let name = b.syms.resolve(*name).to_owned();
+            if !is_backend_builtin(&name, args.len()) {
+                return Err(LowerError::new(format!(
+                    "unknown builtin '{name}' with {} argument(s)",
+                    args.len()
+                )));
+            }
+            let failure = match name.as_str() {
+                MATCH_FAIL_BUILTIN => Some(RuntimeFailure::MatchFail),
+                ASSUME_FAIL_BUILTIN => Some(RuntimeFailure::AssumeFail),
+                _ => None,
+            };
+            if let Some(code) = failure {
+                // Stop here; the rest of the expression lands in an unreachable block, as for
+                // `Throw` (root ADR 0163).
+                b.set_term(SsaTerm::RuntimeFail { code });
+                let dead_bb = b.new_block(Vec::new());
+                b.cur_bb = dead_bb;
+                return Ok(b.fresh_vreg());
+            }
             let mut arg_regs = Vec::with_capacity(args.len());
             for a in args {
                 arg_regs.push(lower_val_expr(b, a, env, None)?);
@@ -3545,7 +3566,7 @@ pub(super) fn lower_val_expr(
             let dst = b.fresh_vreg();
             b.emit(SsaInst::Builtin {
                 dst,
-                name: b.syms.resolve(*name).to_owned(),
+                name,
                 args: arg_regs,
             });
             if b.in_checked_context {

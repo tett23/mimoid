@@ -52,7 +52,7 @@ pub(super) fn compute_escaped_vregs_into(
                     }
                 }
             }
-            SsaTerm::Trap => {}
+            SsaTerm::Trap | SsaTerm::RuntimeFail { .. } => {}
         }
 
         for inst in &bb.insts {

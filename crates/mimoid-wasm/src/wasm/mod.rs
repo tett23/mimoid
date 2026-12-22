@@ -17,25 +17,25 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR,
-    SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport, append_before_end,
-    build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt, build_rt_box_opaque,
-    build_rt_cmp_mag, build_rt_consume_fuel, build_rt_cyclic_report, build_rt_enter_call,
-    build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg, build_rt_exact_pack,
-    build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32, build_rt_heap_in_use,
-    build_rt_heap_in_use_mt, build_rt_last_error, build_rt_list_range_precheck,
-    build_rt_remaining_fuel, build_rt_reset_heap, build_rt_set_limits, cyclic_reset_instrs,
-    emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify,
-    push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32,
-    push_atomic_store_i32, push_atomic_wait32,
+    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, MIMOID_EXIT_RUNTIME_ERROR,
+    SCRATCH_HOST_COST_ADDR, SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport,
+    WasmRuntimeFailExe, append_before_end, build_rt_alloc_checked, build_rt_alloc_impl,
+    build_rt_alloc_mt, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
+    build_rt_cyclic_report, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
+    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
+    build_rt_global_get_i32, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
+    build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
+    build_rt_set_limits, cyclic_reset_instrs, emit_wasm_spin_lock, emit_wasm_spin_unlock,
+    push_atomic_load_i32, push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
+    push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32, wasm_runtime_fail_code,
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
-    BlockId, ConcurrencyMode, SimdBinOpKind, SimdElem, SimdReduceKind, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK,
-    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    BlockId, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem, SimdReduceKind, SsaFunc,
+    SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64, TAG_BOXED_I64, TAG_HOST_OPAQUE,
+    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
     THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, program_has_exceptions,
     program_has_mut_ops,
 };
@@ -448,7 +448,13 @@ fn emit_wasm_with_flavor(
     };
 
     // Error globals for cyclic thunks and library readers without metering (ADR 0161).
-    let needs_error_globals = has_thunks || lib_mode;
+    // `SsaTerm::RuntimeFail` also records its error value in `$error` (root ADR 0163).
+    let has_runtime_fail = program.funcs.iter().any(|f| {
+        f.blocks
+            .iter()
+            .any(|b| matches!(b.term, SsaTerm::RuntimeFail { .. }))
+    });
+    let needs_error_globals = has_thunks || lib_mode || has_runtime_fail;
     let base_global_count = (if needs_heap_check { 7 } else { 1 })
         + if has_exceptions { 2 } else { 0 }
         + u32::from(gl_heap_in_use.is_some())
@@ -827,6 +833,31 @@ fn emit_wasm_with_flavor(
             proc_exit: 1,
             origin_iovs,
             default_iov,
+            nwritten,
+        })
+    } else {
+        None
+    };
+    // Runtime-failure messages and iovecs for WASI P1 executables (root ADR 0163).
+    let runtime_fail_exe = if flavor == WasmFlavor::WasiP1 && has_runtime_fail {
+        let mut iovs = [0i32; 2];
+        for (slot, kind) in iovs.iter_mut().zip(RuntimeFailure::ALL) {
+            let text = kind.message().as_bytes();
+            let text_addr = DATA_BASE + static_data.len() as i32;
+            static_data.extend_from_slice(text);
+            while !static_data.len().is_multiple_of(8) {
+                static_data.push(0);
+            }
+            *slot = DATA_BASE + static_data.len() as i32;
+            static_data.extend_from_slice(&text_addr.to_le_bytes());
+            static_data.extend_from_slice(&(text.len() as i32).to_le_bytes());
+        }
+        let nwritten = DATA_BASE + static_data.len() as i32;
+        static_data.extend_from_slice(&[0u8; 8]);
+        Some(WasmRuntimeFailExe {
+            fd_write: 0,
+            proc_exit: 1,
+            iovs,
             nwritten,
         })
     } else {
@@ -1556,6 +1587,8 @@ fn emit_wasm_with_flavor(
     };
 
     let mod_env = WasmEmitEnv {
+        gl_error,
+        runtime_fail_exe,
         direct_control_flow: opts.optimize && !metering_active,
         is_mt,
         fn_lookup: &fn_lookup,

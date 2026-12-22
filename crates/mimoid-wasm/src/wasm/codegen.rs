@@ -23,6 +23,10 @@ impl<'a> WasmFuncLookup<'a> {
 }
 
 pub(super) struct WasmEmitEnv<'a> {
+    /// Error global written by `SsaTerm::RuntimeFail` (root ADR 0163).
+    pub(super) gl_error: Option<u32>,
+    /// WASI P1 executable data used to report a runtime failure (root ADR 0163).
+    pub(super) runtime_fail_exe: Option<WasmRuntimeFailExe>,
     pub(super) direct_control_flow: bool,
     pub(super) is_mt: bool,
     pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
@@ -47,6 +51,8 @@ pub(super) struct WasmEmitEnv<'a> {
 }
 
 struct EmitCtx<'a> {
+    gl_error: Option<u32>,
+    runtime_fail_exe: Option<WasmRuntimeFailExe>,
     is_mt: bool,
     pub(super) fn_lookup: &'a WasmFuncLookup<'a>,
     string_addrs: &'a SymMap<i32>,
@@ -158,6 +164,8 @@ pub(super) fn build_ssa_func_body(
     let v128_locals_count = simd_vregs.len() as u32 + extra_v128_temps;
 
     let ctx = EmitCtx {
+        gl_error: env.gl_error,
+        runtime_fail_exe: env.runtime_fail_exe,
         is_mt: env.is_mt,
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
@@ -1916,11 +1924,10 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, ctx.local_of(*dst));
             }
             _ => {
-                // Stub for host/golem-doc IR builtins (returns 0)
-                b.push(0x42);
-                write_i64_leb(b, 0);
-                b.push(0x21);
-                write_u32_leb(b, ctx.local_of(*dst));
+                return Err(LowerError::new(format!(
+                    "backend has no lowering for builtin '{name}' with {} argument(s)",
+                    args.len()
+                )));
             }
         },
         SsaInst::HostCall {
@@ -2734,6 +2741,33 @@ fn emit_term(
             write_u32_leb(b, depth);
         }
         SsaTerm::Trap => {
+            b.push(0x00);
+        }
+        SsaTerm::RuntimeFail { code } => {
+            if let Some(g) = ctx.gl_error {
+                b.push(0x41);
+                write_i32_leb(b, wasm_runtime_fail_code(*code));
+                b.push(0x24);
+                write_u32_leb(b, g);
+            }
+            if let Some(exe) = ctx.runtime_fail_exe {
+                // fd_write(2, iov, 1, nwritten); proc_exit(70)
+                b.push(0x41);
+                write_i32_leb(b, 2);
+                b.push(0x41);
+                write_i32_leb(b, exe.iov(*code));
+                b.push(0x41);
+                write_i32_leb(b, 1);
+                b.push(0x41);
+                write_i32_leb(b, exe.nwritten);
+                b.push(0x10);
+                write_u32_leb(b, exe.fd_write);
+                b.push(0x1A);
+                b.push(0x41);
+                write_i32_leb(b, MIMOID_EXIT_RUNTIME_ERROR);
+                b.push(0x10);
+                write_u32_leb(b, exe.proc_exit);
+            }
             b.push(0x00);
         }
     }

@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+mod backend;
+pub use backend::{ASSUME_FAIL_BUILTIN, BACKEND_BUILTINS, MATCH_FAIL_BUILTIN, is_backend_builtin};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ValType {
     Scalar,
