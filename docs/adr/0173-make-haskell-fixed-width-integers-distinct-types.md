@@ -1,6 +1,6 @@
 # ADR 0173: Haskell の `Word8` や `Int8` などを `Int` の別名から独立した型にし、型の幅で折り返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

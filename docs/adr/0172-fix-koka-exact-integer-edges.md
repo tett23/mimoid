@@ -1,6 +1,6 @@
 # ADR 0172: Koka の `int` の乗算、除算、冪を、範囲の端でも正しくする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
