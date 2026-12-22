@@ -433,6 +433,8 @@ pub enum RuntimeFailure {
     IntegerOutOfRange,
     /// `__fixed_width_overflow`: runtime error value 12.
     FixedWidthOverflow,
+    /// `__invalid_char`: runtime error value 13 (root ADR 0191).
+    InvalidChar,
 }
 
 impl RuntimeFailure {
@@ -446,6 +448,7 @@ impl RuntimeFailure {
             Self::DivisionByZero => 10,
             Self::IntegerOutOfRange => 11,
             Self::FixedWidthOverflow => 12,
+            Self::InvalidChar => 13,
         }
     }
 
@@ -459,17 +462,21 @@ impl RuntimeFailure {
             Self::DivisionByZero => "mimoid: runtime error 10: division by zero\n",
             Self::IntegerOutOfRange => "mimoid: runtime error 11: integer out of 64-bit range\n",
             Self::FixedWidthOverflow => "mimoid: runtime error 12: fixed-width integer overflow\n",
+            Self::InvalidChar => {
+                "mimoid: runtime error 13: character is not a Unicode scalar value\n"
+            }
         }
     }
 
     /// Every failure kind, in error-value order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::NumericOverflow,
         Self::MatchFail,
         Self::AssumeFail,
         Self::DivisionByZero,
         Self::IntegerOutOfRange,
         Self::FixedWidthOverflow,
+        Self::InvalidChar,
     ];
 }
 

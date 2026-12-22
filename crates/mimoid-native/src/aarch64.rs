@@ -1857,7 +1857,9 @@ where
     asm.sub_sp_imm(48);
     let lp_non_zero = asm.new_label();
     asm.cbnz_label(0, lp_non_zero);
+    // The result is rhs itself: count its reference (ADR 0195).
     asm.mov_reg(0, 1);
+    asm.bl_sym("__mimoid_dup");
     asm.ldp_fp_lr_post();
     asm.ret();
     asm.bind(lp_non_zero);
@@ -1938,8 +1940,22 @@ where
     asm.mov_imm64(T0, 2);
     asm.strw_base(T0, 0, 8); // arity = 2
     asm.ldr_sp_off(T1, 0); // lhs
+    // ptr_mask = lhs ptr_mask | 2: the head keeps the lhs bit, the tail is traced (ADR 0195).
+    asm.ldrw_base(T3, T1, 12);
+    asm.mov_imm64(T4, 2);
+    asm.orr_reg(T4, T3, T4);
+    asm.strw_base(T4, 0, 12);
     asm.ldr_base(T2, T1, 16); // hd
     asm.str_base(T2, 0, 16);
+    // The copied head gains a reference when the lhs ptr_mask traces slot 0 (ADR 0195).
+    let hd_raw = asm.new_label();
+    asm.mov_imm64(T4, 1);
+    asm.and_reg(T4, T3, T4);
+    asm.cbz_label(T4, hd_raw);
+    asm.mov_reg(0, T2);
+    asm.bl_sym("__mimoid_dup");
+    asm.bind(hd_raw);
+    asm.ldr_sp_off(T1, 0); // lhs
     asm.ldr_base(0, T1, 24); // tl
     asm.ldr_sp_off(1, 8); // rhs
     asm.bl_sym("__mimoid_append");
@@ -1949,6 +1965,9 @@ where
     asm.ldp_fp_lr_post();
     asm.ret();
     asm.bind(is_nil);
+    // The result is rhs itself: count its reference (ADR 0195).
+    asm.ldr_sp_off(0, 8);
+    asm.bl_sym("__mimoid_dup");
     asm.ldr_sp_off(0, 8);
     asm.ldp_fp_lr_post();
     asm.ret();

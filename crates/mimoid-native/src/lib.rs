@@ -1116,8 +1116,9 @@ pub(crate) const NATIVE_ERR_UNCAUGHT_EXCEPTION: u64 = 9;
 pub(crate) const NATIVE_ERR_DIVISION_BY_ZERO: u64 = 10;
 pub(crate) const NATIVE_ERR_INTEGER_OUT_OF_RANGE: u64 = 11;
 pub(crate) const NATIVE_ERR_FIXED_WIDTH_OVERFLOW: u64 = 12;
+pub(crate) const NATIVE_ERR_INVALID_CHAR: u64 = 13;
 
-/// Native error value stored for a runtime failure (root ADR 0163, 0170).
+/// Native error value stored for a runtime failure (root ADR 0163, 0170, 0191).
 pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
     match kind {
         RuntimeFailure::MatchFail => NATIVE_ERR_MATCH_FAIL,
@@ -1126,6 +1127,7 @@ pub(crate) const fn native_runtime_fail_code(kind: RuntimeFailure) -> u64 {
         RuntimeFailure::DivisionByZero => NATIVE_ERR_DIVISION_BY_ZERO,
         RuntimeFailure::IntegerOutOfRange => NATIVE_ERR_INTEGER_OUT_OF_RANGE,
         RuntimeFailure::FixedWidthOverflow => NATIVE_ERR_FIXED_WIDTH_OVERFLOW,
+        RuntimeFailure::InvalidChar => NATIVE_ERR_INVALID_CHAR,
     }
 }
 
@@ -2012,6 +2014,19 @@ fn link_windows_coff(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adr0191_i4_error_values_match_and_are_distinct() {
+        let mut codes = std::collections::BTreeSet::new();
+        for kind in RuntimeFailure::ALL {
+            let code = kind.error_code();
+            assert_eq!(native_runtime_fail_code(kind), u64::from(code), "{kind:?}");
+            let prefix = format!("mimoid: runtime error {code}: ");
+            assert!(kind.message().starts_with(&prefix), "{kind:?}");
+            assert!(codes.insert(code), "{kind:?} reuses {code}");
+        }
+        assert!(codes.contains(&13), "{codes:?}");
+    }
 
     #[test]
     fn adr0018_i5_darwin_archive_has_aligned_members_and_symbol_offsets() {

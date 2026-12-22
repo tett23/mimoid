@@ -1,7 +1,8 @@
 use super::*;
 use crate::builtins::{
     ASSUME_FAIL_BUILTIN, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
-    INTEGER_OUT_OF_RANGE_BUILTIN, MATCH_FAIL_BUILTIN, NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
+    INTEGER_OUT_OF_RANGE_BUILTIN, INVALID_CHAR_BUILTIN, MATCH_FAIL_BUILTIN,
+    NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
 };
 use crate::sym::SymId;
 
@@ -3569,6 +3570,7 @@ pub(super) fn lower_val_expr(
                 DIVISION_BY_ZERO_BUILTIN => Some(RuntimeFailure::DivisionByZero),
                 INTEGER_OUT_OF_RANGE_BUILTIN => Some(RuntimeFailure::IntegerOutOfRange),
                 FIXED_WIDTH_OVERFLOW_BUILTIN => Some(RuntimeFailure::FixedWidthOverflow),
+                INVALID_CHAR_BUILTIN => Some(RuntimeFailure::InvalidChar),
                 _ => None,
             };
             if let Some(code) = failure {
