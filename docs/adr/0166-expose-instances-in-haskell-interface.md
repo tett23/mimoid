@@ -1,6 +1,6 @@
 # ADR 0166: `HaskellInterface` で Haskell のインスタンスを解き、辞書を作る方法を返す
 
-Status: accepted
+Status: superseded [{"part":"インスタンスの表のうち、クラスを修飾しない名前で渡す部分と、実装しないことのうち、別々のモジュールの同じ名前のクラスの区別","by":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md"],"kind":"replace"}]
 
 ## 文脈
 

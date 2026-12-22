@@ -1,6 +1,6 @@
 # ADR 0065: Koka の `int`、`finally`、浮動小数点数の `show` を Koka の意味に合わせる
 
-Status: accepted
+Status: superseded [{"part":"実装すること `int` のうち、正確な整数の上限が `2^4096` であること","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"}]
 
 ## 文脈
 

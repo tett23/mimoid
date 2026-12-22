@@ -1,6 +1,6 @@
 # ADR 0067: 一様な値の比較は中身のビット列で行い、ExactInt の表現操作を SmallInt に揃える
 
-Status: accepted
+Status: superseded [{"part":"正確な計算で、コード生成器が `__mimoid_exact_*` を呼ぶこと（表現と `ExactIsSmall` などの三つの命令は変えない）","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"}]
 
 ## 文脈
 

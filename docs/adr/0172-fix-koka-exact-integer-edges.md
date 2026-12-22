@@ -1,6 +1,6 @@
 # ADR 0172: Koka の `int` の乗算、除算、冪を、範囲の端でも正しくする
 
-Status: accepted
+Status: superseded [{"part":"1 ビットずつ進む除算、`pow` と `mul-exp10` が `2^4096` で止まること、`n` が `-1234` 以下なら `q` を `0` とすること","by":["docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"],"kind":"replace"}]
 
 ## 文脈
 
