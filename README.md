@@ -69,6 +69,7 @@ Haskell values at the top level, including argument-less methods and the diction
 
 In the Haskell frontend, `Float` is a type of its own with binary32 results, not an alias of `Double`. `Rational` is still an alias of `Double`. See [ADR 0169](docs/adr/0169-make-haskell-float-binary32.md).
 The fixed-width integers (`Word8` to `Word64`, `Word`, and `Int8` to `Int64`) are also types of their own, which wrap at their width as in GHC. See [ADR 0173](docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md). `Integer` is an exact integer, distinct from `Int`, and numbers whose type is not determined default to it. See [ADR 0175](docs/adr/0175-make-haskell-integer-exact.md).
+Haskell programs can call C functions and give functions to C with `foreign import` and `foreign export`. `mimoid-hs` compiles C files with `--c-source`, finds headers with `--c-include`, and passes `--link-arg` to the C linker. WebAssembly targets are not supported. See [ADR 0184](docs/adr/0184-call-c-functions-from-haskell.md).
 
 Haskell type classes are told apart by the module that declares them, so two modules can declare classes of the same name. Class names in the source must be in scope and unambiguous. Callers of `HaskellInterface::resolve_instance` pass qualified class names, such as `Prelude.Eq`. See [ADR 0180](docs/adr/0180-identify-haskell-classes-by-qualified-name.md).
 
