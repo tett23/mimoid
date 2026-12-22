@@ -610,7 +610,7 @@ fn adr0162_i1_i4_productive_cycle_returns_2814() {
 }
 
 #[test]
-fn adr0162_i2_caf_cycle_exits_70() {
+fn adr0162_i2_adr0168_i2_caf_cycle_exits_70() {
     let cases = [
         ("lazy_xs", list_cycle_module(false), MSG_XS),
         ("f_x", fn_cycle_module(), MSG_X),
@@ -684,7 +684,7 @@ fn adr0162_i5_reset_heap_reinitializes_caf_cells() {
 }
 
 #[test]
-fn adr0162_i6_caf_exception_rollback_and_retry() {
+fn adr0162_i6_adr0168_i5_caf_exception_rollback_and_retry() {
     let Some(out) = run_lib(
         &exception_module(),
         "const a = e.try_k2(); flag = 0n;\n\
@@ -701,7 +701,7 @@ fn adr0162_i6_caf_exception_rollback_and_retry() {
 /// value outside the 63-bit immediate range keeps its value and the heap balance across many
 /// references.
 #[test]
-fn adr0162_i4_int_caf_values_survive_repeated_references() {
+fn adr0168_i1_int_caf_values_survive_repeated_references() {
     let Some(out) = run_lib(
         &int_caf_module(),
         "const h0 = e.__mimoid_heap_in_use();\n\
@@ -732,11 +732,11 @@ fn adr0162_i4_int_caf_values_survive_repeated_references() {
 }
 
 /// Two workers sharing one memory force the same CAF at once; the body runs once and both see
-/// the same value. Every worker instantiates the module before any of them references the CAF,
-/// because instantiation writes the active data segment, CAF cells included, into the shared
-/// memory.
+/// the same value. Multi-threaded CAF cells live outside the active data segment and are
+/// initialized on first reference, so the order of instantiation does not matter (ADR 0168);
+/// here both workers instantiate before referencing the CAF to race the first reference.
 #[test]
-fn adr0162_i8_mt_caf_single_evaluation() {
+fn adr0162_i8_adr0168_i6_mt_caf_single_evaluation() {
     let opts = CompileOptions {
         concurrency: ConcurrencyMode::MultiThread,
         ..lib_opts()

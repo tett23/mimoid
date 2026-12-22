@@ -155,7 +155,7 @@ fn adr0162_i3_empty_cafs_unchanged() {
 }
 
 #[test]
-fn adr0162_i7_caf_validation_rejects_invalid_decls() {
+fn adr0162_i7_adr0168_i5_caf_validation_rejects_invalid_decls() {
     assert!(module(vec![caf("k", Some(0))]).validate().is_ok());
     assert!(module(vec![caf("k", None)]).validate().is_ok());
 
