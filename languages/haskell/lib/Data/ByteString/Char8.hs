@@ -47,10 +47,10 @@ length :: ByteString -> Int
 length = BSI.length
 
 pack :: String -> ByteString
-pack s = BS.pack (P.map (\c -> ord c .&. 255) s)
+pack s = fromBytes (P.map ord s)
 
 unpack :: ByteString -> String
-unpack b = P.map chr (BS.unpack b)
+unpack b = P.map chr (toBytes b)
 
 singleton :: Char -> ByteString
 singleton c = pack [c]

@@ -1,5 +1,5 @@
 -- Builders of byte strings (ADR 0049, ADR 0101): a chunk tree of bytes.
--- The `word` functions write the low bits of their Int, big-endian.
+-- The `word` functions write their number big-endian.
 module Data.ByteString.Builder
   ( Builder
   , BufferRange (..)
@@ -15,7 +15,7 @@ module Data.ByteString.Builder
   , hPutBuilder
   ) where
 
-import Data.Bits ((.&.), shiftR)
+import Data.Bits (shiftR)
 import qualified Data.ByteString.Internal as S
 import qualified Data.ByteString.Lazy as L
 import Data.Word (Word8, Word16, Word32, Word64)
@@ -26,6 +26,10 @@ import System.IO (Handle)
 prim'seq :: a -> b -> b
 prim'runIO :: IO a -> a
 prim'bytesNew :: Int -> IO S.ByteString
+prim'word8ToInt :: Word8 -> Int
+prim'word16ToInt :: Word16 -> Int
+prim'word32ToInt :: Word32 -> Int
+prim'word64ToInt :: Word64 -> Int
 
 data BufferRange = BufferRange (Ptr Word8) (Ptr Word8)
 
@@ -33,6 +37,7 @@ data BuildSignal
   = Done (Ptr Word8)
   | BufferFull Int (Ptr Word8) (BufferRange -> IO BuildSignal)
 
+-- A number is kept as the 64 bits of an Int.
 data Builder
   = BEmpty
   | BByte Int
@@ -63,16 +68,16 @@ byteString :: S.ByteString -> Builder
 byteString b = if S.length b == 0 then BEmpty else BBytes b
 
 word8 :: Word8 -> Builder
-word8 w = BByte (w .&. 255)
+word8 w = BByte (prim'word8ToInt w)
 
 word16BE :: Word16 -> Builder
-word16BE = BWord16BE
+word16BE w = BWord16BE (prim'word16ToInt w)
 
 word32BE :: Word32 -> Builder
-word32BE = BWord32BE
+word32BE w = BWord32BE (prim'word32ToInt w)
 
 word64BE :: Word64 -> Builder
-word64BE = BWord64BE
+word64BE w = BWord64BE (prim'word64ToInt w)
 
 growCap :: Int -> Int -> Int
 growCap cap needed =

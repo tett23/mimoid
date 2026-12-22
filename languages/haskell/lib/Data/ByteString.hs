@@ -31,14 +31,17 @@ prim'readFileInto :: String -> ByteString -> Int -> IO Int
 prim'hGetSomeInto :: Int -> ByteString -> Int -> IO Int
 prim'hPutBytes :: Int -> ByteString -> Int -> IO Int
 
+-- A list of Word8 is the same data as the list of its bytes as Ints.
+prim'unsafeCoerce :: a -> b
+
 empty :: ByteString
 empty = pack []
 
 pack :: [Word8] -> ByteString
-pack xs = fromBytes xs
+pack xs = fromBytes (prim'unsafeCoerce xs)
 
 unpack :: ByteString -> [Word8]
-unpack b = toBytes b
+unpack b = prim'unsafeCoerce (toBytes b)
 
 null :: ByteString -> Bool
 null b = length b == 0
@@ -155,7 +158,7 @@ instance Ord ByteString where
   compare a b = compare (unpack a) (unpack b)
 
 instance Show ByteString where
-  showsPrec d b = showsPrec d (map prim'chr (unpack b))
+  showsPrec d b = showsPrec d (map prim'chr (toBytes b))
 
 instance Semigroup ByteString where
   a <> b =

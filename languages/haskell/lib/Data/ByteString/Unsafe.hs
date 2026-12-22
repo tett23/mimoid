@@ -29,14 +29,15 @@ import GHC.ForeignPtr (ForeignPtr (..), ForeignPtrContents (..))
 import GHC.IO (IO (..))
 
 prim'bytesLen :: MutableByteArray# RealWorld -> Int#
+prim'narrowWord8 :: Int -> Word8
 
 type CStringLen = (Ptr Char, Int)
 
 unsafeIndex :: BSI.ByteString -> Int -> Word8
-unsafeIndex = BSI.unsafeIndex
+unsafeIndex bs i = prim'narrowWord8 (BSI.unsafeIndex bs i)
 
 unsafeHead :: BSI.ByteString -> Word8
-unsafeHead bs = BSI.unsafeIndex bs 0
+unsafeHead bs = unsafeIndex bs 0
 
 unsafeTail :: BSI.ByteString -> BSI.ByteString
 unsafeTail bs = unsafeDrop 1 bs

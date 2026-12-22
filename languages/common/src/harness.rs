@@ -315,6 +315,62 @@ fn output_within(cmd: &mut Command, limit: Duration) -> Output {
     })
 }
 
+/// Runs a `wasm32-wasip1` module, which prints through `golem_host.rt_putstr`.
+const RUN_WASIP1: &str = r#"
+import fs from 'node:fs';
+const module = new WebAssembly.Module(fs.readFileSync(process.argv[2]));
+const imports = {};
+for (const { module: from, name } of WebAssembly.Module.imports(module)) {
+  (imports[from] ??= {})[name] = () => { throw new Error(`${from}.${name}`); };
+}
+let memory;
+imports.golem_host.rt_putstr = (ptr) => {
+  const at = Number(ptr & 0xffffffffn);
+  if (at) {
+    const len = new DataView(memory.buffer).getUint32(at + 8, true);
+    process.stdout.write(new Uint8Array(memory.buffer, at + 16, len).slice());
+  }
+  return 0n;
+};
+const { exports } = new WebAssembly.Instance(module, imports);
+memory = exports.memory;
+exports.mimoid_entry();
+"#;
+
+fn wasip1_output(mods: &[FrontendCoreModule]) -> String {
+    let linked = link_frontend_modules(mods).expect("link");
+    let options = CompileOptions {
+        optimize: true,
+        target: TargetTriple::Wasm32Wasip1,
+        ..CompileOptions::default()
+    };
+    let out = compile_frontend_core(&linked, &options).expect("compile to wasm32-wasip1");
+    let thread = std::thread::current();
+    let name = thread.name().unwrap_or("test").replace("::", "_");
+    let dir = std::env::temp_dir().join(format!("mimoid_{name}_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("temp dir");
+    fs::write(dir.join("main.wasm"), &out.artifact).expect("write wasm");
+    fs::write(dir.join("run.mjs"), RUN_WASIP1).expect("write run.mjs");
+    let run = Command::new("node")
+        .arg(dir.join("run.mjs"))
+        .arg(dir.join("main.wasm"))
+        .output()
+        .expect("run node");
+    let _ = fs::remove_dir_all(&dir);
+    assert!(
+        run.status.success(),
+        "wasm32-wasip1: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    String::from_utf8(run.stdout).expect("utf8")
+}
+
+/// Compiles for `wasm32-wasip1` with optimization, runs the module under Node, and compares
+/// its output.
+pub fn assert_wasip1(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    assert_eq!(wasip1_output(mods), expected_stdout, "wasm32-wasip1");
+}
+
 /// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.
 pub fn raw_string_literals(text: &str) -> Vec<&str> {
     let mut out = Vec::new();

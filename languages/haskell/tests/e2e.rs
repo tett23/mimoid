@@ -1681,7 +1681,7 @@ import Data.List (foldl')
 chunkAt :: Int -> BB.Builder
 chunkAt i =
   case i `mod` 4 of
-    0 -> BB.word8 (0x10 + (i `mod` 16))
+    0 -> BB.word8 (fromIntegral (0x10 + (i `mod` 16)))
     1 -> BB.word16BE 0x1234
     2 -> BB.word32BE 0x9ABCDEF0
     _ -> BB.byteString (B.pack [0xAA, 0xBB, 0xCC])

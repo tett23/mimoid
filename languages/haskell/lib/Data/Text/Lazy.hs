@@ -16,6 +16,7 @@ module Data.Text.Lazy
 
 import Prelude hiding (null, length, concat)
 import qualified Prelude as P
+import Data.Int (Int64)
 import Data.String (IsString (..))
 import qualified Data.Text as TS
 import qualified Data.Text.Internal as TI
@@ -46,8 +47,8 @@ empty = Text TS.empty
 null :: Text -> Bool
 null (Text t) = TS.null t
 
-length :: Text -> Int
-length (Text t) = TS.length t
+length :: Text -> Int64
+length (Text t) = fromIntegral (TS.length t)
 
 pack :: String -> Text
 pack s = Text (TS.pack s)

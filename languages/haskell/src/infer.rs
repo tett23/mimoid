@@ -5,6 +5,7 @@
 //! records, for the lowering, how every name is resolved and which dictionaries its
 //! class predicates need.
 
+use crate::fixed::FixedInt;
 use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -187,6 +188,8 @@ pub enum LitTy {
     Int,
     Double,
     Float,
+    /// A fixed-width integer type, whose literals wrap at compile time (ADR 0173).
+    Fixed(FixedInt),
     /// Another type: `fromInteger` / `fromRational` through this `Num` / `Fractional`
     /// dictionary.
     Dict(Dict),
@@ -3260,12 +3263,15 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     };
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
-        for (cname, arg_ty) in [("I#", "GHC.Exts.Int#"), ("W#", "GHC.Exts.Word#")] {
-            let scheme = Scheme::mono(fun(tcon(arg_ty), tcon("Prelude.Int")));
+        for (cname, arg_ty, ty) in [
+            ("I#", "GHC.Exts.Int#", "Prelude.Int"),
+            ("W#", "GHC.Exts.Word#", "Prelude.Word"),
+        ] {
+            let scheme = Scheme::mono(fun(tcon(arg_ty), tcon(ty)));
             let ci = CtorInfo {
                 name: cname.to_owned(),
                 module: "GHC.Exts".to_owned(),
-                type_name: "Prelude.Int".to_owned(),
+                type_name: ty.to_owned(),
                 scheme: scheme.clone(),
                 fields: Vec::new(),
                 strict_fields: vec![true],
@@ -3303,7 +3309,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
     if m.name == "Data.ByteString.Internal" {
         let scheme = Scheme::mono(funs(
             vec![
-                tapp(tcon("GHC.ForeignPtr.ForeignPtr"), tcon("Prelude.Int")),
+                tapp(tcon("GHC.ForeignPtr.ForeignPtr"), tcon("GHC.Word.Word8")),
                 tcon("Prelude.Int"),
             ],
             tcon("Data.ByteString.Internal.ByteString"),
@@ -4596,7 +4602,9 @@ impl<'p> Infer<'p> {
             Some("Prelude.Int") => LitTy::Int,
             Some("Prelude.Double") => LitTy::Double,
             Some("Prelude.Float") => LitTy::Float,
-            _ => LitTy::Dict(d),
+            other => other
+                .and_then(FixedInt::from_type_name)
+                .map_or(LitTy::Dict(d), LitTy::Fixed),
         }
     }
 

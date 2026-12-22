@@ -1,76 +1,563 @@
--- Bit operations on Int (ADR 0049, ADR 0069).
+-- Bit operations (ADR 0049, ADR 0069, ADR 0173).
 module Data.Bits
-  ( (.&.)
-  , (.|.)
-  , xor
-  , shiftL
-  , shiftR
-  , unsafeShiftL
-  , unsafeShiftR
-  , bit
-  , testBit
-  , setBit
-  , clearBit
-  , complementBit
-  , popCount
-  , finiteBitSize
-  , bitSizeMaybe
-  , rotateL
-  , rotateR
-  , complement
+  ( Bits (..)
+  , FiniteBits (..)
   ) where
 
-prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'shiftRInt :: Int -> Int -> Int
+import GHC.Int (Int16, Int32, Int64, Int8)
+import GHC.Word (Word16, Word32, Word64, Word8)
 
-(.&.), (.|.), xor :: Int -> Int -> Int
-(.&.) a b = prim'andInt a b
-(.|.) a b = prim'orInt a b
-xor a b = prim'xorInt a b
+infixl 8 `shift`, `rotate`, `shiftL`, `shiftR`, `rotateL`, `rotateR`
+infixl 7 .&.
+infixl 6 `xor`
+infixl 5 .|.
 
-shiftL, shiftR :: Int -> Int -> Int
-shiftL a n = if n >= 64 || n < 0 then 0 else prim'shiftLInt a n
-shiftR a n = if n >= 64 || n < 0 then (if a < 0 then -1 else 0) else prim'shiftRInt a n
+class Eq a => Bits a where
+  (.&.), (.|.), xor :: a -> a -> a
+  complement :: a -> a
+  shift, shiftL, shiftR, unsafeShiftL, unsafeShiftR :: a -> Int -> a
+  rotate, rotateL, rotateR :: a -> Int -> a
+  zeroBits :: a
+  bit :: Int -> a
+  setBit, clearBit, complementBit :: a -> Int -> a
+  testBit :: a -> Int -> Bool
+  popCount :: a -> Int
+  bitSizeMaybe :: a -> Maybe Int
+  bitSize :: a -> Int
+  isSigned :: a -> Bool
 
-unsafeShiftL, unsafeShiftR :: Int -> Int -> Int
-unsafeShiftL a n = prim'shiftLInt a n
-unsafeShiftR a n = prim'shiftRInt a n
+  shift x n
+    | n > 0 = shiftL x n
+    | n < 0 = shiftR x (negate n)
+    | otherwise = x
+  shiftL x n = shift x n
+  shiftR x n = shift x (negate n)
+  unsafeShiftL x n = shiftL x n
+  unsafeShiftR x n = shiftR x n
+  rotate x n
+    | n > 0 = rotateL x n
+    | n < 0 = rotateR x (negate n)
+    | otherwise = x
+  rotateL x n = rotate x n
+  rotateR x n = rotate x (negate n)
+  zeroBits = clearBit (bit 0) 0
+  setBit x i = x .|. bit i
+  clearBit x i = x .&. complement (bit i)
+  complementBit x i = x `xor` bit i
+  bitSize x = case bitSizeMaybe x of
+    Just n -> n
+    Nothing -> error "bitSize is undefined"
 
-complement :: Int -> Int
-complement a = xor a (-1)
+class Bits a => FiniteBits a where
+  finiteBitSize :: a -> Int
+  countLeadingZeros, countTrailingZeros :: a -> Int
 
-bit :: Int -> Int
-bit i = shiftL 1 i
+-- The operations of `Int`, on 64 bits.
+prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'shiftRInt, prim'lshrWord :: Int -> Int -> Int
 
-testBit :: Int -> Int -> Bool
-testBit x i = (x .&. bit i) /= 0
+-- The operations of each type wrap their results to the width. The amount of a shift is at
+-- least 0 and less than the width.
+prim'andWord, prim'orWord, prim'xorWord :: Word -> Word -> Word
+prim'notWord :: Word -> Word
+prim'shiftLWord, prim'shiftRWord :: Word -> Int -> Word
+prim'narrowWord :: Int -> Word
+prim'wordToInt :: Word -> Int
+prim'andWord8, prim'orWord8, prim'xorWord8 :: Word8 -> Word8 -> Word8
+prim'notWord8 :: Word8 -> Word8
+prim'shiftLWord8, prim'shiftRWord8 :: Word8 -> Int -> Word8
+prim'narrowWord8 :: Int -> Word8
+prim'word8ToInt :: Word8 -> Int
+prim'andWord16, prim'orWord16, prim'xorWord16 :: Word16 -> Word16 -> Word16
+prim'notWord16 :: Word16 -> Word16
+prim'shiftLWord16, prim'shiftRWord16 :: Word16 -> Int -> Word16
+prim'narrowWord16 :: Int -> Word16
+prim'word16ToInt :: Word16 -> Int
+prim'andWord32, prim'orWord32, prim'xorWord32 :: Word32 -> Word32 -> Word32
+prim'notWord32 :: Word32 -> Word32
+prim'shiftLWord32, prim'shiftRWord32 :: Word32 -> Int -> Word32
+prim'narrowWord32 :: Int -> Word32
+prim'word32ToInt :: Word32 -> Int
+prim'andWord64, prim'orWord64, prim'xorWord64 :: Word64 -> Word64 -> Word64
+prim'notWord64 :: Word64 -> Word64
+prim'shiftLWord64, prim'shiftRWord64 :: Word64 -> Int -> Word64
+prim'narrowWord64 :: Int -> Word64
+prim'word64ToInt :: Word64 -> Int
+prim'andInt8, prim'orInt8, prim'xorInt8 :: Int8 -> Int8 -> Int8
+prim'notInt8 :: Int8 -> Int8
+prim'shiftLInt8, prim'shiftRInt8 :: Int8 -> Int -> Int8
+prim'narrowInt8 :: Int -> Int8
+prim'int8ToInt :: Int8 -> Int
+prim'andInt16, prim'orInt16, prim'xorInt16 :: Int16 -> Int16 -> Int16
+prim'notInt16 :: Int16 -> Int16
+prim'shiftLInt16, prim'shiftRInt16 :: Int16 -> Int -> Int16
+prim'narrowInt16 :: Int -> Int16
+prim'int16ToInt :: Int16 -> Int
+prim'andInt32, prim'orInt32, prim'xorInt32 :: Int32 -> Int32 -> Int32
+prim'notInt32 :: Int32 -> Int32
+prim'shiftLInt32, prim'shiftRInt32 :: Int32 -> Int -> Int32
+prim'narrowInt32 :: Int -> Int32
+prim'int32ToInt :: Int32 -> Int
+prim'andInt64, prim'orInt64, prim'xorInt64 :: Int64 -> Int64 -> Int64
+prim'notInt64 :: Int64 -> Int64
+prim'shiftLInt64, prim'shiftRInt64 :: Int64 -> Int -> Int64
+prim'narrowInt64 :: Int -> Int64
+prim'int64ToInt :: Int64 -> Int
 
-setBit :: Int -> Int -> Int
-setBit x i = x .|. bit i
+-- The number of ones in the 64 bits.
+popCount64 :: Int -> Int
+popCount64 x0 =
+  let !x1 = x0 - prim'andInt (prim'lshrWord x0 1) 0x5555555555555555
+      !x2 = prim'andInt x1 0x3333333333333333 + prim'andInt (prim'lshrWord x1 2) 0x3333333333333333
+      !x3 = prim'andInt (x2 + prim'lshrWord x2 4) 0x0f0f0f0f0f0f0f0f
+  in prim'lshrWord (x3 * 0x0101010101010101) 56
 
-clearBit :: Int -> Int -> Int
-clearBit x i = x .&. complement (bit i)
+-- The number of zeros above the highest one of the 64 bits.
+leadingZeros64 :: Int -> Int
+leadingZeros64 x0 =
+  let !x1 = prim'orInt x0 (prim'lshrWord x0 1)
+      !x2 = prim'orInt x1 (prim'lshrWord x1 2)
+      !x3 = prim'orInt x2 (prim'lshrWord x2 4)
+      !x4 = prim'orInt x3 (prim'lshrWord x3 8)
+      !x5 = prim'orInt x4 (prim'lshrWord x4 16)
+      !x6 = prim'orInt x5 (prim'lshrWord x5 32)
+  in 64 - popCount64 x6
 
-complementBit :: Int -> Int -> Int
-complementBit x i = xor x (bit i)
+-- The number of zeros below the lowest one of the bits, which are not all zero.
+trailingZeros64 :: Int -> Int
+trailingZeros64 x = popCount64 (prim'andInt x (negate x) - 1)
 
-finiteBitSize :: Int -> Int
-finiteBitSize _ = 64
+instance Bits Int where
+  (.&.) = prim'andInt
+  (.|.) = prim'orInt
+  xor = prim'xorInt
+  complement x = prim'xorInt x (-1)
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftLInt x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = if x < 0 then -1 else 0
+    | otherwise = prim'shiftRInt x n
+  unsafeShiftL = prim'shiftLInt
+  unsafeShiftR = prim'shiftRInt
+  rotateL !x !n =
+    prim'orInt
+      (prim'shiftLInt x (prim'andInt n 63))
+      (prim'lshrWord (prim'lshrWord x 1) (63 - prim'andInt n 63))
+  rotateR !x !n =
+    prim'orInt
+      (prim'lshrWord x (prim'andInt n 63))
+      (prim'shiftLInt (prim'shiftLInt x 1) (63 - prim'andInt n 63))
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 64 = False
+    | otherwise = prim'andInt (prim'shiftRInt x i) 1 /= 0
+  popCount x = popCount64 x
+  bitSizeMaybe _ = Just 64
+  bitSize _ = 64
+  isSigned _ = True
 
-bitSizeMaybe :: Int -> Maybe Int
-bitSizeMaybe _ = Just 64
+instance FiniteBits Int where
+  finiteBitSize _ = 64
+  countLeadingZeros x = leadingZeros64 x
+  countTrailingZeros x = if x == 0 then 64 else trailingZeros64 x
 
-popCount :: Int -> Int
-popCount x = go 0 0
-  where
-    go i acc
-      | i >= 64 = acc
-      | testBit x i = go (i + 1) (acc + 1)
-      | otherwise = go (i + 1) acc
+instance Bits Word where
+  (.&.) = prim'andWord
+  (.|.) = prim'orWord
+  xor = prim'xorWord
+  complement = prim'notWord
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftLWord x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftRWord x n
+  unsafeShiftL = prim'shiftLWord
+  unsafeShiftR = prim'shiftRWord
+  rotateL !x !n =
+    prim'narrowWord
+      ( prim'orInt
+          (prim'shiftLInt (prim'wordToInt x) (prim'andInt n 63))
+          (prim'lshrWord (prim'lshrWord (prim'wordToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotateR !x !n =
+    prim'narrowWord
+      ( prim'orInt
+          (prim'lshrWord (prim'wordToInt x) (prim'andInt n 63))
+          (prim'shiftLInt (prim'shiftLInt (prim'wordToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 64 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'wordToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'wordToInt x)
+  bitSizeMaybe _ = Just 64
+  bitSize _ = 64
+  isSigned _ = False
 
-rotateL :: Int -> Int -> Int
-rotateL x i =
-  let n = i `mod` 64
-  in if n == 0 then x else (unsafeShiftL x n) .|. ((unsafeShiftR x (64 - n)) .&. (unsafeShiftL 1 n - 1))
+instance FiniteBits Word where
+  finiteBitSize _ = 64
+  countLeadingZeros x = leadingZeros64 (prim'wordToInt x)
+  countTrailingZeros x = if x == 0 then 64 else trailingZeros64 (prim'wordToInt x)
 
-rotateR :: Int -> Int -> Int
-rotateR x i = rotateL x (64 - (i `mod` 64))
+instance Bits Word8 where
+  (.&.) = prim'andWord8
+  (.|.) = prim'orWord8
+  xor = prim'xorWord8
+  complement = prim'notWord8
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 8 = 0
+    | otherwise = prim'shiftLWord8 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 8 = 0
+    | otherwise = prim'shiftRWord8 x n
+  unsafeShiftL = prim'shiftLWord8
+  unsafeShiftR = prim'shiftRWord8
+  rotateL !x !n =
+    prim'narrowWord8
+      ( prim'orInt
+          (prim'shiftLInt (prim'word8ToInt x) (prim'andInt n 7))
+          (prim'lshrWord (prim'word8ToInt x) (8 - prim'andInt n 7))
+      )
+  rotateR !x !n =
+    prim'narrowWord8
+      ( prim'orInt
+          (prim'lshrWord (prim'word8ToInt x) (prim'andInt n 7))
+          (prim'shiftLInt (prim'word8ToInt x) (8 - prim'andInt n 7))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 8 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'word8ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'word8ToInt x)
+  bitSizeMaybe _ = Just 8
+  bitSize _ = 8
+  isSigned _ = False
+
+instance FiniteBits Word8 where
+  finiteBitSize _ = 8
+  countLeadingZeros x = leadingZeros64 (prim'word8ToInt x) - 56
+  countTrailingZeros x = if x == 0 then 8 else trailingZeros64 (prim'word8ToInt x)
+
+instance Bits Word16 where
+  (.&.) = prim'andWord16
+  (.|.) = prim'orWord16
+  xor = prim'xorWord16
+  complement = prim'notWord16
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 16 = 0
+    | otherwise = prim'shiftLWord16 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 16 = 0
+    | otherwise = prim'shiftRWord16 x n
+  unsafeShiftL = prim'shiftLWord16
+  unsafeShiftR = prim'shiftRWord16
+  rotateL !x !n =
+    prim'narrowWord16
+      ( prim'orInt
+          (prim'shiftLInt (prim'word16ToInt x) (prim'andInt n 15))
+          (prim'lshrWord (prim'word16ToInt x) (16 - prim'andInt n 15))
+      )
+  rotateR !x !n =
+    prim'narrowWord16
+      ( prim'orInt
+          (prim'lshrWord (prim'word16ToInt x) (prim'andInt n 15))
+          (prim'shiftLInt (prim'word16ToInt x) (16 - prim'andInt n 15))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 16 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'word16ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'word16ToInt x)
+  bitSizeMaybe _ = Just 16
+  bitSize _ = 16
+  isSigned _ = False
+
+instance FiniteBits Word16 where
+  finiteBitSize _ = 16
+  countLeadingZeros x = leadingZeros64 (prim'word16ToInt x) - 48
+  countTrailingZeros x = if x == 0 then 16 else trailingZeros64 (prim'word16ToInt x)
+
+instance Bits Word32 where
+  (.&.) = prim'andWord32
+  (.|.) = prim'orWord32
+  xor = prim'xorWord32
+  complement = prim'notWord32
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 32 = 0
+    | otherwise = prim'shiftLWord32 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 32 = 0
+    | otherwise = prim'shiftRWord32 x n
+  unsafeShiftL = prim'shiftLWord32
+  unsafeShiftR = prim'shiftRWord32
+  rotateL !x !n =
+    prim'narrowWord32
+      ( prim'orInt
+          (prim'shiftLInt (prim'word32ToInt x) (prim'andInt n 31))
+          (prim'lshrWord (prim'word32ToInt x) (32 - prim'andInt n 31))
+      )
+  rotateR !x !n =
+    prim'narrowWord32
+      ( prim'orInt
+          (prim'lshrWord (prim'word32ToInt x) (prim'andInt n 31))
+          (prim'shiftLInt (prim'word32ToInt x) (32 - prim'andInt n 31))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 32 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'word32ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'word32ToInt x)
+  bitSizeMaybe _ = Just 32
+  bitSize _ = 32
+  isSigned _ = False
+
+instance FiniteBits Word32 where
+  finiteBitSize _ = 32
+  countLeadingZeros x = leadingZeros64 (prim'word32ToInt x) - 32
+  countTrailingZeros x = if x == 0 then 32 else trailingZeros64 (prim'word32ToInt x)
+
+instance Bits Word64 where
+  (.&.) = prim'andWord64
+  (.|.) = prim'orWord64
+  xor = prim'xorWord64
+  complement = prim'notWord64
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftLWord64 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftRWord64 x n
+  unsafeShiftL = prim'shiftLWord64
+  unsafeShiftR = prim'shiftRWord64
+  rotateL !x !n =
+    prim'narrowWord64
+      ( prim'orInt
+          (prim'shiftLInt (prim'word64ToInt x) (prim'andInt n 63))
+          (prim'lshrWord (prim'lshrWord (prim'word64ToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotateR !x !n =
+    prim'narrowWord64
+      ( prim'orInt
+          (prim'lshrWord (prim'word64ToInt x) (prim'andInt n 63))
+          (prim'shiftLInt (prim'shiftLInt (prim'word64ToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 64 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'word64ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'word64ToInt x)
+  bitSizeMaybe _ = Just 64
+  bitSize _ = 64
+  isSigned _ = False
+
+instance FiniteBits Word64 where
+  finiteBitSize _ = 64
+  countLeadingZeros x = leadingZeros64 (prim'word64ToInt x)
+  countTrailingZeros x = if x == 0 then 64 else trailingZeros64 (prim'word64ToInt x)
+
+instance Bits Int8 where
+  (.&.) = prim'andInt8
+  (.|.) = prim'orInt8
+  xor = prim'xorInt8
+  complement = prim'notInt8
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 8 = 0
+    | otherwise = prim'shiftLInt8 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 8 = if x < 0 then -1 else 0
+    | otherwise = prim'shiftRInt8 x n
+  unsafeShiftL = prim'shiftLInt8
+  unsafeShiftR = prim'shiftRInt8
+  rotateL !x !n =
+    prim'narrowInt8
+      ( prim'orInt
+          (prim'shiftLInt (prim'andInt (prim'int8ToInt x) 0xff) (prim'andInt n 7))
+          (prim'lshrWord (prim'andInt (prim'int8ToInt x) 0xff) (8 - prim'andInt n 7))
+      )
+  rotateR !x !n =
+    prim'narrowInt8
+      ( prim'orInt
+          (prim'lshrWord (prim'andInt (prim'int8ToInt x) 0xff) (prim'andInt n 7))
+          (prim'shiftLInt (prim'andInt (prim'int8ToInt x) 0xff) (8 - prim'andInt n 7))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 8 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'int8ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'andInt (prim'int8ToInt x) 0xff)
+  bitSizeMaybe _ = Just 8
+  bitSize _ = 8
+  isSigned _ = True
+
+instance FiniteBits Int8 where
+  finiteBitSize _ = 8
+  countLeadingZeros x = leadingZeros64 (prim'andInt (prim'int8ToInt x) 0xff) - 56
+  countTrailingZeros x = if x == 0 then 8 else trailingZeros64 (prim'int8ToInt x)
+
+instance Bits Int16 where
+  (.&.) = prim'andInt16
+  (.|.) = prim'orInt16
+  xor = prim'xorInt16
+  complement = prim'notInt16
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 16 = 0
+    | otherwise = prim'shiftLInt16 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 16 = if x < 0 then -1 else 0
+    | otherwise = prim'shiftRInt16 x n
+  unsafeShiftL = prim'shiftLInt16
+  unsafeShiftR = prim'shiftRInt16
+  rotateL !x !n =
+    prim'narrowInt16
+      ( prim'orInt
+          (prim'shiftLInt (prim'andInt (prim'int16ToInt x) 0xffff) (prim'andInt n 15))
+          (prim'lshrWord (prim'andInt (prim'int16ToInt x) 0xffff) (16 - prim'andInt n 15))
+      )
+  rotateR !x !n =
+    prim'narrowInt16
+      ( prim'orInt
+          (prim'lshrWord (prim'andInt (prim'int16ToInt x) 0xffff) (prim'andInt n 15))
+          (prim'shiftLInt (prim'andInt (prim'int16ToInt x) 0xffff) (16 - prim'andInt n 15))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 16 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'int16ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'andInt (prim'int16ToInt x) 0xffff)
+  bitSizeMaybe _ = Just 16
+  bitSize _ = 16
+  isSigned _ = True
+
+instance FiniteBits Int16 where
+  finiteBitSize _ = 16
+  countLeadingZeros x = leadingZeros64 (prim'andInt (prim'int16ToInt x) 0xffff) - 48
+  countTrailingZeros x = if x == 0 then 16 else trailingZeros64 (prim'int16ToInt x)
+
+instance Bits Int32 where
+  (.&.) = prim'andInt32
+  (.|.) = prim'orInt32
+  xor = prim'xorInt32
+  complement = prim'notInt32
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 32 = 0
+    | otherwise = prim'shiftLInt32 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 32 = if x < 0 then -1 else 0
+    | otherwise = prim'shiftRInt32 x n
+  unsafeShiftL = prim'shiftLInt32
+  unsafeShiftR = prim'shiftRInt32
+  rotateL !x !n =
+    prim'narrowInt32
+      ( prim'orInt
+          (prim'shiftLInt (prim'andInt (prim'int32ToInt x) 0xffffffff) (prim'andInt n 31))
+          (prim'lshrWord (prim'andInt (prim'int32ToInt x) 0xffffffff) (32 - prim'andInt n 31))
+      )
+  rotateR !x !n =
+    prim'narrowInt32
+      ( prim'orInt
+          (prim'lshrWord (prim'andInt (prim'int32ToInt x) 0xffffffff) (prim'andInt n 31))
+          (prim'shiftLInt (prim'andInt (prim'int32ToInt x) 0xffffffff) (32 - prim'andInt n 31))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 32 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'int32ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'andInt (prim'int32ToInt x) 0xffffffff)
+  bitSizeMaybe _ = Just 32
+  bitSize _ = 32
+  isSigned _ = True
+
+instance FiniteBits Int32 where
+  finiteBitSize _ = 32
+  countLeadingZeros x = leadingZeros64 (prim'andInt (prim'int32ToInt x) 0xffffffff) - 32
+  countTrailingZeros x = if x == 0 then 32 else trailingZeros64 (prim'int32ToInt x)
+
+instance Bits Int64 where
+  (.&.) = prim'andInt64
+  (.|.) = prim'orInt64
+  xor = prim'xorInt64
+  complement = prim'notInt64
+  shiftL x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = 0
+    | otherwise = prim'shiftLInt64 x n
+  shiftR x n
+    | n < 0 = prim'overflowError
+    | n >= 64 = if x < 0 then -1 else 0
+    | otherwise = prim'shiftRInt64 x n
+  unsafeShiftL = prim'shiftLInt64
+  unsafeShiftR = prim'shiftRInt64
+  rotateL !x !n =
+    prim'narrowInt64
+      ( prim'orInt
+          (prim'shiftLInt (prim'int64ToInt x) (prim'andInt n 63))
+          (prim'lshrWord (prim'lshrWord (prim'int64ToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotateR !x !n =
+    prim'narrowInt64
+      ( prim'orInt
+          (prim'lshrWord (prim'int64ToInt x) (prim'andInt n 63))
+          (prim'shiftLInt (prim'shiftLInt (prim'int64ToInt x) 1) (63 - prim'andInt n 63))
+      )
+  rotate x n = rotateL x n
+  zeroBits = 0
+  bit i = shiftL 1 i
+  testBit x i
+    | i < 0 = prim'overflowError
+    | i >= 64 = False
+    | otherwise = prim'andInt (prim'shiftRInt (prim'int64ToInt x) i) 1 /= 0
+  popCount x = popCount64 (prim'int64ToInt x)
+  bitSizeMaybe _ = Just 64
+  bitSize _ = 64
+  isSigned _ = True
+
+instance FiniteBits Int64 where
+  finiteBitSize _ = 64
+  countLeadingZeros x = leadingZeros64 (prim'int64ToInt x)
+  countTrailingZeros x = if x == 0 then 64 else trailingZeros64 (prim'int64ToInt x)
