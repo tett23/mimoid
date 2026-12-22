@@ -1,6 +1,6 @@
 # ADR 0169: Haskell の `Float` を、`Double` の別名から binary32 の独立した型にする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

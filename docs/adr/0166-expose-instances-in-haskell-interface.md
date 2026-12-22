@@ -1,6 +1,6 @@
 # ADR 0166: `HaskellInterface` で Haskell のインスタンスを解き、辞書を作る方法を返す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
