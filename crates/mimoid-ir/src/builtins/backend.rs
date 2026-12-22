@@ -17,6 +17,7 @@ pub const BACKEND_BUILTINS: &[(&str, usize)] = &[
     ("__division_by_zero", 0),
     ("__integer_out_of_range", 0),
     ("__fixed_width_overflow", 0),
+    ("__invalid_char", 0),
 ];
 
 /// Returns `true` when `(name, arity)` is listed in [`BACKEND_BUILTINS`].
@@ -42,3 +43,6 @@ pub const INTEGER_OUT_OF_RANGE_BUILTIN: &str = "__integer_out_of_range";
 /// Builtin reached when a fixed-width integer result does not fit its type; stops the program
 /// (root ADR 0170).
 pub const FIXED_WIDTH_OVERFLOW_BUILTIN: &str = "__fixed_width_overflow";
+/// Builtin reached when a number is not a Unicode scalar value; stops the program
+/// (root ADR 0191).
+pub const INVALID_CHAR_BUILTIN: &str = "__invalid_char";

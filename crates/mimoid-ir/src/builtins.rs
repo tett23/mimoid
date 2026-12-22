@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 mod backend;
 pub use backend::{
     ASSUME_FAIL_BUILTIN, BACKEND_BUILTINS, DIVISION_BY_ZERO_BUILTIN, FIXED_WIDTH_OVERFLOW_BUILTIN,
-    INTEGER_OUT_OF_RANGE_BUILTIN, MATCH_FAIL_BUILTIN, NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
+    INTEGER_OUT_OF_RANGE_BUILTIN, INVALID_CHAR_BUILTIN, MATCH_FAIL_BUILTIN,
+    NUMERIC_OVERFLOW_BUILTIN, is_backend_builtin,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
