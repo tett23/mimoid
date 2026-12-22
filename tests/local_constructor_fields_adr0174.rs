@@ -968,6 +968,49 @@ fn adr0174_i5_unaliased_constructor_stays_local() {
     );
 }
 
+/// `case force (C1(lazy call)) of C1(a) -> a == 7`, as Haskell lowers `case Just x of Just 7`:
+/// the thunk is built inside the forced expression and is only owned by the constructor.
+#[test]
+fn adr0174_i1_lazy_call_in_a_forced_constructor_is_kept() {
+    let matches_seven = |callee: E| {
+        let_(
+            "p",
+            force(lazy("t", force(callee), con(1, vec![var("t")]))),
+            split(
+                var("p"),
+                &["a"],
+                if_(
+                    prim(PrimOp::Eq, vec![force(var("a")), int(7)]),
+                    int(1),
+                    int(0),
+                ),
+            ),
+        )
+    };
+    let count_down = if_(
+        prim(PrimOp::Gt, vec![var("n"), int(100)]),
+        call("count_down", vec![sub(var("n"), int(1))]),
+        var("n"),
+    );
+    let forms = module(vec![
+        func("seven", true, &[], ValType::Unknown, int(7)),
+        func(
+            "count_down",
+            true,
+            &[("n", ValType::Unknown)],
+            ValType::Unknown,
+            count_down,
+        ),
+        scalar_func("constant", matches_seven(call("seven", vec![]))),
+        scalar_func("recursive", matches_seven(call("count_down", vec![int(7)]))),
+    ]);
+    check_values(
+        &forms,
+        &[("constant", 1), ("recursive", 1)],
+        "adr0174_i1_lazy_call",
+    );
+}
+
 /// `SmallInt` as borrowed and owned arguments, block parameters, and tail-call arguments.
 fn small_int_forms() -> FrontendCoreModule {
     let x = [("n", Scalar), ("x", SmallInt)];
