@@ -951,6 +951,18 @@ fn adr0171_i1_i4_fixed_loops_match_constants() {
     case("up", &[5, i64::MIN, 0], 0);
     case("up", &[-9, 4, 0], 13);
 
+    // Every length that the scalar loop runs alone, and those where the vector loop takes over.
+    for k in (0..=17).chain(23..=26) {
+        case("t_sum", &[k, 5], 5 + (1..=k).sum::<i64>());
+        case("t_next", &[k, 5], 5 + (0..k).sum::<i64>());
+        case("t_sq", &[k, 5], 5 + (1..=k).map(|n| n * n).sum::<i64>());
+        let (a, _) = (1..=k).rev().fold((1, 2), |(a, b), n| (a + b, b + n));
+        case("two", &[k, 1, 2], a);
+        let (a, b) = (1..=k).fold((1, 2), |(a, b), n| (a + n, b ^ (n * 3)));
+        case("pair", &[k, 1, 2], a * 1000 + b);
+        case("up", &[-3, k - 3, 4], k + 4);
+    }
+
     // A value computed before the exit test.
     fs.push(func(
         "header",

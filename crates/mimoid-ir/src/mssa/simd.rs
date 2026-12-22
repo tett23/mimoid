@@ -187,11 +187,183 @@ fn vectorize_or_split(
             candidate.name = name_for(&func.name);
             candidate.is_pub = false;
             call_when_long(func, &candidate);
+            // The two blocks of the call are in front of the loop now.
+            unroll_scalar(func, &lp, 3, lp.body_bb + 2, 2);
             debug_assert_eq!(verify_ssa_dominance(func), Ok(()));
             return Some(candidate);
         }
     }
     None
+}
+
+/// Lets a scalar loop, whose block `header` tests the iterations, run `copies` of them between two
+/// backward branches. The first backward branch of a call costs about four iterations, and the
+/// header would add another taken branch to each iteration.
+fn unroll_scalar(
+    func: &mut SsaFunc,
+    lp: &CountedLoop,
+    header: BlockId,
+    body: BlockId,
+    copies: usize,
+) {
+    let SsaBlock {
+        params: old,
+        insts: test,
+        term,
+        ..
+    } = func.blocks[header].clone();
+    let SsaBlock {
+        insts: mut work,
+        term: latch,
+        ..
+    } = func.blocks[body].clone();
+    let (
+        SsaTerm::CondBr {
+            cond,
+            then_target,
+            else_target,
+            ..
+        },
+        SsaTerm::Br { args: back, .. },
+    ) = (term, latch)
+    else {
+        unreachable!("the header tests the iterations and the body returns to it");
+    };
+    let continue_on_then = then_target == body;
+    let exit = if continue_on_then {
+        else_target
+    } else {
+        then_target
+    };
+    // The header tests before the first iteration only, so nothing may read its values later.
+    let tested: BTreeSet<VReg> = test.iter().filter_map(inst_dst).collect();
+    let mut reads_test = back.iter().any(|v| tested.contains(v));
+    for inst in &mut work {
+        rewrite_inst_uses_with(inst, |v| reads_test |= tested.contains(v));
+    }
+    if reads_test {
+        return;
+    }
+    // Stepping the induction value last lets both of its values share a register.
+    let next_iv = back[lp.iv_idx];
+    if let Some(at) = work.iter().position(|i| inst_dst(i) == Some(next_iv)) {
+        let mut read = false;
+        for inst in &mut work[at + 1..] {
+            rewrite_inst_uses_with(inst, |v| read |= *v == next_iv);
+        }
+        if !read {
+            work[at..].rotate_left(1);
+        }
+    }
+
+    let mut fresh = |like: VReg| {
+        let v = func.num_vregs;
+        func.num_vregs += 1;
+        func.vreg_types.push(func.vreg_types[like]);
+        v
+    };
+    let mut copy = |insts: &[SsaInst], map: &mut BTreeMap<VReg, VReg>, to: &mut Vec<SsaInst>| {
+        for inst in insts {
+            let mut inst = inst.clone();
+            rewrite_inst_uses(&mut inst, map);
+            if let Some(dst) = inst_dst_mut(&mut inst) {
+                let new = fresh(*dst);
+                map.insert(std::mem::replace(dst, new), new);
+            }
+            to.push(inst);
+        }
+    };
+    let bind = |values: &[VReg]| -> BTreeMap<VReg, VReg> {
+        old.iter().copied().zip(values.iter().copied()).collect()
+    };
+    let mut iterations = Vec::new();
+    let mut values = old.clone();
+    for _ in 0..copies {
+        let mut insts = Vec::new();
+        let mut map = bind(&values);
+        copy(&work, &mut map, &mut insts);
+        values = back.iter().map(|v| *map.get(v).unwrap_or(v)).collect();
+        let mut map = bind(&values);
+        copy(&test, &mut map, &mut insts);
+        iterations.push((insts, map[&cond], values.clone()));
+    }
+    let params: Vec<VReg> = old.iter().map(|&p| fresh(p)).collect();
+    let here = bind(&params);
+
+    let first_copy = func.blocks.len();
+    let returned = match func.blocks[exit].term {
+        SsaTerm::Return { val } if func.blocks[exit].insts.is_empty() => Some(val),
+        _ => None,
+    };
+    let first_return = first_copy + copies - 1;
+    let mut returns = Vec::new();
+    for (n, (mut insts, cond, mut values)) in iterations.into_iter().enumerate() {
+        for inst in &mut insts {
+            rewrite_inst_uses(inst, &here);
+        }
+        for v in &mut values {
+            *v = *here.get(v).unwrap_or(v);
+        }
+        let id = if n == 0 { body } else { first_copy + n - 1 };
+        let to_next = if n + 1 == copies {
+            (body, values.clone())
+        } else {
+            (first_copy + n, Vec::new())
+        };
+        // An exit that only returns is repeated. Any other one is reached through the header.
+        let to_exit = match returned {
+            Some(val) => {
+                let id = first_return + n;
+                returns.push(SsaBlock {
+                    id,
+                    params: Vec::new(),
+                    insts: Vec::new(),
+                    term: SsaTerm::Return {
+                        val: *bind(&values).get(&val).unwrap_or(&val),
+                    },
+                });
+                (id, Vec::new())
+            }
+            None => (header, values),
+        };
+        let block = SsaBlock {
+            id,
+            params: if n == 0 { params.clone() } else { Vec::new() },
+            insts,
+            term: branch(cond, continue_on_then, to_next, to_exit),
+        };
+        if n == 0 {
+            func.blocks[body] = block;
+        } else {
+            func.blocks.push(block);
+        }
+    }
+    func.blocks.extend(returns);
+    func.blocks[header].term = branch(cond, continue_on_then, (body, old), (exit, Vec::new()));
+
+    // Every iteration falls through to the next one.
+    let run: Vec<BlockId> = std::iter::once(body)
+        .chain(first_copy..first_return)
+        .collect();
+    let rest = (header + 1..func.blocks.len()).filter(|id| !run.contains(id));
+    let order: Vec<BlockId> = (0..=header)
+        .chain(run.iter().copied())
+        .chain(rest)
+        .collect();
+    reorder_blocks(func, &order);
+}
+
+/// A branch to `on` when `cond` equals `when`, and to `off` otherwise.
+fn branch(cond: VReg, when: bool, on: (BlockId, Vec<VReg>), off: (BlockId, Vec<VReg>)) -> SsaTerm {
+    let ((then_target, then_args), (else_target, else_args)) =
+        if when { (on, off) } else { (off, on) };
+    SsaTerm::CondBr {
+        cond,
+        then_target,
+        then_args,
+        else_target,
+        else_args,
+    }
 }
 
 /// Makes `func`, a scalar loop, continue in `vector` when block 0 of `vector` enters its vector
@@ -1780,25 +1952,32 @@ impl VectorLoop {
 /// Moves the blocks in `range`, the last of `func`, to directly after block 0.
 fn move_blocks_behind_entry(func: &mut SsaFunc, range: std::ops::Range<BlockId>) {
     debug_assert_eq!(range.end, func.blocks.len());
-    let moved = range.len();
-    let place = |id: BlockId| match id {
-        0 => 0,
-        id if range.contains(&id) => id - range.start + 1,
-        id => id + moved,
-    };
-    func.blocks[1..].rotate_right(moved);
+    let order: Vec<BlockId> = std::iter::once(0)
+        .chain(range.clone())
+        .chain(1..range.start)
+        .collect();
+    reorder_blocks(func, &order);
+}
+
+/// Puts the blocks of `func` in `order` and numbers them by it.
+fn reorder_blocks(func: &mut SsaFunc, order: &[BlockId]) {
+    debug_assert_eq!(order.len(), func.blocks.len());
+    let mut place = vec![0; order.len()];
+    for (new, &old) in order.iter().enumerate() {
+        place[old] = new;
+    }
+    func.blocks.sort_by_key(|bb| place[bb.id]);
     for (id, bb) in func.blocks.iter_mut().enumerate() {
-        debug_assert_eq!(place(bb.id), id);
         bb.id = id;
         match &mut bb.term {
-            SsaTerm::Br { target, .. } => *target = place(*target),
+            SsaTerm::Br { target, .. } => *target = place[*target],
             SsaTerm::CondBr {
                 then_target,
                 else_target,
                 ..
             } => {
-                *then_target = place(*then_target);
-                *else_target = place(*else_target);
+                *then_target = place[*then_target];
+                *else_target = place[*else_target];
             }
             _ => {}
         }
