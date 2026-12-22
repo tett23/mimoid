@@ -1,6 +1,6 @@
 # ADR 0195: リストの連結の結果が指すセルを、連結の後の解放から守る
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
