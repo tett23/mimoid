@@ -69,6 +69,11 @@ CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis
 取り除いた命令のオペランドの用途数を更新し、最後に除去対象だけを取り除く。
 残る命令の順序と削除判定は従来の反復方式と同じで、重複定義がある関数では反復方式を用いる（[ADR 0044](adr/0044-mssa-worklist-dead-instruction-elimination.md)）。
 
+CSE は、同じブロックの中で、同じ引数を渡す純粋な関数の呼び出しを一つにまとめる。
+まとめた結果の `Dup` と `Drop` は CSE では加えず、後の参照カウント挿入が使用と生存から決める。
+空でない `unique_params` を持つ関数がプログラムに一つでもあるときは、戻り値の型がヒープを指さない生の型の呼び出しだけをまとめる。
+一つにまとめた値を、その場で書き換える関数へ渡すと、もう一方の使用が書き換えた後の値を読むためである（[ADR 0177](adr/0177-remove-extra-dup-from-call-cse.md)）。
+
 `mSSA` は高レベル型付き SSA（HLIR：`HlirProgram` / `HlirFunc` / `HlirBlock` / `HlirInst`）と低レベル表現 SSA（LLIR：`LlirProgram` / `LlirFunc` / `LlirBlock` / `LlirInst`、および境界検査 `is_hlir_inst` / `verify_hlir_boundary`）の 2 層境界を持つ（[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
 `mSSA` での値種別管理と参照カウント挿入では、半束結合および関数間固定点伝播に基づく仮想レジスタ `VReg` ごとの `ValType` 推論（`Scalar`、`Float64`、`HeapPtr`、`SmallInt`、`TaggedImm63`、`HostOpaque`、`Bytes`、`Simd128`、`Simd256`、`Unknown`）を用いる（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)、[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)、[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
 `infer_vreg_types_with_analysis` は、`analyze_closed_ctor_fields_per_fn_with_seeds` を 1 回だけ実行して `HlirTypeAnalysis` に保持し、`alloc_ctor_fields` シード、`ClosedCtorFieldKind::Exact(ValType)`、`Force` 発生元追跡、`ApplyClosure` 発生元追跡、および局所閉包クロージャへの引数型伝播を用いて `Unknown` を削減する（[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
