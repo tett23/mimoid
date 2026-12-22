@@ -137,7 +137,7 @@ InstanceDecl(i :: Int) :: ()
 InstanceDecl <- InstBody(_col, i)
 
 InstBody(col :: Int, i :: Int) :: ()
-InstBody <- Kw<'instance'> (Context Sym<'=>'>)? ConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+InstBody <- Kw<'instance'> (Context Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
 RoleAnnotation(i :: Int) :: ()
 RoleAnnotation <- Kw<'type'> Kw<'role'> ConId Role+ AtEnd(i)

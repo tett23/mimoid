@@ -23,9 +23,9 @@
 
 use crate::infer::Program;
 use crate::infer::{
-    Group, LitTy, Occ, Resolved, TypeInfo, UnboxedKind, ValKind, dict_ctor_name, dm_sym,
-    field_name, funbind_head, group_decls, inst_method_sym, is_conname, key, name_of, op_nodes,
-    op_text, parse_unboxed_expr, pattern_binders, text, top_decls,
+    Group, LitTy, Occ, Resolved, TypeInfo, UnboxedKind, ValKind, dict_ctor_name, field_name,
+    funbind_head, group_decls, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr,
+    pattern_binders, text, top_decls,
 };
 use crate::types::{Dict, InstInfo, Ty, fold_by_fixity};
 use mimoid::frontend_ir::{
@@ -2244,6 +2244,24 @@ impl Lw<'_> {
         &self.prog.instances[i]
     }
 
+    /// The function of the default of method `m` of the class `class`.
+    fn default_sym(&self, class: &str, m: &str) -> R<String> {
+        self.prog
+            .default_syms
+            .get(&(class.to_owned(), m.to_owned()))
+            .cloned()
+            .ok_or_else(|| format!("internal: no symbol for the default of '{class}.{m}'"))
+    }
+
+    /// The function of method `m` that instance `i` defines.
+    fn inst_method_sym(&self, i: usize, m: &str) -> R<String> {
+        self.prog
+            .inst_method_syms
+            .get(&(i, m.to_owned()))
+            .cloned()
+            .ok_or_else(|| format!("internal: no symbol for method '{m}' of an instance"))
+    }
+
     fn dict_expr(&mut self, d: &Dict) -> R<E> {
         Ok(match d {
             Dict::Inst { inst, args } => {
@@ -2313,13 +2331,13 @@ impl Lw<'_> {
                     .map(|x| self.dict_expr(x))
                     .collect::<R<Vec<_>>>()?;
                 ctx.extend(extra);
-                return Ok(self.call_known(&inst_method_sym(&ii.sym, m), ctx, args, *ar));
+                return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, ctx, args, *ar));
             }
             if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == m) {
                 let de = self.dict_expr(d)?;
                 let mut ctx = vec![de];
                 ctx.extend(extra);
-                return Ok(self.call_known(&dm_sym(&ci.module_sym, class, m), ctx, args, *ar));
+                return Ok(self.call_known(&self.default_sym(class, m)?, ctx, args, *ar));
             }
         }
         let de = self.dict_expr(d)?;
@@ -2479,7 +2497,7 @@ impl Lw<'_> {
                 E::FloatLit(f) => float_lit(-f),
                 _ => prim(PrimOp::FNeg, vec![force(e)]),
             },
-            LitTy::Dict(d) => self.method("Num", "negate", &d, vec![e])?,
+            LitTy::Dict(d) => self.method("Prelude.Num", "negate", &d, vec![e])?,
         })
     }
 
@@ -2599,7 +2617,7 @@ impl Lw<'_> {
             && args.is_empty()
         {
             let ii = self.instance(*inst);
-            return ii.class == "IsString" && ii.module == "Data.Text";
+            return ii.class == "Data.String.IsString" && ii.module == "Data.Text";
         }
         false
     }
@@ -2625,7 +2643,12 @@ impl Lw<'_> {
         if self.is_text_isstring_dict(is_string) {
             self.static_text_lit(s)
         } else {
-            self.method("IsString", "fromString", is_string, vec![str_list(s)])
+            self.method(
+                "Data.String.IsString",
+                "fromString",
+                is_string,
+                vec![str_list(s)],
+            )
         }
     }
 
@@ -2637,10 +2660,13 @@ impl Lw<'_> {
             return Err("internal: a numeric literal without a value".to_owned());
         };
         match n {
-            NumLit::Int(i) => self.method("Num", "fromInteger", d, vec![int(i)]),
-            NumLit::Frac { double, .. } => {
-                self.method("Fractional", "fromRational", d, vec![float_lit(double)])
-            }
+            NumLit::Int(i) => self.method("Prelude.Num", "fromInteger", d, vec![int(i)]),
+            NumLit::Frac { double, .. } => self.method(
+                "Prelude.Fractional",
+                "fromRational",
+                d,
+                vec![float_lit(double)],
+            ),
         }
     }
 
@@ -2679,7 +2705,9 @@ impl Lw<'_> {
             }
             let chars = str_list(&text_val);
             return match self.info.lits.get(&key(lit)).cloned() {
-                Some(LitTy::Dict(d)) => self.method("IsString", "fromString", &d, vec![chars]),
+                Some(LitTy::Dict(d)) => {
+                    self.method("Data.String.IsString", "fromString", &d, vec![chars])
+                }
                 Some(_) => Err("internal: a string literal of a numeric type".to_owned()),
                 None => Ok(chars),
             };
@@ -3184,7 +3212,7 @@ impl Lw<'_> {
             let body =
                 self.with_scope(|st| st.pat(&pat, &x, &fail, &mut |st| st.do_stmts(rest, d)))?;
             let k = self.make_lambda(vec![x], body);
-            return self.method("Monad", ">>=", d, vec![m, k]);
+            return self.method("Prelude.Monad", ">>=", d, vec![m, k]);
         }
         let e = s.child_rule("Expr").ok_or("bad statement")?;
         let m = self.expr(e)?;
@@ -3192,7 +3220,7 @@ impl Lw<'_> {
             return Ok(m);
         }
         let next = self.do_stmts(rest, d)?;
-        self.method("Monad", ">>", d, vec![m, next])
+        self.method("Prelude.Monad", ">>", d, vec![m, next])
     }
 
     /// A failed pattern of a `do` binding: `fail` of the monad's `MonadFail` instance,
@@ -3205,12 +3233,14 @@ impl Lw<'_> {
         };
         let mf = head.and_then(|h| {
             self.prog.instances.iter().position(|i| {
-                i.class == "MonadFail" && i.context.is_empty() && i.head.head_con() == Some(&h)
+                i.class == "Prelude.MonadFail"
+                    && i.context.is_empty()
+                    && i.head.head_con() == Some(&h)
             })
         });
         match mf {
             Some(j) => self.method(
-                "MonadFail",
+                "Prelude.MonadFail",
                 "fail",
                 &Dict::Inst {
                     inst: j,
@@ -3653,7 +3683,9 @@ impl Lw<'_> {
                 let test = match lt {
                     LitTy::Int => prim(PrimOp::Eq, vec![force(var(v)), lit]),
                     LitTy::Double | LitTy::Float => prim(PrimOp::FEq, vec![force(var(v)), lit]),
-                    LitTy::Dict(_) => force(self.method("Eq", "==", &eq, vec![var(v), lit])?),
+                    LitTy::Dict(_) => {
+                        force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit])?)
+                    }
                 };
                 let yes = k(self)?;
                 Ok(if_else(test, yes, fail.clone()))
@@ -3666,7 +3698,7 @@ impl Lw<'_> {
                     .cloned()
                     .ok_or("internal: no type for a string literal pattern")?;
                 let lit_expr = self.str_lit_expr(s, &is_string)?;
-                let test = force(self.method("Eq", "==", &eq, vec![var(v), lit_expr])?);
+                let test = force(self.method("Prelude.Eq", "==", &eq, vec![var(v), lit_expr])?);
                 let yes = k(self)?;
                 Ok(if_else(test, yes, fail.clone()))
             }
@@ -4234,7 +4266,8 @@ impl Lw<'_> {
     }
 
     fn class_defaults(&mut self, cb: &CstNode) -> R<()> {
-        let class = cb.child_rule("ConId").map(text).ok_or("bad class")?;
+        let name = cb.child_rule("ConId").map(text).ok_or("bad class")?;
+        let class = format!("{}.{name}", self.module);
         let ci = self.class(&class)?.clone();
         let Some(ba) = cb.child_rule("BlockAfter") else {
             return Ok(());
@@ -4253,7 +4286,7 @@ impl Lw<'_> {
                 .map_or(0, |(_, s)| s.preds.len());
             let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
             let body = self.with_scope(|s| s.fun_body(m, cls, &xs))?;
-            let sym = dm_sym(self.msym, &class, m);
+            let sym = self.default_sym(&class, m)?;
             let params: Vec<String> = std::iter::once("_cls_dict".to_owned())
                 .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                 .chain(xs)
@@ -4288,7 +4321,7 @@ impl Lw<'_> {
                     .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                     .chain(xs)
                     .collect();
-                self.push_fn(inst_method_sym(&ii.sym, m), params, body);
+                self.push_fn(self.inst_method_sym(idx, m)?, params, body);
             }
         }
         // The dictionary: superclass dictionaries, then the methods.
@@ -4309,14 +4342,14 @@ impl Lw<'_> {
         for (m, ms) in &ci.methods {
             let n_mctx = ms.preds.len();
             let f = if let Some((_, ar, _)) = ii.methods.iter().find(|x| x.0 == *m) {
-                let sym = inst_method_sym(&ii.sym, m);
+                let sym = self.inst_method_sym(idx, m)?;
                 if *ar + n_mctx == 0 {
                     app(sym, ctx_vars.clone())
                 } else {
                     self.pap(&sym, ctx.len() + n_mctx + ar, ctx_vars.clone())
                 }
             } else if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == *m) {
-                let sym = dm_sym(&ci.module_sym, &ii.class, m);
+                let sym = self.default_sym(&ii.class, m)?;
                 if *ar + n_mctx == 0 {
                     app(sym, vec![var(this.clone())])
                 } else {

@@ -53,16 +53,16 @@ fn shape(dd: &CstNode) -> Option<DataShape> {
 }
 
 fn head(s: &DataShape, class: &str) -> String {
-    let ctx: Vec<String> = s.params.iter().map(|p| format!("{class} {p}")).collect();
+    let ctx: Vec<String> = s.params.iter().map(|p| format!("{P}{class} {p}")).collect();
     let ty = if s.params.is_empty() {
         s.name.clone()
     } else {
         format!("({} {})", s.name, s.params.join(" "))
     };
     if ctx.is_empty() {
-        format!("instance {class} {ty} where\n")
+        format!("instance {P}{class} {ty} where\n")
     } else {
-        format!("instance ({}) => {class} {ty} where\n", ctx.join(", "))
+        format!("instance ({}) => {P}{class} {ty} where\n", ctx.join(", "))
     }
 }
 
@@ -171,7 +171,7 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
     } else {
         format!("({} {})", s.name, s.params.join(" "))
     };
-    let mut out = format!("instance Enum {ty} where\n");
+    let mut out = format!("instance {P}Enum {ty} where\n");
     for (i, (c, _, _)) in s.ctors.iter().enumerate() {
         out.push_str(&format!("  fromEnum {c} = {i}\n"));
     }
@@ -199,7 +199,7 @@ fn derive_bounded(s: &DataShape) -> Result<String, String> {
     let first = &s.ctors.first().unwrap().0;
     let last = &s.ctors.last().unwrap().0;
     Ok(format!(
-        "instance Bounded {ty} where\n  minBound = {first}\n  maxBound = {last}\n"
+        "instance {P}Bounded {ty} where\n  minBound = {first}\n  maxBound = {last}\n"
     ))
 }
 

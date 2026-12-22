@@ -56,6 +56,7 @@ pub struct HaskellDataSig {
 /// `head` and `context` use `Gen(0..ngen)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HaskellInstanceSig {
+    /// The class, qualified by the module that declares it (ADR 0180).
     pub class: String,
     /// The module that declares the instance.
     pub module: String,
@@ -103,7 +104,8 @@ const MAX_INSTANCE_DEPTH: usize = 64;
 const MAX_INSTANCE_WORK: usize = 1 << 18;
 
 impl HaskellInterface {
-    /// The dictionary that type inference chooses for `class ty`. `ty` has no type
+    /// The dictionary that type inference chooses for `class ty`. `class` is the qualified
+    /// name, as in the `preds` of a scheme: `Prelude.Eq`, not `Eq`. `ty` has no type
     /// variables and no type synonyms, and names data types as
     /// `HaskellDataSig::qualified_name` does.
     pub fn resolve_instance(&self, class: &str, ty: &Ty) -> Result<HaskellDict, HaskellDictError> {
@@ -189,6 +191,7 @@ pub struct HaskellExternalSymbol {
     /// Target symbol name emitted in `FrontendCoreModule` calls.
     pub core_symbol: String,
     /// Polymorphic or monomorphic Haskell type scheme.
+    /// Its predicates name classes by their qualified names (`Prelude.Eq`, ADR 0180).
     pub scheme: Scheme,
 }
 
@@ -935,6 +938,11 @@ fn analyze_loaded(
             inline_hints: l.inline_hints.clone(),
         });
     }
+    let parts: Vec<_> = mods
+        .iter()
+        .map(|m: &Analyzed| (m.name.as_str(), &m.root, &m.info))
+        .collect();
+    crate::infer::assign_class_symbols(&mut prog, &parts);
     Ok((prog, mods))
 }
 
