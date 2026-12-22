@@ -1341,7 +1341,7 @@ int main(void) {
 /// A function with many counted integers must not make V8 take gigabytes: a branch for each
 /// `Drop` costs memory for every local of the function.
 #[test]
-fn adr0174_large_wasm_function_compiles_in_little_memory() {
+fn adr0174_a2_large_wasm_function_compiles_in_little_memory() {
     const STEPS: u64 = 1500;
     let name = |i: u64| format!("b{i}");
     let sum = (1..=STEPS)
