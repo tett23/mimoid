@@ -260,6 +260,13 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 ## マルチスレッド並行ランタイム（[src/runtime.rs](../src/runtime.rs)）
 
 `CompileOptions::concurrency: ConcurrencyMode`（既定 `SingleThread`、`MultiThread` で有効化）により、単一スレッドの非原子高速経路とマルチスレッド向けの原子ランタイムを切り替える（[ADR 0095](adr/0095-multithreaded-concurrent-runtime.md)、`accepted-pending` として先行実装済み）。
+シングルスレッドのライブラリ（`SingleThread` で作った `EmitKind::StaticLib` と `SharedLib`）は、どのスレッドから呼んでもよいが、同時に呼んではならない（[ADR 0194](adr/0194-stop-concurrent-calls-into-single-thread-libraries.md)）。
+前の呼び出しが戻ってから次を呼ぶかぎり、呼ぶスレッドは変わってよく、ホストの関数から公開関数を呼び直す同じスレッドの入れ子も許す。並行して呼ぶホストは `MultiThread` で作る。
+ネイティブのシングルスレッドのライブラリは、公開関数の包みの入口で、ほかのどの処理よりも先に、呼んだスレッドの識別子（macOS と Linux では `pthread_self`、Windows では `GetCurrentThreadId`）をデータ領域の `DATA_OFF_CALL_OWNER` に 0 から比較交換（aarch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg`、どちらもランタイムの補助関数 `__mimoid_call_owner_enter` の中だけ）で書き、交換できた呼び出しのいちばん外側の出口で、ほかの出口の処理の後に 0 を Release で書く。
+語がすでに自分の識別子なら入れ子として進み、別の識別子なら、そのスレッドはデータ領域に何も書かずに `mimoid: concurrent call into a single-threaded library` を標準エラー出力へ書いて `abort` を呼ぶ。Windows では文面を書かずに `abort` だけを呼ぶ。
+このため、ネイティブのシングルスレッドのライブラリは、例外を使わないプログラムでも公開関数の包みを持ち、`pthread_self`（Windows では `GetCurrentThreadId`）と `abort` を取り込む。Darwin では文面を書く `write` も取り込む。
+Wasm の出力は線形メモリを共有せず同時に呼ばれないので、この守りを持たない。
+
 `SingleThread` 既定設定、ならびに `MultiThread` モードにおいて [ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md) の解析で `is_local == true` または `guaranteed_unique == true` と確定した経路では原子 RMW 命令を発行しない。
 
 一方、`MultiThread` モードにおける一般ヒープセルの `Dup`、`Drop`、および `DropReuse` は、Wasm では `i32.atomic.rmw.cmpxchg`、AArch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg` による CAS ループで参照カウントを更新し、減算前に `rc == 1` を観測した唯一のスレッドのみが解放を実行する。
@@ -438,7 +445,7 @@ Windows のネイティブと Wasm では、mimoid はスタックを切り替�
 | Node.js と wasmtime で、ホストが表の設定をしないとき | 既定のスタックで溢れる深さ | ホストの設定（上の表） |
 | Windows のネイティブ | ホストのスレッドのスタックで溢れる深さ | Windows での切り替えの実装と、Windows で実行形式を動かす CI のテスト |
 | 予約の大きさを超える深さ | `run_stack_bytes` を使い切る深さ | `run_stack_bytes` を大きくすること。診断を出すにはシグナルのハンドラー |
-| シングルスレッドモードを、複数のスレッドから同時に呼ぶホスト | すべての深さ | マルチスレッドモードを使うこと |
+| シングルスレッドモードを、複数のスレッドから同時に呼ぶホスト | すべての深さ。同時に呼んだ二つ目のスレッドは文面を書いて `abort` で止まる（「マルチスレッド並行ランタイム」の節、[ADR 0194](adr/0194-stop-concurrent-calls-into-single-thread-libraries.md)） | マルチスレッドモードを使うこと |
 | 予約したスタックの上で動くホストのコールバックが、自分のスタックの範囲を前提にするとき | スレッドのスタックの範囲を調べる実行環境 | コールバックを元のスタックに戻して呼ぶ仕組み |
 
 循環したサンクは、フロントエンドが渡した出自とともに報告する。`FrontendCoreModule.origins`（`RuntimeOrigin { cyclic_message }` の表）と `CycleMode::BlackholeAt(OriginId)` は最適化と mSSA への下ろしを通して残り、`BlackholeAt` は `Blackhole` と同じ命令を生成したうえで、持ち上げたサンク関数の出自を `SsaProgram.thunk_origins` に記録する。バイナリ形式は表または `BlackholeAt` があるときだけ版 2 とフラグ `MCORE_BIN_FLAG_ORIGINS_V2`（`0x0100`）を立て、それ以外は従来のバイト列を保つ。ネイティブと Wasm の `force` は循環を検出すると、計量と `TrapMode` によらず `__mimoid_cyclic_report`（Wasm は `$rt_cyclic_report`）を呼び、エラー `3` と出自を記録する。出自は、循環したセルの番地を CAF セルの番地と比べ、一致しなければセルの `+16` をサンク関数の識別子（ネイティブはアドレス、Wasm は関数の表の添字）と比べる並びをコードに出して引き、データ領域に表を置かない。ネイティブと wasm32-wasip1 の実行形式は、出自の文面（無いときは `mimoid: runtime error 3: cyclic thunk\n`）を標準エラー出力に一度書いて終了コード `70`（`EX_SOFTWARE`）で終わる。ライブラリの出力は `__mimoid_last_error_origin()`（出自が無いときと `__mimoid_reset_heap`・`__mimoid_set_limits` の後は `-1`）を公開し（ネイティブは内部に「出自 + 1」を持ち、`0` を出自なしとする）、Wasm は計量が無くても `__mimoid_last_error` を公開する。モジュールの静的リンクは同じ文面の出自を一つにまとめ、`BlackholeAt` の番号を付け替える（[ADR 0161](adr/0161-report-cyclic-thunk-with-frontend-origin.md)、[ADR 0168](adr/0168-amend-caf-cells-and-cyclic-origin-lookup.md)）。

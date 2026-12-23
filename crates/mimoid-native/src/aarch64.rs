@@ -1,3 +1,4 @@
+use super::{CONCURRENT_CALL_MESSAGE, DATA_OFF_CALL_OWNER};
 use super::{
     CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
     DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
@@ -188,6 +189,10 @@ impl ArmAsm {
 
     fn stlr(&mut self, rt: u8, rn: u8) {
         self.emit(0xC89F_FC00 | (u32::from(rn) << 5) | u32::from(rt));
+    }
+
+    fn clrex(&mut self) {
+        self.emit(0xD503_3F5F);
     }
 
     fn yield_insn(&mut self) {
@@ -779,6 +784,9 @@ pub fn emit_aarch64_program_with_options(
         }
     };
     let run_stack = RunStackPlan::new(program, opts, emit_entry);
+    let concurrent_msg = run_stack
+        .owner_guard
+        .then(|| rodata.push_message(CONCURRENT_CALL_MESSAGE));
     // A wrapped exported function keeps its body under an internal name, and calls inside
     // the program go to the body (ADR 0182).
     let user_sym = |name: &str| -> String {
@@ -831,6 +839,14 @@ pub fn emit_aarch64_program_with_options(
         });
         emit_lib_exc_exit(&mut asm);
     }
+    if let Some(msg) = concurrent_msg {
+        symbols.push(NativeSymbol {
+            name: CALL_OWNER_ENTER_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_call_owner_enter(&mut asm, os, msg);
+    }
 
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
@@ -859,10 +875,11 @@ pub fn emit_aarch64_program_with_options(
                 is_global: true,
             });
             let exit = run_stack.exc_exit.then_some(run_stack.atomic_depth);
+            let guard = run_stack.owner_guard;
             if run_stack.switches() {
-                emit_run_stack_switch(&mut asm, func.params.len(), &sname, exit)?;
+                emit_run_stack_switch(&mut asm, func.params.len(), &sname, exit, guard)?;
             } else {
-                emit_lib_exit_wrapper(&mut asm, func.params.len(), &sname, run_stack.atomic_depth)?;
+                emit_lib_exit_wrapper(&mut asm, func.params.len(), &sname, exit, guard)?;
             }
         }
     }
@@ -946,7 +963,7 @@ pub fn emit_aarch64_program_with_options(
                     offset: asm.pos(),
                     is_global: false,
                 });
-                emit_run_stack_switch(&mut asm, 0, body, None)?;
+                emit_run_stack_switch(&mut asm, 0, body, None, false)?;
                 Some(RUN_STACK_ENTRY_SYM.to_owned())
             }
             _ => entry_sym,
@@ -1002,6 +1019,14 @@ pub fn emit_aarch64_program_with_options(
     if run_stack.mt && run_stack.bytes != 0 {
         for name in RUN_STACK_MT_IMPORTS {
             push_import(sym_name(name));
+        }
+    }
+    if run_stack.owner_guard {
+        for name in CALL_OWNER_IMPORTS {
+            push_import(sym_name(name));
+        }
+        if os == NativeOsKind::Darwin {
+            push_import("_write".to_owned());
         }
     }
 
@@ -8575,12 +8600,15 @@ fn emit_run_stack_runtime(
 /// Emits a switching function that runs `body` on the reserved stack (ADR 0182). It keeps
 /// `x0`..`x7`, copies the arguments past the eighth to the new stack, and returns `x0`.
 /// With `exit` (`Some(atomic)`), it also counts the library call depth and, back on the
-/// original stack, reports an exception that leaves the outermost call (ADR 0193).
+/// original stack, reports an exception that leaves the outermost call (ADR 0193). With
+/// `guard`, it records the calling thread before anything else and stops a concurrent call
+/// (ADR 0194).
 fn emit_run_stack_switch(
     asm: &mut ArmAsm,
     nparams: usize,
     body: &str,
     exit: Option<bool>,
+    guard: bool,
 ) -> Result<(), LowerError> {
     let stack_args = nparams.saturating_sub(8);
     let stack_arg_bytes = (stack_args * 8 + 15) & !15;
@@ -8589,11 +8617,18 @@ fn emit_run_stack_switch(
             "exported function `{body}` has too many parameters to switch stacks ({nparams})"
         )));
     }
+    // Slots: x0..x7 at 0..56, the state from `__mimoid_rs_enter` at 64, the result at 72,
+    // and the owner flag of ADR 0194 at 80.
+    let frame: u32 = if guard { 96 } else { 80 };
     let switch = asm.new_label();
     asm.stp_fp_lr_pre();
-    asm.sub_sp_imm(80);
+    asm.sub_sp_imm(frame);
     for i in 0..8u8 {
         asm.str_sp_off(i, usize::from(i) * 8);
+    }
+    if guard {
+        asm.bl_sym(CALL_OWNER_ENTER_SYM);
+        asm.str_sp_off(T1, 80);
     }
     if let Some(atomic) = exit {
         emit_lib_depth_add(asm, atomic, true);
@@ -8613,13 +8648,17 @@ fn emit_run_stack_switch(
     }
     asm.mov_reg(REG_SP, 16);
     asm.bl_sym(body);
-    asm.sub_imm12(REG_SP, REG_FRAME, 80);
+    asm.sub_imm12(REG_SP, REG_FRAME, frame);
     asm.str_sp_off(0, 72);
     asm.ldr_sp_off(0, 64);
     asm.bl_sym("__mimoid_rs_leave");
     asm.ldr_sp_off(0, 72);
     if let Some(atomic) = exit {
         emit_lib_exit_check(asm, atomic);
+    }
+    if guard {
+        asm.ldr_sp_off(T1, 80);
+        emit_call_owner_leave(asm);
     }
     asm.ldp_fp_lr_post();
     asm.ret();
@@ -8692,14 +8731,17 @@ fn emit_lib_exc_exit(asm: &mut ArmAsm) {
     asm.ret();
 }
 
-/// Emits the wrapper of an exported function that does not switch stacks: it counts the
-/// library call depth around `body` and reports an exception that leaves the outermost call
-/// (ADR 0193). It keeps `x0`..`x7` and copies the arguments past the eighth.
+/// Emits the wrapper of an exported function that does not switch stacks. With `exit`
+/// (`Some(atomic)`), it counts the library call depth around `body` and reports an exception
+/// that leaves the outermost call (ADR 0193). With `guard`, it records the calling thread
+/// before anything else and stops a concurrent call (ADR 0194). It keeps `x0`..`x7` and
+/// copies the arguments past the eighth.
 fn emit_lib_exit_wrapper(
     asm: &mut ArmAsm,
     nparams: usize,
     body: &str,
-    atomic: bool,
+    exit: Option<bool>,
+    guard: bool,
 ) -> Result<(), LowerError> {
     let stack_args = nparams.saturating_sub(8);
     let stack_arg_bytes = (stack_args * 8 + 15) & !15;
@@ -8709,17 +8751,100 @@ fn emit_lib_exit_wrapper(
         )));
     }
     asm.stp_fp_lr_pre();
-    emit_lib_depth_add(asm, atomic, true);
+    if guard {
+        // The owner flag sits at `fp - 16`.
+        asm.sub_sp_imm(16);
+        asm.bl_sym(CALL_OWNER_ENTER_SYM);
+        asm.str_sp_off(T1, 0);
+    }
+    if let Some(atomic) = exit {
+        emit_lib_depth_add(asm, atomic, true);
+    }
     asm.sub_sp_imm(stack_arg_bytes as u32);
     for i in 0..stack_args {
         asm.ldr_base(17, REG_FRAME, 16 + i * 8);
         asm.str_sp_off(17, i * 8);
     }
     asm.bl_sym(body);
-    emit_lib_exit_check(asm, atomic);
+    if let Some(atomic) = exit {
+        emit_lib_exit_check(asm, atomic);
+    }
+    if guard {
+        asm.sub_imm12(T0, REG_FRAME, 16);
+        asm.ldr_base(T1, T0, 0);
+        emit_call_owner_leave(asm);
+    }
     asm.ldp_fp_lr_post();
     asm.ret();
     Ok(())
+}
+
+/// Local helper that records the calling thread in [`DATA_OFF_CALL_OWNER`] (ADR 0194).
+const CALL_OWNER_ENTER_SYM: &str = "__mimoid_call_owner_enter";
+/// libc functions a single-threaded library imports for its call owner guard (ADR 0194).
+const CALL_OWNER_IMPORTS: [&str; 2] = ["pthread_self", "abort"];
+
+/// Emits [`CALL_OWNER_ENTER_SYM`]. It keeps `x0`..`x7` and returns in `T1` `1` when it moved
+/// the owner word from `0` to this thread (the outermost call) and `0` when the word already
+/// held this thread (a nested call). When the word holds another thread, it writes `msg` to
+/// fd 2 without touching the data section and calls `abort` (ADR 0194).
+fn emit_call_owner_enter(asm: &mut ArmAsm, os: NativeOsKind, msg: (usize, usize)) {
+    let ext = |n: &str| {
+        if os == NativeOsKind::Darwin {
+            format!("_{n}")
+        } else {
+            n.to_owned()
+        }
+    };
+    let retry = asm.new_label();
+    let taken = asm.new_label();
+    let done = asm.new_label();
+    let concurrent = asm.new_label();
+    asm.stp_fp_lr_pre();
+    asm.sub_sp_imm(64);
+    for i in 0..8u8 {
+        asm.str_sp_off(i, usize::from(i) * 8);
+    }
+    asm.bl_sym(&ext("pthread_self"));
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.add_imm12(T0, T0, DATA_OFF_CALL_OWNER as u32);
+    asm.bind(retry);
+    asm.ldaxr(T1, T0);
+    asm.cbnz_label(T1, taken);
+    asm.stlxr(T2, 0, T0);
+    asm.cbnz_label(T2, retry);
+    asm.mov_imm64(T1, 1);
+    asm.b_label(done);
+    asm.bind(taken);
+    asm.clrex();
+    asm.cmp_reg(T1, 0);
+    asm.b_cond_label(Cond::Ne, concurrent);
+    asm.mov_imm64(T1, 0);
+    asm.bind(done);
+    for i in 0..8u8 {
+        asm.ldr_sp_off(i, usize::from(i) * 8);
+    }
+    asm.ldp_fp_lr_post();
+    asm.ret();
+    asm.bind(concurrent);
+    let (off, len) = msg;
+    asm.mov_imm64(0, 2);
+    asm.adrp_add(1, RelocTarget::Rodata(off));
+    asm.mov_imm64(2, len as u64);
+    emit_os_write(asm, os);
+    asm.bl_sym(&ext("abort"));
+    asm.brk();
+}
+
+/// Clears the owner word with a release store when `T1` (the flag from
+/// [`CALL_OWNER_ENTER_SYM`]) marks the outermost call. Touches only `T0` (ADR 0194).
+fn emit_call_owner_leave(asm: &mut ArmAsm) {
+    let nested = asm.new_label();
+    asm.cbz_label(T1, nested);
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.add_imm12(T0, T0, DATA_OFF_CALL_OWNER as u32);
+    asm.stlr(REG_SP, T0); // stlr xzr, [T0]
+    asm.bind(nested);
 }
 
 #[cfg(test)]

@@ -1,3 +1,4 @@
+use super::{CONCURRENT_CALL_MESSAGE, DATA_OFF_CALL_OWNER};
 use super::{
     CopyOp, CyclicReportTables, DATA_OFF_ARENA_HEAD, DATA_OFF_DEPTH, DATA_OFF_ERR,
     DATA_OFF_ERR_ORIGIN, DATA_OFF_EXC_ACTIVE, DATA_OFF_EXC_VAL, DATA_OFF_FORCE_CONT_HEAD,
@@ -580,6 +581,14 @@ impl X64Asm {
         self.emit_modrm_disp32(src, base, disp);
     }
 
+    /// `lock cmpxchg qword [base + disp], new_reg`.
+    fn lock_cmpxchg_m64(&mut self, base: u8, disp: i32, new_reg: u8) {
+        self.code.push(0xF0); // LOCK
+        self.rex_w(new_reg, base);
+        self.code.extend_from_slice(&[0x0F, 0xB1]);
+        self.emit_modrm_disp32(new_reg, base, disp);
+    }
+
     fn lock_cmpxchg_m32(&mut self, base: u8, disp: i32, new_reg: u8) {
         self.code.push(0xF0); // LOCK
         self.rex(0, new_reg, 0, base);
@@ -850,6 +859,9 @@ pub fn emit_x86_64_program_with_options(
         }
     };
     let run_stack = RunStackPlan::new(program, opts, emit_entry);
+    // Windows writes no message, as the executables of ADR 0167 do (ADR 0194).
+    let concurrent_msg = (run_stack.owner_guard && !os.is_windows())
+        .then(|| rodata.push_message(CONCURRENT_CALL_MESSAGE));
     // A wrapped exported function keeps its body under an internal name, and calls inside
     // the program go to the body (ADR 0182).
     let user_sym = |name: &str| -> String {
@@ -908,6 +920,14 @@ pub fn emit_x86_64_program_with_options(
         });
         emit_lib_exc_exit(&mut asm, os.is_windows());
     }
+    if run_stack.owner_guard {
+        symbols.push(NativeSymbol {
+            name: CALL_OWNER_ENTER_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_call_owner_enter(&mut asm, os, concurrent_msg);
+    }
 
     let emit_env = X64EmitEnv {
         os,
@@ -935,16 +955,11 @@ pub fn emit_x86_64_program_with_options(
                 is_global: true,
             });
             let exit = run_stack.exc_exit.then_some(run_stack.atomic_depth);
+            let guard = run_stack.owner_guard;
             if run_stack.switches() {
-                emit_run_stack_switch(&mut asm, func.params.len(), &sname, exit);
+                emit_run_stack_switch(&mut asm, func.params.len(), &sname, exit, guard);
             } else {
-                emit_lib_exit_wrapper(
-                    &mut asm,
-                    os,
-                    func.params.len(),
-                    &sname,
-                    run_stack.atomic_depth,
-                );
+                emit_lib_exit_wrapper(&mut asm, os, func.params.len(), &sname, exit, guard);
             }
         }
     }
@@ -1017,7 +1032,7 @@ pub fn emit_x86_64_program_with_options(
                     offset: asm.pos(),
                     is_global: false,
                 });
-                emit_run_stack_switch(&mut asm, 0, body, None);
+                emit_run_stack_switch(&mut asm, 0, body, None, false);
                 Some(RUN_STACK_ENTRY_SYM.to_owned())
             }
             _ => entry_sym,
@@ -1080,6 +1095,15 @@ pub fn emit_x86_64_program_with_options(
         for name in RUN_STACK_MT_IMPORTS {
             push_import(name.to_owned());
         }
+    }
+    if run_stack.owner_guard {
+        let tid = if os.is_windows() {
+            "GetCurrentThreadId"
+        } else {
+            "pthread_self"
+        };
+        push_import(tid.to_owned());
+        push_import("abort".to_owned());
     }
 
     if opts.host_dispatch == HostDispatchMode::DirectExtern {
@@ -8940,15 +8964,29 @@ fn emit_run_stack_runtime(asm: &mut X64Asm, symbols: &mut Vec<NativeSymbol>, pla
 /// the six System V argument registers, copies the arguments past the sixth to the new stack,
 /// and returns `rax`. With `exit` (`Some(atomic)`), it also counts the library call depth and,
 /// back on the original stack, reports an exception that leaves the outermost call
-/// (ADR 0193).
-fn emit_run_stack_switch(asm: &mut X64Asm, nparams: usize, body: &str, exit: Option<bool>) {
+/// (ADR 0193). With `guard`, it records the calling thread before anything else and stops a
+/// concurrent call (ADR 0194).
+fn emit_run_stack_switch(
+    asm: &mut X64Asm,
+    nparams: usize,
+    body: &str,
+    exit: Option<bool>,
+    guard: bool,
+) {
     let regs = &ARG_REGS_SYSV;
     let stack_args = nparams.saturating_sub(regs.len());
     let stack_arg_bytes = ((stack_args * 8 + 15) & !15) as i32;
+    // Slots: the argument registers at -8..-48, the state from `__mimoid_rs_enter` at -56,
+    // the result at -64, and the owner flag of ADR 0194 at -72.
+    let frame: u32 = if guard { 80 } else { 64 };
     let switch = asm.new_label();
-    asm.prologue(64);
+    asm.prologue(frame);
     for (i, &r) in regs.iter().enumerate() {
         asm.store_m64(RBP, -8 * (i as i32 + 1), r);
+    }
+    if guard {
+        asm.call_sym(CALL_OWNER_ENTER_SYM);
+        asm.store_m64(RBP, -72, RAX);
     }
     if let Some(atomic) = exit {
         emit_lib_depth_add(asm, atomic, true);
@@ -8974,13 +9012,16 @@ fn emit_run_stack_switch(asm: &mut X64Asm, nparams: usize, body: &str, exit: Opt
         asm.load_m64(r, RBP, -8 * (i as i32 + 1));
     }
     asm.call_sym(body);
-    asm.lea_m64(RSP, RBP, -64);
+    asm.lea_m64(RSP, RBP, -(frame as i32));
     asm.store_m64(RBP, -64, RAX);
     asm.load_m64(RDI, RBP, -56);
     asm.call_sym("__mimoid_rs_leave");
     asm.load_m64(RAX, RBP, -64);
     if let Some(atomic) = exit {
         emit_lib_exit_check(asm, atomic);
+    }
+    if guard {
+        emit_call_owner_leave(asm, -72);
     }
     asm.epilogue();
     asm.ret();
@@ -9047,32 +9088,115 @@ fn emit_lib_exc_exit(asm: &mut X64Asm, is_win: bool) {
 }
 
 /// Emits the wrapper of an exported function that does not switch stacks (Windows, and
-/// `run_stack_bytes == 0`): it counts the library call depth around `body` and reports an
-/// exception that leaves the outermost call (ADR 0193). It keeps the argument registers of
-/// the target's convention and copies the stack arguments.
+/// `run_stack_bytes == 0`). With `exit` (`Some(atomic)`), it counts the library call depth
+/// around `body` and reports an exception that leaves the outermost call (ADR 0193). With
+/// `guard`, it records the calling thread before anything else and stops a concurrent call
+/// (ADR 0194). It keeps the argument registers of the target's convention and copies the
+/// stack arguments.
 fn emit_lib_exit_wrapper(
     asm: &mut X64Asm,
     os: NativeOsKind,
     nparams: usize,
     body: &str,
-    atomic: bool,
+    exit: Option<bool>,
+    guard: bool,
 ) {
     let win = os.is_windows();
     let regs = arg_regs(os);
     let incoming_base: i32 = if win { 48 } else { 16 };
     let shadow: i32 = if win { 32 } else { 0 };
     let stack_args = nparams.saturating_sub(regs.len());
-    let frame = ((shadow as usize + stack_args * 8 + 15) & !15) as u32;
+    // The owner flag of ADR 0194 sits at `rbp - 8`, above the outgoing arguments.
+    let guard_bytes = if guard { 16 } else { 0 };
+    let frame = (((shadow as usize + stack_args * 8 + 15) & !15) + guard_bytes) as u32;
     asm.prologue(frame);
-    emit_lib_depth_add(asm, atomic, true);
+    if guard {
+        asm.call_sym(CALL_OWNER_ENTER_SYM);
+        asm.store_m64(RBP, -8, RAX);
+    }
+    if let Some(atomic) = exit {
+        emit_lib_depth_add(asm, atomic, true);
+    }
     for i in 0..stack_args {
         asm.load_m64(R10, RBP, incoming_base + 8 * i as i32);
         asm.store_m64(RSP, shadow + 8 * i as i32, R10);
     }
     asm.call_sym(body);
-    emit_lib_exit_check(asm, atomic);
+    if let Some(atomic) = exit {
+        emit_lib_exit_check(asm, atomic);
+    }
+    if guard {
+        emit_call_owner_leave(asm, -8);
+    }
     asm.epilogue();
     asm.ret();
+}
+
+/// Local helper that records the calling thread in [`DATA_OFF_CALL_OWNER`] (ADR 0194).
+const CALL_OWNER_ENTER_SYM: &str = "__mimoid_call_owner_enter";
+
+/// Emits [`CALL_OWNER_ENTER_SYM`]. It keeps the argument registers of both conventions
+/// (`rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`) and returns in `rax` `1` when it moved the owner
+/// word from `0` to this thread (the outermost call) and `0` when the word already held this
+/// thread (a nested call). When the word holds another thread, it writes `msg` to fd 2 (none
+/// on Windows) without touching the data section and calls `abort` (ADR 0194). The caller
+/// keeps `rsp` 16-byte aligned.
+fn emit_call_owner_enter(asm: &mut X64Asm, os: NativeOsKind, msg: Option<(usize, usize)>) {
+    const SAVED: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+    let win = os.is_windows();
+    let outer = asm.new_label();
+    let done = asm.new_label();
+    let concurrent = asm.new_label();
+    // Six saved registers at -8..-48, and the shadow space of Windows below them.
+    asm.prologue(if win { 80 } else { 48 });
+    for (i, &r) in SAVED.iter().enumerate() {
+        asm.store_m64(RBP, -8 * (i as i32 + 1), r);
+    }
+    asm.call_sym(if win {
+        "GetCurrentThreadId"
+    } else {
+        "pthread_self"
+    });
+    asm.mov_rr(R10, RAX);
+    asm.lea_rip(R11, RelocTarget::Data(0));
+    asm.mov_ri64(RAX, 0);
+    asm.lock_cmpxchg_m64(R11, DATA_OFF_CALL_OWNER as i32, R10);
+    asm.jcc_label(Cc::E, outer);
+    asm.cmp_rr(RAX, R10);
+    asm.jcc_label(Cc::Ne, concurrent);
+    asm.mov_ri64(RAX, 0);
+    asm.jmp_label(done);
+    asm.bind(outer);
+    asm.mov_ri64(RAX, 1);
+    asm.bind(done);
+    for (i, &r) in SAVED.iter().enumerate() {
+        asm.load_m64(r, RBP, -8 * (i as i32 + 1));
+    }
+    asm.epilogue();
+    asm.ret();
+    asm.bind(concurrent);
+    if let Some((off, len)) = msg {
+        asm.mov_ri64(RDI, 2);
+        asm.lea_rip(RSI, RelocTarget::Rodata(off));
+        asm.mov_ri64(RDX, len as i64);
+        asm.mov_ri64(RAX, 1); // __NR_write
+        asm.syscall();
+    }
+    asm.call_sym("abort");
+    asm.ud2();
+}
+
+/// Clears the owner word when the flag at `rbp + flag_disp` marks the outermost call. Keeps
+/// `rax`; touches only `r10` and `r11`. An x86 store has release semantics (ADR 0194).
+fn emit_call_owner_leave(asm: &mut X64Asm, flag_disp: i32) {
+    let nested = asm.new_label();
+    asm.load_m64(R10, RBP, flag_disp);
+    asm.test_rr(R10, R10);
+    asm.jcc_label(Cc::E, nested);
+    asm.lea_rip(R11, RelocTarget::Data(0));
+    asm.mov_ri64(R10, 0);
+    asm.store_m64(R11, DATA_OFF_CALL_OWNER as i32, R10);
+    asm.bind(nested);
 }
 
 #[cfg(test)]
