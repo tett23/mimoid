@@ -1,6 +1,6 @@
 # ADR 0137: peg-grammar 向け System.Directory と System.IO.Error および IOException 最小対応
 
-Status: superseded [{"part":"実装すること 2 のうち、`mkIOError` の 3 引数の型","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"}]
+Status: superseded [{"part":"実装すること 2 のうち、`mkIOError` の 3 引数の型","by":["docs/adr/0190-check-the-type-of-haskell-exceptions.md"],"kind":"replace"},{"part":"実装すること 3 の、`pathIsSymbolicLink` の番号と例外の対応","by":["docs/adr/0212-complete-haskell-directory-and-filepath.md"],"kind":"replace"},{"part":"実装すること 6 と戻り値の表の、NUL を含むパスで `-1` を返すことと、`ENOTDIR` と `ENAMETOOLONG` を `-1` にすること","by":["docs/adr/0212-complete-haskell-directory-and-filepath.md"],"kind":"replace"},{"part":"I3 とその表の、NUL を含むパスを `DoesNotExistError` とする部分","by":["docs/adr/0212-complete-haskell-directory-and-filepath.md"],"kind":"replace"}]
 
 ## 文脈
 

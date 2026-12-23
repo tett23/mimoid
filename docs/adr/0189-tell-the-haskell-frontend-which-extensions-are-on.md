@@ -1,6 +1,6 @@
 # ADR 0189: Haskell の拡張の指定をファイルの外からも受け取り、対応しない拡張を黙って無視しない
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"「拡張の四つの分類」の「使うと拒む」の例の `FunctionalDependencies`","by":["docs/adr/0210-add-functional-dependencies-and-default-signatures.md"],"kind":"replace"}]
 
 ## 文脈
 
