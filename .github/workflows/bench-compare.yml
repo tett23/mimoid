@@ -100,7 +100,7 @@ jobs:
           cabal-update: true
       - name: Compare Koka programs on base and head
         env:
-          LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/758ba17
+          LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/b4d5179
         run: |
           sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
           (cd head && sh scripts/fetch-libpeghs.sh)

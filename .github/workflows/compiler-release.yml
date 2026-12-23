@@ -58,8 +58,8 @@ jobs:
         if: runner.os != 'Windows'
         uses: actions/cache@v4
         with:
-          path: languages/.libpeghs/758ba17
-          key: ${{ runner.os }}-libpeghs-758ba17
+          path: languages/.libpeghs/b4d5179
+          key: ${{ runner.os }}-libpeghs-b4d5179
       - uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
         if: runner.os != 'Windows'
         with:
@@ -103,7 +103,7 @@ jobs:
         run: |
           commit=$(git rev-parse HEAD)
           sh scripts/package-compilers.sh "$TAG" "$HOST" "$commit" "$RUNNER_TEMP/out" \
-            "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$PWD/languages/.libpeghs/758ba17"
+            "$PWD/target/compiler" "$RUNNER_TEMP/frontends/release" "$PWD/languages/.libpeghs/b4d5179"
           sh scripts/test-release-assets.sh "$RUNNER_TEMP/out/mimoid-$TAG-$HOST.tar.gz" "$HOST"
       - name: Build and package Windows distribution
         if: runner.os == 'Windows'

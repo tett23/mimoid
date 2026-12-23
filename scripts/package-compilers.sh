@@ -56,7 +56,7 @@ printf '%s\n' "$commit" > "$bundle/BUILD-COMMIT"
     printf '%s\n' 'Use macOS 15 or later on Apple silicon with system libiconv and libffi.'
   fi
   printf '\n%s\n' 'The compilers are in `bin/`. Keep `emetc`, `emet-parse`, `mimoid`, and `mimoid.wasm` together. Use Node.js 24 or later with `emetc --wasm-compiler`. Native builds using host effects may require a system C compiler and linker.'
-  printf '\n%s\n' 'The six non-Emet compilers statically link libpeghs 758ba17. The Emet parser uses peg-runtime 0.1.0.0 from the fixed peg-hs release. See `licenses/` for their license notices and those supplied for the bundled GHC libraries.'
+  printf '\n%s\n' 'The six non-Emet compilers statically link libpeghs b4d5179. The Emet parser uses peg-runtime 0.1.0.0 from the fixed peg-hs release. See `licenses/` for their license notices and those supplied for the bundled GHC libraries.'
 } > "$bundle/RUN-REQUIREMENTS.md"
 
 archive="$name.tar.gz"
