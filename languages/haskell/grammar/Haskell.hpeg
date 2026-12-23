@@ -105,6 +105,7 @@ TopDecl <- ImportDecl(i)
          / PatternSynDecl(i)
          / ClassDecl(i)
          / InstanceDecl(i)
+         / DefaultDecl(i)
          / FixDecl(i)
          / TypeSig(i)
          / FunBind(i)
@@ -168,6 +169,9 @@ InstanceDecl <- InstBody(_col, i)
 
 InstBody(col :: Int, i :: Int) :: ()
 InstBody <- InstKw InstPragma? (Context Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+DefaultDecl(i :: Int) :: ()
+DefaultDecl <- Kw<'default'> LParen (TypeExpr(0) (Comma TypeExpr(0))*)? RParen AtEnd(i)
 
 # The keyword `instance`, up to its pragma, which other rules skip as a comment (ADR 0221).
 InstKw <- 'instance' !IdChar (Ws / !InstPragma Comment)*

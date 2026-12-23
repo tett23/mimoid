@@ -66,7 +66,7 @@ use ExtensionSupport::{RejectDeclaration, RejectUse, Semantic, Syntax};
 /// Every extension of `ghc-9.10.3 --supported-extensions`, except editions, aliases and the
 /// Safe Haskell modes.
 pub const EXTENSIONS: &[ExtensionInfo] = &[
-    ext("AllowAmbiguousTypes", RejectUse),
+    ext("AllowAmbiguousTypes", Semantic),
     ext("AlternativeLayoutRule", RejectDeclaration),
     ext("AlternativeLayoutRuleTransitional", RejectDeclaration),
     ext("ApplicativeDo", RejectDeclaration),
@@ -166,8 +166,8 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("ListTuplePuns", Syntax),
     ext("MagicHash", Syntax),
     ext("MonadComprehensions", RejectDeclaration),
-    ext("MonoLocalBinds", Syntax),
-    ext("MonomorphismRestriction", Syntax),
+    ext("MonoLocalBinds", Semantic),
+    ext("MonomorphismRestriction", Semantic),
     implying(
         "MultiParamTypeClasses",
         Syntax,
@@ -440,9 +440,8 @@ pub const EDITIONS: &[(&str, &[&str])] = &[
 ];
 
 /// Extensions that are on by default and that mimoid cannot turn off: turning them off is an
-/// error. Without `MonomorphismRestriction`, defaulting picks other types. Without
-/// `FieldSelectors`, a function may have the name of a field.
-const REJECT_OFF: &[&str] = &["FieldSelectors", "MonomorphismRestriction"];
+/// error. Without `FieldSelectors`, a function may have the name of a field.
+const REJECT_OFF: &[&str] = &["FieldSelectors"];
 
 /// The extensions that are on in a source.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

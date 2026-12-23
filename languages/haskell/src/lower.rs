@@ -2187,9 +2187,29 @@ struct LocalFn {
     /// The outer variables it takes before its own arguments. `None` until its group is
     /// lowered. A capture list can contain the `captures_of` of another function.
     captures: Option<BTreeSet<String>>,
+    /// The parameters for dictionaries, which come before the arguments (ADR 0221).
+    dicts: Vec<String>,
+    /// The number of dictionaries and arguments.
     arity: usize,
     /// The closure for the function used as a value, once made.
     value: Option<E>,
+}
+
+/// A local function to lift, or a local value that takes dictionaries.
+struct LocalFnDecl<'a> {
+    ir: String,
+    name: &'a str,
+    source: LocalFnSource<'a>,
+    /// The parameters for dictionaries.
+    dicts: Vec<String>,
+    /// The number of arguments.
+    args: usize,
+}
+
+enum LocalFnSource<'a> {
+    Clauses(&'a [&'a CstNode]),
+    /// The variable of the name in a pattern binding.
+    Pattern(&'a CstNode),
 }
 
 /// A variable that stands for the captures of the lifted function `ir`. They are not known
@@ -2548,26 +2568,32 @@ impl Lw<'_> {
 
     /// Lifts the local functions `fns` of one group, given as the IR variable, the name and
     /// the clauses. Their names are in scope.
-    fn lift_local_fns(&mut self, fns: &[(String, &str, &[&CstNode], usize)]) -> R<()> {
-        for (ir, _, _, arity) in fns {
+    fn lift_local_fns(&mut self, fns: &[LocalFnDecl]) -> R<()> {
+        for d in fns {
             let f = LocalFn {
-                sym: format!("{}__{ir}", self.msym),
+                sym: format!("{}__{}", self.msym, d.ir),
                 captures: None,
-                arity: *arity,
+                dicts: d.dicts.clone(),
+                arity: d.dicts.len() + d.args,
                 value: None,
             };
-            self.local_fns.insert(ir.clone(), f);
+            self.local_fns.insert(d.ir.clone(), f);
         }
         let mut captures = BTreeMap::new();
-        for (ir, name, cls, arity) in fns {
-            let xs: Vec<String> = (0..*arity).map(|_| self.fresh("_a")).collect();
-            let body = self.fun_body(name, cls, &xs)?;
+        for d in fns {
+            let ir = &d.ir;
+            let xs: Vec<String> = (0..d.args).map(|_| self.fresh("_a")).collect();
+            let body = match d.source {
+                LocalFnSource::Clauses(cls) => self.fun_body(d.name, cls, &xs)?,
+                LocalFnSource::Pattern(pb) => self.pat_binding_variable(pb, d.name)?,
+            };
+            let xs: Vec<String> = d.dicts.iter().cloned().chain(xs).collect();
             captures.insert(captures_of(ir), self.free_vars(&body, &xs));
             let params = [captures_of(ir)].into_iter().chain(xs).collect();
             let sym = self.local_fns[ir].sym.clone();
             self.out.funcs.push(simple_fn(sym, false, params, body));
         }
-        for (ir, ..) in fns {
+        for LocalFnDecl { ir, .. } in fns {
             // What a function captures includes what the functions that it calls capture.
             let mut seen = BTreeSet::new();
             let mut stack = vec![captures_of(ir)];
@@ -3169,8 +3195,18 @@ impl Lw<'_> {
         match &o.resolved {
             Resolved::Local => {
                 let v = self.lookup_local(&o.name)?;
-                Ok(if self.local_fns.contains_key(&v) {
-                    self.call_local_fn(v, args)
+                Ok(if let Some(f) = self.local_fns.get(&v) {
+                    // A use in the group of the function passes on its dictionaries.
+                    let mut all: Vec<E> = if o.dicts.is_empty() {
+                        f.dicts.iter().map(var).collect()
+                    } else {
+                        o.dicts
+                            .iter()
+                            .map(|d| self.dict_expr(d))
+                            .collect::<R<_>>()?
+                    };
+                    all.extend(args);
+                    self.call_local_fn(v, all)
                 } else {
                     self.call_value(var(v), args)
                 })
@@ -4880,6 +4916,17 @@ impl Lw<'_> {
         self.with_scope(|s| s.pat(pat, src, &fail, &mut |s| Ok(var(s.lookup_local(&b)?))))
     }
 
+    /// The variable `b` of a pattern binding that takes dictionaries. The variables share no
+    /// value, because each use can have other dictionaries.
+    fn pat_binding_variable(&mut self, pb: &CstNode, b: &str) -> R<E> {
+        self.with_scope(|s| {
+            let (pat, e) = s.pat_binding_parts(pb)?;
+            let whole = s.fresh("_pb");
+            let v = s.select_binder(&pat, &whole, b)?;
+            Ok(let_rec(vec![(whole, CycleMode::Blackhole, force(e))], v))
+        })
+    }
+
     /// Whether pattern bindings are all strict, and no right-hand side uses a variable of its
     /// own pattern or of a later one.
     fn binds_in_order(&self, parts: &[(Pat, E, bool)], names: &[Vec<String>]) -> R<bool> {
@@ -4948,8 +4995,11 @@ impl Lw<'_> {
                 let ir = s.fresh(n);
                 s.bind_local(n, &ir);
             }
-            let pat_names: Vec<Vec<String>> = g
+            let (overloaded, pats): (Vec<&CstNode>, Vec<&CstNode>) = g
                 .pats
+                .iter()
+                .partition(|pb| s.info.local_dicts.contains_key(&key(pb)));
+            let pat_names: Vec<Vec<String>> = pats
                 .iter()
                 .map(|pb| {
                     let mut ns = BTreeSet::new();
@@ -4961,13 +5011,48 @@ impl Lw<'_> {
                 let ir = s.fresh(n);
                 s.bind_local(n, &ir);
             }
-            let mut lifted: Vec<(String, &str, &[&CstNode], usize)> = Vec::new();
+            let mut overloaded_names = Vec::new();
+            for pb in overloaded {
+                let mut ns = BTreeSet::new();
+                pattern_binders(pb, &mut ns);
+                for n in ns {
+                    let ir = s.fresh(&n);
+                    s.bind_local(&n, &ir);
+                    overloaded_names.push((ir, n, pb));
+                }
+            }
+            let mut lifted: Vec<LocalFnDecl> = overloaded_names
+                .iter()
+                .map(|(ir, n, pb)| LocalFnDecl {
+                    ir: ir.clone(),
+                    name: n,
+                    source: LocalFnSource::Pattern(pb),
+                    dicts: s.info.local_dicts[&key(pb)].clone(),
+                    args: 0,
+                })
+                .collect();
             let mut values: Vec<(String, &str, &[&CstNode])> = Vec::new();
             for (n, cls) in &g.funs {
                 let ir = s.lookup_local(n)?;
-                match cls.first().and_then(|fb| funbind_head(fb)) {
-                    Some((_, arity)) if arity > 0 => lifted.push((ir, n, cls, arity)),
-                    _ => values.push((ir, n, cls)),
+                let arity = cls
+                    .first()
+                    .and_then(|fb| funbind_head(fb))
+                    .map_or(0, |(_, arity)| arity);
+                let dicts = cls
+                    .first()
+                    .and_then(|fb| s.info.local_dicts.get(&key(fb)))
+                    .cloned()
+                    .unwrap_or_default();
+                if arity + dicts.len() > 0 {
+                    lifted.push(LocalFnDecl {
+                        ir,
+                        name: n,
+                        source: LocalFnSource::Clauses(cls),
+                        dicts,
+                        args: arity,
+                    });
+                } else {
+                    values.push((ir, n, cls));
                 }
             }
             s.lift_local_fns(&lifted)?;
@@ -4978,8 +5063,8 @@ impl Lw<'_> {
             }
             // Only a group without functions can become nested matches.
             let mut parts = Vec::new();
-            if g.funs.is_empty() {
-                for pb in &g.pats {
+            if g.funs.is_empty() && lifted.is_empty() {
+                for pb in &pats {
                     parts.push(s.pat_binding_with_kind(pb)?);
                 }
             }
@@ -5033,7 +5118,7 @@ impl Lw<'_> {
             }
             let mut strict_vars = Vec::new();
             let mut parts = parts.into_iter();
-            for (pb, names) in g.pats.iter().zip(&pat_names) {
+            for (pb, names) in pats.iter().zip(&pat_names) {
                 let (pat, e, is_unlifted_rhs) = match parts.next() {
                     Some(part) => part,
                     None => s.pat_binding_with_kind(pb)?,
@@ -5073,7 +5158,7 @@ impl Lw<'_> {
             for e in binds.iter().map(|(_, _, e)| e).chain([&b]) {
                 collect_free_vars(e, &BTreeSet::new(), &mut used);
             }
-            for (ir, ..) in &lifted {
+            for LocalFnDecl { ir, .. } in &lifted {
                 if used.contains(ir) {
                     let v = s.local_fn_value(ir);
                     binds.push((ir.clone(), CycleMode::Blackhole, v));
@@ -5185,6 +5270,19 @@ impl Lw<'_> {
             let mut names = BTreeSet::new();
             pattern_binders(pb, &mut names);
             if names.is_empty() {
+                continue;
+            }
+            let dicts = names
+                .iter()
+                .find_map(|n| self.info.binding_dicts.get(n))
+                .cloned()
+                .unwrap_or_default();
+            if !dicts.is_empty() {
+                for n in names {
+                    let sym = self.top_sym(&n);
+                    let body = self.pat_binding_variable(pb, &n)?;
+                    self.push_fn_with_hint(&n, sym, dicts.clone(), body);
+                }
                 continue;
             }
             // The variables share the value that the pattern takes apart.
