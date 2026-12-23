@@ -12,55 +12,91 @@ pub fn classify_handler_body(body: &CoreExpr) -> HandlerKind {
 }
 
 pub(super) fn count_resumes(expr: &CoreExpr) -> usize {
+    count_resumes_in(expr, &mut Vec::new())
+}
+
+fn count_resumes_in(expr: &CoreExpr, joins: &mut Vec<(SymId, usize)>) -> usize {
     match expr {
-        CoreExpr::Resume(e) => 1 + count_resumes(e),
-        CoreExpr::Let { value, body, .. }
-        | CoreExpr::LetThunk { value, body, .. }
-        | CoreExpr::Join {
-            body, cont: value, ..
-        } => count_resumes(value) + count_resumes(body),
+        CoreExpr::Resume(e) => 1 + count_resumes_in(e, joins),
+        CoreExpr::Let { value, body, .. } | CoreExpr::LetThunk { value, body, .. } => {
+            count_resumes_in(value, joins) + count_resumes_in(body, joins)
+        }
+        // A path runs a join body only through a jump to it.
+        CoreExpr::Join {
+            name, body, cont, ..
+        } => {
+            let n = count_resumes_in(body, joins);
+            joins.push((*name, n));
+            let total = count_resumes_in(cont, joins);
+            joins.pop();
+            total
+        }
+        CoreExpr::Jump { name, args } => {
+            let target = joins
+                .iter()
+                .rev()
+                .find(|(j, _)| j == name)
+                .map_or(0, |(_, n)| *n);
+            target
+                + args
+                    .iter()
+                    .map(|e| count_resumes_in(e, joins))
+                    .sum::<usize>()
+        }
         CoreExpr::LetRec { bindings, body } => {
             bindings
                 .iter()
-                .map(|b| count_resumes(&b.value))
+                .map(|b| count_resumes_in(&b.value, joins))
                 .sum::<usize>()
-                + count_resumes(body)
+                + count_resumes_in(body, joins)
         }
-        CoreExpr::Force(e) | CoreExpr::Assume { body: e, .. } => count_resumes(e),
-        CoreExpr::Throw(e) => count_resumes(e),
-        CoreExpr::While { cond, body } => count_resumes(cond) + count_resumes(body),
-        CoreExpr::TryCatch { body, handler, .. } => count_resumes(body) + count_resumes(handler),
+        CoreExpr::Force(e) | CoreExpr::Assume { body: e, .. } => count_resumes_in(e, joins),
+        CoreExpr::Throw(e) => count_resumes_in(e, joins),
+        CoreExpr::While { cond, body } => {
+            count_resumes_in(cond, joins) + count_resumes_in(body, joins)
+        }
+        CoreExpr::TryCatch { body, handler, .. } => {
+            count_resumes_in(body, joins) + count_resumes_in(handler, joins)
+        }
         CoreExpr::Prim { args, .. }
         | CoreExpr::App { args, .. }
         | CoreExpr::BuiltinCall { args, .. }
         | CoreExpr::MakeCon { fields: args, .. }
         | CoreExpr::Closure { captures: args, .. }
         | CoreExpr::HostCall { args, .. }
-        | CoreExpr::Perform { args, .. }
-        | CoreExpr::Jump { args, .. } => args.iter().map(count_resumes).sum(),
+        | CoreExpr::Perform { args, .. } => args.iter().map(|e| count_resumes_in(e, joins)).sum(),
         CoreExpr::CallClosure { closure, args, .. } => {
-            count_resumes(closure) + args.iter().map(count_resumes).sum::<usize>()
+            count_resumes_in(closure, joins)
+                + args
+                    .iter()
+                    .map(|e| count_resumes_in(e, joins))
+                    .sum::<usize>()
         }
         CoreExpr::If {
             cond,
             then_br,
             else_br,
-        } => count_resumes(cond) + count_resumes(then_br).max(count_resumes(else_br)),
+        } => {
+            count_resumes_in(cond, joins)
+                + count_resumes_in(then_br, joins).max(count_resumes_in(else_br, joins))
+        }
         CoreExpr::Case {
             scrutinee,
             alts,
             default,
         } => {
-            count_resumes(scrutinee)
+            count_resumes_in(scrutinee, joins)
                 + alts
                     .iter()
-                    .map(|a| count_resumes(&a.body))
-                    .chain(default.as_ref().map(|d| count_resumes(d)))
+                    .map(|a| &a.body)
+                    .chain(default.as_deref())
+                    .map(|e| count_resumes_in(e, joins))
                     .max()
                     .unwrap_or(0)
         }
         CoreExpr::Handle { body, ret, .. } => {
-            count_resumes(body) + ret.as_ref().map_or(0, |(_, r)| count_resumes(r))
+            count_resumes_in(body, joins)
+                + ret.as_ref().map_or(0, |(_, r)| count_resumes_in(r, joins))
         }
         _ => 0,
     }
