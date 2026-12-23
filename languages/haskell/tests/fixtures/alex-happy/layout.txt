@@ -1,0 +1,50 @@
+@@where-clause-left-of-its-item
+main = print (f 1 + g 2)
+f x = r where {
+    r = a + b
+ where { a = x
+ ; b = 10 } }
+g y = case y of { n
+ | n > 1 -> m
+  where { m = n * 100 } ; _ -> 0 }
+@@implicit-block-inside-braces
+main = do { let { xs = map (\n -> case n of
+              1 -> "one"
+              _ -> "many"
+              ) [1, 2]
+  } ; mapM_ putStrLn xs
+; if length xs > 1 then do
+    putStrLn "a"
+    putStrLn "b"
+  else return () ; putStrLn "end" }
+@@classes-in-braces
+module Main where { import Data.List
+ (sort)
+; class Shape a where { area ::
+  a -> Int ; name :: a
+  -> String ; name _ =
+ "shape" }
+; data Square = Square
+Int
+; instance Shape Square where { area (Square n) =
+n * n }
+; main :: IO ()
+; main = print (area
+ (Square 3)) >> putStrLn (name (Square 1)) >> print (sort
+ [2, 1]) }
+@@lambda-case-in-braces
+{-# LANGUAGE LambdaCase #-}
+main = print (map (\case { 0 ->
+ "zero" ; n
+  | even n ->
+ "even" | otherwise -> "odd" }) [0, 1, 2 :: Int])
+@@layout-without-braces
+main = do
+  let a = 1
+      b = 2
+  print (f a b)
+  where
+  f x y = case x of
+    1 -> y
+      + 1
+    _ -> 0

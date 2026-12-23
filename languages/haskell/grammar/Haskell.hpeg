@@ -71,16 +71,18 @@ AfterSemi(k :: Int, c :: Int) :: ()
 AfterSemi <- !EOI !Terminator &{ _col >= c } Item(k, _col) Rest(k, c)
            / ''
 
+# Between explicit braces only `;` ends an item. The item gets the column before the first
+# one, which every continuation line is to the right of, and so does what is between brackets
+# (ADR 0204).
 BraceEntries(k :: Int) :: ()
-BraceEntries <- BItem(k, _col)
+BraceEntries <- BItem(k)
               / ''
 
-BItem(k :: Int, s :: Int) :: ()
-BItem <- Item(k, s) BRest(k, s)
+BItem(k :: Int) :: ()
+BItem <- Item(k, 0 - 1) BRest(k)
 
-BRest(k :: Int, s :: Int) :: ()
+BRest(k :: Int) :: ()
 BRest <- Semi BraceEntries(k)
-       / !RBrace &{ _col <= s } BItem(k, _col)
        / ''
 
 Cont(i :: Int) :: ()
@@ -134,10 +136,10 @@ ImportItem <- Kw<'pattern'> ConId
 ImportSub <- VarId / ConId / LParen Operator RParen
 
 DataDecl(i :: Int) :: ()
-DataDecl <- Kw<'data'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving* AtEnd(i)
+DataDecl <- Kw<'data'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Sym<'='> ConDef(i) (Sym<'|'> ConDef(i))*)? Deriving* AtEnd(i)
 
 NewtypeDecl(i :: Int) :: ()
-NewtypeDecl <- Kw<'newtype'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
+NewtypeDecl <- Kw<'newtype'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
 
 ConDef(i :: Int) :: ()
 ConDef <- InfixConDef(i)
@@ -153,25 +155,25 @@ ConOp <- ConSym / Backtick ConId Backtick
 
 ConSym <- &':' OperatorTok Sp
 
-FieldDecl <- (VarId / LParen Operator RParen) (Comma (VarId / LParen Operator RParen))* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0)
+FieldDecl <- (VarId / LParen Operator RParen) (Comma (VarId / LParen Operator RParen))* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0 - 1)
 
 TypeDecl(i :: Int) :: ()
 TypeDecl <- Kw<'type'> ConId (Cont(i) TyParam)* Sym<'='> TypeExpr(i) AtEnd(i)
 
 ClassDecl(i :: Int) :: ()
-ClassDecl <- ClassBody(_col, i)
+ClassDecl <- ClassBody(i, i)
 
 ClassBody(col :: Int, i :: Int) :: ()
-ClassBody <- Kw<'class'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+ClassBody <- Kw<'class'> (Context(i) Sym<'=>'>)? ConId (Cont(i) TyParam)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
 InstanceDecl(i :: Int) :: ()
-InstanceDecl <- InstBody(_col, i)
+InstanceDecl <- InstBody(i, i)
 
 InstBody(col :: Int, i :: Int) :: ()
-InstBody <- InstKw InstPragma? (Context Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+InstBody <- InstKw InstPragma? (Context(i) Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
 
 DefaultDecl(i :: Int) :: ()
-DefaultDecl <- Kw<'default'> LParen (TypeExpr(0) (Comma TypeExpr(0))*)? RParen AtEnd(i)
+DefaultDecl <- Kw<'default'> LParen (TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))*)? RParen AtEnd(i)
 
 # The keyword `instance`, up to its pragma, which other rules skip as a comment (ADR 0221).
 InstKw <- 'instance' !IdChar (Ws / !InstPragma Comment)*
@@ -186,7 +188,7 @@ RoleAnnotation <- Kw<'type'> Kw<'role'> ConId Role+ AtEnd(i)
 Role <- Kw<'nominal'> / Kw<'representational'> / Kw<'phantom'> / Underscore
 
 PatternSynDecl(i :: Int) :: ()
-PatternSynDecl <- PatternSynAt(_col, i)
+PatternSynDecl <- PatternSynAt(i, i)
 
 PatternSynAt(col :: Int, i :: Int) :: ()
 PatternSynAt <- Kw<'pattern'> ConId
@@ -211,7 +213,7 @@ TypeSig(i :: Int) :: ()
 TypeSig <- VarName (Comma VarName)* Sym<'::'> TypeExpr(i) AtEnd(i)
 
 FunBind(i :: Int) :: ()
-FunBind <- FunBindAt(_col, i)
+FunBind <- FunBindAt(i, i)
 
 FunBindAt(col :: Int, i :: Int) :: ()
 FunBindAt <- LhsExpr(i) FunRhs(col, i) (&{ _col > col } WhereClause(col))? AtEnd(i)
@@ -243,8 +245,9 @@ LetDecl <- FixDecl(i)
          / FunBind(i)
 
 # Types -----------------------------------------------------------------------
-Context <- LParen TypeExpr(0) (Comma TypeExpr(0))* RParen
-         / TypeApp(0)
+Context(i :: Int) :: ()
+Context <- LParen TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen
+         / TypeApp(i)
 
 TypeExpr(i :: Int) :: ()
 TypeExpr <- Forall? TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(i))*
@@ -252,7 +255,7 @@ TypeExpr <- Forall? TypeApp(i) (Cont(i) (Sym<'=>'> / Sym<'->'>) Cont(i) TypeApp(
 TypeApp(i :: Int) :: ()
 TypeApp <- TypeAtom (Cont(i) TypeAtom)*
 
-TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0) RParen
+TyParam <- VarId / LParen VarId Sym<'::'> TypeExpr(0 - 1) RParen
 
 ArgType <- (StrictMark / LazyMark)? TypeAtom
 
@@ -265,12 +268,12 @@ Forall <- Kw<'forall'> TyParam+ Sym<'.'>
 TypeAtom <- QConId
           / VarId
           / UnboxedType
-          / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeExpr(0) (Comma TypeExpr(0))* RParen )
-          / LBrack ( RBrack / TypeExpr(0) RBrack )
+          / LParen ( RParen / Sym<'->'> RParen / Comma+ RParen / TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RParen )
+          / LBrack ( RBrack / TypeExpr(0 - 1) RBrack )
 
 UnboxedType <- LUnboxed ( RUnboxed
-                        / TypeExpr(0) (Sym<'|'> TypeExpr(0))+ RUnboxed
-                        / TypeExpr(0) (Comma TypeExpr(0))* RUnboxed )
+                        / TypeExpr(0 - 1) (Sym<'|'> TypeExpr(0 - 1))+ RUnboxed
+                        / TypeExpr(0 - 1) (Comma TypeExpr(0 - 1))* RUnboxed )
 
 # Expressions -----------------------------------------------------------------
 Expr(i :: Int, p :: Int) :: ()
@@ -294,7 +297,7 @@ CaseExpr(i :: Int) :: ()
 CaseExpr <- Kw<'case'> Expr(i, 0) Kw<'of'> Block(2)
 
 CaseAlt(i :: Int) :: ()
-CaseAlt <- CaseAltAt(_col, i)
+CaseAlt <- CaseAltAt(i, i)
 
 CaseAltAt(col :: Int, i :: Int) :: ()
 CaseAltAt <- OpExpr(i, 1) CaseRhs(i) (&{ _col > col } WhereClause(col))? AtEnd(i)
@@ -379,8 +382,8 @@ SimpleExpr <- ( &{ p == 1 } BangPat
 
 UnboxedExpr(p :: Int) :: ()
 UnboxedExpr <- LUnboxed ( RUnboxed
-                        / (Sym<'|'>+ Expr(0, p) Sym<'|'>* / Expr(0, p) Sym<'|'>+) RUnboxed
-                        / Expr(0, p) (Comma Expr(0, p))* RUnboxed )
+                        / (Sym<'|'>+ Expr(0 - 1, p) Sym<'|'>* / Expr(0 - 1, p) Sym<'|'>+) RUnboxed
+                        / Expr(0 - 1, p) (Comma Expr(0 - 1, p))* RUnboxed )
 
 BangPat <- '!' !Ws !OpChar Sp SimpleExpr(1)
 
@@ -394,34 +397,34 @@ RecordBraces <- LBrace (FieldBind(p) (Comma FieldBind(p))*)? RBrace
 
 FieldBind(p :: Int) :: ()
 FieldBind <- Sym<'..'>
-           / (QVarId / LParen Operator RParen) (Sym<'='> Expr(0, p))?
+           / (QVarId / LParen Operator RParen) (Sym<'='> Expr(0 - 1, p))?
 
-ViewPat <- Expr(0, 0) Sym<'->'> Expr(0, 1)
+ViewPat <- Expr(0 - 1, 0) Sym<'->'> Expr(0 - 1, 1)
 
 BracketedExpr(p :: Int) :: ()
 BracketedExpr <- RParen
-               / (Sym<'$'> / !Sym<'-'> InfixOp) Expr(0, p) RParen
-               / Expr(0, p) (Sym<'$'> / InfixOp) RParen
-               / &{ p == 1 } ViewPat (Comma (&{ p == 1 } ViewPat / Expr(0, p)))* RParen
-               / Expr(0, p) (Comma (&{ p == 1 } ViewPat / Expr(0, p)))+ RParen
-               / Expr(0, p) RParen
+               / (Sym<'$'> / !Sym<'-'> InfixOp) Expr(0 - 1, p) RParen
+               / Expr(0 - 1, p) (Sym<'$'> / InfixOp) RParen
+               / &{ p == 1 } ViewPat (Comma (&{ p == 1 } ViewPat / Expr(0 - 1, p)))* RParen
+               / Expr(0 - 1, p) (Comma (&{ p == 1 } ViewPat / Expr(0 - 1, p)))+ RParen
+               / Expr(0 - 1, p) RParen
                / TupleSection(p) RParen
 
 TupleSection(p :: Int) :: ()
 TupleSection <- TupleSlot(p) (Comma TupleSlot(p))+
 
 TupleSlot(p :: Int) :: ()
-TupleSlot <- Expr(0, p) / ''
+TupleSlot <- Expr(0 - 1, p) / ''
 
 ListExpr(p :: Int) :: ()
 ListExpr <- RBrack
-          / Expr(0, p) Sym<'|'> ListQual (Comma ListQual)* RBrack
-          / Expr(0, p) (Comma Expr(0, p))? Sym<'..'> (RBrack / Expr(0, p) RBrack)
-          / Expr(0, p) (Comma Expr(0, p))* RBrack
+          / Expr(0 - 1, p) Sym<'|'> ListQual (Comma ListQual)* RBrack
+          / Expr(0 - 1, p) (Comma Expr(0 - 1, p))? Sym<'..'> (RBrack / Expr(0 - 1, p) RBrack)
+          / Expr(0 - 1, p) (Comma Expr(0 - 1, p))* RBrack
 
 ListQual <- Kw<'let'> Block(4) !Kw<'in'>
-          / Expr(0, 1) Sym<'<-'> Expr(0, 0)
-          / Expr(0, 0)
+          / Expr(0 - 1, 1) Sym<'<-'> Expr(0 - 1, 0)
+          / Expr(0 - 1, 0)
 
 # Operators & Identifiers -----------------------------------------------------
 InfixOp <- Operator

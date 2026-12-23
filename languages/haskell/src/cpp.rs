@@ -113,6 +113,14 @@ impl CppEnv {
         }
         false
     }
+
+    fn is_function_macro(&self, name: &str) -> bool {
+        match self.macros.get(name) {
+            Some(MacroDef::Function { .. }) => true,
+            Some(MacroDef::Object(_)) => false,
+            None => name.starts_with("MIN_VERSION_"),
+        }
+    }
 }
 
 fn known_pkg_version(pkg: &str) -> Option<(i64, i64, i64)> {
@@ -223,19 +231,40 @@ fn preprocess_with_env(
         }
 
         if active {
-            if is_header {
-                let expanded = expand_line(&joined, env, false);
-                if !expanded.trim().is_empty() {
-                    out_lines.push(expanded);
+            // A call may go on over the following lines (ADR 0204).
+            let mut text = joined;
+            let mut next = i + 1 + extra_lines;
+            let (expanded, next_depth) = loop {
+                let name = match expand_source(&text, env, comment_depth) {
+                    Ok(expansion) => break expansion,
+                    Err(ExpandError::Unterminated(name)) if next < line_limit => name,
+                    Err(e) => return Err(e.message()),
+                };
+                let (line, extra) = join_continuations(&raw_lines[..line_limit], next);
+                next += 1 + extra;
+                if let Some(dir) = parse_directive(&line) {
+                    let active = stack.last().is_none_or(|f| f.cur_active);
+                    let mut included = Vec::new();
+                    handle_directive(dir, active, &mut stack, env, source_path, &mut included)?;
+                    if !included.is_empty() {
+                        return Err(format!(
+                            "CPP error: #include inside the call of the macro '{name}'"
+                        ));
+                    }
+                } else if stack.last().is_none_or(|f| f.cur_active) {
+                    text.push('\n');
+                    text.push_str(&line);
                 }
-            } else {
-                let (expanded, next_depth) = expand_line_with_comments(&joined, env, comment_depth);
-                comment_depth = next_depth;
+            };
+            comment_depth = next_depth;
+            if !is_header {
                 out_lines.push(expanded);
-                for _ in 0..extra_lines {
-                    out_lines.push(String::new());
-                }
+                out_lines.extend((i + 1..next).map(|_| String::new()));
+            } else if !expanded.trim().is_empty() {
+                out_lines.push(expanded);
             }
+            i = next;
+            continue;
         } else if !is_header {
             out_lines.push(String::new());
             for _ in 0..extra_lines {
@@ -497,184 +526,210 @@ fn is_ident_cont(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-fn expand_line_with_comments(line: &str, env: &CppEnv, mut depth: usize) -> (String, usize) {
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    let bytes = line.as_bytes();
-    while i < bytes.len() {
-        if depth > 0 {
-            if bytes[i..].starts_with(b"{-") {
-                depth += 1;
-                out.push_str("{-");
-                i += 2;
-            } else if bytes[i..].starts_with(b"-}") {
-                depth -= 1;
-                out.push_str("-}");
-                i += 2;
-            } else {
-                let ch = line[i..].chars().next().unwrap();
-                out.push(ch);
-                i += ch.len_utf8();
+/// Why a text could not be expanded.
+enum ExpandError {
+    /// The text ends inside the arguments of this macro.
+    Unterminated(String),
+    Invalid(String),
+}
+
+impl ExpandError {
+    fn message(self) -> String {
+        match self {
+            ExpandError::Unterminated(name) => {
+                format!("CPP error: the call of the macro '{name}' has no closing ')'")
             }
-            continue;
+            ExpandError::Invalid(message) => message,
         }
+    }
+}
+
+/// Where a text comes from. It decides whether a call may have blanks before its `(`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Site {
+    /// The program, or an argument in it. `ID (1, 2)` is not a call (ADR 0204).
+    Source,
+    /// The definition of a macro.
+    Body,
+    /// The condition of `#if` or `#elif`.
+    If,
+}
+
+/// Follows a macro name in an argument that is not a call there, so that it does not become
+/// one in the definition that the argument goes into.
+const NO_CALL: char = '\u{1}';
+
+/// Expands the macros of `text`, which starts at the block comment depth `depth`. Returns the
+/// expansion and the depth at its end.
+fn expand_source(
+    text: &str,
+    env: &CppEnv,
+    mut depth: usize,
+) -> Result<(String, usize), ExpandError> {
+    let mut out = String::with_capacity(text.len());
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
         if bytes[i..].starts_with(b"{-") {
             depth += 1;
             out.push_str("{-");
             i += 2;
-            continue;
-        }
-        if bytes[i..].starts_with(b"--") {
-            let mut k = i + 2;
-            while k < bytes.len() && bytes[k] == b'-' {
-                k += 1;
+        } else if depth > 0 {
+            if bytes[i..].starts_with(b"-}") {
+                depth -= 1;
+                out.push_str("-}");
+                i += 2;
+            } else {
+                i = push_char(text, i, &mut out);
             }
-            if k == bytes.len() || !is_op_char(bytes[k]) {
-                out.push_str(&line[i..]);
-                break;
-            }
+        } else if starts_line_comment(&bytes[i..]) {
+            let end = text[i..].find('\n').map_or(text.len(), |n| i + n);
+            out.push_str(&text[i..end]);
+            i = end;
+        } else {
+            i = expand_token(text, i, env, Site::Source, &mut BTreeSet::new(), &mut out)?;
         }
-        if bytes[i] == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += line[i..].chars().next().unwrap().len_utf8();
-                }
-            }
-            out.push_str(&line[start..i]);
-            continue;
-        }
-        let expanded_chunk = expand_until_special(&line[i..], env, false);
-        out.push_str(&expanded_chunk.0);
-        i += expanded_chunk.1;
     }
-    (out, depth)
+    out.retain(|c| c != NO_CALL);
+    Ok((out, depth))
+}
+
+fn starts_line_comment(bytes: &[u8]) -> bool {
+    let dashes = bytes.iter().take_while(|&&b| b == b'-').count();
+    dashes >= 2 && bytes.get(dashes).is_none_or(|&b| !is_op_char(b))
 }
 
 fn is_op_char(b: u8) -> bool {
     b"!#$%&*+./<=>?@\\^|-~:".contains(&b)
 }
 
-fn expand_until_special(s: &str, env: &CppEnv, in_if: bool) -> (String, usize) {
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if !in_if && (bytes[i..].starts_with(b"{-") || bytes[i] == b'"') {
-            break;
-        }
-        if !in_if && bytes[i..].starts_with(b"--") {
-            let mut k = i + 2;
-            while k < bytes.len() && bytes[k] == b'-' {
-                k += 1;
-            }
-            if k == bytes.len() || !is_op_char(bytes[k]) {
-                break;
-            }
-        }
-        i += s[i..].chars().next().unwrap().len_utf8();
-    }
-    let prefix = &s[..i];
-    (expand_line(prefix, env, in_if), i)
+fn push_char(s: &str, i: usize, out: &mut String) -> usize {
+    let ch = s[i..].chars().next().unwrap();
+    out.push(ch);
+    i + ch.len_utf8()
 }
 
-fn expand_line(s: &str, env: &CppEnv, in_if: bool) -> String {
-    let mut expanding = BTreeSet::new();
-    expand_tokens(s, env, in_if, &mut expanding)
-}
-
-fn expand_tokens(s: &str, env: &CppEnv, in_if: bool, expanding: &mut BTreeSet<String>) -> String {
-    let bytes = s.as_bytes();
+fn expand_tokens(
+    s: &str,
+    env: &CppEnv,
+    site: Site,
+    expanding: &mut BTreeSet<String>,
+) -> Result<String, ExpandError> {
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'"' {
-            let start = i;
-            i += 1;
-            while i < bytes.len() {
-                if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                    i += 2;
-                } else if bytes[i] == b'"' {
-                    i += 1;
-                    break;
-                } else {
-                    i += s[i..].chars().next().unwrap().len_utf8();
-                }
-            }
-            out.push_str(&s[start..i]);
-            continue;
-        }
-        if is_ident_start(bytes[i]) {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && is_ident_cont(bytes[i]) {
-                i += 1;
-            }
-            // Haskell primed identifier like x' is not a C macro or char literal.
-            if i < bytes.len() && bytes[i] == b'\'' {
-                while i < bytes.len() && (is_ident_cont(bytes[i]) || bytes[i] == b'\'') {
-                    i += 1;
-                }
-                out.push_str(&s[start..i]);
-                continue;
-            }
-            let ident = &s[start..i];
-            if in_if && ident == "defined" {
-                out.push_str("defined");
-                let rest = &s[i..];
-                let ws_len = rest.len() - rest.trim_start().len();
-                out.push_str(&rest[..ws_len]);
-                i += ws_len;
-                if i < bytes.len() && bytes[i] == b'(' {
-                    if let Some(close) = s[i + 1..].find(')') {
-                        out.push_str(&s[i..=i + 1 + close]);
-                        i += 1 + close + 1;
-                    }
-                } else if i < bytes.len() && is_ident_start(bytes[i]) {
-                    let ns = i;
-                    while i < bytes.len() && is_ident_cont(bytes[i]) {
-                        i += 1;
-                    }
-                    out.push_str(&s[ns..i]);
-                }
-                continue;
-            }
-            if !expanding.contains(ident) {
-                if let Some((args, next_i)) = parse_macro_call(s, i)
-                    && let Some(rep) = eval_fn_macro(ident, &args, env, expanding)
-                {
-                    out.push_str(&rep);
-                    i = next_i;
-                    continue;
-                }
-                if let Some(MacroDef::Object(body)) = env.macros.get(ident) {
-                    expanding.insert(ident.to_owned());
-                    let rep = expand_tokens(body, env, in_if, expanding);
-                    expanding.remove(ident);
-                    out.push_str(&rep);
-                    continue;
-                }
-            }
-            out.push_str(ident);
-            continue;
-        }
-        if bytes[i] == b'\''
-            && let Some(end) = scan_char_lit(&s[i..])
-        {
-            out.push_str(&s[i..i + end]);
-            i += end;
-            continue;
-        }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+    while i < s.len() {
+        i = expand_token(s, i, env, site, expanding, &mut out)?;
     }
-    out
+    Ok(out)
+}
+
+/// Appends the expansion of the token at `i`, and returns where the next token starts.
+fn expand_token(
+    s: &str,
+    i: usize,
+    env: &CppEnv,
+    site: Site,
+    expanding: &mut BTreeSet<String>,
+    out: &mut String,
+) -> Result<usize, ExpandError> {
+    let end = scan_token(s, i);
+    let token = &s[i..end];
+    // Haskell primed identifier like x' is not a C macro or char literal.
+    if !is_ident_start(token.as_bytes()[0]) || token.contains('\'') {
+        out.push_str(token);
+        return Ok(end);
+    }
+    if site == Site::If && token == "defined" {
+        let next = scan_defined_operand(s, end);
+        out.push_str(&s[i..next]);
+        return Ok(next);
+    }
+    if expanding.contains(token) {
+        out.push_str(token);
+        return Ok(end);
+    }
+    let mut name = token.to_owned();
+    let mut end = end;
+    if let Some(MacroDef::Object(body)) = env.macros.get(token) {
+        let body_site = if site == Site::If { site } else { Site::Body };
+        expanding.insert(token.to_owned());
+        let expansion = expand_tokens(body, env, body_site, expanding);
+        expanding.remove(token);
+        let expansion = expansion?;
+        name = trailing_function_macro(&expansion, env, expanding).to_owned();
+        out.push_str(&expansion[..expansion.len() - name.len()]);
+    }
+    // The expansion may end in the name of a macro whose arguments follow the call.
+    while env.is_function_macro(&name) {
+        let Some((args, next)) = parse_macro_call(s, end, site, &name)? else {
+            if site == Site::Source && s[end..].trim_start().starts_with('(') {
+                name.push(NO_CALL);
+            }
+            break;
+        };
+        let expansion = eval_fn_macro(&name, &args, env, site, expanding)?;
+        name = trailing_function_macro(&expansion, env, expanding).to_owned();
+        out.push_str(&expansion[..expansion.len() - name.len()]);
+        end = next;
+    }
+    out.push_str(&name);
+    Ok(end)
+}
+
+/// The name of a function-like macro at the end of `s`, or an empty string.
+fn trailing_function_macro<'a>(s: &'a str, env: &CppEnv, expanding: &BTreeSet<String>) -> &'a str {
+    let len = s.bytes().rev().take_while(|&b| is_ident_cont(b)).count();
+    let name = &s[s.len() - len..];
+    if env.is_function_macro(name) && !expanding.contains(name) {
+        name
+    } else {
+        ""
+    }
+}
+
+/// The end of the string literal, the character literal, the name or the character at `i`.
+fn scan_token(s: &str, i: usize) -> usize {
+    let bytes = s.as_bytes();
+    if bytes[i] == b'"' {
+        return scan_string(s, i);
+    }
+    if is_ident_start(bytes[i]) {
+        let is_part = |b: &&u8| is_ident_cont(**b) || **b == b'\'';
+        return i + bytes[i..].iter().take_while(is_part).count();
+    }
+    if bytes[i] == b'\''
+        && let Some(len) = scan_char_lit(&s[i..])
+    {
+        return i + len;
+    }
+    i + s[i..].chars().next().unwrap().len_utf8()
+}
+
+fn scan_string(s: &str, start: usize) -> usize {
+    let mut chars = s[start + 1..].char_indices();
+    while let Some((at, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '"' => return start + 1 + at + 1,
+            // An unterminated literal. The parser reports it.
+            '\n' => return start + 1 + at,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
+/// The end of the operand of `defined`, which starts at `i`.
+fn scan_defined_operand(s: &str, i: usize) -> usize {
+    let start = i + (s[i..].len() - s[i..].trim_start().len());
+    let rest = &s[start..];
+    if rest.starts_with('(') {
+        rest.find(')').map_or(start, |close| start + close + 1)
+    } else {
+        start + rest.bytes().take_while(|&b| is_ident_cont(b)).count()
+    }
 }
 
 fn scan_char_lit(s: &str) -> Option<usize> {
@@ -683,7 +738,8 @@ fn scan_char_lit(s: &str) -> Option<usize> {
         return None;
     }
     if bytes[1] == b'\\' {
-        let mut idx = 2;
+        // The character after the backslash may be a quote.
+        let mut idx = 2 + s[2..].chars().next()?.len_utf8();
         while idx < bytes.len() && bytes[idx] != b'\'' {
             if bytes[idx] == b'\n' {
                 return None;
@@ -698,104 +754,116 @@ fn scan_char_lit(s: &str) -> Option<usize> {
     }
 }
 
-fn parse_macro_call(s: &str, after_ident: usize) -> Option<(Vec<String>, usize)> {
-    let bytes = s.as_bytes();
-    let mut i = after_ident;
-    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
+/// Reads the arguments of the macro `name`, whose name ends at `after_name` (ADR 0204). Only
+/// parentheses nest, and a comma in a comment separates arguments too.
+fn parse_macro_call(
+    s: &str,
+    after_name: usize,
+    site: Site,
+    name: &str,
+) -> Result<Option<(Vec<String>, usize)>, ExpandError> {
+    let rest = &s[after_name..];
+    let blanks = match site {
+        Site::Source => 0,
+        Site::Body | Site::If => rest.len() - rest.trim_start().len(),
+    };
+    if !rest[blanks..].starts_with('(') {
+        return Ok(None);
     }
-    if i >= bytes.len() || bytes[i] != b'(' {
-        return None;
-    }
-    i += 1;
+    let argument = |from: usize, to: usize| s[from..to].replace('\n', " ");
+    let mut i = after_name + blanks + 1;
+    let mut start = i;
     let mut depth = 1usize;
     let mut args = Vec::new();
-    let mut cur_start = i;
-    let mut in_str = false;
-    while i < bytes.len() {
-        if in_str {
-            if bytes[i] == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
-            }
-            if bytes[i] == b'"' {
-                in_str = false;
-            }
-            i += 1;
-            continue;
-        }
-        match bytes[i] {
-            b'"' => in_str = true,
+    while i < s.len() {
+        match s.as_bytes()[i] {
             b'(' => depth += 1,
             b')' => {
                 depth -= 1;
                 if depth == 0 {
-                    let arg = s[cur_start..i].trim().to_owned();
-                    if !(args.is_empty() && arg.is_empty()) {
-                        args.push(arg);
-                    }
-                    return Some((args, i + 1));
+                    args.push(argument(start, i));
+                    return Ok(Some((args, i + 1)));
                 }
             }
             b',' if depth == 1 => {
-                args.push(s[cur_start..i].trim().to_owned());
-                cur_start = i + 1;
+                args.push(argument(start, i));
+                start = i + 1;
             }
             _ => {}
         }
-        i += 1;
+        i = scan_token(s, i);
     }
-    None
+    Err(ExpandError::Unterminated(name.to_owned()))
 }
 
 fn eval_fn_macro(
-    ident: &str,
+    name: &str,
     args: &[String],
     env: &CppEnv,
+    site: Site,
     expanding: &mut BTreeSet<String>,
-) -> Option<String> {
-    if ident == "MIN_VERSION_GLASGOW_HASKELL" && args.len() >= 3 {
-        let vals: Vec<i64> = args
-            .iter()
-            .take(4)
-            .map(|a| eval_if_int(a, env).unwrap_or(0))
-            .collect();
-        let req = (
-            *vals.first().unwrap_or(&0),
-            *vals.get(1).unwrap_or(&0),
-            *vals.get(2).unwrap_or(&0),
-            *vals.get(3).unwrap_or(&0),
-        );
-        let cur = (9, 10, 3, 0);
-        return Some(if cur >= req { "1" } else { "0" }.to_owned());
-    }
-    if let Some(pkg) = ident.strip_prefix("MIN_VERSION_") {
-        let Some(cur) = known_pkg_version(pkg) else {
-            return Some("0".to_owned());
-        };
-        if args.len() == 3 {
-            let a = eval_if_int(&args[0], env).unwrap_or(0);
-            let b = eval_if_int(&args[1], env).unwrap_or(0);
-            let c = eval_if_int(&args[2], env).unwrap_or(0);
-            return Some(if cur >= (a, b, c) { "1" } else { "0" }.to_owned());
-        }
-        return Some("0".to_owned());
-    }
-    let Some(MacroDef::Function { params, body }) = env.macros.get(ident).cloned() else {
-        return None;
+) -> Result<String, ExpandError> {
+    let Some(MacroDef::Function { params, body }) = env.macros.get(name) else {
+        return Ok(eval_min_version(name, args, env).to_owned());
     };
-    let mut sub = env.clone();
-    for (p, a) in params.iter().zip(args) {
-        let ea = expand_tokens(a, env, false, expanding);
-        sub.macros.insert(p.clone(), MacroDef::Object(ea));
+    let variadic = params.last().is_some_and(|p| p == "...");
+    let given = if params.is_empty() && args == [""] {
+        0
+    } else {
+        args.len()
+    };
+    let fixed = params.len() - usize::from(variadic);
+    if given < fixed || (given > fixed && !variadic) {
+        return Err(ExpandError::Invalid(format!(
+            "CPP error: the macro '{name}' takes {fixed} arguments, but the call has {given}"
+        )));
     }
-    expanding.insert(ident.to_owned());
-    let mut res = expand_tokens(&body, &sub, false, expanding);
-    expanding.remove(ident);
-    if res.contains("##") {
-        res = res.replace("##", "");
+    let (arg_site, body_site) = match site {
+        Site::If => (Site::If, Site::If),
+        Site::Source | Site::Body => (Site::Source, Site::Body),
+    };
+    let mut values = BTreeMap::new();
+    for (param, arg) in params[..fixed].iter().zip(args) {
+        let value = expand_tokens(arg.trim(), env, arg_site, expanding)?;
+        values.insert(param.as_str(), value);
     }
-    Some(res)
+    if variadic {
+        let rest = args[fixed.min(args.len())..].join(",");
+        let value = expand_tokens(rest.trim(), env, arg_site, expanding)?;
+        values.insert("__VA_ARGS__", value);
+    }
+    let mut text = String::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        let end = scan_token(body, i);
+        let token = &body[i..end];
+        text.push_str(values.get(token).map_or(token, String::as_str));
+        i = end;
+    }
+    expanding.insert(name.to_owned());
+    let expansion = expand_tokens(&text, env, body_site, expanding);
+    expanding.remove(name);
+    expansion
+}
+
+/// The value of a `MIN_VERSION_` macro, which the preprocessor knows without a definition.
+fn eval_min_version(name: &str, args: &[String], env: &CppEnv) -> &'static str {
+    let vals: Vec<i64> = args
+        .iter()
+        .map(|a| eval_if_int(a, env).unwrap_or(0))
+        .collect();
+    let holds = if name == "MIN_VERSION_GLASGOW_HASKELL" {
+        let mut required = vals;
+        required.resize(4, 0);
+        [9, 10, 3, 0].as_slice() >= required.as_slice()
+    } else {
+        let pkg = name.trim_start_matches("MIN_VERSION_");
+        match (known_pkg_version(pkg), vals.as_slice()) {
+            (Some(current), &[a, b, c]) => current >= (a, b, c),
+            _ => false,
+        }
+    };
+    if holds { "1" } else { "0" }
 }
 
 fn eval_if(expr: &str, env: &CppEnv) -> Result<bool, String> {
@@ -803,7 +871,8 @@ fn eval_if(expr: &str, env: &CppEnv) -> Result<bool, String> {
 }
 
 fn eval_if_int(expr: &str, env: &CppEnv) -> Result<i64, String> {
-    let expanded = expand_line(expr, env, true);
+    let expanded =
+        expand_tokens(expr, env, Site::If, &mut BTreeSet::new()).map_err(ExpandError::message)?;
     let toks = lex_if_tokens(&expanded)?;
     let mut p = IfParser {
         toks: &toks,
