@@ -228,6 +228,32 @@ jobs:
       - name: Compare values and heap use with and without optimisation
         run: cargo +stable test --locked --test local_constructor_fields_adr0174 adr0174_i1_optimized
 
+  # Executables switch to reclaiming values after 16 KiB here instead of 16 MiB, so that the
+  # existing tests also cover the code after the switch (ADR 0239 A4).
+  small-first-arena:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RUSTFLAGS: --cfg mimoid_small_first_arena
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build mimoid-link
+        run: cargo +stable build --manifest-path linker/Cargo.toml --locked
+      - name: Run tests
+        run: cargo +stable test --workspace --locked --all-targets -- --skip adr0174_i1_optimized
+
   formal:
     needs: changes
     if: needs.changes.outputs.formal == 'true'

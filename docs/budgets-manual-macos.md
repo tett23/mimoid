@@ -11,3 +11,7 @@
 | aarch64 macOS の 4000 バイトの割り当てと解放 | `__mimoid_alloc` と `__mimoid_drop` の 1 組の命令数（本、5 回の中央値） | <= | 850 | `bin/alloc-insns 4000` | [ADR 0222 A3](adr/0222-allocate-large-blocks-from-spans.md) |
 | aarch64 macOS の 16000 バイトの割り当てと解放 | `__mimoid_alloc` と `__mimoid_drop` の 1 組の命令数（本、5 回の中央値） | <= | 2500 | `bin/alloc-insns 16000` | [ADR 0222 A3](adr/0222-allocate-large-blocks-from-spans.md) |
 | aarch64 macOS の 64000 バイトの割り当てと解放 | `__mimoid_alloc` と `__mimoid_drop` の 1 組の命令数（本、5 回の中央値） | <= | 9000 | `bin/alloc-insns 64000` | [ADR 0222 A3](adr/0222-allocate-large-blocks-from-spans.md) |
+| aarch64 macOS の短い実行形式の命令数 | 解放を入れる前に対する割合の最大（%、5 回の中央値） | <= | 103 | `bin/exe-heap-cost short` | [ADR 0239 A2](adr/0239-reclaim-values-in-native-executables.md) |
+| aarch64 macOS の長い実行形式の命令数 | 解放を入れる前に対する割合の最大（%、5 回の中央値） | <= | 180 | `bin/exe-heap-cost long` | [ADR 0239 A3](adr/0239-reclaim-values-in-native-executables.md) |
+| aarch64 macOS の長い実行形式のメモリー | 最大の常駐量（MB、5 回の中央値） | <= | 30 | `bin/exe-heap-cost memory` | [ADR 0239 A3](adr/0239-reclaim-values-in-native-executables.md) |
+| aarch64 macOS のサンクとセルを使う実行形式の命令数 | 解放を入れる前に対する割合の最大（%、5 回の中央値） | <= | 140 | `bin/exe-heap-cost cells` | [ADR 0239 A5](adr/0239-reclaim-values-in-native-executables.md) |
