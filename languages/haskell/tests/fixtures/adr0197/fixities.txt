@@ -1,0 +1,274 @@
+Prelude
+Prelude $ infixr 0
+Prelude $! infixr 0
+Prelude && infixr 3
+Prelude * infixl 7
+Prelude ** infixr 8
+Prelude *> infixl 4
+Prelude + infixl 6
+Prelude ++ infixr 5
+Prelude - infixl 6
+Prelude . infixr 9
+Prelude / infixl 7
+Prelude /= infix 4
+Prelude < infix 4
+Prelude <$ infixl 4
+Prelude <$> infixl 4
+Prelude <* infixl 4
+Prelude <*> infixl 4
+Prelude <= infix 4
+Prelude <> infixr 6
+Prelude =<< infixr 1
+Prelude == infix 4
+Prelude > infix 4
+Prelude >= infix 4
+Prelude >> infixl 1
+Prelude >>= infixl 1
+Prelude ^ infixr 8
+Prelude ^^ infixr 8
+Prelude div infixl 7
+Prelude elem infix 4
+Prelude mod infixl 7
+Prelude notElem infix 4
+Prelude quot infixl 7
+Prelude rem infixl 7
+Prelude seq infixr 0
+Prelude || infixr 2
+Prelude ~ infix 4
+Control.Applicative
+Control.Applicative *> infixl 4
+Control.Applicative <$ infixl 4
+Control.Applicative <$> infixl 4
+Control.Applicative <* infixl 4
+Control.Applicative <**> infixl 4
+Control.Applicative <*> infixl 4
+Control.Applicative <|> infixl 3
+Control.Arrow
+Control.Arrow &&& infixr 3
+Control.Arrow *** infixr 3
+Control.Arrow +++ infixr 2
+Control.Arrow <+> infixr 5
+Control.Arrow <<< infixr 1
+Control.Arrow <<^ infixr 1
+Control.Arrow >>> infixr 1
+Control.Arrow >>^ infixr 1
+Control.Arrow ^<< infixr 1
+Control.Arrow ^>> infixr 1
+Control.Arrow ||| infixr 2
+Control.Exception
+Control.Monad
+Control.Monad <$ infixl 4
+Control.Monad <$!> infixl 4
+Control.Monad <=< infixr 1
+Control.Monad =<< infixr 1
+Control.Monad >=> infixr 1
+Control.Monad >> infixl 1
+Control.Monad >>= infixl 1
+Control.Monad.Fail
+Control.Monad.IO.Class
+Control.Monad.ST
+Control.Monad.ST.Unsafe
+Control.Monad.State.Strict
+Data.Array
+Data.Array.Byte
+Data.Array.Unboxed
+Data.Bifunctor
+Data.Bits
+Data.Bits !<<. infixl 8
+Data.Bits !>>. infixl 8
+Data.Bits .&. infixl 7
+Data.Bits .<<. infixl 8
+Data.Bits .>>. infixl 8
+Data.Bits .^. infixl 6
+Data.Bits .|. infixl 5
+Data.Bits rotate infixl 8
+Data.Bits rotateL infixl 8
+Data.Bits rotateR infixl 8
+Data.Bits shift infixl 8
+Data.Bits shiftL infixl 8
+Data.Bits shiftR infixl 8
+Data.Bits xor infixl 6
+Data.ByteString
+Data.ByteString cons infixr 5
+Data.ByteString snoc infixl 5
+Data.ByteString.Builder
+Data.ByteString.Builder.Internal
+Data.ByteString.Char8
+Data.ByteString.Char8 cons infixr 5
+Data.ByteString.Char8 snoc infixl 5
+Data.ByteString.Internal
+Data.ByteString.Lazy
+Data.ByteString.Lazy cons infixr 5
+Data.ByteString.Lazy cons' infixr 5
+Data.ByteString.Lazy snoc infixl 5
+Data.ByteString.Unsafe
+Data.Char
+Data.Coerce
+Data.Either
+Data.Foldable
+Data.Foldable elem infix 4
+Data.Foldable notElem infix 4
+Data.Function
+Data.Function $ infixr 0
+Data.Function & infixl 1
+Data.Function . infixr 9
+Data.Function on infixl 0
+Data.Functor
+Data.Functor $> infixl 4
+Data.Functor <$ infixl 4
+Data.Functor <$> infixl 4
+Data.Functor <&> infixl 1
+Data.Functor.Identity
+Data.Graph
+Data.IORef
+Data.Int
+Data.IntMap.Strict
+Data.IntSet
+Data.Ix
+Data.Kind
+Data.List
+Data.List ++ infixr 5
+Data.List \\ infix 5
+Data.List elem infix 4
+Data.List notElem infix 4
+Data.Map
+Data.Map.Internal
+Data.Map.Strict
+Data.Maybe
+Data.Monoid
+Data.Monoid <> infixr 6
+Data.Ord
+Data.Ord < infix 4
+Data.Ord <= infix 4
+Data.Ord > infix 4
+Data.Ord >= infix 4
+Data.Proxy
+Data.STRef
+Data.Semigroup
+Data.Semigroup <> infixr 6
+Data.Sequence
+Data.Sequence :< infixr 5
+Data.Sequence :<| infixr 5
+Data.Sequence :> infixl 5
+Data.Sequence :|> infixl 5
+Data.Sequence <| infixr 5
+Data.Sequence >< infixr 5
+Data.Sequence |> infixl 5
+Data.Set
+Data.Set.Internal
+Data.String
+Data.Text
+Data.Text :< infixr 5
+Data.Text :> infixl 5
+Data.Text cons infixr 5
+Data.Text.Array
+Data.Text.Encoding
+Data.Text.Encoding.Error
+Data.Text.Foreign
+Data.Text.IO
+Data.Text.Internal
+Data.Text.Internal mul infixl 7
+Data.Text.Internal mul32 infixl 7
+Data.Text.Internal mul64 infixl 7
+Data.Text.Lazy
+Data.Text.Lazy :< infixr 5
+Data.Text.Lazy :> infixl 5
+Data.Text.Lazy cons infixr 5
+Data.Text.Lazy.Builder
+Data.Text.Unsafe
+Data.Traversable
+Data.Tuple
+Data.Void
+Data.Word
+Foreign.Marshal.Alloc
+Foreign.Marshal.Utils
+Foreign
+Foreign !<<. infixl 8
+Foreign !>>. infixl 8
+Foreign .&. infixl 7
+Foreign .<<. infixl 8
+Foreign .>>. infixl 8
+Foreign .^. infixl 6
+Foreign .|. infixl 5
+Foreign rotate infixl 8
+Foreign rotateL infixl 8
+Foreign rotateR infixl 8
+Foreign shift infixl 8
+Foreign shiftL infixl 8
+Foreign shiftR infixl 8
+Foreign xor infixl 6
+Foreign.C.ConstPtr
+Foreign.C.Error
+Foreign.C.String
+Foreign.C.Types
+Foreign.ForeignPtr
+Foreign.Marshal.Array
+Foreign.StablePtr
+Foreign.Ptr
+Foreign.Storable
+GHC.Exts
+GHC.Exts *# infixl 7
+GHC.Exts *## infixl 7
+GHC.Exts +# infixl 6
+GHC.Exts +## infixl 6
+GHC.Exts -# infixl 6
+GHC.Exts -## infixl 6
+GHC.Exts /## infixl 7
+GHC.Exts /=# infix 4
+GHC.Exts /=## infix 4
+GHC.Exts <# infix 4
+GHC.Exts <## infix 4
+GHC.Exts <=# infix 4
+GHC.Exts <=## infix 4
+GHC.Exts ==# infix 4
+GHC.Exts ==## infix 4
+GHC.Exts ># infix 4
+GHC.Exts >## infix 4
+GHC.Exts >=# infix 4
+GHC.Exts >=## infix 4
+GHC.Exts seq infixr 0
+GHC.Exts ~ infix 4
+GHC.Exts ~~ infix 4
+GHC.Int
+GHC.Word
+GHC.ForeignPtr
+GHC.Foreign
+GHC.IO
+GHC.Num.Integer
+GHC.IO.Encoding
+GHC.Prim
+GHC.Prim *# infixl 7
+GHC.Prim *## infixl 7
+GHC.Prim +# infixl 6
+GHC.Prim +## infixl 6
+GHC.Prim -# infixl 6
+GHC.Prim -## infixl 6
+GHC.Prim /## infixl 7
+GHC.Prim /=# infix 4
+GHC.Prim /=## infix 4
+GHC.Prim <# infix 4
+GHC.Prim <## infix 4
+GHC.Prim <=# infix 4
+GHC.Prim <=## infix 4
+GHC.Prim ==# infix 4
+GHC.Prim ==## infix 4
+GHC.Prim ># infix 4
+GHC.Prim >## infix 4
+GHC.Prim >=# infix 4
+GHC.Prim >=## infix 4
+GHC.Prim seq infixr 0
+GHC.ST
+GHC.Stack
+Numeric
+Numeric ** infixr 8
+Numeric.Natural
+System.Directory
+System.FilePath
+System.FilePath -<.> infixr 7
+System.FilePath <.> infixr 7
+System.FilePath </> infixr 5
+System.IO
+System.IO.Error
+System.IO.Unsafe
+Text.Read
+Unsafe.Coerce

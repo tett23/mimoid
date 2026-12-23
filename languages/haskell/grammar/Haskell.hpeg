@@ -211,7 +211,8 @@ WhereClause(col :: Int) :: ()
 WhereClause <- Kw<'where'> BlockAfter(col, 0)
 
 LetDecl(i :: Int) :: ()
-LetDecl <- TypeSig(i)
+LetDecl <- FixDecl(i)
+         / TypeSig(i)
          / FunBind(i)
 
 # Types -----------------------------------------------------------------------

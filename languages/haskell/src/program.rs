@@ -12,7 +12,7 @@ use crate::ffi::HaskellFfi;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{Assoc, Pred, Scheme, Ty, standard_fixities};
+use crate::types::{Pred, Scheme, Ty};
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
@@ -992,14 +992,8 @@ fn analyze_loaded(
         external_modules,
     } = lp;
     let order = topo_order(&loaded, &ext, &external_modules)?;
-    let mut prog = Program {
-        fixities: standard_fixities(),
-        ..Program::default()
-    };
+    let mut prog = Program::default();
     inject_external_symbols(&mut prog.ifaces, &options.external_symbols, false);
-    for l in &loaded {
-        collect_fixities(&l.root, &mut prog.fixities);
-    }
     let mut mods = Vec::new();
     for i in order {
         let l = &loaded[i];
@@ -1109,33 +1103,6 @@ fn topo_order(
         )?;
     }
     Ok(out)
-}
-
-fn collect_fixities(root: &CstNode, fix: &mut crate::types::Fixities) {
-    for td in crate::infer::top_decls(root) {
-        let Some(fd) = td.child_rule("FixDecl") else {
-            continue;
-        };
-        let assoc = if fd.has_token("infixl") {
-            Assoc::Left
-        } else if fd.has_token("infixr") {
-            Assoc::Right
-        } else {
-            Assoc::Non
-        };
-        let prec: u8 = fd
-            .child_rule("IntLit")
-            .and_then(|i| i.collect_text().trim().parse().ok())
-            .unwrap_or(9);
-        let ops = fd
-            .child_rules("Operator")
-            .into_iter()
-            .chain(fd.child_rules("VarId"))
-            .map(|o| o.collect_text().trim().to_owned());
-        for o in ops {
-            fix.insert(o, (prec, assoc));
-        }
-    }
 }
 
 /// Type-checks the user sources together with the base library modules they import,

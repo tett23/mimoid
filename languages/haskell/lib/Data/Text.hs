@@ -65,6 +65,8 @@ import Data.String (IsString (..))
 import Data.Text.Array (Array, byteAt)
 import Data.Text.Internal
 
+infixr 5 `cons`
+
 null :: Text -> Bool
 null (Text _ _ len) = len <= 0
 

@@ -288,7 +288,7 @@ pub enum Dict {
     },
 }
 
-/// Fixity of an operator: precedence and associativity.
+/// The associativity of an operator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Assoc {
     Left,
@@ -296,67 +296,23 @@ pub enum Assoc {
     Non,
 }
 
-pub type Fixities = BTreeMap<String, (u8, Assoc)>;
+/// The precedence and the associativity of an operator.
+pub type Fixity = (u8, Assoc);
 
-/// The Haskell 2010 Prelude fixities and those of the base library operators.
-pub fn standard_fixities() -> Fixities {
-    let table: &[(&str, u8, Assoc)] = &[
-        ("!!", 9, Assoc::Left),
-        (".", 9, Assoc::Right),
-        ("!", 9, Assoc::Left),
-        ("^", 8, Assoc::Right),
-        ("*", 7, Assoc::Left),
-        ("*#", 7, Assoc::Left),
-        ("/", 7, Assoc::Left),
-        ("div", 7, Assoc::Left),
-        ("mod", 7, Assoc::Left),
-        ("rem", 7, Assoc::Left),
-        ("quot", 7, Assoc::Left),
-        (".&.", 7, Assoc::Left),
-        ("+", 6, Assoc::Left),
-        ("+#", 6, Assoc::Left),
-        ("-", 6, Assoc::Left),
-        ("-#", 6, Assoc::Left),
-        ("xor", 6, Assoc::Left),
-        ("<>", 6, Assoc::Right),
-        (":", 5, Assoc::Right),
-        ("++", 5, Assoc::Right),
-        (".|.", 5, Assoc::Left),
-        ("==", 4, Assoc::Non),
-        ("/=", 4, Assoc::Non),
-        ("<", 4, Assoc::Non),
-        ("<=", 4, Assoc::Non),
-        (">", 4, Assoc::Non),
-        (">=", 4, Assoc::Non),
-        ("elem", 4, Assoc::Non),
-        ("notElem", 4, Assoc::Non),
-        ("<$>", 4, Assoc::Left),
-        ("<$", 4, Assoc::Left),
-        ("<*>", 4, Assoc::Left),
-        ("*>", 4, Assoc::Left),
-        ("<*", 4, Assoc::Left),
-        ("&&", 3, Assoc::Right),
-        ("||", 2, Assoc::Right),
-        (">>", 1, Assoc::Left),
-        (">>=", 1, Assoc::Left),
-        ("=<<", 1, Assoc::Right),
-        ("$", 0, Assoc::Right),
-        ("$!", 0, Assoc::Right),
-        ("seq", 0, Assoc::Right),
-        ("shiftL", 8, Assoc::Left),
-        ("shiftR", 8, Assoc::Left),
-    ];
-    table
-        .iter()
-        .map(|(o, p, a)| ((*o).to_owned(), (*p, *a)))
-        .collect()
+/// The definition that an operator resolves to (ADR 0197).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FixityKey {
+    /// The defining module and the unqualified name.
+    Global(String, String),
+    /// A local binding, by the number of the binding.
+    Local(u32),
 }
 
-/// The fixity of `op` (qualifiers dropped); operators without a declaration are
-/// `infixl 9`.
-pub fn fixity_of(fix: &Fixities, op: &str) -> (u8, Assoc) {
-    let base = crate::types::base_of(op);
-    fix.get(base).copied().unwrap_or((9, Assoc::Left))
+pub type Fixities = BTreeMap<FixityKey, Fixity>;
+
+/// The fixity of the definition `key`; one without a declaration is `infixl 9`.
+pub fn fixity_of(fix: &Fixities, key: &FixityKey) -> Fixity {
+    fix.get(key).copied().unwrap_or((9, Assoc::Left))
 }
 
 /// The unqualified part of `M.N.name` or `M.N.op`.
@@ -387,12 +343,11 @@ pub fn split_qual(raw: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Folds `first (op x)*` by the fixities of the operators. `combine` gets the index of
-/// the operator in `ops`.
+/// Folds `first (op x)*` by the fixity of each `op`. `combine` gets the index of the
+/// operator in `ops`.
 pub fn fold_by_fixity<E>(
     first: E,
-    ops: &[(String, E)],
-    fix: &Fixities,
+    ops: &[(Fixity, E)],
     combine: &mut dyn FnMut(E, usize, E) -> E,
 ) -> E
 where
@@ -400,15 +355,14 @@ where
 {
     fn go<E: Clone>(
         lhs0: E,
-        ops: &[(String, E)],
+        ops: &[(Fixity, E)],
         min: u8,
         pos: &mut usize,
-        fix: &Fixities,
         combine: &mut dyn FnMut(E, usize, E) -> E,
     ) -> E {
         let mut lhs = lhs0;
         while *pos < ops.len() {
-            let (prec, assoc) = fixity_of(fix, &ops[*pos].0);
+            let (prec, assoc) = ops[*pos].0;
             if prec < min {
                 break;
             }
@@ -418,11 +372,11 @@ where
                 Assoc::Right => prec,
                 _ => prec + 1,
             };
-            let rhs = go(ops[i].1.clone(), ops, next_min, pos, fix, combine);
+            let rhs = go(ops[i].1.clone(), ops, next_min, pos, combine);
             lhs = combine(lhs, i, rhs);
         }
         lhs
     }
     let mut pos = 0;
-    go(first, ops, 0, &mut pos, fix, combine)
+    go(first, ops, 0, &mut pos, combine)
 }

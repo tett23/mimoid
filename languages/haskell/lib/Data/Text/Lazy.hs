@@ -21,6 +21,8 @@ import Data.String (IsString (..))
 import qualified Data.Text as TS
 import qualified Data.Text.Internal as TI
 
+infixr 5 `cons`
+
 newtype Text = Text TI.Text deriving (Eq, Ord)
 
 instance Show Text where

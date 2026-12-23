@@ -10,6 +10,9 @@ module Data.Functor
 
 import Prelude (Functor (..), (<$), (<$>), flip)
 
+infixl 4 $>
+infixl 1 <&>
+
 ($>) :: Functor f => f a -> b -> f b
 ($>) = flip (<$)
 

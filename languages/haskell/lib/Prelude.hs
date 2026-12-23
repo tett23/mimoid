@@ -9,6 +9,21 @@ module Prelude where
 
 import qualified GHC.Prim
 
+infixr 9 .
+infixl 9 !!
+infixr 8 ^, **
+infixl 7 *, /, `quot`, `rem`, `div`, `mod`
+infixl 6 +, -
+infixr 6 <>
+infixr 5 :, ++
+infix 4 ==, /=, <, <=, >=, >, `elem`, `notElem`
+infixl 4 <$>, <$, <*>, *>, <*
+infixr 3 &&
+infixr 2 ||
+infixl 1 >>, >>=
+infixr 1 =<<
+infixr 0 $, $!, `seq`
+
 data Bool = False | True
 data Maybe a = Nothing | Just a
 data Either a b = Left a | Right b
