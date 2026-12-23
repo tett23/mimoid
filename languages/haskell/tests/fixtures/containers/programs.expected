@@ -1,0 +1,132 @@
+@@map lazy value|0
+1
+@@map strict value|1
+@@map strict insertWith forces|1
+@@map strict fmap lazy|0
+1
+@@map strict map forces|1
+@@map lazy knot|0
+832040
+@@map lazy fromList|0
+[1,2]
+@@map show and order|0
+fromList [(1,'a'),(2,'b')]
+True
+@@map monoid|0
+fromList [(1,'a'),(2,'c')]
+fromList []
+@@map query|0
+(Just (3,'c'),Just (5,'e'),Nothing)
+(Just (1,'a'),Just (5,'e'),False)
+((3,'c'),1,Nothing)
+@@map update|0
+fromList [(1,1),(2,3),(3,3)]
+fromList [(1,1),(2,2),(3,3),(7,9)]
+fromList [(2,2),(3,3)]
+(Just 2,fromList [(1,1),(2,14),(3,3)])
+@@map combine|0
+fromList [(1,1),(2,22),(3,30)]
+fromList [(2,(2,20))]
+(fromList [(1,1)],fromList [(1,2),(2,24),(3,30)])
+fromList [(1,1),(2,22),(3,30)]
+@@map partition and split|0
+(fromList [(2,2)],fromList [(1,1),(3,3)])
+(fromList [(1,1)],fromList [(3,3)])
+(fromList [(1,1)],Just 2,fromList [(3,3)])
+Just ((1,1),fromList [(2,2),(3,3)])
+@@map traverse|0
+(1,1)
+(2,2)
+fromList [(1,2),(2,4)]
+(5,5)
+@@map duplicate keys|0
+fromList [(1,'b')]
+fromList [(1,"ba")]
+@@map error|1
+@@map alterF and merge|0
+[fromList [(1,'a')],fromList []]
+fromList [(1,1),(2,7)]
+@@map foldr with key|0
+[(1,'a'),(2,'b')]
+[(2,'b'),(1,'a')]
+("ab",fromList [1,2])
+@@map restrict|0
+fromList [(1,'a')]
+fromList [(2,'b')]
+@@map mapKeys and take|0
+fromList [(0,'a'),(1,'c')]
+(fromList [(1,'a'),(2,'b')],fromList [(3,'c')])
+fromList [(1,'a')]
+@@map lazy equal insert replaces key|0
+[(2,'b')]
+[(2,'b')]
+@@set functions|0
+fromList [1,2,3]
+(fromList [0,1],(fromList [2],fromList [1,3]))
+(True,1,1)
+(fromList [1,2,3,9],[3,2,1])
+fromList [fromList [],fromList [1],fromList [1,2],fromList [2]]
+@@set monoid and order|0
+fromList [1,2]
+(True,3)
+@@set cartesian and disjoint|0
+fromList [(1,'a'),(1,'b'),(2,'a'),(2,'b')]
+True
+@@intmap functions|0
+fromList [(-1,'z'),(2,'b'),(3,'c')]
+("zbc",'x',Just (-1,'z'))
+(fromList [(-1,'z'),(2,'b'),(3,'c')],3)
+Just ((-1,'z'),fromList [(2,'b'),(3,'c')])
+@@intmap foldable|0
+5
+fromList [(1,3)]
+'a'
+@@intmap lazy|0
+2
+@@intset functions|0
+fromList [-3,2,5]
+([-3,2,5],(fromList [-3],fromList [5]),True)
+(True,-3,fromList [2,5])
+@@seq functions|0
+fromList [1,2,3]
+(2,Nothing,fromList [1,9,3])
+(fromList [3,2,1],6,[1,7,2,3])
+(fromList [1,2,3],(fromList [1],fromList [2,3]))
+@@seq patterns|0
+6
+1
+@@seq lazy elements|0
+2
+2
+@@seq monad and zip|0
+fromList [(1,'a'),(2,'b')]
+fromList [1,1,2,2]
+(fromList "aa",fromList [(0,'a'),(1,'b')])
+@@tree|0
+1
+|
++- 2
+|
+`- 3
+   |
+   `- 4
+([1,2,3,4],[[1],[2,3],[4]],10)
+10
+Node {rootLabel = 1, subForest = [Node {rootLabel = 2, subForest = []},Node {rootLabel = 3, subForest = [Node {rootLabel = 4, subForest = []}]}]}
+@@graph|0
+[AcyclicSCC "d",NECyclicSCC ("c" :| []),NECyclicSCC ("a" :| ["b"])]
+[["c"],["b"],["a"]]
+[0,1,2,3]
+([0,1],[Node {rootLabel = 0, subForest = [Node {rootLabel = 1, subForest = []}]},Node {rootLabel = 2, subForest = []}])
+@@map from distinct unsorted|0
+fromList [(1,'b'),(2,'c')]
+(fromList [(1,'a'),(2,'b')],False)
+@@map deep recursion size|0
+200010000
+@@map nested functor traverse|0
+Nothing
+[fromList [(1,1)],fromList [(1,2)]]
+@@map read|0
+fromList [(1,'a')]
+@@map show precedence|0
+Just (fromList [(1,'a')])

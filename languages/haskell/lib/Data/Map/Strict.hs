@@ -1,34 +1,117 @@
--- Finite maps with strict values (ADR 0049): the functions that peg-runtime and the
--- existing programs use, on the weight-balanced trees of Data.Map.Internal.
+-- Finite maps with strict values (ADR 0199): the functions of Data.Map.Strict.Internal, and
+-- of Data.Map.Internal those that store no new value.
 module Data.Map.Strict
   ( Map
+  , size
+  , null
+  , lookup
+  , findWithDefault
+  , member
+  , notMember
+  , (!)
+  , (!?)
+  , lookupLT
+  , lookupGT
+  , lookupLE
+  , lookupGE
   , empty
   , singleton
   , insert
   , insertWith
-  , lookup
-  , findWithDefault
-  , (!)
+  , insertWithKey
+  , insertLookupWithKey
   , delete
+  , adjust
+  , adjustWithKey
+  , update
+  , updateWithKey
+  , updateLookupWithKey
+  , alter
+  , alterF
   , union
+  , unions
+  , unionWith
+  , unionWithKey
+  , unionsWith
+  , difference
+  , (\\)
+  , differenceWith
+  , withoutKeys
+  , restrictKeys
+  , intersection
+  , intersectionWith
+  , intersectionWithKey
+  , mergeWithKey
+  , isSubmapOf
+  , isSubmapOfBy
+  , map
+  , mapWithKey
+  , traverseWithKey
+  , mapKeys
+  , mapKeysWith
+  , foldr
+  , foldl
+  , foldr'
+  , foldl'
+  , foldrWithKey
+  , foldlWithKey
+  , foldrWithKey'
+  , foldlWithKey'
+  , foldMapWithKey
+  , toAscList
+  , toDescList
+  , toList
+  , assocs
   , elems
-  , filter
-  , fromList
-  , fromListWith
-  , fromSet
   , keys
   , keysSet
-  , map
+  , fromSet
+  , fromList
+  , fromListWith
+  , fromListWithKey
+  , fromAscList
+  , fromAscListWith
+  , fromAscListWithKey
+  , fromDistinctAscList
+  , filter
+  , filterWithKey
+  , partition
+  , partitionWithKey
   , mapMaybe
-  , mapWithKey
-  , member
-  , null
-  , toAscList
-  , toList
-  , notMember
-  , size
-  , foldlWithKey
+  , mapMaybeWithKey
+  , mapEither
+  , mapEitherWithKey
+  , takeWhileAntitone
+  , dropWhileAntitone
+  , spanAntitone
+  , split
+  , splitLookup
+  , elemAt
+  , lookupIndex
+  , findIndex
+  , take
+  , drop
+  , splitAt
+  , lookupMin
+  , lookupMax
+  , findMin
+  , findMax
+  , deleteMin
+  , deleteMax
+  , minViewWithKey
+  , maxViewWithKey
+  , minView
+  , maxView
+  , valid
   ) where
 
-import Prelude hiding (filter, lookup, map, null, toList)
-import Data.Map.Internal
+import Prelude hiding (drop, filter, foldl, foldl', foldr, lookup, map, null, splitAt, take, toList)
+import Data.Map.Internal hiding
+  ( singleton, insert, insertWith, insertWithKey, insertLookupWithKey, adjust, adjustWithKey,
+    update, updateWithKey, updateLookupWithKey, alter, alterF, unionWith, unionWithKey,
+    unionsWith, differenceWith, intersectionWith, intersectionWithKey, mergeWithKey, map,
+    mapWithKey, traverseWithKey, mapKeysWith, mapMaybe, mapMaybeWithKey, mapEither,
+    mapEitherWithKey, fromSet,
+    fromList, fromListWith, fromListWithKey, fromAscList, fromAscListWith, fromAscListWithKey,
+    fromDistinctAscList )
+import Data.Map.Strict.Internal

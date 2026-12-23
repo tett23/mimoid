@@ -126,15 +126,16 @@ main = do
         "True\nFalse\n0\n3\n[\"a\",\"b\",\"c\"]\n[\"a\",\"b\",\"c\"]\n[\"a\",\"b\",\"c\"]\n[\"a\",\"b\",\"c\"]\nfromList [(1,\"a!\"),(2,\"b!\"),(3,\"c!\")]\nfromList [(1,\"a!\"),(2,\"b!\"),(3,\"c!\")]\nJust (fromList [])\n[\"a\",\"b\",\"c\"]\n[(1,\"a!\"),(2,\"b!\"),(3,\"c!\")]\n3\n[(1,\"a\"),(2,\"b\"),(3,\"c\")]\n",
     );
 
-    let strict_trap_src = r#"module Main where
+    // Both modules share the instance, which keeps the values unevaluated (GHC 9.10.3 prints 1).
+    let lazy_src = r#"module Main where
 import qualified Data.Map.Strict as MS
 main :: IO ()
 main = case traverse (\_ -> Just (undefined :: Int)) (MS.singleton (1 :: Int) 'a') of
   Just m -> print (length m)
   Nothing -> print (0 :: Int)
 "#;
-    let strict_trap_mods = compile_hs(strict_trap_src).expect("compile Map traverse strictness");
-    assert_e2e_wasm_and_native_traps(&strict_trap_mods, "");
+    let lazy_mods = compile_hs(lazy_src).expect("compile Map traverse laziness");
+    assert_e2e_wasm_and_native(&lazy_mods, "1\n");
 }
 
 #[test]
