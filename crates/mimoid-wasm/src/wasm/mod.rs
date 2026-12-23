@@ -19,18 +19,18 @@ use runtime_emit::{
 };
 
 use crate::wasm_embed::{
-    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, SCRATCH_HOST_COST_ADDR,
+    DEFAULT_CYCLIC_MESSAGE, GL_ERROR, HostImportSpec, LibExitGlobals, SCRATCH_HOST_COST_ADDR,
     SCRATCH_RESERVED_BYTES, WasmCafCell, WasmCyclicExe, WasmCyclicReport, WasmRuntimeFailExe,
-    append_before_end, build_rt_alloc_checked, build_rt_alloc_impl, build_rt_alloc_mt,
-    build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel, build_rt_cyclic_report,
-    build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp, build_rt_exact_neg,
-    build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call, build_rt_global_get_i32,
-    build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
+    append_before_end, build_lib_exit_wrapper, build_rt_alloc_checked, build_rt_alloc_impl,
+    build_rt_alloc_mt, build_rt_box_opaque, build_rt_cmp_mag, build_rt_consume_fuel,
+    build_rt_cyclic_report, build_rt_enter_call, build_rt_exact_arith, build_rt_exact_cmp,
+    build_rt_exact_neg, build_rt_exact_pack, build_rt_exact_unpack, build_rt_exit_call,
+    build_rt_global_get_i32, build_rt_heap_in_use, build_rt_heap_in_use_mt, build_rt_last_error,
     build_rt_list_range_precheck, build_rt_remaining_fuel, build_rt_reset_heap,
     build_rt_runtime_fail, build_rt_set_limits, cyclic_reset_instrs, emit_caf_cell_init_mt,
-    emit_wasm_spin_lock, emit_wasm_spin_unlock, push_atomic_load_i32, push_atomic_notify,
-    push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32, push_atomic_rmw_sub_i32,
-    push_atomic_store_i32, push_atomic_wait32, wasm_runtime_fail_code,
+    emit_wasm_spin_lock, emit_wasm_spin_unlock, exc_reset_instrs, push_atomic_load_i32,
+    push_atomic_notify, push_atomic_rmw_add_i32, push_atomic_rmw_cmpxchg_i32,
+    push_atomic_rmw_sub_i32, push_atomic_store_i32, push_atomic_wait32, wasm_runtime_fail_code,
 };
 use crate::wasm_embed::{
     ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE, push_runtime_error_exit, push_static_iov,
@@ -484,6 +484,13 @@ fn emit_wasm_with_flavor(
     };
     let gl_error_origin =
         needs_error_globals.then(|| base_global_count + u32::from(gl_error_extra.is_some()));
+    // `$lib_call_depth`: the exported functions of a library that may throw are wrapped to
+    // report an exception that leaves the outermost call (ADR 0193).
+    let gl_lib_depth = (lib_mode && has_exceptions).then(|| {
+        base_global_count
+            + u32::from(gl_error_extra.is_some())
+            + u32::from(gl_error_origin.is_some())
+    });
 
     let mut extra_rt = ExtraRtFns::default();
     let mut next_rt = import_func_count + RT_HELPER_COUNT;
@@ -1093,6 +1100,24 @@ fn emit_wasm_with_flavor(
         WasmFlavor::WasiP1 => func_type_indices.push(ty_void),
         WasmFlavor::ComponentCore => func_type_indices.push(ty_empty_to_i32),
     }
+    // Wrappers of the exported functions (ADR 0193) follow every other function; library
+    // flavors have no entry function.
+    let lib_wrapped: Vec<usize> = if gl_lib_depth.is_some() {
+        program
+            .funcs
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.is_pub || f.name == "main")
+            .map(|(i, _)| i)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let lib_wrapper_base = entry_fn_idx;
+    for &i in &lib_wrapped {
+        let params = vec![VALTYPE_I64; program.funcs[i].params.len()];
+        func_type_indices.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
+    }
 
     // Section 1: Type
     let mut sec_type = Vec::new();
@@ -1198,7 +1223,8 @@ fn emit_wasm_with_flavor(
         + u32::from(gl_tid.is_some())
         + if cont_globals.is_some() { 5 } else { 0 }
         + u32::from(gl_error_extra.is_some())
-        + u32::from(gl_error_origin.is_some());
+        + u32::from(gl_error_origin.is_some())
+        + u32::from(gl_lib_depth.is_some());
     if needs_heap_check {
         write_u32_leb(&mut sec_global, global_count);
         // 0: $heap_ptr (mut i32)
@@ -1340,6 +1366,14 @@ fn emit_wasm_with_flavor(
         write_i32_leb(&mut sec_global, -1);
         sec_global.push(0x0B);
     }
+    if gl_lib_depth.is_some() {
+        // $lib_call_depth (mut i32) (ADR 0193)
+        sec_global.push(VALTYPE_I32);
+        sec_global.push(0x01);
+        sec_global.push(0x41);
+        write_i32_leb(&mut sec_global, 0);
+        sec_global.push(0x0B);
+    }
     emit_section(&mut out, 6, &sec_global);
 
     // Section 7: Export
@@ -1384,7 +1418,11 @@ fn emit_wasm_with_flavor(
     }
     for (i, func) in program.funcs.iter().enumerate() {
         if func.is_pub || func.name == "main" {
-            exports.push((func.name.clone(), 0x00, user_fn_base + i as u32));
+            let idx = match lib_wrapped.iter().position(|&w| w == i) {
+                Some(k) => lib_wrapper_base + k as u32,
+                None => user_fn_base + i as u32,
+            };
+            exports.push((func.name.clone(), 0x00, idx));
         }
     }
     let mut sec_export = Vec::new();
@@ -1475,6 +1513,11 @@ fn emit_wasm_with_flavor(
                 )
             }),
         );
+        // The last guard against an exception flag left behind (ADR 0193).
+        let reset = match (exc_active_gl, exc_val_gl) {
+            (Some(ea), Some(ev)) => append_before_end(reset, &exc_reset_instrs(ea, ev)),
+            _ => reset,
+        };
         helpers.push(match gl_error_origin {
             Some(g) => {
                 let mut extra = Vec::new();
@@ -1591,7 +1634,8 @@ fn emit_wasm_with_flavor(
         + program.funcs.len()
         + adapter_funcs.len()
         + bounce_adapter_funcs.len()
-        + usize::from(has_entry);
+        + usize::from(has_entry)
+        + lib_wrapped.len();
     let mut sec_code = Vec::new();
     write_u32_leb(&mut sec_code, total_funcs as u32);
     for h in helpers {
@@ -1658,6 +1702,25 @@ fn emit_wasm_with_flavor(
         }
         WasmFlavor::ComponentCore => {
             let body = build_wasip2_run(main_zero_arg, exc_active_gl);
+            write_u32_leb(&mut sec_code, body.len() as u32);
+            sec_code.extend_from_slice(&body);
+        }
+    }
+    if let Some(depth) = gl_lib_depth {
+        debug_assert!(!has_entry, "library flavors have no entry function");
+        let globals = LibExitGlobals {
+            depth,
+            exc_active: exc_active_gl.expect("exception globals with exceptions"),
+            exc_val: exc_val_gl.expect("exception globals with exceptions"),
+            error: gl_error.expect("error global in library mode"),
+        };
+        for &i in &lib_wrapped {
+            let body = build_lib_exit_wrapper(
+                program.funcs[i].params.len() as u32,
+                user_fn_base + i as u32,
+                rt.drop,
+                &globals,
+            );
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
         }

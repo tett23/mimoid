@@ -869,6 +869,11 @@ pub(crate) struct RunStackPlan {
     pub(crate) lib: bool,
     /// The state is per thread (POSIX thread-specific data) rather than in the data section.
     pub(crate) mt: bool,
+    /// The exported functions of a `StaticLib` or `SharedLib` that may throw report an
+    /// exception that leaves them, at the outermost call (ADR 0193).
+    pub(crate) exc_exit: bool,
+    /// The call depth of `exc_exit` is updated atomically (multithreaded output).
+    pub(crate) atomic_depth: bool,
     wrapped: BTreeSet<String>,
 }
 
@@ -884,7 +889,8 @@ impl RunStackPlan {
         let bytes = opts.effective_run_stack_bytes();
         let lib = switching_target && !emit_entry;
         let mt = lib && opts.concurrency == ConcurrencyMode::MultiThread;
-        let wrapped = if bytes != 0 && lib {
+        let exc_exit = !emit_entry && opts.emit.is_library() && program_has_exceptions(program);
+        let wrapped = if (bytes != 0 && lib) || exc_exit {
             program
                 .funcs
                 .iter()
@@ -898,13 +904,21 @@ impl RunStackPlan {
             bytes,
             lib,
             mt,
+            exc_exit,
+            atomic_depth: opts.concurrency == ConcurrencyMode::MultiThread,
             wrapped,
         }
     }
 
-    /// Whether the exported function `name` gets a switching function.
+    /// Whether the exported function `name` gets a wrapper: a switching function (ADR 0182)
+    /// or the exit check of ADR 0193.
     pub(crate) fn wraps(&self, name: &str) -> bool {
         self.wrapped.contains(name)
+    }
+
+    /// Whether the wrappers switch to the reserved stack (ADR 0182).
+    pub(crate) fn switches(&self) -> bool {
+        self.bytes != 0 && self.lib
     }
 }
 
@@ -1096,7 +1110,9 @@ pub(crate) const DATA_OFF_RUN_STACK_NEST: usize = 248;
 pub(crate) const DATA_OFF_RUN_STACK_KEY: usize = 256;
 /// Key state (`u32`): `0` none, `1` being created, `2` ready, `3` failed (ADR 0182).
 pub(crate) const DATA_OFF_RUN_STACK_KEY_STATE: usize = 264;
-pub(crate) const NATIVE_DATA_SIZE: usize = 272;
+/// Nesting depth of calls to the exported functions of a library (ADR 0193).
+pub(crate) const DATA_OFF_LIB_CALL_DEPTH: usize = 272;
+pub(crate) const NATIVE_DATA_SIZE: usize = 280;
 // The switching code reads `nest` at `base + 8`, as in the per-thread state.
 const _: () = assert!(DATA_OFF_RUN_STACK_NEST == DATA_OFF_RUN_STACK_BASE + 8);
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
