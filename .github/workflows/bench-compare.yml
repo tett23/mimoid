@@ -20,12 +20,18 @@ on:
         required: false
         default: '1.10'
         type: string
+      only_failures:
+        description: Run only the tests that failed on Linux, before and after
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
 
 jobs:
   compare:
+    if: ${{ !inputs.only_failures }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -139,7 +145,7 @@ jobs:
   report:
     needs: compare
     # Not on the prototype of ADR 0252, whose results go to a person.
-    if: ${{ !cancelled() && needs.compare.result == 'success' && github.ref_name != 'proto/adr-0252' }}
+    if: ${{ !cancelled() && needs.compare.result == 'success' && !startsWith(github.ref_name, 'proto/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -171,6 +177,7 @@ jobs:
 
   # Prototype of ADR 0252: every rule on its own and together, on whole programs.
   adr0252-rules:
+    if: ${{ !inputs.only_failures }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,6 +248,7 @@ jobs:
 
   # The native code of the prototype has only run on macOS before.
   adr0252-tests:
+    if: ${{ !inputs.only_failures }}
     strategy:
       fail-fast: false
       matrix:
@@ -294,3 +302,56 @@ jobs:
         run: |
           cargo test --locked --no-fail-fast --manifest-path languages/haskell/Cargo.toml \
             --test e2e --test adr0146 --test adr0152 --test adr0160 --test adr0209
+
+  # Tells a failure of the prototype from one that the base has too.
+  adr0252-failures:
+    if: ${{ inputs.only_failures }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-26.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Check out base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Check out head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Run the failed tests on base, on head without the rules, and on head
+        run: |
+          lscpu | grep -E 'Model name|^CPU\(s\)'
+          for version in 26.13.1 26.15.0; do
+            npm install --silent --no-save --prefix "$RUNNER_TEMP/node-$version" "node@$version"
+          done
+          run() { # tree, rules that are off, label
+            for version in 26.13.1 26.15.0; do
+              for turn in 1 2 3 4 5; do
+                (cd "$1" && PATH="$RUNNER_TEMP/node-$version/node_modules/.bin:$PATH" MIMOID_0252_OFF=$2 \
+                  cargo test --locked --quiet -p mimoid --test local_constructor_fields_adr0174 -- \
+                  adr0174_a2_large --nocapture 2>&1 || true) |
+                  grep -o -m1 'node used [0-9]* MiB' | sed "s/^/MEMORY $3 node-$version $turn /" || true
+              done
+            done
+            (cd "$1" && MIMOID_0252_OFF=$2 cargo test --locked -p mimoid --no-fail-fast \
+              --test bounded_native_stack_adr0101 --test mssa_perceus_uniqueness_adr0092 \
+              --test multithreaded_runtime_adr0095 --test regalloc_adr0007 2>&1 || true) |
+              tee "$RUNNER_TEMP/$3.log" | grep -E '^test .*FAILED|file not recognized|undefined reference' |
+              sed "s/^/TESTS $3 /" || true
+          }
+          run base '' base
+          run head ABCDE off
+          run head '' all
