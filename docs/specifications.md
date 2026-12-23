@@ -311,7 +311,8 @@ mSSA を作った後に、正確な `Add`、`Sub`、`Mul`、`Neg`、比較は、
 
 計算の途中の領域は、値と同じ割り当てから取り、計算の終わりに戻す。
 Wasm は戻した領域を使い直し、ネイティブのライブラリは使い直すか、64 KiB を超える塊を OS に返す（[ADR 0222](adr/0222-allocate-large-blocks-from-spans.md)）。
-ネイティブの実行形式の割り当ては領域を使い直さないので、途中の領域も実行の終わりまで残る。
+ネイティブの実行形式は、ほかの値と同じ規則で使い直す（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+Windows の実行形式は領域を使い直さないので、途中の領域も実行の終わりまで残る。
 
 ## 第 1 級ターゲット 9 環境とコード生成（`src/wasm.rs`、`src/component.rs`、`src/native/`）
 
