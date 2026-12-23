@@ -5536,6 +5536,8 @@ pub struct ModSrc<'a> {
     pub is_lib: bool,
     /// The extensions that are on in the module.
     pub extensions: ExtensionSet,
+    /// Methods every instance must define (`MIMOID_REQUIRED`).
+    pub required: &'a BTreeSet<String>,
 }
 
 /// Modules a module imports, with the implicit `Prelude`.
@@ -7172,6 +7174,12 @@ impl<'p> Infer<'p> {
             );
         }
         self.has_class_equalities |= !equalities.is_empty();
+        let required = methods
+            .iter()
+            .map(|(n, _)| n)
+            .filter(|n| m.required.contains(*n))
+            .cloned()
+            .collect();
         self.new_classes.insert(
             qual.clone(),
             ClassInfo {
@@ -7185,6 +7193,7 @@ impl<'p> Infer<'p> {
                 equalities,
                 methods,
                 defaults,
+                required,
             },
         );
         Ok(qual)
@@ -7504,6 +7513,7 @@ impl<'p> Infer<'p> {
         }
         // Instance methods.
         for (idx, ib) in &di.instances {
+            self.check_required_methods(*idx)?;
             self.check_superclasses(*idx, ib)?;
             if self.defers {
                 continue;
@@ -7676,6 +7686,23 @@ impl<'p> Infer<'p> {
         self.note_failures(start, &note);
         self.first_failure(Ok(()))?;
         ids.iter().map(|i| self.finalize(*i)).collect()
+    }
+
+    /// The instance `idx` defines the methods that have no default (`MIMOID_REQUIRED`).
+    fn check_required_methods(&self, idx: usize) -> R<()> {
+        let inst = self.instance(idx);
+        let ci = self.class_info(&inst.class)?;
+        if let Some(mn) = ci
+            .required
+            .iter()
+            .find(|mn| inst.methods.iter().all(|(n, _, _)| n != *mn))
+        {
+            return Err(format!(
+                "instance '{}' does not define '{mn}', which has no default definition",
+                display_constraint(&inst.class, &inst.heads)
+            ));
+        }
+        Ok(())
     }
 
     /// Finds the evidence for the superclasses of the instance `idx`, declared by `ib`.

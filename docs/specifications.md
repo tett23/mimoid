@@ -883,6 +883,7 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 | `Data.Map`、`Data.Map.Lazy`、`Data.Map.Strict`、`Data.Set` | containers 0.7 と同じ、重みで釣り合いを取る木（delta = 3、ratio = 2）で作る。木は `Data.Map.Internal` と `Data.Set.Internal` にある。`Data.Map` と `Data.Map.Lazy` は値を評価せず、`Data.Map.Strict` は containers が評価する所で値を評価する（`Data.Map.Strict.Internal`）。型は一つで、`fmap` と `traverse` はどちらから使っても値を評価しない。鍵はいつも評価する。`union` は、両方にある鍵では左の鍵と値を残し、`insert` は鍵も置き換える。公開の名前は containers の一部で、`Data.Map.Merge.Strict`、`Read` のインスタンスなどは無い（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.Containers.ListUtils` | `nubOrd`、`nubOrdOn`、`nubInt`、`nubIntOn` を、見た要素の `Set` で作る。結果は遅延で、無限のリストにも使える（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
 | `Data.IntMap`、`Data.IntMap.Lazy`、`Data.IntMap.Strict`、`Data.IntSet` | `Int` を鍵にした上の木を、正格なフィールドに一つ持つ型である（`Data.IntMap.Internal`、`Data.IntSet.Internal`）。遅延と正格の別は `Data.Map` と同じである（[ADR 0199](adr/0199-complete-haskell-containers.md)）。 |
+| `Control.DeepSeq`、`Control.DeepSeq.Internal` | deepseq 1.5.0.0 のソースから作る。扱いは、この表の後に書く。 |
 | `Data.ByteString`、`Data.ByteString.Internal`、`Data.ByteString.Lazy`、`Data.ByteString.Builder` | `ByteString` は、ずらした位置を持たない中間表現のバイト列そのもので、作った後に書き換えない。`take` と `stripPrefix` は写しを作る。`copyBytes` はネイティブおよび Wasm の一括コピー `PrimOp::BytesCopy` を用い、`Builder` は単一バッファ直書きで構築する（[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)、[ADR 0126](adr/0126-haskell-text-literal-utf8-and-builder-bulk-copy.md)）。`Data.ByteString` の `readFile`、`hGetSome`、`hPut` は、オンデマンドの `golem_host` ホストエフェクト（`rt_file_size`、`rt_read_file_into`、`rt_hget_some_into`、`rt_hput_bytes`）を用い、Wasm32 ではファイルシステムを無効のまま（`readFile` は `UnsupportedOperation`、`hGetSome stdin` は空バイト列、`hPut stdout/stderr` は生バイト列出力）にする（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。 |
 | `System.IO`、`Data.Text.IO`、`Data.ByteString.Builder` の `hPutBuilder` | `Handle` は番号と名前の組で、`0`、`1`、`2` が `stdin`、`stdout`、`stderr` である。番号で等しさを決め、`show` は `{handle: <stdout>}` の形にする。構築子は公開しない。`hPutStr`、`hPutStrLn`、`hPutBuilder` は、その `Handle` のファイルへ `rt_hput_bytes` で書き、失敗を `IOException` にする。`putStr`、`putStrLn`、`print` は `rt_putstr` で標準出力へ書く。書くバイトをためないので、どの関数を混ぜても書いた順に並び、失敗で止まる前に書いたバイトは失われない。GHC と違い、`BlockBuffering` でも、書いた直後にファイルに現れる。1 回に書く文字列を求める途中で例外が起きたら、その文字列は書かない。ファイルを開く関数、閉じる関数、バッファと符号を変える関数は無い（[ADR 0196](adr/0196-write-haskell-handles-to-their-own-files.md)）。 |
 | `Debug.Trace` | GHC 9.10.3 と同じ 17 個の名前を公開する（[ADR 0291](adr/0291-add-haskell-debug-trace.md)）。`trace` とその仲間は、文字列を終わりまで求めてから、標準エラー出力（番号 `2`）へ、文字列と改行を一度の `rt_hput_bytes` で、UTF-8 で書く。サロゲートと `\0` は捨て、`\0` を捨てたときは警告の行を続ける。書くことの失敗は無視して値を返す。書く回数と順は GHC の `-O0` と同じで、最適化と出力の対象で変わらない。`traceStack` は経路を書かず、`traceEvent` や `traceMarker` は文字列を求めるだけで、何も書かない。 |
@@ -912,6 +913,28 @@ GHC は C のライブラリの値を返すので、有限の値では最後の�
 - バイト列は、低いほうのバイトから読む。管理されたバイト列では範囲を調べ、外のバイトは `0xFF` として読む。C の番地では調べない。GHC の文字列のリテラルの後ろにある `0` のバイトは、mimoid には無い。
 - `tagToEnum#` は、引数の無い構築子だけの型に結果の型が決まる所で、引数を付けて使う。ほかの所では、コンパイルの誤りになる。`dataToTag#` は、引数の型の構築子が決まる所で使う。
 - `0` での除算、最小値の `-1` での除算、64 以上のシフトは、GHC では結果が決まっていない。mimoid は止まらず、どのターゲットでも同じ値を返す（[ADR 0170](adr/0170-report-numeric-failures.md)）。
+
+`Control.DeepSeq` は、deepseq 1.5.0.0 のソースに `scripts/deepseq.patch` を当てて作る（[ADR 0211](adr/0211-add-mtl-classes-and-control-deepseq.md)、`accepted-pending` のうち `Control.DeepSeq` だけを先行実装済み）。
+`scripts/import-deepseq.sh` が二つのファイルを作り、`--check` を付けると、作り直した結果がリポジトリーのファイルと同じかを確かめる。
+公開する名前は、元のパッケージの `NFData`、`NFData1`、`NFData2`、`deepseq`、`force`、`$!!`、`<$!!>`、`rwhnf`、`rnf1`、`rnf2` である。
+
+`Control.DeepSeq.Internal` は、クラスと、関数と、`Prelude` の型のインスタンスを持ち、`Prelude` だけを読み込む。
+`Control.DeepSeq` は、`Control.DeepSeq.Internal` を再公開し、`Data.Int`、`Data.Word`、`Data.Array`、`Data.IORef` などの型のインスタンスを足す。
+`Data.Map`、`Data.Set`、`Data.IntMap`、`Data.IntSet`、`Data.Sequence`、`Data.Graph` と、正格と遅延の `Text` と `ByteString` の型は、`NFData` のインスタンスだけのモジュール（`Control.DeepSeq.Map` など）を一つずつ持つ。
+`Foreign.C.Types` の数の型のインスタンスは、`Control.DeepSeq.CTypes` にある。
+これらのモジュールは、型のモジュールと `Control.DeepSeq.Internal` の両方を読み込むプログラムだけが、import が無くても読み込む。
+`NFData` を使わないプログラムは、`Data.Map` などを使っても、これらを読み込まない。
+
+元のパッケージとの違いは次のとおりである。
+
+- `NFData1` と `NFData2` は、上位のクラスを持たない。`NFData1 f` の制約だけから、`NFData (f a)` は導けない。
+- `Generic` を使う既定の定義が無い。`rnf` を定義しない `NFData` のインスタンスは、コンパイルのエラーになる。
+- 標準のライブラリに無い型（`Ratio`、`Complex`、`NonEmpty`、`MVar` など）のインスタンスは無い。`Array` のインスタンスは、添字が `Int` のものだけである。`FunPtr` のインスタンスは、`FunPtr` の型と同じく、C の関数を使うプログラムだけにある。
+- `Data.Sequence` の `rnf` は、要素を左から順に求める。containers の `Seq` は、両端の要素を中央の要素より先に求める。
+
+標準のライブラリのクラスは、中に `{-# MIMOID_REQUIRED rnf #-}` と書いて、インスタンスが必ず定義するメソッドを決める。
+名前はコンマで区切って並べられる。
+利用者のソースに書いたこのプラグマは、読み飛ばす。
 
 また、Haskell 下ろしおよび MCOR 最適化では、`INLINE` / `INLINABLE` / `NOINLINE` プラグマと `GHC.Exts.inline` の伝達、非ボックス化型・純粋スカラー `PrimOp`・正格注釈に対する `LetThunk` 回避（[ADR 0124](adr/0124-haskell-inline-pragma-and-strict-let.md)）、`State# s` 幽霊トークン消去と `UnboxedTuples` / `UnboxedSums` の非ボックス化・ケース融合（[ADR 0125](adr/0125-unboxed-tuples-sums-and-state-token-elimination.md)）、`Pat::Con` のスクルティニ強制と非リフトフィールドのサンク化抑止（[ADR 0130](adr/0130-force-unboxed-tuple-sum-scrutinees.md)）、公開 FFI エントリ戻り値の自動強制および `Let`-wrapped `NewtypeClosure` 循環クロージャの非循環化（[ADR 0131](adr/0131-auto-force-ffi-return-and-reclaim-remaining-parser-heap.md)）、`deriving` 展開の再パースへの外部パーサコールバック伝播（[ADR 0134](adr/0134-pass-parser-callback-in-hs-derive.md)）、`peg-hs` 向け標準ライブラリ拡充（`Data.ByteString.Char8`、`Data.Sequence`、`Text.Read`、`Numeric.Natural`、`Data.Graph`、`Data.Map`、`System.FilePath`、`Data.Array`、`Data.Array.Byte`、`Data.Text.IO`、[ADR 0135](adr/0135-expand-hs-base-library-for-peg-hs.md)）、`peg-grammar` 向け `System.Directory`（`doesFileExist`、`pathIsSymbolicLink`）・`System.IO.Error`（`IOError`、`IOErrorType`、`isPermissionError`、`isDoesNotExistError`、`mkIOError`、`ioError`）・`Control.Exception` 拡張（`IOException`、`IOErrorType`、`try`）およびオンデマンド `golem_host` ホストエフェクト（[ADR 0137](adr/0137-system-directory-and-io-error-for-peg-grammar.md)）、`GHC.IO`・`Foreign.*`・`Addr#` / `ByteArray#` による `Peg.Runtime.Cbor.Direct` 対応（[ADR 0132](adr/0132-support-ghc-io-and-cbor-direct-for-parser-speedup.md)）、および `readWord32Array#`・`writeWord32Array#`・`copyMutableByteArray#`・`setByteArray#` のネイティブ `PrimOp`（`BytesGetU32`、`BytesSetU32`、`BytesCopy`、`BytesFill`）（[ADR 0128](adr/0128-native-word32-array-and-bulk-copy-primops.md)）を備える。
 さらに、`Haskell.hpeg` と `mimoid-hs` は `PatternGuards`（カンマ区切り複数ガード、`pat <- expr`、`let` ガード）、`PatternSynonyms`（型注釈、単方向 `<-`、暗黙双方向 `=`、明示双方向 `<- ... where ...`、レコード形式 `{...}`、およびクロスモジュール公開）、ならびに `ViewPatterns`（`(expr -> pat)`、単独およびタプル内）に対応する（[ADR 0136](adr/0136-haskell-pattern-guards-pattern-synonyms-and-view-patterns.md)）。
