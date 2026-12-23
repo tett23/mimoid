@@ -2114,15 +2114,41 @@ impl Infer<'_> {
         }
     }
 
+    /// A block with a binding, or an expression before the last one, has the type `m a` of a
+    /// monad `m`. A block of only `let` and the last expression has the type of that
+    /// expression, which any type can be (ADR 0207).
     fn do_expr(&mut self, d: &CstNode) -> R<Ty> {
         let blk = d.child_rule("Block").ok_or("bad do")?;
         let stmts = blk.child_rules("DoStmt");
+        let last = stmts.len().saturating_sub(1);
+        let monadic = stmts.iter().enumerate().any(|(i, s)| {
+            s.child_rule("PatBindStmt").is_some() || (i < last && s.child_rule("Expr").is_some())
+        });
+        if !monadic {
+            let t = self.let_stmts(&stmts)?;
+            self.record_type(d, &t);
+            return Ok(t);
+        }
         let m = self.fresh();
         let id = self.want(Pred::new("Prelude.Monad", m.clone()));
         self.do_raw.push((key(d), id));
         let t = self.do_stmts(&stmts, &m)?;
         self.record_type(d, &t);
         Ok(t)
+    }
+
+    /// The statements of a `do` without a monad: `let` and the last expression.
+    fn let_stmts(&mut self, stmts: &[&CstNode]) -> R<Ty> {
+        let (s, rest) = stmts.split_first().ok_or("empty do block")?;
+        if let Some(e) = s.child_rule("Expr") {
+            return self.expr(e);
+        }
+        let blk = s.child_rule("Block").ok_or("bad statement")?;
+        if rest.is_empty() {
+            return Err("the last statement of a do block must be an expression".to_owned());
+        }
+        let decls = blk.child_rules("LetDecl");
+        self.local_bindings(&decls, |st| st.let_stmts(rest))
     }
 
     fn do_stmts(&mut self, stmts: &[&CstNode], m: &Ty) -> R<Ty> {

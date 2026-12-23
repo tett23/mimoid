@@ -799,7 +799,9 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 閉包の末尾の適用は、スタックを使う。引数で受け取った関数、`go = \x -> …` のように引数の無い定義で作った関数、`f $! x` を通した呼び出しがこれに当たる。
 
 `pure` と `return` は、推論した型の `Monad` のインスタンスのものを使う。
-`do` は、そのブロックの型の `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
+`do` の文に `e ;` か `p <- e` があれば、ブロックの型は `m a` で、`m` に `Monad` を求める。
+最後の式と `let` だけの `do` は、`let` の式か最後の式そのものに下ろす。型は最後の式の型で、モナドでなくてよい（[ADR 0207](adr/0207-add-haskell-data-binary.md)）。
+モナドの `do` は、その `Monad` の辞書の `>>=` と `>>` に下ろす。ただし `IO` の `do` は、`IO` のインスタンスの `>>=` を展開した形に下ろす。
 `do` の束縛のパターンが合わないと、そのモナドに `MonadFail` のインスタンスがあればその `fail` を呼び、無ければ実行時のエラーを起こす。
 文字列のリテラルは文字のリスト（`[Char]`）にする。ただし `OverloadedStrings` を有効にしたモジュールでは、`Data.String` の `IsString` のインスタンスの `fromString` を文字のリストに適用した値にする。
 同じく `OverloadedStrings` を有効にしたモジュールでは、文字列リテラルパターンも `IsString a` および `Eq a` 制約を要求し、`Data.Text.Text` では静的 UTF-8 `Text`、それ以外では `fromString` を用いて `Eq.(==)` で照合する（[ADR 0142](adr/0142-prelude-scanl-and-overloaded-strings-patterns.md)、`accepted-pending` として先行実装済み）。無効時は従来どおり `[Char]` として型付けする。
