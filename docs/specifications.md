@@ -665,6 +665,10 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `succ`、`pred`、`toEnum`、`fromEnum` は、結果が型に入らないときに GHC と同じ文面の例外を投げる。
 これらの例外は、`error` と同じ `ErrorCall` である。
 
+`throw` は、`throwIO` と同じく、渡した値の `toException` の結果をそのまま投げ、同じ型の `catch` と `try` は投げた値を受け取る（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+`throw` は値が求められたときに、`throwIO` は動作を実行したときに投げる。
+`fromException` はまだ例外の型を調べないので、違う型で捕まえると、値を誤って読むか、プログラムが止まる。
+
 `Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
 `enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。

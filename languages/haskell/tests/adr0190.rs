@@ -131,3 +131,111 @@ cycle Prelude.cycle: empty list
 "#,
     );
 }
+
+/// The expected output is that of GHC 9.10.3 (`-O0` and `-O1`), where the instance of `Held`
+/// also needs `Typeable a`.
+#[test]
+fn adr0190_i3_thrown_values_are_caught_unchanged() {
+    assert_prints(
+        r#"module Main where
+
+import Control.Exception
+
+data One = One Int deriving (Show)
+data Many = Many Int String Bool deriving (Show)
+data Rec = Rec { code :: Int, note :: String } deriving (Show)
+newtype NewInt = NewInt Int deriving (Show)
+newtype NewText = NewText String deriving (Show)
+data Empty = Empty deriving (Show)
+data Pick = P0 | P1 | P2 deriving (Eq, Show)
+data Held a = Held a deriving (Show)
+
+instance Exception One
+instance Exception Many
+instance Exception Rec
+instance Exception NewInt
+instance Exception NewText
+instance Exception Empty
+instance Exception Pick
+instance Show a => Exception (Held a)
+
+-- The same value from `throw` and `throwIO`, caught with `try` and `catch`.
+caught :: Exception e => e -> IO ()
+caught x = do
+  mapM_ tried [evaluate (throw x), throwIO x]
+  mapM_ handled [evaluate (throw x), throwIO x]
+  where
+    tried io = try io >>= either (\e -> print (e `asTypeOf` x)) (\n -> print (n :: Int))
+    handled io = (io >>= \n -> print (n :: Int)) `catch` \e -> print (e `asTypeOf` x)
+
+check :: Int -> Int
+check n = if n `mod` 7 == 3 then throw (One n) else n * 2
+
+main :: IO ()
+main = do
+  caught (One 3)
+  caught (Many 3 "s" True)
+  caught (Rec {code = 3, note = "s"})
+  caught (NewInt 3)
+  caught (NewText "three")
+  caught Empty
+  caught P2
+  caught (Held (3 :: Int))
+  r <- try (evaluate (throw (One 3))) :: IO (Either One Int)
+  print (either (\(One k) -> k) id r)
+  (evaluate (check 3) `catch` \(One k) -> return (negate k)) >>= print
+  evaluate (check 4) >>= print
+  s <- try (evaluate (sum (map check [1 .. 5]))) :: IO (Either One Int)
+  print s
+  c <- try (evaluate (throw (One 4)) `onException` putStrLn "clean") :: IO (Either One Int)
+  print c
+  n <- (evaluate (throw (One 5)) `catch` \(One k) -> throwIO (One (k + 1))) `catch` \(One k) -> return k
+  print n
+  f <- evaluate (throw (One 7)) `catch` \e -> return (maybe 0 (\(One k) -> k) (fromException (e :: SomeException)))
+  print f
+  print (length [throw (One 8), 2 :: Int])
+"#,
+        r#"One 3
+One 3
+One 3
+One 3
+Many 3 "s" True
+Many 3 "s" True
+Many 3 "s" True
+Many 3 "s" True
+Rec {code = 3, note = "s"}
+Rec {code = 3, note = "s"}
+Rec {code = 3, note = "s"}
+Rec {code = 3, note = "s"}
+NewInt 3
+NewInt 3
+NewInt 3
+NewInt 3
+NewText "three"
+NewText "three"
+NewText "three"
+NewText "three"
+Empty
+Empty
+Empty
+Empty
+P2
+P2
+P2
+P2
+Held 3
+Held 3
+Held 3
+Held 3
+3
+-3
+8
+Left (One 3)
+clean
+Left (One 4)
+6
+7
+2
+"#,
+    );
+}

@@ -1824,9 +1824,9 @@ fn prim_arity(name: &str) -> Option<usize> {
         "negInteger" | "integerIsSmall" | "integerSmallVal" | "intToInteger" | "integerBits"
         | "integerToDecimal" | "decimalLen" | "negInt" | "negDouble" | "absDouble"
         | "sqrtDouble" | "intToDouble" | "truncDouble" | "doubleToFloat" | "floatToDouble"
-        | "intToInt" | "ord" | "chr" | "ioPure" | "putStr" | "error" | "newIORef" | "readIORef"
-        | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce" | "bytesNew"
-        | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
+        | "intToInt" | "ord" | "chr" | "ioPure" | "putStr" | "error" | "raise" | "newIORef"
+        | "readIORef" | "throwIO" | "bytesLen" | "arrayLen" | "runIO" | "unsafeCoerce"
+        | "bytesNew" | "doesFileExist" | "pathIsSymbolicLink" | "fileSize" => 1,
         _ => return fixed_prim(name).map(|(op, _)| op.arity()),
     })
 }
@@ -2845,6 +2845,8 @@ impl Lw<'_> {
                     throw_expr(con(ctor_hash(ERROR_CALL), ERROR_CALL, vec![m])),
                 )
             }
+            // Throws the value itself, with no closure of an action.
+            "raise" => throw_expr(force(next())),
             "seq" => {
                 let a = next();
                 let b = next();
