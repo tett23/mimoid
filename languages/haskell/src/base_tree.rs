@@ -223,6 +223,7 @@ pub fn read_or_parse(
     let Some(mut tree) = decode(file, text) else {
         return parse(text);
     };
+    crate::magic_hash::unmark(&mut tree);
     normalize_tree(&mut tree)?;
     Ok(tree)
 }

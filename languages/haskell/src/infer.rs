@@ -2314,6 +2314,8 @@ impl Infer<'_> {
                 self.lit_raw.push((key(lit), id, false));
                 v
             }
+        } else if let Some(t) = unboxed_lit_type(lit) {
+            t
         } else if lit.child_rule("FloatLit").is_some() {
             let v = self.fresh();
             let id = self.want(Pred::new("Prelude.Fractional", v.clone()));
@@ -3311,6 +3313,15 @@ impl Infer<'_> {
             if raw.ends_with('#') {
                 return Ok((tcon("GHC.Exts.Int#"), Vec::new()));
             }
+        }
+        if let Some(t) = unboxed_lit_type(lit) {
+            if lit.child_rule("FloatLit").is_some() {
+                return Err(format!(
+                    "the unboxed literal '{}' cannot be a pattern",
+                    text(lit)
+                ));
+            }
+            return Ok((t, Vec::new()));
         }
         let numeric = if lit.child_rule("IntLit").is_some() {
             Some("Prelude.Num")
@@ -4605,6 +4616,9 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         for (cname, arg_ty, ty) in [
             ("I#", "GHC.Exts.Int#", "Prelude.Int"),
             ("W#", "GHC.Exts.Word#", "Prelude.Word"),
+            ("C#", "GHC.Exts.Char#", "Prelude.Char"),
+            ("D#", "GHC.Exts.Double#", "Prelude.Double"),
+            ("F#", "GHC.Exts.Float#", "Prelude.Float"),
         ] {
             let scheme = Scheme::mono(fun(tcon(arg_ty), tcon(ty)));
             let ci = CtorInfo {
@@ -6265,6 +6279,19 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
             }
         }
     }
+}
+
+/// The type of a character literal or a literal with a fraction that ends in `#`.
+fn unboxed_lit_type(lit: &CstNode) -> Option<Ty> {
+    if let Some(f) = lit.child_rule("FloatLit") {
+        let raw = text(f);
+        if raw.ends_with("##") {
+            return Some(tcon("GHC.Exts.Double#"));
+        }
+        return raw.ends_with('#').then(|| tcon("GHC.Exts.Float#"));
+    }
+    let c = lit.child_rule("CharLit")?;
+    text(c).ends_with('#').then(|| tcon("GHC.Exts.Char#"))
 }
 
 /// `m = prim'f`: the reserved builtin a method is defined as.

@@ -332,7 +332,7 @@ LamExpr <- Sym<'\\'> Kw<'case'> Block(2)
          / Sym<'\\'> LamPat+ Sym<'->'> Cont(i) Expr(i, 0)
 
 # An alternative without patterns starts with `|` or `->`, which end other blocks.
-CasesBlock <- LBrace CasesAlt(_col) BRest(5, _col) RBrace
+CasesBlock <- LBrace CasesAlt(0 - 1) BRest(5) RBrace
             / CasesEntries(_col)
 
 CasesEntries(c :: Int) :: ()
@@ -344,7 +344,7 @@ CasesRest <- Semi (&{ _col >= c } CasesAlt(_col))? CasesRest(c)
            / ''
 
 CasesAlt(i :: Int) :: ()
-CasesAlt <- CasesAltAt(_col, i)
+CasesAlt <- CasesAltAt(i, i)
 
 CasesAltAt(col :: Int, i :: Int) :: ()
 CasesAltAt <- ( SimpleExpr(1) (Cont(i) SimpleExpr(1))* CaseRhs(i)
@@ -516,14 +516,16 @@ CharLit <- CharTok Sp
 StrLit <- StrTok Sp
 
 # `_` may stand between digits, after `0x`, `0o` and `0b`, and before an exponent (ADR 0183).
-IntTok <- '0' [xX] ('_'* HexDigit)+ ('#' '#'?)?
-        / '0' [oO] ('_'* OctDigit)+ ('#' '#'?)?
-        / '0' [bB] ('_'* [01])+ ('#' '#'?)?
-        / Digits !('.' [0-9]) ('#' '#'?)?
+# U+0001 stands for the '-' of a literal like -1#, and U+0002 for the '#' after a character
+# or a fraction. The text gets them before the parse when MagicHash is on (ADR 0204).
+IntTok <- [\u{01}]? '0' [xX] ('_'* HexDigit)+ ('#' '#'?)?
+        / [\u{01}]? '0' [oO] ('_'* OctDigit)+ ('#' '#'?)?
+        / [\u{01}]? '0' [bB] ('_'* [01])+ ('#' '#'?)?
+        / [\u{01}]? Digits !('.' [0-9]) ('#' '#'?)?
 
 FloatTok <- '0' [xX] ('_'* HexDigit)+ ('.' HexDigit ('_'* HexDigit)* BinExponent? / BinExponent)
-          / Digits '.' Digits Exponent?
-          / Digits Exponent
+          / [\u{01}]? Digits '.' Digits Exponent? [\u{02}]*
+          / [\u{01}]? Digits Exponent [\u{02}]*
 
 Digits <- [0-9] ('_'* [0-9])*
 
@@ -535,7 +537,7 @@ HexDigit <- [0-9a-fA-F]
 
 OctDigit <- [0-7]
 
-CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / ( 'DC' [1-4] / [A-Z]+ ) ) / !['\\\n] . ) '\''
+CharTok <- '\'' ( '\\' ( [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / ( 'DC' [1-4] / [A-Z]+ ) ) / !['\\\n] . ) '\'' [\u{02}]?
 
 StrTok <- '"' ( '\\' ( [ \t\r\n]+ '\\' / [abfnrtv\\"'&] / 'x' HexDigit+ / 'o' OctDigit+ / [0-9]+ / . ) / !["\n] . )* '"' '#'?
 

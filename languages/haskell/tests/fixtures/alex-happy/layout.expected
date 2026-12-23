@@ -14,3 +14,5 @@ shape
 ["zero","odd","even"]
 @@layout-without-braces
 3
+@@lambda-cases-in-braces
+["zero","less","more"]
