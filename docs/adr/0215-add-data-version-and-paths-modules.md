@@ -1,6 +1,6 @@
 # ADR 0215: Haskell の `Data.Version` を足し、`Paths_*` を渡された名前と版から作る
 
-Status: proposed {"depends":["docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md"]}
+Status: accepted-pending {"depends":["docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md"]}
 
 ## 文脈
 

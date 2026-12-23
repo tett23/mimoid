@@ -1,6 +1,6 @@
 # ADR 0214: Haskell の base のインスタンスの残りと、`GHC.Clock` を足す
 
-Status: proposed {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md","docs/adr/0188-make-haskell-rational-exact.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0200-add-nonempty-and-foldable1.md","docs/adr/0208-read-the-clock-and-the-time-zone-in-haskell.md"]}
+Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md","docs/adr/0188-make-haskell-rational-exact.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0200-add-nonempty-and-foldable1.md","docs/adr/0208-read-the-clock-and-the-time-zone-in-haskell.md"]}
 
 ## 文脈
 

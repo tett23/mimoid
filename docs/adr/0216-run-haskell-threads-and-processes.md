@@ -1,6 +1,6 @@
 # ADR 0216: Haskell の `forkIO` と `MVar` を一つずつ動く OS のスレッドで動かし、`System.Process` を足す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md"]}
 
 ## 文脈
 

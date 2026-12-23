@@ -1,6 +1,6 @@
 # ADR 0184: Haskell の foreign import と foreign export を、生成した C を通してつなぐ
 
-Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
+Status: superseded-pending {"changes":[{"part":"「公開した関数」の、呼び返しを許すスレッドの決まりに、記録の置き場所を足すこと","by":["docs/adr/0216-run-haskell-threads-and-processes.md"],"kind":"supplement"}],"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
 
 ## 文脈
 
