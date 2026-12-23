@@ -74,6 +74,8 @@ pub struct HaskellDataSig {
     /// Names of all constructors in the declaration, exported or not, in declaration order
     /// (ADR 0179). A caller must not let its users write a name that `constructors` lacks.
     pub declared_constructors: Vec<String>,
+    /// Values are those of the constructor's only field, without a cell (ADR 0186).
+    pub is_newtype: bool,
 }
 
 impl HaskellDataSig {
@@ -1478,6 +1480,10 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
         .iter()
         .filter_map(|(name, entity)| match entity {
             TypeEntity::Data { qual, arity, ctors } => {
+                let is_newtype = ctors
+                    .iter()
+                    .filter_map(|cname| iface.ctors.get(cname))
+                    .any(|c| c.is_newtype);
                 let constructors = ctors
                     .iter()
                     .filter_map(|cname| {
@@ -1498,6 +1504,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
                     arity: *arity,
                     constructors,
                     declared_constructors: ctors.clone(),
+                    is_newtype,
                 })
             }
             _ => None,

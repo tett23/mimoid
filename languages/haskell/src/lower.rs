@@ -2081,7 +2081,10 @@ enum Ctor {
     Nil,
     Cons,
     Tuple(usize),
-    Identity,
+    Identity {
+        /// A `newtype` of a lifted type: matching the constructor evaluates nothing.
+        lazy: bool,
+    },
     Data {
         name: String,
         tag: u32,
@@ -2137,7 +2140,7 @@ impl Ctor {
     fn arity(&self) -> usize {
         match self {
             Ctor::Bool(_) | Ctor::Unit | Ctor::Nil => 0,
-            Ctor::Identity => 1,
+            Ctor::Identity { .. } => 1,
             Ctor::Cons => 2,
             Ctor::Tuple(n) => *n,
             Ctor::Data { arity, .. } => *arity,
@@ -2151,7 +2154,7 @@ impl Ctor {
             Ctor::Cons => Some((TAG_CONS, CONS.to_owned())),
             Ctor::Tuple(n) => Some(tuple_ctor(*n)),
             Ctor::Data { name, tag, .. } => Some((*tag, name.clone())),
-            Ctor::Bool(_) | Ctor::Unit | Ctor::Identity => None,
+            Ctor::Bool(_) | Ctor::Unit | Ctor::Identity { .. } => None,
         }
     }
 }
@@ -3221,17 +3224,22 @@ impl Lw<'_> {
                 _ => {}
             }
         }
-        if (module == "GHC.Exts" && matches!(name, "I#" | "W#" | "C#" | "D#" | "F#" | "Ptr"))
-            || (module == "Prelude" && name == "IO")
-            || (module == "Data.Array.Byte" && name == "ByteArray")
-        {
-            return Ok(Ctor::Identity);
+        // Inference defines these without a declaration.
+        if module == "GHC.Exts" && matches!(name, "I#" | "W#" | "C#" | "D#" | "F#") {
+            return Ok(Ctor::Identity { lazy: false });
         }
         let ci = self
             .prog
             .ctors
             .get(&(module.to_owned(), name.to_owned()))
             .ok_or_else(|| format!("internal: unknown constructor '{module}.{name}'"))?;
+        if ci.is_newtype {
+            // The names of the unlifted types end with `#`.
+            let lazy = crate::ffi::split_arrow(&ci.scheme.ty).is_some_and(
+                |(field, _)| !matches!(field.spine().0, Ty::Con(c) if c.ends_with('#')),
+            );
+            return Ok(Ctor::Identity { lazy });
+        }
         let (tag, ir) = ctor_ir(module, name);
         Ok(Ctor::Data {
             tag,
@@ -3249,7 +3257,7 @@ impl Lw<'_> {
         match c {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
-            Ctor::Identity => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Identity { .. } => fields.into_iter().next().unwrap_or_else(unit),
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 if let Ctor::Tuple(n) = c
@@ -3282,7 +3290,7 @@ impl Lw<'_> {
         match c {
             Ctor::Bool(b) => bool_lit(*b),
             Ctor::Unit => unit(),
-            Ctor::Identity => fields.into_iter().next().unwrap_or_else(unit),
+            Ctor::Identity { .. } => fields.into_iter().next().unwrap_or_else(unit),
             _ => {
                 let (tag, name) = c.heap().unwrap_or((0, String::new()));
                 let mut binds = Vec::new();
@@ -4687,7 +4695,9 @@ impl Lw<'_> {
         if lifted && clauses.first().is_some_and(|c| !self.forces(&c.pats[0])) {
             // These constructors have no cell, so their match does not evaluate the value.
             for p in clauses[1..].iter_mut().map(|c| &mut c.pats[0]) {
-                if matches!(under_as(p), Pat::Con(Ctor::Unit | Ctor::Identity, _)) {
+                if matches!(under_as(p), Pat::Con(Ctor::Unit | Ctor::Identity { .. }, _))
+                    && self.forces(p)
+                {
                     *p = Pat::Bang(Box::new(p.clone()));
                 }
             }
@@ -4714,6 +4724,9 @@ impl Lw<'_> {
             | Pat::Lazy(..)
             | Pat::View(..)
             | Pat::Syn(..) => false,
+            Pat::Con(Ctor::Identity { lazy: true }, args) => {
+                args.first().is_some_and(|a| self.forces(a))
+            }
             Pat::Num(_, k) => !matches!(self.info.lit_pats.get(k), Some((LitTy::Dict(_), _))),
             Pat::Str(_, k) => self
                 .info
@@ -4925,6 +4938,11 @@ impl Lw<'_> {
                 continue;
             }
             let c = self.ctor(&ci.module, &ci.name)?;
+            if let Ctor::Identity { .. } = c
+                && let Some(new) = vals.first()
+            {
+                return Ok(wrap(binds, new.clone()));
+            }
             let (tag, ir) = c.heap().unwrap_or((0, String::new()));
             let fs: Vec<String> = (0..ci.slots()).map(|i| format!("_rf{i}")).collect();
             let (dicts, old_fields) = fs.split_at(ci.scheme.preds.len());
@@ -5523,7 +5541,7 @@ impl Lw<'_> {
                 })
             }
             Pat::Con(Ctor::Unit, _) => k(self),
-            Pat::Con(Ctor::Identity, args) => {
+            Pat::Con(Ctor::Identity { .. }, args) => {
                 if let Some(inner) = args.first() {
                     self.pat(inner, v, fail, k)
                 } else {
@@ -6346,6 +6364,18 @@ impl Lw<'_> {
                 if !done.insert(f.clone()) || self.hides_field(&ctors, &f) {
                     continue;
                 }
+                let sym = self.top_sym(&f);
+                if let [c] = ctors.as_slice()
+                    && c.is_newtype
+                {
+                    let mut params: Vec<String> =
+                        (0..c.field_dicts(0)).map(|j| format!("_fd{j}")).collect();
+                    let args = params.iter().map(var).collect();
+                    let body = force(self.call_value(var("_r"), args));
+                    params.push("_r".to_owned());
+                    self.push_fn(sym, params, body);
+                    continue;
+                }
                 let mut alts = Vec::new();
                 let mut dicts: Vec<String> = Vec::new();
                 for c in &ctors {
@@ -6369,7 +6399,6 @@ impl Lw<'_> {
                         &format!("No match in record selector {f}"),
                     )),
                 );
-                let sym = self.top_sym(&f);
                 dicts.push("_r".to_owned());
                 self.push_fn(sym, dicts, body);
             }
