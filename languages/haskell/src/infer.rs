@@ -558,6 +558,27 @@ pub(crate) fn op_nodes(oe: &CstNode) -> Vec<&CstNode> {
         .collect()
 }
 
+/// Whether a `-` precedes the term `nt`.
+pub(crate) fn is_negated(nt: &CstNode) -> bool {
+    nt.children
+        .iter()
+        .any(|c| c.is_token && c.text.trim() == "-")
+}
+
+/// The operators of `oe`, with the fixities that `fixity` finds.
+pub(crate) fn op_fixities_of(
+    ops: &[&CstNode],
+    mut fixity: impl FnMut(&CstNode) -> R<Fixity>,
+) -> R<Vec<OpFixity>> {
+    ops.iter()
+        .map(|op| {
+            let (prec, assoc) = fixity(op)?;
+            let name = op_text(op);
+            Ok(OpFixity { name, prec, assoc })
+        })
+        .collect()
+}
+
 /// A top-level or local binding head: the name and the number of argument patterns, or
 /// `None` for a pattern binding.
 pub fn funbind_head(fb: &CstNode) -> Option<(String, usize)> {
@@ -2211,47 +2232,63 @@ impl Infer<'_> {
     fn op_expr(&mut self, oe: &CstNode) -> R<Ty> {
         let nts = oe.child_rules("NegTerm");
         let ops = op_nodes(oe);
+        if let [nt] = nts[..]
+            && ops.is_empty()
+        {
+            let t = self.app_expr(nt.child_rule("AppExpr").ok_or("empty term")?)?;
+            if is_negated(nt) {
+                self.negated(nt, &t);
+            }
+            return Ok(t);
+        }
         let mut terms = Vec::with_capacity(nts.len());
         for nt in &nts {
-            terms.push(self.neg_term(nt)?);
-        }
-        if ops.is_empty() {
-            return terms
-                .into_iter()
-                .next()
-                .ok_or_else(|| "empty expression".to_owned());
+            let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
+            terms.push(self.app_expr(ae)?);
         }
         let mut op_tys = Vec::with_capacity(ops.len());
-        let mut fixities = Vec::with_capacity(ops.len());
-        for o in &ops {
-            let (t, fixity) = self.op_occ(o)?;
+        let fixities = op_fixities_of(&ops, |o| {
+            let (t, fixity) = self.op_occ(o, o)?;
             op_tys.push(t);
-            fixities.push(fixity);
-        }
-        let first = terms.remove(0);
-        let pairs: Vec<(Fixity, Ty)> = fixities.into_iter().zip(terms).collect();
-        let mut err: Option<String> = None;
-        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
-            let res = self.fresh();
-            let want = funs(vec![l, r], res.clone());
-            if let Err(e) = self.unify(&op_tys[i], &want)
-                && err.is_none()
-            {
-                err = Some(format!("{e} in operator '{}'", op_text(ops[i])));
+            Ok(fixity)
+        })?;
+        let neg: Vec<bool> = nts.iter().map(|nt| is_negated(nt)).collect();
+        let tree = resolve_ops(&neg, &fixities)?;
+        self.op_tree(&tree, &nts, &terms, &fixities, &op_tys)
+    }
+
+    fn op_tree(
+        &mut self,
+        tree: &OpTree,
+        nts: &[&CstNode],
+        terms: &[Ty],
+        ops: &[OpFixity],
+        op_tys: &[Ty],
+    ) -> R<Ty> {
+        match tree {
+            OpTree::Term(i) => Ok(terms[*i].clone()),
+            OpTree::Neg(i, inner) => {
+                let t = self.op_tree(inner, nts, terms, ops, op_tys)?;
+                self.negated(nts[*i], &t);
+                Ok(t)
             }
-            res
-        });
-        match err {
-            Some(e) => Err(e),
-            None => Ok(res),
+            OpTree::Op(l, i, r) => {
+                let l = self.op_tree(l, nts, terms, ops, op_tys)?;
+                let r = self.op_tree(r, nts, terms, ops, op_tys)?;
+                let res = self.fresh();
+                self.unify(&op_tys[*i], &funs(vec![l, r], res.clone()))
+                    .map_err(|e| format!("{e} in operator '{}'", ops[*i].name))?;
+                Ok(res)
+            }
         }
     }
 
     /// The type and the fixity of an operator between two operands. The fixity is that of
-    /// the definition which the operator resolves to (ADR 0197).
-    fn op_occ(&mut self, op: &CstNode) -> R<(Ty, Fixity)> {
+    /// the definition which the operator resolves to (ADR 0197). Errors of its constraints are
+    /// reported at `at`.
+    fn op_occ(&mut self, op: &CstNode, at: &CstNode) -> R<(Ty, Fixity)> {
         let name = op_text(op);
-        let t = self.var_occ(op, &name)?;
+        let t = self.var_occ_at(op, &name, at)?;
         let (_, name, module, resolved, ..) =
             self.occ_raw.last().ok_or("internal: no occurrence")?;
         let fixity = match resolved {
@@ -2269,21 +2306,33 @@ impl Infer<'_> {
         Ok((t, fixity))
     }
 
-    fn neg_term(&mut self, nt: &CstNode) -> R<Ty> {
-        let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
-        let t = self.app_expr(ae)?;
-        if nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-")
-        {
-            let resolved = self.zonk(&t);
-            if !matches!(resolved, Ty::Con(ref c) if c == "GHC.Exts.Int#") {
-                let id = self.want(nt, Pred::new("Prelude.Num", t.clone()));
-                self.lit_raw.push((key(nt), id, false));
-            }
+    /// Records the type `t` of what the `-` of `nt` negates.
+    fn negated(&mut self, nt: &CstNode, t: &Ty) {
+        let resolved = self.zonk(t);
+        if !matches!(resolved, Ty::Con(ref c) if c == "GHC.Exts.Int#") {
+            let id = self.want(nt, Pred::new("Prelude.Num", t.clone()));
+            self.lit_raw.push((key(nt), id, false));
         }
-        Ok(t)
+    }
+
+    /// Checks the section of `op` and `e`, whose operators already have their fixities.
+    fn section(&self, e: &CstNode, op: &CstNode, fixity: Fixity, left: bool) -> R<()> {
+        let oe = e.child_rule("OpExpr").ok_or("empty expression")?;
+        let neg: Vec<bool> = oe
+            .child_rules("NegTerm")
+            .into_iter()
+            .map(is_negated)
+            .collect();
+        if !neg.contains(&true) {
+            return Ok(());
+        }
+        let known = |o: &CstNode| {
+            let fixity = self.op_fixities.get(&key(o)).copied();
+            fixity.ok_or_else(|| format!("internal: '{}' has no fixity", op_text(o)))
+        };
+        let ops = op_fixities_of(&op_nodes(oe), known)?;
+        let op = op_fixities_of(&[op], |_| Ok(fixity))?;
+        check_section(&resolve_ops(&neg, &ops)?, &ops, &op[0], left)
     }
 
     fn app_expr(&mut self, ae: &CstNode) -> R<Ty> {
@@ -2551,7 +2600,6 @@ impl Infer<'_> {
             .iter()
             .find(|c| (c.is_token && c.text.trim() == "$") || (!c.is_token && c.kind == "InfixOp"));
         if let Some(op) = op {
-            let name = op_text(op);
             let e = es.first().ok_or("bad section")?;
             // `(op e)` is a right section when the operator comes first.
             let op_first = be.children.iter().position(|c| std::ptr::eq(c, op))
@@ -2559,8 +2607,9 @@ impl Infer<'_> {
                     .iter()
                     .position(|c| !c.is_token && c.kind == "Expr");
             // GHC reports a left section at its start.
-            let ot = self.var_occ_at(op, &name, if op_first { op } else { e })?;
+            let (ot, fixity) = self.op_occ(op, if op_first { op } else { e })?;
             let et = self.expr(e)?;
+            self.section(e, op, fixity, !op_first)?;
             let (a, r) = (self.fresh(), self.fresh());
             return if op_first {
                 self.unify_at(
@@ -3197,12 +3246,8 @@ impl Infer<'_> {
 
     fn pat_term(&mut self, nt: &CstNode) -> R<PatRes> {
         let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-        let neg = nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-");
         let r = self.pat_app(ae)?;
-        if neg {
+        if is_negated(nt) {
             self.want(nt, Pred::new("Prelude.Num", r.0.clone()));
         }
         Ok(r)
@@ -3210,33 +3255,18 @@ impl Infer<'_> {
 
     /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
     fn pat_ops(&mut self, terms: Vec<PatRes>, ops: &[&CstNode], whole: &CstNode) -> R<PatRes> {
-        let mut terms = terms.into_iter();
-        let first = terms.next().ok_or("bad pattern")?;
-        if ops.is_empty() {
-            return Ok(first);
-        }
         if ops.iter().any(|o| !is_conname(&op_text(o))) {
             return Err(format!("unsupported operator pattern '{}'", text(whole)));
         }
-        let fixities = ops
-            .iter()
-            .map(|o| self.pat_op_fixity(o))
-            .collect::<R<Vec<_>>>()?;
-        let pairs: Vec<(Fixity, PatRes)> = fixities.into_iter().zip(terms).collect();
-        let mut err: Option<String> = None;
-        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
-            let op = op_text(ops[i]);
-            let joined = if op == ":" {
+        let fixities = op_fixities_of(ops, |o| self.pat_op_fixity(o))?;
+        fold_ops(terms, &fixities, &mut |l, i, r| {
+            let op = &fixities[i].name;
+            if op == ":" {
                 self.cons_pat(l, r)
             } else {
-                self.ctor_pat(ops[i], &op, vec![l, r])
-            };
-            joined.unwrap_or_else(|e| {
-                err.get_or_insert(e);
-                (tcon("()"), Vec::new())
-            })
-        });
-        err.map_or(Ok(res), Err)
+                self.ctor_pat(ops[i], op, vec![l, r])
+            }
+        })
     }
 
     /// The fixity of the constructor or the pattern synonym that `op` resolves to.

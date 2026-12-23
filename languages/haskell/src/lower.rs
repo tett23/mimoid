@@ -26,11 +26,11 @@ use crate::infer::Program;
 use crate::infer::{
     CtorInfo, Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind,
     ValKind, cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
-    guarded_alts, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr, pattern_binders,
-    text, top_decls, tuple_con,
+    guarded_alts, is_conname, is_negated, key, name_of, op_fixities_of, op_nodes, op_text,
+    parse_unboxed_expr, pattern_binders, text, top_decls, tuple_con,
 };
 use crate::normalize::normalize_tree;
-use crate::types::{Dict, Fixity, InstInfo, Ty, base_of, fold_by_fixity};
+use crate::types::{Dict, Fixity, InstInfo, OpTree, Ty, base_of, fold_ops, resolve_ops};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
     InlineHint, PrimOp,
@@ -3231,13 +3231,6 @@ fn pick(i: &str, first: i64, values: &[E]) -> E {
     )
 }
 
-/// An operator expression folded by fixity: leaves are term indices.
-#[derive(Clone)]
-enum OpTree {
-    Leaf(usize),
-    Node(Box<OpTree>, usize, Box<OpTree>),
-}
-
 impl Lw<'_> {
     fn dict_exprs(&mut self, dicts: &[Dict]) -> R<Vec<E>> {
         dicts.iter().map(|d| self.dict_expr(d)).collect()
@@ -3478,18 +3471,14 @@ impl Lw<'_> {
     fn op_expr(&mut self, oe: &CstNode) -> R<E> {
         let nts = oe.child_rules("NegTerm");
         let ops = op_nodes(oe);
-        if ops.is_empty() {
-            let nt = nts.first().ok_or("empty expression")?;
-            return self.neg_term(nt);
+        if let [nt] = nts[..]
+            && ops.is_empty()
+            && !is_negated(nt)
+        {
+            return self.app_expr(nt.child_rule("AppExpr").ok_or("empty term")?);
         }
-        let pairs = ops
-            .iter()
-            .enumerate()
-            .map(|(i, o)| Ok((self.op_fixity(o)?, OpTree::Leaf(i + 1))))
-            .collect::<R<Vec<_>>>()?;
-        let tree = fold_by_fixity(OpTree::Leaf(0), &pairs, &mut |l, i, r| {
-            OpTree::Node(Box::new(l), i, Box::new(r))
-        });
+        let neg: Vec<bool> = nts.iter().map(|nt| is_negated(nt)).collect();
+        let tree = resolve_ops(&neg, &op_fixities_of(&ops, |o| self.op_fixity(o))?)?;
         self.op_tree(&tree, &nts, &ops)
     }
 
@@ -3500,8 +3489,12 @@ impl Lw<'_> {
 
     fn op_tree(&mut self, t: &OpTree, nts: &[&CstNode], ops: &[&CstNode]) -> R<E> {
         match t {
-            OpTree::Leaf(i) => self.neg_term(nts[*i]),
-            OpTree::Node(l, i, r) => {
+            OpTree::Term(i) => {
+                let ae = nts[*i].child_rule("AppExpr").ok_or("empty term")?;
+                self.app_expr(ae)
+            }
+            OpTree::Neg(i, inner) => self.negation(nts[*i], inner, nts, ops),
+            OpTree::Op(l, i, r) => {
                 let a = self.op_tree(l, nts, ops)?;
                 let b = self.op_tree(r, nts, ops)?;
                 self.occ_apply(ops[*i], vec![a, b])
@@ -3509,26 +3502,26 @@ impl Lw<'_> {
         }
     }
 
-    fn neg_term(&mut self, nt: &CstNode) -> R<E> {
-        let ae = nt.child_rule("AppExpr").ok_or("empty term")?;
-        let neg = nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-");
-        if neg
-            && let Some(lt) = self.info.lits.get(&key(nt)).cloned()
+    /// The negation of `inner` by the `-` of `nt`.
+    fn negation(
+        &mut self,
+        nt: &CstNode,
+        inner: &OpTree,
+        nts: &[&CstNode],
+        ops: &[&CstNode],
+    ) -> R<E> {
+        let lit = self.info.lits.get(&key(nt)).cloned();
+        if let OpTree::Term(_) = inner
+            && let Some(lt) = &lit
             && !matches!(lt, LitTy::Dict(_))
-            && let Some(c) = direct_int_lit(ae)
+            && let Some(c) = nt.child_rule("AppExpr").and_then(direct_int_lit)
         {
             return self
-                .num_lit(NumLit::Int(c.negate()), &lt)
+                .num_lit(NumLit::Int(c.negate()), lt)
                 .map_err(|e| located(nt, &e));
         }
-        let e = self.app_expr(ae)?;
-        if !neg {
-            return Ok(e);
-        }
-        let Some(lt) = self.info.lits.get(&key(nt)).cloned() else {
+        let e = self.op_tree(inner, nts, ops)?;
+        let Some(lt) = lit else {
             return Ok(match e {
                 E::IntLit(i) => int(i.wrapping_neg()),
                 _ => prim(PrimOp::Neg, vec![force(e)]),
@@ -4460,11 +4453,7 @@ impl Lw<'_> {
 
     fn pat_term(&mut self, nt: &CstNode) -> R<Pat> {
         let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-        let neg = nt
-            .children
-            .iter()
-            .any(|c| c.is_token && c.text.trim() == "-");
-        match (neg, self.pat_app(ae)?) {
+        match (is_negated(nt), self.pat_app(ae)?) {
             (false, p) => Ok(p),
             (true, Pat::Num(n, k)) => Ok(Pat::Num(n.negate(), k)),
             (true, Pat::UnboxedInt(i)) => Ok(Pat::UnboxedInt(i.wrapping_neg())),
@@ -4474,30 +4463,16 @@ impl Lw<'_> {
 
     /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
     fn pat_ops(&mut self, terms: Vec<Pat>, ops: &[&CstNode], whole: &CstNode) -> R<Pat> {
-        let mut terms = terms.into_iter();
-        let first = terms.next().ok_or("bad pattern")?;
-        if ops.is_empty() {
-            return Ok(first);
-        }
         if ops.iter().any(|o| !is_conname(&op_text(o))) {
             return Err(format!("unsupported operator pattern '{}'", text(whole)));
         }
-        let fixities = ops
-            .iter()
-            .map(|o| self.op_fixity(o))
-            .collect::<R<Vec<_>>>()?;
-        let pairs: Vec<(Fixity, Pat)> = fixities.into_iter().zip(terms).collect();
-        let mut err: Option<String> = None;
-        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
-            if op_text(ops[i]) == ":" {
-                return Pat::Con(Ctor::Cons, vec![l, r]);
+        let fixities = op_fixities_of(ops, |o| self.op_fixity(o))?;
+        fold_ops(terms, &fixities, &mut |l, i, r| {
+            if fixities[i].name == ":" {
+                return Ok(Pat::Con(Ctor::Cons, vec![l, r]));
             }
-            self.con_or_syn_pat(ops[i], vec![l, r]).unwrap_or_else(|e| {
-                err.get_or_insert(e);
-                Pat::Wild
-            })
-        });
-        err.map_or(Ok(res), Err)
+            self.con_or_syn_pat(ops[i], vec![l, r])
+        })
     }
 
     fn lazy_pat(&mut self, lp: &CstNode) -> R<Pat> {
