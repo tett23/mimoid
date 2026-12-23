@@ -139,7 +139,7 @@ GHC で、空のインスタンス `instance NFData a => NFData (T a)` を持つ
 
 `NFData` の分は、命令数では、測定のばらつきに隠れる。
 変換子の分は大きい。
-[ADR 0197](0197-complete-the-general-haskell-modules.md) の段 2 が構文解析を無くし、mimoid ADR 0178 が使わない関数を落とすと、二つとも縮む見込みである（推測）。
+[ADR 0197](0197-complete-the-general-haskell-modules.md) の段 2 が構文解析を無くし、mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md) が使わない関数を落とすと、二つとも縮む見込みである（推測）。
 型推論の分は残る。
 
 ## 実装すること
