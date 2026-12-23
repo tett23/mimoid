@@ -8,6 +8,7 @@ use mimoid::frontend_ir::{
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceEncoding, SourceText};
+use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, call_closure, case_expr, clean_sym, float_lit, handle_expr,
     if_else, int, let_in, let_rec, make_con, make_mimoid_entry, make_module, perform, prim,
@@ -5716,7 +5717,11 @@ fn extract_static_format_rhs(se: &CstNode) -> Option<String> {
     None
 }
 
-fn parse_ocaml_float_lit(raw: &str) -> Result<f64, String> {
+/// A floating point literal. A hexadecimal one is rounded as OCaml 5.5.2 does: the first 15
+/// digits, with the last bit set if a digit after them is not zero, go to the nearest number,
+/// and scaling to a subnormal number rounds again (ADR 0227).
+#[doc(hidden)]
+pub fn parse_ocaml_float_lit(raw: &str) -> Result<f64, String> {
     let clean: String = raw.trim().chars().filter(|ch| *ch != '_').collect();
     let (neg, rest) = if let Some(r) = clean.strip_prefix('-') {
         (true, r)
@@ -5730,37 +5735,14 @@ fn parse_ocaml_float_lit(raw: &str) -> Result<f64, String> {
             .parse::<f64>()
             .map_err(|e| format!("bad OCaml float '{raw}': {e}"));
     };
-    let (mant, exp_str) = match hex.find(['p', 'P']) {
-        Some(idx) => (&hex[..idx], Some(&hex[idx + 1..])),
-        None => (hex, None),
-    };
-    let exp2: i32 = match exp_str {
-        Some(e) => e
-            .parse()
-            .map_err(|err| format!("bad OCaml float '{raw}': {err}"))?,
-        None => 0,
-    };
-    let (int_part, frac_part) = match mant.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (mant, ""),
-    };
-    let mut val: f64 = 0.0;
-    for ch in int_part.chars() {
-        let d = ch
-            .to_digit(16)
-            .ok_or_else(|| format!("bad OCaml float '{raw}'"))?;
-        val = val * 16.0 + f64::from(d);
-    }
-    let mut frac_scale = 1.0_f64 / 16.0;
-    for ch in frac_part.chars() {
-        let d = ch
-            .to_digit(16)
-            .ok_or_else(|| format!("bad OCaml float '{raw}'"))?;
-        val += f64::from(d) * frac_scale;
-        frac_scale /= 16.0;
-    }
-    let scaled = val * 2.0_f64.powi(exp2);
-    Ok(if neg { -scaled } else { scaled })
+    let hex = read_hex_float(hex).ok_or_else(|| format!("bad OCaml float '{raw}'"))?;
+    let zeros = hex.digits.iter().take_while(|d| **d == 0).count();
+    let digits = &hex.digits[zeros..];
+    let (kept, dropped) = digits.split_at(digits.len().min(15));
+    let m = kept.iter().fold(0_u64, |m, d| (m << 4) | u64::from(*d));
+    let sticky = u64::from(dropped.iter().any(|d| *d != 0));
+    let v = ldexp((m | sticky) as f64, hex.e + 4 * dropped.len() as i64);
+    Ok(if neg { -v } else { v })
 }
 
 fn parse_ocaml_int_lit(raw: &str) -> Result<i64, String> {
