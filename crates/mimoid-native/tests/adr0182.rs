@@ -241,17 +241,22 @@ fn fmul_deep() -> SsaFunc {
     )
 }
 
-/// `boom(n) = deep(n)`, then raises an exception.
+/// `boom(n) = deep(n)`, then raises an exception. The thrown value is the tagged `0`, a
+/// uniform value as mSSA requires of `ExcThrow`: the library exit drops it (ADR 0193).
 fn boom() -> SsaFunc {
     func(
         "boom",
         1,
         vec![block(
             0,
-            vec![call(1, "deep", vec![0]), SsaInst::ExcThrow { val: 1 }],
+            vec![
+                call(1, "deep", vec![0]),
+                SsaInst::ConstInt { dst: 2, val: 1 },
+                SsaInst::ExcThrow { val: 2 },
+            ],
             SsaTerm::Return { val: 1 },
         )],
-        vec![ValType::Scalar; 2],
+        vec![ValType::Scalar; 3],
         ValType::Scalar,
     )
 }
