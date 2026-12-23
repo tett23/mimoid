@@ -3,6 +3,9 @@
 //! from a host function, keep working.
 //!
 //! `Int` crosses the boundary tagged as `(n << 1) | 1`: `raw=5` is 2.
+//!
+//! The tests share one compiled Haskell module and one library per set of options. The
+//! import check for every native target is in `crates/mimoid-native/tests/adr0194.rs`.
 
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
@@ -11,8 +14,10 @@ use mimoid::{
 };
 use mimoid_hs::program::compile_program_with_exports;
 use mimoid_lang_common::cli::SourceText;
+use std::collections::BTreeMap;
 use std::fs;
 use std::process::{Command, Output};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const MESSAGE: &str = "mimoid: concurrent call into a single-threaded library\n";
 
@@ -162,22 +167,39 @@ fn lib_opts(target: TargetTriple, conc: ConcurrencyMode, run_stack_bytes: u64) -
     opts
 }
 
-fn lib_module() -> FrontendCoreModule {
-    let mut mods = compile_program_with_exports(&[SourceText::utf8("Lib.hs", LIB)], &[])
-        .expect("compile Haskell library");
-    assert_eq!(mods.len(), 1, "one module");
-    mods.remove(0)
+/// The Haskell `Lib`, compiled once for all the tests.
+fn lib_module() -> &'static FrontendCoreModule {
+    static MODULE: OnceLock<FrontendCoreModule> = OnceLock::new();
+    MODULE.get_or_init(|| {
+        let mut mods = compile_program_with_exports(&[SourceText::utf8("Lib.hs", LIB)], &[])
+            .expect("compile Haskell library");
+        assert_eq!(mods.len(), 1, "one module");
+        mods.remove(0)
+    })
 }
 
-fn compile_lib(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
-    compile_frontend_core(module, opts)
-        .expect("compile library")
-        .artifact
+/// Built libraries keyed by (multithreaded, stack size).
+type Libs = BTreeMap<(bool, u64), Arc<[u8]>>;
+
+/// The library built with `opts`, built once per concurrency mode and stack size.
+fn compile_lib(opts: &CompileOptions) -> Arc<[u8]> {
+    static LIBS: Mutex<Libs> = Mutex::new(BTreeMap::new());
+    let key = (
+        opts.concurrency == ConcurrencyMode::MultiThread,
+        opts.run_stack_bytes,
+    );
+    let mut libs = LIBS.lock().unwrap_or_else(|e| e.into_inner());
+    Arc::clone(libs.entry(key).or_insert_with(|| {
+        compile_frontend_core(lib_module(), opts)
+            .expect("compile library")
+            .artifact
+            .into()
+    }))
 }
 
 /// Builds the library with `opts`, links it with `host`, runs it and returns its output.
 fn run_host(tag: &str, opts: &CompileOptions, host: &str) -> Output {
-    let lib = compile_lib(&lib_module(), opts);
+    let lib = compile_lib(opts);
     let dir = std::env::temp_dir().join(format!("mimoid_adr0194_{tag}_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("create temp dir");
@@ -276,51 +298,5 @@ fn adr0194_i3_nested_call_from_host_callback() {
         ] {
             assert!(stdout.contains(want), "{tag}: want `{want}`\n{stdout}");
         }
-    }
-}
-
-/// The single-threaded libraries of every native target import the thread identifier and
-/// `abort`; multithreaded ones do not.
-#[test]
-fn adr0194_i1_single_thread_libraries_import_thread_id_and_abort() {
-    let cases = [
-        (TargetTriple::Aarch64AppleDarwin, "_pthread_self", "_abort"),
-        (
-            TargetTriple::Aarch64UnknownLinuxGnu,
-            "pthread_self",
-            "abort",
-        ),
-        (TargetTriple::X86_64UnknownLinuxGnu, "pthread_self", "abort"),
-        (
-            TargetTriple::X86_64PcWindowsMsvc,
-            "GetCurrentThreadId",
-            "abort",
-        ),
-        (
-            TargetTriple::X86_64PcWindowsGnu,
-            "GetCurrentThreadId",
-            "abort",
-        ),
-    ];
-    let has = |bytes: &[u8], name: &str| {
-        let mut needle = name.as_bytes().to_vec();
-        needle.push(0);
-        bytes.windows(needle.len()).any(|w| w == needle.as_slice())
-    };
-    let module = lib_module();
-    for (target, tid, abort) in cases {
-        for stack in [DEFAULT_RUN_STACK_BYTES, 0] {
-            let opts = lib_opts(target, ConcurrencyMode::SingleThread, stack);
-            let st = compile_lib(&module, &opts);
-            assert!(has(&st, tid), "{target:?} {stack}: no `{tid}`");
-            assert!(has(&st, abort), "{target:?} {stack}: no `{abort}`");
-        }
-        let opts = lib_opts(
-            target,
-            ConcurrencyMode::MultiThread,
-            DEFAULT_RUN_STACK_BYTES,
-        );
-        let mt = compile_lib(&module, &opts);
-        assert!(!has(&mt, tid), "{target:?}: multithreaded imports `{tid}`");
     }
 }
