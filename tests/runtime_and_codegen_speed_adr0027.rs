@@ -360,6 +360,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
         purity: Purity::TotalPure,
     });
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -374,6 +375,7 @@ fn build_dispatch_ssa(fn_count: usize) -> SsaProgram {
 fn adr0027_i2_native_dispatch_jump_table_o1_and_oob_returns_zero() {
     // count == 0 case: only zero-arg functions
     let zero_prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -728,6 +730,7 @@ fn adr0027_i3_aarch64_fused_branch_fallthrough_and_imm_arithmetic() {
     ];
 
     let prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -872,6 +875,7 @@ int main(void) {
 
 fn build_drop_reuse_ssa() -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

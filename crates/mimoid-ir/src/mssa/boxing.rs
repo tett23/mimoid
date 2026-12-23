@@ -472,6 +472,7 @@ pub fn insert_uniform_boxing_with_layouts(
     let mut wrapper_names: BTreeMap<String, String> = BTreeMap::new();
     let mut new_wrappers: Vec<SsaFunc> = Vec::new();
     let has_exc = program_has_exceptions(program);
+    let cycles = &mut program.closure_cycles;
 
     for (fi, f) in program.funcs.iter_mut().enumerate() {
         let ctor_layout = &ctor_layouts[fi];
@@ -970,11 +971,12 @@ pub fn insert_uniform_boxing_with_layouts(
                                     existing_names.insert(cand.clone());
                                     new_wrappers.push(build_closure_wrapper(
                                         cand.clone(),
-                                        func,
+                                        cycles.wrapper_target(func),
                                         &ptypes,
                                         rtype,
                                         purity,
                                     ));
+                                    cycles.add_wrapper(func, &cand);
                                     cand
                                 })
                                 .clone();

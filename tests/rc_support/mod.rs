@@ -11,8 +11,10 @@ use mimoid::mssa::{
     lower_to_ssa_profiled_with_worklist_and_simd,
 };
 use mimoid::{
-    CompileOptions, EmitKind, OptimizationStats, PrimOp, TargetTriple, compile_frontend_core,
+    CompileOptions, ConcurrencyMode, EmitKind, OptimizationStats, PrimOp, TailCallMode,
+    TargetTriple, compile_frontend_core,
 };
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::fs;
@@ -283,11 +285,28 @@ fn stdout_of(mut cmd: Command, what: &str) -> String {
     String::from_utf8(out.stdout).expect("utf-8 stdout")
 }
 
+thread_local! {
+    static MODE: Cell<(TailCallMode, ConcurrencyMode)> = const { Cell::new((
+        TailCallMode::ReturnCall,
+        ConcurrencyMode::SingleThread,
+    )) };
+}
+
+/// Runs `body` with every module on this thread compiled in the given modes.
+pub fn with_modes(tail_call: TailCallMode, concurrency: ConcurrencyMode, body: impl FnOnce()) {
+    let before = MODE.replace((tail_call, concurrency));
+    body();
+    MODE.set(before);
+}
+
 fn options(target: TargetTriple, emit: EmitKind, optimize: bool) -> CompileOptions {
+    let (tail_call_mode, concurrency) = MODE.get();
     CompileOptions {
         target,
         emit,
         optimize,
+        tail_call_mode,
+        concurrency,
         ..CompileOptions::for_embedding()
     }
 }

@@ -1,5 +1,10 @@
 use super::*;
 
+/// Name of the function that runs `name` up to its next tail call.
+pub(super) fn step_name(name: &str) -> String {
+    format!("{name}__tramp_step")
+}
+
 pub fn lower_trampolines(
     program: &mut SsaProgram,
     target: TargetTriple,
@@ -15,7 +20,10 @@ pub fn lower_trampolines(
     let mut participants = BitSet::with_bits(fn_count);
 
     for f in &program.funcs {
-        let mut is_seed = f.name.ends_with("__cps") || f.name.starts_with("__tramp_k_");
+        let mut is_seed = f.name.ends_with("__cps")
+            || f.name.starts_with("__tramp_k_")
+            || program.closure_cycles.contains(&f.name)
+            || program.closure_cycles.is_apply_trampoline(&f.name);
         if !is_seed {
             let keep_native_tail_apply =
                 target.is_native() && !metering_active && !is_raw_val_type(f.ret_type);
@@ -108,9 +116,9 @@ pub fn lower_trampolines(
             continue;
         }
 
-        let step_name = format!("{}__tramp_step", f.name);
+        let step_func = step_name(&f.name);
         let mut step = f.clone();
-        step.name = step_name.clone();
+        step.name = step_func.clone();
         step.is_pub = false;
         step.returns_bounce = true;
         step.step_func = None;
@@ -152,6 +160,16 @@ pub fn lower_trampolines(
                     });
                     bb.term = SsaTerm::Return { val: dst };
                 }
+                SsaTerm::TailCall { func: callee, args }
+                    if program.closure_cycles.is_direct(&callee)
+                        && !is_unoptimizable_tail_call(args.len(), target, tail_mode) =>
+                {
+                    // The step owns its parameters, so it can take over this frame.
+                    bb.term = SsaTerm::TailCall {
+                        func: step_name(&callee),
+                        args,
+                    };
+                }
                 SsaTerm::TailCall { func: callee, args } => {
                     if let Some(cid) = fn_syms.get(&callee)
                         && participants.contains(cid.as_usize())
@@ -186,7 +204,7 @@ pub fn lower_trampolines(
                         step.num_vregs += 1;
                         bb.insts.push(SsaInst::MakeBounceClosure {
                             dst: more,
-                            func: format!("{callee}__tramp_step"),
+                            func: step_name(&callee),
                             captures: args,
                         });
                         bb.term = SsaTerm::Return { val: more };
@@ -290,7 +308,7 @@ pub fn lower_trampolines(
             params: Vec::new(),
             insts: vec![SsaInst::Call {
                 dst: init_b,
-                func: step_name.clone(),
+                func: step_func.clone(),
                 args: orig_params,
             }],
             term: SsaTerm::Br {
@@ -390,7 +408,7 @@ pub fn lower_trampolines(
 
         f.borrowed_params = BTreeSet::new();
         f.returns_bounce = false;
-        f.step_func = Some(step_name);
+        f.step_func = Some(step_func);
         let mut un_zero_opt: Option<(VReg, ValType)> = None;
         if has_exc {
             let un_zero = next_vreg;
@@ -505,6 +523,7 @@ pub fn lower_trampolines(
     }
 
     program.funcs.extend(step_funcs);
+    use_cycle_entries(program);
 
     for arity in needed_apply_arities {
         let params: Vec<VReg> = (0..=arity).collect();

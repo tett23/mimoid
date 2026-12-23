@@ -575,6 +575,7 @@ fn adr0161_i1_i2_yield_chain_cycle_reports_origin() {
         ],
     );
     let ssa = SsaProgram {
+        closure_cycles: Default::default(),
         funcs: vec![thunk, cont, main_fn],
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),

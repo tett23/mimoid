@@ -248,6 +248,7 @@ fn make_box_program() -> SsaProgram {
     };
 
     let mut prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -273,6 +274,7 @@ fn make_thunk_program() -> SsaProgram {
     );
 
     let mut prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -768,6 +770,7 @@ fn adr0095_i3_single_thread_and_unique_local_omit_atomic_rmw() {
         },
     );
     let local_prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

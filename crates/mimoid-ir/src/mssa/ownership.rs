@@ -16,7 +16,7 @@ pub fn analyze_ownership_and_borrowing(
     let trampoline_candidates: BTreeSet<String> = program
         .funcs
         .iter()
-        .filter(|f| is_trampoline_candidate_func(f))
+        .filter(|f| is_trampoline_candidate_func(f, &program.closure_cycles))
         .map(|f| f.name.clone())
         .collect();
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
@@ -28,6 +28,10 @@ pub fn analyze_ownership_and_borrowing(
                     SsaInst::MakeClosure { func: target, .. }
                     | SsaInst::MakeBounceClosure { func: target, .. } => {
                         indirect_targets.insert(target.clone());
+                        // Its entry forwards borrowed arguments to the original (ADR 0237).
+                        if let Some(origin) = program.closure_cycles.forwarded_origin(target) {
+                            indirect_targets.insert(origin.to_owned());
+                        }
                     }
                     SsaInst::AllocThunk { func: target, .. }
                     | SsaInst::ThunkYield {
@@ -47,6 +51,9 @@ pub fn analyze_ownership_and_borrowing(
         } else if thunk_abi_targets.contains(&func.name) {
             // `__mimoid_force` borrows `cur` (param 0) and passes `forced_child` (param 1) owned (root ADR 0160).
             func.borrowed_params = BTreeSet::from([0]);
+        } else if program.closure_cycles.is_direct(&func.name) {
+            // A direct call on a cycle leaves nothing to release after it (ADR 0237).
+            func.borrowed_params = BTreeSet::new();
         } else if func.is_pub && func.name != "main" {
             func.borrowed_params = func
                 .params
@@ -312,6 +319,7 @@ mod tests {
 
     fn program(funcs: Vec<SsaFunc>) -> SsaProgram {
         SsaProgram {
+            closure_cycles: Default::default(),
             funcs,
             ctors: BTreeMap::new(),
             host_effects: Vec::new(),

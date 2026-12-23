@@ -530,6 +530,7 @@ fn address_program(rounds: i64) -> SsaProgram {
         ctors: BTreeMap::new(),
         host_effects: Vec::new(),
         reachable_ctors: None,
+        closure_cycles: Default::default(),
     }
 }
 

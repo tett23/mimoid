@@ -20,6 +20,8 @@ pub struct SsaProgram {
     pub thunk_origins: BTreeMap<String, crate::mcore::OriginId>,
     /// CAFs whose references lower to `CafRef` + `Force` (ADR 0162).
     pub cafs: Vec<crate::mcore::CafDecl>,
+    /// Functions added for tail-call cycles through closures (ADR 0237).
+    pub closure_cycles: ClosureCycles,
 }
 
 #[derive(Debug, Clone)]

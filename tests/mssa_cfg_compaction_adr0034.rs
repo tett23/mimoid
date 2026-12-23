@@ -264,6 +264,7 @@ fn adr0034_i5_preserve_abi_and_wasm_host_imports() {
         purity: Purity::MutOrHostEffect,
     };
     let baseline = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

@@ -147,6 +147,7 @@ fn parse_ar_elf_symbols(ar: &[u8]) -> (BTreeSet<String>, BTreeSet<String>) {
 
 fn sample_alloc_ssa_program() -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

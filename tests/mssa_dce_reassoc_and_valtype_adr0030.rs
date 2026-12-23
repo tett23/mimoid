@@ -433,6 +433,7 @@ fn adr0030_i1_dce_and_invariant_block_arg_removal_preserve_side_effects() {
     // Also verify `cse_ssa` + `dce_ssa` + `infer_vreg_types` on synthetic SsaFunc removes CSE-dead vregs
     // from `unknown_vregs` and removes `Scalar` Dup/Drop while counting `rc_scalar_skipped`.
     let mut ssa_prog = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

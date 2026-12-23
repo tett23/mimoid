@@ -2998,6 +2998,7 @@ mod tests {
     #[test]
     fn adr0163_i2_backend_default_arm_errors() {
         let p = SsaProgram {
+            closure_cycles: Default::default(),
             origins: Vec::new(),
             thunk_origins: Default::default(),
             cafs: Vec::new(),
@@ -3076,6 +3077,7 @@ mod tests {
     }
     fn wasm(funcs: Vec<SsaFunc>) -> Vec<u8> {
         let p = SsaProgram {
+            closure_cycles: Default::default(),
             origins: Vec::new(),
             thunk_origins: Default::default(),
             cafs: Vec::new(),

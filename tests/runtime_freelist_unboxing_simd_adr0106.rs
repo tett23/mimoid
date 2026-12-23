@@ -39,6 +39,7 @@ fn temp_file(name: &str) -> PathBuf {
 
 fn sample_alloc_ssa_program() -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
@@ -592,6 +593,7 @@ fn adr0106_i5_escaping_or_mixed_ctor_keeps_uniform_boxing() {
 
     // 2. Mixed Scalar and Unknown values at different AllocCon sites
     let mut mixed_ssa = SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),

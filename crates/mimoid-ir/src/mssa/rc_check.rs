@@ -44,7 +44,8 @@ fn check(program: &SsaProgram, skip_immediates: bool) -> RcBalance {
         .collect();
     let mut out = RcBalance::default();
     for func in &program.funcs {
-        let (errors, leaks) = FuncCheck::new(func, &borrowed, skip_immediates).run();
+        let (errors, leaks) =
+            FuncCheck::new(func, &borrowed, skip_immediates, &program.closure_cycles).run();
         out.errors
             .extend(errors.into_iter().map(|e| format!("{}: {e}", func.name)));
         out.known_leaks += leaks;
@@ -229,6 +230,7 @@ fn local_con_roots(func: &SsaFunc) -> BTreeMap<VReg, BTreeSet<VReg>> {
 struct FuncCheck<'a> {
     func: &'a SsaFunc,
     borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
+    cycles: &'a ClosureCycles,
     borrowed_params: BTreeSet<VReg>,
     uncounted: BTreeSet<VReg>,
     local_fields: BTreeMap<VReg, &'a [VReg]>,
@@ -292,6 +294,7 @@ impl<'a> FuncCheck<'a> {
         func: &'a SsaFunc,
         borrowed: &'a BTreeMap<String, BTreeSet<usize>>,
         skip_immediates: bool,
+        cycles: &'a ClosureCycles,
     ) -> Self {
         let local_fields: BTreeMap<VReg, &[VReg]> = all_insts(func)
             .filter_map(|i| match i {
@@ -322,6 +325,7 @@ impl<'a> FuncCheck<'a> {
         Self {
             func,
             borrowed,
+            cycles,
             borrowed_params: func
                 .borrowed_params
                 .iter()
@@ -559,7 +563,9 @@ impl<'a> FuncCheck<'a> {
                     .collect()
             }
             // The trampoline driver releases what a CPS function hands to its continuation.
-            SsaTerm::TailApplyClosure { .. } if is_trampoline_candidate_func(self.func) => {
+            SsaTerm::TailApplyClosure { .. }
+                if is_trampoline_candidate_func(self.func, self.cycles) =>
+            {
                 term_inputs(term)
                     .into_iter()
                     .filter(|v| owned.get(v).is_some_and(|c| *c > 0))

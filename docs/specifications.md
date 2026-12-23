@@ -95,6 +95,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
   非末尾クロージャ適用を含まない対象関数については、残余深さ上限（`DIRECT_DEPTH_LIMIT = 64`、`ValType::Scalar`）を引数に取る直接再帰版 `f__direct` を併せて生成し、公開入口 `f` から初期深さ `64` で呼び出して対象関数間の直接呼出しを `g__direct(..., depth_rem - 1)` として維持し、残余深さが `0` 以下になった時点で共有の `__tramp_id_closure` を渡して `f__cps` へ引き継ぐ（[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)、[ADR 0101](adr/0101-bound-native-stack-usage-for-generated-parsers.md)）。
   元の関数の返り値の型が `Scalar` か `Float64` のとき、`f__cps` は継続と同じ統一した表現（`ValType::Unknown`）を返し、`f__cps` と継続の間の末尾呼出しを末尾のまま保つ。`f` と `f__direct` の返り値の型は変えず、`f__cps` の呼出しを末尾に置かずに、例外の検査の後で生の値へ変換する。`f__direct` は `f__cps` の結果と直接の再帰の結果を枝ごとに返すので、浅い再帰は生の値のまま計算する（[ADR 0235](adr/0235-return-uniform-values-from-cps-functions.md)）。
   自己末尾再帰および相互末尾再帰の SCC は対象外とし、深さカウンタや CPS 変換を挿入しない（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0014](adr/0014-bounded-direct-recursion-with-trampoline-fallback.md)）。
+  再帰の輪は直接の呼び出しだけで数え、`CoreExpr::Closure` を作る所は数えない。クロージャを通る末尾でない再帰は、スタックを使う（[ADR 0237](adr/0237-keep-tail-calls-through-closures.md)）。
   CPS 変換と、効果ハンドラを `__EffDone` と `__EffYield` へ降ろす変換は、対象の本体にある `CoreExpr::Join` を関数 `__tr_join_<番号>` へ持ち上げる（`lift_joins_for_cps`、[ADR 0229](adr/0229-lift-nested-join-points-in-cps-recursion.md)）。
   一つの `Join` を持ち上げるときは、`cont` の中のその `Join` への `Jump` をすべて関数の呼び出しに変えてから、`cont` の中の `Join` を持ち上げる。そのため、内側の `Join` の `body` から外側へ飛ぶ `Jump` も呼び出しに変わる。`Jump` は最も内側の同じ名前の `Join` へ飛ぶものとし、同じ名前の内側の `Join` の中は書き換えない。
   持ち上げた関数は、`body` が使う外側の変数を引数で受け取る。`cont` の中で同じ名前が束縛されている変数には `cont` の前で別名 `<名前>__jc<番号>` を付けて渡すので、`body` は常に `Join` の位置で見える値を読む。
@@ -169,6 +170,11 @@ Perceus が数える型は、ヒープの構築子が解放するフィールド
 `lower_trampolines` は、Wasm `PlainCall` 時の `TailCall`、ネイティブ ABI レジスタ上限（AArch64 は 8 引数、x86_64 は 6 引数）を超える `TailCall`、および末尾クロージャ適用 `TailApplyClosure` といった直接 TCO できない経路を統合トランポリンへ自動降格する（[ADR 0004](adr/0004-auto-trampoline-fallback.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 この降格では、単一ヒープ確保のバウンスクロージャ生成命令 `SsaInst::MakeBounceClosure`（ヘッダタグ `TAG_TRAMP_MORE`）、末尾呼び出し側ステップ関数 `{callee}__tramp_step`、末尾クロージャ適用側ステップ関数 `__tramp_apply_step_{arity}`、バウンス専用呼出 `SsaInst::ApplyBounce`、完了セル `TAG_TRAMP_DONE`、およびクロージャヘッダオフセット 20 のステップフラグ（`ClosureFlags` と `ApplyClosureStep`）を用いる（[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)）。
 トランポリンは、値を返す出口では、箱を生の値に変えた後に箱を解放する。例外の出口では、完了セルから値を取り出し、セルと値を別に解放する。値はタグの付いた 0 のことがあるので、タグを調べてから解放する（[ADR 0238](adr/0238-return-correctly-from-expanded-tail-calls.md)）。
+
+クロージャを通る末尾呼び出しの輪（`maybe`、`>>=`、継続を渡すループなど）も、統合トランポリンに載せ、回数によらず決まったスタックで動かす（[ADR 0237](adr/0237-keep-tail-calls-through-closures.md)）。
+`mssa/closure_flow.rs` は、値を箱に入れる前に、各クロージャがどの呼び出しに届くかを調べ、末尾呼び出しの輪に入る関数を見つける。一つの値に届くクロージャが 64 を超えたら、行き先の分からない値として扱う。
+輪の関数は、元の関数を残し、直接呼ぶ写し `F__cyc`（引数を所有する）と、クロージャから呼ぶ写し `F__cycl`（引数を借りる）を作る。どちらも統一した表現を返す。写しと元の関数の対応は `SsaProgram.closure_cycles`（`ClosureCycles`）が持ち、関数の名前では見分けない。
+輪の中では、直接の写しへの末尾呼び出しは段の関数どうしの末尾呼び出しになり、クロージャの末尾呼び出しはバウンスクロージャを返す。輪への入口は元の関数の中のクロージャの末尾呼び出しで、クロージャがステップフラグを持つときだけループを始める。輪に入らない呼び出しは、元の関数を直接呼ぶ。
 
 最適化を有効にし、燃料計量を無効にしたコンパイルでは、トランポリン降下後に mSSA の制御フローを圧縮する。
 入口から到達不能なブロックを削除し、引数をそのまま転送する空ブロックを除く。

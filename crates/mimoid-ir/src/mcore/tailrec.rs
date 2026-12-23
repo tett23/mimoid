@@ -483,8 +483,8 @@ pub(super) fn collect_referenced_funcs(expr: &CoreExpr, out: &mut BTreeSet<SymId
                 collect_referenced_funcs(a, out);
             }
         }
-        CoreExpr::Closure { func, captures } => {
-            out.insert(*func);
+        // Making a closure does not call it, so it is not a recursive edge (ADR 0237).
+        CoreExpr::Closure { captures, .. } => {
             for c in captures {
                 collect_referenced_funcs(c, out);
             }

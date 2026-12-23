@@ -105,6 +105,7 @@ fn run_exe(prog: &SsaProgram, opts: CompileOptions) -> std::process::Output {
 
 fn prog(funcs: Vec<SsaFunc>) -> SsaProgram {
     SsaProgram {
+        closure_cycles: Default::default(),
         origins: Vec::new(),
         thunk_origins: Default::default(),
         cafs: Vec::new(),
