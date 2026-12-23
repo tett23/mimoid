@@ -3212,7 +3212,7 @@ impl Lw<'_> {
     /// The type constructor at the head of the instance that `d` names.
     fn dict_type(&self, d: &Dict) -> Option<&str> {
         match d {
-            Dict::Inst { inst, .. } => self.prog.instances[*inst].head.head_con(),
+            Dict::Inst { inst, .. } => self.prog.instances[*inst].head_con(),
             _ => None,
         }
     }
@@ -4041,7 +4041,7 @@ impl Lw<'_> {
 
     fn is_io_monad(&self, d: &Dict) -> bool {
         matches!(d, Dict::Inst { inst, .. }
-            if self.instance(*inst).head.head_con() == Some("Prelude.IO"))
+            if self.instance(*inst).head_con() == Some("Prelude.IO"))
     }
 
     /// `do` in IO: the statements run in order on the world `w`. This is the IO
@@ -4111,14 +4111,12 @@ impl Lw<'_> {
     fn do_fail(&mut self, d: &Dict) -> R<E> {
         let msg = "Pattern match failure in do expression";
         let head = match d {
-            Dict::Inst { inst, .. } => self.instance(*inst).head.head_con().map(str::to_owned),
+            Dict::Inst { inst, .. } => self.instance(*inst).head_con().map(str::to_owned),
             _ => None,
         };
         let mf = head.and_then(|h| {
             self.prog.instances.iter().position(|i| {
-                i.class == "Prelude.MonadFail"
-                    && i.context.is_empty()
-                    && i.head.head_con() == Some(&h)
+                i.class == "Prelude.MonadFail" && i.context.is_empty() && i.head_con() == Some(&h)
             })
         });
         match mf {
@@ -5481,7 +5479,12 @@ impl Lw<'_> {
         }
         let name = dict_ctor_name(&ii.class);
         let body = wrap(binds, con(ctor_hash(&name), name, fields));
-        let head = instance_head(&ii.head);
+        let head = ii
+            .heads
+            .iter()
+            .map(instance_head)
+            .collect::<Vec<_>>()
+            .join(" ");
         self.caf_candidate(&ii.sym, format_args!("{class_name} {head}"));
         self.push_fn(ii.sym.clone(), ctx, body);
         Ok(())

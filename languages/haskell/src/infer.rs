@@ -598,6 +598,9 @@ pub struct Infer<'p> {
     /// Instances added by this module: (index in the extended list, info).
     new_instances: Vec<InstInfo>,
     new_classes: BTreeMap<String, ClassInfo>,
+    /// The number of parameters of the classes of this module, also of those not yet in
+    /// `new_classes`: a signature may use a class that is declared below.
+    own_class_params: BTreeMap<String, usize>,
     imported_quals: BTreeSet<String>,
     pat_syn_decls: Vec<PatSynDecl>,
     own_pat_syns: Vec<PatSynInfo>,
@@ -752,14 +755,7 @@ impl<'p> Infer<'p> {
         let vars: Vec<Ty> = (0..s.ngen).map(|_| self.fresh()).collect();
         let sub = |i: u32| vars[i as usize].clone();
         let ty = s.ty.map_gen(&sub);
-        let preds = s
-            .preds
-            .iter()
-            .map(|p| Pred {
-                class: p.class.clone(),
-                ty: p.ty.map_gen(&sub),
-            })
-            .collect();
+        let preds = s.preds.iter().map(|p| p.map(|t| t.map_gen(&sub))).collect();
         (ty, preds)
     }
 
@@ -871,6 +867,44 @@ impl<'p> Infer<'p> {
             .get(qual)
             .or_else(|| self.prog.classes.get(qual))
             .ok_or_else(|| format!("unknown class '{}'", class_display(qual)))
+    }
+
+    /// A constraint or an instance head, written as `what`, gives the class all its arguments.
+    fn check_class_args(&self, class: &str, found: usize, what: &str) -> R<()> {
+        let params = match self.own_class_params.get(class) {
+            Some(n) => *n,
+            None => self.class_info(class)?.params as usize,
+        };
+        if found == params {
+            return Ok(());
+        }
+        Err(format!(
+            "class '{}' takes {params} type argument{}, but '{what}' gives {found}",
+            class_display(class),
+            if params == 1 { "" } else { "s" },
+        ))
+    }
+
+    /// A class must not be its own superclass, whatever the types are.
+    fn check_superclass_cycles<'a>(&self, mut classes: impl Iterator<Item = &'a str>) -> R<()> {
+        classes.try_for_each(|class| {
+            let mut seen = BTreeSet::new();
+            let mut todo = vec![class.to_owned()];
+            while let Some(c) = todo.pop() {
+                for s in &self.class_info(&c)?.supers {
+                    if s.class == class {
+                        return Err(format!(
+                            "superclass cycle for class '{}'",
+                            class_display(class)
+                        ));
+                    }
+                    if seen.insert(s.class.clone()) {
+                        todo.push(s.class.clone());
+                    }
+                }
+            }
+            Ok(())
+        })
     }
 
     fn all_instances(&self) -> impl Iterator<Item = (usize, &InstInfo)> {
@@ -1043,12 +1077,11 @@ impl TyConv<'_, '_> {
         {
             return Ok(Vec::new());
         }
-        let ty = match args.len() {
-            1 => args.into_iter().next().unwrap(),
-            _ => return Err(format!("unsupported class context '{}'", text(ta))),
-        };
         let class = self.inf.lookup_class(&raw_class)?;
-        Ok(vec![Pred { class, ty }])
+        let written: Vec<String> = atoms.iter().map(|a| text(a)).collect();
+        self.inf
+            .check_class_args(&class, args.len(), &written.join(" "))?;
+        Ok(vec![Pred { class, args }])
     }
 
     fn context(&mut self, ctx: &CstNode) -> R<Vec<Pred>> {
@@ -1173,28 +1206,26 @@ fn match_head(pat: &Ty, t: &Ty, sub: &mut BTreeMap<u32, Ty>) -> bool {
     }
 }
 
-/// Matches the constraint `class t` against the instance `context => inst_class head`:
-/// the context at the types of the match, or `None` when the instance does not apply.
+/// Matches the constraint `p` against the instance `context => inst_class heads`: the context
+/// at the types of the match, or `None` when the instance does not apply.
 /// Instances are tried in declaration order and the first that matches is chosen.
 pub(crate) fn match_instance(
     inst_class: &str,
-    head: &Ty,
+    heads: &[Ty],
     context: &[Pred],
-    class: &str,
-    t: &Ty,
+    p: &Pred,
 ) -> Option<Vec<Pred>> {
     let mut sub = BTreeMap::new();
-    (inst_class == class && match_head(head, t, &mut sub)).then(|| {
+    (inst_class == p.class && match_heads(heads, &p.args, &mut sub)).then(|| {
         context
             .iter()
-            .map(|c| Pred {
-                class: c.class.clone(),
-                ty: c
-                    .ty
-                    .map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g))),
-            })
+            .map(|c| c.map(|t| t.map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g)))))
             .collect()
     })
+}
+
+fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
+    pats.len() == ts.len() && pats.iter().zip(ts).all(|(p, t)| match_head(p, t, sub))
 }
 
 const NUMERIC_CLASSES: &[&str] = &[
@@ -1220,10 +1251,7 @@ impl Infer<'_> {
             let cur = out[i].clone();
             if let Ok(ci) = self.class_info(&cur.pred.class) {
                 for (idx, s) in ci.supers.clone().iter().enumerate() {
-                    let p = Pred {
-                        class: s.clone(),
-                        ty: cur.pred.ty.clone(),
-                    };
+                    let p = s.map(|t| t.map_gen(&|g| cur.pred.args[g as usize].clone()));
                     if !out.iter().any(|o| o.pred == p) {
                         out.push(Given {
                             pred: p,
@@ -1242,16 +1270,10 @@ impl Infer<'_> {
     }
 
     fn given_dict(&self, p: &Pred) -> Option<Dict> {
-        let pz = Pred {
-            class: p.class.clone(),
-            ty: self.zonk(&p.ty),
-        };
+        let pz = self.zonk_pred(p);
         self.givens.iter().rev().find_map(|g| {
             let gz = Given {
-                pred: Pred {
-                    class: g.pred.class.clone(),
-                    ty: self.zonk(&g.pred.ty),
-                },
+                pred: self.zonk_pred(&g.pred),
                 dict: g.dict.clone(),
             };
             self.given_closure(&gz)
@@ -1262,23 +1284,24 @@ impl Infer<'_> {
     }
 
     fn find_instance(&self, p: &Pred) -> Option<(usize, Vec<Pred>)> {
-        let t = self.zonk(&p.ty);
+        let p = self.zonk_pred(p);
         self.all_instances().find_map(|(i, inst)| {
-            let ctx = match_instance(&inst.class, &inst.head, &inst.context, &p.class, &t)?;
+            let ctx = match_instance(&inst.class, &inst.heads, &inst.context, &p)?;
             Some((i, ctx))
         })
     }
 
-    /// Head of a predicate's type after zonking: a flexible variable, a rigid variable or
-    /// a constructor.
+    /// Heads of a predicate's types after zonking: the first flexible variable, else a rigid
+    /// variable if there is one, else constructors.
     fn pred_head(&self, p: &Pred) -> PredHead {
-        let t = self.zonk(&p.ty);
-        match t.spine().0 {
-            Ty::Var(v) if self.rigid[*v as usize] => PredHead::Rigid,
-            Ty::Var(v) => PredHead::Flex(*v),
-            Ty::Con(_) => PredHead::Con,
-            Ty::Gen(_) | Ty::App(..) => PredHead::Con,
-        }
+        p.args.iter().fold(PredHead::Con, |acc, t| {
+            match (acc, self.zonk(t).spine().0) {
+                (PredHead::Flex(v), _) => PredHead::Flex(v),
+                (_, Ty::Var(v)) if !self.rigid[*v as usize] => PredHead::Flex(*v),
+                (_, Ty::Var(_)) => PredHead::Rigid,
+                (acc, Ty::Con(_) | Ty::Gen(_) | Ty::App(..)) => acc,
+            }
+        })
     }
 
     /// Solves the wanted constraints above `level`. Constraints on generalizable
@@ -1376,10 +1399,7 @@ impl Infer<'_> {
     }
 
     fn zonk_pred(&self, p: &Pred) -> Pred {
-        Pred {
-            class: p.class.clone(),
-            ty: self.zonk(&p.ty),
-        }
+        p.map(|t| self.zonk(t))
     }
 
     /// Haskell defaulting: a variable constrained by a numeric class becomes `Integer`
@@ -1406,13 +1426,9 @@ impl Infer<'_> {
             }
             let cands = [tcon("Prelude.Integer"), tcon("Prelude.Double")];
             let chosen = cands.iter().find(|t| {
-                classes.iter().all(|c| {
-                    self.find_instance(&Pred {
-                        class: c.clone(),
-                        ty: (*t).clone(),
-                    })
-                    .is_some()
-                })
+                classes
+                    .iter()
+                    .all(|c| self.find_instance(&Pred::new(c, (*t).clone())).is_some())
             });
             match chosen {
                 Some(t) => self.subst[v as usize] = Some(t.clone()),
@@ -1446,14 +1462,23 @@ impl Infer<'_> {
 }
 
 fn display_pred(p: &Pred) -> String {
-    format!("{} {}", class_display(&p.class), {
-        let s = display_ty(&p.ty);
-        if s.contains(' ') && !s.starts_with('[') && !s.starts_with('(') {
-            format!("({s})")
-        } else {
-            s
-        }
-    })
+    display_constraint(&p.class, &p.args)
+}
+
+/// A class at types, without the modules of the types.
+fn display_constraint(class: &str, args: &[Ty]) -> String {
+    args.iter()
+        .map(|t| {
+            let s = display_ty(t);
+            if s.contains(' ') && !s.starts_with('[') && !s.starts_with('(') {
+                format!("({s})")
+            } else {
+                s
+            }
+        })
+        .fold(class_display(class).to_owned(), |acc, t| {
+            format!("{acc} {t}")
+        })
 }
 
 enum PredHead {
@@ -1576,10 +1601,7 @@ impl Infer<'_> {
         {
             let resolved = self.zonk(&t);
             if !matches!(resolved, Ty::Con(ref c) if c == "GHC.Exts.Int#") {
-                let id = self.want(Pred {
-                    class: "Prelude.Num".to_owned(),
-                    ty: t.clone(),
-                });
+                let id = self.want(Pred::new("Prelude.Num", t.clone()));
                 self.lit_raw.push((key(nt), id, false));
             }
         }
@@ -1793,19 +1815,13 @@ impl Infer<'_> {
                 tcon("GHC.Exts.Int#")
             } else {
                 let v = self.fresh();
-                let id = self.want(Pred {
-                    class: "Prelude.Num".to_owned(),
-                    ty: v.clone(),
-                });
+                let id = self.want(Pred::new("Prelude.Num", v.clone()));
                 self.lit_raw.push((key(lit), id, false));
                 v
             }
         } else if lit.child_rule("FloatLit").is_some() {
             let v = self.fresh();
-            let id = self.want(Pred {
-                class: "Prelude.Fractional".to_owned(),
-                ty: v.clone(),
-            });
+            let id = self.want(Pred::new("Prelude.Fractional", v.clone()));
             self.lit_raw.push((key(lit), id, true));
             v
         } else if lit.child_rule("CharLit").is_some() {
@@ -1816,10 +1832,7 @@ impl Infer<'_> {
             tcon("GHC.Exts.Addr#")
         } else if self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
-            let id = self.want(Pred {
-                class: "Data.String.IsString".to_owned(),
-                ty: v.clone(),
-            });
+            let id = self.want(Pred::new("Data.String.IsString", v.clone()));
             self.lit_raw.push((key(lit), id, false));
             v
         } else {
@@ -1900,10 +1913,7 @@ impl Infer<'_> {
             self.unify_at(&elem, &t, "a list element")?;
         }
         if is_range {
-            let id = self.want(Pred {
-                class: "Prelude.Enum".to_owned(),
-                ty: elem.clone(),
-            });
+            let id = self.want(Pred::new("Prelude.Enum", elem.clone()));
             self.enum_raw.push((key(le), id));
         }
         Ok(list(elem))
@@ -2092,10 +2102,7 @@ impl Infer<'_> {
         let blk = d.child_rule("Block").ok_or("bad do")?;
         let stmts = blk.child_rules("DoStmt");
         let m = self.fresh();
-        let id = self.want(Pred {
-            class: "Prelude.Monad".to_owned(),
-            ty: m.clone(),
-        });
+        let id = self.want(Pred::new("Prelude.Monad", m.clone()));
         self.do_raw.push((key(d), id));
         let t = self.do_stmts(&stmts, &m)?;
         self.record_type(d, &t);
@@ -2450,10 +2457,7 @@ impl Infer<'_> {
             .any(|c| c.is_token && c.text.trim() == "-");
         let r = self.pat_app(ae)?;
         if neg {
-            self.want(Pred {
-                class: "Prelude.Num".to_owned(),
-                ty: r.0.clone(),
-            });
+            self.want(Pred::new("Prelude.Num", r.0.clone()));
         }
         Ok(r)
     }
@@ -2793,28 +2797,16 @@ impl Infer<'_> {
         };
         let t = if let Some(class) = numeric {
             let v = self.fresh();
-            let num = self.want(Pred {
-                class: class.to_owned(),
-                ty: v.clone(),
-            });
-            let eq = self.want(Pred {
-                class: "Prelude.Eq".to_owned(),
-                ty: v.clone(),
-            });
+            let num = self.want(Pred::new(class, v.clone()));
+            let eq = self.want(Pred::new("Prelude.Eq", v.clone()));
             self.litpat_raw.push((key(lit), num, eq));
             v
         } else if lit.child_rule("CharLit").is_some() {
             tcon("Prelude.Char")
         } else if lit.child_rule("StrLit").is_some() && self.extensions.is_on("OverloadedStrings") {
             let v = self.fresh();
-            let is_string = self.want(Pred {
-                class: "Data.String.IsString".to_owned(),
-                ty: v.clone(),
-            });
-            let eq = self.want(Pred {
-                class: "Prelude.Eq".to_owned(),
-                ty: v.clone(),
-            });
+            let is_string = self.want(Pred::new("Data.String.IsString", v.clone()));
+            let eq = self.want(Pred::new("Prelude.Eq", v.clone()));
             self.strlitpat_raw.push((key(lit), is_string, eq));
             v
         } else {
@@ -3203,10 +3195,7 @@ impl Infer<'_> {
         let n_given = self.givens.len();
         for (p, d) in scheme.preds.iter().zip(params) {
             self.givens.push(Given {
-                pred: Pred {
-                    class: p.class.clone(),
-                    ty: p.ty.map_gen(&|i| skolems[i as usize].clone()),
-                },
+                pred: p.map(|t| t.map_gen(&|i| skolems[i as usize].clone())),
                 dict: Dict::Param(d.clone()),
             });
         }
@@ -3412,7 +3401,9 @@ impl Infer<'_> {
             .iter()
             .flat_map(|w| {
                 let mut v = Vec::new();
-                self.zonk(&w.pred.ty).vars(&mut v);
+                for t in &w.pred.args {
+                    self.zonk(t).vars(&mut v);
+                }
                 v
             })
             .collect();
@@ -3435,10 +3426,7 @@ impl Infer<'_> {
         }
         let preds: Vec<Pred> = params
             .iter()
-            .map(|(p, _)| Pred {
-                class: p.class.clone(),
-                ty: gen_over(&self.zonk(&p.ty), &quant),
-            })
+            .map(|(p, _)| p.map(|t| gen_over(&self.zonk(t), &quant)))
             .collect();
         for n in comp {
             let s = Scheme {
@@ -3673,6 +3661,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         extensions: m.extensions.clone(),
         new_instances: Vec::new(),
         new_classes: BTreeMap::new(),
+        own_class_params: BTreeMap::new(),
         imported_quals: BTreeSet::new(),
         pat_syn_decls: Vec::new(),
         own_pat_syns: Vec::new(),
@@ -4015,6 +4004,8 @@ impl<'p> Infer<'p> {
                 let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
                 let name = cb.child_rule("ConId").map(text).ok_or("bad class")?;
                 let qual = format!("{}.{name}", self.module);
+                self.own_class_params
+                    .insert(qual.clone(), cb.child_rules("TyParam").len());
                 // Also under its qualified name, which tells it from an imported class.
                 let class = TypeEntity::Class { qual: qual.clone() };
                 self.scope.add_type(qual, class.clone());
@@ -4076,6 +4067,7 @@ impl<'p> Infer<'p> {
                 classes.push((name, cb));
             }
         }
+        self.check_superclass_cycles(classes.iter().map(|(name, _)| name.as_str()))?;
         // Top-level values.
         let g = group_decls(decls);
         for (n, cl) in &g.funs {
@@ -4609,21 +4601,27 @@ impl<'p> Infer<'p> {
 
     fn declare_class(&mut self, m: &ModSrc, cb: &CstNode) -> R<String> {
         let name = cb.child_rule("ConId").map(text).ok_or("bad class")?;
-        let tv = cb
+        let params: Vec<String> = cb
             .child_rules("TyParam")
-            .first()
-            .and_then(|p| p.child_rule("VarId").map(text))
-            .ok_or_else(|| format!("class '{name}' needs one type parameter"))?;
+            .iter()
+            .filter_map(|p| p.child_rule("VarId").map(text))
+            .collect();
+        // The solver of ADR 0221 stage 2a removes this limit.
+        if params.len() != 1 {
+            return Err(format!("class '{name}' needs one type parameter"));
+        }
+        let nparams = params.len() as u32;
+        let class_vars: BTreeMap<String, Ty> = params.into_iter().zip((0..).map(Ty::Gen)).collect();
         let supers = match cb.child_rule("Context") {
             Some(ctx) => {
                 let mut conv = TyConv {
                     inf: self,
                     depth: 0,
-                    vars: BTreeMap::from([(tv.clone(), Ty::Gen(0))]),
+                    vars: class_vars.clone(),
                     allow_new: false,
                     next: Box::new(|| tcon("?")),
                 };
-                conv.context(ctx)?.into_iter().map(|p| p.class).collect()
+                conv.context(ctx)?
             }
             None => Vec::new(),
         };
@@ -4633,11 +4631,11 @@ impl<'p> Infer<'p> {
             for td in ba.child_rules("TopDecl") {
                 if let Some(ts) = td.child_rule("TypeSig") {
                     let te = ts.child_rule("TypeExpr").ok_or("bad method")?;
-                    let counter = std::cell::Cell::new(1u32);
+                    let counter = std::cell::Cell::new(nparams);
                     let mut conv = TyConv {
                         inf: self,
                         depth: 0,
-                        vars: BTreeMap::from([(tv.clone(), Ty::Gen(0))]),
+                        vars: class_vars.clone(),
                         allow_new: true,
                         next: Box::new(|| {
                             let v = counter.get();
@@ -4669,7 +4667,7 @@ impl<'p> Infer<'p> {
         for (mn, s) in &methods {
             let mut preds = vec![Pred {
                 class: qual.clone(),
-                ty: Ty::Gen(0),
+                args: (0..nparams).map(Ty::Gen).collect(),
             }];
             preds.extend(s.preds.clone());
             self.own_top.insert(
@@ -4694,6 +4692,7 @@ impl<'p> Infer<'p> {
                 name: qual.clone(),
                 module: self.module.clone(),
                 module_sym: m.sym.clone(),
+                params: nparams,
                 supers,
                 methods,
                 defaults,
@@ -4718,26 +4717,30 @@ impl<'p> Infer<'p> {
                 Ty::Gen(v)
             }),
         };
-        let head = match atoms.as_slice() {
-            [a] => conv.type_atom(a)?,
-            _ => {
-                return Err(format!(
-                    "unsupported instance head for class '{}': '{}'",
-                    class_display(&class),
-                    text(ib)
-                ));
-            }
-        };
+        let heads = atoms
+            .iter()
+            .map(|a| conv.type_atom(a))
+            .collect::<R<Vec<_>>>()?;
         let context = match ib.child_rule("Context") {
             Some(c) => conv.context(c)?,
             None => Vec::new(),
         };
         drop(conv);
         let ngen = counter.get();
-        let head_name = head
-            .to_string()
-            .replace(['[', ']'], "List")
-            .replace(['(', ')', ',', ' ', '-', '>'], "_");
+        self.check_class_args(
+            &class,
+            heads.len(),
+            &format!("instance {}", display_constraint(&class, &heads)),
+        )?;
+        let head_name = heads
+            .iter()
+            .map(|h| {
+                h.to_string()
+                    .replace(['[', ']'], "List")
+                    .replace(['(', ')', ',', ' ', '-', '>'], "_")
+            })
+            .collect::<Vec<_>>()
+            .join("__");
         // `assign_class_symbols` makes it unique.
         let sym = crate::lower::clean_hs_sym(&format!("{}__inst_{class}_{head_name}", m.sym));
         let methods = ib
@@ -4758,28 +4761,24 @@ impl<'p> Infer<'p> {
                     )
             })
             .unwrap_or_default();
+        let skolems: Vec<Ty> = heads
+            .iter()
+            .map(|h| h.map_gen(&|g| Ty::Con(format!("?{g}"))))
+            .collect();
         let overlap = self.all_instances().any(|(_, i)| {
-            i.class == class && {
-                let mut s = BTreeMap::new();
-                match_head(
-                    &i.head,
-                    &head.map_gen(&|g| Ty::Con(format!("?{g}"))),
-                    &mut s,
-                )
-            }
+            i.class == class && match_heads(&i.heads, &skolems, &mut BTreeMap::new())
         });
         if overlap {
             return Err(format!(
-                "duplicate instance '{} {}'",
-                class_display(&class),
-                display_ty(&head)
+                "duplicate instance '{}'",
+                display_constraint(&class, &heads)
             ));
         }
         self.new_instances.push(InstInfo {
             class,
             module: self.module.clone(),
             ngen,
-            head,
+            heads,
             context,
             sym,
             methods,
@@ -4874,7 +4873,7 @@ impl<'p> Infer<'p> {
             })?;
             let mut preds = vec![Pred {
                 class: class.to_owned(),
-                ty: Ty::Gen(0),
+                args: (0..ci.params).map(Ty::Gen).collect(),
             }];
             preds.extend(ms.preds.clone());
             let scheme = Scheme {
@@ -4900,26 +4899,22 @@ impl<'p> Infer<'p> {
         let outer = self.level;
         self.level += 1;
         let skolems: Vec<Ty> = (0..inst.ngen).map(|_| self.fresh_rigid()).collect();
-        let head = inst.head.map_gen(&|i| skolems[i as usize].clone());
+        let heads: Vec<Ty> = inst
+            .heads
+            .iter()
+            .map(|h| h.map_gen(&|i| skolems[i as usize].clone()))
+            .collect();
         let n_given = self.givens.len();
         for (p, d) in inst.context.iter().zip(&params) {
             self.givens.push(Given {
-                pred: Pred {
-                    class: p.class.clone(),
-                    ty: p.ty.map_gen(&|i| skolems[i as usize].clone()),
-                },
+                pred: p.map(|t| t.map_gen(&|i| skolems[i as usize].clone())),
                 dict: Dict::Param(d.clone()),
             });
         }
         let super_ids: Vec<usize> = ci
             .supers
             .iter()
-            .map(|s| {
-                self.want(Pred {
-                    class: s.clone(),
-                    ty: head.clone(),
-                })
-            })
+            .map(|s| self.want(s.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
             .collect();
         self.level = outer;
         let mut ps = Vec::new();
@@ -4927,9 +4922,8 @@ impl<'p> Infer<'p> {
         self.givens.truncate(n_given);
         r.map_err(|e| {
             format!(
-                "{e} (superclass of instance '{} {}')",
-                class_display(&inst.class),
-                display_ty(&inst.head)
+                "{e} (superclass of instance '{}')",
+                display_constraint(&inst.class, &inst.heads)
             )
         })?;
         let supers = super_ids
@@ -4955,34 +4949,24 @@ impl<'p> Infer<'p> {
             })?;
             // forall inst vars, method vars. ctx, method_ctx => method type at the head.
             let shift = inst.ngen;
-            let subst_gen = |i: u32| {
-                if i == 0 {
-                    inst.head.clone()
-                } else {
-                    Ty::Gen(i - 1 + shift)
-                }
+            let subst_gen = |i: u32| match inst.heads.get(i as usize) {
+                Some(head) => head.clone(),
+                None => Ty::Gen(i - ci.params + shift),
             };
             let mty = ms.ty.map_gen(&subst_gen);
             let mut preds = inst.context.clone();
             for p in &ms.preds {
-                preds.push(Pred {
-                    class: p.class.clone(),
-                    ty: p.ty.map_gen(&subst_gen),
-                });
+                preds.push(p.map(|t| t.map_gen(&subst_gen)));
             }
             let mut all_params = params.clone();
             all_params.extend((0..ms.preds.len()).map(|i| format!("_mctx{i}")));
             let scheme = Scheme {
-                ngen: shift + ms.ngen - 1,
+                ngen: shift + ms.ngen - ci.params,
                 preds,
                 ty: mty,
             };
             let cls = cl.clone();
-            let what = format!(
-                "{} {}.{mn}",
-                class_display(&inst.class),
-                display_ty(&inst.head)
-            );
+            let what = format!("{}.{mn}", display_constraint(&inst.class, &inst.heads));
             self.check_sig(&what, &scheme, &all_params, &|st, t| st.clauses(&cls, t))?;
         }
         Ok(())
@@ -5094,7 +5078,7 @@ impl<'p> Infer<'p> {
     /// What a literal with the `Num` (or `Fractional`) dictionary `d` becomes.
     fn lit_ty(&self, d: Dict) -> LitTy {
         let head = match &d {
-            Dict::Inst { inst, .. } => self.instance(*inst).head.head_con().map(str::to_owned),
+            Dict::Inst { inst, .. } => self.instance(*inst).head_con().map(str::to_owned),
             _ => None,
         };
         match head.as_deref() {

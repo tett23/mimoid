@@ -57,8 +57,8 @@ pub struct HaskellDataSig {
     pub constructors: Vec<HaskellCtorSig>,
 }
 
-/// A class instance `context => class head` of any module of the program (ADR 0166).
-/// `head` and `context` use `Gen(0..ngen)`.
+/// A class instance `context => class head1 head2 ...` of any module of the program
+/// (ADR 0166, ADR 0221). `heads` and `context` use `Gen(0..ngen)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HaskellInstanceSig {
     /// The class, qualified by the module that declares it (ADR 0180).
@@ -66,7 +66,8 @@ pub struct HaskellInstanceSig {
     /// The module that declares the instance.
     pub module: String,
     pub ngen: u32,
-    pub head: Ty,
+    /// One type for each parameter of the class.
+    pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
     /// The function from the dictionaries of `context` to the dictionary.
     pub core_symbol: String,
@@ -115,30 +116,34 @@ const MAX_INSTANCE_DEPTH: usize = 64;
 const MAX_INSTANCE_WORK: usize = 1 << 18;
 
 impl HaskellInterface {
-    /// The dictionary that type inference chooses for `class ty`. `class` is the qualified
-    /// name, as in the `preds` of a scheme: `Prelude.Eq`, not `Eq`. `ty` has no type
-    /// variables and no type synonyms, and names data types as
-    /// `HaskellDataSig::qualified_name` does.
-    pub fn resolve_instance(&self, class: &str, ty: &Ty) -> Result<HaskellDict, HaskellDictError> {
-        let wanted = |ty: &Ty| Pred {
+    /// The dictionary that type inference chooses for `class args`. `class` is the qualified
+    /// name, as in the `preds` of a scheme: `Prelude.Eq`, not `Eq`. `args` has one type for
+    /// each parameter of the class. The types have no type variables and no type synonyms, and
+    /// name data types as `HaskellDataSig::qualified_name` does.
+    pub fn resolve_instance(
+        &self,
+        class: &str,
+        args: &[Ty],
+    ) -> Result<HaskellDict, HaskellDictError> {
+        let wanted = Pred {
             class: class.to_owned(),
-            ty: ty.clone(),
+            args: args.to_vec(),
         };
-        if !is_closed(ty) {
-            return Err(HaskellDictError::OpenType(wanted(ty)));
+        if !args.iter().all(is_closed) {
+            return Err(HaskellDictError::OpenType(wanted));
         }
         let mut work = MAX_INSTANCE_WORK;
         let mut chosen = Vec::new();
         let dict = self
             .resolve_pred(
-                &wanted(&normalize_external_ty(ty)),
+                &wanted.map(normalize_external_ty),
                 0,
                 &mut work,
                 &mut chosen,
             )
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
-                Unresolved::Limit => HaskellDictError::TooDeep(wanted(ty)),
+                Unresolved::Limit => HaskellDictError::TooDeep(wanted.clone()),
             })?;
         // ADR 0240: `chosen` lists the tree with parents first, in the order of the contexts.
         let kept: BTreeSet<&str> = self
@@ -166,14 +171,12 @@ impl HaskellInterface {
             return Err(Unresolved::Limit);
         }
         *work = work
-            .checked_sub(type_size(&p.ty))
+            .checked_sub(p.args.iter().map(type_size).sum())
             .ok_or(Unresolved::Limit)?;
         let (inst, context) = self
             .instance_table
             .iter()
-            .find_map(|i| {
-                match_instance(&i.class, &i.head, &i.context, &p.class, &p.ty).map(|c| (i, c))
-            })
+            .find_map(|i| match_instance(&i.class, &i.heads, &i.context, p).map(|c| (i, c)))
             .ok_or_else(|| Unresolved::NoInstance(p.clone()))?;
         chosen.push((p.clone(), inst));
         let args = context
@@ -753,10 +756,7 @@ fn normalize_external_scheme(scheme: &Scheme) -> Scheme {
         preds: scheme
             .preds
             .iter()
-            .map(|p| crate::types::Pred {
-                class: p.class.clone(),
-                ty: normalize_external_ty(&p.ty),
-            })
+            .map(|p| p.map(normalize_external_ty))
             .collect(),
         ty: normalize_external_ty(&scheme.ty),
     }
@@ -1209,7 +1209,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             class: i.class.clone(),
             module: i.module.clone(),
             ngen: i.ngen,
-            head: i.head.clone(),
+            heads: i.heads.clone(),
             context: i.context.clone(),
             core_symbol: i.sym.clone(),
         })
@@ -1362,17 +1362,14 @@ mod tests {
             class: class.to_owned(),
             module: "T".to_owned(),
             ngen,
-            head,
+            heads: vec![head],
             context,
             core_symbol: sym.to_owned(),
         }
     }
 
     fn pred(class: &str, ty: Ty) -> Pred {
-        Pred {
-            class: class.to_owned(),
-            ty,
-        }
+        Pred::new(class, ty)
     }
 
     /// An interface whose `instances` are the instances of `table` that `kept` names.
@@ -1402,7 +1399,7 @@ mod tests {
         ];
         let i = interface(table, &["c_list_a"]);
         assert_eq!(
-            i.resolve_instance("T.C", &list(int())),
+            i.resolve_instance("T.C", &[list(int())]),
             Err(HaskellDictError::Dropped(pred("T.C", list(int()))))
         );
     }
@@ -1422,15 +1419,15 @@ mod tests {
             ]
         };
         assert_eq!(
-            interface(table(), &[]).resolve_instance("T.D", &list(int())),
+            interface(table(), &[]).resolve_instance("T.D", &[list(int())]),
             Err(HaskellDictError::Dropped(pred("T.D", list(int()))))
         );
         assert_eq!(
-            interface(table(), &["d_list"]).resolve_instance("T.D", &list(int())),
+            interface(table(), &["d_list"]).resolve_instance("T.D", &[list(int())]),
             Err(HaskellDictError::Dropped(pred("T.D", int())))
         );
         assert_eq!(
-            interface(table(), &["d_list", "d_int"]).resolve_instance("T.D", &list(int())),
+            interface(table(), &["d_list", "d_int"]).resolve_instance("T.D", &[list(int())]),
             Ok(HaskellDict {
                 core_symbol: "d_list".to_owned(),
                 args: vec![HaskellDict {

@@ -31,10 +31,7 @@ fn maybe(t: Ty) -> Ty {
 }
 
 fn pred(class: &str, ty: Ty) -> Pred {
-    Pred {
-        class: class.to_owned(),
-        ty,
-    }
+    Pred::new(class, ty)
 }
 
 // -- I1: the dictionaries that the lowering of a Haskell call builds -----------------
@@ -193,7 +190,9 @@ instance Area Square where
     ];
     for (probe, callee, class, ty) in cases {
         let used = dict_passed(&out.core, &format!("M__{probe}"), &format!("M__{callee}"));
-        let resolved = out.interface.resolve_instance(class, &ty);
+        let resolved = out
+            .interface
+            .resolve_instance(class, std::slice::from_ref(&ty));
         assert_eq!(resolved, Ok(used), "{class} {ty}");
     }
 
@@ -201,7 +200,10 @@ instance Area Square where
         fn go(d: &HaskellDict) -> String {
             format!("({})", d.args.iter().map(go).collect::<String>())
         }
-        go(&out.interface.resolve_instance(class, ty).unwrap())
+        go(&out
+            .interface
+            .resolve_instance(class, std::slice::from_ref(ty))
+            .unwrap())
     };
     assert_eq!(shape("Prelude.Eq", &hs_int()), "()");
     assert_eq!(shape("Prelude.Eq", &ints()), "(())");
@@ -219,8 +221,8 @@ instance Area Square where
     // A builtin type may be written without its module.
     assert_eq!(
         out.interface
-            .resolve_instance("Prelude.Eq", &list(tcon("Int"))),
-        out.interface.resolve_instance("Prelude.Eq", &ints())
+            .resolve_instance("Prelude.Eq", &[list(tcon("Int"))]),
+        out.interface.resolve_instance("Prelude.Eq", &[ints()])
     );
 }
 
@@ -271,7 +273,11 @@ impl Caller<'_> {
         assert_eq!(sig.scheme.preds.len(), at.len(), "constraints of {name}");
         let mut all = Vec::new();
         for (p, ty) in sig.scheme.preds.iter().zip(at) {
-            let d = self.out.interface.resolve_instance(&p.class, ty).unwrap();
+            let d = self
+                .out
+                .interface
+                .resolve_instance(&p.class, std::slice::from_ref(ty))
+                .unwrap();
             let e = self.dict(&d);
             all.push(if thunk_dicts { self.thunk(e) } else { e });
         }
@@ -594,35 +600,38 @@ fn adr0166_i3_i4_errors_name_the_failing_predicate() {
 
     // I3: the first constraint that has no instance, depth first in context order.
     assert_eq!(
-        i.resolve_instance("Prelude.Eq", &list(color.clone())),
+        i.resolve_instance("Prelude.Eq", &[list(color.clone())]),
         missing("Prelude.Eq", &color)
     );
     let pair = tuple(vec![color.clone(), shape.clone()]);
     assert_eq!(
-        i.resolve_instance("Prelude.Eq", &pair),
+        i.resolve_instance("Prelude.Eq", std::slice::from_ref(&pair)),
         missing("Prelude.Eq", &color)
     );
     let deep_first = tuple(vec![list(maybe(shape.clone())), color.clone()]);
     assert_eq!(
-        i.resolve_instance("Prelude.Eq", &deep_first),
+        i.resolve_instance("Prelude.Eq", std::slice::from_ref(&deep_first)),
         missing("Prelude.Eq", &shape)
     );
     assert_eq!(
-        i.resolve_instance("Unknown", &hs_int()),
+        i.resolve_instance("Unknown", &[hs_int()]),
         missing("Unknown", &hs_int())
     );
 
     // I4: a type variable is reported before anything else.
     for ty in [Ty::Gen(0), list(Ty::Gen(0)), list(Ty::Var(3))] {
         assert_eq!(
-            i.resolve_instance("Prelude.Eq", &ty),
+            i.resolve_instance("Prelude.Eq", std::slice::from_ref(&ty)),
             open("Prelude.Eq", &ty)
         );
-        assert_eq!(i.resolve_instance("Unknown", &ty), open("Unknown", &ty));
+        assert_eq!(
+            i.resolve_instance("Unknown", std::slice::from_ref(&ty)),
+            open("Unknown", &ty)
+        );
     }
     let mixed = tuple(vec![color, Ty::Gen(1)]);
     assert_eq!(
-        i.resolve_instance("Prelude.Eq", &mixed),
+        i.resolve_instance("Prelude.Eq", std::slice::from_ref(&mixed)),
         open("Prelude.Eq", &mixed)
     );
 }
@@ -646,9 +655,9 @@ fn adr0166_i5_dictionary_symbols_are_defined() {
             assert_eq!(
                 defined.get(inst.core_symbol.as_str()),
                 Some(&inst.context.len()),
-                "{} {}",
+                "{} {:?}",
                 inst.class,
-                inst.head
+                inst.heads
             );
         }
         // Instances are visible whatever the export list says.
@@ -669,7 +678,9 @@ fn adr0166_i5_dictionary_symbols_are_defined() {
         let ty = list(tuple(vec![tcon("M.Color"), hs_int()]));
         for class in ["Prelude.Eq", "Prelude.Ord", "Prelude.Show"] {
             check(
-                &out.interface.resolve_instance(class, &ty).unwrap(),
+                &out.interface
+                    .resolve_instance(class, std::slice::from_ref(&ty))
+                    .unwrap(),
                 &defined,
             );
         }
@@ -720,29 +731,29 @@ instance (Twice a, Twice a) => Twice [a] where
     let t_int = tapp(tcon("M.T"), hs_int());
 
     assert_eq!(
-        i.resolve_instance("M.Grow", &nested(1)),
+        i.resolve_instance("M.Grow", &[nested(1)]),
         too_deep("M.Grow", &nested(1))
     );
     assert_eq!(
-        i.resolve_instance("M.Loop", &t_int),
+        i.resolve_instance("M.Loop", std::slice::from_ref(&t_int)),
         too_deep("M.Loop", &t_int)
     );
     // The types and the dictionaries double at each step, so the depth alone does not
     // bound the work.
     assert_eq!(
-        i.resolve_instance("M.Wide", &t_int),
+        i.resolve_instance("M.Wide", std::slice::from_ref(&t_int)),
         too_deep("M.Wide", &t_int)
     );
     assert_eq!(
-        i.resolve_instance("M.Twice", &nested(60)),
+        i.resolve_instance("M.Twice", &[nested(60)]),
         too_deep("M.Twice", &nested(60))
     );
-    assert!(i.resolve_instance("M.Twice", &nested(8)).is_ok());
+    assert!(i.resolve_instance("M.Twice", &[nested(8)]).is_ok());
 
     // The depth limit is 64 contexts below the constraint.
-    assert!(i.resolve_instance("Prelude.Eq", &nested(64)).is_ok());
+    assert!(i.resolve_instance("Prelude.Eq", &[nested(64)]).is_ok());
     assert_eq!(
-        i.resolve_instance("Prelude.Eq", &nested(65)),
+        i.resolve_instance("Prelude.Eq", &[nested(65)]),
         too_deep("Prelude.Eq", &nested(65))
     );
 }

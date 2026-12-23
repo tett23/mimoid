@@ -1030,7 +1030,11 @@ eq = (==)
         [class("viaM"), class("viaN"), class("eq")],
         ["M.Pretty", "N.Pretty", "Prelude.Eq"]
     );
-    let symbol = |class: &str| i.resolve_instance(class, &int).unwrap().core_symbol;
+    let symbol = |class: &str| {
+        i.resolve_instance(class, std::slice::from_ref(&int))
+            .unwrap()
+            .core_symbol
+    };
     assert_eq!(symbol(&class("viaM")), "M__inst_M__Pretty_Prelude__Int");
     assert_eq!(symbol(&class("viaN")), "N__inst_N__Pretty_Prelude__Int");
     assert_eq!(
@@ -1038,12 +1042,9 @@ eq = (==)
         "Prelude__inst_Prelude__Eq_Prelude__Int"
     );
     for class in ["Pretty", "Eq", "Main.Pretty"] {
-        let missing = Pred {
-            class: class.to_owned(),
-            ty: int.clone(),
-        };
+        let missing = Pred::new(class, int.clone());
         assert_eq!(
-            i.resolve_instance(class, &int),
+            i.resolve_instance(class, std::slice::from_ref(&int)),
             Err(HaskellDictError::NoInstance(missing))
         );
     }
