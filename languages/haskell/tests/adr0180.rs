@@ -1030,7 +1030,11 @@ eq = (==)
         [class("viaM"), class("viaN"), class("eq")],
         ["M.Pretty", "N.Pretty", "Prelude.Eq"]
     );
-    let symbol = |class: &str| i.resolve_instance(class, &int).unwrap().core_symbol;
+    let symbol = |class: &str| {
+        i.resolve_instance(class, std::slice::from_ref(&int))
+            .unwrap()
+            .core_symbol
+    };
     assert_eq!(symbol(&class("viaM")), "M__inst_M__Pretty_Prelude__Int");
     assert_eq!(symbol(&class("viaN")), "N__inst_N__Pretty_Prelude__Int");
     assert_eq!(
@@ -1038,12 +1042,9 @@ eq = (==)
         "Prelude__inst_Prelude__Eq_Prelude__Int"
     );
     for class in ["Pretty", "Eq", "Main.Pretty"] {
-        let missing = Pred {
-            class: class.to_owned(),
-            ty: int.clone(),
-        };
+        let missing = Pred::new(class, int.clone());
         assert_eq!(
-            i.resolve_instance(class, &int),
+            i.resolve_instance(class, std::slice::from_ref(&int)),
             Err(HaskellDictError::NoInstance(missing))
         );
     }
@@ -1150,11 +1151,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (284, 7_155_635_297_201_812_466, 7_974_477_425_027_689_422),
+            (292, 4_387_490_616_145_568_955, 7_677_357_257_583_599_092),
         ),
         (
             monads,
-            (217, 700_631_461_531_156_753, 8_768_262_088_229_204_573),
+            (217, 13_167_616_294_085_605_122, 4_402_244_013_739_141_415),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);

@@ -565,6 +565,8 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `succ`、`pred`、`toEnum`、`fromEnum` は、結果が型に入らないときに GHC と同じ文面の例外を投げる。
 これらの例外は、`error` と同じ `ErrorCall` である。
 
+`Char`、`Bool`、`Ordering`、`()`、`deriving` した `Enum` の `succ`、`pred`、`toEnum`、`Data.Char` の `chr`、`digitToInt`、`intToDigit`、`!!`、`foldr1`、`foldl1`、`cycle`、`fromJust`、`Data.Map` の `!` は、範囲の外の引数で、GHC 9.14.1 と同じ文面の `ErrorCall` を投げる（[ADR 0190](adr/0190-check-the-type-of-haskell-exceptions.md)）。
+`chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
 `enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。
 `Int` と 9 個の型の列は、`maxBound` か `minBound` で終わる。
 
@@ -681,6 +683,8 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 下ろしは推論の結果に従う（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
 型クラスは、宣言したモジュールと名前をつないだ、修飾した名前（`Prelude.Eq`、`M.Pretty`）で区別する（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
 別々のモジュールが宣言した同じ名前のクラスは、別のクラスである。別のモジュールが再公開しても、クラスの名前は変わらない。
+制約は、クラスの名前と型の列を持つ（[ADR 0221](adr/0221-support-the-rest-of-ghc2021.md)）。型の数がクラスの引数の数と違う制約とインスタンスはエラーになる。今は、引数が一つでないクラスの宣言もエラーになる。
+上位のクラスも、`class C [a] => K a` の `C [a]` のように型を持つ制約である。`K` の辞書は `C [a]` の辞書を持つ。上位のクラスが自分に戻る宣言は `superclass cycle for class 'Main.K'` のエラーになる。
 制約、上位のクラス、インスタンスの頭、`deriving` に書いた名前は、型と同じスコープから引く。修飾した名前（`instance M.Pretty Char`）も書ける。
 スコープに無い名前は `unknown class 'Pretty'`、型とクラスを合わせて二つ以上に当たる名前は `ambiguous class 'Pretty': M.Pretty, N.Pretty`、型に当たる名前は `'T' is not a class` のエラーになる。
 数のリテラル、`do`、範囲の式、文字列のリテラル、数のクラスの既定は、標準ライブラリのクラスを使う。利用者が同じ名前のクラスを宣言しても、意味は変わらない。
@@ -731,7 +735,7 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 
 利用者のモジュールのインスタンスの辞書は、どのビルドでも残る。
 `main` も定義するライブラリのモジュールを入口に置き、型クラスの制約を持つ関数を辞書つきで呼ぶ呼び出し元は、`keep_all_instances` を `true` にする。
-`HaskellInterface::resolve_instance` は、クラスの名前と型変数の無い型を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
+`HaskellInterface::resolve_instance` は、クラスの名前と、型変数の無い型の列（クラスの引数ごとに一つ）を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
 クラスは修飾した名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。クラスの名前には、公開関数の `scheme.preds` の `class` をそのまま渡せる。
 修飾しないクラスの名前は、`Prelude` のクラスでも、知らないクラスとして `NoInstance` を返す（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
 `Int`、`Double`、`Char`、`Bool`、`Ordering`、`IO`、`Maybe`、`Either` は `Prelude.` を省いてもよく、`String` は `[Char]` として扱う。

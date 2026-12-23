@@ -60,9 +60,9 @@ fn assert_instances_defined(out: &HaskellCompileOutput) {
         assert_eq!(
             defined.get(inst.core_symbol.as_str()),
             Some(&inst.context.len()),
-            "{} {}",
+            "{} {:?}",
             inst.class,
-            inst.head
+            inst.heads
         );
     }
 }
@@ -74,7 +74,7 @@ fn assert_dict_defined(d: &HaskellDict, defined: &BTreeMap<&str, usize>) {
 }
 
 fn is_eq_int(i: &HaskellInstanceSig) -> bool {
-    i.class == "Prelude.Eq" && i.head == tcon("Prelude.Int")
+    i.class == "Prelude.Eq" && i.heads == [tcon("Prelude.Int")]
 }
 
 fn dictionary_functions(out: &HaskellCompileOutput) -> BTreeSet<String> {
@@ -128,15 +128,15 @@ fn adr0240_i4_i5_resolve_reports_dropped_dictionaries() {
     let out = compile(&[("Main.hs", MAIN), ("M.hs", M)], false);
     assert_eq!(
         out.interface
-            .resolve_instance("Prelude.Eq", &tcon("Prelude.Int")),
-        Err(HaskellDictError::Dropped(Pred {
-            class: "Prelude.Eq".to_owned(),
-            ty: tcon("Prelude.Int"),
-        }))
+            .resolve_instance("Prelude.Eq", &[tcon("Prelude.Int")]),
+        Err(HaskellDictError::Dropped(Pred::new(
+            "Prelude.Eq",
+            tcon("Prelude.Int")
+        )))
     );
     let dict = out
         .interface
-        .resolve_instance("Prelude.Eq", &tcon("M.Color"))
+        .resolve_instance("Prelude.Eq", &[tcon("M.Color")])
         .expect("the dictionary of the user module stays");
     assert_dict_defined(&dict, &defined(&out.core));
 }
@@ -159,7 +159,9 @@ fn adr0240_i1_i2_i4_keep_all_instances_with_main() {
     let ty: Ty = list(tuple(vec![tcon("M.Color"), tcon("Prelude.Int")]));
     for class in ["Prelude.Eq", "Prelude.Ord", "Prelude.Show"] {
         assert_dict_defined(
-            &out.interface.resolve_instance(class, &ty).unwrap(),
+            &out.interface
+                .resolve_instance(class, std::slice::from_ref(&ty))
+                .unwrap(),
             &defined,
         );
     }

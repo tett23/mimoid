@@ -189,12 +189,30 @@ fn gen_name(i: u32) -> String {
     }
 }
 
-/// A class predicate `C t`.
+/// A class predicate `C t1 t2 ...` (ADR 0221).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pred {
     /// The class, qualified by the declaring module (`Prelude.Eq`, ADR 0180).
     pub class: String,
-    pub ty: Ty,
+    pub args: Vec<Ty>,
+}
+
+impl Pred {
+    /// The predicate of a class with one parameter.
+    pub fn new(class: &str, ty: Ty) -> Self {
+        Pred {
+            class: class.to_owned(),
+            args: vec![ty],
+        }
+    }
+
+    /// The same class at `f` of each type.
+    pub fn map(&self, f: impl FnMut(&Ty) -> Ty) -> Self {
+        Pred {
+            class: self.class.clone(),
+            args: self.args.iter().map(f).collect(),
+        }
+    }
 }
 
 /// How messages show a class: only the classes of the Prelude go without their module, so
@@ -205,11 +223,11 @@ pub(crate) fn class_display(qual: &str) -> &str {
 
 impl fmt::Display for Pred {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let class = class_display(&self.class);
-        match &self.ty {
-            t @ Ty::App(..) => write!(f, "{class} ({t})"),
-            t => write!(f, "{class} {t}"),
-        }
+        f.write_str(class_display(&self.class))?;
+        self.args.iter().try_for_each(|a| match a {
+            t @ Ty::App(..) => write!(f, " ({t})"),
+            t => write!(f, " {t}"),
+        })
     }
 }
 
@@ -231,8 +249,8 @@ impl Scheme {
     }
 }
 
-/// A class: its superclasses and methods. Method schemes quantify the class variable as
-/// `Gen(0)` and leave the class predicate out.
+/// A class: its superclasses and methods. `supers` and the method schemes quantify the class
+/// variables as `Gen(0..params)`; the schemes leave the class predicate out.
 #[derive(Clone, Debug)]
 pub struct ClassInfo {
     /// The name qualified by `module`.
@@ -240,8 +258,9 @@ pub struct ClassInfo {
     pub module: String,
     /// The symbol prefix of the declaring module (for default method symbols).
     pub module_sym: String,
-    /// Qualified names.
-    pub supers: Vec<String>,
+    /// The number of type parameters.
+    pub params: u32,
+    pub supers: Vec<Pred>,
     pub methods: Vec<(String, Scheme)>,
     /// Default methods: name and number of argument patterns.
     pub defaults: Vec<(String, usize)>,
@@ -253,14 +272,14 @@ impl ClassInfo {
     }
 }
 
-/// An instance `context => C head`. `head` and `context` use `Gen(0..ngen)`.
+/// An instance `context => C head1 head2 ...`. `heads` and `context` use `Gen(0..ngen)`.
 #[derive(Clone, Debug)]
 pub struct InstInfo {
     /// The qualified name of the class.
     pub class: String,
     pub module: String,
     pub ngen: u32,
-    pub head: Ty,
+    pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
     /// The symbol stem of the dictionary and method functions.
     pub sym: String,
@@ -270,6 +289,16 @@ pub struct InstInfo {
     /// Evidence of the superclass predicates at the head, in `ClassInfo::supers` order,
     /// with dictionary parameters `ctx0`, `ctx1`, ... for the context.
     pub supers: Vec<Dict>,
+}
+
+impl InstInfo {
+    /// The type constructor of the head of an instance of a class with one parameter.
+    pub fn head_con(&self) -> Option<&str> {
+        match self.heads.as_slice() {
+            [head] => head.head_con(),
+            _ => None,
+        }
+    }
 }
 
 /// Evidence for a class predicate: a dictionary.

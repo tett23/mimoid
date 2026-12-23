@@ -46,4 +46,4 @@ isNothing (Just _) = False
 
 fromJust :: Maybe a -> a
 fromJust (Just x) = x
-fromJust Nothing = error "Data.Maybe.fromJust: Nothing"
+fromJust Nothing = error "Maybe.fromJust: Nothing"

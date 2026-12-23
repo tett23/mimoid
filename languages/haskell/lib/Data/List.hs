@@ -14,6 +14,9 @@ module Data.List
   , transpose
   , unfoldr
   , foldl'
+  , foldl1
+  , foldr1
+  , cycle
   , splitAt
   , span
   , break
