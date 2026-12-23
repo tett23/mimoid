@@ -1121,6 +1121,7 @@ GitHub Release は、`aarch64-apple-darwin` と `x86_64-unknown-linux-gnu` 向�
 macOS と Linux の各アーカイブには Emet の `emetc` と補助ファイル、および `mimoid-{hs,scala3,ocaml,fsharp,koka,idris2}` が含まれる。
 Windows の `.zip` アーカイブには、上流 `peg-hs` / `libpeghs` が Windows を支援するまでの移行措置として、`bin/mimoid.exe`、`bin/mimoid.wasm`、`LICENSE`、`BUILD-COMMIT`、および `RUN-REQUIREMENTS.md` を含める（`emet-parse.exe`・`emetc`・6 言語フロントエンドは未同梱、[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md) の `Status` 参照）。
 macOS と Linux のアーカイブの `licenses/` には、libpeghs と peg-runtime のライセンスに加えて、コンパイラが埋め込む標準ライブラリのソースの `<言語>.LICENSE` と `<言語>.NOTICE`（`ocaml`、`koka`、`fsharp`、`scala3`）、および `mimoid-hs-base.NOTICE` を入れる。
+`mimoid-ocaml` が埋め込む OCaml のソースは LGPL なので、mimoid のために変えた `sys.ml` を含めて、`licenses/ocaml-stdlib/` にソースのまま入れる。
 どれかが無いか、取得した OCaml か Koka のソースが固定したコミットのものでなければ、`scripts/package-compilers.sh` は失敗する。
 各アーカイブはタグが指すコミットからビルドし、macOS と Linux は展開後に 7 言語のコンパイルで検証する。
 公開前に全 3 ホストのアーカイブと `SHA256SUMS`（3 行）を `scripts/stage-compiler-release.sh` および `scripts/attach-compiler-release.sh` で検証し、リリースの下書きへ添付する（[ADR 0036](adr/0036-seven-language-compiler-release-assets.md)、[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。

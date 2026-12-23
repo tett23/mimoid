@@ -90,7 +90,8 @@ write_ocaml_sys_ml() {
 (*                                                                        *)
 (**************************************************************************)
 
-(* Generated for mimoid from OCaml 5.5.2 stdlib/sys.ml.in (ADR 0081). *)
+(* Changed for mimoid on 2026-12-16: generated from OCaml 5.5.2 stdlib/sys.ml.in, with fixed
+   constants for the target and without the C primitives (ADR 0081). *)
 
 let argv = [| "" |]
 let executable_name = ""
@@ -218,6 +219,13 @@ fetch_ocaml() {
   lib_dir="$repo_root/languages/ocaml/lib"
   stamp="$lib_dir/.fetched-rev"
   if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$OCAML_REV" ] && [ -f "$lib_dir/stdlib/stdlib.ml" ] && [ -f "$lib_dir/stdlib/sys.ml" ] && [ -f "$lib_dir/LICENSE" ]; then
+    # sys.ml comes from this script, not from the commit, so an older one is replaced.
+    work=$(mktemp -d "${TMPDIR:-/tmp}/fetch-ocaml-lib.XXXXXX")
+    trap 'rm -rf "$work"' EXIT
+    write_ocaml_sys_ml "$work/sys.ml"
+    cmp -s "$work/sys.ml" "$lib_dir/stdlib/sys.ml" || cp "$work/sys.ml" "$lib_dir/stdlib/sys.ml"
+    rm -rf "$work"
+    trap - EXIT
     echo "ocaml stdlib $OCAML_REV already present at $lib_dir"
     return 0
   fi

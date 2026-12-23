@@ -25,6 +25,10 @@ for lang in ocaml koka fsharp scala3 haskell; do
   printf '%s\n' "$lang notice" > "$repo/languages/$lang/lib/NOTICE"
 done
 rm "$repo/languages/haskell/lib/LICENSE"
+mkdir "$repo/languages/ocaml/lib/stdlib" "$repo/languages/ocaml/src"
+cp "$script_dir/../languages/ocaml/src/stdlib.rs" "$repo/languages/ocaml/src/"
+ocaml_sources=$(sed -n 's|.*include_str!("../lib/stdlib/\(.*\.ml\)").*|\1|p' "$repo/languages/ocaml/src/stdlib.rs")
+for file in $ocaml_sources; do echo "$file" > "$repo/languages/ocaml/lib/stdlib/$file"; done
 for pin in OCAML_REV:ocaml KOKA_REV:koka; do
   sed -n "s/^${pin%%:*}=\"\(.*\)\"$/\1/p" "$script_dir/fetch-lang-libs.sh" \
     > "$repo/languages/${pin#*:}/lib/.fetched-rev"
@@ -48,8 +52,9 @@ for lang in ocaml koka fsharp scala3; do
   [ "$(cat "$work/$package_name/licenses/$lang.NOTICE")" = "$lang notice" ]
 done
 [ "$(cat "$work/$package_name/licenses/mimoid-hs-base.NOTICE")" = 'haskell notice' ]
+diff -r "$repo/languages/ocaml/lib/stdlib" "$work/$package_name/licenses/ocaml-stdlib"
 
-for file in ocaml/lib/LICENSE ocaml/lib/NOTICE ocaml/lib/.fetched-rev koka/lib/LICENSE \
+for file in ocaml/lib/stdlib/sys.ml ocaml/lib/stdlib/list.ml ocaml/lib/LICENSE ocaml/lib/NOTICE ocaml/lib/.fetched-rev koka/lib/LICENSE \
   koka/lib/NOTICE koka/lib/.fetched-rev fsharp/lib/LICENSE fsharp/lib/NOTICE \
   scala3/lib/LICENSE scala3/lib/NOTICE haskell/lib/NOTICE; do
   mv "$repo/languages/$file" "$work/held"
@@ -71,7 +76,7 @@ mv "$work/held" "$repo/languages/ocaml/lib/.fetched-rev"
 case "$(uname -s)/$(uname -m)" in
   Darwin/arm64|Linux/x86_64)
     for file in ocaml.LICENSE ocaml.NOTICE koka.LICENSE koka.NOTICE fsharp.LICENSE fsharp.NOTICE \
-      scala3.LICENSE scala3.NOTICE mimoid-hs-base.NOTICE; do
+      scala3.LICENSE scala3.NOTICE ocaml-stdlib/stdlib.ml ocaml-stdlib/sys.ml mimoid-hs-base.NOTICE; do
       mv "$work/$package_name/licenses/$file" "$work/held"
       tar -C "$work" -czf "$work/packages/$package_name.tar.gz" "$package_name"
       if sh "$script_dir/check-compiler-archive.sh" "$work/packages/$package_name.tar.gz" \
