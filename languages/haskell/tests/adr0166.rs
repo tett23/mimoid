@@ -111,7 +111,7 @@ class C a where
 instance C Int where
   tag _ = 1
 
-instance C [Int] where
+instance {-# OVERLAPPING #-} C [Int] where
   tag _ = 2
 
 instance C a => C [a] where
@@ -214,9 +214,19 @@ instance Area Square where
         ),
         "(((()))())"
     );
-    // The first instance that matches wins: `C [Int]`, not `C [a]`.
+    // The pragma of `C [Int]` lets it take the place of `C [a]` (ADR 0221).
     assert_eq!(shape("M.C", &ints()), "()");
     assert_eq!(shape("M.C", &list(ints())), "(())");
+
+    let unmarked = m
+        .replace("{-# OVERLAPPING #-} ", "")
+        .replace("p7 x = useC x", "p7 _ = 0")
+        .replace("p8 x = useC x", "p8 _ = 0");
+    let unmarked = compile(&[("M.hs", &unmarked), ("Shapes.hs", shapes)]);
+    assert_eq!(
+        unmarked.interface.resolve_instance("M.C", &[ints()]),
+        Err(HaskellDictError::Overlapping(pred("M.C", ints())))
+    );
 
     // A builtin type may be written without its module.
     assert_eq!(

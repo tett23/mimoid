@@ -272,6 +272,46 @@ impl ClassInfo {
     }
 }
 
+/// The pragma of an instance that says how it overlaps with others (ADR 0221).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Overlap {
+    #[default]
+    None,
+    Overlappable,
+    Overlapping,
+    Overlaps,
+    Incoherent,
+}
+
+impl Overlap {
+    /// The pragma `word`, in any case.
+    pub fn from_pragma(word: &str) -> Option<Self> {
+        Some(match word.to_ascii_uppercase().as_str() {
+            "OVERLAPPABLE" => Overlap::Overlappable,
+            "OVERLAPPING" => Overlap::Overlapping,
+            "OVERLAPS" => Overlap::Overlaps,
+            "INCOHERENT" => Overlap::Incoherent,
+            _ => return None,
+        })
+    }
+
+    /// Whether a more specific instance may take the place of this one.
+    pub(crate) fn may_be_overlapped(self) -> bool {
+        matches!(
+            self,
+            Overlap::Overlappable | Overlap::Overlaps | Overlap::Incoherent
+        )
+    }
+
+    /// Whether this instance may take the place of a less specific one.
+    pub(crate) fn may_overlap(self) -> bool {
+        matches!(
+            self,
+            Overlap::Overlapping | Overlap::Overlaps | Overlap::Incoherent
+        )
+    }
+}
+
 /// An instance `context => C head1 head2 ...`. `heads` and `context` use `Gen(0..ngen)`.
 #[derive(Clone, Debug)]
 pub struct InstInfo {
@@ -281,6 +321,7 @@ pub struct InstInfo {
     pub ngen: u32,
     pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
+    pub overlap: Overlap,
     /// The symbol stem of the dictionary and method functions.
     pub sym: String,
     /// Methods the instance defines: name, number of argument patterns, and the reserved
@@ -307,14 +348,33 @@ pub enum Dict {
     /// The dictionary of instance `inst` (index into the program's instances), built from
     /// the dictionaries of its context.
     Inst { inst: usize, args: Vec<Dict> },
-    /// A dictionary parameter in scope.
+    /// A dictionary parameter in scope, or the dictionary of an enclosing `Rec`.
     Param(String),
+    /// A dictionary that refers to itself as `Param(name)` (ADR 0221).
+    Rec { name: String, dict: Box<Dict> },
     /// The superclass dictionary at `index` of the dictionary of class `class`.
     Super {
         dict: Box<Dict>,
         class: String,
         index: usize,
     },
+}
+
+impl Dict {
+    /// Whether no part of this is a parameter other than the names in `bound`.
+    pub(crate) fn is_closed<'a>(&'a self, bound: &mut Vec<&'a str>) -> bool {
+        match self {
+            Dict::Inst { args, .. } => args.iter().all(|a| a.is_closed(bound)),
+            Dict::Param(n) => bound.contains(&n.as_str()),
+            Dict::Rec { name, dict } => {
+                bound.push(name);
+                let closed = dict.is_closed(bound);
+                bound.pop();
+                closed
+            }
+            Dict::Super { dict, .. } => dict.is_closed(bound),
+        }
+    }
 }
 
 /// The associativity of an operator.
