@@ -4,7 +4,9 @@
 # show the speed of AVX2, and runs the correctness tests as native code. The Windows job
 # checks that vector loops keep the callee-saved registers of the Windows x64 convention. The
 # test-time job times the new tests with the settings of ci.yml.
-# The counts job counts the instructions of the loops whose times on x86_64 are too unsteady to judge.
+# The counts job counts the instructions of the loops whose times on x86_64 are too unsteady to judge,
+# and times these loops at every position in a cache line on the same machine.
+# The other jobs only run when the message of the pushed commit contains "[all jobs]".
 # The macOS jobs are left out, as aarch64 is measured by hand.
 # The default-on jobs run every test of ci.yml with `enable_simd` on by default.
 name: Proto SIMD bench
@@ -27,6 +29,7 @@ env:
 
 jobs:
   speed:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,7 +96,7 @@ jobs:
 
   counts:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Check out the branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -125,19 +128,41 @@ jobs:
         run: |
           status=0
           sh head/benchmarks/auto-simd/count.sh "$RUNNER_TEMP/simd" \
-            b_b_xor:16 b_b_or:16 b_i_const:16 b_b_xor:23 b_b_xor:24 b_i_sum:16 b_i_sq:16 \
+            b_b_xor:16 b_b_or:16 b_i_const:16 b_b_xor:23 b_b_or:23 \
+            b_b_xor:24 b_b_or:24 b_i_sum:16 b_i_sq:16 \
             > "$RUNNER_TEMP/counts.md" || status=$?
           tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/counts.md"
+          exit "$status"
+      - name: Time the loops at every position in a cache line
+        if: ${{ !cancelled() }}
+        run: |
+          lscpu | tee "$RUNNER_TEMP/cpu.txt"
+          grep -qw avx2 /proc/cpuinfo
+          status=0
+          ROUNDS=4 sh head/benchmarks/auto-simd/positions.sh "$RUNNER_TEMP/simd" \
+            b_b_xor:16 b_b_or:16 b_b_xor:23 b_b_or:23 b_b_xor:24 b_b_or:24 b_b_and:24 b_i_sq:24 \
+            > "$RUNNER_TEMP/positions.md" || status=$?
+          {
+            grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
+            echo
+            cat "$RUNNER_TEMP/positions.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Keep the counts
         if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: simd-counts
-          path: ${{ runner.temp }}/counts.md
+          path: |
+            ${{ runner.temp }}/counts.md
+            ${{ runner.temp }}/positions.md
+            ${{ runner.temp }}/cpu.txt
+            ${{ runner.temp }}/simd/positions.txt
+            ${{ runner.temp }}/simd/*/*.o
           if-no-files-found: warn
 
   correctness:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -160,6 +185,7 @@ jobs:
         run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
 
   windows:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -175,6 +201,7 @@ jobs:
         run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
 
   test-time:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -202,6 +229,7 @@ jobs:
         run: time cargo +stable test --workspace --locked --all-targets
 
   default-on:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -226,6 +254,7 @@ jobs:
         run: cargo +stable test --workspace --locked --all-targets --no-fail-fast
 
   default-on-languages:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
     strategy:
       fail-fast: false
       matrix:
