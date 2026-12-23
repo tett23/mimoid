@@ -13,6 +13,14 @@ enum EntrySink {
     },
 }
 
+/// The function that the entry calls.
+#[derive(Clone, Copy)]
+pub(super) struct EntryTarget {
+    pub(super) func: u32,
+    /// Its value is the exit code, and is not printed (ADR 0196).
+    pub(super) is_exit_code: bool,
+}
+
 /// How a WASI P1 executable reports an uncaught exception (ADR 0167).
 pub(super) struct UncaughtReport {
     /// Global that holds the last runtime error, when the module has one.
@@ -22,12 +30,12 @@ pub(super) struct UncaughtReport {
 }
 
 pub(super) fn build_wasip1_start(
-    main_fn: Option<u32>,
+    entry: Option<EntryTarget>,
     exc_active_gl: Option<u32>,
     uncaught: Option<UncaughtReport>,
 ) -> Vec<u8> {
     build_entry_func(
-        main_fn,
+        entry,
         exc_active_gl,
         EntrySink::WasiP1 {
             fd_write: 0,
@@ -37,9 +45,9 @@ pub(super) fn build_wasip1_start(
     )
 }
 
-pub(super) fn build_wasip2_run(main_fn: Option<u32>, exc_active_gl: Option<u32>) -> Vec<u8> {
+pub(super) fn build_wasip2_run(entry: Option<EntryTarget>, exc_active_gl: Option<u32>) -> Vec<u8> {
     build_entry_func(
-        main_fn,
+        entry,
         exc_active_gl,
         EntrySink::Component {
             get_stdout: 0,
@@ -49,7 +57,11 @@ pub(super) fn build_wasip2_run(main_fn: Option<u32>, exc_active_gl: Option<u32>)
     )
 }
 
-fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: EntrySink) -> Vec<u8> {
+fn build_entry_func(
+    entry: Option<EntryTarget>,
+    exc_active_gl: Option<u32>,
+    sink: EntrySink,
+) -> Vec<u8> {
     // locals: 0=val(i64), 1=u(i64), 2=ptr(i32), 3=len(i32), 4=is_neg(i32), 5=pos(i32), 6=stream(i32)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 2);
@@ -58,7 +70,7 @@ fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: Entr
     write_u32_leb(&mut b, 5);
     b.push(VALTYPE_I32);
 
-    if let Some(main_idx) = main_fn {
+    if let Some(target) = entry {
         if let EntrySink::Component { get_stdout, .. } = sink {
             b.push(0x10);
             write_u32_leb(&mut b, get_stdout);
@@ -67,7 +79,7 @@ fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: Entr
         }
 
         b.push(0x10);
-        write_u32_leb(&mut b, main_idx);
+        write_u32_leb(&mut b, target.func);
         b.push(0x21);
         write_u32_leb(&mut b, 0);
 
@@ -96,6 +108,29 @@ fn build_entry_func(main_fn: Option<u32>, exc_active_gl: Option<u32>, sink: Entr
             }
             b.push(0x00); // unreachable: components trap; `proc_exit` does not return
             b.push(0x0B);
+        }
+
+        if target.is_exit_code {
+            b.push(0x20);
+            write_u32_leb(&mut b, 0);
+            match sink {
+                EntrySink::WasiP1 { proc_exit, .. } => {
+                    b.push(0xA7);
+                    b.push(0x10);
+                    write_u32_leb(&mut b, proc_exit);
+                }
+                EntrySink::Component { drop_stream, .. } => {
+                    b.push(0x20);
+                    write_u32_leb(&mut b, 6);
+                    b.push(0x10);
+                    write_u32_leb(&mut b, drop_stream);
+                    b.push(0x42);
+                    write_i64_leb(&mut b, 0);
+                    b.push(0x52); // i64.ne: `run` fails unless the value is 0
+                }
+            }
+            b.push(0x0B);
+            return b;
         }
 
         // Check whether val is an aligned heap TAG_STRING pointer.

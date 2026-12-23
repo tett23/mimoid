@@ -351,10 +351,10 @@ if (wasi.fd_write) {
 if (wasi.proc_exit) wasi.proc_exit = (code) => process.exit(code);
 const { exports } = new WebAssembly.Instance(module, imports);
 memory = exports.memory;
-exports.mimoid_entry();
+exports[process.argv[3]]();
 "#;
 
-fn run_wasip1(mods: &[FrontendCoreModule]) -> std::process::Output {
+fn run_wasip1(mods: &[FrontendCoreModule], entry: &str) -> std::process::Output {
     let linked = link_frontend_modules(mods).expect("link");
     let options = CompileOptions {
         optimize: true,
@@ -371,16 +371,26 @@ fn run_wasip1(mods: &[FrontendCoreModule]) -> std::process::Output {
     let run = Command::new("node")
         .arg(dir.join("run.mjs"))
         .arg(dir.join("main.wasm"))
+        .arg(entry)
         .output()
         .expect("run node");
     let _ = fs::remove_dir_all(&dir);
     run
 }
 
+/// Compiles for `wasm32-wasip1` with optimization, runs the entry function `_start` under
+/// Node, and checks that it writes `expected_stdout` and exits with 0 (ADR 0196).
+pub fn assert_wasip1_start(mods: &[FrontendCoreModule], expected_stdout: &str) {
+    let run = run_wasip1(mods, "_start");
+    assert!(run.status.success(), "wasm32-wasip1: {run:?}");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected_stdout);
+    assert_eq!(String::from_utf8_lossy(&run.stderr), "");
+}
+
 /// Compiles for `wasm32-wasip1` with optimization, runs the module under Node, and compares
 /// its output.
 pub fn assert_wasip1(mods: &[FrontendCoreModule], expected_stdout: &str) {
-    let run = run_wasip1(mods);
+    let run = run_wasip1(mods, "mimoid_entry");
     assert!(
         run.status.success(),
         "wasm32-wasip1: {}",
@@ -393,7 +403,7 @@ pub fn assert_wasip1(mods: &[FrontendCoreModule], expected_stdout: &str) {
 /// Compiles for `wasm32-wasip1` with optimization, runs the module under Node, and checks that
 /// it stops with the exit code 70 after writing `message` and a newline to the standard error.
 pub fn assert_wasip1_fails(mods: &[FrontendCoreModule], message: &str) {
-    let run = run_wasip1(mods);
+    let run = run_wasip1(mods, "mimoid_entry");
     assert_eq!(run.status.code(), Some(70), "wasm32-wasip1: {run:?}");
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert_eq!(stderr, format!("{message}\n"), "wasm32-wasip1");

@@ -182,7 +182,8 @@ main = do
   TIO.putStrLn (T.pack "done")
 "#;
     let mods = compile_hs(src);
-    assert_e2e_wasm_and_native(&mods, "out:ok\nerr:ok\ndone\n");
+    // The third line goes to the standard error output (ADR 0196).
+    assert_e2e_wasm_and_native(&mods, "out:ok\ndone\n");
 }
 
 #[test]

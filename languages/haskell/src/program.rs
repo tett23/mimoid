@@ -436,6 +436,14 @@ pub const BASE_LIBRARY: &[(&str, &str)] = &[
     ("GHC.ForeignPtr", include_str!("../lib/GHC/ForeignPtr.hs")),
     ("GHC.Foreign", include_str!("../lib/GHC/Foreign.hs")),
     ("GHC.IO", include_str!("../lib/GHC/IO.hs")),
+    (
+        "GHC.Internal.Handle",
+        include_str!("../lib/GHC/Internal/Handle.hs"),
+    ),
+    (
+        "GHC.Internal.IOError",
+        include_str!("../lib/GHC/Internal/IOError.hs"),
+    ),
     ("GHC.Num.Integer", include_str!("../lib/GHC/Num/Integer.hs")),
     ("GHC.IO.Encoding", include_str!("../lib/GHC/IO/Encoding.hs")),
     ("GHC.Prim", include_str!("../lib/GHC/Prim.hs")),

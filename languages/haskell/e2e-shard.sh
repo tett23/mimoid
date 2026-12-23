@@ -13,9 +13,10 @@
 #
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of pull request 181 on 2026-12-23 (adr0182_i1:
-# the slowest run of 2026-12-22, since it varies most). The rows of adr0223, adr0226 and adr0230
-# are estimates from their times on macOS. Other tests count as 6 seconds, their
-# mean. A missing or old entry only makes the shards less even.
+# the slowest run of 2026-12-22, since it varies most; adr0196: its time on one macOS
+# machine). The rows of adr0223, adr0226 and adr0230 are estimates from their times on macOS.
+# Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards
+# less even.
 set -eu
 
 weights='
@@ -71,6 +72,7 @@ adr0180::adr0180_i5_instance_symbols_are_unique 15
 adr0183::adr0183_a2_record_synonym_update 15
 adr0184::adr0184_i7_output_without_ffi_is_unchanged 15
 adr0184::adr0184_i9_raw_addresses_round_trip 15
+adr0196::adr0196_i4_output_before_a_failure_is_kept 15
 '
 
 # Prefixes of `<target>::<test>`.

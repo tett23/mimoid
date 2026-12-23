@@ -230,6 +230,17 @@ pub struct NativeLinkOptions {
     pub syslibroot: Option<String>,
 }
 
+/// Who provides the host effects whose name starts with `rt_` in a `wasm32-wasip1` executable
+/// (ADR 0196). Other outputs always import them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum RtHostEffects {
+    /// The host, through the import module of each effect.
+    #[default]
+    Import,
+    /// The module itself, through the functions of WASI Preview 1.
+    Wasi,
+}
+
 /// Compilation options for `mimoid`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CompileOptions {
@@ -255,6 +266,8 @@ pub struct CompileOptions {
     /// When the cycle collection starts (ADR 0209). For tests; programs keep the default.
     #[doc(hidden)]
     pub cycle_settings: crate::cycle_rt::CycleSettings,
+    /// Who provides the `rt_` host effects of a `wasm32-wasip1` executable (ADR 0196).
+    pub rt_host_effects: RtHostEffects,
 }
 
 impl Default for CompileOptions {
@@ -275,6 +288,7 @@ impl Default for CompileOptions {
             concurrency: ConcurrencyMode::SingleThread,
             run_stack_bytes: DEFAULT_RUN_STACK_BYTES,
             cycle_settings: crate::cycle_rt::CycleSettings::default(),
+            rt_host_effects: RtHostEffects::Import,
         }
     }
 }

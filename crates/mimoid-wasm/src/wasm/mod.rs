@@ -3,9 +3,10 @@ mod entry;
 mod inspect;
 mod runtime_drop;
 mod runtime_emit;
+mod wasi_host;
 
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
-use entry::{UncaughtReport, build_wasip1_start, build_wasip2_run};
+use entry::{EntryTarget, UncaughtReport, build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
 use runtime_drop::{build_rt_drop, build_rt_dup};
 use runtime_emit::{
@@ -47,8 +48,9 @@ use mimoid_ir::mssa::{
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
-use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, TargetTriple, TrapMode};
+use mimoid_ir::{AbiManifest, CompileOptions, MeteringMode, RtHostEffects, TargetTriple, TrapMode};
 use std::collections::{BTreeMap, BTreeSet};
+use wasi_host::WasiHostFns;
 
 pub(crate) const VALTYPE_I32: u8 = 0x7F;
 pub(crate) const VALTYPE_I64: u8 = 0x7E;
@@ -322,14 +324,25 @@ fn emit_wasm_with_flavor(
     out.extend_from_slice(b"\0asm\x01\x00\x00\x00");
 
     let WasmHostImportCollection {
-        imports: host_imports,
-        relative_indices: host_import_rel,
+        imports: mut host_imports,
+        relative_indices: mut host_import_rel,
         opaque_type_ids,
     } = host_imports
         .unwrap_or_else(|| collect_wasm_host_imports(program, &opts.host_import_module));
+    let wasi_host = if flavor == WasmFlavor::WasiP1 && opts.rt_host_effects == RtHostEffects::Wasi {
+        let provided = WasiHostFns::take_from(&mut host_imports)?;
+        host_import_rel = host_imports
+            .iter()
+            .zip(0u32..)
+            .map(|(h, rel)| ((h.module.clone(), h.name.clone()), rel))
+            .collect();
+        provided
+    } else {
+        WasiHostFns::default()
+    };
     let wasi_import_count: u32 = match flavor {
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => 0,
-        WasmFlavor::WasiP1 => 2,
+        WasmFlavor::WasiP1 => 2 + u32::from(wasi_host.reads()),
         WasmFlavor::ComponentCore => 3,
     };
     let mut host_import_indices: BTreeMap<(String, String), u32> = BTreeMap::new();
@@ -697,6 +710,10 @@ fn emit_wasm_with_flavor(
     }
     let bounce_adapter_base = adapter_base + adapter_funcs.len() as u32;
     let entry_fn_idx = bounce_adapter_base + bounce_adapter_funcs.len() as u32;
+    // The host effects that the executable provides itself follow its entry function.
+    for (h, idx) in wasi_host.specs().zip(entry_fn_idx + 1..) {
+        host_import_indices.insert((h.module.clone(), h.name.clone()), idx);
+    }
 
     // Collect static string/bignum literals and immortal 0-capture closures into Wasm Data segment.
     let mut static_data: Vec<u8> = if needs_scratch {
@@ -862,6 +879,14 @@ fn emit_wasm_with_flavor(
         })
     } else {
         None
+    };
+    let wasi_host_scratch = if wasi_host.len() > 0 {
+        static_data.resize(static_data.len().next_multiple_of(8), 0);
+        let addr = DATA_BASE + static_data.len() as i32;
+        static_data.extend_from_slice(&[0u8; 16]);
+        addr
+    } else {
+        0
     };
     // Runtime-failure messages and iovecs for WASI P1 executables (root ADR 0163).
     let runtime_fail_exe = if flavor == WasmFlavor::WasiP1 && has_runtime_fail {
@@ -1086,18 +1111,31 @@ fn emit_wasm_with_flavor(
     for _ in &bounce_adapter_funcs {
         func_type_indices.push(ty_bounce_adapter);
     }
-    let main_zero_arg = program
-        .funcs
-        .iter()
-        .find(|f| f.name == "main" && f.params.is_empty())
-        .and_then(|_| {
-            fn_syms
-                .get("main")
-                .map(|id| fn_meta[id.as_usize()].wasm_idx)
+    // The same choice as in the native executables: `mimoid_entry`, whose value is the exit
+    // code, before `main`, whose value is printed (ADR 0196).
+    let entry_target = [("mimoid_entry", true), ("main", false)]
+        .into_iter()
+        .find(|(name, _)| {
+            program
+                .funcs
+                .iter()
+                .any(|f| f.name == *name && f.params.is_empty())
+        })
+        .and_then(|(name, is_exit_code)| {
+            fn_syms.get(name).map(|id| EntryTarget {
+                func: fn_meta[id.as_usize()].wasm_idx,
+                is_exit_code,
+            })
         });
     match flavor {
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
-        WasmFlavor::WasiP1 => func_type_indices.push(ty_void),
+        WasmFlavor::WasiP1 => {
+            func_type_indices.push(ty_void);
+            for h in wasi_host.specs() {
+                let params = vec![VALTYPE_I64; h.param_count];
+                func_type_indices.push(intern_type(&mut types, params, vec![VALTYPE_I64]));
+            }
+        }
         WasmFlavor::ComponentCore => func_type_indices.push(ty_empty_to_i32),
     }
     // Wrappers of the exported functions (ADR 0193) follow every other function; library
@@ -1153,6 +1191,14 @@ fn emit_wasm_with_flavor(
                     "proc_exit",
                     ty_i32_to_void,
                 );
+                if wasi_host.reads() {
+                    write_import_func(
+                        &mut sec_imp,
+                        "wasi_snapshot_preview1",
+                        "fd_read",
+                        ty_fd_write,
+                    );
+                }
             }
             WasmFlavor::ComponentCore => {
                 write_import_func(&mut sec_imp, "wasi_p2", "get_stdout", ty_empty_to_i32);
@@ -1635,6 +1681,7 @@ fn emit_wasm_with_flavor(
         + adapter_funcs.len()
         + bounce_adapter_funcs.len()
         + usize::from(has_entry)
+        + wasi_host.len()
         + lib_wrapped.len();
     let mut sec_code = Vec::new();
     write_u32_leb(&mut sec_code, total_funcs as u32);
@@ -1696,12 +1743,16 @@ fn emit_wasm_with_flavor(
     match flavor {
         WasmFlavor::UnknownUnknown | WasmFlavor::SharedImport => {}
         WasmFlavor::WasiP1 => {
-            let body = build_wasip1_start(main_zero_arg, exc_active_gl, uncaught_report);
+            let body = build_wasip1_start(entry_target, exc_active_gl, uncaught_report);
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
+            for body in wasi_host.bodies(0, 2, wasi_host_scratch) {
+                write_u32_leb(&mut sec_code, body.len() as u32);
+                sec_code.extend_from_slice(&body);
+            }
         }
         WasmFlavor::ComponentCore => {
-            let body = build_wasip2_run(main_zero_arg, exc_active_gl);
+            let body = build_wasip2_run(entry_target, exc_active_gl);
             write_u32_leb(&mut sec_code, body.len() as u32);
             sec_code.extend_from_slice(&body);
         }

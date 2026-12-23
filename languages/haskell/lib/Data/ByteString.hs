@@ -26,14 +26,15 @@ module Data.ByteString
   ) where
 
 import Prelude hiding (drop, length, null, readFile, splitAt, take)
-import Control.Exception (IOErrorType (..), IOException (..), throwIO)
+import Control.Exception (throwIO)
 #ifdef MIMOID_FFI
 import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
 #endif
 import Data.ByteString.Internal
 import Data.String (IsString (..))
 import Data.Word (Word8)
-import System.IO (Handle (..))
+import GHC.Internal.Handle (Handle, handleNumber)
+import GHC.Internal.IOError (ioErrFromCode)
 
 prim'bytesNew :: Int -> IO ByteString
 prim'fileSize :: String -> IO Int
@@ -106,19 +107,6 @@ breakSubstring needle haystack =
 slice :: Int -> Int -> ByteString -> ByteString
 slice from n b = unsafeCreate n (\d -> copyBytes d 0 b from n)
 
-handleFd :: Handle -> Int
-handleFd Stdin = 0
-handleFd Stdout = 1
-handleFd Stderr = 2
-
-ioErrFromCode :: String -> Maybe String -> Int -> IOException
-ioErrFromCode loc mpath rc =
-  if rc == (-1)
-    then IOException DoesNotExistError loc "does not exist" mpath
-    else if rc == (-2)
-      then IOException PermissionError loc "permission denied" mpath
-      else IOException UnsupportedOperation loc "unsupported operation" mpath
-
 readFile :: FilePath -> IO ByteString
 readFile path = do
   size <- prim'fileSize path
@@ -141,7 +129,7 @@ hGetSome h n =
     then return empty
     else do
       buf <- prim'bytesNew n
-      got <- prim'hGetSomeInto (handleFd h) buf n
+      got <- prim'hGetSomeInto (handleNumber h) buf n
       if got < 0
         then throwIO (ioErrFromCode "hGetSome" Nothing got)
         else if got == 0
@@ -156,7 +144,7 @@ hPut h bs =
    in if len == 0
         then return ()
         else do
-          rc <- prim'hPutBytes (handleFd h) bs len
+          rc <- prim'hPutBytes (handleNumber h) bs len
           if rc < 0
             then throwIO (ioErrFromCode "hPut" Nothing rc)
             else return ()

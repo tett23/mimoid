@@ -36,7 +36,7 @@ pub use mcore::{OptimizationStats, PrimOp, Purity};
 pub use mimoid_ir::{
     AbiCtorSig, AbiFuncSig, AbiManifest, CompileOptions, DEFAULT_HOST_IMPORT_MODULE,
     DEFAULT_RUN_STACK_BYTES, EmitKind, HostDispatchMode, MeteringMode, NativeCodeMetrics,
-    ResourceLimits, TailCallMode, TargetTriple, TrapMode,
+    ResourceLimits, RtHostEffects, TailCallMode, TargetTriple, TrapMode,
 };
 pub use mssa::ConcurrencyMode;
 pub use native::measure_aarch64_text_metrics;
