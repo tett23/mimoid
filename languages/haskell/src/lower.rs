@@ -258,6 +258,8 @@ pub fn lower_program_with_ffi(
             scopes: Vec::new(),
             whnf_vars: BTreeSet::new(),
             local_fns: BTreeMap::new(),
+            rec_dicts: Vec::new(),
+            closed_rec_dicts: Vec::new(),
         };
         lw.lower_module(m.is_entry).map_err(|e| {
             if m.is_lib {
@@ -2168,6 +2170,11 @@ struct Lw<'a> {
     whnf_vars: BTreeSet<String>,
     /// The local functions lifted so far, by IR variable (ADR 0187).
     local_fns: BTreeMap<String, LocalFn>,
+    /// The dictionaries that refer to themselves and enclose the expression, by the name in
+    /// `Dict::Rec`.
+    rec_dicts: Vec<(String, E)>,
+    /// The functions of those without dictionary parameters.
+    closed_rec_dicts: Vec<(Dict, String)>,
 }
 
 /// A local function lifted to the top level (ADR 0187).
@@ -3026,12 +3033,46 @@ impl Lw<'_> {
                 let a: Vec<E> = a.into_iter().map(|x| self.delay(x, &mut binds)).collect();
                 wrap(binds, app(sym, a))
             }
-            Dict::Param(n) => var(n.clone()),
+            Dict::Param(n) => match self.rec_dicts.iter().rev().find(|(m, _)| m == n) {
+                Some((_, e)) => e.clone(),
+                None => var(n.clone()),
+            },
+            Dict::Rec { name, dict } => return self.rec_dict(name, dict),
             Dict::Super { dict, class, index } => {
                 let inner = self.dict_expr(dict)?;
                 force(self.select(inner, class, *index)?)
             }
         })
+    }
+
+    /// The dictionary `dict`, which refers to itself as `name` (ADR 0221). Without dictionary
+    /// parameters it is a global, built once; else each evaluation of the expression builds it.
+    fn rec_dict(&mut self, name: &str, dict: &Dict) -> R<E> {
+        if !dict.is_closed(&mut vec![name]) {
+            let v = self.fresh("_rec");
+            self.rec_dicts.push((name.to_owned(), var(v.clone())));
+            let e = self.dict_expr(dict);
+            self.rec_dicts.pop();
+            return Ok(let_rec(
+                vec![(v.clone(), CycleMode::Blackhole, force(e?))],
+                var(v),
+            ));
+        }
+        if let Some((_, sym)) = self.closed_rec_dicts.iter().find(|(d, _)| d == dict) {
+            return Ok(app(sym.clone(), Vec::new()));
+        }
+        let sym = format!("{}__dict_rec{}", self.msym, self.closed_rec_dicts.len());
+        self.closed_rec_dicts.push((dict.clone(), sym.clone()));
+        self.rec_dicts
+            .push((name.to_owned(), app(sym.clone(), Vec::new())));
+        let e = self.dict_expr(dict);
+        self.rec_dicts.pop();
+        self.caf_candidate(
+            &sym,
+            format_args!("dictionary {}", self.closed_rec_dicts.len()),
+        );
+        self.push_fn(sym.clone(), Vec::new(), e?);
+        Ok(app(sym, Vec::new()))
     }
 
     /// Field `idx` of a dictionary of class `class`.

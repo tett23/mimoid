@@ -10,10 +10,12 @@ use crate::extensions::{
     syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
+use crate::infer::{
+    Candidate, Choice, ModSrc, Program, choose_instance, imports_of, infer_module, instance_context,
+};
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
-use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
-use crate::types::{Pred, Scheme, Ty};
+use crate::types::{Overlap, Pred, Scheme, Ty};
 use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
@@ -69,6 +71,7 @@ pub struct HaskellInstanceSig {
     /// One type for each parameter of the class.
     pub heads: Vec<Ty>,
     pub context: Vec<Pred>,
+    pub overlap: Overlap,
     /// The function from the dictionaries of `context` to the dictionary.
     pub core_symbol: String,
 }
@@ -88,11 +91,14 @@ pub enum HaskellDictError {
     NoInstance(Pred),
     /// The type of this constraint, which the caller passed, has type variables.
     OpenType(Pred),
-    /// Solving this constraint, which the caller passed, goes too deep.
+    /// Solving this constraint, which the caller passed, goes too deep or comes back to a
+    /// constraint that it is solving.
     TooDeep(Pred),
     /// The instance chosen for this constraint lost its dictionary to the drop of ADR 0178;
     /// `HaskellCompileOptions::keep_all_instances` keeps it (ADR 0240).
     Dropped(Pred),
+    /// More than one instance applies to this constraint, and none is the most specific.
+    Overlapping(Pred),
 }
 
 /// Polymorphic module interface extracted from `TypeInfo` / `ModIface` (ADR 0118).
@@ -143,6 +149,7 @@ impl HaskellInterface {
             )
             .map_err(|e| match e {
                 Unresolved::NoInstance(p) => HaskellDictError::NoInstance(p),
+                Unresolved::Overlapping(p) => HaskellDictError::Overlapping(p),
                 Unresolved::Limit => HaskellDictError::TooDeep(wanted.clone()),
             })?;
         // ADR 0240: `chosen` lists the tree with parents first, in the order of the contexts.
@@ -173,11 +180,25 @@ impl HaskellInterface {
         *work = work
             .checked_sub(p.args.iter().map(type_size).sum())
             .ok_or(Unresolved::Limit)?;
-        let (inst, context) = self
+        let candidates = self
             .instance_table
             .iter()
-            .find_map(|i| match_instance(&i.class, &i.heads, &i.context, p).map(|c| (i, c)))
-            .ok_or_else(|| Unresolved::NoInstance(p.clone()))?;
+            .enumerate()
+            .filter(|(_, i)| i.class == p.class)
+            .map(|(id, i)| Candidate {
+                id,
+                heads: &i.heads,
+                overlap: i.overlap,
+            })
+            .collect::<Vec<_>>();
+        let (inst, context) = match choose_instance(&candidates, &p.args, false) {
+            Choice::One(id, sub) => {
+                let inst = &self.instance_table[id];
+                (inst, instance_context(&inst.context, &sub))
+            }
+            Choice::None | Choice::Later => return Err(Unresolved::NoInstance(p.clone())),
+            Choice::Overlapping(_) => return Err(Unresolved::Overlapping(p.clone())),
+        };
         chosen.push((p.clone(), inst));
         let args = context
             .iter()
@@ -192,6 +213,7 @@ impl HaskellInterface {
 
 enum Unresolved {
     NoInstance(Pred),
+    Overlapping(Pred),
     Limit,
 }
 
@@ -1219,6 +1241,7 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
             ngen: i.ngen,
             heads: i.heads.clone(),
             context: i.context.clone(),
+            overlap: i.overlap,
             core_symbol: i.sym.clone(),
         })
         .collect();
@@ -1372,6 +1395,7 @@ mod tests {
             ngen,
             heads: vec![head],
             context,
+            overlap: Overlap::None,
             core_symbol: sym.to_owned(),
         }
     }
@@ -1401,11 +1425,12 @@ mod tests {
 
     #[test]
     fn adr0240_i5_dropped_specific_instance_is_not_replaced_by_general() {
-        let table = vec![
-            sig("T.C", 0, list(int()), Vec::new(), "c_list_int"),
-            sig("T.C", 1, list(Ty::Gen(0)), Vec::new(), "c_list_a"),
-        ];
-        let i = interface(table, &["c_list_a"]);
+        let specific = HaskellInstanceSig {
+            overlap: Overlap::Overlapping,
+            ..sig("T.C", 0, list(int()), Vec::new(), "c_list_int")
+        };
+        let general = sig("T.C", 1, list(Ty::Gen(0)), Vec::new(), "c_list_a");
+        let i = interface(vec![specific, general], &["c_list_a"]);
         assert_eq!(
             i.resolve_instance("T.C", &[list(int())]),
             Err(HaskellDictError::Dropped(pred("T.C", list(int()))))

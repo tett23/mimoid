@@ -1,5 +1,5 @@
-//! Haskell 98 type inference over the CST: Hindley-Milner with single-parameter type
-//! classes, run before lowering (ADR 0049).
+//! Haskell type inference over the CST: Hindley-Milner with type classes, run before lowering
+//! (ADR 0049, ADR 0221).
 //!
 //! The pass checks one module against the interfaces of the modules it imports and
 //! records, for the lowering, how every name is resolved and which dictionaries its
@@ -549,21 +549,50 @@ pub fn funbind_head(fb: &CstNode) -> Option<(String, usize)> {
 
 #[derive(Clone, Debug)]
 enum Ev {
+    /// The instance, applied to the evidence of its context.
     Inst(usize, Vec<usize>),
     Dict(Dict),
+    /// The evidence of the same constraint in the same scope.
+    Same(usize),
 }
 
+/// A constraint that had or has to be solved, by its number.
 #[derive(Clone, Debug)]
+struct Evidence {
+    pred: Pred,
+    /// The constraint whose instance has this one in its context.
+    parent: Option<usize>,
+    ev: Option<Ev>,
+}
+
+/// A constraint to solve, for `Infer::evidence[id]`.
+#[derive(Clone, Copy, Debug)]
 struct Wanted {
     id: usize,
-    pred: Pred,
     level: u32,
+    /// What may be assumed where the constraint was born: an index in `Infer::given_scopes`.
+    scope: usize,
+    /// The constraint of the source that led to this one, and the instances between them.
+    root: usize,
+    depth: usize,
 }
 
 #[derive(Clone, Debug)]
 struct Given {
     pred: Pred,
     dict: Dict,
+    /// The dictionary comes from the constraint of the instance whose method is checked. Its
+    /// superclasses are used only if no instance is chosen, because the instances give the same
+    /// dictionaries from the context.
+    last: bool,
+}
+
+/// The constraints that a signature or an instance lets its body assume, with their
+/// superclasses, and the scope around it (ADR 0221).
+#[derive(Clone, Debug, Default)]
+struct GivenScope {
+    parent: Option<usize>,
+    givens: Vec<Given>,
 }
 
 #[derive(Clone, Debug)]
@@ -584,8 +613,16 @@ pub struct Infer<'p> {
     rigid: Vec<bool>,
     level: u32,
     wanted: Vec<Wanted>,
-    ev: Vec<Option<Ev>>,
-    givens: Vec<Given>,
+    evidence: Vec<Evidence>,
+    /// The scopes of assumptions. The first one is the top level, which has none.
+    given_scopes: Vec<GivenScope>,
+    given_scope: usize,
+    /// The solved constraints without undecided type variables, by scope.
+    solved: BTreeMap<(usize, Pred), usize>,
+    /// How many constraints each constraint of the source led to.
+    led_to: BTreeMap<usize, usize>,
+    /// The instances of each class, in the order of declaration.
+    class_instances: BTreeMap<String, Vec<usize>>,
     locals: Vec<BTreeMap<String, LocalVar>>,
     /// The number of each binding in scope, one map for each local scope.
     local_numbers: Vec<BTreeMap<String, u32>>,
@@ -776,14 +813,44 @@ impl<'p> Infer<'p> {
     }
 
     fn want(&mut self, pred: Pred) -> usize {
-        let id = self.ev.len();
-        self.ev.push(None);
+        let id = self.new_evidence(pred, None);
         self.wanted.push(Wanted {
             id,
-            pred,
             level: self.level,
+            scope: self.given_scope,
+            root: id,
+            depth: 0,
         });
         id
+    }
+
+    fn new_evidence(&mut self, pred: Pred, parent: Option<usize>) -> usize {
+        self.evidence.push(Evidence {
+            pred,
+            parent,
+            ev: None,
+        });
+        self.evidence.len() - 1
+    }
+
+    /// Runs `f` where `givens` may be assumed, too.
+    fn with_givens<T>(&mut self, givens: &[Given], f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if givens.is_empty() {
+            return f(self);
+        }
+        let outer = self.given_scope;
+        self.given_scopes.push(GivenScope {
+            parent: Some(outer),
+            givens: givens
+                .iter()
+                .rev()
+                .flat_map(|g| self.given_closure(g))
+                .collect(),
+        });
+        self.given_scope = self.given_scopes.len() - 1;
+        let r = f(self);
+        self.given_scope = outer;
+        r
     }
 
     fn lookup_local(&self, name: &str) -> Option<&LocalVar> {
@@ -921,14 +988,6 @@ impl<'p> Infer<'p> {
             }
             Ok(())
         })
-    }
-
-    fn all_instances(&self) -> impl Iterator<Item = (usize, &InstInfo)> {
-        self.prog
-            .instances
-            .iter()
-            .chain(self.new_instances.iter())
-            .enumerate()
     }
 
     fn instance(&self, i: usize) -> &InstInfo {
@@ -1222,26 +1281,162 @@ fn match_head(pat: &Ty, t: &Ty, sub: &mut BTreeMap<u32, Ty>) -> bool {
     }
 }
 
-/// Matches the constraint `p` against the instance `context => inst_class heads`: the context
-/// at the types of the match, or `None` when the instance does not apply.
-/// Instances are tried in declaration order and the first that matches is chosen.
-pub(crate) fn match_instance(
-    inst_class: &str,
-    heads: &[Ty],
-    context: &[Pred],
-    p: &Pred,
-) -> Option<Vec<Pred>> {
-    let mut sub = BTreeMap::new();
-    (inst_class == p.class && match_heads(heads, &p.args, &mut sub)).then(|| {
-        context
-            .iter()
-            .map(|c| c.map(|t| t.map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g)))))
-            .collect()
-    })
-}
-
 fn match_heads(pats: &[Ty], ts: &[Ty], sub: &mut BTreeMap<u32, Ty>) -> bool {
     pats.len() == ts.len() && pats.iter().zip(ts).all(|(p, t)| match_head(p, t, sub))
+}
+
+/// Whether `special` is `general` at some types.
+fn is_instance_of(special: &[Ty], general: &[Ty]) -> bool {
+    match_heads(general, special, &mut BTreeMap::new())
+}
+
+/// An instance of the class of a constraint, for `choose_instance`.
+#[derive(Clone, Copy)]
+pub(crate) struct Candidate<'a> {
+    pub id: usize,
+    pub heads: &'a [Ty],
+    pub overlap: Overlap,
+}
+
+/// The instance for a constraint (ADR 0221).
+pub(crate) enum Choice {
+    /// The instance, with the types of the variables of its head.
+    One(usize, BTreeMap<u32, Ty>),
+    None,
+    /// It depends on type variables that are not decided yet.
+    Later,
+    /// The instances among which there is no choice.
+    Overlapping(Vec<usize>),
+}
+
+/// Chooses the instance for a constraint at `args`, by the rules of the GHC User's Guide.
+/// `open` says whether `args` has type variables that are not decided yet.
+pub(crate) fn choose_instance(candidates: &[Candidate], args: &[Ty], open: bool) -> Choice {
+    let mut matching: Vec<(&Candidate, BTreeMap<u32, Ty>)> = Vec::new();
+    let mut others = Vec::new();
+    for c in candidates {
+        let mut sub = BTreeMap::new();
+        if match_heads(c.heads, args, &mut sub) {
+            matching.push((c, sub));
+        } else {
+            others.push(c);
+        }
+    }
+    let overlapped: Vec<usize> = matching
+        .iter()
+        .filter(|(x, _)| {
+            matching.iter().any(|(y, _)| {
+                (x.overlap.may_be_overlapped() || y.overlap.may_overlap())
+                    && is_instance_of(y.heads, x.heads)
+                    && !is_instance_of(x.heads, y.heads)
+            })
+        })
+        .map(|(x, _)| x.id)
+        .collect();
+    matching.retain(|(x, _)| !overlapped.contains(&x.id));
+    let is_coherent = |c: &Candidate| c.overlap != Overlap::Incoherent;
+    let coherent = matching.iter().filter(|(c, _)| is_coherent(c)).count();
+    if coherent == 0 && !matching.is_empty() {
+        let (c, sub) = matching.swap_remove(0);
+        return Choice::One(c.id, sub);
+    }
+    let mut later = others
+        .into_iter()
+        .filter(|c| is_coherent(c) && could_match(c.heads, args, &|_| true))
+        .peekable();
+    if open && later.peek().is_some() {
+        return Choice::Later;
+    }
+    if coherent == 0 {
+        return Choice::None;
+    }
+    if coherent == 1 && later.peek().is_none() {
+        matching.retain(|(c, _)| is_coherent(c));
+        let (c, sub) = matching.swap_remove(0);
+        return Choice::One(c.id, sub);
+    }
+    let mut ids: Vec<usize> = matching
+        .iter()
+        .map(|(c, _)| c.id)
+        .chain(later.map(|c| c.id))
+        .collect();
+    ids.sort_unstable();
+    Choice::Overlapping(ids)
+}
+
+/// The context of an instance at the types of the match.
+pub(crate) fn instance_context(context: &[Pred], sub: &BTreeMap<u32, Ty>) -> Vec<Pred> {
+    context
+        .iter()
+        .map(|c| c.map(|t| t.map_gen(&|g| sub.get(&g).cloned().unwrap_or(Ty::Gen(g)))))
+        .collect()
+}
+
+/// Whether some types for the `Gen` of `heads` and for the variables of `args` that `may_change`
+/// make the two lists equal.
+fn could_match(heads: &[Ty], args: &[Ty], may_change: &dyn Fn(u32) -> bool) -> bool {
+    type Sub = Vec<(Ty, Ty)>;
+    fn walk(t: &Ty, sub: &Sub) -> Ty {
+        let mut t = t.clone();
+        while let Some((_, u)) = sub.iter().find(|(v, _)| *v == t) {
+            t = u.clone();
+        }
+        t
+    }
+    fn occurs(v: &Ty, t: &Ty, sub: &Sub) -> bool {
+        match walk(t, sub) {
+            Ty::App(a, b) => occurs(v, &a, sub) || occurs(v, &b, sub),
+            t => t == *v,
+        }
+    }
+    fn go(a: &Ty, b: &Ty, sub: &mut Sub, may_change: &dyn Fn(u32) -> bool) -> bool {
+        let is_open = |t: &Ty| match t {
+            Ty::Gen(_) => true,
+            Ty::Var(v) => may_change(*v),
+            _ => false,
+        };
+        let (a, b) = (walk(a, sub), walk(b, sub));
+        if a == b {
+            return true;
+        }
+        if is_open(&a) || is_open(&b) {
+            let (v, t) = if is_open(&a) { (a, b) } else { (b, a) };
+            let free = !occurs(&v, &t, sub);
+            sub.push((v, t));
+            return free;
+        }
+        match (&a, &b) {
+            (Ty::App(f, x), Ty::App(g, y)) => {
+                go(f, g, sub, may_change) && go(x, y, sub, may_change)
+            }
+            _ => false,
+        }
+    }
+    let mut sub = Vec::new();
+    heads.len() == args.len()
+        && heads
+            .iter()
+            .zip(args)
+            .all(|(a, b)| go(a, b, &mut sub, may_change))
+}
+
+/// How many instances the solver follows from a constraint of the source, as GHC does.
+const MAX_SOLVE_DEPTH: usize = 200;
+
+/// How many type nodes a constraint may have.
+const MAX_CONSTRAINT_SIZE: usize = 20_000;
+
+/// How many constraints one constraint of the source may lead to.
+const MAX_CONSTRAINTS: usize = 20_000;
+
+fn pred_size(p: &Pred) -> usize {
+    fn size(t: &Ty) -> usize {
+        match t {
+            Ty::App(a, b) => size(a) + size(b),
+            _ => 1,
+        }
+    }
+    p.args.iter().map(size).sum()
 }
 
 const NUMERIC_CLASSES: &[&str] = &[
@@ -1261,21 +1456,25 @@ const NUMERIC_CLASSES: &[&str] = &[
 impl Infer<'_> {
     /// Superclass closure of a given: every predicate it entails, with evidence.
     fn given_closure(&self, g: &Given) -> Vec<Given> {
-        let mut out = vec![g.clone()];
+        let mut out = vec![Given {
+            last: false,
+            ..g.clone()
+        }];
         let mut i = 0;
         while i < out.len() {
             let cur = out[i].clone();
             if let Ok(ci) = self.class_info(&cur.pred.class) {
-                for (idx, s) in ci.supers.clone().iter().enumerate() {
-                    let p = s.map(|t| t.map_gen(&|g| cur.pred.args[g as usize].clone()));
-                    if !out.iter().any(|o| o.pred == p) {
+                for (index, s) in ci.supers.iter().enumerate() {
+                    let pred = s.map(|t| t.map_gen(&|g| cur.pred.args[g as usize].clone()));
+                    if !out.iter().any(|o| o.pred == pred) {
                         out.push(Given {
-                            pred: p,
+                            pred,
                             dict: Dict::Super {
                                 dict: Box::new(cur.dict.clone()),
                                 class: cur.pred.class.clone(),
-                                index: idx,
+                                index,
                             },
+                            last: g.last,
                         });
                     }
                 }
@@ -1285,38 +1484,68 @@ impl Infer<'_> {
         out
     }
 
-    fn given_dict(&self, p: &Pred) -> Option<Dict> {
-        let pz = self.zonk_pred(p);
-        self.givens.iter().rev().find_map(|g| {
-            let gz = Given {
-                pred: self.zonk_pred(&g.pred),
-                dict: g.dict.clone(),
-            };
-            self.given_closure(&gz)
-                .into_iter()
-                .find(|c| c.pred == pz)
-                .map(|c| c.dict)
+    /// The assumptions of `scope`, those of inner scopes first.
+    fn givens_of(&self, scope: usize) -> impl Iterator<Item = &Given> {
+        std::iter::successors(Some(scope), |s| self.given_scopes[*s].parent)
+            .flat_map(|s| &self.given_scopes[s].givens)
+    }
+
+    /// The assumption that is the constraint `p`, among those with this value of `last`.
+    fn given_dict(&self, scope: usize, p: &Pred, last: bool) -> Option<Dict> {
+        self.givens_of(scope)
+            .find(|g| g.last == last && g.pred.class == p.class && self.zonk_pred(&g.pred) == *p)
+            .map(|g| g.dict.clone())
+    }
+
+    /// Whether some types for the undecided variables of `p` make it an assumption.
+    fn may_be_given(&self, scope: usize, p: &Pred) -> bool {
+        self.givens_of(scope).any(|g| {
+            !g.last
+                && g.pred.class == p.class
+                && could_match(&self.zonk_pred(&g.pred).args, &p.args, &|v| {
+                    !self.rigid[v as usize]
+                })
         })
     }
 
-    fn find_instance(&self, p: &Pred) -> Option<(usize, Vec<Pred>)> {
-        let p = self.zonk_pred(p);
-        self.all_instances().find_map(|(i, inst)| {
-            let ctx = match_instance(&inst.class, &inst.heads, &inst.context, &p)?;
-            Some((i, ctx))
-        })
+    fn instances_of(&self, class: &str) -> impl Iterator<Item = usize> {
+        self.class_instances
+            .get(class)
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
-    /// Heads of a predicate's types after zonking: the first flexible variable, else a rigid
-    /// variable if there is one, else constructors.
-    fn pred_head(&self, p: &Pred) -> PredHead {
-        p.args.iter().fold(PredHead::Con, |acc, t| {
-            match (acc, self.zonk(t).spine().0) {
-                (PredHead::Flex(v), _) => PredHead::Flex(v),
-                (_, Ty::Var(v)) if !self.rigid[*v as usize] => PredHead::Flex(*v),
-                (_, Ty::Var(_)) => PredHead::Rigid,
-                (acc, Ty::Con(_) | Ty::Gen(_) | Ty::App(..)) => acc,
-            }
+    /// The instance for `p`, whose types are decided as far as `open` says.
+    fn choose(&self, p: &Pred, open: bool) -> Choice {
+        let candidates: Vec<Candidate> = self
+            .instances_of(&p.class)
+            .map(|id| {
+                let i = self.instance(id);
+                Candidate {
+                    id,
+                    heads: &i.heads,
+                    overlap: i.overlap,
+                }
+            })
+            .collect();
+        choose_instance(&candidates, &p.args, open)
+    }
+
+    /// The type variables of `p` that are not decided yet, those of the head types first.
+    fn flexible_vars(&self, p: &Pred) -> Vec<u32> {
+        let mut vs = Vec::new();
+        for t in &p.args {
+            t.vars(&mut vs);
+        }
+        vs.retain(|v| !self.rigid[*v as usize]);
+        vs
+    }
+
+    /// The constraint that `w` comes from, if it is `p`: `p` needs its own dictionary.
+    fn enclosing(&self, w: &Wanted, p: &Pred) -> Option<usize> {
+        std::iter::successors(self.evidence[w.id].parent, |i| self.evidence[*i].parent).find(|i| {
+            self.evidence[*i].pred.class == p.class && self.zonk_pred(&self.evidence[*i].pred) == *p
         })
     }
 
@@ -1338,80 +1567,163 @@ impl Infer<'_> {
                 return Ok(());
             }
             let mut progressed = false;
-            let mut retry = Vec::new();
+            let mut ambiguous = Vec::new();
             for w in now {
-                if let Some(d) = self.given_dict(&w.pred) {
-                    self.ev[w.id] = Some(Ev::Dict(d));
+                let p = self.zonk_pred(&self.evidence[w.id].pred);
+                let flex = self.flexible_vars(&p);
+                if self.solve_one(&w, &p, &flex)? {
                     progressed = true;
                     continue;
                 }
-                match self.pred_head(&w.pred) {
-                    PredHead::Con => {
-                        let Some((inst, ctx)) = self.find_instance(&w.pred) else {
-                            return Err(format!(
-                                "no instance for '{}'",
-                                display_pred(&self.zonk_pred(&w.pred))
-                            ));
-                        };
-                        let subs = ctx
-                            .into_iter()
-                            .map(|c| {
-                                let id = self.ev.len();
-                                self.ev.push(None);
-                                self.wanted.push(Wanted {
-                                    id,
-                                    pred: c,
-                                    level: w.level,
-                                });
-                                id
-                            })
-                            .collect();
-                        self.ev[w.id] = Some(Ev::Inst(inst, subs));
-                        progressed = true;
-                    }
-                    PredHead::Rigid => {
-                        return Err(format!(
-                            "could not deduce '{}' from the context of the signature",
-                            display_pred(&self.zonk_pred(&w.pred))
-                        ));
-                    }
-                    PredHead::Flex(v) => {
-                        let zp = self.zonk_pred(&w.pred);
-                        if allow_params && quantify.contains(&v) {
-                            let name = match params.iter().find(|(p, _)| *p == zp) {
-                                Some((_, n)) => n.clone(),
-                                None => {
-                                    self.fresh_dict += 1;
-                                    let n = format!("_dict{}", self.fresh_dict);
-                                    params.push((zp, n.clone()));
-                                    n
-                                }
-                            };
-                            self.ev[w.id] = Some(Ev::Dict(Dict::Param(name)));
-                            progressed = true;
-                        } else if quantify.contains(&v) {
-                            // Not generalized: the variable stays monomorphic.
-                            self.levels[v as usize] = level;
-                            retry.push(Wanted { level, ..w });
-                        } else if self.levels[v as usize] <= level {
-                            retry.push(Wanted { level, ..w });
-                        } else {
-                            retry.push(w);
+                let generalized = flex.iter().any(|v| quantify.contains(v));
+                if generalized && allow_params && !self.has_inner_rigid(&p, level) {
+                    let name = match params.iter().find(|(q, _)| *q == p) {
+                        Some((_, n)) => n.clone(),
+                        None => {
+                            self.fresh_dict += 1;
+                            let n = format!("_dict{}", self.fresh_dict);
+                            params.push((p, n.clone()));
+                            n
                         }
+                    };
+                    self.evidence[w.id].ev = Some(Ev::Dict(Dict::Param(name)));
+                    progressed = true;
+                } else if generalized {
+                    // Not generalized: the variables stay monomorphic.
+                    for v in flex {
+                        let l = &mut self.levels[v as usize];
+                        *l = level.min(*l);
                     }
+                    self.wanted.push(Wanted { level, ..w });
+                } else if flex.iter().any(|v| self.levels[*v as usize] <= level) {
+                    self.wanted.push(Wanted { level, ..w });
+                } else {
+                    ambiguous.push(w);
                 }
             }
-            let (deferred, ambiguous): (Vec<Wanted>, Vec<Wanted>) =
-                retry.into_iter().partition(|w| w.level <= level);
-            self.wanted.extend(deferred);
             if !ambiguous.is_empty() {
-                if progressed {
-                    self.wanted.extend(ambiguous);
-                    continue;
+                if !progressed {
+                    self.default_ambiguous(&ambiguous)?;
                 }
-                self.default_ambiguous(ambiguous)?;
+                self.wanted.extend(ambiguous);
             }
         }
+    }
+
+    /// Whether `p` has a type variable of a signature inside the binding of `level`.
+    fn has_inner_rigid(&self, p: &Pred, level: u32) -> bool {
+        let mut vs = Vec::new();
+        for t in &p.args {
+            t.vars(&mut vs);
+        }
+        vs.iter()
+            .any(|v| self.rigid[*v as usize] && self.levels[*v as usize] > level)
+    }
+
+    /// Solves `w`, which is `p` with the undecided variables `flex`, from the assumptions or
+    /// with an instance. `false` if that has to wait for the variables.
+    fn solve_one(&mut self, w: &Wanted, p: &Pred, flex: &[u32]) -> R<bool> {
+        if let Some(d) = self.given_dict(w.scope, p, false) {
+            self.evidence[w.id].ev = Some(Ev::Dict(d));
+            return Ok(true);
+        }
+        let same = if flex.is_empty() {
+            self.solved.get(&(w.scope, p.clone())).copied()
+        } else {
+            self.enclosing(w, p)
+        };
+        if let Some(id) = same {
+            self.evidence[w.id].ev = Some(Ev::Same(id));
+            return Ok(true);
+        }
+        self.check_limits(w, p)?;
+        if !flex.is_empty() && self.may_be_given(w.scope, p) {
+            return Ok(false);
+        }
+        let choice = self.choose(p, !flex.is_empty());
+        if let Choice::One(inst, mut sub) = choice {
+            for g in 0..self.instance(inst).ngen {
+                if let std::collections::btree_map::Entry::Vacant(e) = sub.entry(g) {
+                    // The variable is only in the context.
+                    let t = self.fresh();
+                    if let Ty::Var(v) = t {
+                        self.levels[v as usize] = w.level;
+                    }
+                    e.insert(t);
+                }
+            }
+            let context = instance_context(&self.instance(inst).context, &sub);
+            *self.led_to.entry(w.root).or_default() += context.len();
+            let subs = context
+                .into_iter()
+                .map(|c| {
+                    let id = self.new_evidence(c, Some(w.id));
+                    self.wanted.push(Wanted {
+                        id,
+                        depth: w.depth + 1,
+                        ..*w
+                    });
+                    id
+                })
+                .collect();
+            self.evidence[w.id].ev = Some(Ev::Inst(inst, subs));
+            if flex.is_empty() {
+                self.solved.insert((w.scope, p.clone()), w.id);
+            }
+            return Ok(true);
+        }
+        if matches!(choice, Choice::Later) {
+            return Ok(false);
+        }
+        if let Some(d) = self.given_dict(w.scope, p, true) {
+            self.evidence[w.id].ev = Some(Ev::Dict(d));
+            return Ok(true);
+        }
+        let heads: Vec<Ty> = p.args.iter().map(|t| t.spine().0.clone()).collect();
+        let is_flex = |t: &Ty| matches!(t, Ty::Var(v) if flex.contains(v));
+        match choice {
+            Choice::Overlapping(ids) => Err(format!(
+                "overlapping instances for '{}': {}",
+                display_pred(p),
+                ids.iter()
+                    .map(|i| {
+                        let i = self.instance(*i);
+                        display_constraint(&i.class, &i.heads)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+            // A class without instances so far: the constraint may still become an assumption.
+            _ if heads.iter().any(is_flex) => Ok(false),
+            _ if heads.iter().any(|t| matches!(t, Ty::Var(_))) => Err(format!(
+                "could not deduce '{}' from the context of the signature",
+                display_pred(p)
+            )),
+            _ => Err(format!("no instance for '{}'", display_pred(p))),
+        }
+    }
+
+    /// The limits that make the solver stop for every input (ADR 0221).
+    fn check_limits(&self, w: &Wanted, p: &Pred) -> R<()> {
+        let excess = if w.depth > MAX_SOLVE_DEPTH {
+            format!("goes deeper than {MAX_SOLVE_DEPTH}")
+        } else if pred_size(p) > MAX_CONSTRAINT_SIZE {
+            "needs too large a type".to_owned()
+        } else if self
+            .led_to
+            .get(&w.root)
+            .is_some_and(|n| *n > MAX_CONSTRAINTS)
+        {
+            "needs too many constraints".to_owned()
+        } else {
+            return Ok(());
+        };
+        Err(self.limit_error(w.root, &excess))
+    }
+
+    fn limit_error(&self, id: usize, excess: &str) -> String {
+        let p = self.zonk_pred(&self.evidence[id].pred);
+        format!("solving '{}' {excess}", display_pred(&p))
     }
 
     fn zonk_pred(&self, p: &Pred) -> Pred {
@@ -1419,34 +1731,45 @@ impl Infer<'_> {
     }
 
     /// Haskell defaulting: a variable constrained by a numeric class becomes `Integer`
-    /// or `Double`.
-    fn default_ambiguous(&mut self, ws: Vec<Wanted>) -> R<()> {
+    /// or `Double`. A variable of a constraint other than `C a` has no default.
+    fn default_ambiguous(&mut self, ws: &[Wanted]) -> R<()> {
         let mut by_var: BTreeMap<u32, Vec<String>> = BTreeMap::new();
-        for w in &ws {
-            if let PredHead::Flex(v) = self.pred_head(&w.pred) {
-                by_var.entry(v).or_default().push(w.pred.class.clone());
+        let mut other: Vec<(Pred, Vec<u32>)> = Vec::new();
+        for w in ws {
+            let p = self.zonk_pred(&self.evidence[w.id].pred);
+            match p.args.as_slice() {
+                [Ty::Var(v)] => by_var.entry(*v).or_default().push(p.class.clone()),
+                _ => {
+                    let vs = self.flexible_vars(&p);
+                    other.push((p, vs));
+                }
             }
         }
+        let mut chosen = false;
         for (v, classes) in by_var {
-            if self.prune(&Ty::Var(v)) != Ty::Var(v) {
-                continue;
-            }
             let numeric = classes
                 .iter()
                 .any(|c| NUMERIC_CLASSES.contains(&c.as_str()));
-            if !numeric {
+            let blocked = other.iter().find(|(_, vs)| vs.contains(&v));
+            if !numeric || blocked.is_some() {
+                let mut names = class_list(&classes);
+                if let Some((p, _)) = blocked {
+                    names = format!("{names}, {}", display_pred(p));
+                }
                 return Err(format!(
-                    "ambiguous type variable: cannot choose an instance for '{}'",
-                    class_list(&classes)
+                    "ambiguous type variable: cannot choose an instance for '{names}'"
                 ));
             }
             let cands = [tcon("Prelude.Integer"), tcon("Prelude.Double")];
-            let chosen = cands.iter().find(|t| {
-                classes
-                    .iter()
-                    .all(|c| self.find_instance(&Pred::new(c, (*t).clone())).is_some())
+            let default = cands.iter().find(|t| {
+                classes.iter().all(|c| {
+                    matches!(
+                        self.choose(&Pred::new(c, (*t).clone()), false),
+                        Choice::One(..)
+                    )
+                })
             });
-            match chosen {
+            match default {
                 Some(t) => self.subst[v as usize] = Some(t.clone()),
                 None => {
                     return Err(format!(
@@ -1455,23 +1778,55 @@ impl Infer<'_> {
                     ));
                 }
             }
+            chosen = true;
         }
-        for w in ws {
-            self.wanted.push(w);
+        match other.first() {
+            Some((p, _)) if !chosen => Err(format!(
+                "ambiguous type variable: cannot choose an instance for '{}'",
+                display_pred(p)
+            )),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     fn finalize(&self, id: usize) -> R<Dict> {
-        match &self.ev[id] {
+        let mut path = Vec::new();
+        self.dict_of(id, &mut path, &mut 0)
+    }
+
+    /// The dictionary of the constraint `id`. `path` has the constraints whose dictionaries
+    /// contain it, and whether they are needed again inside.
+    fn dict_of(&self, id: usize, path: &mut Vec<(usize, bool)>, size: &mut usize) -> R<Dict> {
+        let rec_name = |depth: usize| format!("_rec{depth}");
+        match &self.evidence[id].ev {
             Some(Ev::Dict(d)) => Ok(d.clone()),
-            Some(Ev::Inst(i, subs)) => Ok(Dict::Inst {
-                inst: *i,
-                args: subs
+            Some(Ev::Same(other)) => self.dict_of(*other, path, size),
+            Some(Ev::Inst(inst, subs)) => {
+                if let Some(depth) = path.iter().position(|(i, _)| *i == id) {
+                    path[depth].1 = true;
+                    return Ok(Dict::Param(rec_name(depth)));
+                }
+                *size += 1;
+                if *size > MAX_CONSTRAINTS {
+                    let root = path.first().map_or(id, |(i, _)| *i);
+                    return Err(self.limit_error(root, "needs too many constraints"));
+                }
+                path.push((id, false));
+                let args = subs
                     .iter()
-                    .map(|s| self.finalize(*s))
-                    .collect::<R<Vec<_>>>()?,
-            }),
+                    .map(|s| self.dict_of(*s, path, size))
+                    .collect::<R<Vec<_>>>()?;
+                let recursive = path.pop().is_some_and(|(_, again)| again);
+                let dict = Dict::Inst { inst: *inst, args };
+                Ok(if recursive {
+                    Dict::Rec {
+                        name: rec_name(path.len()),
+                        dict: Box::new(dict),
+                    }
+                } else {
+                    dict
+                })
+            }
             None => Err("unresolved class constraint".to_owned()),
         }
     }
@@ -1495,12 +1850,6 @@ fn display_constraint(class: &str, args: &[Ty]) -> String {
         .fold(class_display(class).to_owned(), |acc, t| {
             format!("{acc} {t}")
         })
-}
-
-enum PredHead {
-    Flex(u32),
-    Rigid,
-    Con,
 }
 
 // ---------------------------------------------------------------------------
@@ -3295,7 +3644,7 @@ impl Infer<'_> {
         params: &[String],
         body: &dyn Fn(&mut Self, &Ty) -> R<()>,
     ) -> R<()> {
-        self.check_sig_scoped(name, scheme, params, &[], body)
+        self.check_sig_scoped(name, scheme, params, &[], None, body)
     }
 
     fn check_sig_scoped(
@@ -3304,6 +3653,7 @@ impl Infer<'_> {
         scheme: &Scheme,
         params: &[String],
         scoped: &[(String, u32)],
+        own: Option<(&Pred, &Dict)>,
         body: &dyn Fn(&mut Self, &Ty) -> R<()>,
     ) -> R<()> {
         let outer = self.level;
@@ -3320,14 +3670,21 @@ impl Infer<'_> {
                 )
             })
             .collect();
-        let n_given = self.givens.len();
-        for (p, d) in scheme.preds.iter().zip(params) {
-            self.givens.push(Given {
-                pred: p.map(|t| t.map_gen(&|i| skolems[i as usize].clone())),
+        let at_skolems = |p: &Pred| p.map(|t| t.map_gen(&|i| skolems[i as usize].clone()));
+        let givens: Vec<Given> = own
+            .into_iter()
+            .map(|(p, d)| Given {
+                pred: at_skolems(p),
+                dict: d.clone(),
+                last: true,
+            })
+            .chain(scheme.preds.iter().zip(params).map(|(p, d)| Given {
+                pred: at_skolems(p),
                 dict: Dict::Param(d.clone()),
-            });
-        }
-        let r = body(self, &ty);
+                last: false,
+            }))
+            .collect();
+        let r = self.with_givens(&givens, |s| body(s, &ty));
         self.level = outer;
         for (v, old) in saved_scoped {
             match old {
@@ -3339,7 +3696,6 @@ impl Infer<'_> {
             let mut ps = Vec::new();
             self.solve(outer, &[], &mut ps, false)
         });
-        self.givens.truncate(n_given);
         r.map_err(|e| format!("{e} (in '{name}')"))
     }
 
@@ -3456,7 +3812,7 @@ impl Infer<'_> {
             }
             let cls: Vec<&CstNode> = cl.clone();
             let scoped = sig_scoped.get(n).map(Vec::as_slice).unwrap_or(&[]);
-            self.check_sig_scoped(n, &s, &params, scoped, &|st, t| st.clauses(&cls, t))?;
+            self.check_sig_scoped(n, &s, &params, scoped, None, &|st, t| st.clauses(&cls, t))?;
         }
         Ok(())
     }
@@ -3529,7 +3885,7 @@ impl Infer<'_> {
             .iter()
             .flat_map(|w| {
                 let mut v = Vec::new();
-                for t in &w.pred.args {
+                for t in &self.evidence[w.id].pred.args {
                     self.zonk(t).vars(&mut v);
                 }
                 v
@@ -3771,8 +4127,18 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         rigid: Vec::new(),
         level: 0,
         wanted: Vec::new(),
-        ev: Vec::new(),
-        givens: Vec::new(),
+        evidence: Vec::new(),
+        given_scopes: vec![GivenScope::default()],
+        given_scope: 0,
+        solved: BTreeMap::new(),
+        led_to: BTreeMap::new(),
+        class_instances: prog.instances.iter().enumerate().fold(
+            BTreeMap::new(),
+            |mut acc: BTreeMap<String, Vec<usize>>, (id, i)| {
+                acc.entry(i.class.clone()).or_default().push(id);
+                acc
+            },
+        ),
         locals: Vec::new(),
         local_numbers: Vec::new(),
         next_local_number: 0,
@@ -4730,10 +5096,6 @@ impl<'p> Infer<'p> {
             .iter()
             .filter_map(|p| p.child_rule("VarId").map(text))
             .collect();
-        // The solver of ADR 0221 stage 2a removes this limit.
-        if params.len() != 1 {
-            return Err(format!("class '{name}' needs one type parameter"));
-        }
         let nparams = params.len() as u32;
         let class_vars: BTreeMap<String, Ty> = params.into_iter().zip((0..).map(Ty::Gen)).collect();
         let supers = match cb.child_rule("Context") {
@@ -4885,14 +5247,17 @@ impl<'p> Infer<'p> {
                     )
             })
             .unwrap_or_default();
-        let skolems: Vec<Ty> = heads
-            .iter()
-            .map(|h| h.map_gen(&|g| Ty::Con(format!("?{g}"))))
-            .collect();
-        let overlap = self.all_instances().any(|(_, i)| {
-            i.class == class && match_heads(&i.heads, &skolems, &mut BTreeMap::new())
+        let overlap = ib
+            .child_rule("InstPragma")
+            .and_then(|p| {
+                Overlap::from_pragma(text(p).trim_matches(['{', '-', '#', '}'].as_slice()))
+            })
+            .unwrap_or_default();
+        let duplicate = self.instances_of(&class).any(|i| {
+            let i = self.instance(i);
+            is_instance_of(&heads, &i.heads) && is_instance_of(&i.heads, &heads)
         });
-        if overlap {
+        if duplicate {
             return Err(format!(
                 "duplicate instance '{}'",
                 display_constraint(&class, &heads)
@@ -4904,11 +5269,15 @@ impl<'p> Infer<'p> {
             ngen,
             heads,
             context,
+            overlap,
             sym,
             methods,
             supers: Vec::new(),
         });
-        Ok(self.prog.instances.len() + self.new_instances.len() - 1)
+        let id = self.prog.instances.len() + self.new_instances.len() - 1;
+        let class = self.instance(id).class.clone();
+        self.class_instances.entry(class).or_default().push(id);
+        Ok(id)
     }
 
     fn check_bindings(&mut self, m: &ModSrc, decls: &[&CstNode], di: &DeclInfo) -> R<()> {
@@ -5028,23 +5397,26 @@ impl<'p> Infer<'p> {
             .iter()
             .map(|h| h.map_gen(&|i| skolems[i as usize].clone()))
             .collect();
-        let n_given = self.givens.len();
-        for (p, d) in inst.context.iter().zip(&params) {
-            self.givens.push(Given {
+        let givens: Vec<Given> = inst
+            .context
+            .iter()
+            .zip(&params)
+            .map(|(p, d)| Given {
                 pred: p.map(|t| t.map_gen(&|i| skolems[i as usize].clone())),
                 dict: Dict::Param(d.clone()),
-            });
-        }
-        let super_ids: Vec<usize> = ci
-            .supers
-            .iter()
-            .map(|s| self.want(s.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
+                last: false,
+            })
             .collect();
+        let super_ids: Vec<usize> = self.with_givens(&givens, |s| {
+            Ok(ci
+                .supers
+                .iter()
+                .map(|p| s.want(p.map(|t| t.map_gen(&|i| heads[i as usize].clone()))))
+                .collect())
+        })?;
         self.level = outer;
         let mut ps = Vec::new();
-        let r = self.solve(outer, &[], &mut ps, false);
-        self.givens.truncate(n_given);
-        r.map_err(|e| {
+        self.solve(outer, &[], &mut ps, false).map_err(|e| {
             format!(
                 "{e} (superclass of instance '{}')",
                 display_constraint(&inst.class, &inst.heads)
@@ -5091,7 +5463,23 @@ impl<'p> Infer<'p> {
             };
             let cls = cl.clone();
             let what = format!("{}.{mn}", display_constraint(&inst.class, &inst.heads));
-            self.check_sig(&what, &scheme, &all_params, &|st, t| st.clauses(&cls, t))?;
+            // The method may use its own instance, whatever other instances there are.
+            let own = Pred {
+                class: inst.class.clone(),
+                args: inst.heads.clone(),
+            };
+            let own_dict = Dict::Inst {
+                inst: idx,
+                args: params.iter().cloned().map(Dict::Param).collect(),
+            };
+            self.check_sig_scoped(
+                &what,
+                &scheme,
+                &all_params,
+                &[],
+                Some((&own, &own_dict)),
+                &|st, t| st.clauses(&cls, t),
+            )?;
         }
         Ok(())
     }

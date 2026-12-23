@@ -170,7 +170,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("MonomorphismRestriction", Syntax),
     implying(
         "MultiParamTypeClasses",
-        RejectUse,
+        Syntax,
         &[("ConstrainedClassMethods", true)],
     ),
     ext("MultiWayIf", Syntax),
@@ -179,7 +179,7 @@ pub const EXTENSIONS: &[ExtensionInfo] = &[
     ext("NamedWildCards", RejectUse),
     ext("NegativeLiterals", RejectDeclaration),
     ext("NondecreasingIndentation", Syntax),
-    ext("NullaryTypeClasses", RejectUse),
+    ext("NullaryTypeClasses", Syntax),
     ext("NumDecimals", RejectDeclaration),
     ext("NumericUnderscores", Syntax),
     ext("OverlappingInstances", RejectUse),

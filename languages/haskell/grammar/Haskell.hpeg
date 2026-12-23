@@ -167,7 +167,14 @@ InstanceDecl(i :: Int) :: ()
 InstanceDecl <- InstBody(_col, i)
 
 InstBody(col :: Int, i :: Int) :: ()
-InstBody <- Kw<'instance'> (Context Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+InstBody <- InstKw InstPragma? (Context Sym<'=>'>)? QConId (Cont(i) TypeAtom)* (Kw<'where'> BlockAfter(col, 0))? AtEnd(i)
+
+# The keyword `instance`, up to its pragma, which other rules skip as a comment (ADR 0221).
+InstKw <- 'instance' !IdChar (Ws / !InstPragma Comment)*
+
+InstPragma <- '{-#' Ws? PragmaWord Ws? '#-}' Sp
+
+PragmaWord <- [a-zA-Z_]+
 
 RoleAnnotation(i :: Int) :: ()
 RoleAnnotation <- Kw<'type'> Kw<'role'> ConId Role+ AtEnd(i)
