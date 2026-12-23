@@ -1,4 +1,6 @@
-//! Fixed-width integer types and integer literals (ADR 0173).
+//! Fixed-width integer types and integer literals (ADR 0173, ADR 0175).
+
+use mimoid::frontend_ir::MAX_EXACT_INT_WORDS;
 
 /// The width and the sign of an integer type. A value is the 64-bit integer that `Int` uses,
 /// always in the canonical form of its type: the bits above the width are zero for an
@@ -117,36 +119,51 @@ impl IntConst {
         format!("bad integer literal '{prefix}{}': {why}", self.digits)
     }
 
-    fn magnitude(&self) -> Result<u64, String> {
-        u64::from_str_radix(&self.digits, u32::from(self.radix)).map_err(|e| self.error(e))
+    /// The values of the digits, which the grammar limits to those of the radix.
+    fn digit_values(&self) -> impl Iterator<Item = u64> {
+        let radix = u32::from(self.radix);
+        self.digits
+            .chars()
+            .filter_map(move |c| c.to_digit(radix).map(u64::from))
     }
 
-    /// The value in a fixed-width type, wrapped at its width.
-    pub fn fixed(&self, ty: FixedInt) -> Result<i64, String> {
-        let m = self.magnitude()?;
-        Ok(ty.normalize(if self.negated { m.wrapping_neg() } else { m }))
+    /// The low 64 bits of the number, however many digits it has.
+    pub fn wrapping_u64(&self) -> u64 {
+        let radix = u64::from(self.radix);
+        let m = self
+            .digit_values()
+            .fold(0u64, |m, d| m.wrapping_mul(radix).wrapping_add(d));
+        if self.negated { m.wrapping_neg() } else { m }
     }
 
-    /// The value as an `Int`. A decimal number that does not fit is an error, since `Integer`
-    /// is the same type; the other radices write the 64 bits.
-    pub fn int(&self) -> Result<i64, String> {
-        let m = self.magnitude()?;
-        let min_int = self.negated && m == 1 << 63;
-        if self.radix == 10 && m > i64::MAX as u64 && !min_int {
-            return Err(self.error("number too large to fit in target type"));
+    /// The value in a fixed-width type or in `Int`, wrapped at the width.
+    pub fn fixed(&self, ty: FixedInt) -> i64 {
+        ty.normalize(self.wrapping_u64())
+    }
+
+    /// The sign and the magnitude, the lowest word first, of the exact integer. An error when
+    /// the magnitude is beyond the range of the exact integers.
+    pub fn to_exact(&self) -> Result<(bool, Vec<u64>), String> {
+        let radix = u128::from(self.radix);
+        let mut words: Vec<u64> = Vec::new();
+        for d in self.digit_values() {
+            let mut carry = u128::from(d);
+            for w in &mut words {
+                let v = u128::from(*w) * radix + carry;
+                *w = v as u64;
+                carry = v >> 64;
+            }
+            if carry != 0 {
+                words.push(carry as u64);
+            }
+            if words.len() > MAX_EXACT_INT_WORDS {
+                return Err(self.error(format!(
+                    "the magnitude of an Integer must be less than 2^{}",
+                    64 * MAX_EXACT_INT_WORDS
+                )));
+            }
         }
-        self.fixed(FixedInt::INT)
-    }
-
-    /// The value as the argument of `fromInteger`. The least `Int` is not accepted, because
-    /// the negation is a separate operation in such a type.
-    pub fn from_integer_arg(&self) -> Result<i64, String> {
-        let positive = Self {
-            negated: false,
-            ..self.clone()
-        };
-        let v = positive.int()?;
-        Ok(if self.negated { v.wrapping_neg() } else { v })
+        Ok((self.negated && !words.is_empty(), words))
     }
 
     /// The written number, rounded once to binary64.
@@ -318,22 +335,42 @@ mod tests {
     }
 
     #[test]
-    fn adr0173_i5_literals_wrap_or_are_rejected() {
+    fn adr0175_i4_fixed_width_literals_wrap_with_any_number_of_digits() {
         let big = IntConst::parse("14695981039346656037");
         assert_eq!(
             big.fixed(ty("Word64")),
-            Ok(14_695_981_039_346_656_037u64 as i64)
+            14_695_981_039_346_656_037u64 as i64
         );
-        assert!(big.int().is_err());
-        assert!(big.from_integer_arg().is_err());
+        assert_eq!(
+            big.fixed(FixedInt::INT),
+            14_695_981_039_346_656_037u64 as i64
+        );
         let min = IntConst::parse("9_223_372_036_854_775_808");
-        assert!(min.int().is_err());
-        assert_eq!(min.clone().negate().int(), Ok(i64::MIN));
-        assert!(min.negate().from_integer_arg().is_err());
-        assert_eq!(IntConst::parse("0xFFFFFFFFFFFFFFFF").int(), Ok(-1));
-        let too_big = IntConst::parse("18446744073709551616");
-        assert!(too_big.fixed(ty("Word64")).is_err());
-        assert_eq!(too_big.double(), Ok(18_446_744_073_709_551_616.0));
+        assert_eq!(min.fixed(FixedInt::INT), i64::MIN);
+        assert_eq!(min.negate().fixed(FixedInt::INT), i64::MIN);
+        // 2^128 + 5
+        let long = IntConst::parse("340282366920938463463374607431768211461");
+        assert_eq!(long.fixed(FixedInt::INT), 5);
+        assert_eq!(long.negate().fixed(ty("Word8")), 251);
+    }
+
+    #[test]
+    fn adr0175_i4_exact_literals_end_at_the_range() {
+        let exact = |s: &str| IntConst::parse(s).to_exact();
+        assert_eq!(exact("0"), Ok((false, vec![])));
+        assert_eq!(
+            IntConst::parse("0").negate().to_exact(),
+            Ok((false, vec![]))
+        );
+        assert_eq!(exact("18446744073709551621"), Ok((false, vec![5, 1])));
+        assert_eq!(
+            IntConst::parse("0b11").negate().to_exact(),
+            Ok((true, vec![3]))
+        );
+        let hex = |digits: usize| format!("0x{}", "f".repeat(digits));
+        assert_eq!(exact(&hex(1024)), Ok((false, vec![u64::MAX; 64])));
+        let e = exact(&hex(1025)).unwrap_err();
+        assert!(e.contains("2^4096"), "{e}");
     }
 
     #[test]

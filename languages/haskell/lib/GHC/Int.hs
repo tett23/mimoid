@@ -59,8 +59,7 @@ instance Num Int8 where
   negate = prim'negInt8
   abs x = if x < 0 then prim'negInt8 x else x
   signum x = if x < 0 then -1 else if x == 0 then 0 else 1
-  fromInteger = prim'narrowInt8
-  fromWordBits = prim'narrowInt8
+  fromInteger n = prim'narrowInt8 (prim'integerToIntWrap n)
 
 instance Integral Int8 where
   quot = prim'quotInt8
@@ -69,8 +68,7 @@ instance Integral Int8 where
   mod = prim'modInt8
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt8 a b, prim'remInt8 a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt8 a b, prim'modInt8 a b)
-  toInteger = prim'int8ToInt
-  integralToNum x = fromInteger (prim'int8ToInt x)
+  toInteger x = prim'intToInteger (prim'int8ToInt x)
 
 instance Real Int8 where
   toRational x = prim'intToDouble (prim'int8ToInt x)
@@ -115,8 +113,7 @@ instance Num Int16 where
   negate = prim'negInt16
   abs x = if x < 0 then prim'negInt16 x else x
   signum x = if x < 0 then -1 else if x == 0 then 0 else 1
-  fromInteger = prim'narrowInt16
-  fromWordBits = prim'narrowInt16
+  fromInteger n = prim'narrowInt16 (prim'integerToIntWrap n)
 
 instance Integral Int16 where
   quot = prim'quotInt16
@@ -125,8 +122,7 @@ instance Integral Int16 where
   mod = prim'modInt16
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt16 a b, prim'remInt16 a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt16 a b, prim'modInt16 a b)
-  toInteger = prim'int16ToInt
-  integralToNum x = fromInteger (prim'int16ToInt x)
+  toInteger x = prim'intToInteger (prim'int16ToInt x)
 
 instance Real Int16 where
   toRational x = prim'intToDouble (prim'int16ToInt x)
@@ -171,8 +167,7 @@ instance Num Int32 where
   negate = prim'negInt32
   abs x = if x < 0 then prim'negInt32 x else x
   signum x = if x < 0 then -1 else if x == 0 then 0 else 1
-  fromInteger = prim'narrowInt32
-  fromWordBits = prim'narrowInt32
+  fromInteger n = prim'narrowInt32 (prim'integerToIntWrap n)
 
 instance Integral Int32 where
   quot = prim'quotInt32
@@ -181,8 +176,7 @@ instance Integral Int32 where
   mod = prim'modInt32
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt32 a b, prim'remInt32 a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt32 a b, prim'modInt32 a b)
-  toInteger = prim'int32ToInt
-  integralToNum x = fromInteger (prim'int32ToInt x)
+  toInteger x = prim'intToInteger (prim'int32ToInt x)
 
 instance Real Int32 where
   toRational x = prim'intToDouble (prim'int32ToInt x)
@@ -227,8 +221,7 @@ instance Num Int64 where
   negate = prim'negInt64
   abs x = if x < 0 then prim'negInt64 x else x
   signum x = if x < 0 then -1 else if x == 0 then 0 else 1
-  fromInteger = prim'narrowInt64
-  fromWordBits = prim'narrowInt64
+  fromInteger n = prim'narrowInt64 (prim'integerToIntWrap n)
 
 instance Integral Int64 where
   quot = prim'quotInt64
@@ -237,8 +230,7 @@ instance Integral Int64 where
   mod = prim'modInt64
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt64 a b, prim'remInt64 a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt64 a b, prim'modInt64 a b)
-  toInteger = prim'int64ToInt
-  integralToNum x = fromInteger (prim'int64ToInt x)
+  toInteger x = prim'intToInteger (prim'int64ToInt x)
 
 instance Real Int64 where
   toRational x = prim'intToDouble (prim'int64ToInt x)

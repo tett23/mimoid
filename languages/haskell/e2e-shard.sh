@@ -15,8 +15,9 @@
 # ubuntu-latest and macos-15 means over CI runs 51151482518, 51158821174, 51172182619 and
 # 51172940614 of 2026-12-22 (adr0173: the last one only; adr0182_i1: the slowest run, since it
 # varies most; adr0174: estimated from its CPU time against adr0152_i1 and adr0169_i1 on one
-# machine). Other tests count as 7 seconds, their mean. A missing or old entry only makes the
-# shards less even.
+# machine). The rows of adr0175 are estimates: CPU times on macOS, divided by the ratio of three
+# adr0135 and adr0173 tests to this table. Other tests count as 7 seconds, their mean. A missing
+# or old entry only makes the shards less even.
 set -eu
 
 weights='
@@ -24,10 +25,11 @@ adr0182::adr0182_i1_i2_i3_native_run_stack 124
 adr0180::adr0180_i3_class_names_resolve_in_scope 80
 adr0139::adr0139_i2_text_utf8_boundaries_and_operations 62
 adr0139::adr0139_i3_map_strict_reexports_and_new_functions 56
-adr0173::adr0173_i5_large_decimal_int_literals_are_rejected 54
 adr0180::adr0180_i4_builtin_syntax_ignores_user_classes 49
 adr0189::adr0189_i7_unsupported_syntax_is_an_error 45
 adr0173::adr0173_i8_types_are_distinct 45
+adr0175::adr0175_i8_overflow_stops_only_when_used 45
+adr0175::adr0175_i1_long_generated_values_match_ghc 45
 adr0146::adr0146_i6_let_strict_preserves_purity_and_bang_semantics 39
 adr0189::adr0189_i9_cpp_defines 38
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 38
@@ -41,6 +43,7 @@ adr0182_lib::adr0182_i14_general_deep_code_in_library 28
 adr0180::adr0180_i2_unimported_module_changes_nothing 28
 adr0135::adr0135_i1_natural_arithmetic_and_underflow_guard 28
 adr0143::adr0143_i1_i2_record_strict_field_forces_on_construction 27
+adr0175::adr0175_i1_generated_values_match_ghc 27
 adr0173::adr0173_i11_int_programs_are_unchanged 25
 adr0189::adr0189_i1_flag_api_and_pragma_agree 24
 adr0173::adr0173_i1_operations_match_ghc 23
@@ -53,6 +56,7 @@ adr0152::adr0152_i1_i2_i3_tuple_eq_ord_4_to_15 19
 adr0153::adr0153_i5_map_maybe_empty_drop_all_partial 19
 adr0173::adr0173_i7_enum_errors_and_ix_match_ghc 18
 adr0173::adr0173_i5_literals_and_patterns_wrap 17
+adr0175::adr0175_a3_valid_hex_of_peg_hs 17
 adr0153::adr0153_i4_map_functor_foldable_traversable_order 16
 adr0126::adr0126_i3_builder_cbor_primitives 16
 adr0157::adr0157_i3_i4_a2_a3_strict_text_and_seq_loops 16
@@ -64,6 +68,7 @@ adr0174::adr0174_i1_haskell_lazy_fields_match_literal_patterns 16
 e2e::adr0049_i3_overloaded_strings_and_coerce 15
 adr0152::adr0152_i1_i2_i3_a2_labels_5tuple_set 15
 e2e::adr0049_i3_lazy_text_builder_and_uarray 15
+adr0175::adr0175_i9_natural_never_goes_negative 15
 '
 
 # Prefixes of `<target>::<test>`.

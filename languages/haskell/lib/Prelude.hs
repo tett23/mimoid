@@ -14,13 +14,15 @@ data Maybe a = Nothing | Just a
 data Either a b = Left a | Right b
 data Ordering = LT | EQ | GT
 data Int
+-- An exact integer: an immediate when it fits in 63 bits, and a heap value otherwise
+-- (ADR 0175).
+data Integer
 data Word
 data Double
 data Float
 data Char
 newtype IO a = IO (GHC.Prim.State# GHC.Prim.RealWorld -> (# GHC.Prim.State# GHC.Prim.RealWorld, a #))
 
-type Integer = Int
 type Rational = Double
 type String = [Char]
 type ShowS = String -> String
@@ -34,6 +36,13 @@ prim'quotInt, prim'remInt, prim'divInt, prim'modInt :: Int -> Int -> Int
 prim'andInt, prim'orInt, prim'xorInt, prim'shiftLInt, prim'lshrWord :: Int -> Int -> Int
 prim'negInt :: Int -> Int
 prim'eqInt, prim'neInt, prim'ltInt, prim'leInt, prim'gtInt, prim'geInt :: Int -> Int -> Bool
+prim'addInteger, prim'subInteger, prim'mulInteger :: Integer -> Integer -> Integer
+prim'negInteger :: Integer -> Integer
+prim'eqInteger, prim'ltInteger, prim'leInteger :: Integer -> Integer -> Bool
+-- Whether the integer is an immediate, and the value of an immediate.
+prim'integerIsSmall :: Integer -> Bool
+prim'integerSmallVal :: Integer -> Int
+prim'intToInteger :: Int -> Integer
 prim'narrowWord :: Int -> Word
 prim'wordToInt :: Word -> Int
 prim'addWord, prim'subWord, prim'mulWord :: Word -> Word -> Word
@@ -247,22 +256,25 @@ iterate :: (a -> a) -> a -> [a]
 iterate f x = x : iterate f (f x)
 
 -- Rounds to the nearest integer, and to the even one at a half, as GHC's round.
--- The integer is taken modulo 2^64; an infinity and a NaN give 0.
 round :: (Real a, Integral b) => a -> b
-round x = fromInteger (prim'roundBits (toRational x))
+round x = fromInteger (roundToInteger (toRational x))
 
-prim'roundBits :: Double -> Int
-prim'roundBits x
-  | x > (-9.223372036854775808e18) && x < 9.223372036854775808e18 = prim'roundDouble x
-  | x - x /= 0.0 = 0
-  | otherwise = wholeBits x 0
+-- An infinity and a NaN give the integers that GHC gives, whose low 64 bits are 0.
+roundToInteger :: Double -> Integer
+roundToInteger !x
+  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
+      prim'intToInteger (prim'roundDouble x)
+  | x - x == 0.0 = wholeToInteger x 0
+  | x > 0.0 = 2 ^ (1024 :: Int)
+  | x < 0.0 = negate (2 ^ (1024 :: Int))
+  | otherwise = 3 * 2 ^ (1023 :: Int)
 
--- The low 64 bits of x * 2^e, where x is a whole number of at least 2^53 or e > 0.
-wholeBits :: Double -> Int -> Int
-wholeBits x e
-  | e >= 64 = 0
-  | x >= 9007199254740992.0 || x <= (-9007199254740992.0) = wholeBits (x / 2.0) (e + 1)
-  | otherwise = prim'shiftLInt (prim'truncDouble x) e
+-- x * 2^e, where x is a whole number of at least 2^61. Halving it down to 2^61 is exact.
+wholeToInteger :: Double -> Int -> Integer
+wholeToInteger !x !e
+  | x > (-4.611686018427387904e18) && x < 4.611686018427387904e18 =
+      prim'intToInteger (prim'truncDouble x) * 2 ^ e
+  | otherwise = wholeToInteger (x / 2.0) (e + 1)
 
 prim'roundDouble :: Double -> Int
 prim'roundDouble x =
@@ -305,9 +317,6 @@ class Num a where
   (+), (-), (*) :: a -> a -> a
   negate, abs, signum :: a -> a
   fromInteger :: Integer -> a
-  -- The unsigned number that the 64 bits write (ADR 0173).
-  fromWordBits :: Int -> a
-  fromWordBits n = fromInteger n
   x - y = x + negate y
   negate x = fromInteger 0 - x
 
@@ -319,9 +328,6 @@ class (Num a, Ord a) => Integral a where
   quot, rem, div, mod :: a -> a -> a
   quotRem, divMod :: a -> a -> (a, a)
   toInteger :: a -> Integer
-  -- `fromIntegral`, which must not lose the sign of a Word (ADR 0173).
-  integralToNum :: Num b => a -> b
-  integralToNum x = fromInteger (toInteger x)
   quotRem x y = (quot x y, rem x y)
   divMod x y = (div x y, mod x y)
 
@@ -489,7 +495,7 @@ instance Num Int where
   negate = prim'negInt
   abs n = if n < 0 then prim'negInt n else n
   signum n = if n < 0 then -1 else if n == 0 then 0 else 1
-  fromInteger x = x
+  fromInteger = prim'integerToIntWrap
 
 instance Integral Int where
   quot = prim'quotInt
@@ -498,8 +504,7 @@ instance Integral Int where
   mod = prim'modInt
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotInt a b, prim'remInt a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divInt a b, prim'modInt a b)
-  toInteger x = x
-  integralToNum x = fromInteger x
+  toInteger = prim'intToInteger
 
 instance Real Int where
   toRational = prim'intToDouble
@@ -511,24 +516,42 @@ instance Bounded Int where
 instance Read Int where
   readsPrec _ s = prim'readInt s
 
--- The integer at the start of the string, modulo 2^64, and the rest: as GHC reads every
--- integer type. A number with a fraction or an exponent is not an integer.
+-- The integer at the start of the string, modulo 2^64, and the rest.
 prim'readInt :: String -> [(Int, String)]
-prim'readInt s = case dropWhile isSpaceChar s of
-  '(':cs -> [(n, rest) | (n, more) <- prim'readInt cs, ')':rest <- [dropWhile isSpaceChar more]]
-  '-':cs -> [(negate n, rest) | (n, rest) <- readNat (dropWhile isSpaceChar cs)]
-  cs -> readNat cs
+prim'readInt s =
+  [ (if neg then negate n else n, rest)
+  | (WrittenInt neg radix ds, rest) <- readWritten s
+  , let n = digitsToInt radix ds
+  ]
 
-readNat :: String -> [(Int, String)]
-readNat ('0':c:cs)
-  | c == 'x' || c == 'X' = readRadix 16 c cs
-  | c == 'o' || c == 'O' = readRadix 8 c cs
-  | c == 'b' || c == 'B' = readRadix 2 c cs
-readNat s = case span isDecDigit s of
+prim'readInteger :: String -> [(Integer, String)]
+prim'readInteger s =
+  [ (if neg then negate n else n, rest)
+  | (WrittenInt neg radix ds, rest) <- readWritten s
+  , let n = digitsToInteger radix ds
+  ]
+
+-- An integer as it is written: whether it is negative, the radix, and the digits.
+data WrittenInt = WrittenInt Bool Int String
+
+-- The integer at the start of the string and the rest, as GHC reads every integer type. A
+-- number with a fraction or an exponent is not an integer.
+readWritten :: String -> [(WrittenInt, String)]
+readWritten s = case dropWhile isSpaceChar s of
+  '(':cs -> [(n, rest) | (n, more) <- readWritten cs, ')':rest <- [dropWhile isSpaceChar more]]
+  '-':cs -> readNat True (dropWhile isSpaceChar cs)
+  cs -> readNat False cs
+
+readNat :: Bool -> String -> [(WrittenInt, String)]
+readNat neg ('0':c:cs)
+  | c == 'x' || c == 'X' = readRadix neg 16 c cs
+  | c == 'o' || c == 'O' = readRadix neg 8 c cs
+  | c == 'b' || c == 'B' = readRadix neg 2 c cs
+readNat neg s = case span isDecDigit s of
   ([], _) -> []
   (_, '.':d:_) | isDecDigit d -> []
   (_, e:rest) | (e == 'e' || e == 'E') && startsExponent rest -> []
-  (ds, rest) -> [(digitsToInt 10 ds, rest)]
+  (ds, rest) -> [(WrittenInt neg 10 ds, rest)]
 
 startsExponent :: String -> Bool
 startsExponent (c:d:_) | c == '-' || c == '+' = isDecDigit d
@@ -536,13 +559,26 @@ startsExponent (d:_) = isDecDigit d
 startsExponent [] = False
 
 -- `0x` without a digit after it is the number 0 and the rest `x`.
-readRadix :: Int -> Char -> String -> [(Int, String)]
-readRadix radix c cs = case span (\d -> digitOf d < radix) cs of
-  ([], _) -> [(0, c : cs)]
-  (ds, rest) -> [(digitsToInt radix ds, rest)]
+readRadix :: Bool -> Int -> Char -> String -> [(WrittenInt, String)]
+readRadix neg radix c cs = case span (\d -> digitOf d < radix) cs of
+  ([], _) -> [(WrittenInt neg 10 "0", c : cs)]
+  (ds, rest) -> [(WrittenInt neg radix ds, rest)]
 
 digitsToInt :: Int -> String -> Int
 digitsToInt radix ds = listFoldl' (\acc d -> acc * radix + digitOf d) 0 ds
+
+-- Gathers the digits in Ints below 2^62 before they join the exact integer.
+digitsToInteger :: Int -> String -> Integer
+digitsToInteger radix ds = gatherDigits radix (prim'quotInt 4611686018427387904 radix) 0 1 0 ds
+
+-- The digits so far are `acc * unit + part`.
+gatherDigits :: Int -> Int -> Integer -> Int -> Int -> String -> Integer
+gatherDigits !radix !limit !acc !unit !part ds = case ds of
+  [] -> joined
+  d:rest
+    | unit > limit -> let !acc' = joined in gatherDigits radix limit acc' radix (digitOf d) rest
+    | otherwise -> gatherDigits radix limit acc (unit * radix) (part * radix + digitOf d) rest
+  where joined = acc * prim'intToInteger unit + prim'intToInteger part
 
 -- The value of a hexadecimal digit, and 16 for another character.
 digitOf :: Char -> Int
@@ -569,6 +605,184 @@ instance Show Int where
   showsPrec d n = showParen (d > 6 && n < 0) (showString (prim'showInt n))
   show = prim'showInt
 
+-- Integer ---------------------------------------------------------------------------
+
+instance Eq Integer where
+  (==) = prim'eqInteger
+
+instance Ord Integer where
+  (<) = prim'ltInteger
+  (<=) = prim'leInteger
+  x > y = prim'ltInteger y x
+  x >= y = prim'leInteger y x
+  compare x y = if prim'ltInteger x y then LT else if prim'eqInteger x y then EQ else GT
+
+instance Num Integer where
+  (+) = prim'addInteger
+  (-) = prim'subInteger
+  (*) = prim'mulInteger
+  negate = prim'negInteger
+  abs n = if n < 0 then prim'negInteger n else n
+  signum n = if n < 0 then -1 else if n == 0 then 0 else 1
+  fromInteger x = x
+
+-- Two immediates divide as Ints.
+instance Integral Integer where
+  quot a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        prim'intToInteger (prim'quotInt (prim'integerSmallVal a) (prim'integerSmallVal b))
+    | otherwise = fst (bigQuotRem a b)
+  rem a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        prim'intToInteger (prim'remInt (prim'integerSmallVal a) (prim'integerSmallVal b))
+    | otherwise = snd (bigQuotRem a b)
+  div a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        prim'intToInteger (prim'divInt (prim'integerSmallVal a) (prim'integerSmallVal b))
+    | otherwise = fst (bigDivMod a b)
+  mod a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        prim'intToInteger (prim'modInt (prim'integerSmallVal a) (prim'integerSmallVal b))
+    | otherwise = snd (bigDivMod a b)
+  quotRem a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        if b == 0 then prim'divZeroError else (quot a b, rem a b)
+    | otherwise = bigQuotRem a b
+  divMod a b
+    | prim'integerIsSmall a && prim'integerIsSmall b =
+        if b == 0 then prim'divZeroError else (div a b, mod a b)
+    | otherwise = bigDivMod a b
+  toInteger x = x
+
+instance Real Integer where
+  toRational = prim'integerToDouble
+
+instance Read Integer where
+  readsPrec _ s = prim'readInteger s
+
+instance Enum Integer where
+  succ x = x + 1
+  pred x = x - 1
+  toEnum = prim'intToInteger
+  fromEnum = prim'integerToIntWrap
+  enumFrom x = integersBy 1 x
+  enumFromThen x y = integersBy (y - x) x
+  enumFromTo x y = integersUpBy 1 y x
+  enumFromThenTo x y z = if y >= x then integersUpBy (y - x) z x else integersDownBy (y - x) z x
+
+integersBy :: Integer -> Integer -> [Integer]
+integersBy !step !n = n : integersBy step (n + step)
+
+integersUpBy, integersDownBy :: Integer -> Integer -> Integer -> [Integer]
+integersUpBy !step !end !n = if n > end then [] else n : integersUpBy step end (n + step)
+integersDownBy !step !end !n = if n < end then [] else n : integersDownBy step end (n + step)
+
+instance Show Integer where
+  showsPrec d n = showParen (d > 6 && n < 0) (showString (prim'showInteger n))
+  show = prim'showInteger
+
+-- The operations below work on numbers beyond the immediates with the additions, the
+-- multiplications and the comparisons of the backend. `quotRemMagnitude`, `bigShow` and
+-- `leadingBits` are the ones that division, `show` and the conversions build on, so a
+-- builtin of the backend can replace each alone (ADR 0185).
+
+-- The quotient and the remainder of a >= 0 by b > 0: a long division in base 2, in which no
+-- number exceeds a.
+quotRemMagnitude :: Integer -> Integer -> (Integer, Integer)
+quotRemMagnitude !a !b = if a < b then (0, a) else subtractMultiples (doublings a b []) 0 a
+
+-- b * 2^k, ..., 2 * b, b: the ones that are at most a, for b <= a.
+doublings :: Integer -> Integer -> [Integer] -> [Integer]
+doublings !a !d ds = if d <= a - d then doublings a (d + d) (d : ds) else d : ds
+
+subtractMultiples :: [Integer] -> Integer -> Integer -> (Integer, Integer)
+subtractMultiples [] !q !r = (q, r)
+subtractMultiples (d:ds) !q !r =
+  if d <= r then subtractMultiples ds (q + q + 1) (r - d) else subtractMultiples ds (q + q) r
+
+bigQuotRem :: Integer -> Integer -> (Integer, Integer)
+bigQuotRem !a !b
+  | b == 0 = prim'divZeroError
+  | otherwise = case quotRemMagnitude (abs a) (abs b) of
+      (q, r) ->
+        let !q' = if (a < 0) == (b < 0) then q else negate q
+            !r' = if a < 0 then negate r else r
+        in (q', r')
+
+bigDivMod :: Integer -> Integer -> (Integer, Integer)
+bigDivMod !a !b = case bigQuotRem a b of
+  (q, r) ->
+    if r == 0 || (r < 0) == (b < 0)
+      then (q, r)
+      else let { !q' = q - 1; !r' = r + b } in (q', r')
+
+prim'showInteger :: Integer -> String
+prim'showInteger n
+  | prim'integerIsSmall n = prim'showInt (prim'integerSmallVal n)
+  | n < 0 = '-' : bigShow (negate n) ""
+  | otherwise = bigShow n ""
+
+-- The digits of n >= 0 before the string, in chunks of 18.
+bigShow :: Integer -> String -> String
+bigShow !n acc
+  | prim'integerIsSmall n = showNegDigits (negate (prim'integerSmallVal n)) acc
+  | otherwise = case quotRemMagnitude n 1000000000000000000 of
+      (q, r) -> bigShow q (lastDigits 18 (prim'integerSmallVal r) acc)
+
+-- The last k digits of n >= 0 before the string.
+lastDigits :: Int -> Int -> String -> String
+lastDigits !k !n acc
+  | k == 0 = acc
+  | otherwise = lastDigits (k - 1) (prim'quotInt n 10) (prim'chr (48 + prim'remInt n 10) : acc)
+
+-- The low 64 bits.
+prim'integerToIntWrap :: Integer -> Int
+prim'integerToIntWrap n
+  | prim'integerIsSmall n = prim'integerSmallVal n
+  | otherwise = wrapBig n
+
+wrapBig :: Integer -> Int
+wrapBig !n
+  | n < -9223372036854775808 || n >= 18446744073709551616 = wrapBig (snd (bigDivMod n 18446744073709551616))
+  | n >= 9223372036854775808 = wrapBig (n - 18446744073709551616)
+  | n >= 0 = prim'integerSmallVal (n - 4611686018427387904) + 4611686018427387904
+  | otherwise = prim'integerSmallVal (n + 4611686018427387904) - 4611686018427387904
+
+-- The unsigned number that the 64 bits write.
+prim'wordBitsToInteger :: Int -> Integer
+prim'wordBitsToInteger n =
+  if n >= 0 then prim'intToInteger n else prim'intToInteger n + 18446744073709551616
+
+prim'integerToDouble :: Integer -> Double
+prim'integerToDouble n
+  | prim'integerIsSmall n = prim'intToDouble (prim'integerSmallVal n)
+  | n < 0 = negate (prim'integerToDouble (negate n))
+  | otherwise = case leadingBits n of (m, e) -> scalePow2 e (prim'intToDouble m)
+
+prim'integerToFloat :: Integer -> Float
+prim'integerToFloat n
+  | prim'integerIsSmall n = prim'intToFloat (prim'integerSmallVal n)
+  | n < 0 = negate (prim'integerToFloat (negate n))
+  | otherwise = case leadingBits n of
+      (m, e) -> prim'doubleToFloat (scalePow2 e (prim'floatToDouble (prim'intToFloat m)))
+
+prim'intToFloat :: Int -> Float
+prim'intToFloat n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
+
+-- (m, e) where n is m * 2^e for n >= 2^62 and m is below 2^62, except that the lowest bit of m
+-- is one when any of the bits below it is one. A conversion of m to a floating-point format
+-- then rounds as n does.
+leadingBits :: Integer -> (Int, Int)
+leadingBits !n =
+  let (d, e) = powerAbove (fst (quotRemMagnitude n 4611686018427387904)) 1 0
+      (q, r) = quotRemMagnitude n d
+      m = prim'integerSmallVal q
+  in (if r == 0 then m else prim'orInt m 1, e)
+
+-- The least power of two above n that is at least 2^e, with its exponent.
+powerAbove :: Integer -> Integer -> Int -> (Integer, Int)
+powerAbove !n !p !e = if p > n then (p, e) else powerAbove n (p + p) (e + 1)
+
 instance Eq Word where
   (==) = prim'eqWord
   (/=) = prim'neWord
@@ -587,8 +801,7 @@ instance Num Word where
   negate = prim'negWord
   abs x = x
   signum x = if x == 0 then 0 else 1
-  fromInteger = prim'narrowWord
-  fromWordBits = prim'narrowWord
+  fromInteger n = prim'narrowWord (prim'integerToIntWrap n)
 
 instance Integral Word where
   quot = prim'quotWord
@@ -597,8 +810,7 @@ instance Integral Word where
   mod = prim'modWord
   quotRem a b = if b == 0 then prim'divZeroError else (prim'quotWord a b, prim'remWord a b)
   divMod a b = if b == 0 then prim'divZeroError else (prim'divWord a b, prim'modWord a b)
-  toInteger = prim'wordToInt
-  integralToNum x = fromWordBits (prim'wordToInt x)
+  toInteger x = prim'wordBitsToInteger (prim'wordToInt x)
 
 instance Real Word where
   toRational x = prim'wordBitsToDouble (prim'wordToInt x)
@@ -637,6 +849,10 @@ prim'wordBitsToDouble :: Int -> Double
 prim'wordBitsToDouble n =
   if n >= 0 then prim'intToDouble n else 2.0 * prim'intToDouble (prim'halfWordBits n)
 
+prim'wordBitsToFloat :: Int -> Float
+prim'wordBitsToFloat n =
+  if n >= 0 then prim'intToFloat n else 2.0 * prim'intToFloat (prim'halfWordBits n)
+
 prim'halfWordBits :: Int -> Int
 prim'halfWordBits n = prim'orInt (prim'lshrWord n 1) (prim'andInt n 1)
 
@@ -658,8 +874,7 @@ instance Num Double where
   negate = prim'negDouble
   abs = prim'absDouble
   signum x = if x > 0.0 then 1.0 else if x < 0.0 then -1.0 else 0.0
-  fromInteger = prim'intToDouble
-  fromWordBits = prim'wordBitsToDouble
+  fromInteger = prim'integerToDouble
 
 instance Fractional Double where
   (/) = prim'divDouble
@@ -839,11 +1054,7 @@ instance Num Float where
   negate x = prim'doubleToFloat (prim'negDouble (prim'floatToDouble x))
   abs x = prim'doubleToFloat (prim'absDouble (prim'floatToDouble x))
   signum = prim'viaDouble signum
-  fromInteger n = prim'doubleToFloat (prim'intToDouble (prim'stickyInt n))
-  fromWordBits n =
-    if n >= 0
-      then fromInteger n
-      else 2.0 * fromInteger (prim'halfWordBits n)
+  fromInteger = prim'integerToFloat
 
 -- An Int that converts to binary64 exactly and rounds to the same binary32 value as n.
 -- Beyond 2^53, the low 10 bits are replaced by making the bit above them odd, which keeps
@@ -1338,8 +1549,9 @@ mapM_ f (x:xs) = f x >> mapM_ f xs
 sequence_ :: Monad m => [m a] -> m ()
 sequence_ ms = mapM_ id ms
 
+-- Where both types are builtin number types, the lowering converts directly (ADR 0175).
 fromIntegral :: (Integral a, Num b) => a -> b
-fromIntegral x = integralToNum x
+fromIntegral x = fromInteger (toInteger x)
 
 even, odd :: Integral a => a -> Bool
 even n = n `rem` 2 == 0
@@ -1458,10 +1670,30 @@ asTypeOf :: a -> a -> a
 asTypeOf x _ = x
 
 (^) :: (Num a, Integral b) => a -> b -> a
-x ^ n = if n == 0 then 1 else x * (x ^ (n - 1))
+x ^ n
+  | n < 0 = error "Negative exponent"
+  | n == 0 = 1
+  | otherwise = power x n
+
+-- x to the power n > 0 by squaring. The order of the multiplications is that of GHC, which
+-- decides how a Double is rounded.
+power :: (Num a, Integral b) => a -> b -> a
+power x n
+  | even n = power (x * x) (n `quot` 2)
+  | n == 1 = x
+  | otherwise = powerTimes (x * x) (n `quot` 2) x
+
+powerTimes :: (Num a, Integral b) => a -> b -> a -> a
+powerTimes x n acc
+  | even n = powerTimes (x * x) (n `quot` 2) acc
+  | n == 1 = x * acc
+  | otherwise = powerTimes (x * x) (n `quot` 2) (x * acc)
 
 gcd :: Integral a => a -> a -> a
 gcd a b = if b == 0 then abs a else gcd b (a `rem` b)
+
+lcm :: Integral a => a -> a -> a
+lcm a b = if a == 0 || b == 0 then 0 else abs ((a `quot` gcd a b) * b)
 
 subtract :: Num a => a -> a -> a
 subtract x y = y - x

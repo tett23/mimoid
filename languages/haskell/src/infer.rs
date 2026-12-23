@@ -186,6 +186,8 @@ pub struct Occ {
 #[derive(Clone, Debug, PartialEq)]
 pub enum LitTy {
     Int,
+    /// An exact integer (ADR 0175).
+    Integer,
     Double,
     Float,
     /// A fixed-width integer type, whose literals wrap at compile time (ADR 0173).
@@ -1304,8 +1306,8 @@ impl Infer<'_> {
         }
     }
 
-    /// Haskell defaulting: a variable constrained by a numeric class becomes `Int`
-    /// (the representation of `Integer`) or `Double`.
+    /// Haskell defaulting: a variable constrained by a numeric class becomes `Integer`
+    /// or `Double`.
     fn default_ambiguous(&mut self, ws: Vec<Wanted>) -> R<()> {
         let mut by_var: BTreeMap<u32, Vec<String>> = BTreeMap::new();
         for w in &ws {
@@ -1326,7 +1328,7 @@ impl Infer<'_> {
                     class_list(&classes)
                 ));
             }
-            let cands = [tcon("Prelude.Int"), tcon("Prelude.Double")];
+            let cands = [tcon("Prelude.Integer"), tcon("Prelude.Double")];
             let chosen = cands.iter().find(|t| {
                 classes.iter().all(|c| {
                     self.find_instance(&Pred {
@@ -4600,6 +4602,7 @@ impl<'p> Infer<'p> {
         };
         match head.as_deref() {
             Some("Prelude.Int") => LitTy::Int,
+            Some("Prelude.Integer") => LitTy::Integer,
             Some("Prelude.Double") => LitTy::Double,
             Some("Prelude.Float") => LitTy::Float,
             other => other

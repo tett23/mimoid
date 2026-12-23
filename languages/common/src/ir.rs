@@ -305,6 +305,33 @@ pub fn prim(op: PrimOp, args: Vec<FrontendExpr>) -> FrontendExpr {
 }
 
 #[must_use]
+pub fn p1(op: PrimOp, x: FrontendExpr) -> FrontendExpr {
+    prim(op, vec![x])
+}
+
+#[must_use]
+pub fn p2(op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    prim(op, vec![x, y])
+}
+
+#[must_use]
+pub fn and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    if_else(x, y, bool_lit(false))
+}
+
+/// Bind `e` to a fresh name and build the body from it.
+#[must_use]
+pub fn bind(
+    f: &mut Fresh,
+    e: FrontendExpr,
+    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
+) -> FrontendExpr {
+    let n = f.fresh("_x");
+    let b = body(f, &n);
+    let_in(n.clone(), e, b)
+}
+
+#[must_use]
 pub fn if_else(cond: FrontendExpr, then_br: FrontendExpr, else_br: FrontendExpr) -> FrontendExpr {
     FrontendExpr::If {
         cond: Box::new(cond),

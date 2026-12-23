@@ -332,12 +332,29 @@ imports.golem_host.rt_putstr = (ptr) => {
   }
   return 0n;
 };
+// A failure of the runtime writes its message and exits (ADR 0170).
+const wasi = imports.wasi_snapshot_preview1 ?? {};
+if (wasi.fd_write) {
+  wasi.fd_write = (fd, iovs, count, written) => {
+    const view = new DataView(memory.buffer);
+    let total = 0;
+    for (let i = 0; i < count; i++) {
+      const at = view.getUint32(iovs + 8 * i, true);
+      const len = view.getUint32(iovs + 8 * i + 4, true);
+      fs.writeSync(fd, new Uint8Array(memory.buffer, at, len).slice());
+      total += len;
+    }
+    view.setUint32(written, total, true);
+    return 0;
+  };
+}
+if (wasi.proc_exit) wasi.proc_exit = (code) => process.exit(code);
 const { exports } = new WebAssembly.Instance(module, imports);
 memory = exports.memory;
 exports.mimoid_entry();
 "#;
 
-fn wasip1_output(mods: &[FrontendCoreModule]) -> String {
+fn run_wasip1(mods: &[FrontendCoreModule]) -> std::process::Output {
     let linked = link_frontend_modules(mods).expect("link");
     let options = CompileOptions {
         optimize: true,
@@ -357,18 +374,29 @@ fn wasip1_output(mods: &[FrontendCoreModule]) -> String {
         .output()
         .expect("run node");
     let _ = fs::remove_dir_all(&dir);
-    assert!(
-        run.status.success(),
-        "wasm32-wasip1: {}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    String::from_utf8(run.stdout).expect("utf8")
+    run
 }
 
 /// Compiles for `wasm32-wasip1` with optimization, runs the module under Node, and compares
 /// its output.
 pub fn assert_wasip1(mods: &[FrontendCoreModule], expected_stdout: &str) {
-    assert_eq!(wasip1_output(mods), expected_stdout, "wasm32-wasip1");
+    let run = run_wasip1(mods);
+    assert!(
+        run.status.success(),
+        "wasm32-wasip1: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let stdout = String::from_utf8(run.stdout).expect("utf8");
+    assert_eq!(stdout, expected_stdout, "wasm32-wasip1");
+}
+
+/// Compiles for `wasm32-wasip1` with optimization, runs the module under Node, and checks that
+/// it stops with the exit code 70 after writing `message` and a newline to the standard error.
+pub fn assert_wasip1_fails(mods: &[FrontendCoreModule], message: &str) {
+    let run = run_wasip1(mods);
+    assert_eq!(run.status.code(), Some(70), "wasm32-wasip1: {run:?}");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(stderr, format!("{message}\n"), "wasm32-wasip1");
 }
 
 /// The raw string literals (`r#"..."#`, any number of `#`) of a Rust test file, in order.

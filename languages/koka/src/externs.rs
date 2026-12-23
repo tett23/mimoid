@@ -13,6 +13,7 @@ use mimoid_lang_common::ir::{
     Fresh, bool_lit, call_closure, closure, float_lit, if_else, int, let_in, make_con, prim,
     rt_println, rt_putstr, simple_fn, str_lit, throw_expr, try_catch, unit, var, while_loop,
 };
+pub(crate) use mimoid_lang_common::ir::{and, bind, p1, p2};
 
 /// Builds the body of an `extern` from its parameters.
 pub(crate) type Builder = fn(&mut Fresh, &[FrontendExpr]) -> FrontendExpr;
@@ -27,20 +28,8 @@ pub(crate) fn a(args: &[FrontendExpr], i: usize) -> FrontendExpr {
     args.get(i).cloned().unwrap_or_else(unit)
 }
 
-pub(crate) fn p1(op: PrimOp, x: FrontendExpr) -> FrontendExpr {
-    prim(op, vec![x])
-}
-
-pub(crate) fn p2(op: PrimOp, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    prim(op, vec![x, y])
-}
-
 pub(crate) fn not(x: FrontendExpr) -> FrontendExpr {
     if_else(x, bool_lit(false), bool_lit(true))
-}
-
-pub(crate) fn and(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
-    if_else(x, y, bool_lit(false))
 }
 
 pub(crate) fn or(x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
@@ -61,17 +50,6 @@ pub(crate) fn seq(f: &mut Fresh, es: Vec<FrontendExpr>, last: FrontendExpr) -> F
         let n = f.fresh("_s");
         let_in(n, e, acc)
     })
-}
-
-/// Bind `e` to a fresh name and build the body from it.
-pub(crate) fn bind(
-    f: &mut Fresh,
-    e: FrontendExpr,
-    body: impl FnOnce(&mut Fresh, &str) -> FrontendExpr,
-) -> FrontendExpr {
-    let n = f.fresh("_x");
-    let b = body(f, &n);
-    let_in(n.clone(), e, b)
 }
 
 /// A fresh mutable cell with `init`.

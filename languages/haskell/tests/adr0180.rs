@@ -1075,8 +1075,8 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
     )
 }
 
-/// The fields are those of ADR 0173 on the main branch before ADR 0180 (`255095f`). The number of
-/// functions and the text come from ADR 0173, which changes the base library in the output, ADR
+/// The output contains the base library, so the expected values change with it. ADR 0180 kept
+/// those of the commit before it; the present ones are of ADR 0175, on top of ADR 0173, ADR
 /// 0187, which lifts the local functions, and ADR 0178, which drops the base library functions
 /// that the program does not reach.
 #[test]
@@ -1149,11 +1149,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (273, 2_375_410_909_436_998_544, 16_665_075_856_936_148_960),
+            (284, 2_543_177_221_900_761_345, 7_974_477_425_027_689_422),
         ),
         (
             monads,
-            (216, 3_752_174_707_927_476_193, 5_625_764_778_812_001_861),
+            (216, 13_387_667_439_647_837_632, 8_768_262_088_229_204_573),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);

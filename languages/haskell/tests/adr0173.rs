@@ -901,25 +901,6 @@ main = do
 }
 
 #[test]
-fn adr0173_i5_large_decimal_int_literals_are_rejected() {
-    for decls in [
-        "x :: Int\nx = 9223372036854775808",
-        "x :: Integer\nx = 9223372036854775808",
-        "x :: Int\nx = -9223372036854775809",
-        "x :: Int\nx = -(9223372036854775808)",
-        "x :: Num a => a\nx = 14695981039346656037",
-        "x :: Num a => a\nx = -9223372036854775808",
-        "x :: Word64\nx = 18446744073709551616",
-        "x :: Word8\nx = 0x10000000000000000",
-        "x :: Int -> Int\nx 9223372036854775808 = 1\nx _ = 0",
-        "newtype N = N Int\ninstance Num N where\n  fromInteger = N\nx :: N\nx = 9223372036854775808",
-    ] {
-        let e = compile_error(decls);
-        assert!(e.contains("bad integer literal"), "{decls}: {e}");
-    }
-}
-
-#[test]
 fn adr0173_i6_division_failures_throw() {
     assert_output(
         r#"module Main where
