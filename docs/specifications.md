@@ -147,7 +147,8 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 
 再帰の束縛が作る循環は、使われなくなった後に回収する（[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)）。
 回収するのは、1 スレッドの構成のうち、値を解放するネイティブのライブラリだけである（`CompileOptions::reclaims_cycles()`）。
-`EmitKind::StaticLib` と `EmitKind::Obj` は全ての OS で、`EmitKind::SharedLib` は macOS だけで当てはまる。
+`EmitKind::StaticLib` と `EmitKind::Obj` は全ての OS で、`EmitKind::SharedLib` は macOS と Linux で当てはまる。
+ネイティブの実行形式は値を解放するが、循環は回収しない（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
 ほかの構成では、再帰の束縛のセルを `MakeImmortal` で不死にし、循環は終わりまで残る。
 
 次の表で、回収する循環と、残る循環を示す。
@@ -328,6 +329,23 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 全ての塊が空いた区画は、区分によらず使い回せる置き場に、64 KiB の区画を 64 個、1 MiB の区画を 16 個まで残し、残りは `munmap` で返す。区分の中で空きのある区画が一つだけのときは、空でも置き場に移さない。このため、全ての値を解放した後に残る区画は、合計 37 MiB 以下である。`__mimoid_reset_heap` は、アリーナ、区画、1 個ごとに確保した塊、継続スタックのチャンクを全て返す。
 
 マルチスレッドモードでは、使用量、リスト、置き場、新しい区画の確保をヒープのロックの中で行い、`0` で埋めること、区画の返却、64 KiB を超える塊の確保と返却はロックを放して行う。Windows のライブラリは `calloc` と `free` を使い、区画を持たない。大きさの切り上げが 2^64 を超える要求は、小さい塊を返さず、どの構成でも割り当ての失敗になる。
+
+Linux の `SharedLib` は、同じ OS の `StaticLib` と同じ割り当てと解放を使う（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+
+macOS と Linux の実行形式（`EmitKind::Exe` と `Auto`）は、プログラムごとに次のどれかの形で値を解放する。計量かマルチスレッドモードの行に当たれば、ほかの行によらずその形にする（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+
+| プログラム | 割り当てと解放 |
+| --- | --- |
+| 計量が有効か、マルチスレッドモード | ライブラリと同じ |
+| サンクか、書き換えられるセルや配列を使う | 最初から、下の「解放する形」を使う |
+| そのほか | 最初の 16 MiB を使い切るまでは切り出すだけで、値を解放しない。使い切ると「解放する形」に切り替え、元には戻らない |
+
+切り替える前は、`__mimoid_drop` は参照の数を `0` にして終わり、子の参照の数を減らさない。次の要求が最初の塊に入らないときに切り替える。最初の要求が塊に入らなければ、最初の塊を作らずに切り替える。切り替えた後は、死んだ値の子の参照の数を減らし、領域を戻す。最初の塊の中の値は、子の参照の数だけを減らし、領域を戻さない。
+
+解放する形では、256 バイト以下の値の前に 8 バイトのヘッダを置いて大きさを書き、大きさ（8 バイト単位）ごとの free list に戻す。使用量は数えない。256 バイトを超える値は、ライブラリの区画と 1 個ごとの `mmap` を使う。値の 8 バイト前を読むと、256 以下なら大きさ、そうでなければ目印である。
+
+確保できないときは、`mimoid: runtime error 4: out of memory\n` を標準エラー出力に書いて終了コード `70` で終わる。`main` の値が文字列かは、アリーナの切り出した範囲、区画の一度でも切り出した範囲にあって目印のある塊、1 個ごとに確保した塊の先頭のどれかに当たるかで調べる。Windows の実行形式は、今も値を解放しない。
+
 また、`CompileOptions::enable_simd` 有効時は `mSSA` 上の純粋な単一ヘッダ配列・バイト配列ループおよび純粋スカラー数値還元ループ（`vectorize_loops_ssa`）を境界検証・非重複検査・余り要素スカラーエピローグ・燃料計量スケーリング付きで固定幅 SIMD IR（`Simd128` / `Simd256`、`SimdSplat` / `SimdIota` / `SimdLoad` / `SimdStore` / `SimdBinOp` / `SimdReduce` / `SimdExtractLane`）へ変換し、Wasm SIMD（`v128` / `0xFD`）、AArch64 NEON（`v0`–`v5`）、および x86_64 AVX2（`ymm0`–`ymm5`、`cpuid` 実行時分岐および `vzeroupper` 付き）として出力する（[ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md)、[ADR 0106](adr/0106-runtime-freelist-unboxing-and-simd-expansion.md)）。
 `enable_simd` の既定は、ループの計算結果を誤る不具合（[issue 123](https://github.com/tett23/mimoid/issues/123)）の修正を検証する間だけ `false` とし、修正が入ったら [ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md) の `true` に戻す。
 
@@ -339,6 +357,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 ネイティブのシングルスレッドのライブラリは、公開関数の包みの入口で、ほかのどの処理よりも先に、呼んだスレッドの識別子（macOS と Linux では `pthread_self`、Windows では `GetCurrentThreadId`）をデータ領域の `DATA_OFF_CALL_OWNER` に 0 から比較交換（aarch64 では `ldaxr` と `stlxr`、x86_64 では `lock cmpxchg`、どちらもランタイムの補助関数 `__mimoid_call_owner_enter` の中だけ）で書き、交換できた呼び出しのいちばん外側の出口で、ほかの出口の処理の後に 0 を Release で書く。
 語がすでに自分の識別子なら入れ子として進み、別の識別子なら、そのスレッドはデータ領域に何も書かずに `mimoid: concurrent call into a single-threaded library` を標準エラー出力へ書いて `abort` を呼ぶ。Windows では文面を書かずに `abort` だけを呼ぶ。
 このため、ネイティブのシングルスレッドのライブラリは、例外を使わないプログラムでも公開関数の包みを持ち、`pthread_self`（Windows では `GetCurrentThreadId`）と `abort` を取り込む。Darwin では文面を書く `write` も取り込む。
+Linux の `ET_DYN`（`.so`）が取り込む関数は、動的シンボル表に未定義のシンボルとして並び、`R_X86_64_GLOB_DAT` か `R_AARCH64_GLOB_DAT` の再配置で読み込みのときに番地が決まる。呼び出しは、その番地へ飛ぶ短いコードを通る。`DT_NEEDED` は書かないので、読み込むプログラムが libc を読み込んでいることを前提にする。
 Wasm の出力は線形メモリを共有せず同時に呼ばれないので、この守りを持たない。
 
 `SingleThread` 既定設定、ならびに `MultiThread` モードにおいて [ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md) の解析で `is_local == true` または `guaranteed_unique == true` と確定した経路では原子 RMW 命令を発行しない。
@@ -1157,7 +1176,7 @@ CI は [ADR 0001](adr/0001-ci-docs-only-and-time-budget.md)、[ADR 0005](adr/000
 - `compiler-release.yml`: タグプッシュ等での 3 ホスト配布バンドル生成、添付、および失敗時の `report-ci-failure release` 報告ジョブ。
 - `budget-report.yml`: `CI` と `Nightly verification` の完了時に `--report-from` で `budget-violation` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
 - `report-ci-failure.yml`: `Nightly verification` と `Official Tests (Full)` の完了時に `report-ci-failure --run` で `ci-failure` issue を更新する分離報告ワークフロー（最小権限 `contents: read`、`issues: write`、`actions: read`）。
-- `bench-compare.yml`: `workflow_dispatch` で固定 2 コミットの `scripts/run-benchmarks.sh --quick` 比較を実行し、未達時に `report-ci-failure bench` で報告するワークフロー。
+- `bench-compare.yml`: `workflow_dispatch` で固定 2 コミットの `scripts/run-benchmarks.sh --quick` 比較を実行し、未達時に `report-ci-failure bench` で報告するワークフロー。`suite` に `exe-heap` を選ぶと、代わりに [ADR 0239](adr/0239-reclaim-values-in-native-executables.md) の試験と、`bin/exe-heap-cost --cachegrind` による実行形式の命令数の比較を、x86_64 と aarch64 の Linux で動かす。結果は概要と成果物に残し、issue には報告しない。
 `scripts/ci/changed-paths.sh`、`scripts/ci/needs-build.sh`（既定、`--languages`、および `--list`）、`scripts/ci/docs-refs.sh`、および `scripts/ci/gate.sh` により、ビルドやテストの入力として明示されていない文書ファイル（ルートおよび `languages/<lang>/` 配下直下の `README*` と `*.md` や `docs/?*` と `languages/*/docs/?*`）または独立ファジングパッケージ `fuzz/` 配下だけを変更した場合は `rust` と `languages` の両ジョブをスキップし、`changes` ジョブ内のスクリプトおよび参照検査だけは常に実行する。
 `languages/<lang>/` の非文書ファイルのみを変更した場合は該当言語クレートだけ（`languages/common/` や `scripts/fetch-libpeghs.sh` または `scripts/build-languages.sh` の変更時は `common` と全 6 言語クレート）を `languages` マトリクスで検証して `rust` ジョブを省略する（`haskell` クレートは `RUST_TEST_THREADS=1` で実行、[ADR 0105](adr/0105-compile-speed-and-crate-splitting.md)）。
 それ以外のルート変更では `rust` ジョブでフォーマット、Clippy、テスト、全 9 つの第 1 級ターゲットの `cargo check` を実行し、触れていない言語クレートは再ビルドせず、[予算一覧](budgets.md)に定めた 300 秒以内で完了する。夜間には `.github/workflows/nightly.yml` が `windows-latest` 上でのフルテスト・ネイティブ実行検証と `tett23/peg-hs` HEAD に対する互換性監視を実行する（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)）。また、6 言語の人気ライブラリ検証は各言語 20 種のマニフェスト `languages/<lang>/popular-libs.tsv` を備え、ローカルの既定実行および通常 CI では `scripts/fetch-popular-libs.sh` / `scripts/run-popular-libs.sh`（`--mode sample`）がランダムに 10 種だけを取得・コンパイルし、夜間 CI（`popular-libs-nightly`、`--mode full`）のみ全 20 種をビルドする（[ADR 0133](adr/0133-twenty-popular-libraries-and-sampling-ci.md)）。

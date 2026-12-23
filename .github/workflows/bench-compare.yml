@@ -20,12 +20,23 @@ on:
         required: false
         default: '1.10'
         type: string
+      suite:
+        description: >-
+          What to compare. exe-heap runs the tests of ADR 0239 and counts instructions with
+          cachegrind on x86_64 and aarch64 Linux, and does not use max_ratio.
+        required: false
+        default: benchmarks
+        type: choice
+        options:
+          - benchmarks
+          - exe-heap
 
 permissions:
   contents: read
 
 jobs:
   compare:
+    if: inputs.suite == 'benchmarks'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -134,6 +145,60 @@ jobs:
         with:
           name: bench-failures
           path: ${{ runner.temp }}/bench-out/failures.txt
+          if-no-files-found: error
+
+  # ADR 0239: A1 and the memory of A3 on real Linux kernels, and the instructions of A6.
+  exe-heap:
+    if: inputs.suite == 'exe-heap'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - name: Check out base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Check out head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Run the tests of ADR 0239
+        working-directory: head
+        run: cargo +stable test --locked -p mimoid-native --test adr0239 --test adr0159 --no-fail-fast
+      - name: Count instructions with cachegrind
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          sudo apt-get update --quiet
+          sudo apt-get install --yes --no-install-recommends valgrind
+          for tree in base head; do
+            (cd "$tree" && cargo +stable build --release --locked --bin mimoid)
+          done
+          head/bin/exe-heap-cost --cachegrind base/target/release/mimoid head/target/release/mimoid \
+            | tee exe-heap.md
+      - name: Show the table
+        if: ${{ !cancelled() }}
+        run: |
+          uname -a | tee -a exe-heap.md
+          cat exe-heap.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the table
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: exe-heap-${{ matrix.os }}
+          path: exe-heap.md
           if-no-files-found: error
 
   report:

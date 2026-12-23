@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Print what the reclaiming of values costs the executables of benchmarks/adr0239 (ADR 0239).
+
+usage: exe-heap-cost short|long|cells|memory
+       exe-heap-cost --table [--compiler PATH]
+       exe-heap-cost --cachegrind BEFORE AFTER
+
+short, long and cells print the largest ratio, in percent, of the instructions of a group to the
+instructions in before.txt, which were counted before ADR 0239. memory prints the largest resident
+size of the group `long` in megabytes. --table prints every program. Each value is the median of
+five runs, and each run takes the fewest instructions of three starts. An empty C program runs in
+turn with each program, and its instructions are taken out, so that the version of macOS does not
+matter. These run on Apple Silicon only.
+
+--cachegrind runs on Linux with valgrind. It builds the programs of the groups `short` and `long`
+with the compilers BEFORE and AFTER and prints a Markdown table of the instructions that cachegrind
+counts (ADR 0239 A6). It fails when a program prints something else than before, or when a program
+of `long` uses more than 30 MB (ADR 0239 A3).
+"""
+
+import argparse
+import ctypes
+import os
+import pathlib
+import platform
+import subprocess
+import sys
+import tempfile
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+PROGRAMS = ROOT / "benchmarks" / "adr0239"
+RUNS = 5
+STARTS = 3
+MEMORY_LIMIT = 30e6
+GROUPS = {
+    "short": ["hello", "fib", "tree_s", "list_s", "leak_s", "deep30", "tree_big"],
+    "long": ["str_l", "leak1", "list_l", "tree_l", "deep3000"],
+    "cells": ["lz_s", "lz_l", "lzb_l", "ref_s", "ref_l", "cell_l", "arr25_l", "arr_600", "arr_l"],
+}
+RUSAGE_INFO_V4 = 4
+INSTRUCTIONS = 31  # index of ri_instructions in `struct rusage_info_v4`, in 8-byte words
+
+
+def run(exe):
+    """Returns the instructions and the largest resident size of one run."""
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    child = subprocess.Popen([exe], stdout=subprocess.DEVNULL)
+    os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+    info = (ctypes.c_uint64 * 64)()
+    if lib.proc_pid_rusage(child.pid, RUSAGE_INFO_V4, info) != 0:
+        sys.exit("exe-heap-cost: proc_pid_rusage failed")
+    _, status, usage = os.wait4(child.pid, 0)
+    child.returncode = status
+    if status != 0:
+        sys.exit(f"exe-heap-cost: {exe} failed with wait status {status}")
+    if info[INSTRUCTIONS] == 0:
+        sys.exit("exe-heap-cost: not measured: this machine does not count instructions")
+    return info[INSTRUCTIONS], usage.ru_maxrss
+
+
+def measure(exe, empty):
+    """Returns the instructions of the empty program, those of exe and the resident size of exe.
+
+    The two programs alternate, since the cost to start a process changes with the load. Interrupts
+    only add instructions, so that each run takes the fewest of a few starts.
+    """
+    seen = []
+    for _ in range(RUNS):
+        starts = [(run(empty)[0], *run(exe)) for _ in range(STARTS)]
+        empties, programs, residents = zip(*starts)
+        seen.append((min(empties), min(programs), max(residents)))
+    return [sorted(column)[RUNS // 2] for column in zip(*seen)]
+
+
+def cachegrind(before, after):
+    machine = platform.machine()
+    target = f"{machine}-unknown-linux-gnu"
+    print(f"{target}, {subprocess.check_output(['valgrind', '--version'], text=True).strip()}\n")
+    print("| program | before | after | ratio | memory after (MB) |")
+    print("| --- | ---: | ---: | ---: | ---: |")
+    wrong = []
+    with tempfile.TemporaryDirectory() as tmp:
+        exe = pathlib.Path(tmp) / "program"
+        counts = pathlib.Path(tmp) / "counts"
+        for name in GROUPS["short"] + GROUPS["long"]:
+            seen = []
+            for compiler in (before, after):
+                source = PROGRAMS / f"{name}.mcor"
+                command = [compiler.resolve(), "compile", source, "-o", exe, "--target", target]
+                subprocess.run(command, check=True)
+                command = ["valgrind", "--tool=cachegrind", "--cache-sim=no", "--log-file=/dev/null"]
+                command += [f"--cachegrind-out-file={counts}", exe]
+                output = subprocess.run(command, check=True, stdout=subprocess.PIPE).stdout
+                summary = [x for x in counts.read_text().splitlines() if x.startswith("summary:")]
+                seen.append((int(summary[0].split()[1]), output))
+            (old, old_output), (new, new_output) = seen
+            if old_output != new_output:
+                wrong.append(f"{name}: printed {new_output!r} instead of {old_output!r}")
+            memory = ""
+            if name in GROUPS["long"]:
+                # The value also covers this script, which the child is until it starts the program.
+                child = subprocess.Popen([exe], stdout=subprocess.DEVNULL)
+                _, status, usage = os.wait4(child.pid, 0)
+                child.returncode = status
+                memory = f"{usage.ru_maxrss * 1024 / 1e6:.1f}"
+                if status != 0 or usage.ru_maxrss * 1024 > MEMORY_LIMIT:
+                    wrong.append(f"{name}: wait status {status}, {memory} MB")
+            print(f"| `{name}` | {old} | {new} | {new / old:.3f} | {memory} |", flush=True)
+    if wrong:
+        sys.exit("exe-heap-cost: " + "; ".join(wrong))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    parser.add_argument("group", nargs="?", choices=[*GROUPS, "memory"])
+    parser.add_argument("--table", action="store_true")
+    parser.add_argument("--compiler", type=pathlib.Path)
+    parser.add_argument("--cachegrind", nargs=2, type=pathlib.Path, metavar=("BEFORE", "AFTER"))
+    args = parser.parse_args()
+    if (args.group is not None) + args.table + (args.cachegrind is not None) != 1:
+        parser.error("give a group, --table or --cachegrind")
+    if args.cachegrind is not None:
+        cachegrind(*args.cachegrind)
+        return
+    compiler = args.compiler
+    if compiler is None:
+        build = ["cargo", "build", "--release", "--locked", "--bin", "mimoid"]
+        subprocess.run(build, cwd=ROOT, check=True, stdout=sys.stderr)
+        compiler = ROOT / "target" / "release" / "mimoid"
+    compiler = compiler.resolve()
+    before = {}
+    if not args.table:
+        for line in (PROGRAMS / "before.txt").read_text().splitlines():
+            name, instructions, _ = line.split()
+            before[name] = int(instructions)
+    names = GROUPS["long"] if args.group == "memory" else GROUPS.get(args.group, sum(GROUPS.values(), []))
+    with tempfile.TemporaryDirectory() as tmp:
+        empty = pathlib.Path(tmp) / "empty"
+        source = pathlib.Path(tmp) / "empty.c"
+        source.write_text("int main(void) { return 0; }\n")
+        subprocess.run(["cc", source, "-o", empty], check=True)
+        startups = []
+        seen = {}
+        for name in names:
+            exe = pathlib.Path(tmp) / name
+            command = [compiler, "compile", PROGRAMS / f"{name}.mcor", "-o", exe]
+            subprocess.run([*command, "--target", "aarch64-apple-darwin"], check=True)
+            startup, instructions, resident = measure(exe, empty)
+            startups.append(startup)
+            seen[name] = (max(instructions - startup, 0), resident)
+    if args.table:
+        print("startup", sorted(startups)[len(startups) // 2], 0)
+        for name, (instructions, resident) in seen.items():
+            print(name, instructions, resident)
+    elif args.group == "memory":
+        print(f"{max(r for _, r in seen.values()) / 1e6:.1f}")
+    else:
+        # A program is compared together with the start of the process, as ADR 0239 does.
+        start = before["startup"]
+        print(f"{max((n + start) / (before[p] + start) for p, (n, _) in seen.items()) * 100:.1f}")
+
+
+if __name__ == "__main__":
+    main()
