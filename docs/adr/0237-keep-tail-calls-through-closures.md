@@ -1,6 +1,6 @@
 # ADR 0237: クロージャを通る末尾呼び出しの輪で、スタックを使わないようにする
 
-Status: proposed {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md","docs/adr/0238-return-correctly-from-expanded-tail-calls.md"]}
+Status: accepted-pending {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md","docs/adr/0238-return-correctly-from-expanded-tail-calls.md"]}
 
 ## 文脈
 

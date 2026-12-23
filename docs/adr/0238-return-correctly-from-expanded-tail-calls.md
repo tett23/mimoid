@@ -182,7 +182,7 @@ Wasm の `UnboxF64` は、値を調べずに番地 17 を読む（`crates/mimoid
 | --- | --- |
 | [ADR 0235](0235-return-uniform-values-from-cps-functions.md)（実装済み） | 先に実装する。この ADR だけを先に入れると、[ADR 0032](0032-cps-trampoline-frame-consolidation.md) の試験の大きさの上限を超える。両方を入れた試作では、二つの ADR の試験がすべて通った |
 | [ADR 0218](0218-check-the-tag-of-unwound-results.md)（実装済み） | 先に実装する。この ADR の境界の入力には、例外を投げた呼び出しの結果の解放が正しくないと落ちるものがある。この ADR の規則 1 で足す `ExcCheck` の前後にも、0218 の決定がそのまま当てはまる |
-| ADR 0237（起案中） | 0237 より先に実装する。0237 は、トランポリンに載る関数を増やすので、この ADR が無いと、輪の底で投げた例外がセルを残す所が増える |
+| [ADR 0237](0237-keep-tail-calls-through-closures.md)（起案中） | 0237 より先に実装する。0237 は、トランポリンに載る関数を増やすので、この ADR が無いと、輪の底で投げた例外がセルを残す所が増える |
 | [ADR 0224](0224-skip-reference-counts-of-known-immediates.md)（採択済み） | どの順でもよい。0224 は、`ExactFromSmall` の結果などの即値と分かる値の `Dup` と `Drop` を消す。この ADR が足す `Drop` の値は、その条件に当てはまらない。重なるのは出力の期待値だけで、後に実装する側が更新する |
 | [ADR 0190](0190-check-the-type-of-haskell-exceptions.md)（採択済み） | どの順でもよい。0190 は Haskell の例外の値と型を変え、中間表現とランタイムは変えないので、この ADR の誤りを扱わない。例外を多く使うプログラムでは、誤り 3 を先に直すのが望ましい |
 | [ADR 0173](0173-make-haskell-fixed-width-integers-distinct-types.md)（採択済み） | どの順でもよい。Haskell の整数の型を変えるもので、`Float64` を返す関数を作らない |
