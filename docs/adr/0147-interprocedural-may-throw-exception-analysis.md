@@ -1,6 +1,6 @@
 # ADR 0147: コールグラフ上の may_throw 不動点解析と TryCatch 到達範囲に基づく例外チェック削減
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"解析の初めの値を、`safepoints` で変えること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"}]
 
 ## 文脈
 

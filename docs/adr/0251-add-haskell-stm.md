@@ -1,6 +1,6 @@
 # ADR 0251: Haskell の `STM` を、読んだ値を確かめる記録で実装する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0216-run-haskell-threads-and-processes.md"]}
 
 ## 文脈
 

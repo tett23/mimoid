@@ -1,6 +1,6 @@
 # ADR 0250: 再帰とループに安全点を置き、Haskell の非同期の例外と時間によるスレッドの交代を実装する
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0216-run-haskell-threads-and-processes.md","docs/adr/0251-add-haskell-stm.md"]}
 
 ## 文脈
 

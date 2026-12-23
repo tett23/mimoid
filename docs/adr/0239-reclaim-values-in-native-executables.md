@@ -1,6 +1,6 @@
 # ADR 0239: ネイティブの実行形式でも、16 MiB を使った後は値を解放する
 
-Status: proposed {"depends":["docs/adr/0222-allocate-large-blocks-from-spans.md"]}
+Status: accepted-pending {"depends":["docs/adr/0222-allocate-large-blocks-from-spans.md"]}
 
 ## 文脈
 

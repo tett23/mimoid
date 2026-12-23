@@ -1,6 +1,6 @@
 # ADR 0238: 呼び出しとトランポリンの出口で、`Float64` と例外を正しく返す
 
-Status: proposed {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md"]}
+Status: accepted-pending {"depends":["docs/adr/0218-check-the-tag-of-unwound-results.md","docs/adr/0235-return-uniform-values-from-cps-functions.md"]}
 
 ## 文脈
 

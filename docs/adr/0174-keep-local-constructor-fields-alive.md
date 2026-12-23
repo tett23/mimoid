@@ -1,6 +1,6 @@
 # ADR 0174: 局所の構築子を分解した後も、そのフィールドを使い終わるまで解放しない
 
-Status: superseded [{"part":"「実装しないこと」のうち、即値と分かる `SmallInt` への `Dup` と `Drop` を省く最適化の項目","by":["docs/adr/0224-skip-reference-counts-of-known-immediates.md"],"kind":"replace"}]
+Status: superseded [{"part":"「実装しないこと」のうち、即値と分かる `SmallInt` への `Dup` と `Drop` を省く最適化の項目","by":["docs/adr/0224-skip-reference-counts-of-known-immediates.md"],"kind":"replace"},{"part":"「実装しないこと」のうち、`Exe` での解放の追加","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}]
 
 ## 文脈
 
