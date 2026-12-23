@@ -1740,6 +1740,48 @@ impl FrontendCoreModule {
         self.validate_cafs()
     }
 
+    /// Whether the body of `f` itself changes state or calls a host effect that does more
+    /// than read, so that `f` cannot be in `cafs` (ADR 0162). The functions that it calls
+    /// do not count.
+    pub fn caf_body_has_effects(&self, f: &FrontendFunc) -> Result<bool, String> {
+        let builtins = default_builtins();
+        let mut syms = crate::sym::SymTable::new();
+        let body = lower_frontend_expr(&f.body, &builtins, &mut syms)
+            .map_err(|e| format!("CAF '{}': {e}", f.name))?;
+        // Host calls take the purity declared in `host_effects`; read-only ones are kept
+        // as evaluations of their arguments. `Throw` is allowed: a CAF whose evaluation
+        // ends in an exception rolls its cell back and evaluates again (ADR 0162 I6).
+        let read_only: BTreeSet<SymId> = self
+            .host_effects
+            .iter()
+            .filter(|h| h.purity == Purity::ReadOnlyEffect)
+            .map(|h| syms.intern(&h.op))
+            .collect();
+        let tmp = syms.intern("__mimoid_caf_read_only_arg");
+        let body = crate::mcore::rewrite_bottom_up(body, &mut |e| match e {
+            CoreExpr::HostCall { op, args, .. } | CoreExpr::Perform { op, args, .. }
+                if read_only.contains(&op) =>
+            {
+                args.into_iter()
+                    .rev()
+                    .fold(CoreExpr::IntLit(0), |acc, arg| CoreExpr::Let {
+                        name: tmp,
+                        value: Box::new(arg),
+                        body: Box::new(acc),
+                        purity: Purity::ReadOnlyEffect,
+                    })
+            }
+            CoreExpr::Throw(arg) => CoreExpr::Let {
+                name: tmp,
+                value: arg,
+                body: Box::new(CoreExpr::IntLit(0)),
+                purity: Purity::TotalPure,
+            },
+            e => e,
+        });
+        Ok(infer_expr_purity(&body) == Purity::MutOrHostEffect)
+    }
+
     /// Rejects `CafDecl`s naming missing, parameterized, `MutOrHostEffect`, or duplicated
     /// functions, and origins outside `origins` (ADR 0162).
     fn validate_cafs(&self) -> Result<(), String> {
@@ -1767,42 +1809,7 @@ impl FrontendCoreModule {
                     f.params.len()
                 ));
             }
-            let builtins = default_builtins();
-            let mut syms = crate::sym::SymTable::new();
-            let body = lower_frontend_expr(&f.body, &builtins, &mut syms)
-                .map_err(|e| format!("CAF '{}': {e}", caf.func))?;
-            // Host calls take the purity declared in `host_effects`; read-only ones are kept
-            // as evaluations of their arguments. `Throw` is allowed: a CAF whose evaluation
-            // ends in an exception rolls its cell back and evaluates again (ADR 0162 I6).
-            let read_only: BTreeSet<SymId> = self
-                .host_effects
-                .iter()
-                .filter(|h| h.purity == Purity::ReadOnlyEffect)
-                .map(|h| syms.intern(&h.op))
-                .collect();
-            let tmp = syms.intern("__mimoid_caf_read_only_arg");
-            let body = crate::mcore::rewrite_bottom_up(body, &mut |e| match e {
-                CoreExpr::HostCall { op, args, .. } | CoreExpr::Perform { op, args, .. }
-                    if read_only.contains(&op) =>
-                {
-                    args.into_iter()
-                        .rev()
-                        .fold(CoreExpr::IntLit(0), |acc, arg| CoreExpr::Let {
-                            name: tmp,
-                            value: Box::new(arg),
-                            body: Box::new(acc),
-                            purity: Purity::ReadOnlyEffect,
-                        })
-                }
-                CoreExpr::Throw(arg) => CoreExpr::Let {
-                    name: tmp,
-                    value: arg,
-                    body: Box::new(CoreExpr::IntLit(0)),
-                    purity: Purity::TotalPure,
-                },
-                e => e,
-            });
-            if infer_expr_purity(&body) == Purity::MutOrHostEffect {
+            if self.caf_body_has_effects(f)? {
                 return Err(format!(
                     "CAF '{}' must not have MutOrHostEffect purity",
                     caf.func

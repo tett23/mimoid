@@ -28,12 +28,12 @@ use crate::infer::{
     funbind_head, group_decls, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr,
     pattern_binders, text, top_decls,
 };
-use crate::types::{Dict, InstInfo, Ty, fold_by_fixity};
+use crate::types::{Dict, InstInfo, Ty, base_of, fold_by_fixity};
 use mimoid::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendExpr, FrontendFunc, FrontendValType,
     InlineHint, PrimOp,
 };
-use mimoid::mcore::Purity;
+use mimoid::mcore::{CafDecl, OriginId, Purity, RuntimeOrigin};
 use mimoid_lang_common::ast_kit::{collect_free_vars, collect_free_vars_with};
 use mimoid_lang_common::exact;
 use mimoid_lang_common::ir::{
@@ -189,7 +189,7 @@ fn is_state_token_ty(ty: &Ty) -> bool {
     )
 }
 
-fn is_unlifted_ty(ty: &Ty) -> bool {
+pub(crate) fn is_unlifted_ty(ty: &Ty) -> bool {
     match ty.spine().0 {
         Ty::Con(c) => {
             matches!(
@@ -342,7 +342,7 @@ pub fn lower_program_with_exports(
         .filter(|m| m.is_entry || !m.is_lib)
         .map(|m| m.name)
         .collect();
-    apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
+    let renames = apply_exports(&mut core, prog, entry_name, &caller_modules, exports)?;
     let any_optional_io = out.uses_does_file_exist
         || out.uses_path_is_symlink
         || out.uses_file_size
@@ -419,6 +419,26 @@ pub fn lower_program_with_exports(
         !exports.is_empty(),
         &kept_dictionaries,
     );
+    let mut candidates = out.caf_candidates;
+    for c in &mut candidates {
+        if let Some(inner) = renames.get(&c.func) {
+            c.func.clone_from(inner);
+        }
+    }
+    let mut roots = Vec::new();
+    if exports.is_empty() && core.funcs.iter().any(|f| f.name == "mimoid_entry") {
+        roots.push("mimoid_entry".to_owned());
+        roots.extend(out.user_funcs);
+    } else {
+        roots.extend(
+            core.funcs
+                .iter()
+                .filter(|f| f.is_pub)
+                .map(|f| f.name.clone()),
+        );
+    }
+    roots.extend(kept_dictionaries.iter().map(|&name| name.to_owned()));
+    declare_cafs(&mut core, candidates, roots)?;
     Ok(core)
 }
 
@@ -467,6 +487,68 @@ fn drop_unreachable_lib_funcs(
     }
     core.funcs
         .retain(|f| !lib_funcs.contains(&f.name) || reached.contains(&f.name));
+}
+
+/// Declares the `candidates` that a function in `roots` can reach as values that are
+/// evaluated once (ADR 0220).
+fn declare_cafs(
+    core: &mut FrontendCoreModule,
+    candidates: Vec<CafCandidate>,
+    roots: Vec<String>,
+) -> R<()> {
+    let reachable = reachable_from(core, roots);
+    let mut index: BTreeMap<String, usize> = core
+        .funcs
+        .iter()
+        .enumerate()
+        .map(|(i, f)| (f.name.clone(), i))
+        .collect();
+    let mut declared = BTreeSet::new();
+    for CafCandidate { func, source_name } in candidates {
+        let Some(&i) = index.get(&func) else {
+            continue;
+        };
+        let f = &core.funcs[i];
+        if !f.params.is_empty()
+            || !reachable.contains(&func)
+            || needs_no_work(&f.body)
+            || !declared.insert(func.clone())
+        {
+            continue;
+        }
+        if core.caf_body_has_effects(f)? {
+            // Haskell runs the effects of `unsafePerformIO` once, and the declaration only
+            // allows them in a function that the body calls.
+            let hidden = std::iter::once(format!("{func}__effects"))
+                .chain((2..).map(|n| format!("{func}__effects_{n}")))
+                .find(|name| !index.contains_key(name))
+                .expect("the numbers do not end");
+            let call = app(hidden.clone(), Vec::new());
+            let body = std::mem::replace(&mut core.funcs[i].body, call);
+            index.insert(hidden.clone(), core.funcs.len());
+            core.funcs.push(simple_fn(hidden, false, Vec::new(), body));
+        }
+        let origin = OriginId(u32::try_from(core.origins.len()).map_err(|e| e.to_string())?);
+        core.origins.push(RuntimeOrigin {
+            cyclic_message: format!("mimoid: {source_name} depends on its own value\n"),
+        });
+        core.cafs.push(CafDecl {
+            func,
+            origin: Some(origin),
+        });
+    }
+    Ok(())
+}
+
+/// Whether `body` is a value that takes no memory of its own, so that keeping it gains
+/// nothing.
+fn needs_no_work(body: &E) -> bool {
+    match body {
+        E::IntLit(_) | E::BoolLit(_) | E::FloatLit(_) | E::StrLit(_) | E::UnitLit => true,
+        E::MakeCon { fields, .. } => fields.is_empty(),
+        E::Closure { captures, .. } => captures.is_empty(),
+        _ => false,
+    }
 }
 
 fn type_arity_and_ret(ty: &Ty) -> (usize, &Ty) {
@@ -651,13 +733,15 @@ fn visit_mut(e: &mut E, f: &mut dyn FnMut(&mut E)) {
     }
 }
 
+/// Adds the functions that a caller uses. Returns the new names of the functions whose names
+/// they take.
 fn apply_exports(
     core: &mut FrontendCoreModule,
     prog: &Program,
     entry_name: Option<&str>,
     caller_modules: &BTreeSet<&str>,
     exports: &[String],
-) -> R<()> {
+) -> R<BTreeMap<String, String>> {
     let find_fn_ty_by_sym = |sym_name: &str| -> Option<&Ty> {
         prog.ifaces.values().find_map(|iface| {
             iface.values.values().find_map(|vi| match &vi.kind {
@@ -685,7 +769,7 @@ fn apply_exports(
 
     let resolved: Vec<(String, String, Option<&Ty>)> = if exports.is_empty() {
         if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
-            return Ok(());
+            return Ok(BTreeMap::new());
         }
         core.funcs
             .iter()
@@ -839,7 +923,7 @@ fn apply_exports(
             f.is_pub = exports.iter().any(|e| e == &f.name);
         }
     }
-    Ok(())
+    Ok(renames)
 }
 
 fn register_ctors(prog: &Program, reg: &mut CtorRegistry) {
@@ -919,6 +1003,15 @@ struct Out {
     user_funcs: BTreeSet<String>,
     /// Names of every function pushed to `funcs` while lowering a base library module (ADR 0178).
     lib_funcs: BTreeSet<String>,
+    /// Functions to evaluate once (ADR 0220). [`declare_cafs`] drops those that take
+    /// arguments, need no work or are not used.
+    caf_candidates: Vec<CafCandidate>,
+}
+
+struct CafCandidate {
+    func: String,
+    /// The name in the message about a value that depends on itself.
+    source_name: String,
 }
 
 fn collect_expr_refs(expr: &E, out: &mut BTreeSet<String>) {
@@ -1045,9 +1138,6 @@ fn reachable_funcs(
     user_funcs: &BTreeSet<String>,
     has_exports: bool,
 ) -> BTreeSet<String> {
-    let by_name: BTreeMap<&str, &FrontendFunc> =
-        core.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
-    let mut visited = BTreeSet::new();
     let mut stack: Vec<String> = Vec::new();
     if has_exports {
         for f in &core.funcs {
@@ -1055,7 +1145,7 @@ fn reachable_funcs(
                 stack.push(f.name.clone());
             }
         }
-    } else if by_name.contains_key("mimoid_entry") {
+    } else if core.funcs.iter().any(|f| f.name == "mimoid_entry") {
         stack.push("mimoid_entry".to_owned());
         for name in user_funcs {
             stack.push(name.clone());
@@ -1065,6 +1155,14 @@ fn reachable_funcs(
             stack.push(name.clone());
         }
     }
+    reachable_from(core, stack)
+}
+
+/// The functions `stack` and those that they refer to, directly or not.
+fn reachable_from(core: &FrontendCoreModule, mut stack: Vec<String>) -> BTreeSet<String> {
+    let by_name: BTreeMap<&str, &FrontendFunc> =
+        core.funcs.iter().map(|f| (f.name.as_str(), f)).collect();
+    let mut visited = BTreeSet::new();
     while let Some(name) = stack.pop() {
         if !visited.insert(name.clone()) {
             continue;
@@ -1999,6 +2097,15 @@ impl Lw<'_> {
         self.out.funcs.push(simple_fn(name, true, params, body));
     }
 
+    /// Evaluates the function `func` once, if it turns out to be a value. `name` is its name
+    /// in this module.
+    fn caf_candidate(&mut self, func: &str, name: impl std::fmt::Display) {
+        self.out.caf_candidates.push(CafCandidate {
+            func: func.to_owned(),
+            source_name: format!("{}.{name}", self.module),
+        });
+    }
+
     fn push_fn_with_hint(&mut self, hs_name: &str, name: String, params: Vec<String>, body: E) {
         if !self.is_lib {
             self.out.user_funcs.insert(name.clone());
@@ -2814,6 +2921,9 @@ impl Lw<'_> {
                     .collect::<R<Vec<_>>>()?;
                 ctx.extend(extra);
                 return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, ctx, args, *ar));
+            }
+            if self.prog.shares_default(*inst, m) {
+                return Ok(self.call_known(&self.inst_method_sym(*inst, m)?, extra, args, 0));
             }
             if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == m) {
                 let de = self.dict_expr(d)?;
@@ -4593,20 +4703,39 @@ impl Lw<'_> {
                 .map_or(0, |h| h.1);
             let xs: Vec<String> = (0..arity).map(|i| format!("_x{i}")).collect();
             let body = self.with_scope(|s| s.fun_body(n, cls, &xs))?;
+            let unlifted = self
+                .prog
+                .ifaces
+                .get(self.module)
+                .and_then(|iface| iface.values.get(n))
+                .is_some_and(|vi| is_unlifted_ty(&vi.scheme.ty));
+            if !unlifted {
+                self.caf_candidate(&sym, n);
+            }
             self.push_fn_with_hint(n, sym, dicts.into_iter().chain(xs).collect(), body);
         }
         for pb in &g.pats {
             let mut names = BTreeSet::new();
             pattern_binders(pb, &mut names);
+            if names.is_empty() {
+                continue;
+            }
+            // The variables share the value that the pattern takes apart.
+            let (pat, value) = self.with_scope(|s| s.pat_binding_parts(pb))?;
+            let mut in_order = Vec::new();
+            collect_pat_vars(&pat, &mut in_order);
+            let shared = self.lifted_name();
+            self.caf_candidate(&shared, in_order.first().unwrap_or(&shared));
+            self.push_fn(shared.clone(), Vec::new(), value);
             for n in names {
                 let sym = self.top_sym(&n);
                 let body = self.with_scope(|s| {
-                    let (pat, e) = s.pat_binding_parts(pb)?;
                     let mut tb = Vec::new();
-                    let src = s.delay_var(e, &mut tb);
+                    let src = s.delay_var(app(shared.clone(), Vec::new()), &mut tb);
                     let v = s.select_binder(&pat, &src, &n)?;
                     Ok(wrap(tb, v))
                 })?;
+                self.caf_candidate(&sym, &n);
                 self.push_fn_with_hint(&n, sym, Vec::new(), body);
             }
         }
@@ -4882,6 +5011,7 @@ impl Lw<'_> {
     fn instance_decl(&mut self, idx: usize, ib: &CstNode) -> R<()> {
         let ii = self.instance(idx).clone();
         let ci = self.class(&ii.class)?.clone();
+        let class_name = base_of(&ii.class);
         let ctx: Vec<String> = (0..ii.context.len()).map(|i| format!("_ctx{i}")).collect();
         if let Some(ba) = ib.child_rule("BlockAfter") {
             let tds = ba.child_rules("TopDecl");
@@ -4904,7 +5034,25 @@ impl Lw<'_> {
                     .chain((0..n_mctx).map(|i| format!("_mctx{i}")))
                     .chain(xs)
                     .collect();
-                self.push_fn(self.inst_method_sym(idx, m)?, params, body);
+                let sym = self.inst_method_sym(idx, m)?;
+                if ci
+                    .methods
+                    .iter()
+                    .any(|(n, s)| n == m && !is_unlifted_ty(&s.ty))
+                {
+                    self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
+                }
+                self.push_fn(sym, params, body);
+            }
+        }
+        for (m, _) in &ci.defaults {
+            if self.prog.shares_default(idx, m) {
+                let sym = self.inst_method_sym(idx, m)?;
+                let this = app(ii.sym.clone(), Vec::new());
+                let default = self.default_sym(&ii.class, m)?;
+                let body = self.call_known(&default, vec![this], Vec::new(), 0);
+                self.caf_candidate(&sym, format_args!("{class_name}.{m}"));
+                self.push_fn(sym, Vec::new(), body);
             }
         }
         // The dictionary: superclass dictionaries, then the methods.
@@ -4931,6 +5079,8 @@ impl Lw<'_> {
                 } else {
                     self.pap(&sym, ctx.len() + n_mctx + ar, ctx_vars.clone())
                 }
+            } else if self.prog.shares_default(idx, m) {
+                app(self.inst_method_sym(idx, m)?, Vec::new())
             } else if let Some((_, ar)) = ci.defaults.iter().find(|x| x.0 == *m) {
                 let sym = self.default_sym(&ii.class, m)?;
                 if *ar + n_mctx == 0 {
@@ -4947,8 +5097,27 @@ impl Lw<'_> {
         }
         let name = dict_ctor_name(&ii.class);
         let body = wrap(binds, con(ctor_hash(&name), name, fields));
+        let head = instance_head(&ii.head);
+        self.caf_candidate(&ii.sym, format_args!("{class_name} {head}"));
         self.push_fn(ii.sym.clone(), ctx, body);
         Ok(())
+    }
+}
+
+/// The head of an instance as it is written, without the modules of its types.
+fn instance_head(head: &Ty) -> String {
+    fn unqualified(ty: &Ty) -> Ty {
+        match ty {
+            Ty::Con(c) => Ty::Con(base_of(c).to_owned()),
+            Ty::App(f, a) => Ty::App(Box::new(unqualified(f)), Box::new(unqualified(a))),
+            Ty::Var(_) | Ty::Gen(_) => ty.clone(),
+        }
+    }
+    let text = unqualified(head).to_string();
+    if text.contains(' ') && !text.starts_with(['[', '(']) {
+        format!("({text})")
+    } else {
+        text
     }
 }
 
@@ -5041,5 +5210,86 @@ fn parse_hs_char(raw: &str) -> R<i64> {
     match (chars.next(), chars.next()) {
         (Some(ch), None) => Ok(i64::from(u32::from(ch))),
         _ => Err(format!("invalid Haskell character literal '{raw}'")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mimoid_lang_common::harness::assert_e2e_without_and_with_optimization;
+
+    fn candidate(func: &str) -> CafCandidate {
+        CafCandidate {
+            func: func.to_owned(),
+            source_name: format!("Main.{func}"),
+        }
+    }
+
+    /// A body that changes state or prints itself moves to a hidden function, because
+    /// `cafs` takes no such body.
+    #[test]
+    fn adr0220_i1_direct_effects_move_to_a_hidden_function() {
+        let value = |name: &str, body: E| simple_fn(name, false, Vec::new(), body);
+        let print = |s: &str| host_call(None, "rt_putstr", vec![str_lit(s)]);
+        let get = |cell: &str| prim(PrimOp::RefGet, vec![app(cell, Vec::new())]);
+        let set = |n: i64| {
+            let next = prim(PrimOp::Add, vec![get("cell"), int(n)]);
+            prim(PrimOp::RefSet, vec![app("cell", Vec::new()), next])
+        };
+        let is_two = if_else(
+            prim(PrimOp::Eq, vec![get("cell"), int(2)]),
+            print(" two\n"),
+            print(" other\n"),
+        );
+        let steps = [
+            set(1),
+            set(1),
+            app("shown", vec![]),
+            app("shown", vec![]),
+            is_two,
+        ];
+        let main = steps
+            .into_iter()
+            .rev()
+            .fold(int(0), |rest, step| let_in("_", step, rest));
+        let mut core = make_module(
+            "haskell",
+            CtorRegistry::default(),
+            vec![
+                value("cell", prim(PrimOp::RefNew, vec![int(0)])),
+                value("shown", let_in("_", print("E"), int(5))),
+                value("number", int(3)),
+                value(
+                    "big",
+                    E::BigIntLit {
+                        words: vec![0, 1],
+                        neg: false,
+                    },
+                ),
+                value(
+                    "_hs_main",
+                    let_in(
+                        "_",
+                        app("number", vec![]),
+                        let_in("_", app("big", vec![]), main),
+                    ),
+                ),
+                make_mimoid_entry("_hs_main"),
+            ],
+        );
+        let names = ["cell", "shown", "number", "big", "unused", "cell"];
+        declare_cafs(
+            &mut core,
+            names.map(candidate).into(),
+            vec!["mimoid_entry".to_owned()],
+        )
+        .expect("declare");
+        core.validate().expect("valid");
+        let cafs: Vec<&str> = core.cafs.iter().map(|c| c.func.as_str()).collect();
+        assert_eq!(cafs, ["cell", "shown", "big"]);
+        let exists = |name: &str| core.funcs.iter().any(|f| f.name == name);
+        assert!(exists("cell__effects") && exists("shown__effects"));
+        assert!(!exists("big__effects"));
+        assert_e2e_without_and_with_optimization(&[core], "E two\n");
     }
 }
