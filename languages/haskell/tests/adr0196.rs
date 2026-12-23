@@ -193,15 +193,18 @@ main = do
 #[test]
 fn adr0196_i4_output_before_a_failure_is_kept() {
     let line = |body: &str| {
-        format!("module Main where\nimport System.IO\n\nmain :: IO ()\nmain = {body}\n")
+        format!(
+            "module Main where\nimport Data.Bits\nimport System.IO\n\nmain :: IO ()\nmain = {body}\n"
+        )
     };
     for (body, stdout, stderr) in [
         (r#"putStr "b" >> error "x""#, "b", ""),
         (r#"hPutStr stderr "b" >> error "x""#, "", "b"),
         (r#"putStrLn ("ab" ++ error "x")"#, "", ""),
         (r#"hPutStrLn stderr ("ab" ++ error "x")"#, "", ""),
+        // The shift is above 2^32 bits, so it fails without the memory (root ADR 0185).
         (
-            r#"putStr "b" >> hPutStr stderr "c" >> print (2 ^ (5000 :: Int) :: Integer)"#,
+            r#"putStr "b" >> hPutStr stderr "c" >> print (shiftL (1 :: Integer) 8589934592)"#,
             "b",
             "c",
         ),

@@ -13,6 +13,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -106,8 +107,17 @@ fn run_with_timeout(mut cmd: Command, what: &str) -> Output {
 }
 
 /// The program with at most 4 GiB, so that a fault in a test of huge integers stops only itself.
+/// It runs without the limit where `taskpolicy` has no `-m`, as on macOS 15.
 fn capped(exe: &Path) -> Command {
-    if cfg!(target_os = "macos") {
+    static HAS_LIMIT: OnceLock<bool> = OnceLock::new();
+    let has_limit = *HAS_LIMIT.get_or_init(|| {
+        cfg!(target_os = "macos")
+            && Command::new("taskpolicy")
+                .args(["-m", "4096", "/usr/bin/true"])
+                .output()
+                .is_ok_and(|out| out.status.success())
+    });
+    if has_limit {
         let mut cmd = Command::new("taskpolicy");
         cmd.args(["-m", "4096"]).arg(exe);
         cmd
