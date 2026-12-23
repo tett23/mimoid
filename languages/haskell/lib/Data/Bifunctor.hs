@@ -15,3 +15,18 @@ instance Bifunctor Either where
 
 instance Bifunctor (,) where
   bimap f g (a, b) = (f a, g b)
+
+instance Bifunctor ((,,) x1) where
+  bimap f g (y1, a, b) = (y1, f a, g b)
+
+instance Bifunctor ((,,,) x1 x2) where
+  bimap f g (y1, y2, a, b) = (y1, y2, f a, g b)
+
+instance Bifunctor ((,,,,) x1 x2 x3) where
+  bimap f g (y1, y2, y3, a, b) = (y1, y2, y3, f a, g b)
+
+instance Bifunctor ((,,,,,) x1 x2 x3 x4) where
+  bimap f g (y1, y2, y3, y4, a, b) = (y1, y2, y3, y4, f a, g b)
+
+instance Bifunctor ((,,,,,,) x1 x2 x3 x4 x5) where
+  bimap f g (y1, y2, y3, y4, y5, a, b) = (y1, y2, y3, y4, y5, f a, g b)

@@ -1,0 +1,2253 @@
+# Instances of base 4.20.2.0 (GHC 9.10.3), by scripts/list-base-instances.py (ADR 0214)
+Alternative	(Alternative f, Alternative g) => Alternative (Data.Functor.Product.Product f g)	pending 0197
+Alternative	(Alternative f, Alternative g) => Alternative (f :*: g)	pending 0221
+Alternative	(Alternative f, Applicative g) => Alternative (Compose f g)	pending 0197
+Alternative	(Alternative f, Applicative g) => Alternative (f :.: g)	pending 0221
+Alternative	(ArrowZero a, ArrowPlus a) => Alternative (WrappedArrow a b)	pending 0214
+Alternative	(Generic1 f, Alternative (Rep1 f)) => Alternative (Generically1 f)	pending 0221
+Alternative	Alternative GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Alternative	Alternative IO	pending 0214
+Alternative	Alternative Maybe	have
+Alternative	Alternative Proxy	have
+Alternative	Alternative ReadP	pending 0197
+Alternative	Alternative ReadPrec	pending 0197
+Alternative	Alternative STM	excluded a type of the runtime, or one that mimoid does not have
+Alternative	Alternative U1	pending 0221
+Alternative	Alternative ZipList	have
+Alternative	Alternative []	have
+Alternative	Alternative f => Alternative (Alt f)	pending 0197
+Alternative	Alternative f => Alternative (Ap f)	pending 0197
+Alternative	Alternative f => Alternative (M1 i c f)	pending 0221
+Alternative	Alternative f => Alternative (Rec1 f)	pending 0221
+Alternative	Alternative m => Alternative (Kleisli m a)	pending 0214
+Alternative	ArrowPlus a => Alternative (ArrowMonad a)	pending 0214
+Alternative	MonadPlus m => Alternative (WrappedMonad m)	pending 0214
+Applicative	(Applicative f, Applicative g) => Applicative (Compose f g)	pending 0197
+Applicative	(Applicative f, Applicative g) => Applicative (Data.Functor.Product.Product f g)	pending 0197
+Applicative	(Applicative f, Applicative g) => Applicative (f :*: g)	pending 0221
+Applicative	(Applicative f, Applicative g) => Applicative (f :.: g)	pending 0221
+Applicative	(Generic1 f, Applicative (Rep1 f)) => Applicative (Generically1 f)	pending 0221
+Applicative	(Monoid a, Monoid b) => Applicative ((,,) a b)	pending 0197
+Applicative	(Monoid a, Monoid b, Monoid c) => Applicative ((,,,) a b c)	pending 0197
+Applicative	Applicative ((->) r)	pending 0197
+Applicative	Applicative (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
+Applicative	Applicative (Control.Monad.ST.ST s)	have
+Applicative	Applicative (Either e)	have
+Applicative	Applicative Complex	excluded no module Data.Complex
+Applicative	Applicative Data.Monoid.First	pending 0197
+Applicative	Applicative Data.Monoid.Last	pending 0197
+Applicative	Applicative Data.Monoid.Product	pending 0197
+Applicative	Applicative Data.Monoid.Sum	pending 0197
+Applicative	Applicative Data.Semigroup.First	pending 0197
+Applicative	Applicative Data.Semigroup.Last	pending 0197
+Applicative	Applicative Data.Semigroup.Max	pending 0197
+Applicative	Applicative Data.Semigroup.Min	pending 0197
+Applicative	Applicative Down	pending 0197
+Applicative	Applicative Dual	pending 0197
+Applicative	Applicative GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Applicative	Applicative IO	have
+Applicative	Applicative Identity	have
+Applicative	Applicative Maybe	have
+Applicative	Applicative NoIO	excluded a type of the runtime, or one that mimoid does not have
+Applicative	Applicative NonEmpty	pending 0200
+Applicative	Applicative Par1	pending 0221
+Applicative	Applicative Proxy	have
+Applicative	Applicative ReadP	pending 0197
+Applicative	Applicative ReadPrec	pending 0197
+Applicative	Applicative STM	excluded a type of the runtime, or one that mimoid does not have
+Applicative	Applicative Solo	pending 0214
+Applicative	Applicative U1	pending 0221
+Applicative	Applicative ZipList	have
+Applicative	Applicative []	have
+Applicative	Applicative f => Applicative (Alt f)	pending 0197
+Applicative	Applicative f => Applicative (Ap f)	pending 0197
+Applicative	Applicative f => Applicative (M1 i c f)	pending 0221
+Applicative	Applicative f => Applicative (Rec1 f)	pending 0221
+Applicative	Applicative m => Applicative (Kleisli m a)	pending 0214
+Applicative	Arrow a => Applicative (ArrowMonad a)	pending 0214
+Applicative	Arrow a => Applicative (WrappedArrow a b)	pending 0214
+Applicative	Monad m => Applicative (WrappedMonad m)	pending 0214
+Applicative	Monoid a => Applicative ((,) a)	pending 0197
+Applicative	Monoid c => Applicative (K1 i c)	pending 0221
+Applicative	Monoid m => Applicative (Const m)	have
+Arrow	Arrow (->)	have
+Arrow	Monad m => Arrow (Kleisli m)	pending 0214
+ArrowApply	ArrowApply (->)	pending 0214
+ArrowApply	Monad m => ArrowApply (Kleisli m)	pending 0214
+ArrowChoice	ArrowChoice (->)	pending 0214
+ArrowChoice	Monad m => ArrowChoice (Kleisli m)	pending 0214
+ArrowLoop	ArrowLoop (->)	pending 0214
+ArrowLoop	MonadFix m => ArrowLoop (Kleisli m)	pending 0214
+ArrowPlus	MonadPlus m => ArrowPlus (Kleisli m)	pending 0214
+ArrowZero	MonadPlus m => ArrowZero (Kleisli m)	pending 0214
+Bifoldable	Bifoldable ((,,) x)	pending 0214
+Bifoldable	Bifoldable ((,,,) x y)	pending 0214
+Bifoldable	Bifoldable ((,,,,) x y z)	pending 0214
+Bifoldable	Bifoldable ((,,,,,) x y z w)	pending 0214
+Bifoldable	Bifoldable ((,,,,,,) x y z w v)	pending 0214
+Bifoldable	Bifoldable (,)	pending 0214
+Bifoldable	Bifoldable (K1 i)	pending 0221
+Bifoldable	Bifoldable Arg	pending 0197
+Bifoldable	Bifoldable Const	pending 0197
+Bifoldable	Bifoldable Either	pending 0214
+Bifoldable1	Bifoldable1 ((,,) x)	pending 0214
+Bifoldable1	Bifoldable1 ((,,,) x y)	pending 0214
+Bifoldable1	Bifoldable1 ((,,,,) x y z)	pending 0214
+Bifoldable1	Bifoldable1 (,)	pending 0214
+Bifoldable1	Bifoldable1 Arg	pending 0200
+Bifoldable1	Bifoldable1 Const	pending 0200
+Bifoldable1	Bifoldable1 Either	pending 0214
+Bifunctor	Bifunctor ((,,) x1)	have
+Bifunctor	Bifunctor ((,,,) x1 x2)	have
+Bifunctor	Bifunctor ((,,,,) x1 x2 x3)	have
+Bifunctor	Bifunctor ((,,,,,) x1 x2 x3 x4)	have
+Bifunctor	Bifunctor ((,,,,,,) x1 x2 x3 x4 x5)	have
+Bifunctor	Bifunctor (,)	have
+Bifunctor	Bifunctor (K1 i)	pending 0221
+Bifunctor	Bifunctor Arg	pending 0197
+Bifunctor	Bifunctor Const	pending 0197
+Bifunctor	Bifunctor Either	have
+Bitraversable	Bitraversable ((,,) x)	pending 0214
+Bitraversable	Bitraversable ((,,,) x y)	pending 0214
+Bitraversable	Bitraversable ((,,,,) x y z)	pending 0214
+Bitraversable	Bitraversable ((,,,,,) x y z w)	pending 0214
+Bitraversable	Bitraversable ((,,,,,,) x y z w v)	pending 0214
+Bitraversable	Bitraversable (,)	pending 0214
+Bitraversable	Bitraversable (K1 i)	pending 0221
+Bitraversable	Bitraversable Arg	pending 0197
+Bitraversable	Bitraversable Const	pending 0197
+Bitraversable	Bitraversable Either	pending 0214
+Bits	Bits Bool	pending 0214
+Bits	Bits CBlkCnt	excluded mimoid has no such C type
+Bits	Bits CBlkSize	excluded mimoid has no such C type
+Bits	Bits CBool	have
+Bits	Bits CChar	have
+Bits	Bits CClockId	excluded mimoid has no such C type
+Bits	Bits CDev	excluded mimoid has no such C type
+Bits	Bits CFsBlkCnt	excluded mimoid has no such C type
+Bits	Bits CFsFilCnt	excluded mimoid has no such C type
+Bits	Bits CGid	excluded mimoid has no such C type
+Bits	Bits CId	excluded mimoid has no such C type
+Bits	Bits CIno	excluded mimoid has no such C type
+Bits	Bits CInt	have
+Bits	Bits CIntMax	excluded mimoid has no such C type
+Bits	Bits CIntPtr	have
+Bits	Bits CKey	excluded mimoid has no such C type
+Bits	Bits CLLong	have
+Bits	Bits CLong	have
+Bits	Bits CMode	excluded mimoid has no such C type
+Bits	Bits CNfds	excluded mimoid has no such C type
+Bits	Bits CNlink	excluded mimoid has no such C type
+Bits	Bits COff	excluded mimoid has no such C type
+Bits	Bits CPid	excluded mimoid has no such C type
+Bits	Bits CPtrdiff	have
+Bits	Bits CRLim	excluded mimoid has no such C type
+Bits	Bits CSChar	have
+Bits	Bits CShort	have
+Bits	Bits CSigAtomic	excluded mimoid has no such C type
+Bits	Bits CSize	have
+Bits	Bits CSocklen	excluded mimoid has no such C type
+Bits	Bits CSsize	excluded mimoid has no such C type
+Bits	Bits CTcflag	excluded mimoid has no such C type
+Bits	Bits CUChar	have
+Bits	Bits CUInt	have
+Bits	Bits CUIntMax	excluded mimoid has no such C type
+Bits	Bits CUIntPtr	have
+Bits	Bits CULLong	have
+Bits	Bits CULong	have
+Bits	Bits CUShort	have
+Bits	Bits CUid	excluded mimoid has no such C type
+Bits	Bits CWchar	have
+Bits	Bits Fd	excluded mimoid has no such C type
+Bits	Bits Int	have
+Bits	Bits Int16	have
+Bits	Bits Int32	have
+Bits	Bits Int64	have
+Bits	Bits Int8	have
+Bits	Bits IntPtr	excluded no ADR adds it
+Bits	Bits Integer	have
+Bits	Bits Natural	have
+Bits	Bits Word	have
+Bits	Bits Word16	have
+Bits	Bits Word32	have
+Bits	Bits Word64	have
+Bits	Bits Word8	have
+Bits	Bits WordPtr	excluded no ADR adds it
+Bits	Bits a => Bits (And a)	pending 0197
+Bits	Bits a => Bits (Const a b)	pending 0197
+Bits	Bits a => Bits (Down a)	pending 0197
+Bits	Bits a => Bits (Identity a)	pending 0197
+Bits	Bits a => Bits (Iff a)	pending 0197
+Bits	Bits a => Bits (Ior a)	pending 0197
+Bits	Bits a => Bits (Xor a)	pending 0197
+Bounded	(Applicative f, Bounded a) => Bounded (Ap f a)	pending 0197
+Bounded	(Bounded a, Bounded b) => Bounded (a, b)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c) => Bounded (a, b, c)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d) => Bounded (a, b, c, d)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e) => Bounded (a, b, c, d, e)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f) => Bounded (a, b, c, d, e, f)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g) => Bounded (a, b, c, d, e, f, g)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h) => Bounded (a, b, c, d, e, f, g, h)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i) => Bounded (a, b, c, d, e, f, g, h, i)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j) => Bounded (a, b, c, d, e, f, g, h, i, j)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j, Bounded k) => Bounded (a, b, c, d, e, f, g, h, i, j, k)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j, Bounded k, Bounded l) => Bounded (a, b, c, d, e, f, g, h, i, j, k, l)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j, Bounded k, Bounded l, Bounded m) => Bounded (a, b, c, d, e, f, g, h, i, j, k, l, m)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j, Bounded k, Bounded l, Bounded m, Bounded n) => Bounded (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	pending 0197
+Bounded	(Bounded a, Bounded b, Bounded c, Bounded d, Bounded e, Bounded f, Bounded g, Bounded h, Bounded i, Bounded j, Bounded k, Bounded l, Bounded m, Bounded n, Bounded o) => Bounded (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	pending 0197
+Bounded	(a ~ b) => Bounded (a :~: b)	excluded proofs of type equality have no module
+Bounded	(a ~~ b) => Bounded (a :~~: b)	excluded proofs of type equality have no module
+Bounded	Bounded ()	have
+Bounded	Bounded (Proxy t)	have
+Bounded	Bounded (f (g a)) => Bounded (Compose f g a)	pending 0197
+Bounded	Bounded All	pending 0197
+Bounded	Bounded Associativity	pending 0221
+Bounded	Bounded Bool	have
+Bounded	Bounded ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Bounded	Bounded CBlkCnt	excluded mimoid has no such C type
+Bounded	Bounded CBlkSize	excluded mimoid has no such C type
+Bounded	Bounded CBool	have
+Bounded	Bounded CChar	have
+Bounded	Bounded CClockId	excluded mimoid has no such C type
+Bounded	Bounded CDev	excluded mimoid has no such C type
+Bounded	Bounded CFsBlkCnt	excluded mimoid has no such C type
+Bounded	Bounded CFsFilCnt	excluded mimoid has no such C type
+Bounded	Bounded CGid	excluded mimoid has no such C type
+Bounded	Bounded CId	excluded mimoid has no such C type
+Bounded	Bounded CIno	excluded mimoid has no such C type
+Bounded	Bounded CInt	have
+Bounded	Bounded CIntMax	excluded mimoid has no such C type
+Bounded	Bounded CIntPtr	have
+Bounded	Bounded CKey	excluded mimoid has no such C type
+Bounded	Bounded CLLong	have
+Bounded	Bounded CLong	have
+Bounded	Bounded CMode	excluded mimoid has no such C type
+Bounded	Bounded CNfds	excluded mimoid has no such C type
+Bounded	Bounded CNlink	excluded mimoid has no such C type
+Bounded	Bounded COff	excluded mimoid has no such C type
+Bounded	Bounded CPid	excluded mimoid has no such C type
+Bounded	Bounded CPtrdiff	have
+Bounded	Bounded CRLim	excluded mimoid has no such C type
+Bounded	Bounded CSChar	have
+Bounded	Bounded CShort	have
+Bounded	Bounded CSigAtomic	excluded mimoid has no such C type
+Bounded	Bounded CSize	have
+Bounded	Bounded CSocklen	excluded mimoid has no such C type
+Bounded	Bounded CSsize	excluded mimoid has no such C type
+Bounded	Bounded CTcflag	excluded mimoid has no such C type
+Bounded	Bounded CUChar	have
+Bounded	Bounded CUInt	have
+Bounded	Bounded CUIntMax	excluded mimoid has no such C type
+Bounded	Bounded CUIntPtr	have
+Bounded	Bounded CULLong	have
+Bounded	Bounded CULong	have
+Bounded	Bounded CUShort	have
+Bounded	Bounded CUid	excluded mimoid has no such C type
+Bounded	Bounded CWchar	have
+Bounded	Bounded Char	have
+Bounded	Bounded Data.Monoid.Any	pending 0197
+Bounded	Bounded DecidedStrictness	pending 0221
+Bounded	Bounded Fd	excluded mimoid has no such C type
+Bounded	Bounded GeneralCategory	have
+Bounded	Bounded Int	have
+Bounded	Bounded Int16	have
+Bounded	Bounded Int32	have
+Bounded	Bounded Int64	have
+Bounded	Bounded Int8	have
+Bounded	Bounded IntPtr	excluded no ADR adds it
+Bounded	Bounded Levity	excluded a type of the runtime, or one that mimoid does not have
+Bounded	Bounded Ordering	have
+Bounded	Bounded SourceStrictness	pending 0221
+Bounded	Bounded SourceUnpackedness	pending 0221
+Bounded	Bounded VecCount	excluded a type of the runtime, or one that mimoid does not have
+Bounded	Bounded VecElem	excluded a type of the runtime, or one that mimoid does not have
+Bounded	Bounded Word	have
+Bounded	Bounded Word16	have
+Bounded	Bounded Word32	have
+Bounded	Bounded Word64	have
+Bounded	Bounded Word8	have
+Bounded	Bounded WordPtr	excluded no ADR adds it
+Bounded	Bounded a => Bounded (And a)	pending 0197
+Bounded	Bounded a => Bounded (Const a b)	pending 0197
+Bounded	Bounded a => Bounded (Data.Monoid.Product a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Monoid.Sum a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Semigroup.First a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Semigroup.Last a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Semigroup.Max a)	pending 0197
+Bounded	Bounded a => Bounded (Data.Semigroup.Min a)	pending 0197
+Bounded	Bounded a => Bounded (Down a)	have
+Bounded	Bounded a => Bounded (Dual a)	pending 0197
+Bounded	Bounded a => Bounded (Identity a)	pending 0197
+Bounded	Bounded a => Bounded (Iff a)	pending 0197
+Bounded	Bounded a => Bounded (Ior a)	pending 0197
+Bounded	Bounded a => Bounded (Solo a)	pending 0214
+Bounded	Bounded a => Bounded (Xor a)	pending 0197
+Bounded	Bounded m => Bounded (WrappedMonoid m)	pending 0197
+Bounded	Coercible a b => Bounded (Coercion a b)	excluded proofs of type equality have no module
+BufferedIO	BufferedIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
+Category	Category (->)	pending 0214
+Category	Category (:~:)	excluded proofs of type equality have no module
+Category	Category (:~~:)	excluded proofs of type equality have no module
+Category	Category Coercion	excluded proofs of type equality have no module
+Category	Category Op	pending 0197
+Category	Monad m => Category (Kleisli m)	pending 0214
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Product.Product f g)	pending 0197
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (Data.Functor.Sum.Sum f g)	pending 0197
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :*: g)	pending 0221
+Contravariant	(Contravariant f, Contravariant g) => Contravariant (f :+: g)	pending 0221
+Contravariant	(Functor f, Contravariant g) => Contravariant (Compose f g)	pending 0197
+Contravariant	(Functor f, Contravariant g) => Contravariant (f :.: g)	pending 0221
+Contravariant	Contravariant (Const a)	pending 0197
+Contravariant	Contravariant (K1 i c)	pending 0221
+Contravariant	Contravariant (Op a)	pending 0197
+Contravariant	Contravariant Comparison	pending 0197
+Contravariant	Contravariant Equivalence	pending 0197
+Contravariant	Contravariant Predicate	pending 0197
+Contravariant	Contravariant Proxy	pending 0197
+Contravariant	Contravariant U1	pending 0221
+Contravariant	Contravariant V1	pending 0221
+Contravariant	Contravariant f => Contravariant (Alt f)	pending 0197
+Contravariant	Contravariant f => Contravariant (M1 i c f)	pending 0221
+Contravariant	Contravariant f => Contravariant (Rec1 f)	pending 0221
+Enum	(Enum a, Bounded a, Eq a) => Enum (Down a)	pending 0197
+Enum	(a ~ b) => Enum (a :~: b)	excluded proofs of type equality have no module
+Enum	(a ~~ b) => Enum (a :~~: b)	excluded proofs of type equality have no module
+Enum	Coercible a b => Enum (Coercion a b)	excluded proofs of type equality have no module
+Enum	Enum ()	have
+Enum	Enum (Fixed a)	pending 0202
+Enum	Enum (Proxy s)	have
+Enum	Enum (f (g a)) => Enum (Compose f g a)	pending 0197
+Enum	Enum (f a) => Enum (Alt f a)	pending 0197
+Enum	Enum (f a) => Enum (Ap f a)	pending 0197
+Enum	Enum Associativity	pending 0221
+Enum	Enum Bool	have
+Enum	Enum ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum CBlkCnt	excluded mimoid has no such C type
+Enum	Enum CBlkSize	excluded mimoid has no such C type
+Enum	Enum CBool	have
+Enum	Enum CCc	excluded mimoid has no such C type
+Enum	Enum CChar	have
+Enum	Enum CClock	excluded mimoid has no such C type
+Enum	Enum CClockId	excluded mimoid has no such C type
+Enum	Enum CDev	excluded mimoid has no such C type
+Enum	Enum CDouble	excluded no ADR adds it
+Enum	Enum CFloat	excluded no ADR adds it
+Enum	Enum CFsBlkCnt	excluded mimoid has no such C type
+Enum	Enum CFsFilCnt	excluded mimoid has no such C type
+Enum	Enum CGid	excluded mimoid has no such C type
+Enum	Enum CId	excluded mimoid has no such C type
+Enum	Enum CIno	excluded mimoid has no such C type
+Enum	Enum CInt	have
+Enum	Enum CIntMax	excluded mimoid has no such C type
+Enum	Enum CIntPtr	have
+Enum	Enum CKey	excluded mimoid has no such C type
+Enum	Enum CLLong	have
+Enum	Enum CLong	have
+Enum	Enum CMode	excluded mimoid has no such C type
+Enum	Enum CNfds	excluded mimoid has no such C type
+Enum	Enum CNlink	excluded mimoid has no such C type
+Enum	Enum COff	excluded mimoid has no such C type
+Enum	Enum CPid	excluded mimoid has no such C type
+Enum	Enum CPtrdiff	have
+Enum	Enum CRLim	excluded mimoid has no such C type
+Enum	Enum CSChar	have
+Enum	Enum CSUSeconds	excluded mimoid has no such C type
+Enum	Enum CShort	have
+Enum	Enum CSigAtomic	excluded mimoid has no such C type
+Enum	Enum CSize	have
+Enum	Enum CSocklen	excluded mimoid has no such C type
+Enum	Enum CSpeed	excluded mimoid has no such C type
+Enum	Enum CSsize	excluded mimoid has no such C type
+Enum	Enum CTcflag	excluded mimoid has no such C type
+Enum	Enum CTime	excluded mimoid has no such C type
+Enum	Enum CUChar	have
+Enum	Enum CUInt	have
+Enum	Enum CUIntMax	excluded mimoid has no such C type
+Enum	Enum CUIntPtr	have
+Enum	Enum CULLong	have
+Enum	Enum CULong	have
+Enum	Enum CUSeconds	excluded mimoid has no such C type
+Enum	Enum CUShort	have
+Enum	Enum CUid	excluded mimoid has no such C type
+Enum	Enum CWchar	have
+Enum	Enum Char	have
+Enum	Enum DecidedStrictness	pending 0221
+Enum	Enum DoCostCentres	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum DoHeapProfile	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum DoTrace	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum Double	have
+Enum	Enum Fd	excluded mimoid has no such C type
+Enum	Enum Float	have
+Enum	Enum GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum GeneralCategory	have
+Enum	Enum GiveGCStats	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum IOMode	pending 0214
+Enum	Enum Int	have
+Enum	Enum Int16	have
+Enum	Enum Int32	have
+Enum	Enum Int64	have
+Enum	Enum Int8	have
+Enum	Enum IntPtr	excluded no ADR adds it
+Enum	Enum Integer	have
+Enum	Enum IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum Levity	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum Natural	have
+Enum	Enum Ordering	have
+Enum	Enum SeekMode	pending 0196
+Enum	Enum SourceStrictness	pending 0221
+Enum	Enum SourceUnpackedness	pending 0221
+Enum	Enum VecCount	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum VecElem	excluded a type of the runtime, or one that mimoid does not have
+Enum	Enum Word	have
+Enum	Enum Word16	have
+Enum	Enum Word32	have
+Enum	Enum Word64	have
+Enum	Enum Word8	have
+Enum	Enum WordPtr	excluded no ADR adds it
+Enum	Enum a => Enum (And a)	pending 0197
+Enum	Enum a => Enum (Const a b)	pending 0197
+Enum	Enum a => Enum (Data.Semigroup.First a)	pending 0197
+Enum	Enum a => Enum (Data.Semigroup.Last a)	pending 0197
+Enum	Enum a => Enum (Data.Semigroup.Max a)	pending 0197
+Enum	Enum a => Enum (Data.Semigroup.Min a)	pending 0197
+Enum	Enum a => Enum (Identity a)	pending 0197
+Enum	Enum a => Enum (Iff a)	pending 0197
+Enum	Enum a => Enum (Ior a)	pending 0197
+Enum	Enum a => Enum (Solo a)	pending 0214
+Enum	Enum a => Enum (WrappedMonoid a)	pending 0197
+Enum	Enum a => Enum (Xor a)	pending 0197
+Enum	Integral a => Enum (Ratio a)	pending 0188
+Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Product.Product f g a)	pending 0197
+Eq	(Eq (f a), Eq (g a)) => Eq (Data.Functor.Sum.Sum f g a)	pending 0197
+Eq	(Eq (f p), Eq (g p)) => Eq ((:*:) f g p)	pending 0221
+Eq	(Eq (f p), Eq (g p)) => Eq ((:+:) f g p)	pending 0221
+Eq	(Eq a, Eq b) => Eq (Either a b)	have
+Eq	(Eq a, Eq b) => Eq (a, b)	have
+Eq	(Eq a, Eq b, Eq c) => Eq (a, b, c)	have
+Eq	(Eq a, Eq b, Eq c, Eq d) => Eq (a, b, c, d)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e) => Eq (a, b, c, d, e)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f) => Eq (a, b, c, d, e, f)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g) => Eq (a, b, c, d, e, f, g)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h) => Eq (a, b, c, d, e, f, g, h)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i) => Eq (a, b, c, d, e, f, g, h, i)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j) => Eq (a, b, c, d, e, f, g, h, i, j)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k) => Eq (a, b, c, d, e, f, g, h, i, j, k)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l) => Eq (a, b, c, d, e, f, g, h, i, j, k, l)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
+Eq	(Eq a, Eq b, Eq c, Eq d, Eq e, Eq f, Eq g, Eq h, Eq i, Eq j, Eq k, Eq l, Eq m, Eq n, Eq o) => Eq (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
+Eq	(Generic1 f, Eq (Rep1 f a)) => Eq (Generically1 f a)	pending 0221
+Eq	(Ix i, Eq e) => Eq (Array i e)	pending 0205
+Eq	Eq ()	have
+Eq	Eq (Chan a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (Coercion a b)	excluded proofs of type equality have no module
+Eq	Eq (ConstPtr a)	have
+Eq	Eq (Fixed a)	pending 0202
+Eq	Eq (ForeignPtr a)	excluded no ADR adds it
+Eq	Eq (FunPtr a)	have
+Eq	Eq (IOArray i e)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (IOPort a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (IORef a)	excluded needs a comparison of the location
+Eq	Eq (MVar a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (MutableByteArray s)	excluded needs a comparison of the location
+Eq	Eq (OrderingI a b)	excluded proofs of type equality have no module
+Eq	Eq (Proxy s)	have
+Eq	Eq (Ptr a)	have
+Eq	Eq (SChar c)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (SNat n)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (SSymbol s)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (STArray s i e)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (STRef s a)	excluded needs a comparison of the location
+Eq	Eq (StableName a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (StablePtr a)	have
+Eq	Eq (TVar a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq (U1 p)	pending 0221
+Eq	Eq (URec (Ptr ()) p)	pending 0221
+Eq	Eq (URec Char p)	pending 0221
+Eq	Eq (URec Double p)	pending 0221
+Eq	Eq (URec Float p)	pending 0221
+Eq	Eq (URec Int p)	pending 0221
+Eq	Eq (URec Word p)	pending 0221
+Eq	Eq (V1 p)	pending 0221
+Eq	Eq (a :~: b)	excluded proofs of type equality have no module
+Eq	Eq (a :~~: b)	excluded proofs of type equality have no module
+Eq	Eq (f (g a)) => Eq (Compose f g a)	pending 0197
+Eq	Eq (f (g p)) => Eq ((:.:) f g p)	pending 0221
+Eq	Eq (f a) => Eq (Alt f a)	pending 0197
+Eq	Eq (f a) => Eq (Ap f a)	pending 0197
+Eq	Eq (f p) => Eq (M1 i c f p)	pending 0221
+Eq	Eq (f p) => Eq (Rec1 f p)	pending 0221
+Eq	Eq All	have
+Eq	Eq ArithException	pending 0214
+Eq	Eq ArrayException	pending 0190
+Eq	Eq Associativity	pending 0221
+Eq	Eq AsyncException	pending 0214
+Eq	Eq BigNat	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq BlockReason	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Bool	have
+Eq	Eq BufferMode	pending 0214
+Eq	Eq BufferState	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ByteArray	have
+Eq	Eq ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq CBlkCnt	excluded mimoid has no such C type
+Eq	Eq CBlkSize	excluded mimoid has no such C type
+Eq	Eq CBool	have
+Eq	Eq CCc	excluded mimoid has no such C type
+Eq	Eq CChar	have
+Eq	Eq CClock	excluded mimoid has no such C type
+Eq	Eq CClockId	excluded mimoid has no such C type
+Eq	Eq CDev	excluded mimoid has no such C type
+Eq	Eq CDouble	have
+Eq	Eq CFloat	have
+Eq	Eq CFsBlkCnt	excluded mimoid has no such C type
+Eq	Eq CFsFilCnt	excluded mimoid has no such C type
+Eq	Eq CGid	excluded mimoid has no such C type
+Eq	Eq CId	excluded mimoid has no such C type
+Eq	Eq CIno	excluded mimoid has no such C type
+Eq	Eq CInt	have
+Eq	Eq CIntMax	excluded mimoid has no such C type
+Eq	Eq CIntPtr	have
+Eq	Eq CKey	excluded mimoid has no such C type
+Eq	Eq CLLong	have
+Eq	Eq CLong	have
+Eq	Eq CMode	excluded mimoid has no such C type
+Eq	Eq CNfds	excluded mimoid has no such C type
+Eq	Eq CNlink	excluded mimoid has no such C type
+Eq	Eq COff	excluded mimoid has no such C type
+Eq	Eq CPid	excluded mimoid has no such C type
+Eq	Eq CPtrdiff	have
+Eq	Eq CRLim	excluded mimoid has no such C type
+Eq	Eq CSChar	have
+Eq	Eq CSUSeconds	excluded mimoid has no such C type
+Eq	Eq CShort	have
+Eq	Eq CSigAtomic	excluded mimoid has no such C type
+Eq	Eq CSize	have
+Eq	Eq CSocklen	excluded mimoid has no such C type
+Eq	Eq CSpeed	excluded mimoid has no such C type
+Eq	Eq CSsize	excluded mimoid has no such C type
+Eq	Eq CTcflag	excluded mimoid has no such C type
+Eq	Eq CTime	excluded mimoid has no such C type
+Eq	Eq CUChar	have
+Eq	Eq CUInt	have
+Eq	Eq CUIntMax	excluded mimoid has no such C type
+Eq	Eq CUIntPtr	have
+Eq	Eq CULLong	have
+Eq	Eq CULong	have
+Eq	Eq CUSeconds	excluded mimoid has no such C type
+Eq	Eq CUShort	have
+Eq	Eq CUid	excluded mimoid has no such C type
+Eq	Eq CWchar	have
+Eq	Eq Char	have
+Eq	Eq CodingProgress	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Constr	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ConstrRep	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Data.Data.Fixity	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Data.Monoid.Any	have
+Eq	Eq DataRep	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq DecidedStrictness	pending 0221
+Eq	Eq Double	have
+Eq	Eq Errno	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ErrorCall	have
+Eq	Eq ExitCode	pending 0214
+Eq	Eq Fd	excluded mimoid has no such C type
+Eq	Eq Fingerprint	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Float	have
+Eq	Eq GHC.Exception.SrcLoc	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq GHC.Generics.Fixity	pending 0221
+Eq	Eq GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq GeneralCategory	have
+Eq	Eq Handle	have
+Eq	Eq HandlePosn	pending 0196
+Eq	Eq IODeviceType	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq IOErrorType	have
+Eq	Eq IOException	have
+Eq	Eq IOMode	pending 0214
+Eq	Eq InfoProv	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Int	have
+Eq	Eq Int16	have
+Eq	Eq Int32	have
+Eq	Eq Int64	have
+Eq	Eq Int8	have
+Eq	Eq IntPtr	have
+Eq	Eq Integer	have
+Eq	Eq IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Lexeme	pending 0197
+Eq	Eq MaskingState	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Module	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Natural	have
+Eq	Eq Newline	pending 0196
+Eq	Eq NewlineMode	pending 0196
+Eq	Eq Number	pending 0197
+Eq	Eq Ordering	have
+Eq	Eq SeekMode	pending 0196
+Eq	Eq SomeChar	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq SomeNat	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq SourceStrictness	pending 0221
+Eq	Eq SourceUnpackedness	pending 0221
+Eq	Eq SpecConstrAnnotation	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq StackEntry	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Timeout	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq TrName	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq TyCon	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Unique	excluded a type of the runtime, or one that mimoid does not have
+Eq	Eq Version	pending 0215
+Eq	Eq Void	have
+Eq	Eq Word	have
+Eq	Eq Word16	have
+Eq	Eq Word32	have
+Eq	Eq Word64	have
+Eq	Eq Word8	have
+Eq	Eq WordPtr	have
+Eq	Eq a => Eq (And a)	pending 0197
+Eq	Eq a => Eq (Arg a b)	pending 0197
+Eq	Eq a => Eq (Complex a)	excluded no module Data.Complex
+Eq	Eq a => Eq (Const a b)	pending 0197
+Eq	Eq a => Eq (Data.Monoid.First a)	have
+Eq	Eq a => Eq (Data.Monoid.Last a)	have
+Eq	Eq a => Eq (Data.Monoid.Product a)	have
+Eq	Eq a => Eq (Data.Monoid.Sum a)	have
+Eq	Eq a => Eq (Data.Semigroup.First a)	have
+Eq	Eq a => Eq (Data.Semigroup.Last a)	have
+Eq	Eq a => Eq (Data.Semigroup.Max a)	pending 0197
+Eq	Eq a => Eq (Data.Semigroup.Min a)	pending 0197
+Eq	Eq a => Eq (Down a)	have
+Eq	Eq a => Eq (Dual a)	have
+Eq	Eq a => Eq (Identity a)	have
+Eq	Eq a => Eq (Iff a)	pending 0197
+Eq	Eq a => Eq (Ior a)	pending 0197
+Eq	Eq a => Eq (Maybe a)	have
+Eq	Eq a => Eq (NonEmpty a)	pending 0200
+Eq	Eq a => Eq (Ratio a)	pending 0188
+Eq	Eq a => Eq (Solo a)	pending 0214
+Eq	Eq a => Eq (Xor a)	pending 0197
+Eq	Eq a => Eq (ZipList a)	have
+Eq	Eq a => Eq [a]	have
+Eq	Eq c => Eq (K1 i c p)	pending 0221
+Eq	Eq m => Eq (WrappedMonoid m)	pending 0197
+Eq	Eq p => Eq (Par1 p)	pending 0221
+Eq1	(Eq a, Eq b) => Eq1 ((,,) a b)	pending 0214
+Eq1	(Eq a, Eq b, Eq c) => Eq1 ((,,,) a b c)	pending 0214
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Compose f g)	pending 0197
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Product.Product f g)	pending 0197
+Eq1	(Eq1 f, Eq1 g) => Eq1 (Data.Functor.Sum.Sum f g)	pending 0197
+Eq1	(Generic1 f, Eq1 (Rep1 f)) => Eq1 (Generically1 f)	pending 0221
+Eq1	Eq a => Eq1 ((,) a)	pending 0214
+Eq1	Eq a => Eq1 (Const a)	pending 0197
+Eq1	Eq a => Eq1 (Either a)	pending 0214
+Eq1	Eq1 Complex	excluded no module Data.Complex
+Eq1	Eq1 Down	pending 0197
+Eq1	Eq1 Identity	pending 0197
+Eq1	Eq1 Maybe	pending 0214
+Eq1	Eq1 NonEmpty	pending 0200
+Eq1	Eq1 Proxy	pending 0214
+Eq1	Eq1 Solo	pending 0214
+Eq1	Eq1 []	pending 0214
+Eq2	(Eq a, Eq b) => Eq2 ((,,,) a b)	pending 0214
+Eq2	Eq a => Eq2 ((,,) a)	pending 0214
+Eq2	Eq2 (,)	pending 0214
+Eq2	Eq2 Const	pending 0197
+Eq2	Eq2 Either	pending 0214
+Exception	Exception AllocationLimitExceeded	pending 0190
+Exception	Exception ArithException	pending 0190
+Exception	Exception ArrayException	pending 0190
+Exception	Exception AssertionFailed	pending 0190
+Exception	Exception AsyncException	pending 0190
+Exception	Exception BlockedIndefinitelyOnMVar	pending 0190
+Exception	Exception BlockedIndefinitelyOnSTM	pending 0190
+Exception	Exception CompactionFailed	pending 0190
+Exception	Exception Control.Exception.TypeError	pending 0190
+Exception	Exception Deadlock	pending 0190
+Exception	Exception Dynamic	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception ErrorCall	have
+Exception	Exception ExitCode	pending 0190
+Exception	Exception FileLockingNotSupported	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception FixIOException	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception GHC.Internal.IOPort.IOPortException	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception IOException	have
+Exception	Exception NestedAtomically	pending 0190
+Exception	Exception NoMatchingContinuationPrompt	pending 0190
+Exception	Exception NoMethodError	pending 0190
+Exception	Exception NonTermination	pending 0190
+Exception	Exception PatternMatchFail	pending 0190
+Exception	Exception RecConError	pending 0190
+Exception	Exception RecSelError	pending 0190
+Exception	Exception RecUpdError	pending 0190
+Exception	Exception SomeAsyncException	have
+Exception	Exception SomeException	have
+Exception	Exception Timeout	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception Void	pending 0197
+Exception	Exception a => Exception (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
+Exception	Exception e => Exception (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
+ExceptionAnnotation	ExceptionAnnotation Backtraces	excluded a type of the runtime, or one that mimoid does not have
+FiniteBits	FiniteBits Bool	pending 0214
+FiniteBits	FiniteBits CBlkCnt	excluded mimoid has no such C type
+FiniteBits	FiniteBits CBlkSize	excluded mimoid has no such C type
+FiniteBits	FiniteBits CBool	have
+FiniteBits	FiniteBits CChar	have
+FiniteBits	FiniteBits CClockId	excluded mimoid has no such C type
+FiniteBits	FiniteBits CDev	excluded mimoid has no such C type
+FiniteBits	FiniteBits CFsBlkCnt	excluded mimoid has no such C type
+FiniteBits	FiniteBits CFsFilCnt	excluded mimoid has no such C type
+FiniteBits	FiniteBits CGid	excluded mimoid has no such C type
+FiniteBits	FiniteBits CId	excluded mimoid has no such C type
+FiniteBits	FiniteBits CIno	excluded mimoid has no such C type
+FiniteBits	FiniteBits CInt	have
+FiniteBits	FiniteBits CIntMax	excluded mimoid has no such C type
+FiniteBits	FiniteBits CIntPtr	have
+FiniteBits	FiniteBits CKey	excluded mimoid has no such C type
+FiniteBits	FiniteBits CLLong	have
+FiniteBits	FiniteBits CLong	have
+FiniteBits	FiniteBits CMode	excluded mimoid has no such C type
+FiniteBits	FiniteBits CNfds	excluded mimoid has no such C type
+FiniteBits	FiniteBits CNlink	excluded mimoid has no such C type
+FiniteBits	FiniteBits COff	excluded mimoid has no such C type
+FiniteBits	FiniteBits CPid	excluded mimoid has no such C type
+FiniteBits	FiniteBits CPtrdiff	have
+FiniteBits	FiniteBits CRLim	excluded mimoid has no such C type
+FiniteBits	FiniteBits CSChar	have
+FiniteBits	FiniteBits CShort	have
+FiniteBits	FiniteBits CSigAtomic	excluded mimoid has no such C type
+FiniteBits	FiniteBits CSize	have
+FiniteBits	FiniteBits CSocklen	excluded mimoid has no such C type
+FiniteBits	FiniteBits CSsize	excluded mimoid has no such C type
+FiniteBits	FiniteBits CTcflag	excluded mimoid has no such C type
+FiniteBits	FiniteBits CUChar	have
+FiniteBits	FiniteBits CUInt	have
+FiniteBits	FiniteBits CUIntMax	excluded mimoid has no such C type
+FiniteBits	FiniteBits CUIntPtr	have
+FiniteBits	FiniteBits CULLong	have
+FiniteBits	FiniteBits CULong	have
+FiniteBits	FiniteBits CUShort	have
+FiniteBits	FiniteBits CUid	excluded mimoid has no such C type
+FiniteBits	FiniteBits CWchar	have
+FiniteBits	FiniteBits Fd	excluded mimoid has no such C type
+FiniteBits	FiniteBits Int	have
+FiniteBits	FiniteBits Int16	have
+FiniteBits	FiniteBits Int32	have
+FiniteBits	FiniteBits Int64	have
+FiniteBits	FiniteBits Int8	have
+FiniteBits	FiniteBits IntPtr	excluded no ADR adds it
+FiniteBits	FiniteBits Word	have
+FiniteBits	FiniteBits Word16	have
+FiniteBits	FiniteBits Word32	have
+FiniteBits	FiniteBits Word64	have
+FiniteBits	FiniteBits Word8	have
+FiniteBits	FiniteBits WordPtr	excluded no ADR adds it
+FiniteBits	FiniteBits a => FiniteBits (And a)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Const a b)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Down a)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Identity a)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Iff a)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Ior a)	pending 0197
+FiniteBits	FiniteBits a => FiniteBits (Xor a)	pending 0197
+Floating	Floating (f (g a)) => Floating (Compose f g a)	pending 0197
+Floating	Floating CDouble	have
+Floating	Floating CFloat	have
+Floating	Floating Double	have
+Floating	Floating Float	have
+Floating	Floating a => Floating (Const a b)	pending 0197
+Floating	Floating a => Floating (Down a)	pending 0197
+Floating	Floating a => Floating (Identity a)	pending 0197
+Floating	Floating a => Floating (Op a b)	pending 0197
+Floating	RealFloat a => Floating (Complex a)	excluded no module Data.Complex
+Foldable	(Foldable f, Foldable g) => Foldable (Compose f g)	pending 0197
+Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Product.Product f g)	pending 0197
+Foldable	(Foldable f, Foldable g) => Foldable (Data.Functor.Sum.Sum f g)	pending 0197
+Foldable	(Foldable f, Foldable g) => Foldable (f :*: g)	pending 0221
+Foldable	(Foldable f, Foldable g) => Foldable (f :+: g)	pending 0221
+Foldable	(Foldable f, Foldable g) => Foldable (f :.: g)	pending 0221
+Foldable	Foldable ((,) a)	pending 0197
+Foldable	Foldable (Arg a)	pending 0197
+Foldable	Foldable (Array i)	pending 0205
+Foldable	Foldable (Const m)	pending 0197
+Foldable	Foldable (Either a)	have
+Foldable	Foldable (K1 i c)	pending 0221
+Foldable	Foldable Complex	excluded no module Data.Complex
+Foldable	Foldable Data.Monoid.First	pending 0197
+Foldable	Foldable Data.Monoid.Last	pending 0197
+Foldable	Foldable Data.Monoid.Product	pending 0197
+Foldable	Foldable Data.Monoid.Sum	pending 0197
+Foldable	Foldable Data.Semigroup.First	pending 0197
+Foldable	Foldable Data.Semigroup.Last	pending 0197
+Foldable	Foldable Data.Semigroup.Max	pending 0197
+Foldable	Foldable Data.Semigroup.Min	pending 0197
+Foldable	Foldable Down	pending 0197
+Foldable	Foldable Dual	pending 0197
+Foldable	Foldable Identity	pending 0197
+Foldable	Foldable Maybe	have
+Foldable	Foldable NonEmpty	pending 0200
+Foldable	Foldable Par1	pending 0221
+Foldable	Foldable Proxy	have
+Foldable	Foldable Solo	pending 0214
+Foldable	Foldable U1	pending 0221
+Foldable	Foldable UAddr	pending 0221
+Foldable	Foldable UChar	pending 0221
+Foldable	Foldable UDouble	pending 0221
+Foldable	Foldable UFloat	pending 0221
+Foldable	Foldable UInt	pending 0221
+Foldable	Foldable UWord	pending 0221
+Foldable	Foldable V1	pending 0221
+Foldable	Foldable ZipList	have
+Foldable	Foldable []	have
+Foldable	Foldable f => Foldable (Alt f)	pending 0197
+Foldable	Foldable f => Foldable (Ap f)	pending 0197
+Foldable	Foldable f => Foldable (M1 i c f)	pending 0221
+Foldable	Foldable f => Foldable (Rec1 f)	pending 0221
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Compose f g)	pending 0200
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Product.Product f g)	pending 0200
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (Data.Functor.Sum.Sum f g)	pending 0200
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :*: g)	pending 0221
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :+: g)	pending 0221
+Foldable1	(Foldable1 f, Foldable1 g) => Foldable1 (f :.: g)	pending 0221
+Foldable1	Foldable1 ((,) a)	pending 0197
+Foldable1	Foldable1 Complex	excluded no module Data.Complex
+Foldable1	Foldable1 Data.Monoid.Product	pending 0200
+Foldable1	Foldable1 Data.Monoid.Sum	pending 0200
+Foldable1	Foldable1 Data.Semigroup.First	pending 0200
+Foldable1	Foldable1 Data.Semigroup.Last	pending 0200
+Foldable1	Foldable1 Data.Semigroup.Max	pending 0200
+Foldable1	Foldable1 Data.Semigroup.Min	pending 0200
+Foldable1	Foldable1 Down	pending 0200
+Foldable1	Foldable1 Dual	pending 0200
+Foldable1	Foldable1 Identity	pending 0200
+Foldable1	Foldable1 NonEmpty	pending 0200
+Foldable1	Foldable1 Par1	pending 0221
+Foldable1	Foldable1 Solo	pending 0214
+Foldable1	Foldable1 V1	pending 0221
+Foldable1	Foldable1 f => Foldable1 (Alt f)	pending 0200
+Foldable1	Foldable1 f => Foldable1 (Ap f)	pending 0200
+Foldable1	Foldable1 f => Foldable1 (M1 i c f)	pending 0221
+Foldable1	Foldable1 f => Foldable1 (Rec1 f)	pending 0221
+Fractional	Fractional (f (g a)) => Fractional (Compose f g a)	pending 0197
+Fractional	Fractional CDouble	have
+Fractional	Fractional CFloat	have
+Fractional	Fractional Double	have
+Fractional	Fractional Float	have
+Fractional	Fractional a => Fractional (Const a b)	pending 0197
+Fractional	Fractional a => Fractional (Down a)	pending 0197
+Fractional	Fractional a => Fractional (Identity a)	pending 0197
+Fractional	Fractional a => Fractional (Op a b)	pending 0197
+Fractional	HasResolution a => Fractional (Fixed a)	pending 0202
+Fractional	Integral a => Fractional (Ratio a)	pending 0188
+Fractional	RealFloat a => Fractional (Complex a)	excluded no module Data.Complex
+Functor	(Functor f, Functor g) => Functor (Compose f g)	pending 0197
+Functor	(Functor f, Functor g) => Functor (Data.Functor.Product.Product f g)	pending 0197
+Functor	(Functor f, Functor g) => Functor (Data.Functor.Sum.Sum f g)	pending 0197
+Functor	(Functor f, Functor g) => Functor (f :*: g)	pending 0221
+Functor	(Functor f, Functor g) => Functor (f :+: g)	pending 0221
+Functor	(Functor f, Functor g) => Functor (f :.: g)	pending 0221
+Functor	(Generic1 f, Functor (Rep1 f)) => Functor (Generically1 f)	pending 0221
+Functor	Arrow a => Functor (ArrowMonad a)	pending 0214
+Functor	Arrow a => Functor (WrappedArrow a b)	pending 0214
+Functor	Functor ((,) a)	have
+Functor	Functor ((,,) a b)	pending 0197
+Functor	Functor ((,,,) a b c)	pending 0197
+Functor	Functor ((,,,,) a b c d)	pending 0197
+Functor	Functor ((,,,,,) a b c d e)	pending 0197
+Functor	Functor ((,,,,,,) a b c d e f)	pending 0197
+Functor	Functor ((->) r)	pending 0197
+Functor	Functor (Arg a)	pending 0197
+Functor	Functor (Array i)	pending 0205
+Functor	Functor (Const m)	have
+Functor	Functor (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor (Control.Monad.ST.ST s)	have
+Functor	Functor (Either a)	have
+Functor	Functor (K1 i c)	pending 0221
+Functor	Functor (URec (Ptr ()))	pending 0221
+Functor	Functor (URec Char)	pending 0221
+Functor	Functor (URec Double)	pending 0221
+Functor	Functor (URec Float)	pending 0221
+Functor	Functor (URec Int)	pending 0221
+Functor	Functor (URec Word)	pending 0221
+Functor	Functor ArgDescr	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor ArgOrder	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor Complex	excluded no module Data.Complex
+Functor	Functor Data.Monoid.First	pending 0197
+Functor	Functor Data.Monoid.Last	pending 0197
+Functor	Functor Data.Monoid.Product	pending 0197
+Functor	Functor Data.Monoid.Sum	pending 0197
+Functor	Functor Data.Semigroup.First	pending 0197
+Functor	Functor Data.Semigroup.Last	pending 0197
+Functor	Functor Data.Semigroup.Max	pending 0197
+Functor	Functor Data.Semigroup.Min	pending 0197
+Functor	Functor Down	pending 0197
+Functor	Functor Dual	pending 0197
+Functor	Functor GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Functor	Functor Handler	pending 0214
+Functor	Functor IO	have
+Functor	Functor Identity	have
+Functor	Functor Maybe	have
+Functor	Functor NoIO	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor NonEmpty	pending 0200
+Functor	Functor OptDescr	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor Par1	pending 0221
+Functor	Functor Proxy	have
+Functor	Functor ReadP	pending 0197
+Functor	Functor ReadPrec	pending 0197
+Functor	Functor STM	excluded a type of the runtime, or one that mimoid does not have
+Functor	Functor Solo	pending 0214
+Functor	Functor U1	pending 0221
+Functor	Functor V1	pending 0221
+Functor	Functor ZipList	have
+Functor	Functor []	have
+Functor	Functor f => Functor (Alt f)	pending 0197
+Functor	Functor f => Functor (Ap f)	pending 0197
+Functor	Functor f => Functor (M1 i c f)	pending 0221
+Functor	Functor f => Functor (Rec1 f)	pending 0221
+Functor	Functor m => Functor (Kleisli m a)	pending 0214
+Functor	Monad m => Functor (WrappedMonad m)	pending 0214
+GHCiSandboxIO	GHCiSandboxIO IO	pending 0197
+GHCiSandboxIO	GHCiSandboxIO NoIO	excluded a type of the runtime, or one that mimoid does not have
+HPrintfType	(PrintfArg a, HPrintfType r) => HPrintfType (a -> r)	pending 0203
+HPrintfType	(a ~ ()) => HPrintfType (IO a)	pending 0203
+HasResolution	HasResolution E0	pending 0202
+HasResolution	HasResolution E1	pending 0202
+HasResolution	HasResolution E12	pending 0202
+HasResolution	HasResolution E2	pending 0202
+HasResolution	HasResolution E3	pending 0202
+HasResolution	HasResolution E6	pending 0202
+HasResolution	HasResolution E9	pending 0202
+HasResolution	KnownNat n => HasResolution n	pending 0202
+IODevice	IODevice GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
+Integral	Integral (f (g a)) => Integral (Compose f g a)	pending 0197
+Integral	Integral CBlkCnt	excluded mimoid has no such C type
+Integral	Integral CBlkSize	excluded mimoid has no such C type
+Integral	Integral CBool	have
+Integral	Integral CChar	have
+Integral	Integral CClockId	excluded mimoid has no such C type
+Integral	Integral CDev	excluded mimoid has no such C type
+Integral	Integral CFsBlkCnt	excluded mimoid has no such C type
+Integral	Integral CFsFilCnt	excluded mimoid has no such C type
+Integral	Integral CGid	excluded mimoid has no such C type
+Integral	Integral CId	excluded mimoid has no such C type
+Integral	Integral CIno	excluded mimoid has no such C type
+Integral	Integral CInt	have
+Integral	Integral CIntMax	excluded mimoid has no such C type
+Integral	Integral CIntPtr	have
+Integral	Integral CKey	excluded mimoid has no such C type
+Integral	Integral CLLong	have
+Integral	Integral CLong	have
+Integral	Integral CMode	excluded mimoid has no such C type
+Integral	Integral CNfds	excluded mimoid has no such C type
+Integral	Integral CNlink	excluded mimoid has no such C type
+Integral	Integral COff	excluded mimoid has no such C type
+Integral	Integral CPid	excluded mimoid has no such C type
+Integral	Integral CPtrdiff	have
+Integral	Integral CRLim	excluded mimoid has no such C type
+Integral	Integral CSChar	have
+Integral	Integral CShort	have
+Integral	Integral CSigAtomic	excluded mimoid has no such C type
+Integral	Integral CSize	have
+Integral	Integral CSocklen	excluded mimoid has no such C type
+Integral	Integral CSsize	excluded mimoid has no such C type
+Integral	Integral CTcflag	excluded mimoid has no such C type
+Integral	Integral CUChar	have
+Integral	Integral CUInt	have
+Integral	Integral CUIntMax	excluded mimoid has no such C type
+Integral	Integral CUIntPtr	have
+Integral	Integral CULLong	have
+Integral	Integral CULong	have
+Integral	Integral CUShort	have
+Integral	Integral CUid	excluded mimoid has no such C type
+Integral	Integral CWchar	have
+Integral	Integral Fd	excluded mimoid has no such C type
+Integral	Integral Int	have
+Integral	Integral Int16	have
+Integral	Integral Int32	have
+Integral	Integral Int64	have
+Integral	Integral Int8	have
+Integral	Integral IntPtr	excluded no ADR adds it
+Integral	Integral Integer	have
+Integral	Integral Natural	have
+Integral	Integral Word	have
+Integral	Integral Word16	have
+Integral	Integral Word32	have
+Integral	Integral Word64	have
+Integral	Integral Word8	have
+Integral	Integral WordPtr	excluded no ADR adds it
+Integral	Integral a => Integral (Const a b)	pending 0197
+Integral	Integral a => Integral (Identity a)	pending 0197
+IsChar	IsChar Char	pending 0203
+IsList	IsList (NonEmpty a)	pending 0200
+IsList	IsList (ZipList a)	pending 0214
+IsList	IsList ByteArray	pending 0214
+IsList	IsList CallStack	excluded CallStack holds no locations
+IsList	IsList Version	pending 0215
+IsList	IsList [a]	pending 0197
+IsStatic	IsStatic StaticPtr	excluded a type of the runtime, or one that mimoid does not have
+IsString	(a ~ Char) => IsString [a]	have
+IsString	IsString a => IsString (Const a b)	pending 0197
+IsString	IsString a => IsString (Identity a)	pending 0197
+Ix	(Ix a, Ix b) => Ix (a, b)	have
+Ix	(Ix a1, Ix a2, Ix a3) => Ix (a1, a2, a3)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4) => Ix (a1, a2, a3, a4)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5) => Ix (a1, a2, a3, a4, a5)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6) => Ix (a1, a2, a3, a4, a5, a6)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7) => Ix (a1, a2, a3, a4, a5, a6, a7)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8) => Ix (a1, a2, a3, a4, a5, a6, a7, a8)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB, Ix aC) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB, aC)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB, Ix aC, Ix aD) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB, aC, aD)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB, Ix aC, Ix aD, Ix aE) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB, aC, aD, aE)	have
+Ix	(Ix a1, Ix a2, Ix a3, Ix a4, Ix a5, Ix a6, Ix a7, Ix a8, Ix a9, Ix aA, Ix aB, Ix aC, Ix aD, Ix aE, Ix aF) => Ix (a1, a2, a3, a4, a5, a6, a7, a8, a9, aA, aB, aC, aD, aE, aF)	have
+Ix	Ix ()	have
+Ix	Ix (Proxy s)	have
+Ix	Ix Associativity	pending 0221
+Ix	Ix Bool	have
+Ix	Ix CBlkCnt	excluded mimoid has no such C type
+Ix	Ix CBlkSize	excluded mimoid has no such C type
+Ix	Ix CBool	excluded no ADR adds it
+Ix	Ix CChar	excluded no ADR adds it
+Ix	Ix CClockId	excluded mimoid has no such C type
+Ix	Ix CDev	excluded mimoid has no such C type
+Ix	Ix CFsBlkCnt	excluded mimoid has no such C type
+Ix	Ix CFsFilCnt	excluded mimoid has no such C type
+Ix	Ix CGid	excluded mimoid has no such C type
+Ix	Ix CId	excluded mimoid has no such C type
+Ix	Ix CIno	excluded mimoid has no such C type
+Ix	Ix CInt	excluded no ADR adds it
+Ix	Ix CIntMax	excluded mimoid has no such C type
+Ix	Ix CIntPtr	excluded no ADR adds it
+Ix	Ix CKey	excluded mimoid has no such C type
+Ix	Ix CLLong	excluded no ADR adds it
+Ix	Ix CLong	excluded no ADR adds it
+Ix	Ix CMode	excluded mimoid has no such C type
+Ix	Ix CNfds	excluded mimoid has no such C type
+Ix	Ix CNlink	excluded mimoid has no such C type
+Ix	Ix COff	excluded mimoid has no such C type
+Ix	Ix CPid	excluded mimoid has no such C type
+Ix	Ix CPtrdiff	excluded no ADR adds it
+Ix	Ix CRLim	excluded mimoid has no such C type
+Ix	Ix CSChar	excluded no ADR adds it
+Ix	Ix CShort	excluded no ADR adds it
+Ix	Ix CSigAtomic	excluded mimoid has no such C type
+Ix	Ix CSize	excluded no ADR adds it
+Ix	Ix CSocklen	excluded mimoid has no such C type
+Ix	Ix CSsize	excluded mimoid has no such C type
+Ix	Ix CTcflag	excluded mimoid has no such C type
+Ix	Ix CUChar	excluded no ADR adds it
+Ix	Ix CUInt	excluded no ADR adds it
+Ix	Ix CUIntMax	excluded mimoid has no such C type
+Ix	Ix CUIntPtr	excluded no ADR adds it
+Ix	Ix CULLong	excluded no ADR adds it
+Ix	Ix CULong	excluded no ADR adds it
+Ix	Ix CUShort	excluded no ADR adds it
+Ix	Ix CUid	excluded mimoid has no such C type
+Ix	Ix CWchar	excluded no ADR adds it
+Ix	Ix Char	have
+Ix	Ix DecidedStrictness	pending 0221
+Ix	Ix Fd	excluded mimoid has no such C type
+Ix	Ix GeneralCategory	have
+Ix	Ix IOMode	pending 0214
+Ix	Ix Int	have
+Ix	Ix Int16	have
+Ix	Ix Int32	have
+Ix	Ix Int64	have
+Ix	Ix Int8	have
+Ix	Ix IntPtr	excluded no ADR adds it
+Ix	Ix Integer	have
+Ix	Ix Natural	have
+Ix	Ix Ordering	have
+Ix	Ix SeekMode	pending 0196
+Ix	Ix SourceStrictness	pending 0221
+Ix	Ix SourceUnpackedness	pending 0221
+Ix	Ix Void	have
+Ix	Ix Word	have
+Ix	Ix Word16	have
+Ix	Ix Word32	have
+Ix	Ix Word64	have
+Ix	Ix Word8	have
+Ix	Ix WordPtr	excluded no ADR adds it
+Ix	Ix a => Ix (Const a b)	pending 0197
+Ix	Ix a => Ix (Down a)	pending 0197
+Ix	Ix a => Ix (Identity a)	pending 0197
+Ix	Ix a => Ix (Solo a)	pending 0214
+Monad	(Monad f, Monad g) => Monad (Data.Functor.Product.Product f g)	pending 0197
+Monad	(Monad f, Monad g) => Monad (f :*: g)	pending 0221
+Monad	(Monoid a, Monoid b) => Monad ((,,) a b)	pending 0197
+Monad	(Monoid a, Monoid b, Monoid c) => Monad ((,,,) a b c)	pending 0197
+Monad	ArrowApply a => Monad (ArrowMonad a)	pending 0214
+Monad	Monad ((->) r)	pending 0197
+Monad	Monad (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
+Monad	Monad (Control.Monad.ST.ST s)	have
+Monad	Monad (Either e)	have
+Monad	Monad Complex	excluded no module Data.Complex
+Monad	Monad Data.Monoid.First	pending 0197
+Monad	Monad Data.Monoid.Last	pending 0197
+Monad	Monad Data.Monoid.Product	pending 0197
+Monad	Monad Data.Monoid.Sum	pending 0197
+Monad	Monad Data.Semigroup.First	pending 0197
+Monad	Monad Data.Semigroup.Last	pending 0197
+Monad	Monad Data.Semigroup.Max	pending 0197
+Monad	Monad Data.Semigroup.Min	pending 0197
+Monad	Monad Down	pending 0197
+Monad	Monad Dual	pending 0197
+Monad	Monad GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+Monad	Monad IO	have
+Monad	Monad Identity	have
+Monad	Monad Maybe	have
+Monad	Monad NoIO	excluded a type of the runtime, or one that mimoid does not have
+Monad	Monad NonEmpty	pending 0200
+Monad	Monad Par1	pending 0221
+Monad	Monad Proxy	have
+Monad	Monad ReadP	pending 0197
+Monad	Monad ReadPrec	pending 0197
+Monad	Monad STM	excluded a type of the runtime, or one that mimoid does not have
+Monad	Monad Solo	pending 0214
+Monad	Monad U1	pending 0221
+Monad	Monad []	have
+Monad	Monad f => Monad (Alt f)	pending 0197
+Monad	Monad f => Monad (Ap f)	pending 0197
+Monad	Monad f => Monad (M1 i c f)	pending 0221
+Monad	Monad f => Monad (Rec1 f)	pending 0221
+Monad	Monad m => Monad (Kleisli m a)	pending 0214
+Monad	Monad m => Monad (WrappedMonad m)	pending 0214
+Monad	Monoid a => Monad ((,) a)	pending 0197
+MonadFail	MonadFail GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+MonadFail	MonadFail IO	have
+MonadFail	MonadFail Maybe	have
+MonadFail	MonadFail ReadP	pending 0197
+MonadFail	MonadFail ReadPrec	pending 0197
+MonadFail	MonadFail []	have
+MonadFail	MonadFail f => MonadFail (Ap f)	pending 0197
+MonadFix	(MonadFix f, MonadFix g) => MonadFix (Data.Functor.Product.Product f g)	pending 0197
+MonadFix	(MonadFix f, MonadFix g) => MonadFix (f :*: g)	pending 0221
+MonadFix	MonadFix ((->) r)	pending 0197
+MonadFix	MonadFix (Control.Monad.ST.Lazy.ST s)	excluded a type of the runtime, or one that mimoid does not have
+MonadFix	MonadFix (Control.Monad.ST.ST s)	pending 0214
+MonadFix	MonadFix (Either e)	pending 0214
+MonadFix	MonadFix Complex	excluded no module Data.Complex
+MonadFix	MonadFix Data.Monoid.First	pending 0197
+MonadFix	MonadFix Data.Monoid.Last	pending 0197
+MonadFix	MonadFix Data.Monoid.Product	pending 0197
+MonadFix	MonadFix Data.Monoid.Sum	pending 0197
+MonadFix	MonadFix Data.Semigroup.First	pending 0197
+MonadFix	MonadFix Data.Semigroup.Last	pending 0197
+MonadFix	MonadFix Data.Semigroup.Max	pending 0197
+MonadFix	MonadFix Data.Semigroup.Min	pending 0197
+MonadFix	MonadFix Down	pending 0197
+MonadFix	MonadFix Dual	pending 0197
+MonadFix	MonadFix IO	pending 0214
+MonadFix	MonadFix Identity	pending 0197
+MonadFix	MonadFix Maybe	pending 0214
+MonadFix	MonadFix NonEmpty	pending 0200
+MonadFix	MonadFix Par1	pending 0221
+MonadFix	MonadFix Solo	pending 0214
+MonadFix	MonadFix []	pending 0214
+MonadFix	MonadFix f => MonadFix (Alt f)	pending 0197
+MonadFix	MonadFix f => MonadFix (Ap f)	pending 0197
+MonadFix	MonadFix f => MonadFix (M1 i c f)	pending 0221
+MonadFix	MonadFix f => MonadFix (Rec1 f)	pending 0221
+MonadIO	MonadIO IO	have
+MonadPlus	(ArrowApply a, ArrowPlus a) => MonadPlus (ArrowMonad a)	pending 0214
+MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (Data.Functor.Product.Product f g)	pending 0197
+MonadPlus	(MonadPlus f, MonadPlus g) => MonadPlus (f :*: g)	pending 0221
+MonadPlus	MonadPlus GHC.Internal.Text.ParserCombinators.ReadP.P	pending 0197
+MonadPlus	MonadPlus IO	pending 0214
+MonadPlus	MonadPlus Maybe	pending 0214
+MonadPlus	MonadPlus Proxy	pending 0214
+MonadPlus	MonadPlus ReadP	pending 0197
+MonadPlus	MonadPlus ReadPrec	pending 0197
+MonadPlus	MonadPlus STM	excluded a type of the runtime, or one that mimoid does not have
+MonadPlus	MonadPlus U1	pending 0221
+MonadPlus	MonadPlus []	pending 0214
+MonadPlus	MonadPlus f => MonadPlus (Alt f)	pending 0197
+MonadPlus	MonadPlus f => MonadPlus (Ap f)	pending 0197
+MonadPlus	MonadPlus f => MonadPlus (M1 i c f)	pending 0221
+MonadPlus	MonadPlus f => MonadPlus (Rec1 f)	pending 0221
+MonadPlus	MonadPlus m => MonadPlus (Kleisli m a)	pending 0214
+MonadZip	(MonadZip f, MonadZip g) => MonadZip (Data.Functor.Product.Product f g)	pending 0197
+MonadZip	(MonadZip f, MonadZip g) => MonadZip (f :*: g)	pending 0221
+MonadZip	MonadZip Complex	excluded no module Data.Complex
+MonadZip	MonadZip Data.Monoid.First	pending 0197
+MonadZip	MonadZip Data.Monoid.Last	pending 0197
+MonadZip	MonadZip Data.Monoid.Product	pending 0197
+MonadZip	MonadZip Data.Monoid.Sum	pending 0197
+MonadZip	MonadZip Down	pending 0197
+MonadZip	MonadZip Dual	pending 0197
+MonadZip	MonadZip Identity	pending 0197
+MonadZip	MonadZip Maybe	pending 0214
+MonadZip	MonadZip NonEmpty	pending 0200
+MonadZip	MonadZip Par1	pending 0221
+MonadZip	MonadZip Proxy	pending 0214
+MonadZip	MonadZip Solo	pending 0214
+MonadZip	MonadZip U1	pending 0221
+MonadZip	MonadZip []	pending 0214
+MonadZip	MonadZip f => MonadZip (Alt f)	pending 0197
+MonadZip	MonadZip f => MonadZip (M1 i c f)	pending 0221
+MonadZip	MonadZip f => MonadZip (Rec1 f)	pending 0221
+Monoid	(Applicative f, Monoid a) => Monoid (Ap f a)	pending 0197
+Monoid	(Generic a, Monoid (Rep a ())) => Monoid (Generically a)	pending 0221
+Monoid	(Monoid (f a), Monoid (g a)) => Monoid (Data.Functor.Product.Product f g a)	pending 0197
+Monoid	(Monoid (f p), Monoid (g p)) => Monoid ((:*:) f g p)	pending 0221
+Monoid	(Monoid a, Monoid b) => Monoid (a, b)	pending 0197
+Monoid	(Monoid a, Monoid b, Monoid c) => Monoid (a, b, c)	pending 0197
+Monoid	(Monoid a, Monoid b, Monoid c, Monoid d) => Monoid (a, b, c, d)	pending 0197
+Monoid	(Monoid a, Monoid b, Monoid c, Monoid d, Monoid e) => Monoid (a, b, c, d, e)	pending 0197
+Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Max a)	pending 0197
+Monoid	(Ord a, Bounded a) => Monoid (Data.Semigroup.Min a)	pending 0197
+Monoid	Alternative f => Monoid (Alt f a)	pending 0197
+Monoid	Bits a => Monoid (Ior a)	pending 0197
+Monoid	Bits a => Monoid (Xor a)	pending 0197
+Monoid	FiniteBits a => Monoid (And a)	pending 0197
+Monoid	FiniteBits a => Monoid (Iff a)	pending 0197
+Monoid	Monoid ()	have
+Monoid	Monoid (Comparison a)	pending 0197
+Monoid	Monoid (Data.Monoid.First a)	pending 0197
+Monoid	Monoid (Data.Monoid.Last a)	pending 0197
+Monoid	Monoid (Endo a)	have
+Monoid	Monoid (Equivalence a)	pending 0197
+Monoid	Monoid (Predicate a)	pending 0197
+Monoid	Monoid (Proxy s)	have
+Monoid	Monoid (U1 p)	pending 0221
+Monoid	Monoid (f (g a)) => Monoid (Compose f g a)	pending 0197
+Monoid	Monoid (f (g p)) => Monoid ((:.:) f g p)	pending 0221
+Monoid	Monoid (f p) => Monoid (M1 i c f p)	pending 0221
+Monoid	Monoid (f p) => Monoid (Rec1 f p)	pending 0221
+Monoid	Monoid All	have
+Monoid	Monoid ByteArray	have
+Monoid	Monoid Data.Monoid.Any	have
+Monoid	Monoid ExceptionContext	excluded a type of the runtime, or one that mimoid does not have
+Monoid	Monoid Ordering	have
+Monoid	Monoid [a]	have
+Monoid	Monoid a => Monoid (Const a b)	pending 0197
+Monoid	Monoid a => Monoid (Control.Monad.ST.ST s a)	have
+Monoid	Monoid a => Monoid (Down a)	pending 0197
+Monoid	Monoid a => Monoid (Dual a)	have
+Monoid	Monoid a => Monoid (IO a)	have
+Monoid	Monoid a => Monoid (Identity a)	pending 0197
+Monoid	Monoid a => Monoid (Op a b)	pending 0197
+Monoid	Monoid a => Monoid (STM a)	excluded a type of the runtime, or one that mimoid does not have
+Monoid	Monoid a => Monoid (Solo a)	pending 0214
+Monoid	Monoid b => Monoid (a -> b)	pending 0197
+Monoid	Monoid c => Monoid (K1 i c p)	pending 0221
+Monoid	Monoid m => Monoid (WrappedMonoid m)	pending 0197
+Monoid	Monoid p => Monoid (Par1 p)	pending 0221
+Monoid	Num a => Monoid (Data.Monoid.Product a)	have
+Monoid	Num a => Monoid (Data.Monoid.Sum a)	have
+Monoid	Semigroup a => Monoid (Maybe a)	have
+Num	(Applicative f, Num a) => Num (Ap f a)	pending 0197
+Num	HasResolution a => Num (Fixed a)	pending 0202
+Num	Integral a => Num (Ratio a)	pending 0188
+Num	Num (f (g a)) => Num (Compose f g a)	pending 0197
+Num	Num (f a) => Num (Alt f a)	pending 0197
+Num	Num CBlkCnt	excluded mimoid has no such C type
+Num	Num CBlkSize	excluded mimoid has no such C type
+Num	Num CBool	have
+Num	Num CCc	excluded mimoid has no such C type
+Num	Num CChar	have
+Num	Num CClock	excluded mimoid has no such C type
+Num	Num CClockId	excluded mimoid has no such C type
+Num	Num CDev	excluded mimoid has no such C type
+Num	Num CDouble	have
+Num	Num CFloat	have
+Num	Num CFsBlkCnt	excluded mimoid has no such C type
+Num	Num CFsFilCnt	excluded mimoid has no such C type
+Num	Num CGid	excluded mimoid has no such C type
+Num	Num CId	excluded mimoid has no such C type
+Num	Num CIno	excluded mimoid has no such C type
+Num	Num CInt	have
+Num	Num CIntMax	excluded mimoid has no such C type
+Num	Num CIntPtr	have
+Num	Num CKey	excluded mimoid has no such C type
+Num	Num CLLong	have
+Num	Num CLong	have
+Num	Num CMode	excluded mimoid has no such C type
+Num	Num CNfds	excluded mimoid has no such C type
+Num	Num CNlink	excluded mimoid has no such C type
+Num	Num COff	excluded mimoid has no such C type
+Num	Num CPid	excluded mimoid has no such C type
+Num	Num CPtrdiff	have
+Num	Num CRLim	excluded mimoid has no such C type
+Num	Num CSChar	have
+Num	Num CSUSeconds	excluded mimoid has no such C type
+Num	Num CShort	have
+Num	Num CSigAtomic	excluded mimoid has no such C type
+Num	Num CSize	have
+Num	Num CSocklen	excluded mimoid has no such C type
+Num	Num CSpeed	excluded mimoid has no such C type
+Num	Num CSsize	excluded mimoid has no such C type
+Num	Num CTcflag	excluded mimoid has no such C type
+Num	Num CTime	excluded mimoid has no such C type
+Num	Num CUChar	have
+Num	Num CUInt	have
+Num	Num CUIntMax	excluded mimoid has no such C type
+Num	Num CUIntPtr	have
+Num	Num CULLong	have
+Num	Num CULong	have
+Num	Num CUSeconds	excluded mimoid has no such C type
+Num	Num CUShort	have
+Num	Num CUid	excluded mimoid has no such C type
+Num	Num CWchar	have
+Num	Num Double	have
+Num	Num Fd	excluded mimoid has no such C type
+Num	Num Float	have
+Num	Num Int	have
+Num	Num Int16	have
+Num	Num Int32	have
+Num	Num Int64	have
+Num	Num Int8	have
+Num	Num IntPtr	excluded no ADR adds it
+Num	Num Integer	have
+Num	Num Natural	have
+Num	Num Word	have
+Num	Num Word16	have
+Num	Num Word32	have
+Num	Num Word64	have
+Num	Num Word8	have
+Num	Num WordPtr	excluded no ADR adds it
+Num	Num a => Num (Const a b)	pending 0197
+Num	Num a => Num (Data.Monoid.Product a)	pending 0197
+Num	Num a => Num (Data.Monoid.Sum a)	pending 0197
+Num	Num a => Num (Data.Semigroup.Max a)	pending 0197
+Num	Num a => Num (Data.Semigroup.Min a)	pending 0197
+Num	Num a => Num (Down a)	pending 0197
+Num	Num a => Num (Identity a)	pending 0197
+Num	Num a => Num (Op a b)	pending 0197
+Num	RealFloat a => Num (Complex a)	excluded no module Data.Complex
+Ord	(Generic1 f, Ord (Rep1 f a)) => Ord (Generically1 f a)	pending 0221
+Ord	(Ix i, Ord e) => Ord (Array i e)	pending 0205
+Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Product.Product f g a)	pending 0197
+Ord	(Ord (f a), Ord (g a)) => Ord (Data.Functor.Sum.Sum f g a)	pending 0197
+Ord	(Ord (f p), Ord (g p)) => Ord ((:*:) f g p)	pending 0221
+Ord	(Ord (f p), Ord (g p)) => Ord ((:+:) f g p)	pending 0221
+Ord	(Ord a, Ord b) => Ord (Either a b)	have
+Ord	(Ord a, Ord b) => Ord (a, b)	have
+Ord	(Ord a, Ord b, Ord c) => Ord (a, b, c)	have
+Ord	(Ord a, Ord b, Ord c, Ord d) => Ord (a, b, c, d)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e) => Ord (a, b, c, d, e)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f) => Ord (a, b, c, d, e, f)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g) => Ord (a, b, c, d, e, f, g)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h) => Ord (a, b, c, d, e, f, g, h)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i) => Ord (a, b, c, d, e, f, g, h, i)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j) => Ord (a, b, c, d, e, f, g, h, i, j)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k) => Ord (a, b, c, d, e, f, g, h, i, j, k)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l) => Ord (a, b, c, d, e, f, g, h, i, j, k, l)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	have
+Ord	(Ord a, Ord b, Ord c, Ord d, Ord e, Ord f, Ord g, Ord h, Ord i, Ord j, Ord k, Ord l, Ord m, Ord n, Ord o) => Ord (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	have
+Ord	Integral a => Ord (Ratio a)	pending 0188
+Ord	Ord ()	have
+Ord	Ord (Coercion a b)	excluded proofs of type equality have no module
+Ord	Ord (ConstPtr a)	have
+Ord	Ord (Fixed a)	pending 0202
+Ord	Ord (ForeignPtr a)	excluded no ADR adds it
+Ord	Ord (FunPtr a)	have
+Ord	Ord (Proxy s)	have
+Ord	Ord (Ptr a)	have
+Ord	Ord (SChar c)	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord (SNat n)	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord (SSymbol s)	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord (U1 p)	pending 0221
+Ord	Ord (URec (Ptr ()) p)	pending 0221
+Ord	Ord (URec Char p)	pending 0221
+Ord	Ord (URec Double p)	pending 0221
+Ord	Ord (URec Float p)	pending 0221
+Ord	Ord (URec Int p)	pending 0221
+Ord	Ord (URec Word p)	pending 0221
+Ord	Ord (V1 p)	pending 0221
+Ord	Ord (a :~: b)	excluded proofs of type equality have no module
+Ord	Ord (a :~~: b)	excluded proofs of type equality have no module
+Ord	Ord (f (g a)) => Ord (Compose f g a)	pending 0197
+Ord	Ord (f (g p)) => Ord ((:.:) f g p)	pending 0221
+Ord	Ord (f a) => Ord (Alt f a)	pending 0197
+Ord	Ord (f a) => Ord (Ap f a)	pending 0197
+Ord	Ord (f p) => Ord (M1 i c f p)	pending 0221
+Ord	Ord (f p) => Ord (Rec1 f p)	pending 0221
+Ord	Ord All	have
+Ord	Ord ArithException	pending 0214
+Ord	Ord ArrayException	pending 0190
+Ord	Ord Associativity	pending 0221
+Ord	Ord AsyncException	pending 0214
+Ord	Ord BigNat	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord BlockReason	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord Bool	have
+Ord	Ord BufferMode	pending 0214
+Ord	Ord ByteArray	have
+Ord	Ord ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord CBlkCnt	excluded mimoid has no such C type
+Ord	Ord CBlkSize	excluded mimoid has no such C type
+Ord	Ord CBool	have
+Ord	Ord CCc	excluded mimoid has no such C type
+Ord	Ord CChar	have
+Ord	Ord CClock	excluded mimoid has no such C type
+Ord	Ord CClockId	excluded mimoid has no such C type
+Ord	Ord CDev	excluded mimoid has no such C type
+Ord	Ord CDouble	have
+Ord	Ord CFloat	have
+Ord	Ord CFsBlkCnt	excluded mimoid has no such C type
+Ord	Ord CFsFilCnt	excluded mimoid has no such C type
+Ord	Ord CGid	excluded mimoid has no such C type
+Ord	Ord CId	excluded mimoid has no such C type
+Ord	Ord CIno	excluded mimoid has no such C type
+Ord	Ord CInt	have
+Ord	Ord CIntMax	excluded mimoid has no such C type
+Ord	Ord CIntPtr	have
+Ord	Ord CKey	excluded mimoid has no such C type
+Ord	Ord CLLong	have
+Ord	Ord CLong	have
+Ord	Ord CMode	excluded mimoid has no such C type
+Ord	Ord CNfds	excluded mimoid has no such C type
+Ord	Ord CNlink	excluded mimoid has no such C type
+Ord	Ord COff	excluded mimoid has no such C type
+Ord	Ord CPid	excluded mimoid has no such C type
+Ord	Ord CPtrdiff	have
+Ord	Ord CRLim	excluded mimoid has no such C type
+Ord	Ord CSChar	have
+Ord	Ord CSUSeconds	excluded mimoid has no such C type
+Ord	Ord CShort	have
+Ord	Ord CSigAtomic	excluded mimoid has no such C type
+Ord	Ord CSize	have
+Ord	Ord CSocklen	excluded mimoid has no such C type
+Ord	Ord CSpeed	excluded mimoid has no such C type
+Ord	Ord CSsize	excluded mimoid has no such C type
+Ord	Ord CTcflag	excluded mimoid has no such C type
+Ord	Ord CTime	excluded mimoid has no such C type
+Ord	Ord CUChar	have
+Ord	Ord CUInt	have
+Ord	Ord CUIntMax	excluded mimoid has no such C type
+Ord	Ord CUIntPtr	have
+Ord	Ord CULLong	have
+Ord	Ord CULong	have
+Ord	Ord CUSeconds	excluded mimoid has no such C type
+Ord	Ord CUShort	have
+Ord	Ord CUid	excluded mimoid has no such C type
+Ord	Ord CWchar	have
+Ord	Ord Char	have
+Ord	Ord Data.Monoid.Any	have
+Ord	Ord DecidedStrictness	pending 0221
+Ord	Ord Double	have
+Ord	Ord ErrorCall	pending 0214
+Ord	Ord ExitCode	pending 0214
+Ord	Ord Fd	excluded mimoid has no such C type
+Ord	Ord Fingerprint	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord Float	have
+Ord	Ord GHC.Generics.Fixity	pending 0221
+Ord	Ord GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord GeneralCategory	have
+Ord	Ord IOMode	pending 0214
+Ord	Ord Int	have
+Ord	Ord Int16	have
+Ord	Ord Int32	have
+Ord	Ord Int64	have
+Ord	Ord Int8	have
+Ord	Ord IntPtr	have
+Ord	Ord Integer	have
+Ord	Ord Natural	have
+Ord	Ord Newline	pending 0196
+Ord	Ord NewlineMode	pending 0196
+Ord	Ord Ordering	have
+Ord	Ord SeekMode	pending 0196
+Ord	Ord SomeChar	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord SomeNat	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord SourceStrictness	pending 0221
+Ord	Ord SourceUnpackedness	pending 0221
+Ord	Ord ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord TyCon	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord Unique	excluded a type of the runtime, or one that mimoid does not have
+Ord	Ord Version	pending 0215
+Ord	Ord Void	have
+Ord	Ord Word	have
+Ord	Ord Word16	have
+Ord	Ord Word32	have
+Ord	Ord Word64	have
+Ord	Ord Word8	have
+Ord	Ord WordPtr	have
+Ord	Ord a => Ord (Arg a b)	pending 0197
+Ord	Ord a => Ord (Const a b)	pending 0197
+Ord	Ord a => Ord (Data.Monoid.First a)	have
+Ord	Ord a => Ord (Data.Monoid.Last a)	have
+Ord	Ord a => Ord (Data.Monoid.Product a)	have
+Ord	Ord a => Ord (Data.Monoid.Sum a)	have
+Ord	Ord a => Ord (Data.Semigroup.First a)	have
+Ord	Ord a => Ord (Data.Semigroup.Last a)	have
+Ord	Ord a => Ord (Data.Semigroup.Max a)	pending 0197
+Ord	Ord a => Ord (Data.Semigroup.Min a)	pending 0197
+Ord	Ord a => Ord (Down a)	have
+Ord	Ord a => Ord (Dual a)	have
+Ord	Ord a => Ord (Identity a)	have
+Ord	Ord a => Ord (Maybe a)	have
+Ord	Ord a => Ord (NonEmpty a)	pending 0200
+Ord	Ord a => Ord (Solo a)	pending 0214
+Ord	Ord a => Ord (ZipList a)	have
+Ord	Ord a => Ord [a]	have
+Ord	Ord c => Ord (K1 i c p)	pending 0221
+Ord	Ord m => Ord (WrappedMonoid m)	pending 0197
+Ord	Ord p => Ord (Par1 p)	pending 0221
+Ord1	(Generic1 f, Ord1 (Rep1 f)) => Ord1 (Generically1 f)	pending 0221
+Ord1	(Ord a, Ord b) => Ord1 ((,,) a b)	pending 0214
+Ord1	(Ord a, Ord b, Ord c) => Ord1 ((,,,) a b c)	pending 0214
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Compose f g)	pending 0197
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Product.Product f g)	pending 0197
+Ord1	(Ord1 f, Ord1 g) => Ord1 (Data.Functor.Sum.Sum f g)	pending 0197
+Ord1	Ord a => Ord1 ((,) a)	pending 0214
+Ord1	Ord a => Ord1 (Const a)	pending 0197
+Ord1	Ord a => Ord1 (Either a)	pending 0214
+Ord1	Ord1 Down	pending 0197
+Ord1	Ord1 Identity	pending 0197
+Ord1	Ord1 Maybe	pending 0214
+Ord1	Ord1 NonEmpty	pending 0200
+Ord1	Ord1 Proxy	pending 0214
+Ord1	Ord1 Solo	pending 0214
+Ord1	Ord1 []	pending 0214
+Ord2	(Ord a, Ord b) => Ord2 ((,,,) a b)	pending 0214
+Ord2	Ord a => Ord2 ((,,) a)	pending 0214
+Ord2	Ord2 (,)	pending 0214
+Ord2	Ord2 Const	pending 0197
+Ord2	Ord2 Either	pending 0214
+PrintfArg	IsChar c => PrintfArg [c]	pending 0203
+PrintfArg	PrintfArg Char	pending 0203
+PrintfArg	PrintfArg Double	pending 0203
+PrintfArg	PrintfArg Float	pending 0203
+PrintfArg	PrintfArg Int	pending 0203
+PrintfArg	PrintfArg Int16	pending 0203
+PrintfArg	PrintfArg Int32	pending 0203
+PrintfArg	PrintfArg Int64	pending 0203
+PrintfArg	PrintfArg Int8	pending 0203
+PrintfArg	PrintfArg Integer	pending 0203
+PrintfArg	PrintfArg Natural	pending 0203
+PrintfArg	PrintfArg Word	pending 0203
+PrintfArg	PrintfArg Word16	pending 0203
+PrintfArg	PrintfArg Word32	pending 0203
+PrintfArg	PrintfArg Word64	pending 0203
+PrintfArg	PrintfArg Word8	pending 0203
+PrintfType	(PrintfArg a, PrintfType r) => PrintfType (a -> r)	pending 0203
+PrintfType	(a ~ ()) => PrintfType (IO a)	pending 0203
+PrintfType	IsChar c => PrintfType [c]	pending 0203
+RawIO	RawIO GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
+Read	(Integral a, Read a) => Read (Ratio a)	pending 0188
+Read	(Ix a, Read a, Read b) => Read (Array a b)	pending 0205
+Read	(Read (f a), Read (g a)) => Read (Data.Functor.Product.Product f g a)	pending 0197
+Read	(Read (f a), Read (g a)) => Read (Data.Functor.Sum.Sum f g a)	pending 0197
+Read	(Read (f p), Read (g p)) => Read ((:*:) f g p)	pending 0221
+Read	(Read (f p), Read (g p)) => Read ((:+:) f g p)	pending 0221
+Read	(Read a, Read b) => Read (Arg a b)	pending 0197
+Read	(Read a, Read b) => Read (Either a b)	pending 0197
+Read	(Read a, Read b) => Read (a, b)	pending 0197
+Read	(Read a, Read b, Read c) => Read (a, b, c)	pending 0197
+Read	(Read a, Read b, Read c, Read d) => Read (a, b, c, d)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e) => Read (a, b, c, d, e)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f) => Read (a, b, c, d, e, f)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g) => Read (a, b, c, d, e, f, g)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h) => Read (a, b, c, d, e, f, g, h)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i) => Read (a, b, c, d, e, f, g, h, i)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j) => Read (a, b, c, d, e, f, g, h, i, j)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k) => Read (a, b, c, d, e, f, g, h, i, j, k)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l) => Read (a, b, c, d, e, f, g, h, i, j, k, l)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	pending 0197
+Read	(Read a, Read b, Read c, Read d, Read e, Read f, Read g, Read h, Read i, Read j, Read k, Read l, Read m, Read n, Read o) => Read (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	pending 0197
+Read	(a ~ b) => Read (a :~: b)	excluded proofs of type equality have no module
+Read	(a ~~ b) => Read (a :~~: b)	excluded proofs of type equality have no module
+Read	Coercible a b => Read (Coercion a b)	excluded proofs of type equality have no module
+Read	HasResolution a => Read (Fixed a)	pending 0202
+Read	Read ()	pending 0197
+Read	Read (Proxy t)	pending 0214
+Read	Read (U1 p)	pending 0221
+Read	Read (V1 p)	pending 0221
+Read	Read (f (g a)) => Read (Compose f g a)	pending 0197
+Read	Read (f (g p)) => Read ((:.:) f g p)	pending 0221
+Read	Read (f a) => Read (Alt f a)	pending 0197
+Read	Read (f a) => Read (Ap f a)	pending 0197
+Read	Read (f p) => Read (M1 i c f p)	pending 0221
+Read	Read (f p) => Read (Rec1 f p)	pending 0221
+Read	Read All	pending 0197
+Read	Read Associativity	pending 0221
+Read	Read Bool	have
+Read	Read BufferMode	pending 0214
+Read	Read ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Read	Read CBlkCnt	excluded mimoid has no such C type
+Read	Read CBlkSize	excluded mimoid has no such C type
+Read	Read CBool	have
+Read	Read CCc	excluded mimoid has no such C type
+Read	Read CChar	have
+Read	Read CClock	excluded mimoid has no such C type
+Read	Read CClockId	excluded mimoid has no such C type
+Read	Read CDev	excluded mimoid has no such C type
+Read	Read CDouble	have
+Read	Read CFloat	have
+Read	Read CFsBlkCnt	excluded mimoid has no such C type
+Read	Read CFsFilCnt	excluded mimoid has no such C type
+Read	Read CGid	excluded mimoid has no such C type
+Read	Read CId	excluded mimoid has no such C type
+Read	Read CIno	excluded mimoid has no such C type
+Read	Read CInt	have
+Read	Read CIntMax	excluded mimoid has no such C type
+Read	Read CIntPtr	have
+Read	Read CKey	excluded mimoid has no such C type
+Read	Read CLLong	have
+Read	Read CLong	have
+Read	Read CMode	excluded mimoid has no such C type
+Read	Read CNfds	excluded mimoid has no such C type
+Read	Read CNlink	excluded mimoid has no such C type
+Read	Read COff	excluded mimoid has no such C type
+Read	Read CPid	excluded mimoid has no such C type
+Read	Read CPtrdiff	have
+Read	Read CRLim	excluded mimoid has no such C type
+Read	Read CSChar	have
+Read	Read CSUSeconds	excluded mimoid has no such C type
+Read	Read CShort	have
+Read	Read CSigAtomic	excluded mimoid has no such C type
+Read	Read CSize	have
+Read	Read CSocklen	excluded mimoid has no such C type
+Read	Read CSpeed	excluded mimoid has no such C type
+Read	Read CSsize	excluded mimoid has no such C type
+Read	Read CTcflag	excluded mimoid has no such C type
+Read	Read CTime	excluded mimoid has no such C type
+Read	Read CUChar	have
+Read	Read CUInt	have
+Read	Read CUIntMax	excluded mimoid has no such C type
+Read	Read CUIntPtr	have
+Read	Read CULLong	have
+Read	Read CULong	have
+Read	Read CUSeconds	excluded mimoid has no such C type
+Read	Read CUShort	have
+Read	Read CUid	excluded mimoid has no such C type
+Read	Read CWchar	have
+Read	Read Char	have
+Read	Read Data.Monoid.Any	pending 0197
+Read	Read DecidedStrictness	pending 0221
+Read	Read Double	have
+Read	Read ExitCode	pending 0214
+Read	Read Fd	excluded mimoid has no such C type
+Read	Read Float	have
+Read	Read GCDetails	excluded a type of the runtime, or one that mimoid does not have
+Read	Read GHC.Generics.Fixity	pending 0221
+Read	Read GeneralCategory	pending 0214
+Read	Read IOMode	pending 0214
+Read	Read Int	have
+Read	Read Int16	have
+Read	Read Int32	have
+Read	Read Int64	have
+Read	Read Int8	have
+Read	Read IntPtr	excluded no ADR adds it
+Read	Read Integer	have
+Read	Read Lexeme	pending 0197
+Read	Read Natural	have
+Read	Read Newline	pending 0196
+Read	Read NewlineMode	pending 0196
+Read	Read Ordering	pending 0197
+Read	Read RTSStats	excluded a type of the runtime, or one that mimoid does not have
+Read	Read SeekMode	pending 0196
+Read	Read SomeChar	excluded a type of the runtime, or one that mimoid does not have
+Read	Read SomeNat	excluded a type of the runtime, or one that mimoid does not have
+Read	Read SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
+Read	Read SourceStrictness	pending 0221
+Read	Read SourceUnpackedness	pending 0221
+Read	Read Version	pending 0215
+Read	Read Void	pending 0214
+Read	Read Word	have
+Read	Read Word16	have
+Read	Read Word32	have
+Read	Read Word64	have
+Read	Read Word8	have
+Read	Read WordPtr	excluded no ADR adds it
+Read	Read a => Read (And a)	pending 0197
+Read	Read a => Read (Complex a)	excluded no module Data.Complex
+Read	Read a => Read (Const a b)	pending 0197
+Read	Read a => Read (Data.Monoid.First a)	pending 0197
+Read	Read a => Read (Data.Monoid.Last a)	pending 0197
+Read	Read a => Read (Data.Monoid.Product a)	pending 0197
+Read	Read a => Read (Data.Monoid.Sum a)	pending 0197
+Read	Read a => Read (Data.Semigroup.First a)	pending 0197
+Read	Read a => Read (Data.Semigroup.Last a)	pending 0197
+Read	Read a => Read (Data.Semigroup.Max a)	pending 0197
+Read	Read a => Read (Data.Semigroup.Min a)	pending 0197
+Read	Read a => Read (Down a)	pending 0197
+Read	Read a => Read (Dual a)	pending 0197
+Read	Read a => Read (Identity a)	pending 0197
+Read	Read a => Read (Iff a)	pending 0197
+Read	Read a => Read (Ior a)	pending 0197
+Read	Read a => Read (Maybe a)	pending 0197
+Read	Read a => Read (NonEmpty a)	pending 0200
+Read	Read a => Read (Solo a)	pending 0214
+Read	Read a => Read (Xor a)	pending 0197
+Read	Read a => Read (ZipList a)	pending 0214
+Read	Read a => Read [a]	have
+Read	Read c => Read (K1 i c p)	pending 0221
+Read	Read m => Read (WrappedMonoid m)	pending 0197
+Read	Read p => Read (Par1 p)	pending 0221
+Read1	(Read a, Read b) => Read1 ((,,) a b)	pending 0214
+Read1	(Read a, Read b, Read c) => Read1 ((,,,) a b c)	pending 0214
+Read1	(Read1 f, Read1 g) => Read1 (Compose f g)	pending 0197
+Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Product.Product f g)	pending 0197
+Read1	(Read1 f, Read1 g) => Read1 (Data.Functor.Sum.Sum f g)	pending 0197
+Read1	Read a => Read1 ((,) a)	pending 0214
+Read1	Read a => Read1 (Const a)	pending 0197
+Read1	Read a => Read1 (Either a)	pending 0214
+Read1	Read1 Complex	excluded no module Data.Complex
+Read1	Read1 Down	pending 0197
+Read1	Read1 Identity	pending 0197
+Read1	Read1 Maybe	pending 0214
+Read1	Read1 NonEmpty	pending 0200
+Read1	Read1 Proxy	pending 0214
+Read1	Read1 Solo	pending 0214
+Read1	Read1 []	pending 0214
+Read2	(Read a, Read b) => Read2 ((,,,) a b)	pending 0214
+Read2	Read a => Read2 ((,,) a)	pending 0214
+Read2	Read2 (,)	pending 0214
+Read2	Read2 Const	pending 0197
+Read2	Read2 Either	pending 0214
+Real	HasResolution a => Real (Fixed a)	pending 0202
+Real	Integral a => Real (Ratio a)	pending 0188
+Real	Real (f (g a)) => Real (Compose f g a)	pending 0197
+Real	Real CBlkCnt	excluded mimoid has no such C type
+Real	Real CBlkSize	excluded mimoid has no such C type
+Real	Real CBool	have
+Real	Real CCc	excluded mimoid has no such C type
+Real	Real CChar	have
+Real	Real CClock	excluded mimoid has no such C type
+Real	Real CClockId	excluded mimoid has no such C type
+Real	Real CDev	excluded mimoid has no such C type
+Real	Real CDouble	have
+Real	Real CFloat	have
+Real	Real CFsBlkCnt	excluded mimoid has no such C type
+Real	Real CFsFilCnt	excluded mimoid has no such C type
+Real	Real CGid	excluded mimoid has no such C type
+Real	Real CId	excluded mimoid has no such C type
+Real	Real CIno	excluded mimoid has no such C type
+Real	Real CInt	have
+Real	Real CIntMax	excluded mimoid has no such C type
+Real	Real CIntPtr	have
+Real	Real CKey	excluded mimoid has no such C type
+Real	Real CLLong	have
+Real	Real CLong	have
+Real	Real CMode	excluded mimoid has no such C type
+Real	Real CNfds	excluded mimoid has no such C type
+Real	Real CNlink	excluded mimoid has no such C type
+Real	Real COff	excluded mimoid has no such C type
+Real	Real CPid	excluded mimoid has no such C type
+Real	Real CPtrdiff	have
+Real	Real CRLim	excluded mimoid has no such C type
+Real	Real CSChar	have
+Real	Real CSUSeconds	excluded mimoid has no such C type
+Real	Real CShort	have
+Real	Real CSigAtomic	excluded mimoid has no such C type
+Real	Real CSize	have
+Real	Real CSocklen	excluded mimoid has no such C type
+Real	Real CSpeed	excluded mimoid has no such C type
+Real	Real CSsize	excluded mimoid has no such C type
+Real	Real CTcflag	excluded mimoid has no such C type
+Real	Real CTime	excluded mimoid has no such C type
+Real	Real CUChar	have
+Real	Real CUInt	have
+Real	Real CUIntMax	excluded mimoid has no such C type
+Real	Real CUIntPtr	have
+Real	Real CULLong	have
+Real	Real CULong	have
+Real	Real CUSeconds	excluded mimoid has no such C type
+Real	Real CUShort	have
+Real	Real CUid	excluded mimoid has no such C type
+Real	Real CWchar	have
+Real	Real Double	have
+Real	Real Fd	excluded mimoid has no such C type
+Real	Real Float	have
+Real	Real Int	have
+Real	Real Int16	have
+Real	Real Int32	have
+Real	Real Int64	have
+Real	Real Int8	have
+Real	Real IntPtr	excluded no ADR adds it
+Real	Real Integer	have
+Real	Real Natural	have
+Real	Real Word	have
+Real	Real Word16	have
+Real	Real Word32	have
+Real	Real Word64	have
+Real	Real Word8	have
+Real	Real WordPtr	excluded no ADR adds it
+Real	Real a => Real (Const a b)	pending 0197
+Real	Real a => Real (Down a)	pending 0197
+Real	Real a => Real (Identity a)	pending 0197
+RealFloat	RealFloat (f (g a)) => RealFloat (Compose f g a)	pending 0197
+RealFloat	RealFloat CDouble	have
+RealFloat	RealFloat CFloat	have
+RealFloat	RealFloat Double	have
+RealFloat	RealFloat Float	have
+RealFloat	RealFloat a => RealFloat (Const a b)	pending 0197
+RealFloat	RealFloat a => RealFloat (Down a)	pending 0197
+RealFloat	RealFloat a => RealFloat (Identity a)	pending 0197
+RealFrac	HasResolution a => RealFrac (Fixed a)	pending 0202
+RealFrac	Integral a => RealFrac (Ratio a)	pending 0188
+RealFrac	RealFrac (f (g a)) => RealFrac (Compose f g a)	pending 0197
+RealFrac	RealFrac CDouble	pending 0188
+RealFrac	RealFrac CFloat	pending 0188
+RealFrac	RealFrac Double	pending 0188
+RealFrac	RealFrac Float	pending 0188
+RealFrac	RealFrac a => RealFrac (Const a b)	pending 0197
+RealFrac	RealFrac a => RealFrac (Down a)	pending 0197
+RealFrac	RealFrac a => RealFrac (Identity a)	pending 0197
+Semigroup	(Applicative f, Semigroup a) => Semigroup (Ap f a)	pending 0197
+Semigroup	(Generic a, Semigroup (Rep a ())) => Semigroup (Generically a)	pending 0221
+Semigroup	(Semigroup (f a), Semigroup (g a)) => Semigroup (Data.Functor.Product.Product f g a)	pending 0197
+Semigroup	(Semigroup (f p), Semigroup (g p)) => Semigroup ((:*:) f g p)	pending 0221
+Semigroup	(Semigroup a, Semigroup b) => Semigroup (a, b)	pending 0197
+Semigroup	(Semigroup a, Semigroup b, Semigroup c) => Semigroup (a, b, c)	pending 0197
+Semigroup	(Semigroup a, Semigroup b, Semigroup c, Semigroup d) => Semigroup (a, b, c, d)	pending 0197
+Semigroup	(Semigroup a, Semigroup b, Semigroup c, Semigroup d, Semigroup e) => Semigroup (a, b, c, d, e)	pending 0197
+Semigroup	Alternative f => Semigroup (Alt f a)	pending 0197
+Semigroup	Bits a => Semigroup (And a)	pending 0197
+Semigroup	Bits a => Semigroup (Ior a)	pending 0197
+Semigroup	Bits a => Semigroup (Xor a)	pending 0197
+Semigroup	FiniteBits a => Semigroup (Iff a)	pending 0197
+Semigroup	Monoid m => Semigroup (WrappedMonoid m)	pending 0197
+Semigroup	Num a => Semigroup (Data.Monoid.Product a)	have
+Semigroup	Num a => Semigroup (Data.Monoid.Sum a)	have
+Semigroup	Ord a => Semigroup (Data.Semigroup.Max a)	pending 0197
+Semigroup	Ord a => Semigroup (Data.Semigroup.Min a)	pending 0197
+Semigroup	Semigroup ()	have
+Semigroup	Semigroup (Comparison a)	pending 0197
+Semigroup	Semigroup (Data.Foldable1.FromMaybe b)	excluded a type of the runtime, or one that mimoid does not have
+Semigroup	Semigroup (Data.Foldable1.NonEmptyDList a)	excluded a type of the runtime, or one that mimoid does not have
+Semigroup	Semigroup (Data.Monoid.First a)	have
+Semigroup	Semigroup (Data.Monoid.Last a)	have
+Semigroup	Semigroup (Data.Semigroup.First a)	have
+Semigroup	Semigroup (Data.Semigroup.Last a)	have
+Semigroup	Semigroup (Either a b)	have
+Semigroup	Semigroup (Endo a)	have
+Semigroup	Semigroup (Equivalence a)	pending 0197
+Semigroup	Semigroup (NonEmpty a)	pending 0200
+Semigroup	Semigroup (Predicate a)	pending 0197
+Semigroup	Semigroup (Proxy s)	have
+Semigroup	Semigroup (U1 p)	pending 0221
+Semigroup	Semigroup (V1 p)	pending 0221
+Semigroup	Semigroup (f (g a)) => Semigroup (Compose f g a)	pending 0197
+Semigroup	Semigroup (f (g p)) => Semigroup ((:.:) f g p)	pending 0221
+Semigroup	Semigroup (f p) => Semigroup (M1 i c f p)	pending 0221
+Semigroup	Semigroup (f p) => Semigroup (Rec1 f p)	pending 0221
+Semigroup	Semigroup All	have
+Semigroup	Semigroup ByteArray	have
+Semigroup	Semigroup Data.Monoid.Any	have
+Semigroup	Semigroup ExceptionContext	excluded a type of the runtime, or one that mimoid does not have
+Semigroup	Semigroup Ordering	have
+Semigroup	Semigroup Void	have
+Semigroup	Semigroup [a]	have
+Semigroup	Semigroup a => Semigroup (Const a b)	pending 0197
+Semigroup	Semigroup a => Semigroup (Control.Monad.ST.ST s a)	have
+Semigroup	Semigroup a => Semigroup (Data.Foldable1.JoinWith a)	excluded a type of the runtime, or one that mimoid does not have
+Semigroup	Semigroup a => Semigroup (Down a)	pending 0197
+Semigroup	Semigroup a => Semigroup (Dual a)	have
+Semigroup	Semigroup a => Semigroup (IO a)	have
+Semigroup	Semigroup a => Semigroup (Identity a)	pending 0197
+Semigroup	Semigroup a => Semigroup (Maybe a)	have
+Semigroup	Semigroup a => Semigroup (Op a b)	pending 0197
+Semigroup	Semigroup a => Semigroup (STM a)	excluded a type of the runtime, or one that mimoid does not have
+Semigroup	Semigroup a => Semigroup (Solo a)	pending 0214
+Semigroup	Semigroup b => Semigroup (a -> b)	pending 0197
+Semigroup	Semigroup c => Semigroup (K1 i c p)	pending 0221
+Semigroup	Semigroup p => Semigroup (Par1 p)	pending 0221
+Show	(Ix a, Show a, Show b) => Show (Array a b)	pending 0205
+Show	(Show (f a), Show (g a)) => Show (Data.Functor.Product.Product f g a)	pending 0197
+Show	(Show (f a), Show (g a)) => Show (Data.Functor.Sum.Sum f g a)	pending 0197
+Show	(Show (f p), Show (g p)) => Show ((:*:) f g p)	pending 0221
+Show	(Show (f p), Show (g p)) => Show ((:+:) f g p)	pending 0221
+Show	(Show a, Show b) => Show (Arg a b)	pending 0197
+Show	(Show a, Show b) => Show (Either a b)	have
+Show	(Show a, Show b) => Show (a, b)	have
+Show	(Show a, Show b, Show c) => Show (a, b, c)	have
+Show	(Show a, Show b, Show c, Show d) => Show (a, b, c, d)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e) => Show (a, b, c, d, e)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f) => Show (a, b, c, d, e, f)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g) => Show (a, b, c, d, e, f, g)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h) => Show (a, b, c, d, e, f, g, h)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i) => Show (a, b, c, d, e, f, g, h, i)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j) => Show (a, b, c, d, e, f, g, h, i, j)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k) => Show (a, b, c, d, e, f, g, h, i, j, k)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l) => Show (a, b, c, d, e, f, g, h, i, j, k, l)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n)	pending 0197
+Show	(Show a, Show b, Show c, Show d, Show e, Show f, Show g, Show h, Show i, Show j, Show k, Show l, Show m, Show n, Show o) => Show (a, b, c, d, e, f, g, h, i, j, k, l, m, n, o)	pending 0197
+Show	HasResolution a => Show (Fixed a)	pending 0202
+Show	Show ()	have
+Show	Show (Coercion a b)	excluded proofs of type equality have no module
+Show	Show (ConstPtr a)	have
+Show	Show (Control.Monad.ST.ST s a)	have
+Show	Show (ForeignPtr a)	excluded no ADR adds it
+Show	Show (FunPtr a)	have
+Show	Show (OrderingI a b)	excluded proofs of type equality have no module
+Show	Show (Proxy s)	have
+Show	Show (Ptr a)	have
+Show	Show (SChar c)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show (SNat n)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show (SSymbol s)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show (Type.Reflection.TypeRep a)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show (U1 p)	pending 0221
+Show	Show (URec Char p)	pending 0221
+Show	Show (URec Double p)	pending 0221
+Show	Show (URec Float p)	pending 0221
+Show	Show (URec Int p)	pending 0221
+Show	Show (URec Word p)	pending 0221
+Show	Show (V1 p)	pending 0221
+Show	Show (a -> b)	excluded Text.Show.Functions only
+Show	Show (a :~: b)	excluded proofs of type equality have no module
+Show	Show (a :~~: b)	excluded proofs of type equality have no module
+Show	Show (f (g a)) => Show (Compose f g a)	pending 0197
+Show	Show (f (g p)) => Show ((:.:) f g p)	pending 0221
+Show	Show (f a) => Show (Alt f a)	pending 0197
+Show	Show (f a) => Show (Ap f a)	pending 0197
+Show	Show (f p) => Show (M1 i c f p)	pending 0221
+Show	Show (f p) => Show (Rec1 f p)	pending 0221
+Show	Show All	have
+Show	Show AllocationLimitExceeded	pending 0190
+Show	Show ArithException	pending 0190
+Show	Show ArrayException	pending 0190
+Show	Show AssertionFailed	pending 0190
+Show	Show Associativity	pending 0221
+Show	Show AsyncException	pending 0190
+Show	Show BlockReason	excluded a type of the runtime, or one that mimoid does not have
+Show	Show BlockedIndefinitelyOnMVar	pending 0190
+Show	Show BlockedIndefinitelyOnSTM	pending 0190
+Show	Show Bool	have
+Show	Show BufferMode	pending 0214
+Show	Show ByteArray	have
+Show	Show ByteOrder	excluded a type of the runtime, or one that mimoid does not have
+Show	Show CBlkCnt	excluded mimoid has no such C type
+Show	Show CBlkSize	excluded mimoid has no such C type
+Show	Show CBool	have
+Show	Show CCFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show CCc	excluded mimoid has no such C type
+Show	Show CChar	have
+Show	Show CClock	excluded mimoid has no such C type
+Show	Show CClockId	excluded mimoid has no such C type
+Show	Show CDev	excluded mimoid has no such C type
+Show	Show CDouble	have
+Show	Show CFloat	have
+Show	Show CFsBlkCnt	excluded mimoid has no such C type
+Show	Show CFsFilCnt	excluded mimoid has no such C type
+Show	Show CGid	excluded mimoid has no such C type
+Show	Show CId	excluded mimoid has no such C type
+Show	Show CIno	excluded mimoid has no such C type
+Show	Show CInt	have
+Show	Show CIntMax	excluded mimoid has no such C type
+Show	Show CIntPtr	have
+Show	Show CKey	excluded mimoid has no such C type
+Show	Show CLLong	have
+Show	Show CLong	have
+Show	Show CMode	excluded mimoid has no such C type
+Show	Show CNfds	excluded mimoid has no such C type
+Show	Show CNlink	excluded mimoid has no such C type
+Show	Show COff	excluded mimoid has no such C type
+Show	Show CPid	excluded mimoid has no such C type
+Show	Show CPtrdiff	have
+Show	Show CRLim	excluded mimoid has no such C type
+Show	Show CSChar	have
+Show	Show CSUSeconds	excluded mimoid has no such C type
+Show	Show CShort	have
+Show	Show CSigAtomic	excluded mimoid has no such C type
+Show	Show CSize	have
+Show	Show CSocklen	excluded mimoid has no such C type
+Show	Show CSpeed	excluded mimoid has no such C type
+Show	Show CSsize	excluded mimoid has no such C type
+Show	Show CTcflag	excluded mimoid has no such C type
+Show	Show CTime	excluded mimoid has no such C type
+Show	Show CUChar	have
+Show	Show CUInt	have
+Show	Show CUIntMax	excluded mimoid has no such C type
+Show	Show CUIntPtr	have
+Show	Show CULLong	have
+Show	Show CULong	have
+Show	Show CUSeconds	excluded mimoid has no such C type
+Show	Show CUShort	have
+Show	Show CUid	excluded mimoid has no such C type
+Show	Show CWchar	have
+Show	Show CallStack	excluded CallStack holds no locations
+Show	Show Char	have
+Show	Show CodingFailureMode	excluded a type of the runtime, or one that mimoid does not have
+Show	Show CodingProgress	excluded a type of the runtime, or one that mimoid does not have
+Show	Show CompactionFailed	pending 0190
+Show	Show ConcFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Constr	excluded a type of the runtime, or one that mimoid does not have
+Show	Show ConstrRep	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Control.Exception.TypeError	pending 0190
+Show	Show Data.Data.Fixity	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Data.Monoid.Any	have
+Show	Show DataRep	excluded a type of the runtime, or one that mimoid does not have
+Show	Show DataType	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Deadlock	pending 0190
+Show	Show DebugFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show DecidedStrictness	pending 0221
+Show	Show DoCostCentres	excluded a type of the runtime, or one that mimoid does not have
+Show	Show DoHeapProfile	excluded a type of the runtime, or one that mimoid does not have
+Show	Show DoTrace	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Double	have
+Show	Show Dynamic	excluded a type of the runtime, or one that mimoid does not have
+Show	Show ErrorCall	have
+Show	Show ExitCode	pending 0190
+Show	Show Fd	excluded mimoid has no such C type
+Show	Show FileLockingNotSupported	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Fingerprint	excluded a type of the runtime, or one that mimoid does not have
+Show	Show FixIOException	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Float	have
+Show	Show FractionalExponentBase	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GCDetails	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GCFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GHC.Exception.SrcLoc	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GHC.Generics.Fixity	pending 0221
+Show	Show GHC.IO.FD.FD	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GHC.Internal.ClosureTypes.ClosureType	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GHC.Internal.IOPort.IOPortException	excluded a type of the runtime, or one that mimoid does not have
+Show	Show GeneralCategory	have
+Show	Show GiveGCStats	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Handle	have
+Show	Show HandlePosn	pending 0196
+Show	Show HandleType	excluded a type of the runtime, or one that mimoid does not have
+Show	Show HpcFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show IOErrorType	have
+Show	Show IOException	have
+Show	Show IOMode	pending 0214
+Show	Show InfoProv	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Int	have
+Show	Show Int16	have
+Show	Show Int32	have
+Show	Show Int64	have
+Show	Show Int8	have
+Show	Show IntPtr	have
+Show	Show Integer	have
+Show	Show IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
+Show	Show KindRep	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Levity	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Lexeme	pending 0197
+Show	Show MaskingState	excluded a type of the runtime, or one that mimoid does not have
+Show	Show MiscFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Module	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Natural	have
+Show	Show NestedAtomically	pending 0190
+Show	Show Newline	pending 0196
+Show	Show NewlineMode	pending 0196
+Show	Show NoMatchingContinuationPrompt	pending 0190
+Show	Show NoMethodError	pending 0190
+Show	Show NonTermination	pending 0190
+Show	Show Number	pending 0197
+Show	Show Ordering	have
+Show	Show ParFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show PatternMatchFail	pending 0190
+Show	Show ProfFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show RTSFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show RTSStats	excluded a type of the runtime, or one that mimoid does not have
+Show	Show RecConError	pending 0190
+Show	Show RecSelError	pending 0190
+Show	Show RecUpdError	pending 0190
+Show	Show RuntimeRep	excluded a type of the runtime, or one that mimoid does not have
+Show	Show SeekMode	pending 0196
+Show	Show SomeAsyncException	have
+Show	Show SomeChar	excluded a type of the runtime, or one that mimoid does not have
+Show	Show SomeException	have
+Show	Show SomeNat	excluded a type of the runtime, or one that mimoid does not have
+Show	Show SomeSymbol	excluded a type of the runtime, or one that mimoid does not have
+Show	Show SomeTypeRep	excluded a type of the runtime, or one that mimoid does not have
+Show	Show SourceStrictness	pending 0221
+Show	Show SourceUnpackedness	pending 0221
+Show	Show StackEntry	excluded a type of the runtime, or one that mimoid does not have
+Show	Show StaticPtrInfo	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TextEncoding	have
+Show	Show ThreadId	excluded a type of the runtime, or one that mimoid does not have
+Show	Show ThreadStatus	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TickyFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Timeout	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TrName	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TraceFlags	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TyCon	excluded a type of the runtime, or one that mimoid does not have
+Show	Show TypeLitSort	excluded a type of the runtime, or one that mimoid does not have
+Show	Show VecCount	excluded a type of the runtime, or one that mimoid does not have
+Show	Show VecElem	excluded a type of the runtime, or one that mimoid does not have
+Show	Show Version	pending 0215
+Show	Show Void	have
+Show	Show Word	have
+Show	Show Word16	have
+Show	Show Word32	have
+Show	Show Word64	have
+Show	Show Word8	have
+Show	Show WordPtr	have
+Show	Show a => Show (And a)	pending 0197
+Show	Show a => Show (Complex a)	excluded no module Data.Complex
+Show	Show a => Show (Const a b)	pending 0197
+Show	Show a => Show (Data.Monoid.First a)	have
+Show	Show a => Show (Data.Monoid.Last a)	have
+Show	Show a => Show (Data.Monoid.Product a)	have
+Show	Show a => Show (Data.Monoid.Sum a)	have
+Show	Show a => Show (Data.Semigroup.First a)	have
+Show	Show a => Show (Data.Semigroup.Last a)	have
+Show	Show a => Show (Data.Semigroup.Max a)	pending 0197
+Show	Show a => Show (Data.Semigroup.Min a)	pending 0197
+Show	Show a => Show (Down a)	have
+Show	Show a => Show (Dual a)	have
+Show	Show a => Show (ExceptionWithContext a)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show a => Show (Identity a)	have
+Show	Show a => Show (Iff a)	pending 0197
+Show	Show a => Show (Ior a)	pending 0197
+Show	Show a => Show (Maybe a)	have
+Show	Show a => Show (NonEmpty a)	pending 0200
+Show	Show a => Show (Ratio a)	pending 0188
+Show	Show a => Show (Solo a)	pending 0214
+Show	Show a => Show (Xor a)	pending 0197
+Show	Show a => Show (ZipList a)	have
+Show	Show a => Show [a]	have
+Show	Show c => Show (K1 i c p)	pending 0221
+Show	Show e => Show (GHC.Internal.Exception.Type.NoBacktrace e)	excluded a type of the runtime, or one that mimoid does not have
+Show	Show m => Show (WrappedMonoid m)	pending 0197
+Show	Show p => Show (Par1 p)	pending 0221
+Show1	(Show a, Show b) => Show1 ((,,) a b)	pending 0214
+Show1	(Show a, Show b, Show c) => Show1 ((,,,) a b c)	pending 0214
+Show1	(Show1 f, Show1 g) => Show1 (Compose f g)	pending 0197
+Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Product.Product f g)	pending 0197
+Show1	(Show1 f, Show1 g) => Show1 (Data.Functor.Sum.Sum f g)	pending 0197
+Show1	Show a => Show1 ((,) a)	pending 0214
+Show1	Show a => Show1 (Const a)	pending 0197
+Show1	Show a => Show1 (Either a)	pending 0214
+Show1	Show1 Complex	excluded no module Data.Complex
+Show1	Show1 Down	pending 0197
+Show1	Show1 Identity	pending 0197
+Show1	Show1 Maybe	pending 0214
+Show1	Show1 NonEmpty	pending 0200
+Show1	Show1 Proxy	pending 0214
+Show1	Show1 Solo	pending 0214
+Show1	Show1 []	pending 0214
+Show2	(Show a, Show b) => Show2 ((,,,) a b)	pending 0214
+Show2	Show a => Show2 ((,,) a)	pending 0214
+Show2	Show2 (,)	pending 0214
+Show2	Show2 Const	pending 0197
+Show2	Show2 Either	pending 0214
+Storable	(Storable a, Integral a) => Storable (Ratio a)	pending 0214
+Storable	Storable ()	pending 0214
+Storable	Storable (ConstPtr a)	have
+Storable	Storable (FunPtr a)	have
+Storable	Storable (Ptr a)	have
+Storable	Storable (StablePtr a)	have
+Storable	Storable Bool	have
+Storable	Storable CBlkCnt	excluded mimoid has no such C type
+Storable	Storable CBlkSize	excluded mimoid has no such C type
+Storable	Storable CBool	have
+Storable	Storable CCc	excluded mimoid has no such C type
+Storable	Storable CChar	have
+Storable	Storable CClock	excluded mimoid has no such C type
+Storable	Storable CClockId	excluded mimoid has no such C type
+Storable	Storable CDev	excluded mimoid has no such C type
+Storable	Storable CDouble	have
+Storable	Storable CFloat	have
+Storable	Storable CFsBlkCnt	excluded mimoid has no such C type
+Storable	Storable CFsFilCnt	excluded mimoid has no such C type
+Storable	Storable CGid	excluded mimoid has no such C type
+Storable	Storable CId	excluded mimoid has no such C type
+Storable	Storable CIno	excluded mimoid has no such C type
+Storable	Storable CInt	have
+Storable	Storable CIntMax	excluded mimoid has no such C type
+Storable	Storable CIntPtr	have
+Storable	Storable CKey	excluded mimoid has no such C type
+Storable	Storable CLLong	have
+Storable	Storable CLong	have
+Storable	Storable CMode	excluded mimoid has no such C type
+Storable	Storable CNfds	excluded mimoid has no such C type
+Storable	Storable CNlink	excluded mimoid has no such C type
+Storable	Storable COff	excluded mimoid has no such C type
+Storable	Storable CPid	excluded mimoid has no such C type
+Storable	Storable CPtrdiff	have
+Storable	Storable CRLim	excluded mimoid has no such C type
+Storable	Storable CSChar	have
+Storable	Storable CSUSeconds	excluded mimoid has no such C type
+Storable	Storable CShort	have
+Storable	Storable CSigAtomic	excluded mimoid has no such C type
+Storable	Storable CSize	have
+Storable	Storable CSocklen	excluded mimoid has no such C type
+Storable	Storable CSpeed	excluded mimoid has no such C type
+Storable	Storable CSsize	excluded mimoid has no such C type
+Storable	Storable CTcflag	excluded mimoid has no such C type
+Storable	Storable CTime	excluded mimoid has no such C type
+Storable	Storable CUChar	have
+Storable	Storable CUInt	have
+Storable	Storable CUIntMax	excluded mimoid has no such C type
+Storable	Storable CUIntPtr	have
+Storable	Storable CULLong	have
+Storable	Storable CULong	have
+Storable	Storable CUSeconds	excluded mimoid has no such C type
+Storable	Storable CUShort	have
+Storable	Storable CUid	excluded mimoid has no such C type
+Storable	Storable CWchar	have
+Storable	Storable Char	have
+Storable	Storable Double	have
+Storable	Storable Fd	excluded mimoid has no such C type
+Storable	Storable Fingerprint	excluded a type of the runtime, or one that mimoid does not have
+Storable	Storable Float	have
+Storable	Storable Int	have
+Storable	Storable Int16	have
+Storable	Storable Int32	have
+Storable	Storable Int64	have
+Storable	Storable Int8	have
+Storable	Storable IntPtr	excluded no ADR adds it
+Storable	Storable IoSubSystem	excluded a type of the runtime, or one that mimoid does not have
+Storable	Storable Word	have
+Storable	Storable Word16	have
+Storable	Storable Word32	have
+Storable	Storable Word64	have
+Storable	Storable Word8	have
+Storable	Storable WordPtr	excluded no ADR adds it
+Storable	Storable a => Storable (Complex a)	excluded no module Data.Complex
+Storable	Storable a => Storable (Const a b)	pending 0197
+Storable	Storable a => Storable (Down a)	pending 0197
+Storable	Storable a => Storable (Identity a)	pending 0197
+TestCoercion	TestCoercion ((:~:) a)	excluded proofs of type equality have no module
+TestCoercion	TestCoercion ((:~~:) a)	excluded proofs of type equality have no module
+TestCoercion	TestCoercion (Coercion a)	excluded proofs of type equality have no module
+TestCoercion	TestCoercion SChar	excluded proofs of type equality have no module
+TestCoercion	TestCoercion SNat	excluded proofs of type equality have no module
+TestCoercion	TestCoercion SSymbol	excluded proofs of type equality have no module
+TestEquality	TestEquality ((:~:) a)	excluded proofs of type equality have no module
+TestEquality	TestEquality ((:~~:) a)	excluded proofs of type equality have no module
+TestEquality	TestEquality SChar	excluded proofs of type equality have no module
+TestEquality	TestEquality SNat	excluded proofs of type equality have no module
+TestEquality	TestEquality SSymbol	excluded proofs of type equality have no module
+TestEquality	TestEquality Type.Reflection.TypeRep	excluded proofs of type equality have no module
+TestEquality	TestEquality f => TestEquality (Compose f g)	excluded proofs of type equality have no module
+Traversable	(Traversable f, Traversable g) => Traversable (Compose f g)	pending 0197
+Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Product.Product f g)	pending 0197
+Traversable	(Traversable f, Traversable g) => Traversable (Data.Functor.Sum.Sum f g)	pending 0197
+Traversable	(Traversable f, Traversable g) => Traversable (f :*: g)	pending 0221
+Traversable	(Traversable f, Traversable g) => Traversable (f :+: g)	pending 0221
+Traversable	(Traversable f, Traversable g) => Traversable (f :.: g)	pending 0221
+Traversable	Ix i => Traversable (Array i)	pending 0205
+Traversable	Traversable ((,) a)	pending 0197
+Traversable	Traversable (Arg a)	pending 0197
+Traversable	Traversable (Const m)	pending 0197
+Traversable	Traversable (Either a)	have
+Traversable	Traversable (K1 i c)	pending 0221
+Traversable	Traversable Complex	excluded no module Data.Complex
+Traversable	Traversable Data.Monoid.First	pending 0197
+Traversable	Traversable Data.Monoid.Last	pending 0197
+Traversable	Traversable Data.Monoid.Product	pending 0197
+Traversable	Traversable Data.Monoid.Sum	pending 0197
+Traversable	Traversable Data.Semigroup.First	pending 0197
+Traversable	Traversable Data.Semigroup.Last	pending 0197
+Traversable	Traversable Data.Semigroup.Max	pending 0197
+Traversable	Traversable Data.Semigroup.Min	pending 0197
+Traversable	Traversable Down	pending 0197
+Traversable	Traversable Dual	pending 0197
+Traversable	Traversable Identity	pending 0197
+Traversable	Traversable Maybe	have
+Traversable	Traversable NonEmpty	pending 0200
+Traversable	Traversable Par1	pending 0221
+Traversable	Traversable Proxy	have
+Traversable	Traversable Solo	pending 0214
+Traversable	Traversable U1	pending 0221
+Traversable	Traversable UAddr	pending 0221
+Traversable	Traversable UChar	pending 0221
+Traversable	Traversable UDouble	pending 0221
+Traversable	Traversable UFloat	pending 0221
+Traversable	Traversable UInt	pending 0221
+Traversable	Traversable UWord	pending 0221
+Traversable	Traversable V1	pending 0221
+Traversable	Traversable ZipList	have
+Traversable	Traversable []	have
+Traversable	Traversable f => Traversable (Alt f)	pending 0197
+Traversable	Traversable f => Traversable (Ap f)	pending 0197
+Traversable	Traversable f => Traversable (M1 i c f)	pending 0221
+Traversable	Traversable f => Traversable (Rec1 f)	pending 0221

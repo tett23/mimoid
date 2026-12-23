@@ -29,6 +29,15 @@ instance Monad (ST s) where
   {-# INLINE (>>) #-}
   ST m >> ST k = ST (\s -> case m s of (# _, _ #) -> k s)
 
+instance Semigroup a => Semigroup (ST s a) where
+  a <> b = a >>= \x -> b >>= \y -> return (x <> y)
+
+instance Monoid a => Monoid (ST s a) where
+  mempty = return mempty
+
+instance Show (ST s a) where
+  showsPrec _ _ = showString "<<ST action>>"
+
 {-# INLINE runST #-}
 runST :: (forall s. ST s a) -> a
 runST (ST f) = case f realWorld# of (# _, a #) -> a
