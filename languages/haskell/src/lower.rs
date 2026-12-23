@@ -202,15 +202,17 @@ fn is_unlifted_ty(ty: &Ty) -> bool {
 
 /// Lowers all modules of a program into one module.
 pub fn lower_program(prog: &Program, mods: &[LowerModule]) -> R<FrontendCoreModule> {
-    lower_program_with_exports(prog, mods, &[])
+    lower_program_with_exports(prog, mods, &[], false)
 }
 
 /// Lowers all modules of a program into one module, restricting `is_pub` to `exports`
 /// when `exports` is non-empty and generating eta-expanded wrappers for point-free exports.
+/// `keep_all_instances` keeps the dictionary of every instance (ADR 0240).
 pub fn lower_program_with_exports(
     prog: &Program,
     mods: &[LowerModule],
     exports: &[String],
+    keep_all_instances: bool,
 ) -> R<FrontendCoreModule> {
     let mut out = Out::default();
     register_ctors(prog, &mut out.ctors);
@@ -401,7 +403,17 @@ pub fn lower_program_with_exports(
             }
         }
     }
-    drop_unreachable_lib_funcs(&mut core, &out.lib_funcs, !exports.is_empty());
+    let kept_dictionaries: BTreeSet<&str> = if keep_all_instances {
+        prog.instances.iter().map(|i| i.sym.as_str()).collect()
+    } else {
+        BTreeSet::new()
+    };
+    drop_unreachable_lib_funcs(
+        &mut core,
+        &out.lib_funcs,
+        !exports.is_empty(),
+        &kept_dictionaries,
+    );
     Ok(core)
 }
 
@@ -412,6 +424,7 @@ fn drop_unreachable_lib_funcs(
     core: &mut FrontendCoreModule,
     lib_funcs: &BTreeSet<String>,
     has_exports: bool,
+    kept_dictionaries: &BTreeSet<&str>,
 ) {
     let has_entry = core.funcs.iter().any(|f| f.name == "mimoid_entry");
     if !has_entry && !has_exports {
@@ -423,7 +436,10 @@ fn drop_unreachable_lib_funcs(
         .funcs
         .iter()
         .filter(|f| {
-            f.name == "mimoid_entry" || (has_exports && f.is_pub) || !lib_funcs.contains(&f.name)
+            f.name == "mimoid_entry"
+                || (has_exports && f.is_pub)
+                || !lib_funcs.contains(&f.name)
+                || kept_dictionaries.contains(f.name.as_str())
         })
         .map(|f| f.name.as_str())
         .collect();

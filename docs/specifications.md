@@ -404,7 +404,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 また、`peg-hs` 向けの純粋標準ライブラリシンボル計 47 エントリを備える（[ADR 0139](adr/0139-peg-hs-pure-stdlib-symbols.md)）。`Data.Text` は 26 関数（`all`、`any`、`breakOn`、`breakOnEnd`、`cons`、`count`、`drop`、`dropEnd`、`dropWhile`、`dropWhileEnd`、`filter`、`foldr`、`head`、`lines`、`span`、`split`、`splitAt`、`stripEnd`、`stripPrefix`、`stripStart`、`stripSuffix`、`take`、`takeWhile`、`takeWhileEnd`、`unwords`、`words`）を公開する。スライス操作は UTF-8 文字境界を保ち、`head` の空入力と `breakOn`・`breakOnEnd`・`count` の空検索語は実行時エラーで停止する。`Data.Map.Strict` は `Data.Map.Internal` の 8 関数（`elems`、`fromList`、`keys`、`map`、`member`、`null`、`toAscList`、`toList`）を再エクスポートし、新規 5 関数（`filter`、`fromListWith`、`fromSet`、`keysSet`、`mapWithKey`）を公開する。`Data.Map.Internal` の `map`・`mapWithKey`・`fromListWith`・`fromSet` は値を `prim'seq` で正格化し、`fromListWith` は `f new old` の順で結合する。加えて、`Data.Set` は `disjoint`、`Data.Char` は `isAsciiUpper`、`Data.List` は `inits` と `mapAccumL`、`Data.ByteString` は純粋 4 関数（`breakSubstring`、`isPrefixOf`、`null`、`splitAt`）を公開する。
 また、`mimoid-hs` は埋め込み `BASE_LIBRARY` 内のモジュールとその推移的インポートを `is_lib: true` でコンパイルする `compile_base_library_module_with_parser_and_options` を公開する一方、ユーザーソース向け API は引き続き `is_lib: false` と `prim'*` 予約保護を維持する（[ADR 0140](adr/0140-standalone-native-host-dispatch-bs-io-and-lib-api.md)）。
 加えて、`mimoid-hs` のトップレベル値（関数、パターン束縛、双方向パターンシノニム構築子、およびレコードフィールドセレクタ）の内部コアシンボルは、`is_lib`・公開可否・`main` にかかわらず常に `<mod_sym>__<raw>` に修飾される。`exports` が空のときは `apply_exports` が `ValKind::Fn.sym` 一致で各モジュールの型シグネチャを引き当て、`exports` が明示されたときだけ非修飾の公開ラッパをエントリモジュール優先・次いで全モジュール中一意の順で生成する（[ADR 0156](adr/0156-qualify-exported-haskell-fn-symbols.md)）。
-`mimoid-hs` は、基本ライブラリのモジュールを下ろす間に `Out::funcs` に足した関数（トップレベルの関数、インスタンスのメソッド、辞書の関数、部分適用の関数、およびラムダの関数）を基本ライブラリの関数として記録し、`apply_exports` と任意のホストエフェクトの処理の後に、到達しないものを `drop_unreachable_lib_funcs` で `FrontendCoreModule::funcs` から落とす。除去は、`mimoid_entry` を持つか export を指定したプログラムだけで行い、`mimoid_entry` が無く export も空のライブラリのビルドでは関数を落とさない。起点は、`mimoid_entry`、export を指定したときの `is_pub == true` の関数、および基本ライブラリの関数でないすべての関数（利用者のモジュールの関数とそのラムダと部分適用の関数、`_hs_*` の関数、`apply_exports` の包み関数と `<名前>__inner` の関数）の和集合であり、`App`、`Closure`、および `Var` の参照をたどる。残る関数の参照はすべて出力の関数を指すので、`optimize == false` でも下ろせる。到達する基本ライブラリの関数は公開関数のまま残るので、Wasm の export は、到達する基本ライブラリの関数と利用者の関数だけになる（[ADR 0178](adr/0178-drop-unreachable-haskell-base-library-functions.md)）。
+`mimoid-hs` は、基本ライブラリのモジュールを下ろす間に `Out::funcs` に足した関数（トップレベルの関数、インスタンスのメソッド、辞書の関数、部分適用の関数、およびラムダの関数）を基本ライブラリの関数として記録し、`apply_exports` と任意のホストエフェクトの処理の後に、到達しないものを `drop_unreachable_lib_funcs` で `FrontendCoreModule::funcs` から落とす。除去は、`mimoid_entry` を持つか export を指定したプログラムだけで行い、`mimoid_entry` が無く export も空のライブラリのビルドでは関数を落とさない。起点は、`mimoid_entry`、export を指定したときの `is_pub == true` の関数、および基本ライブラリの関数でないすべての関数（利用者のモジュールの関数とそのラムダと部分適用の関数、`_hs_*` の関数、`apply_exports` の包み関数と `<名前>__inner` の関数）の和集合であり、`HaskellCompileOptions::keep_all_instances` が `true` のときは全てのインスタンスの辞書の関数も起点に加わる（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。起点からは、`App`、`Closure`、および `Var` の参照をたどる。残る関数の参照はすべて出力の関数を指すので、`optimize == false` でも下ろせる。到達する基本ライブラリの関数は公開関数のまま残るので、Wasm の export は、到達する基本ライブラリの関数と利用者の関数だけになる（[ADR 0178](adr/0178-drop-unreachable-haskell-base-library-functions.md)）。
 また、深いサンク強制連鎖と文字列連結のスタック消費削減のため、シングルスレッド（`!is_mt`）Wasm の `build_rt_force` は `pending_head` 反復ループ（例外・メータリングエラー時は恒等サンク関数で親サンクを `UNFORCED` へ巻き戻す）を用い、`simplify_core` は非自己再帰の `Force(LetThunk { name, value, body: Var(name) })` を `Force(value)` へ簡約し、Haskell 下ろしは飽和した `Prelude.seq` 呼び出しを `let_strict(t, force(a), b)` へ直接降下する。あわせて、`Data.Text.Internal` の `concatTexts`・`unlinesTexts`・`intercalateTexts`、`Data.Text.length`、および `Prelude.lengthFrom` はトップレベルの正格末尾再帰ヘルパーと `prim'seq` により `O(1)` スタックで動作する（[ADR 0157](adr/0157-reduce-deep-thunk-force-stack-depth.md)）。
 さらに、mSSA の下ろしは、入口のブロックが純粋な前置きに続いて、自身の捕捉から読んだ値（`Copy` を挟むものを含む）への `Force(child)` を持つ非公開のサンク関数を、`SsaInst::ThunkYield` で `child` の強制を `yield` する初期関数と、強制した値を受け取って残りを計算する継続関数に分ける。シングルスレッドの Wasm の `build_rt_force_iter_cont` とネイティブの `__mimoid_force` は、`yield` を受けると親サンクと継続関数を明示的な継続スタック（`4096` バイトのチャンクに `168` フレーム）へ積んで `child` を評価し、`Add(Force(acc), 1)` のような先頭の `Force` を持つ深いサンク連鎖をコールスタックの深さに依存せずに評価する。先頭で定数を `Force` するサンクは分けない。前置きで作った箱は、`yield` の直後に解放されるためである。エラーのときは継続スタックを呼び出し開始時の深さまで戻し、積んだサンクを `UNFORCED` に戻す。マルチスレッドでは `ThunkYield` は `child` を直接強制して継続関数を呼ぶ（[ADR 0160](adr/0160-iterative-non-tail-force-continuation-stack.md)、[ADR 0176](adr/0176-split-thunks-only-on-captured-children.md)）。
 
@@ -461,17 +461,33 @@ mSSA への下ろしは、最適化と刈り込みの後の `BuiltinCall` の名
 名前の各出現には、推論した型に合う辞書を渡す。辞書のインスタンスが決まっていれば、そのインスタンスのメソッドの関数を直接呼ぶ。
 
 外の呼び出し元は、`compile_program_with_options` などが返す `HaskellInterface` を使い、クラスの制約を持つ公開関数を辞書つきで呼べる（[ADR 0166](adr/0166-expose-instances-in-haskell-interface.md)）。
-`HaskellInterface::instances` は、読み込んだ全てのモジュールのインスタンスを、型推論が調べる順に並べた表で、公開の一覧では絞らない。
+`HaskellInterface::instances` は、読み込んだ全てのモジュールのインスタンスのうち、辞書の関数が同じ出力の `core` に残るものを、型推論が調べる順に並べた表で、公開の一覧では絞らない（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
+全てのインスタンスの表は、同じ順で、`HaskellInterface` の非公開のフィールド `instance_table` が持つ。
+`HaskellCompileOptions::keep_all_instances`（既定は `false`）を `true` にすると、`main` の有無に関係なく、全てのインスタンスの辞書が `core` に残る（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
+ビルドごとの辞書の扱いは次の表のとおりである。「`main` を持つビルド」は、入口（最初に渡したソース）のモジュールが `main` を定義し、出力に `mimoid_entry` があるビルドであり、入口でないモジュールの `main` は扱いに関係しない。
+
+| ビルド | `keep_all_instances` | 辞書 | `instances` |
+| --- | --- | --- | --- |
+| `main` の無いビルド（export は空） | `false` または `true` | 全て残る | 全てのインスタンス |
+| `main` を持つビルド | `false` | 到達しない基本ライブラリの辞書が落ちる | 定義の残るインスタンスだけ |
+| `main` を持つビルド | `true` | 全て残る | 全てのインスタンス |
+| export を指定したビルド | `compile_program_with_exports_and_options` に渡した値（`compile_program_with_exports` は `false`） | `false` なら到達しない基本ライブラリの辞書が落ちる | 返さない |
+
+利用者のモジュールのインスタンスの辞書は、どのビルドでも残る。
+`main` も定義するライブラリのモジュールを入口に置き、型クラスの制約を持つ関数を辞書つきで呼ぶ呼び出し元は、`keep_all_instances` を `true` にする。
 `HaskellInterface::resolve_instance` は、クラスの名前と型変数の無い型を受け取り、型推論が選ぶインスタンスの辞書を作る木 `HaskellDict` を返す。
 クラスは修飾した名前、データ型は `HaskellDataSig::qualified_name`、型シノニムは展開した形で渡す。クラスの名前には、公開関数の `scheme.preds` の `class` をそのまま渡せる。
 修飾しないクラスの名前は、`Prelude` のクラスでも、知らないクラスとして `NoInstance` を返す（[ADR 0180](adr/0180-identify-haskell-classes-by-qualified-name.md)）。
 `Int`、`Double`、`Char`、`Bool`、`Ordering`、`IO`、`Maybe`、`Either` は `Prelude.` を省いてもよく、`String` は `[Char]` として扱う。
 型変数を含む型は `OpenType`、インスタンスが無ければ、前提の順の深さ優先で最初に解けなかった制約を持つ `NoInstance`、前提をたどる深さが 64 を超えるか、照合する型の大きさの合計が `2^18` を超えれば `TooDeep` を返す。
+照合は `instance_table` で行うので、選ぶインスタンスは辞書が落ちたかに関係しない。
+木が最後まで解け、その木に辞書の関数が `core` に無いインスタンスがあれば、木を前提の順の深さ優先で親を子より先に見て、最初に見つけた節の制約を持つ `Dropped` を返す（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
+エラーは `OpenType`、`TooDeep`、`NoInstance` の後に `Dropped` を調べる。
 
 辞書は次の約束で渡す。
 
 - 最初に渡したソースのモジュールに `main` が無ければ、渡した全てのソースのモジュールの、制約を持つ公開関数の `core_symbol` は、`scheme.preds` の順に並べた辞書を先頭に受け取り、その後に、型に現れる全ての引数を受け取る。定義の左辺に書いていない引数も受け取る。最も外側の辞書は、値で渡してもサンクに包んで渡してもよい。最初に渡したソースのモジュールに `main` があれば、どのモジュールの公開関数にもこの約束は当てはまらない。
-- `HaskellDict` の辞書は、`core_symbol` の関数を、`args` の辞書をサンクに包んで適用した値である。`args` が空のときは、引数の無い適用とする。`core_symbol` の関数は、同じ `HaskellCompileOutput` の `core` に必ず定義がある。
+- `HaskellDict` の辞書は、`core_symbol` の関数を、`args` の辞書をサンクに包んで適用した値である。`args` が空のときは、引数の無い適用とする。`instances` の各インスタンスと、`resolve_instance` が `Ok` で返す `HaskellDict` の `core_symbol` の関数は、同じ `HaskellCompileOutput` の `core` に必ず定義がある（[ADR 0240](adr/0240-keep-haskell-instance-dictionaries-on-request.md)）。
 - 辞書の中の並びは約束に含めない。
 
 `HaskellInterface::exports` と `HaskellInterface::data_types` は、最初に渡したソースのモジュールの公開の一覧だけを持つ。
