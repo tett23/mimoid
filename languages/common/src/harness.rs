@@ -646,3 +646,5 @@ if (isMainThread && STACK_MB > 0) {
   }
 }
 "#;
+
+// Temporary: runs every language test for ADR 0232.
