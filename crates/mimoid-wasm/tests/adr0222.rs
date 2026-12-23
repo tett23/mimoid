@@ -84,7 +84,8 @@ const pages = () => memory.buffer.byteLength / 65536;
 const alloc = instance.exports.__mimoid_alloc;
 alloc(65536);
 assert.equal(pages(), 17);
-alloc(15 * 65536);
+// A block takes the next power of two (root ADR 0185).
+for (const n of [8, 4, 2, 1]) alloc(n * 65536);
 assert.equal(pages(), 17);
 // 3 pages are left, and the value needs 2.
 const p = alloc(2 * 65536);
@@ -115,8 +116,8 @@ assert.equal(pages(), 1);
 alloc(65536);
 assert.equal(pages(), 17);
 // More than 16 pages are missing.
-alloc(40 * 65536);
-assert.equal(pages(), 42);
+alloc(64 * 65536);
+assert.equal(pages(), 66);
 ",
         "single",
     );
