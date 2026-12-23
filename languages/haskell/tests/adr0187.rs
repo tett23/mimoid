@@ -392,7 +392,8 @@ run n = go n 0 + evens n + sum (map (add 1) [1, n]) + nested n
       where inner x = if x > n then nested (k - 1) else x + k
 "#;
 
-/// Drops the result of each call and checks that nothing stays on the heap.
+/// Drops the result of each call and checks that no call after the first leaves more on the
+/// heap. The first call evaluates the instance dictionaries, which stay (ADR 0220).
 const HEAP_DRIVER: &str = r#"
 #include <stdint.h>
 #include <stdio.h>
@@ -400,11 +401,13 @@ extern int64_t __mimoid_heap_in_use(void);
 extern void __mimoid_drop(int64_t);
 extern int64_t run(int64_t);
 int main(void) {
+    long long kept = 0;
     for (int i = 0; i < 20; i++) {
         __mimoid_drop(run(((int64_t)i << 1) | 1));
         long long used = (long long)__mimoid_heap_in_use();
-        if (used != 0) {
-            printf("call %d left %lld bytes\n", i, used);
+        if (i == 0) kept = used;
+        if (used != kept) {
+            printf("call %d left %lld bytes, not %lld\n", i, used, kept);
             return 1;
         }
     }
