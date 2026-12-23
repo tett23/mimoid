@@ -14,3 +14,5 @@ pub mod ir;
 pub mod names;
 pub mod peghs;
 pub mod types;
+
+// Temporary line: makes CI run every language against the allocator of ADR 0222. Not for merging.
