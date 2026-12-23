@@ -823,7 +823,6 @@ pub(super) fn lift_joins_for_cps(
                 j_scope.insert(p);
             }
             let lifted_body = lift_joins_for_cps(*body, syms, &mut j_scope, fresh, out_funcs);
-            let lifted_cont = lift_joins_for_cps(*cont, syms, scope, fresh, out_funcs);
 
             let mut free = BTreeSet::new();
             collect_free_vars(&lifted_body, &mut free);
@@ -855,7 +854,34 @@ pub(super) fn lift_joins_for_cps(
                 body: lifted_body,
             });
 
-            rewrite_jump_to_app(lifted_cont, name, fn_sym, &caps)
+            // A jump passes the captured variables by name, so give a second name to those that
+            // `cont` binds again.
+            let bound = bound_names(&cont);
+            let mut aliases = Vec::new();
+            let args: Vec<SymId> = caps
+                .iter()
+                .map(|&cap| {
+                    if !bound.contains(&cap) {
+                        return cap;
+                    }
+                    let alias = syms.intern_owned(format!("{}__jc{}", syms.resolve(cap), *fresh));
+                    *fresh += 1;
+                    aliases.push((alias, cap));
+                    alias
+                })
+                .collect();
+            // Rewrite the jumps before lifting the joins inside `cont`: the body of an inner join
+            // may jump here, and lifting moves that body out of `cont`.
+            let cont = rewrite_jump_to_app(*cont, name, fn_sym, &args);
+            let cont = aliases
+                .into_iter()
+                .fold(cont, |body, (alias, cap)| CoreExpr::Let {
+                    name: alias,
+                    value: Box::new(CoreExpr::Var(cap)),
+                    body: Box::new(body),
+                    purity: Purity::TotalPure,
+                });
+            lift_joins_for_cps(cont, syms, scope, fresh, out_funcs)
         }
         CoreExpr::Let {
             name,
@@ -922,24 +948,57 @@ pub(super) fn lift_joins_for_cps(
     }
 }
 
+/// Every variable that some binder inside `expr` introduces.
+fn bound_names(expr: &CoreExpr) -> BTreeSet<SymId> {
+    let mut out = BTreeSet::new();
+    walk_exprs(expr, &mut |e| match e {
+        CoreExpr::Let { name, .. } | CoreExpr::LetThunk { name, .. } => {
+            out.insert(*name);
+        }
+        CoreExpr::LetRec { bindings, .. } => out.extend(bindings.iter().map(|b| b.name)),
+        CoreExpr::Join { params, .. } => out.extend(params),
+        CoreExpr::Case { alts, .. } => {
+            out.extend(alts.iter().flat_map(|a| a.bindings.iter().copied()));
+        }
+        CoreExpr::TryCatch { catch_var, .. } => {
+            out.insert(*catch_var);
+        }
+        CoreExpr::Handle { handlers, ret, .. } => {
+            out.extend(handlers.iter().flat_map(|h| h.params.iter().copied()));
+            out.extend(ret.iter().map(|(v, _)| *v));
+        }
+        _ => {}
+    });
+    out
+}
+
+/// Turns the jumps to `join_name` into calls of `fn_sym`. An inner join of the same name hides
+/// `join_name`, so the rewrite stops there.
 pub(super) fn rewrite_jump_to_app(
     expr: CoreExpr,
     join_name: SymId,
     fn_sym: SymId,
     caps: &[SymId],
 ) -> CoreExpr {
-    rewrite_bottom_up(expr, &mut |e| match e {
-        CoreExpr::Jump { name, args } if name == join_name => {
-            let mut full_args: Vec<CoreExpr> = caps.iter().copied().map(CoreExpr::Var).collect();
-            full_args.extend(args);
-            CoreExpr::App {
-                func: fn_sym,
-                args: full_args,
-                is_tail: true,
-            }
-        }
-        other => other,
-    })
+    match expr {
+        CoreExpr::Join { name, .. } if name == join_name => expr,
+        CoreExpr::Jump { name, args } if name == join_name => CoreExpr::App {
+            func: fn_sym,
+            args: caps
+                .iter()
+                .copied()
+                .map(CoreExpr::Var)
+                .chain(
+                    args.into_iter()
+                        .map(|a| rewrite_jump_to_app(a, join_name, fn_sym, caps)),
+                )
+                .collect(),
+            is_tail: true,
+        },
+        other => map_expr_children(other, &mut |e| {
+            rewrite_jump_to_app(e, join_name, fn_sym, caps)
+        }),
+    }
 }
 
 pub(super) fn expr_needs_cps(expr: &CoreExpr, cps_targets: &BTreeSet<SymId>) -> bool {

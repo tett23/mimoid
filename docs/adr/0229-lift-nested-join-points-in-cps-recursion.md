@@ -1,6 +1,6 @@
 # ADR 0229: 末尾でない再帰の中で入れ子になった結合点を、正しく関数に持ち上げる
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 

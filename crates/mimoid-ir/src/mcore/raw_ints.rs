@@ -179,7 +179,7 @@ fn collect_sources<'a>(
 }
 
 /// Calls `f` on `expr` and every expression below it.
-fn walk_exprs<'a>(expr: &'a CoreExpr, f: &mut impl FnMut(&'a CoreExpr)) {
+pub(super) fn walk_exprs<'a>(expr: &'a CoreExpr, f: &mut impl FnMut(&'a CoreExpr)) {
     f(expr);
     match expr {
         CoreExpr::Var(_)
