@@ -1,6 +1,6 @@
 # ADR 0229: 末尾でない再帰の中で入れ子になった結合点を、正しく関数に持ち上げる
 
-Status: accepted
+Status: superseded [{"part":"実装しないことの `LetThunk` と `LetRec` の中の `Join` を持ち上げない決定のうち、エフェクトの下げかたから呼ぶ部分","by":["docs/adr/0232-run-nested-effect-handlers-correctly.md"],"kind":"replace"}]
 
 ## 文脈
 

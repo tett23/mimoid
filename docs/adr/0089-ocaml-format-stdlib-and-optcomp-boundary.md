@@ -1,6 +1,6 @@
 # ADR 0089: OCaml の `Format` モジュール、`ppx_optcomp` 重複モジュール境界、および C スタブ除外運用
 
-Status: accepted
+Status: superseded [{"part":"`Format` の書式を `Printf` と同じ組み込みで展開する決定に、作れない指示を止めることを足すこと","by":["docs/adr/0256-follow-ocaml-printf-formats.md"],"kind":"supplement"}]
 
 ## 文脈
 

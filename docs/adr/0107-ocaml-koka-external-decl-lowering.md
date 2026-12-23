@@ -1,6 +1,6 @@
 # ADR 0107: OCaml の `PrimitiveDecl` と Koka の `ExternDecl` の組込マップおよび安全スタブによる遅延エラー下ろし
 
-Status: accepted
+Status: superseded [{"part":"不変条件 I3 の手段のうち、実装の無い宣言の呼び出しが `FrontendExpr::Throw` で例外を投げる部分","by":["docs/adr/0259-stop-on-unsupported-externals.md"],"kind":"replace"}]
 
 ## 文脈
 
