@@ -19,7 +19,9 @@ pub use analysis::{CfgAnalysis, compute_liveness_bitsets, const_int_regs, tarjan
 pub use boxing::{
     insert_uniform_boxing, insert_uniform_boxing_with_layouts, verify_uniform_representation,
 };
-pub use cfg::{compact_cfg, cse_ssa, dce_ssa, licm_ssa, reassociate_int_ops};
+pub use cfg::{
+    compact_cfg, cse_ssa, dce_ssa, licm_ssa, reassociate_int_ops, results_of_unwound_calls,
+};
 pub use escape::analyze_local_allocs;
 pub use hlir::{
     HlirBlock, HlirFunc, HlirInst, HlirProgram, HlirTypeAnalysis, is_hlir_inst,

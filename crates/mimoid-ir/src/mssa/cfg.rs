@@ -509,6 +509,36 @@ pub(super) fn inst_dst_mut(inst: &mut SsaInst) -> Option<&mut VReg> {
     }
 }
 
+/// For each block, the registers that may hold the tagged zero returned by a call that threw.
+/// Their declared type may still be `HeapPtr` (root ADR 0218). A result is dropped in the block
+/// entered when the call threw, or, if it is unused, between the call and its `ExcCheck`.
+#[must_use]
+pub fn results_of_unwound_calls(func: &SsaFunc) -> BTreeMap<BlockId, BTreeSet<VReg>> {
+    let mut out: BTreeMap<BlockId, BTreeSet<VReg>> = BTreeMap::new();
+    for bb in &func.blocks {
+        if let SsaTerm::CondBr {
+            cond, then_target, ..
+        } = &bb.term
+            && let Some(at) = bb
+                .insts
+                .iter()
+                .rposition(|i| matches!(i, SsaInst::ExcCheck { dst } if dst == cond))
+        {
+            out.entry(*then_target)
+                .or_default()
+                .extend(bb.insts[..at].iter().filter_map(inst_dst));
+            if let Some(dst) = bb.insts[..at]
+                .iter()
+                .rfind(|i| !matches!(i, SsaInst::Dup { .. } | SsaInst::Drop { .. }))
+                .and_then(inst_dst)
+            {
+                out.entry(bb.id).or_default().insert(dst);
+            }
+        }
+    }
+    out
+}
+
 pub(super) fn inst_dst(inst: &SsaInst) -> Option<VReg> {
     match inst {
         SsaInst::ConstInt { dst, .. }

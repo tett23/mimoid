@@ -29,6 +29,7 @@ use mimoid_ir::mssa::{
     TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
     TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
     THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, const_int_regs,
+    results_of_unwound_calls,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -6045,6 +6046,7 @@ where
         block_labels.push(asm.new_label());
     }
 
+    let unwound = results_of_unwound_calls(func);
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
         let fused_cmp = detect_fused_cmp(func, bb, &use_counts);
@@ -6054,6 +6056,17 @@ where
             bb.insts.len()
         };
         for inst in &bb.insts[..emit_len] {
+            if let SsaInst::Drop { src } = inst
+                && unwound.get(&bb.id).is_some_and(|regs| regs.contains(src))
+            {
+                // `__mimoid_drop` checks the tag; the inline form for `HeapPtr` does not.
+                let rs = load_loc(asm, loc_of(*src), 0, &slot_off);
+                if rs != 0 {
+                    asm.mov_reg(0, rs);
+                }
+                asm.bl_sym("__mimoid_drop");
+                continue;
+            }
             if let SsaInst::ThunkYield {
                 dst,
                 thunk_self,
