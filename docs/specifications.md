@@ -629,6 +629,15 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `prim'` で始まる名前は標準のライブラリのために予約し、利用者のソースが型の宣言、関数の定義の左辺、ラムダのパターン、`do` の束縛でこの名前を定義するとコンパイルのエラー（`reserved name '<名前>'`）にする。
 
 標準のライブラリは Haskell のソースで書いて `languages/haskell/lib/` に置き、バイナリに埋め込む。
+
+構文解析を省くため、標準のライブラリの構文木も、前もって作ってソースの隣に置き、バイナリに埋め込む（[ADR 0197](adr/0197-complete-the-general-haskell-modules.md)、[ADR 0257](adr/0257-build-haskell-library-trees-after-cpp.md)）。
+木は、CPP を通した後の文を構文解析したままの形で作る。構文の形を揃える処理（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）と、インスタンスを導く処理は、木を読んだ後に行う。
+`lib/M.hs` の木は `lib/M.cst` で、`MIMOID_FFI` を定義すると文が変わるモジュールは、そのときの木の `lib/M.ffi.cst` も持つ。
+標準のライブラリは、対象の機種によって値が変わる CPP の名前を使わない。
+木を読むのは、形式の版、書き出すコードの版、libpeghs の版、文のハッシュ、文法のハッシュが、全て今の値と同じときだけで、ほかのときは文を構文解析する。
+`languages/haskell/lib/`、文法、libpeghs の版のどれかを変えたら、`languages/haskell` で `cargo run --example gen_base_trees` を動かして木を作り直す。
+作り直しを忘れてもコンパイルの結果は変わらず遅くなるだけで、CI の試験 `adr0197_i10_trees_match_the_sources` が失敗する。
+
 下ろしは、利用者のモジュールと、それらが取り込む標準のライブラリのモジュールを、一つのモジュールにまとめて下ろす。
 定義の無い型の宣言は、`prim'` で始まる予約の組み込みだけに許し、下ろしが中間表現の演算（整数と浮動小数点数の演算、参照、配列、バイト列、例外、`rt_putstr`）で実装する。
 `prim'` で始まらない名前に定義が無いと、標準のライブラリの中でもエラーになる。

@@ -2,11 +2,22 @@
 //!
 //! The expected results are those of GHC 9.10.3.
 
-use mimoid_hs::program::{BASE_LIBRARY, analyze_program, compile_program};
+use mimoid_hs::base_tree::{decode, encode, library_files, read_or_parse};
+use mimoid_hs::extensions::prepare_library;
+use mimoid_hs::lower::{HASKELL_GRAMMAR, HASKELL_TRIVIA, parse_module};
+use mimoid_hs::program::{
+    BASE_LIBRARY, HaskellCompileOptions, analyze_program,
+    compile_base_library_module_with_parser_and_options, compile_program,
+    compile_program_with_parser_and_options,
+};
 use mimoid_hs::types::{Assoc, FixityKey, fixity_of};
 use mimoid_lang_common::cli::SourceText;
 use mimoid_lang_common::harness::assert_e2e_wasm_and_native;
-use std::collections::BTreeMap;
+use mimoid_lang_common::peghs::PeghsGrammar;
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 /// The modules of `fixtures/adr0197/fixity`; the entry comes first.
 const FIXITY_MODULES: &[(&str, &str)] = &[
@@ -90,4 +101,135 @@ fn adr0197_i2_library_fixities_match_ghc() {
     }
     assert!(checked > 1000, "only {checked} names");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn library_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("lib")
+}
+
+fn committed_trees(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+    for entry in std::fs::read_dir(dir).expect("the base library") {
+        let path = entry.expect("the base library").path();
+        if path.is_dir() {
+            committed_trees(&path, out);
+        } else if path.extension().is_some_and(|e| e == "cst") {
+            out.insert(path);
+        }
+    }
+}
+
+/// The committed trees are those of the sources, and reading one gives what the parser gives.
+#[test]
+fn adr0197_i10_trees_match_the_sources() {
+    let files = library_files().expect("the library should parse");
+    let mut committed = BTreeSet::new();
+    committed_trees(&library_dir(), &mut committed);
+    let expected: BTreeSet<PathBuf> = files.iter().map(|(n, _)| library_dir().join(n)).collect();
+    assert_eq!(committed, expected, "run `{GEN}`");
+    for (name, content) in &files {
+        let file = std::fs::read(library_dir().join(name)).expect("a committed tree");
+        assert!(file == *content, "{name} is out of date: run `{GEN}`");
+    }
+    let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
+    for (module, source) in BASE_LIBRARY {
+        for ffi in [false, true] {
+            let text = prepare_library(source, ffi).expect("CPP").text;
+            let name = |suffix| format!("{}{suffix}.cst", module.replace('.', "/"));
+            let file = files
+                .iter()
+                .find(|(n, _)| ffi && *n == name(".ffi"))
+                .or_else(|| files.iter().find(|(n, _)| *n == name("")));
+            let (_, file) = file.expect("a tree of the module");
+            let tree = decode(file, &text).unwrap_or_else(|| panic!("{module}: no tree"));
+            let parsed = grammar
+                .parse_cst(&text, HASKELL_TRIVIA)
+                .expect("the text should parse");
+            assert!(tree == parsed.cst, "{module}: another tree");
+        }
+    }
+}
+
+const GEN: &str = "cargo run --example gen_base_trees";
+
+/// A file that differs anywhere in what its tree depends on, or that ends early, is not used.
+#[test]
+fn adr0197_i10_other_files_are_not_used() {
+    let text = "module M where\nx = \"あ\" + 1\n(f *** g) y = f (g y)\n";
+    let tree = parse_module(text).expect("the text should parse");
+    let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
+    let of_grammar = grammar
+        .parse_cst(text, HASKELL_TRIVIA)
+        .expect("the text should parse")
+        .cst;
+    // The infix definition is normalized after the tree is read (ADR 0223).
+    assert!(of_grammar != tree);
+    let file = encode(text, &of_grammar).expect("a tree");
+    let parsed = Cell::new(0);
+    let read = |file: &[u8], text: &str| {
+        let before = parsed.get();
+        let t = read_or_parse(file, text, &mut |t| {
+            parsed.set(parsed.get() + 1);
+            parse_module(t)
+        });
+        (t.expect("a tree"), parsed.get() > before)
+    };
+    assert_eq!(read(&file, text), (tree.clone(), false));
+    // The format, the writer, libpeghs, the text and the grammar.
+    let libpeghs = 6 + usize::from(file[6]);
+    for i in [4, 5, libpeghs, libpeghs + 1, libpeghs + 9] {
+        let mut other = file.clone();
+        other[i] ^= 1;
+        assert_eq!(read(&other, text), (tree.clone(), true), "byte {i}");
+    }
+    for len in 0..file.len() {
+        assert_eq!(
+            read(&file[..len], text),
+            (tree.clone(), true),
+            "{len} bytes"
+        );
+    }
+    let mut longer = file.clone();
+    longer.push(0);
+    assert_eq!(read(&longer, text), (tree, true));
+    let edited = "module M where\nx = \"あ\" + 2\n";
+    let (t, parsed) = read(&file, edited);
+    assert!(parsed && t == parse_module(edited).expect("the text should parse"));
+}
+
+/// The parser that a caller gives only gets the sources of the caller and derived instances.
+#[test]
+fn adr0197_i10_given_parser_does_not_get_library_sources() {
+    let library: BTreeSet<String> = BASE_LIBRARY
+        .iter()
+        .flat_map(|(_, s)| [false, true].map(|ffi| prepare_library(s, ffi).expect("CPP").text))
+        .collect();
+    let grammar = PeghsGrammar::load(HASKELL_GRAMMAR, None).expect("the grammar");
+    let all = Rc::new(Cell::new(0));
+    let of_library = Rc::new(Cell::new(0));
+    let counts = (all.clone(), of_library.clone());
+    let parser = move |_: &str, text: &str| {
+        counts.0.set(counts.0.get() + 1);
+        if library.contains(text) {
+            counts.1.set(counts.1.get() + 1);
+        }
+        let (rc, cbor) = grammar.parse_raw_cbor_cst_bytes(text.as_bytes())?;
+        if rc == 0 {
+            Ok(cbor)
+        } else {
+            Err(format!("rc={rc}"))
+        }
+    };
+    let options = HaskellCompileOptions::default();
+    for src in [
+        "import qualified Data.Map.Strict as M\nmain = print (M.toList (M.singleton 1 'a'))\n",
+        "import Foreign.C.Types\nforeign import ccall \"abs\" c_abs :: CInt -> IO CInt\nmain = c_abs 1 >>= print\n",
+    ] {
+        let source = SourceText::utf8("Main.hs", src);
+        compile_program_with_parser_and_options(&[source], &options, &parser)
+            .expect("the program should compile");
+    }
+    compile_base_library_module_with_parser_and_options("Data.Text", &options, &parser)
+        .expect("the module should compile");
+    assert!(all.get() > 0);
+    assert_eq!(of_library.get(), 0);
 }

@@ -5,6 +5,7 @@
 //! inferred in import order, so that each one is checked against the interfaces of the
 //! modules it imports.
 
+use crate::base_tree::library_tree;
 use crate::extensions::{
     ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
     syntax_error_hint,
@@ -876,7 +877,7 @@ fn load_transitive_library_imports(
         if let Some((_, src)) = BASE_LIBRARY.iter().find(|(n, _)| *n == m) {
             let prepared = prepare_library(src, ffi)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = parse_fn(&prepared.text)
+            let root = library_tree(&m, ffi, &prepared.text, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = crate::derive::derived_instances_with(&root, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
@@ -909,7 +910,7 @@ fn load_base_library_module(
     };
     let prepared = prepare_library(src, false)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = parse_fn(&prepared.text)
+    let root = library_tree(module_name, false, &prepared.text, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = crate::derive::derived_instances_with(&root, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;

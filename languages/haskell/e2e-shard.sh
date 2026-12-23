@@ -14,9 +14,8 @@
 # The table holds the tests that take 15 seconds or more, in seconds: the larger of the
 # ubuntu-latest and macos-15 times in the CI run of main on 2026-12-23 (139ffab). A test that the
 # run did not time keeps its older time, and adr0182_i1 keeps its slowest one, since it varies most.
-# The rows of adr0202 and adr0221_solver are
-# estimates from macOS. Other tests count as 6 seconds, their mean. A missing or old entry only makes the shards
-# less even.
+# The rows of adr0197, adr0202 and adr0221_solver are estimates from macOS. Other tests count as 6
+# seconds, their mean. A missing or old entry only makes the shards less even.
 set -eu
 
 weights='
@@ -46,6 +45,7 @@ adr0193::adr0193_i1_i2_i3_exception_does_not_leak_into_next_call 31
 adr0183::adr0183_i10_numeric_literals 30
 adr0189::adr0189_i9_cpp_defines 29
 adr0183::adr0183_i4_cpp_follows_the_target 28
+adr0197::adr0197_i10_trees_match_the_sources 28
 adr0175::adr0175_i8_overflow_stops_only_when_used 27
 adr0178::adr0178_i1_i2_drop_unreachable_base_library_functions 24
 adr0196::adr0196_i4_output_before_a_failure_is_kept 24

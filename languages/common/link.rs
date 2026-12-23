@@ -1,6 +1,9 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// The commit of peg-hs that `scripts/fetch-libpeghs.sh` fetches.
+pub const LIBPEGHS_COMMIT: &str = "b4d5179";
+
 fn find_libpeghs_dir(manifest_dir: &Path) -> Option<PathBuf> {
     if let Ok(explicit) = env::var("LIBPEGHS_DIR") {
         let p = PathBuf::from(explicit);
@@ -14,8 +17,10 @@ fn find_libpeghs_dir(manifest_dir: &Path) -> Option<PathBuf> {
     }
 
     let candidates = [
-        manifest_dir.join("../.libpeghs/b4d5179"),
-        manifest_dir.join("../../languages/.libpeghs/b4d5179"),
+        manifest_dir.join("../.libpeghs").join(LIBPEGHS_COMMIT),
+        manifest_dir
+            .join("../../languages/.libpeghs")
+            .join(LIBPEGHS_COMMIT),
     ];
     for cand in candidates {
         if cand.join("include/peghs.h").is_file() {
@@ -24,7 +29,9 @@ fn find_libpeghs_dir(manifest_dir: &Path) -> Option<PathBuf> {
     }
 
     if let Ok(home) = env::var("HOME") {
-        let cand = PathBuf::from(home).join(".local/share/libpeghs/b4d5179");
+        let cand = PathBuf::from(home)
+            .join(".local/share/libpeghs")
+            .join(LIBPEGHS_COMMIT);
         if cand.join("include/peghs.h").is_file() {
             return Some(cand);
         }
@@ -41,7 +48,7 @@ pub fn emit_libpeghs_link_flags() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let libpeghs = find_libpeghs_dir(&manifest_dir).unwrap_or_else(|| {
         panic!(
-            "libpeghs b4d5179 not found. Run 'sh scripts/fetch-libpeghs.sh' from the repository root or set LIBPEGHS_DIR."
+            "libpeghs {LIBPEGHS_COMMIT} not found. Run 'sh scripts/fetch-libpeghs.sh' from the repository root or set LIBPEGHS_DIR."
         )
     });
 
