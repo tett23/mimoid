@@ -1,0 +1,183 @@
+# Programs of ADR 0207 and what GHC 9.10.3 prints. The form is that of adr0183/programs.txt.
+=== i1 values
+f :: Int -> Int
+f x = do { x + 1 }
+g :: Int -> Int
+g x = do { let { y = x * 2 } ; y + 1 }
+h x = do
+  let y = x : ys
+      ys = [x]
+  let z = length y
+  (y, z)
+i :: Int -> String
+i n = do
+  if n > 0
+    then "positive"
+    else "other"
+c :: Maybe Int -> Int
+c m = do
+  case m of
+    Just n | n > 1 -> n
+    _ -> 0
+main = do
+  print (f 1, g 3, h 'a')
+  print (i 1, i 0)
+  print (c (Just 5), c (Just 1), c Nothing)
+  print (do { 1 } + do { let { a = 2 } ; a } :: Integer)
+  print (map (\x -> do x * x) [1 .. 3 :: Int])
+--- output
+(2,7,("aa",2))
+("positive","other")
+(5,0,0)
+3
+[1,4,9]
+=== i1 functions
+newtype C r = C ((Int -> r) -> Int -> r)
+run :: C r -> (Int -> r) -> Int -> r
+run (C k) = k
+step :: Int -> C r
+step n = C $ \ks inp -> do
+  let next = inp + n
+      go 0 acc = acc
+      go k acc = go (k - 1) (acc + next)
+  if next > 10
+    then ks (go 2 0)
+    else ks next
+add :: Int -> Int -> Int
+add = do
+  let base = 100
+  \a b -> base + a + b
+main = do
+  print (run (step 5) (* 2) 1)
+  print (run (step 5) (* 2) 6)
+  print (add 1 2)
+--- output
+12
+44
+103
+=== i1 inferred types
+pick a b = do
+  let r = (b, a)
+  r
+twice f = do f . f
+eq a b = do
+  let same = a == b
+  same
+main = do
+  print (pick 'x' True)
+  print (pick "s" (1 :: Int))
+  print (twice (+ 1) (3 :: Int), twice ('a' :) "")
+  print (eq 'a' 'a', eq (1 :: Int) 2)
+--- output
+(True,'x')
+(1,"s")
+(5,"aa")
+(True,False)
+=== i1 inside monads
+import Control.Monad.State.Strict
+import Data.IORef
+count :: State Int Int
+count = do
+  let n = 3
+  put n >> gets (+ n)
+nested :: Int -> Maybe Int
+nested n = do
+  m <- do
+    let k = n + 1
+    if k > 3 then Just k else Nothing
+  let r = do { let { q = m } ; q * 2 }
+  return r
+act :: IORef Int -> Int -> IO ()
+act ref n = do
+  if n == 0
+    then return ()
+    else do
+      modifyIORef' ref (+ n)
+      act ref (n - 1)
+main = do
+  print (runState count 0)
+  print (nested 1, nested 3)
+  ref <- newIORef 0
+  act ref 100
+  readIORef ref >>= print
+  do { let { s = "end" } ; putStrLn s }
+--- output
+(6,3)
+(Nothing,Just 8)
+5050
+end
+=== i1 same as the expression
+import Control.Exception
+main = do
+  r <- try (evaluate (seq (do { undefined :: IO () }) 1)) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "stops") show r)
+  s <- try (evaluate (seq (do { let { a = undefined :: IO () } ; a }) 1)) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "stops") show s)
+  print (seq (do { print 1 ; undefined } :: IO ()) 2)
+--- output
+stops
+stops
+2
+=== i1 last let
+f :: Int
+f = do { let { y = 1 } }
+main = print f
+--- error
+the last statement of a do block must be an expression
+=== i2 results
+import Control.Monad.State.Strict
+pairs :: [(Int, Char)]
+pairs = do
+  n <- [1, 2]
+  let m = n * 10
+  c <- "ab"
+  [(m, c)]
+safe :: Int -> Either String Int
+safe n = do
+  if n < 0 then Left "negative" else Right ()
+  let r = n + 1
+  return r
+tick :: State Int Int
+tick = do
+  n <- get
+  put (n + 1)
+  return n
+generic :: Monad m => m Int -> m Int
+generic act = do
+  a <- act
+  b <- act
+  return (a + b)
+main = do
+  print pairs
+  print (safe 1, safe (-1))
+  print (runState (tick >> generic tick) 5)
+  print (do { (x, 1) <- [(7, 1), (8, 2)] ; return x } :: [Int])
+--- output
+[(10,'a'),(10,'b'),(20,'a'),(20,'b')]
+(Right 2,Left "negative")
+(13,8)
+[7]
+=== i2 statement before a number
+f :: Int
+f = do { print 1 ; 2 }
+main = print f
+--- error
+expected 'Int', found 'IO 
+=== i2 binding before a number
+f :: Int
+f = do { x <- Just 1 ; x }
+main = print f
+--- error
+expected 'Int', found 'Maybe 
+=== i2 number before a value
+f :: IO Int
+f = do { 'a' ; return 2 }
+main = f >>= print
+--- error
+found 'Char' in a do statement
+=== i2 last binding
+f :: Maybe Int
+f = do { x <- Just 1 }
+main = print f
+--- error
+the last statement of a do block must be an expression

@@ -84,6 +84,7 @@ adr0202::adr0202_i4_pattern_builder_with_fewer_arguments 45
 adr0202::adr0202_i1_exponent_without_point 25
 adr0202::adr0202_i3_derived_ix 23
 adr0202::adr0202_i2_pattern_keyword_in_lists 20
+adr0207::adr0207_i1_do_without_monad 15
 '
 
 # Prefixes of `<target>::<test>`.

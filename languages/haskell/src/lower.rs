@@ -4045,18 +4045,26 @@ impl Lw<'_> {
     fn do_expr(&mut self, d: &CstNode) -> R<E> {
         let blk = d.child_rule("Block").ok_or("bad do")?;
         let stmts = blk.child_rules("DoStmt");
-        let dict = self
-            .info
-            .dos
-            .get(&key(d))
-            .cloned()
-            .ok_or("internal: no Monad dictionary for a do block")?;
+        // Without a dictionary, the block is only `let` and the last expression (ADR 0207).
+        let Some(dict) = self.info.dos.get(&key(d)).cloned() else {
+            return self.let_stmts(&stmts);
+        };
         if self.is_io_monad(&dict) {
             let w = self.fresh("_w");
             let body = self.io_stmts(&stmts, &w)?;
             return Ok(self.make_lambda(vec![w], body));
         }
         self.do_stmts(&stmts, &dict)
+    }
+
+    /// `do { let d ; e }` is `let d in e`, and `do { e }` is `e`.
+    fn let_stmts(&mut self, stmts: &[&CstNode]) -> R<E> {
+        let (s, rest) = stmts.split_first().ok_or("empty do block")?;
+        if let Some(blk) = s.child_rule("Block") {
+            let decls = blk.child_rules("LetDecl");
+            return self.local_group(&decls, |st| st.let_stmts(rest));
+        }
+        self.expr(s.child_rule("Expr").ok_or("bad statement")?)
     }
 
     fn is_io_monad(&self, d: &Dict) -> bool {
