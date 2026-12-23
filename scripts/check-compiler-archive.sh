@@ -21,8 +21,11 @@ bin="$bundle/bin"
 for compiler in emetc emet-parse mimoid mimoid-hs mimoid-scala3 mimoid-ocaml mimoid-fsharp mimoid-koka mimoid-idris2; do
   [ -x "$bin/$compiler" ]
 done
-for file in bin/mimoid.wasm LICENSE licenses/libpeghs.LICENSE licenses/peg-runtime.LICENSE RUN-REQUIREMENTS.md BUILD-COMMIT; do
-  [ -s "$bundle/$file" ]
+for file in bin/mimoid.wasm LICENSE licenses/libpeghs.LICENSE licenses/peg-runtime.LICENSE \
+  licenses/ocaml.LICENSE licenses/ocaml.NOTICE licenses/koka.LICENSE licenses/koka.NOTICE \
+  licenses/fsharp.LICENSE licenses/fsharp.NOTICE licenses/scala3.LICENSE licenses/scala3.NOTICE \
+  licenses/ocaml-stdlib/stdlib.ml licenses/ocaml-stdlib/sys.ml licenses/mimoid-hs-base.NOTICE RUN-REQUIREMENTS.md BUILD-COMMIT; do
+  [ -s "$bundle/$file" ] || { echo "missing or empty in the archive: $file" >&2; exit 1; }
 done
 for tool in emet-parse mimoid mimoid-hs mimoid-scala3 mimoid-ocaml mimoid-fsharp mimoid-koka mimoid-idris2; do
   case "$host" in
