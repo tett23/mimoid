@@ -8,12 +8,12 @@ mod busy_exe;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::frontend_ir::{
     CycleMode, FrontendAlt, FrontendCoreModule, FrontendCtor, FrontendExpr as E, FrontendFunc,
-    FrontendValType, InlineHint, MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
+    FrontendRecBinding, FrontendValType, InlineHint, MCORE_IR_SCHEMA_VERSION, lower_frontend_core,
 };
 use mimoid_ir::mcore::{OptimizationStats, PrimOp, Purity, optimize_core_program_profiled};
 use mimoid_ir::mssa::{
-    ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, analyze_local_allocs,
-    lower_to_ssa_profiled_with_worklist_and_simd, lower_trampolines,
+    ConcurrencyMode, LowerToSsaOptions, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm,
+    analyze_local_allocs, lower_to_ssa_with_options, lower_trampolines,
 };
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, MeteringMode, TargetTriple};
 use mimoid_native::emit_native_with_options;
@@ -251,8 +251,16 @@ fn compile(module: &FrontendCoreModule, opts: &CompileOptions) -> Vec<u8> {
     let (core, mut stats): (_, OptimizationStats) =
         optimize_core_program_profiled(core, optimize, None);
     let unmetered = opts.limits.metering == MeteringMode::Disabled;
-    let mut ssa = lower_to_ssa_profiled_with_worklist_and_simd(
-        &core, optimize, &mut stats, None, unmetered, None,
+    let mut ssa = lower_to_ssa_with_options(
+        &core,
+        optimize,
+        &mut stats,
+        None,
+        LowerToSsaOptions {
+            worklist_dce: unmetered,
+            simd_width: None,
+            count_cycles: opts.reclaims_cycles(),
+        },
     )
     .expect("lower to SSA");
     lower_trampolines(
@@ -821,16 +829,52 @@ fn adr0239_i7_a_program_without_memory_reports_it() {
     assert!(out.stdout.is_empty());
 }
 
-/// The second call also passes the check of the calling thread (ADR 0194).
-#[test]
-fn adr0239_i8_shared_library_reclaims() {
-    let mut program = module(list_funcs(), int(0), INT);
-    let mut run = func(
-        "run",
-        &[("n", INT)],
-        INT,
-        call("sum", vec![call("mk", vec![var("n"), nil()]), int(0)]),
+/// `ring n acc` makes a list that refers to itself in each of `n` rounds, reads the second
+/// element, which is the number of the round, and builds and adds up an ordinary list.
+fn ring_funcs() -> Vec<FrontendFunc> {
+    let forced = |name| E::Force(Box::new(var(name)));
+    let second = match_list(
+        forced("xs"),
+        int(0),
+        match_list(forced("t"), int(0), var("h")),
     );
+    let round = E::LetRec {
+        bindings: vec![FrontendRecBinding {
+            name: "xs".to_owned(),
+            cycle_mode: CycleMode::Blackhole,
+            value: Box::new(cons(var("n"), var("xs"))),
+        }],
+        body: Box::new(second),
+    };
+    let mut funcs = list_funcs();
+    funcs.push(func(
+        "ring",
+        &[("n", INT), ("acc", INT)],
+        INT,
+        if_zero(
+            "n",
+            var("acc"),
+            let_(
+                "s",
+                add(round, call("churn", vec![int(1), var("acc")])),
+                tail_call("ring", vec![pred("n"), var("s")]),
+            ),
+        ),
+    ));
+    funcs
+}
+
+/// Executables do not collect cycles (ADR 0209), and release the other values.
+#[test]
+fn adr0239_i7_values_beside_cycles_are_released() {
+    let main = call("ring", vec![int(10_000), int(0)]);
+    check(&module(ring_funcs(), main, INT), "50005000", MEMORY_LIMIT);
+}
+
+/// Makes a shared library whose `run(n)` is `body`, and prints what `calls` in C prints.
+fn run_library(funcs: Vec<FrontendFunc>, body: E, calls: &str) -> String {
+    let mut program = module(funcs, int(0), INT);
+    let mut run = func("run", &[("n", INT)], INT, body);
     run.is_pub = true;
     program.funcs.push(run);
     let opts = CompileOptions {
@@ -842,25 +886,22 @@ fn adr0239_i8_shared_library_reclaims() {
     let source = dir.0.join("main.c");
     let exe = dir.0.join("main");
     fs::write(&lib, compile(&program, &opts)).expect("write library");
-    fs::write(
-        &source,
+    let driver = format!(
         r#"#include <dlfcn.h>
 #include <stdio.h>
-int main(int argc, char **argv) {
+int main(int argc, char **argv) {{
   void *lib = dlopen(argv[1], RTLD_NOW);
-  if (!lib) { puts(dlerror()); return 1; }
+  if (!lib) {{ puts(dlerror()); return 1; }}
   long (*run)(long) = (long (*)(long))dlsym(lib, "run");
   long (*used)(void) = (long (*)(void))dlsym(lib, "__mimoid_heap_in_use");
-  if (!run || !used) { puts("no symbol"); return 1; }
-  for (int i = 0; i < 2; i++) {
-    long sum = run(100);
-    printf("%ld %ld\n", sum, used());
-  }
+  void (*collect)(void) = (void (*)(void))dlsym(lib, "__mimoid_collect_cycles");
+  if (!run || !used || !collect) {{ puts("no symbol"); return 1; }}
+  {calls}
   return 0;
-}
-"#,
-    )
-    .expect("write source");
+}}
+"#
+    );
+    fs::write(&source, driver).expect("write source");
     let cc = Command::new("cc")
         .arg(&source)
         .arg("-o")
@@ -874,7 +915,29 @@ int main(int argc, char **argv) {
         String::from_utf8_lossy(&cc.stderr)
     );
     let out = busy_exe::output(Command::new(&exe).arg(&lib));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "5050 0\n5050 0\n");
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The second call also passes the check of the calling thread (ADR 0194).
+#[test]
+fn adr0239_i8_shared_library_reclaims() {
+    let body = call("sum", vec![call("mk", vec![var("n"), nil()]), int(0)]);
+    let calls = r#"for (int i = 0; i < 2; i++) {
+    long sum = run(100);
+    printf("%ld %ld\n", sum, used());
+  }"#;
+    assert_eq!(run_library(list_funcs(), body, calls), "5050 0\n5050 0\n");
+}
+
+/// A library collects cycles beside the values that it releases (ADR 0209).
+#[test]
+fn adr0239_i8_shared_library_collects_cycles() {
+    let body = call("ring", vec![var("n"), int(0)]);
+    let calls = r#"long sum = run(100);
+  long kept = used();
+  collect();
+  printf("%ld %d %ld\n", sum, kept > 0, used());"#;
+    assert_eq!(run_library(ring_funcs(), body, calls), "5050 1 0\n");
 }
 
 /// Without the header, x86-64 Linux takes the stack as executable and may refuse to load a library.

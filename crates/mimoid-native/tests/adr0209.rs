@@ -212,11 +212,15 @@ fn adr0209_i8_other_configurations_are_unchanged() {
         emit_native_with_options(program, opts, &AbiManifest::default())
     };
     for target in TARGETS {
-        let is_darwin = target == TargetTriple::Aarch64AppleDarwin;
+        // A Windows DLL does not release values.
+        let is_windows = matches!(
+            target,
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc
+        );
         for (kind, collects) in [
             (EmitKind::Obj, true),
             (EmitKind::StaticLib, true),
-            (EmitKind::SharedLib, is_darwin),
+            (EmitKind::SharedLib, !is_windows),
             (EmitKind::Exe, false),
             (EmitKind::Auto, false),
         ] {

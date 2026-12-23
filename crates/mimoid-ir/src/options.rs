@@ -298,15 +298,14 @@ impl CompileOptions {
             return false;
         }
         match self.target {
-            TargetTriple::Aarch64AppleDarwin => matches!(
+            TargetTriple::Aarch64AppleDarwin
+            | TargetTriple::Aarch64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxGnu
+            | TargetTriple::X86_64UnknownLinuxMusl => matches!(
                 self.emit,
                 EmitKind::Obj | EmitKind::StaticLib | EmitKind::SharedLib
             ),
-            TargetTriple::Aarch64UnknownLinuxGnu
-            | TargetTriple::X86_64UnknownLinuxGnu
-            | TargetTriple::X86_64UnknownLinuxMusl
-            | TargetTriple::X86_64PcWindowsGnu
-            | TargetTriple::X86_64PcWindowsMsvc => {
+            TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => {
                 matches!(self.emit, EmitKind::Obj | EmitKind::StaticLib)
             }
             TargetTriple::Wasm32UnknownUnknown

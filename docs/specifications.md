@@ -147,7 +147,8 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 
 再帰の束縛が作る循環は、使われなくなった後に回収する（[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)）。
 回収するのは、1 スレッドの構成のうち、値を解放するネイティブのライブラリだけである（`CompileOptions::reclaims_cycles()`）。
-`EmitKind::StaticLib` と `EmitKind::Obj` は全ての OS で、`EmitKind::SharedLib` は macOS だけで当てはまる。
+`EmitKind::StaticLib` と `EmitKind::Obj` は全ての OS で、`EmitKind::SharedLib` は macOS と Linux で当てはまる。
+ネイティブの実行形式は値を解放するが、循環は回収しない（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
 ほかの構成では、再帰の束縛のセルを `MakeImmortal` で不死にし、循環は終わりまで残る。
 
 次の表で、回収する循環と、残る循環を示す。
