@@ -10,3 +10,6 @@ mimoid-ir = { path = "../mimoid-ir" }
 
 [dev-dependencies]
 mimoid-wasm = { path = "../mimoid-wasm" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mimoid_small_first_arena)"] }

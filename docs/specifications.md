@@ -328,6 +328,23 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 全ての塊が空いた区画は、区分によらず使い回せる置き場に、64 KiB の区画を 64 個、1 MiB の区画を 16 個まで残し、残りは `munmap` で返す。区分の中で空きのある区画が一つだけのときは、空でも置き場に移さない。このため、全ての値を解放した後に残る区画は、合計 37 MiB 以下である。`__mimoid_reset_heap` は、アリーナ、区画、1 個ごとに確保した塊、継続スタックのチャンクを全て返す。
 
 マルチスレッドモードでは、使用量、リスト、置き場、新しい区画の確保をヒープのロックの中で行い、`0` で埋めること、区画の返却、64 KiB を超える塊の確保と返却はロックを放して行う。Windows のライブラリは `calloc` と `free` を使い、区画を持たない。大きさの切り上げが 2^64 を超える要求は、小さい塊を返さず、どの構成でも割り当ての失敗になる。
+
+Linux の `SharedLib` は、同じ OS の `StaticLib` と同じ割り当てと解放を使う（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+
+macOS と Linux の実行形式（`EmitKind::Exe` と `Auto`）は、プログラムごとに次のどれかの形で値を解放する。計量かマルチスレッドモードの行に当たれば、ほかの行によらずその形にする（[ADR 0239](adr/0239-reclaim-values-in-native-executables.md)）。
+
+| プログラム | 割り当てと解放 |
+| --- | --- |
+| 計量が有効か、マルチスレッドモード | ライブラリと同じ |
+| サンクか、書き換えられるセルや配列を使う | 最初から、下の「解放する形」を使う |
+| そのほか | 最初の 16 MiB を使い切るまでは切り出すだけで、値を解放しない。使い切ると「解放する形」に切り替え、元には戻らない |
+
+切り替える前は、`__mimoid_drop` は参照の数を `0` にして終わり、子の参照の数を減らさない。次の要求が最初の塊に入らないときに切り替える。最初の要求が塊に入らなければ、最初の塊を作らずに切り替える。切り替えた後は、死んだ値の子の参照の数を減らし、領域を戻す。最初の塊の中の値は、子の参照の数だけを減らし、領域を戻さない。
+
+解放する形では、256 バイト以下の値の前に 8 バイトのヘッダを置いて大きさを書き、大きさ（8 バイト単位）ごとの free list に戻す。使用量は数えない。256 バイトを超える値は、ライブラリの区画と 1 個ごとの `mmap` を使う。値の 8 バイト前を読むと、256 以下なら大きさ、そうでなければ目印である。
+
+確保できないときは、`mimoid: runtime error 4: out of memory\n` を標準エラー出力に書いて終了コード `70` で終わる。`main` の値が文字列かは、アリーナの切り出した範囲、区画の一度でも切り出した範囲にあって目印のある塊、1 個ごとに確保した塊の先頭のどれかに当たるかで調べる。Windows の実行形式は、今も値を解放しない。
+
 また、`CompileOptions::enable_simd` 有効時は `mSSA` 上の純粋な単一ヘッダ配列・バイト配列ループおよび純粋スカラー数値還元ループ（`vectorize_loops_ssa`）を境界検証・非重複検査・余り要素スカラーエピローグ・燃料計量スケーリング付きで固定幅 SIMD IR（`Simd128` / `Simd256`、`SimdSplat` / `SimdIota` / `SimdLoad` / `SimdStore` / `SimdBinOp` / `SimdReduce` / `SimdExtractLane`）へ変換し、Wasm SIMD（`v128` / `0xFD`）、AArch64 NEON（`v0`–`v5`）、および x86_64 AVX2（`ymm0`–`ymm5`、`cpuid` 実行時分岐および `vzeroupper` 付き）として出力する（[ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md)、[ADR 0106](adr/0106-runtime-freelist-unboxing-and-simd-expansion.md)）。
 `enable_simd` の既定は、ループの計算結果を誤る不具合（[issue 123](https://github.com/tett23/mimoid/issues/123)）の修正を検証する間だけ `false` とし、修正が入ったら [ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md) の `true` に戻す。
 
