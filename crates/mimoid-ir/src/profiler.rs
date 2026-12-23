@@ -255,6 +255,7 @@ const fn ssa_inst_kind_name(inst: &SsaInst) -> &'static str {
         SsaInst::LoadField { .. } => "LoadField",
         SsaInst::StoreField { .. } => "StoreField",
         SsaInst::MakeImmortal { .. } => "MakeImmortal",
+        SsaInst::MakeCyclic { .. } => "MakeCyclic",
         SsaInst::AllocThunk { .. } => "AllocThunk",
         SsaInst::Force { .. } => "Force",
         SsaInst::ThunkYield { .. } => "ThunkYield",

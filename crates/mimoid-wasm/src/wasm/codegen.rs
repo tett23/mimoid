@@ -1471,6 +1471,9 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, 3);
             write_u32_leb(b, *byte_offset as u32);
         }
+        SsaInst::MakeCyclic { .. } => {
+            return Err(LowerError::new("this output has no cycle collection"));
+        }
         SsaInst::MakeImmortal { obj } => {
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*obj));

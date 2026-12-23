@@ -514,13 +514,16 @@ fn compile_core_program_with_profile(
     } else {
         None
     };
-    let mut ssa = mssa::lower_to_ssa_profiled_with_worklist_and_simd(
+    let mut ssa = mssa::lower_to_ssa_with_options(
         &core,
         effective_opt,
         &mut stats,
         prof_ctx.as_mut().map(|(_, t)| t),
-        opts.limits.metering == MeteringMode::Disabled,
-        simd_width,
+        mssa::LowerToSsaOptions {
+            worklist_dce: opts.limits.metering == MeteringMode::Disabled,
+            simd_width,
+            count_cycles: opts.reclaims_cycles(),
+        },
     )
     .map_err(|e| CompileError::classify_message(CompileErrorKind::Lowering, e.to_string()))?;
     let metering_active = opts.limits.metering != MeteringMode::Disabled;

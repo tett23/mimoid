@@ -33,7 +33,9 @@ pub(super) fn step_uniqueness_inst(
         SsaInst::LoadField { dst, .. } => {
             unique.remove(*dst);
         }
-        SsaInst::Dup { src } | SsaInst::MakeImmortal { obj: src } => {
+        SsaInst::Dup { src }
+        | SsaInst::MakeImmortal { obj: src }
+        | SsaInst::MakeCyclic { obj: src } => {
             unique.remove(*src);
         }
         SsaInst::Drop { src } | SsaInst::DropReuse { src, .. } => {

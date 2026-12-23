@@ -222,6 +222,10 @@ pub enum SsaInst {
     MakeImmortal {
         obj: VReg,
     },
+    /// Makes the cell of a recursive binding a candidate of the cycle collection (ADR 0209).
+    MakeCyclic {
+        obj: VReg,
+    },
     AllocThunk {
         dst: VReg,
         func: String,

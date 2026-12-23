@@ -62,7 +62,7 @@ Emet の仕様として、`IO` および `unsafePerformIO` は持たず、すべ
 
 `crates/mimoid-ir/src/mssa/` は `mCore` をブロック引数付き CFG-SSA（`mSSA`）へ低下させる。
 CFG 構造と `BitSet` 生存区間解析は `mssa/analysis.rs` の `CfgAnalysis` および `compute_liveness_bitsets` へ集約され、`mimoid-native` のレジスタ割り付けも同じカーネルを共有し、循環クロージャ `LetRec` 分解（`break_cyclic_closure_letrecs`）は `mcore/thunk.rs` へ移設されて `CoreProgram` 上でインプレース実行され、`analyze_local_allocs` は `lower_trampolines` の後段に統一されている（[ADR 0150](adr/0150-ir-module-decomposition-shared-analysis-and-frontend-ast.md)）。
-この段階では、Tarjan の強連結成分（SCC）分解による一般 `LetRec` のトポロジカル降下と単一セル更新可能サンク `TAG_THUNK`（`0x5448_4E4B`、`max(32, 24 + captures.len() * 8)` バイト、`[+12]` `meta = (result_traced << 31) | cap_count`、`[+16]` 直接関数ポインタ / Wasm テーブルインデックスまたは `MultiThread` `owner_tid`、`[+24..]` 捕捉スロットまたは評価済みキャッシュ、`Unforced` / `Blackhole` / `Evaluated` 状態機械、評価完了時の捕捉値解放、および再入 `ERR_CYCLIC_THUNK = 3` 停止）、循環データ構造や一般循環 `LetThunk` / `LetRec` の単一セルフィールド後埋め（`StoreField`）と不死化（`MakeImmortal`、通常非循環サンクは `rc = 1`）、自己末尾再帰および `While` 式の CFG ループ変換、相互末尾再帰の `TailCall` 維持、借用推論（`LoadField` 由来の検査対象についても所有権移動と実行時 `rc == 1` 検査の前提で `DropReuse` を許可）、および同期例外 `Throw` と `TryCatch` の状態フラグ（`EXC_ACTIVE` と `EXC_VAL`）検査付き巻き戻しを行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)、[ADR 0147](adr/0147-interprocedural-may-throw-exception-analysis.md)）。
+この段階では、Tarjan の強連結成分（SCC）分解による一般 `LetRec` のトポロジカル降下と単一セル更新可能サンク `TAG_THUNK`（`0x5448_4E4B`、`max(32, 24 + captures.len() * 8)` バイト、`[+12]` `meta = (result_traced << 31) | cap_count`、`[+16]` 直接関数ポインタ / Wasm テーブルインデックスまたは `MultiThread` `owner_tid`、`[+24..]` 捕捉スロットまたは評価済みキャッシュ、`Unforced` / `Blackhole` / `Evaluated` 状態機械、評価完了時の捕捉値解放、および再入 `ERR_CYCLIC_THUNK = 3` 停止）、循環データ構造や一般循環 `LetThunk` / `LetRec` の単一セルフィールド後埋め（`StoreField`）と、そのセルの扱い（循環を回収する構成では `MakeCyclic` で候補にし、ほかの構成では `MakeImmortal` で不死にする。[循環する値の回収](#循環する値の回収)、通常非循環サンクは `rc = 1`）、自己末尾再帰および `While` 式の CFG ループ変換、相互末尾再帰の `TailCall` 維持、借用推論（`LoadField` 由来の検査対象についても所有権移動と実行時 `rc == 1` 検査の前提で `DropReuse` を許可）、および同期例外 `Throw` と `TryCatch` の状態フラグ（`EXC_ACTIVE` と `EXC_VAL`）検査付き巻き戻しを行う（[ADR 0002](adr/0002-emet-wasm-poc.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)、[ADR 0147](adr/0147-interprocedural-may-throw-exception-analysis.md)）。
 例外アンワインド検査（`ExcCheck`）の発行は、プログラム全体の `has_exceptions` や呼び出し先の `Purity` ではなく、コールグラフ上の `may_throw` 不動点解析と入口・`TryCatch` 到達解析（`ExceptionAnalysis`、`analyze_exceptions`）に基づいて決定する。
 到達可能な `Throw`、外部ホスト呼び出し（`Perform`）、組み込み呼び出し（`BuiltinCall`）、および未登録関数呼び出しのいずれも存在しない場合、`ExcCheck` と `ExcTake` を一切発行しない。
 到達可能な例外源が存在する場合でも、直接呼び出し（0 引数 `Var` 呼び出しを含む）は `func_may_throw == true` のときのみ、サンク強制（`Force`）と間接呼び出し（`CallClosure`）は対象が既知の非例外値・非例外サンク・非例外クロージャと証明できないときのみ、`ExcCheck` を発行する。
@@ -88,7 +88,7 @@ CSE は、同じブロックの中で、同じ引数を渡す純粋な関数の�
 `insert_perceus_rc` は非 RC 型（`Scalar`、`Float64`、`TaggedImm63`、`Simd128`、`Simd256` 等）のスキップ件数を `rc_scalar_skipped` に集計し、`infer_vreg_types` の直接呼び出しでも既存の `Scalar` `Dup` / `Drop` を削除して計上する（[ADR 0030](adr/0030-mssa-dce-reassociation-and-valtype-propagation.md)、[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
 `compute_escaped_vregs_into` は逆ポストオーダーと支配木（`compute_idom_rpo` / `dominates`）でループバックエッジのみを検出し、外部へ逃げない `AllocThunk` の捕捉値を不当に逃避扱いしない（[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)）。
 実際のコード生成では、Wasm 側とネイティブ 4 ターゲット側ともに `may_be_heap_ptr` により `Scalar`、`Float64`、および `TaggedImm63` で `Dup`、`Drop`、および `Force` を省略し、`ConcurrencyMode::SingleThread` の AArch64 では `Dup` / `Drop` にインライン高速パス（`tbnz`、`<= 0xFFF`、`cmn_w_imm1_overflow`、`rc > 1` インライン増減、`rc == 1` のみ `__mimoid_drop` 呼出）を展開し、Wasm32 の非既知 `HeapPtr` `Dup` / `Drop` では `(src & 1) == 0` ガードを呼出側に展開し（`SmallInt` では、関数のローカルの数（下記の使い回しの後の数）とガードの数の積が `2^20` を超えると展開せず、ランタイムの関数だけが即値を調べる）、x86_64 では型が `SmallInt`、`Unknown`、または不明の `Dup` / `Drop` で、最下位ビットが 1 ならランタイムの関数を呼ばない（[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0149](adr/0149-split-mssa-into-hlir-llir-and-tagged-immediates.md)、[ADR 0174](adr/0174-keep-local-constructor-fields-alive.md)）。
-そのほかの `VReg` に対しては、まず型推論（`infer_vreg_types`）と均一表現ボックス化（`insert_uniform_boxing`）を終えた後で、単一のプログラム全体所有権・借用不動点解析（`analyze_ownership_and_borrowing`、`OwnershipSummary`）、再利用安全性検証および前方一意性解析（`plan_reuse_and_uniqueness`、`ReuseSiteInfo`、DCE 済みフィールドの `LoadField` 補完、`rc > 1` フォールバック `dup_bb` での `Dup`、`rc == 1` 経路での未使用 RC フィールド `Drop`、および不健全な `DropReuse` の `AllocCon` への降格）、ならびに `BitSet` 生存集合に基づく単一 Perceus 参照カウント挿入パス `insert_perceus_rc`（完了後に `guaranteed_unique` の無分岐 `AllocReuse` を確定）を順に実行し（旧 `insert_shared_dups` と別個の `propagate_owned_params` は統合・廃止、`MakeImmortal`、局所割当 `is_local`、エスケープ解析に基づく借用パラメータ、および再利用消費後を除く）、`TailApplyClosure` の選択的展開、`TailCall` の `callee_borrowed` 整合、循環クロージャおよび `newtype` ラップ相互再帰サンクの非循環化、単一セルサンク評価完了時の捕捉要素解放、公開 FFI バイト列引数の所有権受け渡し、ならびに `arity > 32` コンストラクタの全フィールド解放を備える。ヘッダオフセット 12 のポインタビットマスク `ptr_mask`（`trace_in_ptr_mask` は `HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown` で真、閉じた単型コンストラクタの `ClosedCtorFieldKind::RawScalar` フィールドは `0`、サンクは `meta` の bit 31 に `result_traced` を保持し `false` の場合は強制時の `__mimoid_dup` および解放時の `__mimoid_drop` を省略する）、フリーリスト未初期化確保パス（`__mimoid_alloc_uninit`）、および `__mimoid_dup` と `__mimoid_drop` による `TAG_CLOSURE`（ヘッダ 32 バイト、捕捉開始 `+32`）と `TAG_TRAMP_MORE`（捕捉開始 `+24`）の `cap_count` 分の捕捉要素、`TAG_THUNK`（未評価時は `cap_count` 分の捕捉要素、評価済み時は `result_traced == true` の場合のみ `[+24]`）、可変セル `TAG_MUTREF`、可変配列 `TAG_MUTARRAY`、およびバイト配列 `TAG_BYTEARRAY`（`ptr_mask = 0`）を含む再帰解放を挿入する（[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md)、[ADR 0104](adr/0104-general-perceus-rc-and-closure-drop.md)、[ADR 0106](adr/0106-runtime-freelist-unboxing-and-simd-expansion.md)、[ADR 0127](adr/0127-perceus-rc-borrowing-and-freelist-optimization.md)、[ADR 0129](adr/0129-reclaim-runst-and-closure-heap-in-mcor.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。ライブラリモードの Wasm とネイティブの `__mimoid_drop` は、この再帰解放をポインタ反転の反復で行い、最後でない子へ降りる前に回収中のセルの `rc` のワードへ `0x8000_0000 | i` を、スロット `i` へ親のセルを書くため、回収のコールスタック消費は値の形と深さによらない定数である。`DropReuse` は参照カウントが `1` ならセルをトークンとして返し、それ以外は正で不死でない参照カウントを `1` 減らすだけで回収しない（[ADR 0165](adr/0165-drop-thunk-results-with-pointer-reversal.md)）。リストの連結のランタイム（Wasm の `rt_append`、ネイティブの `__mimoid_append`）は、`PrimOp::Append` の両方のオペランドを借用とする参照カウントの挿入を変えずに、結果が指すことになるセルの参照カウントを自分で足す。左が `0` か `Nil` なら右を `Dup` して返し、左が `Cons` なら、新しいセルの `ptr_mask` を左のセルの `ptr_mask` と末尾の位置のビット `2` の論理和にし、左の `ptr_mask` が先頭の位置のビットを立てているときだけ写した先頭を `Dup` する。右は、末尾の再帰が左の終わりの `Nil` に着いたときに一度だけ `Dup` される。`x86_64` の `__mimoid_append` のフレームは、`rbp - 40` までの置き場が収まる 48 バイトである（[ADR 0195](adr/0195-keep-list-append-operands-alive.md)）。
+そのほかの `VReg` に対しては、まず型推論（`infer_vreg_types`）と均一表現ボックス化（`insert_uniform_boxing`）を終えた後で、単一のプログラム全体所有権・借用不動点解析（`analyze_ownership_and_borrowing`、`OwnershipSummary`）、再利用安全性検証および前方一意性解析（`plan_reuse_and_uniqueness`、`ReuseSiteInfo`、DCE 済みフィールドの `LoadField` 補完、`rc > 1` フォールバック `dup_bb` での `Dup`、`rc == 1` 経路での未使用 RC フィールド `Drop`、および不健全な `DropReuse` の `AllocCon` への降格）、ならびに `BitSet` 生存集合に基づく単一 Perceus 参照カウント挿入パス `insert_perceus_rc`（完了後に `guaranteed_unique` の無分岐 `AllocReuse` を確定）を順に実行し（旧 `insert_shared_dups` と別個の `propagate_owned_params` は統合・廃止、`MakeImmortal`、局所割当 `is_local`、エスケープ解析に基づく借用パラメータ、および再利用消費後を除く）、`TailApplyClosure` の選択的展開、`TailCall` の `callee_borrowed` 整合、循環クロージャおよび `newtype` ラップ相互再帰サンクの非循環化、単一セルサンク評価完了時の捕捉要素解放、公開 FFI バイト列引数の所有権受け渡し、ならびに `arity > 32` コンストラクタの全フィールド解放を備える。ヘッダオフセット 12 のポインタビットマスク `ptr_mask`（`trace_in_ptr_mask` は `HeapPtr`、`SmallInt`、`HostOpaque`、`Unknown` で真、閉じた単型コンストラクタの `ClosedCtorFieldKind::RawScalar` フィールドは `0`、サンクは `meta` の bit 31 に `result_traced` を保持し `false` の場合は強制時の `__mimoid_dup` および解放時の `__mimoid_drop` を省略する）、フリーリスト未初期化確保パス（`__mimoid_alloc_uninit`）、および `__mimoid_dup` と `__mimoid_drop` による `TAG_CLOSURE`（ヘッダ 32 バイト、捕捉開始 `+32`）と `TAG_TRAMP_MORE`（捕捉開始 `+24`）の `cap_count` 分の捕捉要素、`TAG_THUNK`（未評価時は `cap_count` 分の捕捉要素、評価済み時は `result_traced == true` の場合のみ `[+24]`）、可変セル `TAG_MUTREF`、可変配列 `TAG_MUTARRAY`、およびバイト配列 `TAG_BYTEARRAY`（`ptr_mask = 0`）を含む再帰解放を挿入する（[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0020](adr/0020-float64-bitwise-and-string-primops.md)、[ADR 0021](adr/0021-mutable-arrays-loops-and-exceptions.md)、[ADR 0053](adr/0053-uniform-representation-for-values-in-untyped-positions.md)、[ADR 0092](adr/0092-mssa-perceus-uniqueness-and-local-alloc.md)、[ADR 0104](adr/0104-general-perceus-rc-and-closure-drop.md)、[ADR 0106](adr/0106-runtime-freelist-unboxing-and-simd-expansion.md)、[ADR 0127](adr/0127-perceus-rc-borrowing-and-freelist-optimization.md)、[ADR 0129](adr/0129-reclaim-runst-and-closure-heap-in-mcor.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。ライブラリモードの Wasm とネイティブの `__mimoid_drop` は、この再帰解放をポインタ反転の反復で行い、最後でない子へ降りる前に回収中のセルの `rc` のワードへ `0x8000_0000 | i` を、スロット `i` へ親のセルを書くため、回収のコールスタック消費は値の形と深さによらない定数である。`DropReuse` は参照カウントが `1` ならセルをトークンとして返し、それ以外は不死でない参照カウントを `1` 減らすだけで回収しない（[ADR 0165](adr/0165-drop-thunk-results-with-pointer-reversal.md)）。リストの連結のランタイム（Wasm の `rt_append`、ネイティブの `__mimoid_append`）は、`PrimOp::Append` の両方のオペランドを借用とする参照カウントの挿入を変えずに、結果が指すことになるセルの参照カウントを自分で足す。左が `0` か `Nil` なら右を `Dup` して返し、左が `Cons` なら、新しいセルの `ptr_mask` を左のセルの `ptr_mask` と末尾の位置のビット `2` の論理和にし、左の `ptr_mask` が先頭の位置のビットを立てているときだけ写した先頭を `Dup` する。右は、末尾の再帰が左の終わりの `Nil` に着いたときに一度だけ `Dup` される。`x86_64` の `__mimoid_append` のフレームは、`rbp - 40` までの置き場が収まる 48 バイトである（[ADR 0195](adr/0195-keep-list-append-operands-alive.md)）。
 
 Perceus が数える型は、ヒープの構築子が解放するフィールドの型（`trace_in_ptr_mask` が真の型）と同じで、`SmallInt` を含む。
 `SmallInt` の値は、末尾呼び出しを普通の呼び出しに開く理由にしない。
@@ -140,6 +140,49 @@ CI の比較では、目的とした合成入力での削減と、既存入力�
 
 フロントエンドから引き継いだ `Decl::Data`、循環展開付き `Decl::TypeAlias`、および `Decl::Sig` の各情報はコンストラクタフィールドと関数引数の `ValType` および関数純粋性 `Purity` として `CoreFunc` と `CtorInfo` 経由で `mSSA` へ渡される（[ADR 0006](adr/0006-benchmark-harness-and-mssa-valtype.md)）。
 これに加えて `--dump-mssa` 先頭行および `--stats` へ各値種別分布と最適化統計（`inlined_calls`、`thunks_sunk`、`licm_hoisted`、`cse_eliminated`、`rc_drops_emitted`、`rc_scalar_skipped`、`branchless_reuse_allocs`、`local_allocs`）を出力し、`CompileOptions::enable_profiling == true` 時は `CompileOutput::profile` へパス時間 `PassTimingUs`、IR サマリ `IrProfileSummary`（全体の `ssa_blocks`、`regular` と `direct_rec` と `cps_tramp` の各カテゴリの `funcs`、`insts`、および `terms`、ならびに命令種別と終端種別の集計）、およびサイズ内訳を返す（[ADR 0008](adr/0008-inlining-thunk-sinking-and-ssa-licm-cse.md)、[ADR 0009](adr/0009-cyclic-letthunk-and-perceus-drop.md)、[ADR 0028](adr/0028-builtin-compile-ir-and-size-profiler.md)）。
+
+### 循環する値の回収
+
+再帰の束縛が作る循環は、使われなくなった後に回収する（[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)）。
+回収するのは、1 スレッドの構成のうち、値を解放するネイティブのライブラリだけである（`CompileOptions::reclaims_cycles()`）。
+`EmitKind::StaticLib` と `EmitKind::Obj` は全ての OS で、`EmitKind::SharedLib` は macOS だけで当てはまる。
+ほかの構成では、再帰の束縛のセルを `MakeImmortal` で不死にし、循環は終わりまで残る。
+
+次の表で、回収する循環と、残る循環を示す。
+
+| 循環 | 扱い |
+| --- | --- |
+| 自分を引くリストや構築子の表、`let xs = 1 : xs`、相互再帰の値、`fix`、関数を欄に持つ値の相互再帰 | 回収する |
+| 評価すると循環が解ける値、例外で評価が途中で終わった値 | 回収する |
+| 一番上の束縛の循環 | 残る。最上位の値は、終わりまで持つ（[ADR 0220](adr/0220-evaluate-haskell-top-level-values-once.md)） |
+| `IORef` や `STRef`、書き換えられる配列を通る循環 | 残る |
+| ホストが持つ値を通る循環 | 残る |
+
+再帰の束縛のセルは、mSSA の `MakeCyclic` が、循環の候補として一覧に足す。
+候補の参照カウントは、最上位のビットを立てた数 `0x8000_0000 + n` で表す。
+`Dup` は、候補も普通のセルと同じ命令で数え、参照カウントが `0` か不死の時だけ何もしない。
+`Drop` は、参照カウントが負なら、数を減らすだけで解放しない。
+候補は、数が 0 になっても一覧に残り、次の回収が解放する。
+`MakeCyclic` の無いプログラムには、回収のコードを出さない。
+
+回収は、候補を作った直後に、次のどちらかが成り立つと始まる。
+
+- 前の回収の後に作った候補の数が、`max(256, 前の回収で残った欄の数 / 4)` 以上である。
+- 使用量が、`max(1 MiB, 前の回収の直後の使用量の 2 倍)` 以上である。
+
+候補を作らなくなると、回収は始まらない。
+ライブラリの利用者は、`__mimoid_collect_cycles()` を呼んで、すぐに回収できる。
+この関数は、mimoid のコードの実行中には呼べない。
+`__mimoid_reset_heap` は、候補の一覧も空にする。
+
+一度の回収は、候補から届く全てのセルをたどり終えるまで、プログラムを止める。
+候補から届くセルの間の参照を差し引き、それ以外の参照が残るセル、評価の途中のサンク、およびそれらから届くセルを残して、ほかを解放する。
+解放する候補の代わりに循環を見つける役は、循環に届く生きたセルへ移す。
+この処理は再帰を使わず、値の深さによってスタックは増えない。
+記録の場所は OS から直接に取り、`__mimoid_heap_in_use` には数えない。
+場所を取れない時は、何も解放せずに元に戻す。
+
+回収の処理は、`crates/mimoid-ir/src/cycle_rt.rs` が小さな命令の列として一度だけ持ち、ネイティブの各バックエンドがそれを自分の命令に変える。
 
 ### 数の計算と失敗
 
@@ -264,7 +307,7 @@ V8 のコンパイラは分岐ごとに全部のローカルの状態を持つ�
 使い回しは、引数のほかのレジスターが、定義の前に読まれないことを前提とする。デバッグのビルドは、すべての関数でこの前提を検査し、破れていれば止まる。リリースのビルドは止まらず、定義の前に読まれうるレジスターに専用のローカルを与えるので、読む値は `0` のままである。
 
 組み込み向け実行資源管理として `CompileOptions::limits: ResourceLimits`（既定 `MeteringMode::Disabled`、無追加命令）を備え、`Aggregated` または `Exact` 指定時には関数入口、ループバックエッジ、非末尾再帰（末尾呼び出しは深さ加算 `+0`）、および割り当て前検証を計量し、超過時は状態コード（`1 = StepLimitExceeded`、`2 = DepthLimitExceeded`、`3 = CyclicThunk`、`4 = HeapLimitExceeded`、`5 = HostEffectError`、`6 = NumericOverflow`、`7 = MatchFailure`、`8 = AssumeFailure`）を記録して `TrapMode::WasmTrap` ではトラップ、ネイティブ向けの `TrapMode::StructuredError` ではシグナルを出さず安全に戻る（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0019](adr/0019-general-letrec-and-updatable-thunks.md)）。
-あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_heap_in_use`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
+あわせて `HostDispatchMode::{ContextTable, DirectExtern}`、`CompileOptions::symbol_prefix`、`__mimoid_alloc`、`__mimoid_dup`、`__mimoid_drop`、`__mimoid_reset_heap`、`__mimoid_heap_in_use`、`__mimoid_collect_cycles`、`__mimoid_set_limits`、`__mimoid_remaining_fuel`、`__mimoid_last_error`、`__mimoid_set_host_ctx`、および単一外部所有権移転規則（呼び出し元が `rc = 1` を渡して返却値を `__mimoid_drop` で解放）を公開する（[ADR 0018](adr/0018-host-effects-metering-and-embed-abi.md)、[ADR 0050](adr/0050-call-haskell-functions-from-a-host-with-byte-strings.md)）。
 
 ネイティブ 4 ターゲットの機械語生成と Wasm コード生成では、最適化された共有ランタイムと静的データ配置を採用している。
 ネイティブ 4 ターゲットでは [src/native/mod.rs](../src/native/mod.rs) の `BitSet` ベース共通 CFG 生存区間解析とリニアスキャン割り付け器（`allocate_linear_scan` および `allocate_linear_scan_excluding`）を用い（[ADR 0007](adr/0007-native-linear-scan-regalloc.md)、[ADR 0031](adr/0031-symbol-interning-and-dense-compiler-tables.md)）、エスケープするクロージャ対象（`MakeClosure` とその推移的 `step_func`）だけに `__mimoid_adapter_K` を生成して `[clo + 16]` の直接関数ポインタ（ステップ時は `[clo + 24]`）へレジスタ間接分岐し（`__mimoid_dispatch` を撤廃）、バウンス専用アダプタ `__mimoid_apply_bounce` を備える（[ADR 0027](adr/0027-runtime-dispatch-codegen-and-compiler-fastpaths.md)、[ADR 0032](adr/0032-cps-trampoline-frame-consolidation.md)、[ADR 0145](adr/0145-single-cell-thunk-direct-call-and-escape-adapters.md)）。
@@ -1039,9 +1082,9 @@ Windows の `.zip` アーカイブには、上流 `peg-hs` / `libpeghs` が Wind
 
 ## 形式検証（Lean 4 と TLA+）
 
-`formal/` 配下の Lean 4 証明（停止性 4 モジュールおよびマルチスレッド安全性 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)）。
+`formal/` 配下の Lean 4 証明（停止性 4 モジュール、マルチスレッド安全性 1 モジュール、および循環の回収 1 モジュール、`lean-toolchain` は `leanprover/lean4:v4.7.0`）は、`sorry`・`admit`・`sorryAx` 依存 0 件で実証明を完了済みである（[ADR 0102](adr/0102-lean-compiler-termination-proofs.md)、[ADR 0103](adr/0103-multithreaded-safety-proofs.md)、[lean-dependencies-termination.md](lean-dependencies-termination.md)、[lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md)、[ADR 0209](adr/0209-reclaim-cyclic-lazy-values.md)、[lean-dependencies-cycle-collection.md](lean-dependencies-cycle-collection.md)）。
 また、並行プロトコル `formal/MultithreadedRcAndThunk.tla`（`formal/MultithreadedRcAndThunk.cfg`）の TLC 2.19 モデル検査結果も [lean-dependencies-multithreaded.md](lean-dependencies-multithreaded.md) に記録済みである。
-`scripts/ci/check-formal.sh` は全 5 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
+`scripts/ci/check-formal.sh` は全 6 `.lean` ファイルの型検査とコード内 `sorry`/`admit`/`sorryAx` ゼロ検査（および `--tla` 指定時の TLC 検査）を実行する（[ADR 0151](adr/0151-ci-issue-reporting-formal-checks-and-conformance-fixes.md)）。
 
 ## CI 運用、実行時間予算、および独立ファジング（`fuzz/`、`scripts/fuzz.sh`）
 
