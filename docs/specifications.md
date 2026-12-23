@@ -751,6 +751,10 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 関数を受ける引数（`fn(x) ...`、括弧の中の `{ ... }`、呼び出しの後ろに続く関数）の本体は、呼ぶ関数を選んだ後に、その引数の型で検査する。
 `int`、`float64`、`bool`、`char`、`ssize_t` 以外の型（`int64` など）の二項演算子と、文字列の `++` 以外の演算子は、`(+)` のような名前の多重定義から型で選ぶ。
 `int64`、`int32`、`ssize_t` の固定幅整数演算で型検査の `Plan` が欠落した場合は、`ExactInt` 演算へ黙ってフォールバックせず下ろしエラーを報告する（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
+前置の演算子 `!` と `~` は、`!` が参照か局所の変数なら読み出し、`bool` なら否定とし、ほかは `(!)` か `(~)` の定義を引数の型で選んで呼ぶ（[ADR 0225](adr/0225-select-koka-operators-by-type.md)）。
+`int` の `^` と、`float64` の `%` と `^` も、同じく定義を選んで呼ぶ。`float64` の `^` は `extern` の表に無いので、実行すると `unsupported extern` で止まる。
+計算を決められない演算子は、型検査のエラーか、下ろしのエラー `<行>:<列>: no operation for operator <演算子>` にする。
+`float64` の `%` は、NaN の並びを除いて、全ての値で C の `fmod` と同じ値を返す。
 型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
 `e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
 大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。

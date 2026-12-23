@@ -264,6 +264,53 @@ pub(crate) fn is_finite(f: &mut Fresh, x: FrontendExpr) -> FrontendExpr {
     })
 }
 
+/// The remainder of C `fmod`, without rounding: subtract `|y| * 2^k` from `|x|` for each `k`
+/// from the largest down to zero (ADR 0225).
+fn fmod(f: &mut Fresh, x: FrontendExpr, y: FrontendExpr) -> FrontendExpr {
+    bind(f, x, |f, x| {
+        bind(f, y, |f, y| {
+            bind(f, p1(PrimOp::FAbs, var(y)), |f, ay| {
+                let abs_x = p1(PrimOp::FAbs, var(x));
+                let rest = cell(f, abs_x.clone(), |f, r| {
+                    cell(f, var(ay), |f, t| {
+                        // `r - t >= t` does not overflow, unlike `r >= t + t`.
+                        let up = while_loop(
+                            p2(PrimOp::FGe, p2(PrimOp::FSub, get(r), get(t)), get(t)),
+                            set(t, p2(PrimOp::FAdd, get(t), get(t))),
+                        );
+                        let subtract = if_else(
+                            p2(PrimOp::FGe, get(r), get(t)),
+                            set(r, p2(PrimOp::FSub, get(r), get(t))),
+                            unit(),
+                        );
+                        let halve = set(t, p2(PrimOp::FMul, get(t), float_lit(0.5)));
+                        let down = while_loop(
+                            p2(PrimOp::FGe, get(t), var(ay)),
+                            seq(f, vec![subtract], halve),
+                        );
+                        let signed = if_else(
+                            p2(PrimOp::FLt, var(x), float_lit(0.0)),
+                            p1(PrimOp::FNeg, get(r)),
+                            get(r),
+                        );
+                        seq(f, vec![up, down], signed)
+                    })
+                });
+                let x_finite = is_finite(f, var(x));
+                let undefined = or(
+                    is_nan(var(y)),
+                    or(not(x_finite), p2(PrimOp::FEq, var(y), float_lit(0.0))),
+                );
+                if_else(
+                    undefined,
+                    p2(PrimOp::FDiv, float_lit(0.0), float_lit(0.0)),
+                    if_else(p2(PrimOp::FLt, abs_x, var(ay)), var(x), rest),
+                )
+            })
+        })
+    })
+}
+
 /// `s` padded on the left with zeros to `width` bytes.
 pub(crate) fn pad_left_zeros(f: &mut Fresh, s: FrontendExpr, width: FrontendExpr) -> FrontendExpr {
     cell(f, s, |f, c| {
@@ -1289,17 +1336,7 @@ pub(crate) fn lookup(full: &str) -> Option<Builder> {
         "std/num/float64/(-)" => |_, x| p2(P::FSub, a(x, 0), a(x, 1)),
         "std/num/float64/(*)" => |_, x| p2(P::FMul, a(x, 0), a(x, 1)),
         "std/num/float64/(/)" => |_, x| p2(P::FDiv, a(x, 0), a(x, 1)),
-        "std/num/float64/(%)" => |f, x| {
-            bind(f, a(x, 0), |f, p| {
-                bind(f, a(x, 1), |_, q| {
-                    let t = p1(
-                        P::IntToFloat,
-                        p1(P::FloatToInt, p2(P::FDiv, var(p), var(q))),
-                    );
-                    p2(P::FSub, var(p), p2(P::FMul, var(q), t))
-                })
-            })
-        },
+        "std/num/float64/(%)" => |f, x| fmod(f, a(x, 0), a(x, 1)),
         "std/num/float64/(~)" => |_, x| p1(P::FNeg, a(x, 0)),
         "std/num/float64/int" => |f, x| exact::from_float(f, a(x, 0)),
         "std/num/float64/abs" => |_, x| p1(P::FAbs, a(x, 0)),

@@ -88,7 +88,8 @@ pub(crate) enum Plan {
     /// `!r` of a reference or a local variable: read it (ADR 0058).
     Deref,
     /// A builtin operator on `float64`, `bool`, `char` or `string`: the operation of mimoid
-    /// on the raw values. A builtin operator without a plan is on `int` (ADR 0065).
+    /// on the raw values. A builtin binary operator without a plan is on `int` (ADR 0065); a
+    /// prefix operator without a plan is an error (ADR 0225).
     RawOp,
 }
 
@@ -2798,7 +2799,11 @@ impl<'a> Checker<'a> {
                         .insert(key(node), Plan::Value(ImplicitVal::Local(name)));
                     return ret;
                 }
-                Found::Funcs(cands) if !(builtin(la.spine().0) && builtin(ra.spine().0)) => {
+                Found::Funcs(cands)
+                    if !(builtin(la.spine().0)
+                        && builtin(ra.spine().0)
+                        && has_operation(op, &la, &ra)) =>
+                {
                     if op == "++"
                         && matches!(la.spine().0, Ty::Con(c) if c == "path")
                         && matches!(ra.spine().0, Ty::Con(c) if c == "path")
@@ -2908,20 +2913,44 @@ impl<'a> Checker<'a> {
             return Ty::Undetermined;
         };
         let t = self.app(ae, env, if ops.is_empty() { exp } else { None });
-        match ops.first().map(|o| o.collect_text().trim().to_owned()) {
-            None => t,
-            Some(o) if o == "!" => {
-                let ta = self.s.apply(&t);
-                let (head, args) = ta.spine();
-                if matches!(head, Ty::Con(c) if c == "ref" || c == "local-var") && args.len() == 2 {
-                    self.plans.insert(key(ops[0]), Plan::Deref);
+        ops.into_iter()
+            .rev()
+            .fold(t, |t, op| self.prefix_op(op, t, env))
+    }
+
+    /// A prefix operator: `!` reads a reference or negates a `bool`; any other operand selects
+    /// the definition of `(!)` or `(~)` by its type (ADR 0225).
+    fn prefix_op(&mut self, node: &CstNode, operand: Ty, env: &Env) -> Ty {
+        let op = node.collect_text().trim().to_owned();
+        if op == "!" {
+            let t = self.s.apply(&operand);
+            match t.spine() {
+                (Ty::Con(c), args)
+                    if matches!(c.as_str(), "ref" | "local-var") && args.len() == 2 =>
+                {
+                    self.plans.insert(key(node), Plan::Deref);
                     return args[1].clone();
                 }
-                Ty::con("bool")
+                (Ty::Con(c), _) if c == "bool" => {
+                    self.plans.insert(key(node), Plan::RawOp);
+                    return t;
+                }
+                _ => {}
             }
-            Some(o) if matches!(o.as_str(), "-" | "+" | "~") => t,
-            Some(_) => Ty::Undetermined,
         }
+        let name = format!("({op})");
+        if env.contains_key(&name) {
+            self.plans
+                .insert(key(node), Plan::Value(ImplicitVal::Local(name.clone())));
+        }
+        self.call(
+            node,
+            &name,
+            vec![(None, operand)],
+            None,
+            env,
+            &mut Vec::new(),
+        )
     }
 
     fn args<'n>(
@@ -3555,6 +3584,20 @@ fn bind_param(env: &mut Env, p: &ParamInfo, t: Ty) {
         env.insert(format!("?{}", p.name), t);
     } else {
         env.insert(p.name.clone(), t);
+    }
+}
+
+/// Whether the lowering computes `op` on builtin operands without a selected definition
+/// (`combine_op` and `combine_koka_op`, ADR 0225).
+fn has_operation(op: &str, l: &Ty, r: &Ty) -> bool {
+    let both = |c: &str| con_name(l) == Some(c) && con_name(r) == Some(c);
+    let either = |c: &str| con_name(l) == Some(c) || con_name(r) == Some(c);
+    match op {
+        "&&" | "||" | "+" | "-" | "*" | "/" => true,
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => true,
+        "++" => both("string"),
+        "%" => !either("float64"),
+        _ => false,
     }
 }
 

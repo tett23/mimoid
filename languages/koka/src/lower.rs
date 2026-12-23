@@ -2079,6 +2079,12 @@ impl LowerCtx {
         env: &BTreeMap<String, Binding>,
         err: &mut Option<String>,
     ) -> TypedExpr {
+        let raw = |l: TypedExpr, r: TypedExpr, err: &mut Option<String>| {
+            combine_koka_op(l, op, r).unwrap_or_else(|| {
+                err.get_or_insert_with(|| no_operation(node, op));
+                TypedExpr::scalar(unit())
+            })
+        };
         match self.plans.get(&typeck::key(node)).cloned() {
             Some(Plan::Call { .. }) | Some(Plan::Value(ImplicitVal::Local(_))) => {
                 match self.lower_koka_call(node, &format!("({op})"), vec![l.clone(), r], env) {
@@ -2089,8 +2095,8 @@ impl LowerCtx {
                     }
                 }
             }
-            Some(Plan::RawOp) => combine_koka_op(l, op, r),
-            _ if l.is_float || r.is_float => combine_koka_op(l, op, r),
+            Some(Plan::RawOp) => raw(l, r, err),
+            _ if l.is_float || r.is_float => raw(l, r, err),
             _ if l.is_fixed_int
                 || r.is_fixed_int
                 || self.fixed_int_ops.contains(&typeck::key(node)) =>
@@ -2114,7 +2120,7 @@ impl LowerCtx {
                     "<=" => "(<=)",
                     ">" => "(>)",
                     ">=" => "(>=)",
-                    _ => return combine_koka_op(l, op, r),
+                    _ => return raw(l, r, err),
                 };
                 int_op(name, l.expr, r.expr)
             }
@@ -2200,14 +2206,20 @@ impl LowerCtx {
         let a_kind = if is_ntl { "NtlAppExpr" } else { "AppExpr" };
         let mut cur = self.lower_app_expr(pre.child_rule(a_kind).unwrap(), env, scope)?;
         for po in pre.child_rules("PrefixOp").into_iter().rev() {
-            if po.collect_text().trim() == "!" {
-                cur = if matches!(self.plans.get(&typeck::key(po)), Some(Plan::Deref)) {
-                    // `!r` reads a reference (ADR 0058).
-                    TypedExpr::scalar(prim(PrimOp::RefGet, vec![cur.expr]))
-                } else {
+            let op = po.collect_text().trim().to_owned();
+            cur = match self.plans.get(&typeck::key(po)) {
+                // `!r` reads a reference (ADR 0058).
+                Some(Plan::Deref) => TypedExpr::scalar(prim(PrimOp::RefGet, vec![cur.expr])),
+                // `!b` of a `bool`.
+                Some(Plan::RawOp) => {
                     TypedExpr::scalar(if_else(cur.expr, bool_lit(false), bool_lit(true)))
-                };
-            }
+                }
+                // The definition the type checker selected (ADR 0225).
+                Some(Plan::Call { .. } | Plan::Value(ImplicitVal::Local(_))) => {
+                    self.lower_koka_call(po, &format!("({op})"), vec![cur], env)?
+                }
+                _ => return Err(no_operation(po, &op)),
+            };
         }
         Ok(cur)
     }
@@ -3103,8 +3115,17 @@ fn promote_if_needed(e: FrontendExpr, is_flt: bool, want_flt: bool) -> FrontendE
     }
 }
 
-fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
-    match op {
+/// The error for an operator whose operation the type checker did not determine (ADR 0225).
+fn no_operation(node: &CstNode, op: &str) -> String {
+    format!(
+        "{}:{}: no operation for operator {op}",
+        node.span.start.line, node.span.start.column
+    )
+}
+
+/// The operation of mimoid for `op` on raw values, or `None` if there is none.
+fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> Option<TypedExpr> {
+    Some(match op {
         "&&" => TypedExpr::scalar(if_else(l.expr, r.expr, bool_lit(false))),
         "||" => TypedExpr::scalar(if_else(l.expr, bool_lit(true), r.expr)),
         "++" => TypedExpr::text(prim(PrimOp::Append, vec![l.expr, r.expr])),
@@ -3120,7 +3141,7 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
                 ("+", false) => PrimOp::Add,
                 ("-", false) => PrimOp::Sub,
                 ("*", false) => PrimOp::Mul,
-                ("/", false) => return int_op("(/)", le, re),
+                ("/", false) => return Some(int_op("(/)", le, re)),
                 _ => unreachable!(),
             };
             TypedExpr {
@@ -3133,7 +3154,6 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
             }
         }
         "%" if !(l.is_float || r.is_float) => int_op("(%)", l.expr, r.expr),
-        "%" => TypedExpr::scalar(prim(PrimOp::Mod, vec![l.expr, r.expr])),
         "==" | "!=" | "<" | "<=" | ">" | ">=" => {
             let is_f = l.is_float || r.is_float;
             let le = promote_if_needed(l.expr, l.is_float, is_f);
@@ -3155,8 +3175,8 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
             };
             TypedExpr::scalar(prim(pop, vec![le, re]))
         }
-        _ => l,
-    }
+        _ => return None,
+    })
 }
 
 fn parse_hex_float(s: &str) -> Option<f64> {
@@ -4199,6 +4219,47 @@ pub fn compile_library(
         return Ok(out);
     }
     finish_library(mods, states)
+}
+
+/// The prefix operators, and the `^`, of the standard library for which the type checker
+/// selected no operation (ADR 0225), and the number of these operators. For the tests.
+#[doc(hidden)]
+pub fn library_operators_without_plan() -> Result<(Vec<String>, usize), String> {
+    let roots: Vec<ModulePath> = stdlib::EMBEDDED
+        .iter()
+        .map(|(p, _)| ModulePath::from_dotted(p))
+        .collect();
+    let (env, lib) = stdlib::with_library(&NameEnv::default(), &roots)?;
+    let env = Rc::new(env);
+    let mut missing = Vec::new();
+    let mut total = 0;
+    for m in &lib {
+        let scope = Scope {
+            module: m.path.clone(),
+            env: env.clone(),
+            imports: read_imports(&m.cst, &env, &m.path)?,
+            impure: Default::default(),
+            has_main: false,
+        };
+        let plans = typeck::check(&m.cst, &scope, true)?.plans;
+        let ops = m.cst.find_all("PrefixOp").into_iter().chain(
+            m.cst
+                .find_all("OperatorVar")
+                .into_iter()
+                .filter(|o| o.collect_text().trim() == "^"),
+        );
+        for op in ops {
+            total += 1;
+            if !plans.contains_key(&typeck::key(op)) {
+                missing.push(format!(
+                    "{}: {}",
+                    m.path.dotted(),
+                    no_operation(op, op.collect_text().trim())
+                ));
+            }
+        }
+    }
+    Ok((missing, total))
 }
 
 fn finish_library(
