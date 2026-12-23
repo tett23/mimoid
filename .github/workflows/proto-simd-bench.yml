@@ -1,0 +1,413 @@
+# For the proto/auto-simd branch only. Do not merge this file into main.
+#
+# Compares the auto-vectorized loops with d1692b9 on aarch64 and x86_64 machines, because Rosetta does not
+# show the speed of AVX2, and runs the correctness tests as native code. The Windows job
+# checks that vector loops keep the callee-saved registers of the Windows x64 convention. The
+# test-time job times the new tests with the settings of ci.yml.
+# The counts job counts the instructions of the loops whose times on x86_64 are too unsteady to judge,
+# and times these loops at every position in a cache line on the same machine.
+# The other jobs only run when the message of the pushed commit contains "[all jobs]".
+# "[tests]" runs the test-time and default-on jobs only.
+# The macOS jobs are left out, as aarch64 is measured by hand.
+# The default-on jobs run every test of ci.yml with `enable_simd` on by default.
+name: Proto SIMD bench
+
+on:
+  push:
+    branches:
+      - proto/auto-simd
+      - proto/auto-simd-main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  MIMOID_SIMD_REQUIRE_WASM: "1"
+
+jobs:
+  speed:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        group: [short, middle, long]
+        include:
+          - group: short
+            sizes: "1 2 3 5 7"
+          - group: middle
+            sizes: "16 23 24 32"
+          - group: long
+            sizes: "64 1000 100000"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d1692b9f1cffdc0eca5dbcdf45ac9b4e77c73604
+          path: base
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Show the CPU
+        if: ${{ runner.os == 'macOS' }}
+        run: |
+          sysctl -n machdep.cpu.brand_string | sed 's/^/Model name: /' | tee "$RUNNER_TEMP/cpu.txt"
+      - name: Show the CPU and require AVX2
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          lscpu | tee "$RUNNER_TEMP/cpu.txt"
+          grep -qw avx2 /proc/cpuinfo
+      - name: Compare
+        timeout-minutes: 30
+        env:
+          SIZES: ${{ matrix.sizes }}
+        run: |
+          status=0
+          sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > "$RUNNER_TEMP/table.md" || status=$?
+          cat "$RUNNER_TEMP/table.md"
+          {
+            echo "## Vectorized loops against d1692b9 (least CPU time, ns per call)"
+            echo
+            grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
+            echo
+            cat "$RUNNER_TEMP/table.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Judge, and time the loops over a limit at every position on this machine
+        run: |
+          judge=head/benchmarks/auto-simd/judge.sh
+          if sh "$judge" "$RUNNER_TEMP/table.md" > "$RUNNER_TEMP/over.txt"; then
+            tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/over.txt"
+            exit
+          fi
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/over.txt"
+          loops=$(sed -n 's/^\([a-z0-9_]*\), n = \([0-9]*\):.*/\1:\2/p' "$RUNNER_TEMP/over.txt" | sort -u)
+          # shellcheck disable=SC2086 # One argument for each loop.
+          ROUNDS=4 sh head/benchmarks/auto-simd/positions.sh "$RUNNER_TEMP/simd" $loops > "$RUNNER_TEMP/positions.md"
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/positions.md"
+          sh "$judge" "$RUNNER_TEMP/positions.md" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep the measurements
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simd-bench-${{ matrix.os }}-${{ matrix.group }}
+          path: |
+            ${{ runner.temp }}/simd/results.txt
+            ${{ runner.temp }}/table.md
+            ${{ runner.temp }}/over.txt
+            ${{ runner.temp }}/positions.md
+            ${{ runner.temp }}/simd/positions.txt
+            ${{ runner.temp }}/cpu.txt
+          if-no-files-found: warn
+
+  wasm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: wasm32-unknown-unknown
+            suffix: ""
+          - target: wasm32-wasip1
+            suffix: "-wasip1"
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d1692b9f1cffdc0eca5dbcdf45ac9b4e77c73604
+          path: base
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+      - name: Build the loops
+        env:
+          SIZES: "1"
+          ROUNDS: "4"
+        run: sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > /dev/null
+      - name: Compare and judge
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          status=0
+          sh head/benchmarks/auto-simd/wasm.sh "$RUNNER_TEMP/simd" "$SUFFIX" > "$RUNNER_TEMP/wasm.md" || status=$?
+          lscpu > "$RUNNER_TEMP/cpu.txt"
+          {
+            echo "## $TARGET with Node.js $(node --version) (least CPU time, ns per call)"
+            grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
+            echo
+            cat "$RUNNER_TEMP/wasm.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Keep the numbers
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simd-${{ matrix.target }}
+          path: |
+            ${{ runner.temp }}/wasm.md
+            ${{ runner.temp }}/cpu.txt
+            ${{ runner.temp }}/simd/wasm*.txt
+          if-no-files-found: warn
+
+  counts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: head
+          persist-credentials: false
+      - name: Check out the base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: d1692b9f1cffdc0eca5dbcdf45ac9b4e77c73604
+          path: base
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install the tools that count
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y valgrind || true
+          sudo apt-get install -y linux-tools-common "linux-tools-$(uname -r)" || true
+          sudo sysctl kernel.perf_event_paranoid=-1 || true
+          valgrind --version || true
+          perf stat -e instructions:u true || true
+      - name: Build the loops
+        env:
+          SIZES: "1"
+          ROUNDS: "4"
+        run: sh head/benchmarks/auto-simd/run.sh base "$RUNNER_TEMP/simd" > /dev/null
+      - name: Count
+        run: |
+          status=0
+          sh head/benchmarks/auto-simd/count.sh "$RUNNER_TEMP/simd" \
+            b_b_xor:16 b_b_or:16 b_i_const:16 b_b_xor:23 b_b_or:23 \
+            b_b_xor:24 b_b_or:24 b_i_sum:16 b_i_sq:16 \
+            > "$RUNNER_TEMP/counts.md" || status=$?
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/counts.md"
+          exit "$status"
+      - name: Time the loops at every position in a cache line
+        if: ${{ !cancelled() }}
+        run: |
+          lscpu | tee "$RUNNER_TEMP/cpu.txt"
+          grep -qw avx2 /proc/cpuinfo
+          status=0
+          ROUNDS=4 sh head/benchmarks/auto-simd/positions.sh "$RUNNER_TEMP/simd" \
+            b_i_sum_up:1 b_i_sum_up:2 b_i_sum:1 b_i_const:1 b_i_sq_up:1 b_i_sq:1 \
+            > "$RUNNER_TEMP/positions.md" || status=$?
+          {
+            grep 'Model name' "$RUNNER_TEMP/cpu.txt" || true
+            echo
+            cat "$RUNNER_TEMP/positions.md"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Keep the counts
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: simd-counts
+          path: |
+            ${{ runner.temp }}/counts.md
+            ${{ runner.temp }}/positions.md
+            ${{ runner.temp }}/cpu.txt
+            ${{ runner.temp }}/simd/positions.txt
+            ${{ runner.temp }}/simd/*/*.o
+          if-no-files-found: warn
+
+  correctness:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Require AVX2
+        if: ${{ runner.os == 'Linux' }}
+        run: grep -qw avx2 /proc/cpuinfo
+      - name: Compare generated loops with their scalar builds
+        env:
+          MIMOID_SIMD_BATCHES: "30"
+        run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
+
+  windows:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Compare generated loops and check the callee-saved vector registers
+        env:
+          MIMOID_SIMD_BATCHES: "10"
+        run: cargo +stable test --release --test auto_simd_correctness -- --nocapture
+
+  test-time:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') || contains(github.event.head_commit.message, '[tests]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Build the tests as ci.yml does
+        run: cargo +stable test --workspace --locked --all-targets --no-run
+      - name: Time the new tests
+        shell: bash
+        run: |
+          for batches in 1 3; do
+            echo "batches: $batches"
+            time MIMOID_SIMD_BATCHES=$batches cargo +stable test --locked --test auto_simd_correctness -- --nocapture
+          done
+      - name: Time the whole workspace
+        shell: bash
+        # As in ci.yml, the large matrix of ADR 0174 runs in a process of its own. Linux counts the
+        # memory of the process that starts Node.js as the peak of Node.js, which another test limits.
+        run: time cargo +stable test --workspace --locked --all-targets -- --skip adr0174_i1_optimized
+      - name: Show the peak memory that Node.js inherits
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          python3 - <<'EOF'
+          import subprocess
+          node = ["node", "-p", "process.resourceUsage().maxRSS >> 10"]
+          print("small parent:", subprocess.check_output(node).decode().strip(), "MiB", flush=True)
+          held = bytearray(b"x") * (400 << 20)
+          print("400 MiB parent:", subprocess.check_output(node).decode().strip(), "MiB")
+          EOF
+
+  default-on:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') || contains(github.event.head_commit.message, '[tests]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Turn the conversion on by default
+        shell: bash
+        run: |
+          file=crates/mimoid-ir/src/options.rs
+          sed 's/enable_simd: false,.*/enable_simd: true,/' "$file" > "$RUNNER_TEMP/options.rs"
+          cp "$RUNNER_TEMP/options.rs" "$file"
+          grep -n 'enable_simd: true,' "$file"
+      - name: Test the workspace
+        run: cargo +stable test --workspace --locked --all-targets --no-fail-fast -- --skip adr0174_i1_optimized
+      - name: Run the matrix of ADR 0174 on its own
+        run: cargo +stable test --locked --test local_constructor_fields_adr0174 adr0174_i1_optimized
+
+  default-on-languages:
+    if: ${{ contains(github.event.head_commit.message, '[all jobs]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        lang: [common, haskell, scala3, ocaml, fsharp, koka, idris2, emet]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - name: Check out the branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Turn the conversion on by default
+        shell: bash
+        run: |
+          file=crates/mimoid-ir/src/options.rs
+          sed 's/enable_simd: false,.*/enable_simd: true,/' "$file" > "$RUNNER_TEMP/options.rs"
+          cp "$RUNNER_TEMP/options.rs" "$file"
+          grep -n 'enable_simd: true,' "$file"
+      - name: Cache libpeghs
+        id: cache-libpeghs
+        uses: actions/cache@v5
+        with:
+          path: languages/.libpeghs/758ba17
+          key: ${{ runner.os }}-libpeghs-758ba17
+      - name: Set up Haskell for libpeghs source build
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Install Linux libpeghs build dependencies
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true' && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev libffi-dev patchelf
+      - name: Fetch libpeghs
+        if: steps.cache-libpeghs.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-libpeghs.sh
+      - name: Fetch language stdlib
+        if: contains(fromJSON('["koka", "ocaml", "emet"]'), matrix.lang)
+        run: sh scripts/fetch-lang-libs.sh "${{ matrix.lang }}"
+      - name: Test the language
+        shell: bash
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+        run: |
+          if [ "$LANGUAGE" = haskell ]; then export RUST_TEST_THREADS=1; fi
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+            cargo +stable test --manifest-path "languages/$LANGUAGE/Cargo.toml" --all-targets --no-fail-fast
+      - name: Run official smoke tests
+        if: matrix.lang != 'common' && matrix.lang != 'emet'
+        shell: bash
+        env:
+          LANGUAGE: ${{ matrix.lang }}
+        run: |
+          sh scripts/fetch-lang-tests.sh "$LANGUAGE"
+          LIBPEGHS_DIR="$PWD/languages/.libpeghs/758ba17" \
+            cargo +stable build --manifest-path "languages/$LANGUAGE/Cargo.toml"
+          sh scripts/run-official-tests.sh --mode smoke --lang "$LANGUAGE" --timeout 60

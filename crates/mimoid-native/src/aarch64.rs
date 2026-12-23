@@ -16,7 +16,7 @@ use super::{
     RelocTarget, RodataPool, TAG_CLOSURE, TAG_STRING, allocate_linear_scan_excluding,
     collect_host_indices, host_opaque_type_id, native_runtime_fail_code, pack_local_alloc_slots,
     plan_parallel_copies, program_has_exact_ops, program_has_exceptions, program_has_mut_ops,
-    program_has_str_ext_prims, small_int_imm_native,
+    program_has_str_ext_prims, simd_reg, small_int_imm_native,
 };
 use super::{
     DATA_OFF_BIG_HEAD, DATA_OFF_FORCE_CONT_SPARE, DATA_OFF_SPAN_ALL, DATA_OFF_SPAN_CACHE,
@@ -35,11 +35,11 @@ use mimoid_ir::cycle_rt::{CycleSettings, collect_routine, new_candidate_routine}
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
-    SimdReduceKind, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
-    TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF, TAG_THUNK,
-    TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
+    SimdReduceKind, SimdWidth, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT,
+    TAG_BOXED_F64, TAG_BOXED_I64, TAG_BYTEARRAY, TAG_HOST_OPAQUE, TAG_MUTARRAY, TAG_MUTREF,
+    TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE, THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED,
     THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED, VReg, caf_entry_name, const_int_regs,
-    results_of_unwound_calls,
+    plan_simd_moves, results_of_unwound_calls, simd_reg_count,
 };
 use mimoid_ir::sym::SymTable;
 use mimoid_ir::{CompileOptions, HostDispatchMode, MeteringMode, TrapMode};
@@ -437,12 +437,32 @@ impl ArmAsm {
         self.emit(0x4E08_0400 | (u32::from(dn) << 5) | u32::from(vd));
     }
 
-    fn ldr_q(&mut self, vt: u8, xn: u8) {
-        self.emit(0x3DC0_0000 | (u32::from(xn) << 5) | u32::from(vt));
+    fn ldr_q(&mut self, vt: u8, xn: u8, byte_off: u32) {
+        self.emit(0x3DC0_0000 | ((byte_off / 16) << 10) | (u32::from(xn) << 5) | u32::from(vt));
     }
 
-    fn str_q(&mut self, vt: u8, xn: u8) {
-        self.emit(0x3D80_0000 | (u32::from(xn) << 5) | u32::from(vt));
+    fn str_q(&mut self, vt: u8, xn: u8, byte_off: u32) {
+        self.emit(0x3D80_0000 | ((byte_off / 16) << 10) | (u32::from(xn) << 5) | u32::from(vt));
+    }
+
+    fn bic_16b(&mut self, vd: u8, vn: u8, vm: u8) {
+        self.emit(0x4E60_1C00 | (u32::from(vm) << 16) | (u32::from(vn) << 5) | u32::from(vd));
+    }
+
+    fn uaddlp_8h_16b(&mut self, vd: u8, vn: u8) {
+        self.emit(0x6E20_2800 | (u32::from(vn) << 5) | u32::from(vd));
+    }
+
+    fn uaddlp_4s_8h(&mut self, vd: u8, vn: u8) {
+        self.emit(0x6E60_2800 | (u32::from(vn) << 5) | u32::from(vd));
+    }
+
+    fn uaddlp_2d_4s(&mut self, vd: u8, vn: u8) {
+        self.emit(0x6EA0_2800 | (u32::from(vn) << 5) | u32::from(vd));
+    }
+
+    fn and_imm_one(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9240_0000 | (u32::from(rn) << 5) | u32::from(rd));
     }
 
     fn add_2d(&mut self, vd: u8, vn: u8, vm: u8) {
@@ -595,6 +615,13 @@ impl ArmAsm {
             self.emit(0x8B20_63EF | (u32::from(T6) << 16)); // add x15, sp, x15
             self.ldr_base(rt, T6, 0);
         }
+    }
+
+    /// `stp` or `ldp` of two registers at `byte_off`, a multiple of 8 up to 504.
+    fn pair_sp_off(&mut self, load: bool, rt: u8, rt2: u8, byte_off: usize) {
+        let op = if load { 0xA940_03E0 } else { 0xA900_03E0 };
+        let imm7 = (byte_off / 8) as u32;
+        self.emit(op | (imm7 << 15) | (u32::from(rt2) << 10) | u32::from(rt));
     }
 
     fn str_sp_off(&mut self, rt: u8, byte_off: usize) {
@@ -1052,6 +1079,7 @@ pub fn emit_aarch64_program_with_options(
     asm.resolve_fixups()?;
 
     Ok(NativeObject {
+        text_align: 16,
         text: asm.code,
         data_size: rodata.data_size(),
         rodata: rodata.bytes,
@@ -5810,10 +5838,36 @@ fn store_loc(asm: &mut ArmAsm, loc: RegLoc, reg: u8, slot_off: &impl Fn(usize) -
     }
 }
 
-fn emit_restore_callee(asm: &mut ArmAsm, plan: &RegAllocPlan, save_base: usize) {
-    for (idx, &r) in plan.used_callee.iter().enumerate() {
-        asm.ldr_sp_off(r, save_base + idx * 8);
+/// Where a function keeps the callee-saved registers it uses.
+#[derive(Clone, Copy)]
+struct CalleeSaves {
+    base: usize,
+    /// Save two registers at a time. A short vector loop takes about as long as these accesses.
+    pairs: bool,
+}
+
+/// Saves or restores `regs` in the frame.
+fn emit_callee_saves(asm: &mut ArmAsm, regs: &[u8], saves: CalleeSaves, load: bool) {
+    let mut off = saves.base;
+    for pair in regs.chunks(2) {
+        match *pair {
+            [a, b] if saves.pairs && off <= 504 => asm.pair_sp_off(load, a, b, off),
+            _ => {
+                for (idx, &r) in pair.iter().enumerate() {
+                    if load {
+                        asm.ldr_sp_off(r, off + idx * 8);
+                    } else {
+                        asm.str_sp_off(r, off + idx * 8);
+                    }
+                }
+            }
+        }
+        off += 16;
     }
+}
+
+fn emit_restore_callee(asm: &mut ArmAsm, plan: &RegAllocPlan, saves: CalleeSaves) {
+    emit_callee_saves(asm, &plan.used_callee, saves, true);
 }
 
 fn emit_parallel_copies(
@@ -6101,7 +6155,15 @@ where
     let max_bargs = max_block_arg_count(func);
     let max_host = max_host_call_slots(func);
     let (const_ints, use_counts, absorbed_consts) = collect_const_ints_and_uses(func);
-    let plan = allocate_linear_scan_excluding(func, &AARCH64_REGALLOC_CFG, &absorbed_consts);
+    let simd_regs = super::assign_simd_locs(func, simd_reg_count(SimdWidth::W128), neon_reg)?;
+    let skip: Vec<bool> = (0..func.num_vregs)
+        .map(|v| absorbed_consts.get(v) == Some(&true) || simd_regs.contains_key(&v))
+        .collect();
+    let mut plan = allocate_linear_scan_excluding(func, &AARCH64_REGALLOC_CFG, &skip);
+    for (&v, &loc) in &simd_regs {
+        plan.locs[v] = loc;
+    }
+    let plan = plan;
     let spill_base = outgoing_bytes;
     let save_base = spill_base + plan.spill_count * 8;
     let tmp_base = save_base + plan.used_callee.len() * 8;
@@ -6127,9 +6189,11 @@ where
     asm.stp_fp_lr_pre();
     asm.sub_sp_imm(frame_size as u32);
 
-    for (idx, &r) in plan.used_callee.iter().enumerate() {
-        asm.str_sp_off(r, save_base + idx * 8);
-    }
+    let saves = CalleeSaves {
+        base: save_base,
+        pairs: !simd_regs.is_empty(),
+    };
+    emit_callee_saves(asm, &plan.used_callee, saves, false);
 
     for (idx, &v) in func.params.iter().enumerate() {
         let dst_loc = loc_of(v);
@@ -6155,6 +6219,8 @@ where
         block_labels.push(asm.new_label());
     }
 
+    let edge_fuel = mimoid_ir::mssa::block_edge_fuel(func, env.opts.limits.metering);
+    let mut cold_edges = Vec::new();
     let unwound = results_of_unwound_calls(func);
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
         asm.bind(block_labels[bb_idx]);
@@ -6246,7 +6312,7 @@ where
             asm,
             func,
             bb_idx,
-            bb.insts.len(),
+            edge_fuel[bb_idx],
             &bb.term,
             fused_cmp,
             &const_ints,
@@ -6255,16 +6321,22 @@ where
             &slot_off,
             &tmp_slot,
             &plan,
-            save_base,
+            saves,
             env,
             bail_label,
+            &mut cold_edges,
         )?;
+    }
+    for (label, target, args) in &cold_edges {
+        asm.bind(*label);
+        emit_branch_assign(asm, func, *target, args, &loc_of, &slot_off, &tmp_slot);
+        asm.b_label(block_labels[*target]);
     }
 
     if let Some(bail) = bail_label {
         asm.bind(bail);
         asm.mov_imm64(0, 0);
-        emit_restore_callee(asm, &plan, save_base);
+        emit_restore_callee(asm, &plan, saves);
         asm.ldp_fp_lr_post();
         asm.ret();
     }
@@ -7765,7 +7837,7 @@ where
         SsaInst::SimdSplat {
             dst, elem, scalar, ..
         } => {
-            let vd = simd_vreg_of(*dst);
+            let vd = simd_reg(loc_of(*dst));
             let rs = load_loc(asm, loc_of(*scalar), T0, slot_off);
             match elem {
                 SimdElem::I8 => asm.dup_16b(vd, rs),
@@ -7778,7 +7850,7 @@ where
             }
         }
         SsaInst::SimdIota { dst, elem, .. } => {
-            let vd = simd_vreg_of(*dst);
+            let vd = simd_reg(loc_of(*dst));
             match elem {
                 SimdElem::I64 => {
                     asm.mov_imm64(T0, 0);
@@ -7801,29 +7873,21 @@ where
             header_bytes,
             ..
         } => {
-            let vd = simd_vreg_of(*dst);
+            let vd = simd_reg(loc_of(*dst));
             let rb = load_loc(asm, loc_of(*base_ptr), T0, slot_off);
             let ri = load_loc(asm, loc_of(*index), T1, slot_off);
-            match elem {
-                SimdElem::I64 | SimdElem::F64 => {
-                    asm.lsl_imm(T2, ri, 3);
-                    asm.add_reg(T0, rb, T2);
-                }
-                SimdElem::I32 => {
-                    asm.lsl_imm(T2, ri, 2);
-                    asm.add_reg(T0, rb, T2);
-                }
-                SimdElem::I8 => {
-                    asm.add_reg(T0, rb, ri);
-                }
+            let shift = match elem {
+                SimdElem::I64 | SimdElem::F64 => 3,
+                SimdElem::I32 => 2,
+                SimdElem::I8 => 0,
+            };
+            asm.add_reg_lsl(T0, rb, ri, shift);
+            let mut disp = *header_bytes;
+            if !disp.is_multiple_of(16) || disp >= 0x1000 * 16 {
+                asm.add_imm12(T0, T0, disp);
+                disp = 0;
             }
-            if *header_bytes != 0 {
-                asm.add_imm12(T0, T0, *header_bytes);
-            }
-            asm.ldr_q(vd, T0);
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                asm.sshr_2d(vd, vd, 1);
-            }
+            asm.ldr_q(vd, T0, disp);
         }
         SsaInst::SimdStore {
             elem,
@@ -7833,34 +7897,21 @@ where
             val,
             ..
         } => {
-            let vs = simd_vreg_of(*val);
+            let vs = simd_reg(loc_of(*val));
             let rb = load_loc(asm, loc_of(*base_ptr), T0, slot_off);
             let ri = load_loc(asm, loc_of(*index), T1, slot_off);
-            match elem {
-                SimdElem::I64 | SimdElem::F64 => {
-                    asm.lsl_imm(T2, ri, 3);
-                    asm.add_reg(T0, rb, T2);
-                }
-                SimdElem::I32 => {
-                    asm.lsl_imm(T2, ri, 2);
-                    asm.add_reg(T0, rb, T2);
-                }
-                SimdElem::I8 => {
-                    asm.add_reg(T0, rb, ri);
-                }
+            let shift = match elem {
+                SimdElem::I64 | SimdElem::F64 => 3,
+                SimdElem::I32 => 2,
+                SimdElem::I8 => 0,
+            };
+            asm.add_reg_lsl(T0, rb, ri, shift);
+            let mut disp = *header_bytes;
+            if !disp.is_multiple_of(16) || disp >= 0x1000 * 16 {
+                asm.add_imm12(T0, T0, disp);
+                disp = 0;
             }
-            if *header_bytes != 0 {
-                asm.add_imm12(T0, T0, *header_bytes);
-            }
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                asm.shl_2d(6, vs, 1);
-                asm.mov_imm64(T1, 1);
-                asm.dup_2d(7, T1);
-                asm.orr_16b(6, 6, 7);
-                asm.str_q(6, T0);
-            } else {
-                asm.str_q(vs, T0);
-            }
+            asm.str_q(vs, T0, disp);
         }
         SsaInst::SimdBinOp {
             dst,
@@ -7870,9 +7921,9 @@ where
             rhs,
             ..
         } => {
-            let vd = simd_vreg_of(*dst);
-            let vn = simd_vreg_of(*lhs);
-            let vm = simd_vreg_of(*rhs);
+            let vd = simd_reg(loc_of(*dst));
+            let vn = simd_reg(loc_of(*lhs));
+            let vm = simd_reg(loc_of(*rhs));
             match (elem, op) {
                 (_, SimdBinOpKind::BitAnd) => asm.and_16b(vd, vn, vm),
                 (_, SimdBinOpKind::BitOr) => asm.orr_16b(vd, vn, vm),
@@ -7894,6 +7945,18 @@ where
                     asm.ins_d_x(vd, 0, T0);
                     asm.ins_d_x(vd, 1, T1);
                 }
+                (SimdElem::I64, SimdBinOpKind::AddBytes) => {
+                    asm.uaddlp_8h_16b(SIMD_SCRATCH, vm);
+                    asm.uaddlp_4s_8h(SIMD_SCRATCH, SIMD_SCRATCH);
+                    // `uadalp` would save an instruction but has a longer accumulator latency.
+                    asm.uaddlp_2d_4s(SIMD_SCRATCH, SIMD_SCRATCH);
+                    asm.add_2d(vd, vn, SIMD_SCRATCH);
+                }
+                (SimdElem::I64, SimdBinOpKind::Untag63) => asm.sshr_2d(vd, vn, 1),
+                (SimdElem::I64, SimdBinOpKind::ImmOk) => {
+                    asm.shl_2d(SIMD_SCRATCH, vn, 63);
+                    asm.bic_16b(vd, SIMD_SCRATCH, vm);
+                }
                 (SimdElem::F64, SimdBinOpKind::FAdd) => asm.fadd_2d(vd, vn, vm),
                 (SimdElem::F64, SimdBinOpKind::FSub) => asm.fsub_2d(vd, vn, vm),
                 (SimdElem::F64, SimdBinOpKind::FMul) => asm.fmul_2d(vd, vn, vm),
@@ -7907,7 +7970,7 @@ where
         SsaInst::SimdReduce {
             dst, elem, op, vec, ..
         } => {
-            let vn = simd_vreg_of(*vec);
+            let vn = simd_reg(loc_of(*vec));
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             match elem {
@@ -7919,6 +7982,14 @@ where
                         SimdReduceKind::BitAnd => asm.and_reg(rd, T1, T2),
                         SimdReduceKind::BitOr => asm.orr_reg(rd, T1, T2),
                         SimdReduceKind::BitXor => asm.eor_reg(rd, T1, T2),
+                        SimdReduceKind::AllOdd => {
+                            asm.and_reg(rd, T1, T2);
+                            asm.and_imm_one(rd, rd);
+                        }
+                        SimdReduceKind::AllNegative => {
+                            asm.and_reg(rd, T1, T2);
+                            asm.lsr_imm(rd, rd, 63);
+                        }
                     }
                 }
                 SimdElem::I32 => {
@@ -7930,6 +8001,9 @@ where
                             SimdReduceKind::BitAnd => asm.and_reg(rd, rd, T1),
                             SimdReduceKind::BitOr => asm.orr_reg(rd, rd, T1),
                             SimdReduceKind::BitXor => asm.eor_reg(rd, rd, T1),
+                            SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                return Err(LowerError::new("lane checks need 64-bit lanes"));
+                            }
                         }
                     }
                 }
@@ -7942,6 +8016,9 @@ where
                             SimdReduceKind::BitAnd => asm.and_reg(rd, rd, T1),
                             SimdReduceKind::BitOr => asm.orr_reg(rd, rd, T1),
                             SimdReduceKind::BitXor => asm.eor_reg(rd, rd, T1),
+                            SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                return Err(LowerError::new("lane checks need 64-bit lanes"));
+                            }
                         }
                     }
                     if *op == SimdReduceKind::Add {
@@ -7961,7 +8038,7 @@ where
             vec,
             lane,
         } => {
-            let vn = simd_vreg_of(*vec);
+            let vn = simd_reg(loc_of(*vec));
             let dl = loc_of(*dst);
             let rd = dst_loc_reg(dl, T0);
             match elem {
@@ -8015,7 +8092,7 @@ fn emit_ssa_term<F, L>(
     asm: &mut ArmAsm,
     func: &SsaFunc,
     bb_idx: usize,
-    bb_insts_len: usize,
+    edge_fuel: u64,
     term: &SsaTerm,
     fused_cmp: Option<(PrimOp, VReg, VReg)>,
     const_ints: &[Option<i64>],
@@ -8024,9 +8101,10 @@ fn emit_ssa_term<F, L>(
     slot_off: &impl Fn(usize) -> usize,
     tmp_slot: &impl Fn(usize) -> usize,
     plan: &RegAllocPlan,
-    save_base: usize,
+    saves: CalleeSaves,
     env: &ArmEmitEnv<'_, F>,
     bail_label: Option<usize>,
+    cold_edges: &mut Vec<(usize, BlockId, Vec<VReg>)>,
 ) -> Result<(), LowerError>
 where
     F: Fn(&str) -> String,
@@ -8037,18 +8115,7 @@ where
     };
     let emit_edge_fuel = |asm: &mut ArmAsm, target: usize| {
         if needs_edge_fuel(target) {
-            let base_cost = if env.opts.limits.metering == MeteringMode::Exact {
-                (bb_insts_len as u64).max(1)
-            } else {
-                1
-            };
-            let lane_mult = if target <= bb_idx {
-                simd_block_lane_cost(&func.blocks[bb_idx])
-            } else {
-                1
-            };
-            let cost = base_cost * lane_mult;
-            asm.mov_imm64(0, cost);
+            asm.mov_imm64(0, edge_fuel);
             asm.bl_sym("__mimoid_consume_fuel");
             if let Some(bail) = bail_label {
                 asm.cbnz_label(0, bail);
@@ -8072,7 +8139,7 @@ where
             matches!(
                 func.vreg_types.get(params[i]),
                 Some(ValType::Simd128 | ValType::Simd256)
-            ) && simd_vreg_of(params[i]) != simd_vreg_of(*a)
+            ) && loc_of(params[i]) != loc_of(*a)
         });
         has_simd_move || !plan_parallel_copies(&pairs, T0).is_empty()
     };
@@ -8127,7 +8194,7 @@ where
             if rv != 0 {
                 asm.mov_reg(0, rv);
             }
-            emit_restore_callee(asm, plan, save_base);
+            emit_restore_callee(asm, plan, saves);
             asm.ldp_fp_lr_post();
             asm.ret();
         }
@@ -8137,12 +8204,12 @@ where
             }
             emit_call_args(asm, args, loc_of, slot_off, tmp_slot);
             if args.len() <= 8 {
-                emit_restore_callee(asm, plan, save_base);
+                emit_restore_callee(asm, plan, saves);
                 asm.ldp_fp_lr_post();
                 asm.b_sym(&user_sym(callee));
             } else {
                 asm.bl_sym(&user_sym(callee));
-                emit_restore_callee(asm, plan, save_base);
+                emit_restore_callee(asm, plan, saves);
                 asm.ldp_fp_lr_post();
                 asm.ret();
             }
@@ -8178,11 +8245,11 @@ where
                 if ra_last != 1 {
                     asm.mov_reg(1, ra_last);
                 }
-                emit_restore_callee(asm, plan, save_base);
+                emit_restore_callee(asm, plan, saves);
                 asm.ldp_fp_lr_post();
                 asm.b_sym("__mimoid_apply1");
             } else {
-                emit_restore_callee(asm, plan, save_base);
+                emit_restore_callee(asm, plan, saves);
                 asm.ldp_fp_lr_post();
                 asm.ret();
             }
@@ -8218,6 +8285,16 @@ where
                         asm.b_label(block_labels[*else_target]);
                     }
                 }
+                (false, true)
+                    if *then_target == bb_idx + 1
+                        && mimoid_ir::mssa::simd_block_lane_cost(&func.blocks[bb_idx]) > 1
+                        && !needs_edge_fuel(*else_target) =>
+                {
+                    // Keep the vector loop free of taken branches; its exit moves go out of line.
+                    let exit = asm.new_label();
+                    emit_cond_jump(asm, *cond, false, exit);
+                    cold_edges.push((exit, *else_target, else_args.clone()));
+                }
                 (false, true) => {
                     emit_cond_jump(asm, *cond, true, block_labels[*then_target]);
                     emit_edge_fuel(asm, *else_target);
@@ -8248,6 +8325,43 @@ where
                     );
                     if *then_target != bb_idx + 1 {
                         asm.b_label(block_labels[*then_target]);
+                    }
+                }
+                (true, true)
+                    if *then_target <= bb_idx
+                        && !needs_edge_fuel(*then_target)
+                        && !needs_edge_fuel(*else_target)
+                        && fused_cmp.is_some_and(|(_, lhs, rhs)| {
+                            let then_params = &func.blocks[*then_target].params;
+                            [lhs, rhs]
+                                .iter()
+                                .chain(else_args)
+                                .all(|&v| then_params.iter().all(|&p| loc_of(p) != loc_of(v)))
+                        }) =>
+                {
+                    // Nothing after the moves reads what they overwrite, so the loop repeats with
+                    // a single branch.
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *then_target,
+                        then_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    emit_cond_jump(asm, *cond, true, block_labels[*then_target]);
+                    emit_branch_assign(
+                        asm,
+                        func,
+                        *else_target,
+                        else_args,
+                        loc_of,
+                        slot_off,
+                        tmp_slot,
+                    );
+                    if *else_target != bb_idx + 1 {
+                        asm.b_label(block_labels[*else_target]);
                     }
                 }
                 (true, true) => {
@@ -8352,14 +8466,12 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     store_loc(asm, loc_of(dst), 0, slot_off);
 }
 
-fn simd_vreg_of(v: VReg) -> u8 {
-    // Map SIMD virtual registers into NEON scratch bank v0..v5 (v6, v7 reserved as scratch).
-    (v % 6) as u8
-}
+/// Holds temporaries of a single instruction and breaks cycles in branch moves.
+const SIMD_SCRATCH: u8 = 6;
 
-#[inline]
-fn simd_block_lane_cost(bb: &SsaBlock) -> u64 {
-    mimoid_ir::mssa::simd_block_lane_cost(bb) as u64
+/// Maps an `assign_simd_regs` index to v0..v5 or v16..v31, all caller-saved.
+const fn neon_reg(index: u8) -> u8 {
+    if index < 6 { index } else { index + 10 }
 }
 
 fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
@@ -8373,19 +8485,19 @@ fn emit_branch_assign<L: Fn(VReg) -> RegLoc>(
 ) {
     let params = &func.blocks[target].params;
     let mut pairs: Vec<(RegLoc, RegLoc)> = Vec::new();
+    let mut simd_moves: Vec<(u8, u8)> = Vec::new();
     for (i, a) in args.iter().enumerate() {
         if matches!(
             func.vreg_types.get(params[i]),
             Some(ValType::Simd128 | ValType::Simd256)
         ) {
-            let vd = simd_vreg_of(params[i]);
-            let vs = simd_vreg_of(*a);
-            if vd != vs {
-                asm.orr_16b(vd, vs, vs);
-            }
+            simd_moves.push((simd_reg(loc_of(params[i])), simd_reg(loc_of(*a))));
         } else {
             pairs.push((loc_of(params[i]), loc_of(*a)));
         }
+    }
+    for (vd, vs) in plan_simd_moves(&simd_moves, SIMD_SCRATCH) {
+        asm.orr_16b(vd, vs, vs);
     }
     emit_parallel_copies(asm, &pairs, slot_off, tmp_slot);
 }

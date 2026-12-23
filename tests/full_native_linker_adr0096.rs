@@ -63,6 +63,7 @@ fn make_arm64_ret_obj(
     text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes());
 
     NativeObject {
+        text_align: 16,
         text,
         rodata: Vec::new(),
         data_size: 0,
@@ -482,6 +483,7 @@ fn adr0096_i4_gc_sections_and_safe_icf() {
     main_text.extend_from_slice(&0xD65F_03C0u32.to_le_bytes()); // RET
 
     let main_obj = NativeObject {
+        text_align: 16,
         text: main_text,
         rodata: Vec::new(),
         data_size: 0,

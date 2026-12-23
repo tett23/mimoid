@@ -477,6 +477,34 @@ pub fn prepare_codegen_ir(
     (abi, wasm_imports)
 }
 
+/// How the loops of `target` are vectorized (ADR 0171).
+const fn simd_options(target: TargetTriple, metered: bool) -> mssa::SimdOptions {
+    use mssa::{SimdWidth, Split, Unroll};
+    // Every target is named, so that a new one cannot fall back to the settings of another.
+    let (width, unroll, split, min_cheap) = match target {
+        TargetTriple::Wasm32UnknownUnknown
+        | TargetTriple::Wasm32Wasip1
+        | TargetTriple::Wasm32Wasip2 => (SimdWidth::W128, Unroll::Arithmetic, Split::Arrays, 8),
+        TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => {
+            (SimdWidth::W128, Unroll::Always, Split::Integers, 8)
+        }
+        TargetTriple::X86_64UnknownLinuxGnu
+        | TargetTriple::X86_64UnknownLinuxMusl
+        | TargetTriple::X86_64PcWindowsGnu
+        | TargetTriple::X86_64PcWindowsMsvc => {
+            (SimdWidth::W256, Unroll::Always, Split::Integers, 24)
+        }
+    };
+    mssa::SimdOptions {
+        width,
+        // Fuel is charged per block for a single vector.
+        unroll: if metered { Unroll::Never } else { unroll },
+        in_front: !metered,
+        split: if metered { Split::Never } else { split },
+        min_cheap,
+    }
+}
+
 fn compile_core_program_with_profile(
     program: mcore::CoreProgram,
     opts: &CompileOptions,
@@ -503,17 +531,8 @@ fn compile_core_program_with_profile(
     } else {
         String::new()
     };
-    let simd_width = if effective_opt && opts.enable_simd {
-        Some(match opts.target {
-            TargetTriple::X86_64UnknownLinuxGnu
-            | TargetTriple::X86_64UnknownLinuxMusl
-            | TargetTriple::X86_64PcWindowsGnu
-            | TargetTriple::X86_64PcWindowsMsvc => mssa::SimdWidth::W256,
-            _ => mssa::SimdWidth::W128,
-        })
-    } else {
-        None
-    };
+    let simd = (effective_opt && opts.enable_simd)
+        .then(|| simd_options(opts.target, opts.limits.metering != MeteringMode::Disabled));
     let mut ssa = mssa::lower_to_ssa_with_options(
         &core,
         effective_opt,
@@ -521,7 +540,7 @@ fn compile_core_program_with_profile(
         prof_ctx.as_mut().map(|(_, t)| t),
         mssa::LowerToSsaOptions {
             worklist_dce: opts.limits.metering == MeteringMode::Disabled,
-            simd_width,
+            simd,
             count_cycles: opts.reclaims_cycles(),
             continues_after_failure: opts.continues_after_failure(),
         },

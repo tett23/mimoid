@@ -11,7 +11,8 @@ pub use mimoid_ir::cycle_rt::{CYCLE_STATE_BYTES, CycleWord};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
-    SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
+    SsaTerm, TAG_BIGINT, VReg, assign_simd_regs, caf_entry_name, program_has_exceptions,
+    program_has_mut_ops,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
@@ -241,6 +242,29 @@ pub(crate) fn term_uses_succs(
 #[must_use]
 pub fn allocate_linear_scan(func: &SsaFunc, cfg: &RegAllocConfig<'_>) -> RegAllocPlan {
     allocate_linear_scan_excluding(func, cfg, &[])
+}
+
+/// Assigns every SIMD vreg of `func` a vector register that no other live SIMD value uses.
+pub(crate) fn assign_simd_locs(
+    func: &SsaFunc,
+    regs: usize,
+    reg_of: impl Fn(u8) -> u8,
+) -> Result<BTreeMap<VReg, RegLoc>, LowerError> {
+    let regs = assign_simd_regs(func, regs).ok_or_else(|| {
+        LowerError::new(format!("'{}' keeps too many SIMD values live", func.name))
+    })?;
+    Ok(regs
+        .into_iter()
+        .map(|(v, r)| (v, RegLoc::Reg(reg_of(r))))
+        .collect())
+}
+
+/// The register of a SIMD vreg, which is never spilled.
+pub(crate) fn simd_reg(loc: RegLoc) -> u8 {
+    match loc {
+        RegLoc::Reg(r) => r,
+        RegLoc::Stack(_) => unreachable!("SIMD vregs are never spilled"),
+    }
 }
 
 /// Allocates physical registers or spill indices while skipping vregs marked in `skip_vregs`
@@ -838,6 +862,8 @@ pub struct NativeSymbol {
 #[derive(Debug, Clone)]
 pub struct NativeObject {
     pub text: Vec<u8>,
+    /// Alignment that the code relies on, in bytes. At least 16.
+    pub text_align: usize,
     pub rodata: Vec<u8>,
     pub data_size: usize,
     pub symbols: Vec<NativeSymbol>,
@@ -1114,6 +1140,8 @@ pub(crate) const DATA_OFF_EXC_VAL: usize = 112;
 pub(crate) const DATA_OFF_ARENA_HEAD: usize = 120; // intrusive singly-linked list of 16 MiB bump arenas
 pub(crate) const DATA_OFF_FREELIST_BINS: usize = 128; // u64 x 8 bins: [16, 24, 32, 48, 64, 96, 128, 256]
 pub(crate) const DATA_OFF_HEAP_LOCK: usize = 192; // u32 spinlock for is_mt freelist/arena sync
+/// u32 result of the x86_64 AVX2 check: 0 before the first one, 1 without AVX2, 2 with it.
+pub(crate) const DATA_OFF_AVX2: usize = 196;
 pub(crate) const DATA_OFF_FORCE_YIELD_CHILD: usize = 200; // !is_mt ThunkYield child thunk/value (root ADR 0160)
 pub(crate) const DATA_OFF_FORCE_YIELD_CONT: usize = 208; // !is_mt ThunkYield cont_fn ptr (0 = none)
 pub(crate) const DATA_OFF_FORCE_CONT_HEAD: usize = 216; // !is_mt ForceContChunk list head (0 = none)
@@ -2211,6 +2239,7 @@ mod tests {
     fn adr0018_i5_darwin_archive_has_aligned_members_and_symbol_offsets() {
         let obj = NativeObject {
             text: vec![],
+            text_align: 16,
             rodata: vec![],
             data_size: 0,
             symbols: vec![NativeSymbol {

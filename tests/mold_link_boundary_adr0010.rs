@@ -331,6 +331,7 @@ fn adr0010_i3_subprocess_isolation_survives_consecutive_link_failures() {
     {
         use mimoid::native::{NativeObject, NativeReloc, NativeSymbol, RelocKind, RelocTarget};
         let obj = NativeObject {
+            text_align: 16,
             text: vec![0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3], // call rel32; ret
             rodata: Vec::new(),
             data_size: 0,

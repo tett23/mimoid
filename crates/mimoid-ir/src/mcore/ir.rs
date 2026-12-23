@@ -302,6 +302,7 @@ pub struct OptimizationStats {
     pub branches_eliminated: usize,
     pub reuse_allocs: usize,
     pub loops_lowered: usize,
+    pub vectorized_loops: usize,
     pub tail_calls_emitted: usize,
     pub thunks_strictified: usize,
     pub inlined_calls: usize,

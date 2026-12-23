@@ -62,6 +62,8 @@ struct EmitCtx<'a> {
     ty_bounce_adapter: u32,
     pub(super) tail_mode: TailCallMode,
     metering_active: bool,
+    /// Fuel for leaving each block.
+    edge_fuel: Vec<u64>,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
     exc_val_gl: Option<u32>,
@@ -151,9 +153,11 @@ impl<'a> EmitCtx<'a> {
     }
 }
 
+/// `likely_if` receives the offset in the body of an `if` that is nearly always taken.
 pub(super) fn build_ssa_func_body(
     func: &SsaFunc,
     env: &WasmEmitEnv<'_>,
+    likely_if: &mut Option<usize>,
 ) -> Result<Vec<u8>, LowerError> {
     #[cfg(debug_assertions)]
     check_definitions(func);
@@ -233,6 +237,7 @@ pub(super) fn build_ssa_func_body(
 
     let ctx = EmitCtx {
         const_ints: const_int_regs(func),
+        edge_fuel: mimoid_ir::mssa::block_edge_fuel(func, mimoid_ir::MeteringMode::Aggregated),
         is_mt: env.is_mt,
         fn_lookup: env.fn_lookup,
         string_addrs: env.string_addrs,
@@ -332,7 +337,7 @@ pub(super) fn build_ssa_func_body(
         return Ok(b);
     }
 
-    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func)? {
+    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func, likely_if)? {
         b.push(0x0B);
         return Ok(b);
     }
@@ -377,6 +382,7 @@ fn emit_structured_control_flow(
     ctx: &EmitCtx<'_>,
     bytes: &mut Vec<u8>,
     func: &SsaFunc,
+    likely_if: &mut Option<usize>,
 ) -> Result<bool, LowerError> {
     let blocks = &func.blocks;
     let terminal =
@@ -397,6 +403,41 @@ fn emit_structured_control_flow(
             out.push(0x45); // i32.eqz
         }
     };
+    if let Some(vector) = VectorLoopShape::of(func) {
+        return emit_vector_loop(ctx, bytes, func, &vector);
+    }
+    // A loop whose vector form is a function of its own: a long loop calls it.
+    if blocks.len() == 6
+        && let SsaTerm::CondBr {
+            then_target: long,
+            else_target: short,
+            ..
+        } = &blocks[0].term
+        && *long != 0
+        && *short != 0
+        && calls_vector_loop(&blocks[*long])
+        && let SsaTerm::Br {
+            target: header,
+            args: enter_args,
+        } = &blocks[*short].term
+        && let Some(scalar) = ScalarLoopShape::of(func, *header)
+        && BTreeSet::from([0, *long, *short, scalar.header, scalar.body, scalar.exit]).len() == 6
+    {
+        emit_block(bytes, 0)?;
+        emit_goes_to_directly(ctx, bytes, func, 0, *short);
+        // Without the hint, V8 spills what the caller keeps in registers on the short path too.
+        *likely_if = Some(bytes.len());
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        emit_edge_args(ctx, bytes, func, *short, args_to(func, 0, *short));
+        emit_block(bytes, *short)?;
+        emit_edge_args(ctx, bytes, func, *header, enter_args);
+        emit_scalar_loop(ctx, bytes, func, &scalar, emit_goes_to_directly)?;
+        bytes.push(0x0B);
+        emit_edge_args(ctx, bytes, func, *long, args_to(func, 0, *long));
+        emit_block(bytes, *long)?;
+        emit_terminal(bytes, *long)?;
+        return Ok(true);
+    }
     if let SsaTerm::CondBr {
         cond,
         then_target,
@@ -451,47 +492,312 @@ fn emit_structured_control_flow(
             target: header,
             args: enter_args,
         } = &blocks[0].term
-        && *header != 0
-        && let SsaTerm::CondBr {
-            cond,
-            then_target,
-            then_args,
-            else_target,
-            else_args,
-        } = &blocks[*header].term
-        && ![0, *header].contains(then_target)
-        && ![0, *header].contains(else_target)
-        && then_target != else_target
+        && let Some(scalar) = ScalarLoopShape::of(func, *header)
     {
-        let side_is_backedge = |id: BlockId| matches!(&blocks[id].term, SsaTerm::Br { target, .. } if target == header);
-        let (body, body_args, exit, exit_args, exit_on_false) =
-            if side_is_backedge(*then_target) && terminal(*else_target) {
-                (*then_target, then_args, *else_target, else_args, true)
-            } else if side_is_backedge(*else_target) && terminal(*then_target) {
-                (*else_target, else_args, *then_target, then_args, false)
-            } else {
-                return Ok(false);
-            };
         emit_block(bytes, 0)?;
         emit_edge_args(ctx, bytes, func, *header, enter_args);
-        bytes.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
-        emit_block(bytes, *header)?;
-        test(bytes, *cond, exit_on_false);
-        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
-        emit_edge_args(ctx, bytes, func, exit, exit_args);
-        bytes.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
-        emit_edge_args(ctx, bytes, func, body, body_args);
-        emit_block(bytes, body)?;
-        let SsaTerm::Br { args, .. } = &blocks[body].term else {
-            unreachable!()
-        };
-        emit_edge_args(ctx, bytes, func, *header, args);
-        bytes.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]); // br loop; end loop; end block
-        emit_block(bytes, exit)?;
-        emit_terminal(bytes, exit)?;
+        emit_scalar_loop(ctx, bytes, func, &scalar, emit_goes_to)?;
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Blocks `header -> body -> header` that leave through a terminal `exit`.
+fn calls_vector_loop(bb: &mimoid_ir::mssa::SsaBlock) -> bool {
+    let callee = match (bb.insts.as_slice(), &bb.term) {
+        ([], SsaTerm::TailCall { func, .. }) => func,
+        ([SsaInst::Call { func, .. }, ..], SsaTerm::Return { .. }) => func,
+        _ => return false,
+    };
+    callee.starts_with(mimoid_ir::mssa::VECTOR_LOOP_PREFIX)
+}
+
+struct ScalarLoopShape {
+    header: BlockId,
+    body: BlockId,
+    exit: BlockId,
+}
+
+impl ScalarLoopShape {
+    fn of(func: &SsaFunc, header: BlockId) -> Option<Self> {
+        let blocks = &func.blocks;
+        let SsaTerm::CondBr {
+            then_target,
+            else_target,
+            ..
+        } = blocks[header].term
+        else {
+            return None;
+        };
+        if header == 0
+            || [0, header].contains(&then_target)
+            || [0, header].contains(&else_target)
+            || then_target == else_target
+        {
+            return None;
+        }
+        let returns = |id: BlockId| matches!(&blocks[id].term, SsaTerm::Br { target, .. } if *target == header);
+        let terminal =
+            |id: BlockId| !matches!(blocks[id].term, SsaTerm::Br { .. } | SsaTerm::CondBr { .. });
+        let (body, exit) = if returns(then_target) && terminal(else_target) {
+            (then_target, else_target)
+        } else if returns(else_target) && terminal(then_target) {
+            (else_target, then_target)
+        } else {
+            return None;
+        };
+        Some(Self { header, body, exit })
+    }
+}
+
+fn emit_structured_insts(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    id: BlockId,
+) -> Result<(), LowerError> {
+    for inst in &func.blocks[id].insts {
+        emit_inst(ctx, out, inst)?;
+    }
+    Ok(())
+}
+
+/// Pushes whether control goes to `target` when `id` ends in a two-way branch.
+fn emit_goes_to(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    id: BlockId,
+    target: BlockId,
+) {
+    let SsaTerm::CondBr {
+        cond, then_target, ..
+    } = &func.blocks[id].term
+    else {
+        unreachable!("checked by the shape")
+    };
+    out.push(0x20); // local.get
+    write_u32_leb(out, ctx.local_of(*cond));
+    out.push(0x50); // i64.eqz
+    if *then_target == target {
+        out.push(0x45); // i32.eqz
+    }
+}
+
+/// `emit_goes_to` right after the instructions of `id`. A comparison that ends them is tested as
+/// it is, without going through its 64-bit local, which engines do not fold.
+fn emit_goes_to_directly(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    id: BlockId,
+    target: BlockId,
+) {
+    let SsaTerm::CondBr {
+        cond, then_target, ..
+    } = &func.blocks[id].term
+    else {
+        unreachable!("checked by the shape")
+    };
+    let mut keep = vec![0xAC, 0x21]; // i64.extend_i32_s; local.set
+    write_u32_leb(&mut keep, ctx.local_of(*cond));
+    let compares = matches!(
+        func.blocks[id].insts.last(),
+        Some(SsaInst::BinOp {
+            dst,
+            op: PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge,
+            ..
+        }) if dst == cond
+    );
+    if !compares || !out.ends_with(&keep) {
+        return emit_goes_to(ctx, out, func, id, target);
+    }
+    out.truncate(out.len() - keep.len());
+    out.push(0x22); // local.tee
+    write_u32_leb(out, ctx.tmp_i32_local);
+    out.extend_from_slice(&keep);
+    out.push(0x20); // local.get
+    write_u32_leb(out, ctx.tmp_i32_local);
+    if *then_target != target {
+        out.push(0x45); // i32.eqz
+    }
+}
+
+fn args_to(func: &SsaFunc, id: BlockId, to: BlockId) -> &[VReg] {
+    match &func.blocks[id].term {
+        SsaTerm::Br { args, .. } => args,
+        SsaTerm::CondBr {
+            then_target,
+            then_args,
+            else_args,
+            ..
+        } => {
+            if *then_target == to {
+                then_args
+            } else {
+                else_args
+            }
+        }
+        _ => unreachable!("checked by the shape"),
+    }
+}
+
+/// Emits the loop and its exit; the header parameters are already set.
+fn emit_scalar_loop(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    shape: &ScalarLoopShape,
+    goes_to: fn(&EmitCtx<'_>, &mut Vec<u8>, &SsaFunc, BlockId, BlockId),
+) -> Result<(), LowerError> {
+    let &ScalarLoopShape { header, body, exit } = shape;
+    out.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
+    emit_structured_insts(ctx, out, func, header)?;
+    goes_to(ctx, out, func, header, exit);
+    out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+    emit_edge_args(ctx, out, func, exit, args_to(func, header, exit));
+    out.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
+    emit_edge_args(ctx, out, func, body, args_to(func, header, body));
+    emit_structured_insts(ctx, out, func, body)?;
+    emit_edge_args(ctx, out, func, header, args_to(func, body, header));
+    out.extend_from_slice(&[0x0C, 0x00, 0x0B, 0x0B]); // br loop; end loop; end block
+    emit_structured_insts(ctx, out, func, exit)?;
+    emit_term(ctx, out, func, exit, &func.blocks[exit].term, None)
+}
+
+/// The blocks `vectorize_loops_ssa` puts in front of a scalar loop.
+struct VectorLoopShape {
+    /// The block that checks what the vector loop relies on, when it relies on anything.
+    guards: Option<BlockId>,
+    /// Where failed checks go, on the way to the scalar loop.
+    skip: BlockId,
+    pre: BlockId,
+    vector: BlockId,
+    /// The block that stores and steps, when the elements are checked first.
+    store: Option<BlockId>,
+    /// The scalar loop header itself when there is nothing to reduce.
+    leave: BlockId,
+    scalar: ScalarLoopShape,
+}
+
+impl VectorLoopShape {
+    fn of(func: &SsaFunc) -> Option<Self> {
+        let blocks = &func.blocks;
+        let two_way = |id: BlockId| match blocks[id].term {
+            SsaTerm::CondBr {
+                then_target,
+                else_target,
+                ..
+            } => Some((then_target, else_target)),
+            _ => None,
+        };
+        let (next, skip) = two_way(0)?;
+        let SsaTerm::Br { target: header, .. } = blocks[skip].term else {
+            return None;
+        };
+        let (guards, pre) = match two_way(next) {
+            Some((pre, other)) if other == skip => (Some(next), pre),
+            Some(_) => return None,
+            None => (None, next),
+        };
+        let SsaTerm::Br { target: vector, .. } = blocks[pre].term else {
+            return None;
+        };
+        let (next, leave) = two_way(vector)?;
+        let store = (next != vector).then_some(next);
+        if store.is_some_and(|s| two_way(s) != Some((vector, leave))) {
+            return None;
+        }
+        if leave != header
+            && !matches!(blocks[leave].term, SsaTerm::Br { target, .. } if target == header)
+        {
+            return None;
+        }
+        let scalar = ScalarLoopShape::of(func, header)?;
+        let used = BTreeSet::from([
+            0,
+            guards.unwrap_or(pre),
+            pre,
+            vector,
+            store.unwrap_or(vector),
+            leave,
+            header,
+            scalar.body,
+            scalar.exit,
+            skip,
+        ]);
+        let roles = 7
+            + usize::from(guards.is_some())
+            + usize::from(store.is_some())
+            + usize::from(leave != header);
+        (used.len() == blocks.len() && blocks.len() == roles).then_some(Self {
+            guards,
+            skip,
+            pre,
+            vector,
+            store,
+            leave,
+            scalar,
+        })
+    }
+}
+
+fn emit_vector_loop(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    shape: &VectorLoopShape,
+) -> Result<bool, LowerError> {
+    let &VectorLoopShape {
+        guards,
+        skip,
+        pre,
+        vector,
+        store,
+        leave,
+        ref scalar,
+    } = shape;
+    // block done; block skip
+    out.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x02, BLOCKTYPE_EMPTY]);
+    let first = (0, guards.unwrap_or(pre));
+    let second = guards.map(|guards| (guards, pre));
+    for (id, next) in std::iter::once(first).chain(second) {
+        emit_structured_insts(ctx, out, func, id)?;
+        emit_goes_to_directly(ctx, out, func, id, skip);
+        out.extend_from_slice(&[0x0D, 0x00]); // br_if skip
+        emit_edge_args(ctx, out, func, next, args_to(func, id, next));
+    }
+    emit_structured_insts(ctx, out, func, pre)?;
+    emit_edge_args(ctx, out, func, vector, args_to(func, pre, vector));
+    out.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
+    emit_structured_insts(ctx, out, func, vector)?;
+    let latch = store.unwrap_or(vector);
+    if let Some(store) = store {
+        emit_goes_to_directly(ctx, out, func, vector, leave);
+        out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        emit_edge_args(ctx, out, func, leave, args_to(func, vector, leave));
+        out.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
+        emit_edge_args(ctx, out, func, store, args_to(func, vector, store));
+        emit_structured_insts(ctx, out, func, store)?;
+    }
+    emit_goes_to_directly(ctx, out, func, latch, vector);
+    out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+    emit_edge_args(ctx, out, func, vector, args_to(func, latch, vector));
+    out.extend_from_slice(&[0x0C, 0x01, 0x0B]); // br loop; end if
+    emit_edge_args(ctx, out, func, leave, args_to(func, latch, leave));
+    out.extend_from_slice(&[0x0B, 0x0B]); // end loop; end block
+    if leave != scalar.header {
+        emit_structured_insts(ctx, out, func, leave)?;
+        let args = args_to(func, leave, scalar.header);
+        emit_edge_args(ctx, out, func, scalar.header, args);
+    }
+    out.extend_from_slice(&[0x0C, 0x01, 0x0B]); // br done; end skip
+    emit_structured_insts(ctx, out, func, skip)?;
+    let args = args_to(func, skip, scalar.header);
+    emit_edge_args(ctx, out, func, scalar.header, args);
+    out.push(0x0B); // end done
+    emit_scalar_loop(ctx, out, func, scalar, emit_goes_to_directly)?;
+    Ok(true)
 }
 
 use mimoid_ir::mssa::max_block_arg_count;
@@ -2459,13 +2765,6 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, 0); // v128.load
             write_u32_leb(b, 0); // align=1
             write_u32_leb(b, *header_bytes);
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                // Untag BoxInt elements: (lane >> 1)
-                b.push(0x41);
-                write_i32_leb(b, 1);
-                b.push(0xFD);
-                write_u32_leb(b, 204); // i64x2.shr_s
-            }
             b.push(0x21);
             write_u32_leb(b, ctx.local_of(*dst));
         }
@@ -2480,19 +2779,6 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             emit_simd_elem_addr(ctx, b, *base_ptr, *index, *elem);
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*val));
-            if *elem == SimdElem::I64 && *header_bytes == 16 {
-                // Tag BoxInt elements: (lane << 1) | 1
-                b.push(0x41);
-                write_i32_leb(b, 1);
-                b.push(0xFD);
-                write_u32_leb(b, 203); // i64x2.shl
-                b.push(0x42);
-                write_i64_leb(b, 1);
-                b.push(0xFD);
-                write_u32_leb(b, 18); // i64x2.splat
-                b.push(0xFD);
-                write_u32_leb(b, 80); // v128.or
-            }
             b.push(0xFD);
             write_u32_leb(b, 11); // v128.store
             write_u32_leb(b, 0); // align=1
@@ -2510,7 +2796,40 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
             write_u32_leb(b, ctx.local_of(*lhs));
             b.push(0x20);
             write_u32_leb(b, ctx.local_of(*rhs));
+            let simd_op = |b: &mut Vec<u8>, opcode: u32| {
+                b.push(0xFD);
+                write_u32_leb(b, opcode);
+            };
             let opcode: u32 = match (elem, op) {
+                (SimdElem::I64, SimdBinOpKind::AddBytes) => {
+                    simd_op(b, 125); // i16x8.extadd_pairwise_i8x16_u
+                    simd_op(b, 127); // i32x4.extadd_pairwise_i16x8_u
+                    b.push(0x22);
+                    write_u32_leb(b, ctx.tmp_v128_base);
+                    simd_op(b, 201); // i64x2.extend_low_i32x4_u
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_v128_base);
+                    simd_op(b, 202); // i64x2.extend_high_i32x4_u
+                    simd_op(b, 206); // i64x2.add
+                    206
+                }
+                (SimdElem::I64, SimdBinOpKind::Untag63) => {
+                    b.push(0x1A); // drop the repeated operand
+                    b.push(0x41);
+                    write_i32_leb(b, 1);
+                    204 // i64x2.shr_s
+                }
+                (SimdElem::I64, SimdBinOpKind::ImmOk) => {
+                    // (lhs << 63) & !rhs
+                    b.push(0x21);
+                    write_u32_leb(b, ctx.tmp_v128_base);
+                    b.push(0x41);
+                    write_i32_leb(b, 63);
+                    simd_op(b, 203); // i64x2.shl
+                    b.push(0x20);
+                    write_u32_leb(b, ctx.tmp_v128_base);
+                    79 // v128.andnot
+                }
                 (_, SimdBinOpKind::BitAnd) => 78, // v128.and
                 (_, SimdBinOpKind::BitOr) => 80,  // v128.or
                 (_, SimdBinOpKind::BitXor) => 81, // v128.xor
@@ -2557,7 +2876,21 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                         SimdReduceKind::BitAnd => 0x83, // i64.and
                         SimdReduceKind::BitOr => 0x84,  // i64.or
                         SimdReduceKind::BitXor => 0x85, // i64.xor
+                        SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => 0x83,
                     });
+                    match op {
+                        SimdReduceKind::AllOdd => {
+                            b.push(0x42);
+                            write_i64_leb(b, 1);
+                            b.push(0x83); // i64.and
+                        }
+                        SimdReduceKind::AllNegative => {
+                            b.push(0x42);
+                            write_i64_leb(b, 63);
+                            b.push(0x88); // i64.shr_u
+                        }
+                        _ => {}
+                    }
                 }
                 SimdElem::I32 => {
                     for lane in 0u8..4 {
@@ -2572,6 +2905,9 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                                 SimdReduceKind::BitAnd => 0x71,
                                 SimdReduceKind::BitOr => 0x72,
                                 SimdReduceKind::BitXor => 0x73,
+                                SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                    return Err(LowerError::new("lane checks need 64-bit lanes"));
+                                }
                             });
                         }
                     }
@@ -2590,6 +2926,9 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                                 SimdReduceKind::BitAnd => 0x71,
                                 SimdReduceKind::BitOr => 0x72,
                                 SimdReduceKind::BitXor => 0x73,
+                                SimdReduceKind::AllOdd | SimdReduceKind::AllNegative => {
+                                    return Err(LowerError::new("lane checks need 64-bit lanes"));
+                                }
                             });
                         }
                     }
@@ -2674,11 +3013,6 @@ fn emit_simd_elem_addr(
         SimdElem::I8 => {}
     }
     b.push(0x6A); // i32.add
-}
-
-#[inline]
-fn simd_block_lane_cost(bb: &mimoid_ir::mssa::SsaBlock) -> i64 {
-    mimoid_ir::mssa::simd_block_lane_cost(bb) as i64
 }
 
 fn emit_init_con_fields(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, tag: u32, fields: &[VReg]) {
@@ -2817,7 +3151,7 @@ fn emit_term(
             if *target <= cur_bb
                 && let Some(consume_fn) = ctx.extra_rt.consume_fuel
             {
-                let cost = simd_block_lane_cost(&func.blocks[cur_bb]);
+                let cost = ctx.edge_fuel[cur_bb].cast_signed();
                 b.push(0x42);
                 write_i64_leb(b, cost);
                 b.push(0x10);
@@ -2846,7 +3180,7 @@ fn emit_term(
                 && let Some(consume_fn) = ctx.extra_rt.consume_fuel
             {
                 b.push(0x42);
-                write_i64_leb(b, 1);
+                write_i64_leb(b, ctx.edge_fuel[cur_bb].cast_signed());
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }
@@ -2856,7 +3190,7 @@ fn emit_term(
                 && let Some(consume_fn) = ctx.extra_rt.consume_fuel
             {
                 b.push(0x42);
-                write_i64_leb(b, 1);
+                write_i64_leb(b, ctx.edge_fuel[cur_bb].cast_signed());
                 b.push(0x10);
                 write_u32_leb(b, consume_fn);
             }

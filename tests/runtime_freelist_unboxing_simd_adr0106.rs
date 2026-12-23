@@ -891,10 +891,10 @@ fn adr0106_a1_a2_a3_benchmark_workloads_correct_and_fast() {
         "workloads rev_inc must not box AllocReuse fields:\n{rev_inc_section}"
     );
 
-    // A3: sum_loop in mSSA IR has SimdSplat, SimdBinOp, SimdReduce
+    // A3: the vector loop of sum_loop, a function of its own, has SimdSplat, SimdBinOp, SimdReduce
     let sum_loop_section = compiled
         .mssa_ir
-        .split("ssa fn sum_loop(")
+        .split("ssa fn __mimoid_simd_sum_loop(")
         .nth(1)
         .and_then(|s| s.split("\nssa fn ").next())
         .expect("sum_loop in mssa_ir");

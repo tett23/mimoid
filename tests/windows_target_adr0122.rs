@@ -84,6 +84,7 @@ fn adr0122_i2_windows_targets_are_native_with_obj_ext() {
 #[test]
 fn adr0122_i3_coff_obj_header_sections_and_relocs() {
     let empty = NativeObject {
+        text_align: 16,
         text: vec![],
         rodata: vec![],
         data_size: 0,
@@ -101,6 +102,7 @@ fn adr0122_i3_coff_obj_header_sections_and_relocs() {
     assert!(symtab_off + num_syms * 18 <= empty_bytes.len());
 
     let populated = NativeObject {
+        text_align: 16,
         text: vec![
             0x48, 0x8D, 0x05, 0x00, 0x00, 0x00, 0x00, // lea rax, [rip + rodata]
             0xE8, 0x00, 0x00, 0x00, 0x00, // call ExitProcess

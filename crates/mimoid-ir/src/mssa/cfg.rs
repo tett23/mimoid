@@ -542,7 +542,9 @@ pub fn results_of_unwound_calls(func: &SsaFunc) -> BTreeMap<BlockId, BTreeSet<VR
     out
 }
 
-pub(super) fn inst_dst(inst: &SsaInst) -> Option<VReg> {
+/// The vreg `inst` defines.
+#[must_use]
+pub fn inst_dst(inst: &SsaInst) -> Option<VReg> {
     match inst {
         SsaInst::ConstInt { dst, .. }
         | SsaInst::ConstBool { dst, .. }
@@ -601,7 +603,8 @@ pub(super) fn inst_dst(inst: &SsaInst) -> Option<VReg> {
     }
 }
 
-pub(crate) fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
+/// Calls `f` with every vreg `inst` reads.
+pub fn for_each_inst_input<F: FnMut(VReg)>(inst: &SsaInst, mut f: F) {
     match inst {
         SsaInst::ConstInt { .. }
         | SsaInst::ConstBool { .. }

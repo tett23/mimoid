@@ -1703,8 +1703,13 @@ fn emit_wasm_with_flavor(
         heap_init,
     };
 
+    let mut likely_ifs = Vec::new();
     for func in &program.funcs {
-        let body = build_ssa_func_body(func, &mod_env)?;
+        let mut likely_if = None;
+        let body = build_ssa_func_body(func, &mod_env, &mut likely_if)?;
+        if let (Some(at), Some(meta)) = (likely_if, fn_lookup.get(&func.name)) {
+            likely_ifs.push((meta.wasm_idx, at as u32));
+        }
         write_u32_leb(&mut sec_code, body.len() as u32);
         sec_code.extend_from_slice(&body);
     }
@@ -1760,6 +1765,9 @@ fn emit_wasm_with_flavor(
             sec_code.extend_from_slice(&body);
         }
     }
+    if !likely_ifs.is_empty() {
+        emit_section(&mut out, 0, &branch_hints(&likely_ifs));
+    }
     emit_section(&mut out, 10, &sec_code);
 
     // Section 11: Data
@@ -1784,6 +1792,21 @@ fn emit_wasm_with_flavor(
     }
 
     Ok((out, min_pages))
+}
+
+/// The custom section of the branch hinting proposal, which has to precede the code section.
+/// `likely_ifs` holds a function and the offset of an `if` in its body, in the order of functions.
+fn branch_hints(likely_ifs: &[(u32, u32)]) -> Vec<u8> {
+    let mut section = Vec::new();
+    write_str(&mut section, "metadata.code.branch_hint");
+    write_u32_leb(&mut section, likely_ifs.len() as u32);
+    for &(func, at) in likely_ifs {
+        write_u32_leb(&mut section, func);
+        write_u32_leb(&mut section, 1); // one hint
+        write_u32_leb(&mut section, at);
+        section.extend_from_slice(&[1, 1]); // one byte: likely
+    }
+    section
 }
 
 pub(super) fn small_int_imm_encoding(neg: bool, trimmed_words: &[u64]) -> Option<i64> {

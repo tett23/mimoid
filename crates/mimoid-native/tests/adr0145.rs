@@ -818,6 +818,7 @@ fn adr0145_i5_direct_closure_call_partial_and_trampoline() {
 #[test]
 fn adr0145_i6_profile_native_object_classifies_thunks() {
     let obj = NativeObject {
+        text_align: 16,
         text: vec![0u8; 100],
         rodata: Vec::new(),
         data_size: 0,

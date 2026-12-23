@@ -1,0 +1,11 @@
+[package]
+name = "auto-simd-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+mimoid = { path = "../.." }
+
+# Not part of the root workspace: run.sh also builds it against another checkout.
+[workspace]

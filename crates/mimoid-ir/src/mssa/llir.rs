@@ -1,4 +1,5 @@
 use super::*;
+use crate::MeteringMode;
 
 /// Compile-time and runtime concurrency mode (ADR 0095).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,6 +99,14 @@ pub enum SimdBinOpKind {
     FAdd,
     FSub,
     FMul,
+    /// `lhs` holds 64-bit lanes and `rhs` 8-bit lanes: adds the zero-extended bytes at the
+    /// position of each 64-bit lane to that lane.
+    AddBytes,
+    /// Arithmetic right shift of each 64-bit lane of `lhs` by one, turning tagged immediates into
+    /// integers. `rhs` repeats `lhs`.
+    Untag63,
+    /// Sets the sign of each 64-bit lane when bit 0 of `lhs` is set and the sign of `rhs` is clear.
+    ImmOk,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +115,10 @@ pub enum SimdReduceKind {
     BitAnd,
     BitOr,
     BitXor,
+    /// `1` when bit 0 of every 64-bit lane is set, else `0`.
+    AllOdd,
+    /// `1` when the sign bit of every 64-bit lane is set, else `0`.
+    AllNegative,
 }
 
 #[derive(Debug, Clone)]
@@ -337,6 +350,8 @@ pub enum SsaInst {
         dst: VReg,
         src: VReg,
     },
+    /// The value of a tagged immediate. For any other word this is half of its address, which is
+    /// larger than an array can be long and differs between two objects.
     UntagImm63 {
         dst: VReg,
         src: VReg,
@@ -535,6 +550,44 @@ pub fn max_block_arg_count(func: &SsaFunc) -> usize {
         .map(|b| b.params.len())
         .max()
         .unwrap_or(0)
+}
+
+/// Returns the fuel that leaving each block costs under fuel accounting.
+///
+/// A vector iteration may span a block that checks the lanes and one that stores them, and only
+/// the first needs vector instructions. Both, and the exit they lead to, charge for every lane,
+/// so that a vector loop never costs less than the scalar loop (ADR 0098 I5).
+#[must_use]
+pub fn block_edge_fuel(func: &SsaFunc, metering: MeteringMode) -> Vec<u64> {
+    let own: Vec<usize> = func.blocks.iter().map(simd_block_lane_cost).collect();
+    let mut lanes = own.clone();
+    for (from, bb) in func.blocks.iter().enumerate() {
+        let mut raise = |to: BlockId| lanes[to] = lanes[to].max(own[from]);
+        match &bb.term {
+            SsaTerm::Br { target, .. } => raise(*target),
+            SsaTerm::CondBr {
+                then_target,
+                else_target,
+                ..
+            } => {
+                raise(*then_target);
+                raise(*else_target);
+            }
+            _ => {}
+        }
+    }
+    func.blocks
+        .iter()
+        .zip(lanes)
+        .map(|(bb, lanes)| {
+            let insts = if metering == MeteringMode::Exact {
+                bb.insts.len().max(1)
+            } else {
+                1
+            };
+            (insts * lanes) as u64
+        })
+        .collect()
 }
 
 /// Returns the SIMD lane count for the first vector operation in `bb`, or `1` if scalar.

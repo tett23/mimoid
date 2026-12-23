@@ -136,6 +136,7 @@ fn minimal_obj(data_size: usize, extern_imports: Vec<String>) -> NativeObject {
     // mov w0, #0; ret
     let text = vec![0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
     NativeObject {
+        text_align: 16,
         text,
         rodata: Vec::new(),
         data_size,
@@ -367,6 +368,7 @@ fn adr0155_a3_large_data_macho_executes_on_macos() {
         text.extend_from_slice(&insn.to_le_bytes());
     }
     let obj = NativeObject {
+        text_align: 16,
         text,
         rodata: Vec::new(),
         data_size: 21_032,

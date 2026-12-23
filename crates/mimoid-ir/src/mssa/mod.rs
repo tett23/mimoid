@@ -17,12 +17,15 @@ mod trampoline;
 mod types;
 mod uniqueness;
 
-pub use analysis::{CfgAnalysis, compute_liveness_bitsets, const_int_regs, tarjan_sccs};
+pub use analysis::{
+    CfgAnalysis, compute_liveness_bitsets, const_int_regs, tarjan_sccs, verify_ssa_dominance,
+};
 pub use boxing::{
     insert_uniform_boxing, insert_uniform_boxing_with_layouts, verify_uniform_representation,
 };
 pub use cfg::{
-    compact_cfg, cse_ssa, dce_ssa, licm_ssa, reassociate_int_ops, results_of_unwound_calls,
+    compact_cfg, cse_ssa, dce_ssa, for_each_inst_input, inst_dst, licm_ssa, reassociate_int_ops,
+    results_of_unwound_calls,
 };
 pub use escape::analyze_local_allocs;
 pub use hlir::{
@@ -32,13 +35,16 @@ pub use hlir::{
 pub use llir::{
     ConcurrencyMode, LlirBlock, LlirFunc, LlirInst, LlirProgram, OwnershipSummary, ReuseSiteInfo,
     RuntimeFailure, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock, SsaFunc, SsaInst,
-    SsaProgram, SsaTerm, max_block_arg_count, simd_block_lane_cost,
+    SsaProgram, SsaTerm, block_edge_fuel, max_block_arg_count, simd_block_lane_cost,
 };
 pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
 pub use rc_check::{RcBalance, check_rc_balance, check_reuse_windows};
-pub use simd::vectorize_loops_ssa;
+pub use simd::{
+    SimdOptions, Split, Unroll, VECTOR_LOOP_PREFIX, assign_simd_regs, plan_simd_moves,
+    simd_reg_count, vectorize_loops_ssa,
+};
 pub use trampoline::lower_trampolines;
 pub use types::{
     ClosedCtorFieldKind, CtorFieldLayoutMap, analyze_closed_ctor_fields, infer_vreg_types,
@@ -162,11 +168,11 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
     stats: &mut OptimizationStats,
     timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
-    simd_width: Option<SimdWidth>,
+    simd: Option<SimdOptions>,
 ) -> Result<SsaProgram, LowerError> {
     let options = LowerToSsaOptions {
         worklist_dce,
-        simd_width,
+        simd,
         count_cycles: false,
         continues_after_failure: false,
     };
@@ -177,7 +183,7 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LowerToSsaOptions {
     pub worklist_dce: bool,
-    pub simd_width: Option<SimdWidth>,
+    pub simd: Option<SimdOptions>,
     /// Counts the cells of recursive bindings, for outputs whose runtime reclaims cycles
     /// (ADR 0209, `CompileOptions::reclaims_cycles`). They are immortal otherwise.
     pub count_cycles: bool,
@@ -196,7 +202,7 @@ pub fn lower_to_ssa_with_options(
 ) -> Result<SsaProgram, LowerError> {
     let LowerToSsaOptions {
         worklist_dce,
-        simd_width,
+        simd,
         count_cycles,
         continues_after_failure,
     } = options;
@@ -259,7 +265,6 @@ pub fn lower_to_ssa_with_options(
                 stats,
                 timings.as_deref_mut(),
                 worklist_dce,
-                simd_width,
             );
         }
         for (v, fts) in ctor_fields {
@@ -296,7 +301,6 @@ pub fn lower_to_ssa_with_options(
                 stats,
                 timings.as_deref_mut(),
                 worklist_dce,
-                simd_width,
             );
         }
         for (v, fts) in ctor_fields {
@@ -338,7 +342,6 @@ pub fn lower_to_ssa_with_options(
                 stats,
                 timings.as_deref_mut(),
                 worklist_dce,
-                simd_width,
             );
         }
         for (v, fts) in ctor_fields {
@@ -371,26 +374,47 @@ pub fn lower_to_ssa_with_options(
         escape::forward_forces_of_constructors(&mut program);
     }
     split_yield_thunks(&mut program, &mut alloc_ctor_fields);
-    let type_analysis = measure_slot_us(
+    let mut type_analysis = measure_slot_us(
+        timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
+        || infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats),
+    );
+    debug_assert_eq!(type_analysis.closed_ctor_analysis_runs, 1);
+    if let Some(options) = simd {
+        measure_slot_us(
+            timings
+                .as_deref_mut()
+                .map(|t| &mut t.vectorize_loops_ssa_us),
+            || {
+                for from in simd::vectorize_program(
+                    &mut program.funcs,
+                    options,
+                    stats,
+                    &mut existing_fn_names,
+                ) {
+                    // The new function keeps the registers of the one it comes from.
+                    let layout = type_analysis.ctor_layouts[from].clone();
+                    type_analysis.ctor_layouts.push(layout);
+                }
+            },
+        );
+    }
+    measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.infer_vreg_types_us),
         || {
-            let mut analysis =
-                infer_vreg_types_with_analysis(&mut program, &alloc_ctor_fields, stats);
             exact::expand_exact_ops(&mut program, continues_after_failure, stats)?;
             // The library makes no constructors.
-            analysis
+            type_analysis
                 .ctor_layouts
                 .resize_with(program.funcs.len(), Default::default);
             insert_uniform_boxing_with_layouts(
                 &mut program,
                 &alloc_ctor_fields,
-                &analysis.ctor_layouts,
+                &type_analysis.ctor_layouts,
                 stats,
             );
-            Ok::<_, LowerError>(analysis)
+            Ok::<_, LowerError>(())
         },
     )?;
-    debug_assert_eq!(type_analysis.closed_ctor_analysis_runs, 1);
     let ownership = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
         || analyze_ownership_and_borrowing(&mut program),
@@ -424,7 +448,6 @@ fn optimize_ssa_func(
     stats: &mut OptimizationStats,
     mut timings: Option<&mut PassTimingUs>,
     worklist_dce: bool,
-    simd_width: Option<SimdWidth>,
 ) {
     measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.compact_cfg_us),
@@ -443,23 +466,12 @@ fn optimize_ssa_func(
     measure_slot_us(timings.as_deref_mut().map(|t| &mut t.licm_ssa_us), || {
         licm_ssa_impl(ssa, Some(env), stats);
     });
-    measure_slot_us(timings.as_deref_mut().map(|t| &mut t.cse_ssa_us), || {
+    measure_slot_us(timings.map(|t| &mut t.cse_ssa_us), || {
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         reassociate_int_ops_impl(ssa, SmallIntSource::Env(env), stats);
         cse_ssa_impl(ssa, PuritySource::Env(env), stats);
         prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
     });
-    if let Some(width) = simd_width {
-        measure_slot_us(
-            timings
-                .as_deref_mut()
-                .map(|t| &mut t.vectorize_loops_ssa_us),
-            || vectorize_loops_ssa(ssa, width, stats),
-        );
-        measure_slot_us(timings.map(|t| &mut t.cse_ssa_us), || {
-            prune_loop_block_args_and_dce(ssa, ctor_fields, worklist_dce);
-        });
-    }
 }
 
 /// Returns `true` if `program` contains any mutable reference, array, or byte-array ops.
