@@ -1,6 +1,6 @@
 # ADR 0209: 循環した遅延評価の値を、再帰の束縛から探して回収する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
