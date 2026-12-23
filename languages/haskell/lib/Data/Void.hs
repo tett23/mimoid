@@ -16,6 +16,9 @@ instance Ord Void where
 instance Show Void where
   showsPrec _ _ = showString "Void"
 
+instance Semigroup Void where
+  a <> _ = a
+
 absurd :: Void -> a
 absurd _ = error "Data.Void.absurd"
 

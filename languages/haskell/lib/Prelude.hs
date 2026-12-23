@@ -1404,6 +1404,13 @@ instance Enum () where
   enumFrom x = enumFromTo x ()
   enumFromThen x y = enumFromThenTo x y ()
 
+instance Semigroup () where
+  _ <> _ = ()
+
+instance Monoid () where
+  mempty = ()
+  mconcat _ = ()
+
 instance Bounded () where
   minBound = ()
   maxBound = ()
@@ -1485,6 +1492,14 @@ instance Show a => Show (Maybe a) where
   showsPrec _ Nothing = showString "Nothing"
   showsPrec d (Just x) = showParen (d > 10) (showString "Just " . showsPrec 11 x)
 
+instance Semigroup a => Semigroup (Maybe a) where
+  Nothing <> b = b
+  a <> Nothing = a
+  Just a <> Just b = Just (a <> b)
+
+instance Semigroup a => Monoid (Maybe a) where
+  mempty = Nothing
+
 instance Functor Maybe where
   fmap _ Nothing = Nothing
   fmap f (Just x) = Just (f x)
@@ -1533,6 +1548,10 @@ instance (Ord a, Ord b) => Ord (Either a b) where
 instance (Show a, Show b) => Show (Either a b) where
   showsPrec d (Left x) = showParen (d > 10) (showString "Left " . showsPrec 11 x)
   showsPrec d (Right x) = showParen (d > 10) (showString "Right " . showsPrec 11 x)
+
+instance Semigroup (Either a b) where
+  Left _ <> b = b
+  a <> _ = a
 
 instance Functor (Either e) where
   fmap _ (Left e) = Left e
@@ -1721,6 +1740,12 @@ instance Monad IO where
   (>>=) = prim'ioBind
   (>>) = prim'ioThen
   return = prim'ioPure
+
+instance Semigroup a => Semigroup (IO a) where
+  a <> b = a >>= \x -> b >>= \y -> return (x <> y)
+
+instance Monoid a => Monoid (IO a) where
+  mempty = return mempty
 
 instance MonadFail IO where
   fail s = prim'error s

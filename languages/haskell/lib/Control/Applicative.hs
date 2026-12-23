@@ -13,7 +13,8 @@ module Control.Applicative
   , optional
   ) where
 
-import Prelude (Applicative (..), Foldable (foldr), liftA2, (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Prelude (Applicative (..), Foldable (..), liftA2, (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Traversable (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Data.Proxy (Proxy (..))
 
 class Applicative f => Alternative f where
   empty :: f a
@@ -40,6 +41,10 @@ instance Alternative [] where
   empty = []
   (<|>) = (++)
 
+instance Alternative Proxy where
+  empty = Proxy
+  _ <|> _ = Proxy
+
 newtype Const a b = Const { getConst :: a }
   deriving (Eq, Ord, Show)
 
@@ -51,7 +56,7 @@ instance Monoid m => Applicative (Const m) where
   Const f <*> Const v = Const (mappend f v)
 
 newtype ZipList a = ZipList { getZipList :: [a] }
-  deriving (Eq, Ord, Show)
+  deriving (Eq, Ord, Show, Foldable, Traversable)
 
 instance Functor ZipList where
   fmap f (ZipList xs) = ZipList (fmap f xs)
@@ -59,6 +64,14 @@ instance Functor ZipList where
 instance Applicative ZipList where
   pure x = ZipList (repeat x)
   ZipList fs <*> ZipList xs = ZipList (zipWith ($) fs xs)
+
+instance Alternative ZipList where
+  empty = ZipList []
+  ZipList xs0 <|> ZipList ys0 = ZipList (go xs0 ys0)
+    where
+      go (x : xs) (_ : ys) = x : go xs ys
+      go [] ys = ys
+      go xs _ = xs
 
 liftA :: Applicative f => (a -> b) -> f a -> f b
 liftA f a = pure f <*> a

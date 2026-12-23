@@ -10,7 +10,11 @@ kept here:
                          prim'log1pexp, prim'log1mexp
   Numeric.hs             the forms of showFFloat and the like, roundTo, showHFloat
   Data/Char.hs           GeneralCategory, isPunctuation, isSymbol
-  Data/Ix.hs             the instances for tuples
+  Data/Ix.hs             the instances for tuples, Proxy and Void
+  Data/Bifunctor.hs      the instances for tuples
+  Data/Proxy.hs          the instances of Proxy
+  Data/Void.hs           the instance of Semigroup
+  Control/Applicative.hs the Alternative instance of ZipList
   Foreign/C/Error.hs     throwErrnoIfRetry
 
 The following modules follow the algorithms of containers 0.7, written again for mimoid
