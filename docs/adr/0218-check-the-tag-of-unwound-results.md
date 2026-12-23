@@ -1,6 +1,6 @@
 # ADR 0218: 例外で戻った呼び出しの結果を、タグを調べてから解放する
 
-Status: accepted-pending
+Status: accepted
 
 ## 文脈
 
