@@ -335,7 +335,7 @@ mimoid でも、名前が無い誤りになる。
 | [ADR 0183](0183-support-the-ghc-extensions-of-golem-and-peg-hs.md) | `BangPatterns` の残り、`ScopedTypeVariables` |
 | [ADR 0223](0223-read-the-rest-of-haskell-2010-patterns.md) | 遅延パターン、中置の構築子の宣言（`StrictPair`、`ViewL`、`ViewR` が使う）、普通の構築子を挟むパターン |
 | [ADR 0173](0173-make-haskell-fixed-width-integers-distinct-types.md) | `Word` と、`FiniteBits` の `countLeadingZeros`、`countTrailingZeros`。`IntMap` のビットの計算が使う |
-| mimoid ADR 0178（採択済み、main に未マージ） | 使わない関数を出力から落とす |
+| mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md)（採択済み、main に未マージ） | 使わない関数を出力から落とす |
 | [ADR 0229](0229-lift-nested-join-points-in-cps-recursion.md) | 「型検査と実行」の `unknown join point` を直す。`IntMap` と `IntSet` だけが要る |
 
 `NonEmpty` は、`Map`、`IntMap`、`IntSet`、`Seq` には要らない。
