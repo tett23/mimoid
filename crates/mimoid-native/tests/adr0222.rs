@@ -357,7 +357,8 @@ fn adr0222_i8_one_spare_continuation_chunk() {
     check(&lib, "test_continuation");
 }
 
-/// `bin/alloc-insns` reads the output and the nightly budgets hold the limits (A3).
+/// `bin/alloc-insns` reads the output, and `docs/budgets-manual-macos.md` holds the limits (A3).
+/// On a machine that does not count instructions, it prints `not measured` and checks no limit.
 #[test]
 #[cfg(target_os = "macos")]
 fn adr0222_a3_prints_instructions_of_a_pair() {

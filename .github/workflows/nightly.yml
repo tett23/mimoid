@@ -298,34 +298,3 @@ jobs:
           name: budget-results-nightly
           path: ${{ runner.temp }}/nightly-budgets/*
           if-no-files-found: ignore
-
-  nightly-budgets-macos:
-    if: ${{ !inputs.only_cache }}
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Rust
-        run: rustup toolchain install stable --profile minimal
-      - name: Check out pinned dotfiles budget checker
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: tett23/dotfiles
-          ref: fc39cd029f784c4dfd04776ecd2cf1d7846d3032
-          path: .dotfiles
-          persist-credentials: false
-      - name: Measure macOS budgets
-        env:
-          CARGO_INCREMENTAL: '0'
-        run: |
-          mkdir -p "$RUNNER_TEMP/nightly-budgets"
-          sh .dotfiles/bin/budget-check --measure-to "$RUNNER_TEMP/nightly-budgets/nightly-macos-results" docs/budgets-nightly-macos.md
-      - name: Upload macOS budget results
-        if: ${{ always() && !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: budget-results-nightly-macos
-          path: ${{ runner.temp }}/nightly-budgets/*
-          if-no-files-found: ignore

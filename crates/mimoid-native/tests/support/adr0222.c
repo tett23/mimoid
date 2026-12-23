@@ -378,6 +378,11 @@ static int by_value(const void *a, const void *b) {
 
 /* Prints the instructions of one allocation and its release, the median of five runs. */
 static void measure_pairs(void) {
+    /* Virtual machines, such as the macOS runners of GitHub, do not count instructions. */
+    if (instructions() == 0) {
+        printf("alloc-insns not measured: this machine does not count instructions\n");
+        return;
+    }
     static const i64 sizes[] = {264, 528, 4000, 16000, 64000};
     for (int s = 0; s < 5; s++) {
         uint64_t run[5];
@@ -392,7 +397,7 @@ static void measure_pairs(void) {
             run[k] = (instructions() - before) / 20000;
         }
         qsort(run, 5, sizeof *run, by_value);
-        CHECK(run[2] > 0, "this machine does not count instructions");
+        CHECK(run[2] > 0, "no instructions counted for %lld", (long long)sizes[s]);
         printf("alloc-insns %lld %llu\n", (long long)sizes[s], (unsigned long long)run[2]);
     }
 }
