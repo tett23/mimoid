@@ -408,11 +408,11 @@ A5 は、prettyprinter と indexed-profunctors を段 1 と段 2 の後に、`a 
 
 0201 の「実装しないこと」は、mtl のクラスを、従属が入った後の別の ADR に任せている。
 この ADR も、mtl のクラスは足さない。
-`MonadState` などのクラスは、mimoid ADR 0211（未起案）で足す。
+`MonadState` などのクラスは、mimoid [ADR 0211](0211-add-mtl-classes-and-control-deepseq.md)（未起案）で足す。
 
 ## 実装しないこと
 
-- mtl のクラス。mimoid ADR 0211（未起案）で決める。
+- mtl のクラス。mimoid [ADR 0211](0211-add-mtl-classes-and-control-deepseq.md)（未起案）で決める。
 - `Control.DeepSeq`。別の ADR で決める。
   どちらもこの ADR の後に足せる。
   取り込む版、名前、性能の条件を決めることが多いので、この ADR に含めない。

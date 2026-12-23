@@ -1,6 +1,6 @@
 # ADR 0201: Haskell のモナド変換子を、transformers 0.6.1.1 のソースから作る
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"5 節のモジュールと「mtl との違い」、I5 と、その境界の入力の、クラスが無い誤りと、`get` のあいまいの誤り","by":["docs/adr/0211-add-mtl-classes-and-control-deepseq.md"],"kind":"replace"},{"part":"6 節の手順 1 の、文脈を持たないインスタンスという条件","by":["docs/adr/0211-add-mtl-classes-and-control-deepseq.md"],"kind":"replace"}]
 
 ## 文脈
 

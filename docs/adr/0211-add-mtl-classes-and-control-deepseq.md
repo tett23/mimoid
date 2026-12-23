@@ -1,6 +1,6 @@
 # ADR 0211: Haskell の mtl と `Control.DeepSeq` を、本物のソースから作る
 
-Status: proposed {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0201-add-haskell-monad-transformers.md","docs/adr/0207-add-haskell-data-binary.md","docs/adr/0210-add-functional-dependencies-and-default-signatures.md","docs/adr/0221-support-the-rest-of-ghc2021.md","docs/adr/0223-read-the-rest-of-haskell-2010-patterns.md"]}
+Status: accepted-pending {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0197-complete-the-general-haskell-modules.md","docs/adr/0201-add-haskell-monad-transformers.md","docs/adr/0207-add-haskell-data-binary.md","docs/adr/0210-add-functional-dependencies-and-default-signatures.md","docs/adr/0221-support-the-rest-of-ghc2021.md","docs/adr/0223-read-the-rest-of-haskell-2010-patterns.md"]}
 
 ## 文脈
 
