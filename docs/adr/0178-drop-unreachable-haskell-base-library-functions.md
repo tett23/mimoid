@@ -1,6 +1,6 @@
 # ADR 0178: Haskell の基本ライブラリから到達しない関数のフロントエンドでの除去
 
-Status: accepted
+Status: superseded [{"part":"実装すること の 2 の起点","by":["docs/adr/0240-keep-haskell-instance-dictionaries-on-request.md"],"kind":"supplement"}]
 
 ## 文脈
 

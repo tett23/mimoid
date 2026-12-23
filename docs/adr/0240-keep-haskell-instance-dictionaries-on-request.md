@@ -1,6 +1,6 @@
 # ADR 0240: `main` を持つ Haskell のビルドで到達しない辞書を落とし、呼び出し元が求めたときは全てのインスタンスの辞書を残す
 
-Status: proposed {"depends":["docs/adr/0178-drop-unreachable-haskell-base-library-functions.md"]}
+Status: accepted {"depends":["docs/adr/0178-drop-unreachable-haskell-base-library-functions.md"]}
 
 ## 文脈
 
