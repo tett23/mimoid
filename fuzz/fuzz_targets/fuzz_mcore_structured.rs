@@ -123,6 +123,8 @@ fn arb_prim_op(u: &mut Unstructured<'_>) -> ArbResult<PrimOp> {
         PrimOp::IntToFloat,
         PrimOp::FloatToInt,
         PrimOp::FRound32,
+        PrimOp::FloatToBits,
+        PrimOp::BitsToFloat,
         PrimOp::StrLen,
         PrimOp::StrByteAt,
         PrimOp::CharToStr,

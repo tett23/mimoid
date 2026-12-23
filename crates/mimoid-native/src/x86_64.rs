@@ -6884,6 +6884,12 @@ where
                     asm.cvtss2sd(0, 0);
                     asm.movq_r_xmm(rd, 0);
                 }
+                // Floats are kept in general registers, so the bits do not change.
+                PrimOp::FloatToBits | PrimOp::BitsToFloat => {
+                    if rd != ra {
+                        asm.mov_rr(rd, ra);
+                    }
+                }
                 PrimOp::IntToFloat => {
                     asm.cvtsi2sd_r(0, ra);
                     asm.movq_r_xmm(rd, 0);

@@ -77,10 +77,12 @@ pub(super) fn infer_local_vreg_scalar_map(
                         | PrimOp::FSqrt
                         | PrimOp::FAbs
                         | PrimOp::IntToFloat
-                        | PrimOp::FRound32 => ValType::Float64,
+                        | PrimOp::FRound32
+                        | PrimOp::BitsToFloat => ValType::Float64,
                         PrimOp::ExactFromSmall => ValType::SmallInt,
                         PrimOp::BitNot
                         | PrimOp::FloatToInt
+                        | PrimOp::FloatToBits
                         | PrimOp::StrLen
                         | PrimOp::ArrayLen
                         | PrimOp::BytesLen
@@ -1319,9 +1321,11 @@ pub(super) fn infer_func_vreg_types(
                             | PrimOp::FSqrt
                             | PrimOp::FAbs
                             | PrimOp::IntToFloat
-                            | PrimOp::FRound32 => ValType::Float64,
+                            | PrimOp::FRound32
+                            | PrimOp::BitsToFloat => ValType::Float64,
                             PrimOp::BitNot
                             | PrimOp::FloatToInt
+                            | PrimOp::FloatToBits
                             | PrimOp::StrLen
                             | PrimOp::ArrayLen
                             | PrimOp::BytesLen

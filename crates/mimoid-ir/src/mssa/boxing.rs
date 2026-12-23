@@ -627,7 +627,8 @@ pub fn insert_uniform_boxing_with_layouts(
                             | PrimOp::FSqrt
                             | PrimOp::FAbs
                             | PrimOp::FloatToInt
-                            | PrimOp::FRound32 => {
+                            | PrimOp::FRound32
+                            | PrimOp::FloatToBits => {
                                 *arg = ensure_raw_vreg(
                                     *arg,
                                     ValType::Float64,
@@ -638,6 +639,7 @@ pub fn insert_uniform_boxing_with_layouts(
                             }
                             PrimOp::BitNot
                             | PrimOp::IntToFloat
+                            | PrimOp::BitsToFloat
                             | PrimOp::CharToStr
                             | PrimOp::IntToStr
                             | PrimOp::BytesNew
