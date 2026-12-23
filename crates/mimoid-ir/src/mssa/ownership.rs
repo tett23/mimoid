@@ -232,18 +232,22 @@ pub fn analyze_ownership_and_borrowing(
                         && !trampoline_candidates.contains(func.name.as_str())
                         && !trampoline_candidates.contains(callee.as_str())
                         && !reaches(callee, &func.name);
-                    if !will_expand {
-                        for (idx, &a) in args.iter().enumerate() {
-                            if func
-                                .vreg_types
-                                .get(a)
-                                .copied()
-                                .is_some_and(is_rc_managed_type)
-                                && immortal.is_none_or(|im| !im.contains(&a))
-                                && !caller_borrowed_vregs.contains(&a)
-                            {
-                                remove_borrowed.push((callee.clone(), idx));
-                            }
+                    // `SmallInt` arguments never expand the call, and an exported function
+                    // keeps borrowing them so that C callers see no early release.
+                    let callee_pub = pub_fns.contains(callee.as_str());
+                    for (idx, &a) in args.iter().enumerate() {
+                        let ty = func.vreg_types.get(a).copied();
+                        let transfers = if ty == Some(ValType::SmallInt) {
+                            !callee_pub
+                        } else {
+                            !will_expand
+                        };
+                        if transfers
+                            && ty.is_some_and(is_rc_managed_type)
+                            && immortal.is_none_or(|im| !im.contains(&a))
+                            && !caller_borrowed_vregs.contains(&a)
+                        {
+                            remove_borrowed.push((callee.clone(), idx));
                         }
                     }
                 }

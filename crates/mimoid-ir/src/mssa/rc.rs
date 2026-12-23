@@ -1,10 +1,13 @@
 use super::*;
 
 pub(super) fn is_rc_managed_type(ty: ValType) -> bool {
-    matches!(
-        ty,
-        ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque | ValType::Unknown
-    )
+    ty.trace_in_ptr_mask()
+}
+
+/// Whether an owned value of this type turns a tail call into a call followed by `Drop`.
+/// A `SmallInt` never does: it would make loops through closures use stack.
+pub(super) fn needs_drop_after_call(ty: ValType) -> bool {
+    is_rc_managed_type(ty) && ty != ValType::SmallInt
 }
 
 pub(super) fn collect_immortal_vregs(func: &SsaFunc) -> BTreeSet<VReg> {
@@ -239,7 +242,7 @@ pub(super) fn expand_non_transferring_tail_calls(
                             && new_vreg_types
                                 .get(a)
                                 .copied()
-                                .is_some_and(is_rc_managed_type)
+                                .is_some_and(needs_drop_after_call)
                             && !immortal.contains(&a)
                             && !borrowed_params_vregs.contains(&a)
                     })
@@ -255,7 +258,7 @@ pub(super) fn expand_non_transferring_tail_calls(
                         new_vreg_types
                             .get(v)
                             .copied()
-                            .is_some_and(is_rc_managed_type)
+                            .is_some_and(needs_drop_after_call)
                             && !immortal.contains(&v)
                             && !borrowed_params_vregs.contains(&v)
                     };
@@ -573,7 +576,14 @@ pub(super) fn insert_perceus_rc_in_func(
                         *counts.entry(a).or_insert(0) += 1;
                     }
                 }
-                let mut moved = BTreeSet::new();
+                // A `SmallInt` passed to a borrowed position stays alive: nobody can release
+                // it after the tail call.
+                let mut moved: BTreeSet<VReg> = args
+                    .iter()
+                    .copied()
+                    .filter(|a| vreg_types.get(*a) == Some(&ValType::SmallInt))
+                    .filter(|a| !counts.contains_key(a))
+                    .collect();
                 for (r, count) in counts {
                     let can_move_one = !borrowed_vregs.contains(r);
                     let dups_needed = if can_move_one {
@@ -1072,5 +1082,33 @@ pub(super) fn insert_perceus_rc(
     for func in &mut program.funcs {
         let sites = reuse_plans.remove(&func.name).unwrap_or_default();
         insert_perceus_rc_in_func(func, &ctx, sites, stats);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adr0174_i6_counted_types_match_traced_types() {
+        for ty in [
+            ValType::Scalar,
+            ValType::HeapPtr,
+            ValType::SmallInt,
+            ValType::TaggedImm63,
+            ValType::HostOpaque,
+            ValType::Float64,
+            ValType::Bytes,
+            ValType::Simd128,
+            ValType::Simd256,
+            ValType::Unknown,
+        ] {
+            assert_eq!(is_rc_managed_type(ty), ty.trace_in_ptr_mask(), "{ty:?}");
+            assert_eq!(
+                needs_drop_after_call(ty),
+                ty.trace_in_ptr_mask() && ty != ValType::SmallInt,
+                "{ty:?}"
+            );
+        }
     }
 }

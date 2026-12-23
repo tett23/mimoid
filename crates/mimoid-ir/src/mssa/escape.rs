@@ -217,6 +217,9 @@ pub(super) fn compute_escaped_vregs_into(
 }
 
 /// Conservative inter-procedural non-escape summary + intra-procedural stack/local `AllocCon` (ADR 0092).
+///
+/// A constructor that owns counted fields stays local only when nothing else refers to its
+/// cell; its one `Drop` then releases the fields instead (ADR 0174).
 pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationStats) {
     let mut func_index_by_name = SymTable::with_capacity(program.funcs.len());
     let mut non_escaping_params: Vec<BitSet> = Vec::with_capacity(program.funcs.len());
@@ -264,7 +267,16 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
         }
     }
 
+    let mut borrowed_by_name: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for f in &program.funcs {
+        borrowed_by_name
+            .entry(f.name.clone())
+            .and_modify(|s| s.retain(|i| f.borrowed_params.contains(i)))
+            .or_insert_with(|| f.borrowed_params.iter().copied().collect());
+    }
+
     let mut local_regs = BitSet::new();
+    let mut aliased = BitSet::new();
     for func in &mut program.funcs {
         compute_escaped_vregs_into(
             func,
@@ -272,13 +284,9 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             &non_escaping_params,
             &mut escaped,
         );
+        compute_aliased_vregs_into(func, &borrowed_by_name, &mut aliased);
 
         let immortal = collect_immortal_vregs(func);
-        let borrowed_vregs: BTreeSet<VReg> = func
-            .borrowed_params
-            .iter()
-            .filter_map(|&pi| func.params.get(pi).copied())
-            .collect();
         let vreg_types = &func.vreg_types;
         let mut local_con_owned_fields: BTreeMap<VReg, Vec<VReg>> = BTreeMap::new();
         local_regs.clear();
@@ -293,20 +301,20 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
                 } = inst
                     && !escaped.contains(*dst)
                 {
-                    *is_local = true;
-                    local_regs.insert(*dst);
-                    stats.local_allocs += 1;
                     let owned_fields: Vec<VReg> = fields
                         .iter()
                         .copied()
                         .filter(|f| {
-                            matches!(
-                                vreg_types.get(*f).copied(),
-                                Some(ValType::HeapPtr | ValType::Bytes | ValType::HostOpaque)
-                            ) && !borrowed_vregs.contains(f)
+                            vreg_types.get(*f).copied().is_some_and(is_rc_managed_type)
                                 && !immortal.contains(f)
                         })
                         .collect();
+                    if !owned_fields.is_empty() && aliased.contains(*dst) {
+                        continue;
+                    }
+                    *is_local = true;
+                    local_regs.insert(*dst);
+                    stats.local_allocs += 1;
                     if !owned_fields.is_empty() {
                         local_con_owned_fields.insert(*dst, owned_fields);
                     }
@@ -314,29 +322,20 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             }
         }
         if !local_regs.is_empty() {
-            // Propagate local_regs through Copy so Dup/Drop on copies are also omitted.
             let mut cp_changed = true;
             while cp_changed {
                 cp_changed = false;
                 for bb in &func.blocks {
                     for inst in &bb.insts {
-                        match inst {
-                            SsaInst::Copy { dst, src }
-                                if local_regs.contains(*src) && local_regs.insert(*dst) =>
-                            {
-                                if let Some(fs) = local_con_owned_fields.get(src).cloned() {
-                                    local_con_owned_fields.insert(*dst, fs);
-                                }
-                                cp_changed = true;
-                            }
-                            SsaInst::LoadField { dst, src, .. }
-                                if local_regs.contains(*src)
-                                    && !escaped.contains(*dst)
-                                    && local_regs.insert(*dst) =>
-                            {
-                                cp_changed = true;
-                            }
-                            _ => {}
+                        // A constructor without owned fields holds no counted reference, so
+                        // its aliases need no Dup and Drop.
+                        if let SsaInst::Copy { dst, src } = inst
+                            && local_regs.contains(*src)
+                            && !local_con_owned_fields.contains_key(src)
+                            && !escaped.contains(*dst)
+                            && local_regs.insert(*dst)
+                        {
+                            cp_changed = true;
                         }
                     }
                 }
@@ -360,4 +359,74 @@ pub fn analyze_local_allocs(program: &mut SsaProgram, stats: &mut OptimizationSt
             }
         }
     }
+}
+
+/// Registers whose cell can be reached through a second owned reference.
+fn compute_aliased_vregs_into(
+    func: &SsaFunc,
+    borrowed_by_name: &BTreeMap<String, BTreeSet<usize>>,
+    out: &mut BitSet,
+) {
+    out.clear();
+    out.ensure_bits(func.num_vregs);
+    for bb in &func.blocks {
+        for r in term_inputs(&bb.term) {
+            out.insert(r);
+        }
+        for inst in &bb.insts {
+            match inst {
+                SsaInst::LoadTag { .. } | SsaInst::LoadField { .. } | SsaInst::Drop { .. } => {}
+                SsaInst::Call {
+                    func: callee, args, ..
+                } => {
+                    let borrowed = borrowed_by_name.get(callee);
+                    for (idx, &a) in args.iter().enumerate() {
+                        if !borrowed.is_some_and(|b| b.contains(&idx)) {
+                            out.insert(a);
+                        }
+                    }
+                }
+                other => for_each_inst_input(other, |r| {
+                    out.insert(r);
+                }),
+            }
+        }
+    }
+}
+
+/// Replaces `Force` of a constructor built in the same function with the constructor itself.
+pub(super) fn forward_forces_of_constructors(program: &mut SsaProgram) {
+    for func in &mut program.funcs {
+        while forward_forces_once(func) {}
+    }
+}
+
+fn forward_forces_once(func: &mut SsaFunc) -> bool {
+    let mut cons = BitSet::with_bits(func.num_vregs);
+    for inst in func.blocks.iter().flat_map(|b| b.insts.iter()) {
+        if let SsaInst::AllocCon { dst, .. } = inst {
+            cons.insert(*dst);
+        }
+    }
+    let forwarded: BTreeMap<VReg, VReg> = func
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|inst| match inst {
+            SsaInst::Force { dst, src } if cons.contains(*src) => Some((*dst, *src)),
+            _ => None,
+        })
+        .collect();
+    if forwarded.is_empty() {
+        return false;
+    }
+    for bb in &mut func.blocks {
+        bb.insts
+            .retain(|i| !matches!(i, SsaInst::Force { dst, .. } if forwarded.contains_key(dst)));
+        for inst in &mut bb.insts {
+            rewrite_inst_uses(inst, &forwarded);
+        }
+        rewrite_term_uses(&mut bb.term, &forwarded);
+    }
+    true
 }

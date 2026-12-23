@@ -658,6 +658,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
     // AArch64, and x86_64 (and widened the x86_64 frame), so they were updated again.
     // Root ADR 0182 wraps every exported function of a native library in a function that
     // switches to the reserved run stack, so the `arm` and `x64` goldens were updated again.
+    // Root ADR 0174 tests the lowest bit before `Dup` and `Drop` on x86_64, which changed the
+    // `x64` goldens of the modules with such instructions.
     let fc_cases: [(&str, FrontendCoreModule, GoldenExpected); 3] = [
         (
             "empty",
@@ -753,8 +755,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                     "0af36163bffc4626d0935840e6147fc5ab91838dd82e4a3518cb4616a6d35f10",
                 ),
                 x64: (
-                    16224,
-                    "d6d03be735d26dc02fb9fad9467614586b3c2d9a132f28c4ea4e01288b35267a",
+                    16368,
+                    "783701bbfbc89b962a542609dec3c507184a2b4c11e9191f630ee69a633cff8e",
                 ),
                 stats: OptimizationStats {
                     tail_resumptive_handlers: 1,
@@ -831,8 +833,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "6f82a92a5df823808c736714b25af5c84f44c9d1050ee45488d7de101d5d8260",
                     ),
                     x64: (
-                        28336,
-                        "939459816e3b8c4885343a05dd00f3cca8f042a86d39fab00731ebb30851e7cc",
+                        28528,
+                        "53e083951c20f2f2d12b82dbc87068df941c889964c8982447f025de379f58f6",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 4,
@@ -880,8 +882,8 @@ fn adr0031_i1_adr0046_i4_wasm_only_golden_changes() {
                         "3d7c32a9c451fd68c1b19a3b10333434f83467bf11c92e3fe45e9f74e1af1a37",
                     ),
                     x64: (
-                        950920,
-                        "7fe438967ccdbe498a2f2c5df0e44d48c5ebbc6b4c35a6cc7951954c566b5dbf",
+                        960440,
+                        "aba87e6c6bfb99617c64d2f788015b2a26faccf7fb9d8f96e48e8b5f6d970f00",
                     ),
                     stats: OptimizationStats {
                         reuse_allocs: 200,

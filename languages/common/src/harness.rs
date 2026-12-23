@@ -16,17 +16,37 @@ static E2E_SEQ: AtomicUsize = AtomicUsize::new(0);
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both produce `expected_stdout`.
 pub fn assert_e2e_wasm_and_native(mods: &[FrontendCoreModule], expected_stdout: &str) {
-    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, false);
+    assert_stdout(mods, expected_stdout, true);
+}
+
+/// Like [`assert_e2e_wasm_and_native`], run both without and with optimisation (root ADR 0174).
+pub fn assert_e2e_without_and_with_optimization(
+    mods: &[FrontendCoreModule],
+    expected_stdout: &str,
+) {
+    for optimize in [false, true] {
+        assert_stdout(mods, expected_stdout, optimize);
+    }
+}
+
+fn assert_stdout(mods: &[FrontendCoreModule], expected_stdout: &str, optimize: bool) {
+    let (wasm_stdout, native_stdout) = stdouts(mods, false, optimize);
     let wasm_stdout = String::from_utf8(wasm_stdout).expect("utf8 wasm stdout");
     let native_stdout = String::from_utf8(native_stdout).expect("utf8 native stdout");
-    assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
-    assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
+    assert_eq!(
+        wasm_stdout, expected_stdout,
+        "Wasm32 stdout mismatch (optimize={optimize})"
+    );
+    assert_eq!(
+        native_stdout, expected_stdout,
+        "Native stdout mismatch (optimize={optimize})"
+    );
 }
 
 /// Like [`assert_e2e_wasm_and_native`], comparing the raw stdout bytes, which need not be
 /// UTF-8 (ADR 0059).
 pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_stdout: &[u8]) {
-    let (wasm_stdout, native_stdout) = run_wasm_and_native(mods, true);
+    let (wasm_stdout, native_stdout) = stdouts(mods, true, true);
     assert_eq!(wasm_stdout, expected_stdout, "Wasm32 stdout mismatch");
     assert_eq!(native_stdout, expected_stdout, "Native stdout mismatch");
 }
@@ -35,7 +55,7 @@ pub fn assert_e2e_wasm_and_native_bytes(mods: &[FrontendCoreModule], expected_st
 /// `wasm32-unknown-unknown` (executed via `node`) and host native executable (`cc`-linked),
 /// and assert both exit non-zero and include `expected_msg_substr` in stderr/stdout.
 pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_msg_substr: &str) {
-    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, false);
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, false, true);
     assert!(
         !wasm_res.status.success(),
         "expected Wasm32 to trap, but it succeeded with stdout={}",
@@ -69,7 +89,11 @@ pub fn assert_e2e_wasm_and_native_traps(mods: &[FrontendCoreModule], expected_ms
 /// Run `mods` on Wasm32 and natively; return both stdouts. With `raw_bytes`, the Wasm host
 /// writes string bytes as they are instead of decoding them as UTF-8.
 pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec<u8>, Vec<u8>) {
-    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes);
+    stdouts(mods, raw_bytes, true)
+}
+
+fn stdouts(mods: &[FrontendCoreModule], raw_bytes: bool, optimize: bool) -> (Vec<u8>, Vec<u8>) {
+    let (wasm_res, native_res) = run_wasm_and_native_outputs(mods, raw_bytes, optimize);
     assert!(
         wasm_res.status.success(),
         "node wasm execution failed: stderr={}",
@@ -88,12 +112,13 @@ pub fn run_wasm_and_native(mods: &[FrontendCoreModule], raw_bytes: bool) -> (Vec
 fn run_wasm_and_native_outputs(
     mods: &[FrontendCoreModule],
     raw_bytes: bool,
+    optimize: bool,
 ) -> (std::process::Output, std::process::Output) {
     // The compiler recurses on deep expressions; give it the stack the CLI gives it.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(512 * 1024 * 1024)
-            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes))
+            .spawn_scoped(scope, || compile_and_run(mods, raw_bytes, optimize))
             .expect("spawn e2e thread")
             .join()
             .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
@@ -103,6 +128,7 @@ fn run_wasm_and_native_outputs(
 fn compile_and_run(
     mods: &[FrontendCoreModule],
     raw_bytes: bool,
+    optimize: bool,
 ) -> (std::process::Output, std::process::Output) {
     let linked = if mods.len() == 1 {
         mods[0].clone()
@@ -118,7 +144,7 @@ fn compile_and_run(
     let wasm_out = compile_frontend_core(
         &linked,
         &CompileOptions {
-            optimize: true,
+            optimize,
             target: TargetTriple::Wasm32UnknownUnknown,
             emit: EmitKind::StaticLib,
             ..CompileOptions::default()
@@ -206,7 +232,7 @@ if ((typeof rc === 'bigint' && rc !== 0n) || (typeof rc === 'number' && rc !== 0
         TargetTriple::X86_64UnknownLinuxGnu
     };
     let native_exe = tmp.join("native_bin");
-    compile_to_host_native_exe(&linked, native_target, true, &native_exe)
+    compile_to_host_native_exe(&linked, native_target, optimize, &native_exe)
         .expect("compile host native exe");
     let native_res = crate::busy_exe::output(&mut Command::new(&native_exe));
     let _ = fs::remove_dir_all(&tmp);

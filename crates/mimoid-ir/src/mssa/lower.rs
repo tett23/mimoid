@@ -14,6 +14,10 @@ pub(super) struct SsaFuncEnv {
     small_int: BitSet,
     scalar: BitSet,
     cafs: BTreeSet<String>,
+    /// Whether some function takes a `unique_params` argument.
+    has_unique_params: bool,
+    /// Functions whose results never point to the heap.
+    raw_ret: BitSet,
 }
 
 impl SsaFuncEnv {
@@ -26,6 +30,8 @@ impl SsaFuncEnv {
             small_int: BitSet::with_bits(cap),
             scalar: BitSet::with_bits(cap),
             cafs: BTreeSet::new(),
+            has_unique_params: false,
+            raw_ret: BitSet::with_bits(cap),
         }
     }
 
@@ -53,6 +59,10 @@ impl SsaFuncEnv {
         if func.ret_type == ValType::Scalar {
             self.scalar.insert(idx);
         }
+        if is_raw_val_type(func.ret_type) {
+            self.raw_ret.insert(idx);
+        }
+        self.has_unique_params |= !func.unique_params.is_empty();
         if mark_zero_arity && func.params.is_empty() {
             self.zero_arity.insert(idx);
         }
@@ -88,6 +98,17 @@ impl SsaFuncEnv {
         self.syms
             .get(name)
             .is_some_and(|id| self.scalar.contains(id.as_usize()))
+    }
+
+    /// Whether equal calls of `name` may share one result. A `unique_params` function updates
+    /// its argument in place, so programs with one share only raw results (ADR 0177).
+    #[inline]
+    pub(super) fn can_share_result(&self, name: &str) -> bool {
+        !self.has_unique_params
+            || self
+                .syms
+                .get(name)
+                .is_some_and(|id| self.raw_ret.contains(id.as_usize()))
     }
 }
 

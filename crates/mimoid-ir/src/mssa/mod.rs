@@ -8,6 +8,7 @@ mod llir;
 mod lower;
 mod ownership;
 mod rc;
+mod rc_check;
 mod simd;
 mod thunk_split;
 mod trampoline;
@@ -31,6 +32,7 @@ pub use llir::{
 };
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
+pub use rc_check::{RcBalance, check_rc_balance};
 pub use simd::vectorize_loops_ssa;
 pub use trampoline::lower_trampolines;
 pub use types::{
@@ -322,6 +324,9 @@ pub fn lower_to_ssa_profiled_with_worklist_and_simd(
                 compact_cfg(&mut program);
             },
         );
+    }
+    if optimize {
+        escape::forward_forces_of_constructors(&mut program);
     }
     split_yield_thunks(&mut program, &mut alloc_ctor_fields);
     let type_analysis = measure_slot_us(

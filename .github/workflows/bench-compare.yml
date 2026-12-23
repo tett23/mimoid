@@ -92,6 +92,43 @@ jobs:
                       out.write(line + "\n")
           PY
           fi
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Compare Koka programs on base and head
+        env:
+          LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/758ba17
+        run: |
+          sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
+          (cd head && sh scripts/fetch-libpeghs.sh)
+          for tree in base head; do
+            (cd "$tree" && sh scripts/fetch-lang-libs.sh koka)
+          done
+          rev=$(cat head/languages/koka/lib/.fetched-rev)
+          git init --quiet koka
+          git -C koka fetch --quiet --depth 1 https://github.com/koka-lang/koka.git "$rev"
+          git -C koka checkout --quiet FETCH_HEAD -- test/bench/koka
+          programs=koka/test/bench/koka
+          sed -i 's/queens(13/queens(8/' "$programs/nqueens.kk" "$programs/nqueens-int.kk"
+          sed -i 's/tak(36,24,14)/tak(18,12,6)/' "$programs/tak-int.kk"
+          sed -i 's/mk_expr(20,1)/mk_expr(14,1)/' "$programs/cfold.kk"
+          sed -i 's/nest(deriv,10,f)/nest(deriv,7,f)/' "$programs/deriv.kk"
+          if ! sh head/scripts/compare-koka-rc.sh --quick base head "$RUNNER_TEMP/koka-rc" \
+            "$programs/nqueens.kk" "$programs/nqueens-int.kk" "$programs/tak-int.kk" \
+            "$programs/cfold.kk" "$programs/deriv.kk" > "$RUNNER_TEMP/bench-out/koka-rc.md"; then
+            echo "scripts/compare-koka-rc.sh: a program failed or printed something else" \
+              >> "$RUNNER_TEMP/bench-out/failures.txt"
+          fi
+          cat "$RUNNER_TEMP/bench-out/koka-rc.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Koka comparison
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: koka-rc
+          path: ${{ runner.temp }}/bench-out/koka-rc.md
+          if-no-files-found: error
       - name: Upload benchmark failure summary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

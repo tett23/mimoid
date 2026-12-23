@@ -1118,6 +1118,13 @@ impl PuritySource<'_> {
             Self::Env(e) => e.purity(name) == Some(Purity::TotalPure),
         }
     }
+
+    fn can_share_result(self, name: &str) -> bool {
+        match self {
+            Self::Map(_) => true,
+            Self::Env(e) => e.can_share_result(name),
+        }
+    }
 }
 
 #[inline]
@@ -1185,8 +1192,7 @@ pub(super) fn cse_ssa_impl(
             global_bools.clone()
         };
         let mut new_insts = Vec::with_capacity(func.blocks[bb_idx].insts.len());
-        let mut local_calls: BTreeMap<(String, Vec<VReg>), (VReg, usize)> = BTreeMap::new();
-        let mut dup_inserts: Vec<(usize, VReg)> = Vec::new();
+        let mut local_calls: BTreeMap<(String, Vec<VReg>), VReg> = BTreeMap::new();
 
         for mut inst in std::mem::take(&mut func.blocks[bb_idx].insts) {
             if has_replacements {
@@ -1392,23 +1398,21 @@ pub(super) fn cse_ssa_impl(
                     dst,
                     func: callee,
                     args,
-                } if func_purities.is_total_pure(callee) => {
+                } if func_purities.is_total_pure(callee)
+                    && func_purities.can_share_result(callee) =>
+                {
+                    // `insert_perceus_rc` adds the `Dup` for the second use (ADR 0177).
                     let key = (callee.clone(), args.clone());
-                    if let Some(&(existing, def_pos)) = local_calls.get(&key) {
+                    if let Some(&existing) = local_calls.get(&key) {
                         record_rep(&mut replacements, &mut has_replacements, *dst, existing);
-                        dup_inserts.push((def_pos, existing));
                         stats.cse_eliminated += 1;
                         continue;
                     }
-                    local_calls.insert(key, (*dst, new_insts.len()));
+                    local_calls.insert(key, *dst);
                 }
                 _ => {}
             }
             new_insts.push(inst);
-        }
-        dup_inserts.sort_by_key(|a| std::cmp::Reverse(a.0));
-        for (def_pos, src) in dup_inserts {
-            new_insts.insert(def_pos + 1, SsaInst::Dup { src });
         }
         func.blocks[bb_idx].insts = new_insts;
         if has_replacements {

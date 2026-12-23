@@ -12,6 +12,21 @@ fn is_pure_prefix_inst(inst: &SsaInst, self_vreg: VReg) -> bool {
     }
 }
 
+/// Whether `vreg` was read from the thunk's own captures, which keep it alive until the
+/// continuation has run. A child built in the prefix would be dropped right after the yield.
+fn is_captured_value(prefix: &[SsaInst], self_vreg: VReg, vreg: VReg) -> bool {
+    let mut cur = vreg;
+    for inst in prefix.iter().rev() {
+        match inst {
+            SsaInst::Copy { dst, src } if *dst == cur => cur = *src,
+            SsaInst::LoadField { dst, src, .. } if *dst == cur => return *src == self_vreg,
+            _ if inst_dst(inst) == Some(cur) => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn find_leading_force(func: &SsaFunc) -> Option<(usize, VReg, VReg)> {
     if func.params.len() != 1 || func.blocks.is_empty() {
         return None;
@@ -23,7 +38,8 @@ fn find_leading_force(func: &SsaFunc) -> Option<(usize, VReg, VReg)> {
             if *src == self_vreg {
                 return None;
             }
-            return Some((idx, *dst, *src));
+            return is_captured_value(&entry.insts[..idx], self_vreg, *src)
+                .then_some((idx, *dst, *src));
         }
         if !is_pure_prefix_inst(inst, self_vreg) {
             return None;
