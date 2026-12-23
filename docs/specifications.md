@@ -660,6 +660,9 @@ API では、`compile_program_to_output` の返す `HaskellCompileOutput` の `f
 `chr` と `Char` の `toEnum` は `0` から `0x10FFFF` までを受け付け、サロゲートも許す。
 `enumFrom`、`enumFromThen`、`enumFromTo`、`enumFromThenTo` は `Enum` のメソッドで、`[a ..]` などの式はこれを呼ぶ。
 `Int` と 9 個の型の列は、`maxBound` か `minBound` で終わる。
+`Bool`、`Ordering`、`()`、`Enum` を導出した型の `[x ..]` は、最後の構築子で終わる。
+同じ型の `[x, y ..]` は、`y` が `x` より後なら最後の構築子、前なら最初の構築子を越えずに終わり、同じなら `x` が終わらずに続く（[ADR 0263](adr/0263-end-haskell-enumerations-at-the-last-constructor.md)）。
+`enumFrom` を書かずに手で書いたインスタンスでは、最後の値の後で `toEnum` を呼ぶ。
 
 `Int` と 9 個の型の `read` は同じ形を読み、読んだ値を型の幅で折り返す。
 10 進と、`0x`、`0o`、`0b` で始まる数、数字の前の `-`、全体を囲む括弧を読み、`12.5` や `1e3` は整数として読まない。

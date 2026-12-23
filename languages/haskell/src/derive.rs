@@ -228,6 +228,12 @@ fn derive_enum(s: &DataShape) -> Result<String, String> {
         "  toEnum n = {P}error (({P}++) \"Enum.toEnum{{{name}}}: tag (\" \
          (({P}++) ({P}show n) \") is outside of enumeration's range (0,{last})\"))\n"
     ));
+    let first = &s.ctors[0].0;
+    let end = &s.ctors[s.ctors.len() - 1].0;
+    out.push_str(&format!(
+        "  enumFrom x = {P}enumFromTo x {end}\n  enumFromThen x y = {P}enumFromThenTo x y \
+         (if ({P}>=) ({P}fromEnum y) ({P}fromEnum x) then {end} else {first})\n"
+    ));
     let moves = [("succ", last, "last", "+ 1"), ("pred", 0, "first", "- 1")];
     for (method, end, which, step) in moves {
         let (end, _, _) = &s.ctors[end];
