@@ -254,8 +254,8 @@ shard_script="$repo_root/languages/haskell/e2e-shard.sh"
 [ -s "$tmp/e2e-all" ] || { printf 'FAIL haskell-e2e shards: no tests found\n' >&2; exit 1; }
 : > "$tmp/e2e-selected"
 i=0
-while [ "$i" -lt 12 ]; do
-  sh "$shard_script" "$i" 12 < "$tmp/e2e-all" > "$tmp/e2e-$i"
+while [ "$i" -lt 16 ]; do
+  sh "$shard_script" "$i" 16 < "$tmp/e2e-all" > "$tmp/e2e-$i"
   [ -s "$tmp/e2e-$i" ] || { printf 'FAIL haskell-e2e shards: shard %s is empty\n' "$i" >&2; exit 1; }
   cat "$tmp/e2e-$i" >> "$tmp/e2e-selected"
   i=$((i + 1))
