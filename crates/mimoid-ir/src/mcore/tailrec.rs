@@ -225,6 +225,7 @@ pub(super) fn rewrite_non_tail_recursion(
             &mut lifted_conts,
         );
 
+        let returns_raw = matches!(func.ret_type, ValType::Scalar | ValType::Float64);
         let mut cps_params = func.params.clone();
         cps_params.push(k_var_name);
         let mut cps_param_types = func.param_types.clone();
@@ -234,7 +235,14 @@ pub(super) fn rewrite_non_tail_recursion(
             is_pub: false,
             params: cps_params,
             param_types: cps_param_types,
-            ret_type: func.ret_type,
+            // The result comes from the continuation, which is a closure and returns a uniform
+            // value. A raw type here would turn the tail calls between this function and its
+            // continuations into ordinary calls (ADR 0235).
+            ret_type: if returns_raw {
+                ValType::Unknown
+            } else {
+                func.ret_type
+            },
             erased_params: BTreeSet::new(),
             unique_params: BTreeSet::new(),
             constraints: Vec::new(),
@@ -261,24 +269,36 @@ pub(super) fn rewrite_non_tail_recursion(
                 args: Vec::new(),
                 is_tail: false,
             });
-            let direct_res = syms.intern_owned(format!("__direct_res_{}", *fresh));
-            *fresh += 1;
-            let direct_body = CoreExpr::Let {
-                name: direct_res,
-                value: Box::new(CoreExpr::If {
-                    cond: Box::new(CoreExpr::Prim {
-                        op: PrimOp::Lt,
-                        args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
-                    }),
-                    then_br: Box::new(CoreExpr::App {
-                        func: cps_sym,
-                        args: fallback_args,
-                        is_tail: true,
-                    }),
-                    else_br: Box::new(rewritten_direct),
+            let fallback = CoreExpr::App {
+                func: cps_sym,
+                args: fallback_args,
+                // A raw result is converted, which must come after the exception check.
+                is_tail: !returns_raw,
+            };
+            let mut bind_result = |value: CoreExpr| {
+                let direct_res = syms.intern_owned(format!("__direct_res_{}", *fresh));
+                *fresh += 1;
+                CoreExpr::Let {
+                    name: direct_res,
+                    value: Box::new(value),
+                    body: Box::new(CoreExpr::Var(direct_res)),
+                    purity: func.purity,
+                }
+            };
+            let choose = |fallback: CoreExpr, direct: CoreExpr| CoreExpr::If {
+                cond: Box::new(CoreExpr::Prim {
+                    op: PrimOp::Lt,
+                    args: vec![CoreExpr::Var(depth_var), CoreExpr::IntLit(1)],
                 }),
-                body: Box::new(CoreExpr::Var(direct_res)),
-                purity: func.purity,
+                then_br: Box::new(fallback),
+                else_br: Box::new(direct),
+            };
+            // `f__cps` returns a uniform value. Joining it with a raw direct result would box
+            // every direct result, so each branch returns on its own (ADR 0235).
+            let direct_body = if returns_raw {
+                choose(bind_result(fallback), bind_result(rewritten_direct))
+            } else {
+                bind_result(choose(fallback, rewritten_direct))
             };
 
             let mut direct_params = func.params.clone();
@@ -318,7 +338,8 @@ pub(super) fn rewrite_non_tail_recursion(
             func.body = CoreExpr::App {
                 func: cps_sym,
                 args: wrapper_args,
-                is_tail: true,
+                // A raw result is converted, which must come after the exception check.
+                is_tail: !returns_raw,
             };
         }
         stats.cps_functions_converted += 1;
