@@ -977,7 +977,7 @@ fn load_transitive_library_imports(
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = library_tree(&m, ffi, &prepared.text, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            let root = crate::derive::derived_instances_with(&root, parse_fn)
+            let root = crate::derive::add_derived_instances(root, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
@@ -1010,7 +1010,7 @@ fn load_base_library_module(
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = library_tree(module_name, false, &prepared.text, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let root = crate::derive::derived_instances_with(&root, parse_fn)
+    let root = crate::derive::add_derived_instances(root, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
     ext.insert(module_name.to_owned(), prepared.extensions);
@@ -1068,7 +1068,7 @@ fn load_sources(
             with_source_path(&src.path, &format!("{e}{hint}"))
         })?;
         crate::lower::check_reserved_names(&root).map_err(|e| with_source_path(&src.path, &e))?;
-        let root = crate::derive::derived_instances_with(&root, parse_fn)
+        let root = crate::derive::add_derived_instances(root, parse_fn)
             .map_err(|e| with_source_path(&src.path, &e))?;
         let stem = src
             .path
@@ -1130,8 +1130,9 @@ fn analyze_loaded(
     let mut prog = Program::default();
     inject_external_symbols(&mut prog.ifaces, &options.external_symbols, false);
     let mut mods = Vec::new();
+    let mut loaded: Vec<Option<Loaded>> = loaded.into_iter().map(Some).collect();
     for i in order {
-        let l = &loaded[i];
+        let l = loaded[i].take().ok_or("a module is ordered twice")?;
         let sym = clean_hs_sym(if l.root.child_rule("ModId").is_some() {
             &l.name
         } else {
@@ -1155,13 +1156,13 @@ fn analyze_loaded(
             inject_external_symbols(&mut prog.ifaces, &options.external_symbols, true);
         }
         mods.push(Analyzed {
-            name: l.name.clone(),
+            name: l.name,
             sym,
             is_lib: l.is_lib,
             is_entry: i == 0,
-            root: l.root.clone(),
+            root: l.root,
             info: ti,
-            inline_hints: l.inline_hints.clone(),
+            inline_hints: l.inline_hints,
         });
     }
     let parts: Vec<_> = mods

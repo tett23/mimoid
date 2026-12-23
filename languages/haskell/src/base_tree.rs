@@ -158,6 +158,7 @@ pub fn decode(file: &[u8], source: &str) -> Option<CstNode> {
     let mut r = Reader {
         bytes: nodes,
         source,
+        is_ascii: source.is_ascii(),
         lines,
     };
     let mut parents: Vec<(CstNode, usize)> = Vec::new();
@@ -251,6 +252,7 @@ pub fn library_files() -> Result<Vec<(String, Vec<u8>)>, String> {
 struct Reader<'a> {
     bytes: &'a [u8],
     source: &'a str,
+    is_ascii: bool,
     /// The offset of the start of each line.
     lines: Vec<usize>,
 }
@@ -281,7 +283,11 @@ impl<'a> Reader<'a> {
         Pos {
             offset,
             line,
-            column: self.source[self.lines[line - 1]..offset].chars().count() + 1,
+            column: 1 + if self.is_ascii {
+                offset - self.lines[line - 1]
+            } else {
+                self.source[self.lines[line - 1]..offset].chars().count()
+            },
         }
     }
 

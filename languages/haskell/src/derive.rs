@@ -469,7 +469,15 @@ pub fn derived_instances_with(
     root: &CstNode,
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
-    let decls = crate::infer::top_decls(root);
+    add_derived_instances(root.clone(), parse_fn)
+}
+
+/// [`derived_instances_with`] without a copy of the module.
+pub(crate) fn add_derived_instances(
+    mut root: CstNode,
+    parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
+) -> Result<CstNode, String> {
+    let decls = crate::infer::top_decls(&root);
     let fixities = declared_fixities(&decls).into_iter().collect();
     let synonyms = functor::synonyms(&decls);
     let mut src = String::new();
@@ -548,13 +556,12 @@ pub fn derived_instances_with(
     }
     // Each exported function has a line for its type and one for its value.
     let exports = src.lines().count() + 1;
-    for (i, d) in crate::ffi::export_decls(root)?.iter().enumerate() {
+    for (i, d) in crate::ffi::export_decls(&root)?.iter().enumerate() {
         places.push((exports + 2 * i, d.ty.span.start));
     }
-    src.push_str(&crate::ffi::export_bindings(root)?);
-    let mut out = root.clone();
+    src.push_str(&crate::ffi::export_bindings(&root)?);
     if src.is_empty() {
-        return Ok(out);
+        return Ok(root);
     }
     let mut gen_root = parse_fn(&src).map_err(|e| format!("derived instances: {e}\n{src}"))?;
     shift(&mut gen_root, root.span.end.offset + 1);
@@ -577,7 +584,7 @@ pub fn derived_instances_with(
                 .collect()
         })
         .unwrap_or_default();
-    match out
+    match root
         .children
         .iter_mut()
         .find(|c| !c.is_token && c.kind == "Block")
@@ -585,5 +592,5 @@ pub fn derived_instances_with(
         Some(b) => b.children.extend(gen_decls),
         None => return Err("derived instances need a module body".to_owned()),
     }
-    Ok(out)
+    Ok(root)
 }

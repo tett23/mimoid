@@ -983,11 +983,12 @@ prim'readPositive p minE s = case s of
     | c == 'x' || c == 'X' -> whole 16 c cs
     | c == 'o' || c == 'O' -> whole 8 c cs
     | c == 'b' || c == 'B' -> whole 2 c cs
-  _ -> case span isDecDigit s of
-    ([], _) -> []
-    (ds, '.':rest@(d:_)) | isDecDigit d -> case span isDecDigit rest of
-      (fs, more) -> prim'readExponent p minE (ds ++ fs) (negate (listLength fs)) more
-    (ds, rest) -> prim'readExponent p minE ds 0 rest
+  _ -> case prim'scanDigits s 0 0 of
+    (# m, n, rest #)
+      | n == 0 -> []
+      | '.':more@(d:_) <- rest, isDecDigit d -> case prim'scanDigits more m n of
+          (# m', n', end #) -> prim'readExponent p minE s m' n' (n - n') end
+      | otherwise -> prim'readExponent p minE s m n 0 rest
   where
     whole radix c cs =
       [ (prim'nearestScaled p minE (digitsToInteger r ds) 0, rest)
@@ -998,19 +999,42 @@ prim'readPositive p minE s = case s of
         || prim'ord c > 160)
     endsName [] = True
 
--- The digits ds times 10^e, and the exponent that may follow.
-prim'readExponent :: Int -> Int -> String -> Int -> String -> [(Double, String)]
-prim'readExponent p minE ds !e s = case s of
+-- The digits at the start of the string behind the n digits with the value m, and the rest. The
+-- value is right up to 18 digits.
+prim'scanDigits :: String -> Int -> Int -> (# Int, Int, String #)
+prim'scanDigits s !m !n = case s of
+  c:cs | isDecDigit c -> prim'scanDigits cs (m * 10 + (prim'ord c - 48)) (n + 1)
+  _ -> (# m, n, s #)
+
+-- The n digits at the start of s, whose value is m if n is small, times 10^e, and the exponent that
+-- may follow in the string end. A point stands among the digits when e is negative.
+prim'readExponent :: Int -> Int -> String -> Int -> Int -> Int -> String -> [(Double, String)]
+prim'readExponent p minE s !m !n !e end = case end of
   c:rest | (c == 'e' || c == 'E') && startsExponent rest -> case rest of
     '-':cs -> scaled (negate 1) cs
     '+':cs -> scaled 1 cs
     _ -> scaled 1 rest
-  _ -> [(prim'decimalValue p minE ds e, s)]
+  _ -> [(value e, end)]
   where
     scaled sign cs = case span isDecDigit cs of
-      (es, rest) -> [(prim'decimalValue p minE ds (e + sign * listFoldl' bounded 0 es), rest)]
+      (es, rest) -> [(value (e + sign * listFoldl' bounded 0 es), rest)]
     -- An exponent of 2^50 is as good as a greater one.
     bounded !acc d = if acc > 1125899906842624 then acc else acc * 10 + digitOf d
+    -- One operation on Doubles is enough when it has exact operands. A Double holds digits up to
+    -- 2^53 and 10^22 exactly. For a Float the result is rounded a second time, which changes
+    -- nothing when the operands are exact in 24 bits, since 53 >= 2 * 24 + 2: digits up to 2^24,
+    -- and 10^10. The result is then no subnormal number.
+    value !k
+      | n <= 18 && m <= (if p == 53 then 9007199254740992 else 16777216) && k <= most && k >= negate most =
+          if k >= 0 then prim'intToDouble m * prim'tenTo k 1.0
+          else prim'intToDouble m / prim'tenTo (negate k) 1.0
+      | n <= 18 =
+          if m == 0 || k < -420 then 0.0
+          else if k > 400 then prim'infinity
+          else prim'nearestDecimal p minE (prim'intToInteger m) k
+      | otherwise =
+          prim'decimalValue p minE (filter isDecDigit (take (if e < 0 then n + 1 else n) s)) k
+    most = if p == 53 then 22 else 10
 
 -- The number nearest to the digits ds times 10^e, rounded once. A number halfway between two of
 -- the format has at most 767 digits, so of more than 800 digits only whether the rest is 0
@@ -1027,10 +1051,17 @@ prim'decimalValue p minE ds !e
   where
     digits = dropWhile (== '0') ds
     !n = listLength digits
-    value written !k =
-      let !m = digitsToInteger 10 written
-      in if k >= 0 then prim'nearestScaled p minE (m * 10 ^ k) 0
-         else prim'nearestRatio p minE m (10 ^ negate k)
+    value written = prim'nearestDecimal p minE (digitsToInteger 10 written)
+
+-- The number nearest to m * 10^k, for a positive m.
+prim'nearestDecimal :: Int -> Int -> Integer -> Int -> Double
+prim'nearestDecimal p minE !m !k
+  | k >= 0 = prim'nearestScaled p minE (m * 10 ^ k) 0
+  | otherwise = prim'nearestRatio p minE m (10 ^ negate k)
+
+-- 10^k * x for 0 <= k.
+prim'tenTo :: Int -> Double -> Double
+prim'tenTo !k !x = if k == 0 then x else prim'tenTo (k - 1) (x * 10.0)
 
 instance Enum Double where
   succ x = x + 1.0
@@ -2177,7 +2208,7 @@ prim'pairSqrt !xh !xl
 --   the value of p, with 4 roundings               4 u p   = 6.6e-21
 --   p of rh alone instead of rh + rl               u r^2   = 3.3e-21
 --   tl * p, which is left out                      u p     = 1.6e-21
---   p + rl, its product with th, and three sums    5 u p   = 8.2e-21 
+--   p + rl, its product with th, and three sums    5 u p   = 8.2e-21
 --   the first term left out, r^8 / 8!, and the constants     < 1.0e-22
 -- The sum is 1.98e-20.
 prim'expPart :: Double -> Double -> (# Double, Double, Int #)

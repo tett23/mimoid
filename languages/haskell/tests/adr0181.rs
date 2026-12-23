@@ -92,6 +92,16 @@ fn adr0181_i6_read_rounds_once() {
     );
 }
 
+/// The digits, the powers of ten, and the numbers near the middle of two `Float`s, where one
+/// operation on `Double`s gives the result. The table has the bits of the nearest numbers.
+#[test]
+fn adr0181_i6_read_with_one_operation() {
+    check(
+        include_str!("fixtures/adr0181/ReadFast.hs"),
+        include_str!("fixtures/adr0181/ReadFast.out"),
+    );
+}
+
 #[test]
 fn adr0181_i6_read_inverts_show() {
     check(
