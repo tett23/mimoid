@@ -129,7 +129,7 @@ pub(crate) fn parse_preprocessed(text: &str) -> Result<CstNode, String> {
 }
 
 /// The tree as the grammar gives it.
-fn parse_tree(text: &str) -> Result<CstNode, String> {
+pub(crate) fn parse_tree(text: &str) -> Result<CstNode, String> {
     #[cfg(feature = "peghs")]
     {
         Ok(grammar()?.parse_cst(text, HASKELL_TRIVIA)?.cst)
