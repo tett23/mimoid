@@ -1186,6 +1186,8 @@ instance Enum Bool where
   pred False = error "Prelude.Enum.Bool.pred: bad argument"
   fromEnum False = 0
   fromEnum True = 1
+  enumFrom x = enumFromTo x True
+  enumFromThen x y = enumFromThenTo x y (fromEnum y >= fromEnum x)
 
 instance Bounded Bool where
   minBound = False
@@ -1219,6 +1221,8 @@ instance Enum Ordering where
   pred EQ = LT
   pred LT = error "Prelude.Enum.Ordering.pred: bad argument"
   fromEnum = orderingIndex
+  enumFrom x = enumFromTo x GT
+  enumFromThen x y = enumFromThenTo x y (if fromEnum y >= fromEnum x then GT else LT)
 
 instance Bounded Ordering where
   minBound = LT
@@ -1249,6 +1253,8 @@ instance Enum () where
   succ _ = error "Prelude.Enum.().succ: bad argument"
   pred _ = error "Prelude.Enum.().pred: bad argument"
   fromEnum () = 0
+  enumFrom x = enumFromTo x ()
+  enumFromThen x y = enumFromThenTo x y ()
 
 instance Bounded () where
   minBound = ()

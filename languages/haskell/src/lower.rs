@@ -202,15 +202,10 @@ fn is_state_token_ty(ty: &Ty) -> bool {
     )
 }
 
+/// Whether the values of `ty` are never thunks. The name of such a type ends with `#`.
 pub(crate) fn is_unlifted_ty(ty: &Ty) -> bool {
     match ty.spine().0 {
-        Ty::Con(c) => {
-            matches!(
-                c.as_str(),
-                "GHC.Exts.State#" | "GHC.Prim.State#" | "GHC.Exts.Int#" | "GHC.Exts.Word#"
-            ) || c.starts_with("_UTuple")
-                || c.starts_with("_USum")
-        }
+        Ty::Con(c) => c.ends_with('#') || c.starts_with("_UTuple") || c.starts_with("_USum"),
         _ => false,
     }
 }
@@ -1721,6 +1716,14 @@ enum Pat {
     View(CstNode, Box<Pat>),
     /// Pattern synonym match `P p1 ... pk` lowered via matcher symbol (ADR 0136).
     Syn(String, usize, Vec<Pat>),
+}
+
+/// The pattern without the names in front of it.
+fn under_as(p: &Pat) -> &Pat {
+    match p {
+        Pat::As(_, inner) => under_as(inner),
+        _ => p,
+    }
 }
 
 fn collect_pat_vars(p: &Pat, out: &mut Vec<String>) {
@@ -3504,11 +3507,16 @@ impl Lw<'_> {
     }
 
     fn is_text_isstring_dict(&self, d: &Dict) -> bool {
+        self.is_isstring_dict_of(d, "Data.Text")
+    }
+
+    /// Whether `d` is the instance of `IsString` that `module` declares.
+    fn is_isstring_dict_of(&self, d: &Dict, module: &str) -> bool {
         if let Dict::Inst { inst, args } = d
             && args.is_empty()
         {
             let ii = self.instance(*inst);
-            return ii.class == "Data.String.IsString" && ii.module == "Data.Text";
+            return ii.class == "Data.String.IsString" && ii.module == module;
         }
         false
     }
@@ -3810,8 +3818,8 @@ impl Lw<'_> {
         }
         if let Some(blk) = l.child_rule("Block") {
             let x = self.fresh("_lc");
-            let alts = blk.child_rules("CaseAlt");
-            let body = self.case_alts(&x, &alts)?;
+            let clauses = self.alt_clauses(&blk.child_rules("CaseAlt"))?;
+            let body = self.match_alts(&x, &clauses)?;
             return Ok(self.make_lambda(vec![x], body));
         }
         let pats = l
@@ -3831,27 +3839,54 @@ impl Lw<'_> {
         let se = self.expr(scrut)?;
         let blk = c.child_rule("Block").ok_or("bad case")?;
         let alts = blk.child_rules("CaseAlt");
+        let mut clauses = self.alt_clauses(&alts)?;
         if let E::Var(v) = &se {
-            return self.case_alts(v, &alts);
+            return self.match_alts(v, &clauses);
         }
-        if alts.first().is_some_and(|a| is_lazy_alt(a)) {
+        let ty = self.info.types.get(&key(scrut));
+        let lifted = !ty.is_some_and(is_unlifted_ty);
+        if lifted && clauses.first().is_some_and(|c| !self.forces(&c.pats[0])) {
+            // These constructors have no cell, so their match does not evaluate the value.
+            for p in clauses[1..].iter_mut().map(|c| &mut c.pats[0]) {
+                if matches!(under_as(p), Pat::Con(Ctor::Unit | Ctor::Identity, _)) {
+                    *p = Pat::Bang(Box::new(p.clone()));
+                }
+            }
             let mut binds = Vec::new();
             let v = self.delay_var(se, &mut binds);
-            let body = self.case_alts(&v, &alts)?;
+            let body = self.match_alts(&v, &clauses)?;
             return Ok(wrap(binds, body));
         }
         let s = self.fresh("_sc");
         let inserted = self.whnf_vars.insert(s.clone());
-        let body = self.case_alts(&s, &alts);
+        let body = self.match_alts(&s, &clauses);
         if inserted {
             self.whnf_vars.remove(&s);
         }
         Ok(let_strict(s, force(se), body?))
     }
 
-    fn case_alts(&mut self, s: &str, alts: &[&CstNode]) -> R<E> {
-        let clauses = alts
-            .iter()
+    /// Whether matching `p` always evaluates the value (ADR 0262).
+    fn forces(&self, p: &Pat) -> bool {
+        match under_as(p) {
+            Pat::Wild | Pat::Var(_) | Pat::Lazy(_) | Pat::View(..) | Pat::Syn(..) => false,
+            Pat::Num(_, k) => !matches!(self.info.lit_pats.get(k), Some((LitTy::Dict(_), _))),
+            Pat::Str(_, k) => self
+                .info
+                .str_lit_pats
+                .get(k)
+                .is_some_and(|(d, _)| self.is_isstring_dict_of(d, "Data.String")),
+            Pat::As(..)
+            | Pat::Bang(_)
+            | Pat::Con(..)
+            | Pat::Char(_)
+            | Pat::UnboxedInt(_)
+            | Pat::ErasedStateVars(..) => true,
+        }
+    }
+
+    fn alt_clauses<'c>(&mut self, alts: &[&'c CstNode]) -> R<Vec<Clause<'c>>> {
+        alts.iter()
             .map(|a| {
                 let at = a.child_rule("CaseAltAt").ok_or("bad alternative")?;
                 let pat = at.child_rule("OpExpr").ok_or("bad alternative")?;
@@ -3861,10 +3896,13 @@ impl Lw<'_> {
                     wc: at.child_rule("WhereClause"),
                 })
             })
-            .collect::<R<Vec<_>>>()?;
+            .collect()
+    }
+
+    fn match_alts(&mut self, s: &str, clauses: &[Clause]) -> R<E> {
         self.match_clauses(
             &[s.to_owned()],
-            &clauses,
+            clauses,
             &hs_error("Non-exhaustive patterns in case"),
         )
     }
@@ -5059,35 +5097,6 @@ fn let_strict(name: String, value: E, body: E) -> E {
         body: Box::new(body),
         purity: Some(Purity::PartialPure),
     }
-}
-
-/// The alternative `~p` or `v@(~p)`, which does not evaluate the scrutinee.
-fn is_lazy_alt(alt: &CstNode) -> bool {
-    fn lazy_simple(se: &CstNode) -> bool {
-        se.child_rule("LazyPat").is_some()
-            || se
-                .child_rule("AsPat")
-                .and_then(|ap| ap.child_rule("SimpleExpr"))
-                .is_some_and(lazy_simple)
-            || se
-                .child_rule("BracketedExpr")
-                .filter(|be| be.child_rules("Expr").len() == 1 && op_nodes(be).is_empty())
-                .and_then(|be| be.child_rule("Expr")?.child_rule("OpExpr"))
-                .is_some_and(lazy_op)
-    }
-    fn lazy_op(oe: &CstNode) -> bool {
-        let [nt] = oe.child_rules("NegTerm")[..] else {
-            return false;
-        };
-        let ses = nt
-            .child_rule("AppExpr")
-            .map(|ae| ae.child_rules("SimpleExpr"))
-            .unwrap_or_default();
-        matches!(ses[..], [se] if lazy_simple(se))
-    }
-    alt.child_rule("CaseAltAt")
-        .and_then(|at| at.child_rule("OpExpr"))
-        .is_some_and(lazy_op)
 }
 
 impl Lw<'_> {
