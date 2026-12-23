@@ -693,6 +693,80 @@ pub(crate) fn build_rt_reset_heap(
     b
 }
 
+/// Globals the wrapper of an exported library function uses (ADR 0193).
+pub(crate) struct LibExitGlobals {
+    pub depth: u32,
+    pub exc_active: u32,
+    pub exc_val: u32,
+    pub error: u32,
+}
+
+/// Wrapper of an exported library function (ADR 0193): counts `$lib_call_depth` around the
+/// call to `body_fn` and, when the outermost call leaves with `$exc_active` set, drops
+/// `$exc_val`, clears both, writes `9` to `$error` when it is `0`, and returns `0`.
+pub(crate) fn build_lib_exit_wrapper(
+    nparams: u32,
+    body_fn: u32,
+    drop_fn: u32,
+    g: &LibExitGlobals,
+) -> Vec<u8> {
+    let mut b = Vec::new();
+    let res = nparams;
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    push_global_get(&mut b, g.depth);
+    push_i32_const(&mut b, 1);
+    b.push(0x6A); // i32.add
+    push_global_set(&mut b, g.depth);
+    for i in 0..nparams {
+        push_local_get(&mut b, i);
+    }
+    push_call(&mut b, body_fn);
+    push_local_set(&mut b, res);
+    push_global_get(&mut b, g.depth);
+    push_i32_const(&mut b, 1);
+    b.push(0x6B); // i32.sub
+    push_global_set(&mut b, g.depth);
+    push_global_get(&mut b, g.depth);
+    b.push(0x45); // i32.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_global_get(&mut b, g.exc_active);
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_global_get(&mut b, g.exc_val);
+    push_call(&mut b, drop_fn);
+    push_i64_const(&mut b, 0);
+    push_global_set(&mut b, g.exc_val);
+    push_i32_const(&mut b, 0);
+    push_global_set(&mut b, g.exc_active);
+    push_global_get(&mut b, g.error);
+    b.push(0x45); // i32.eqz
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    push_i32_const(&mut b, ERR_UNCAUGHT_EXCEPTION);
+    push_global_set(&mut b, g.error);
+    b.push(0x0B);
+    push_i64_const(&mut b, 0);
+    push_local_set(&mut b, res);
+    b.push(0x0B);
+    b.push(0x0B);
+    push_local_get(&mut b, res);
+    b.push(0x0B);
+    b
+}
+
+/// Instructions `__mimoid_reset_heap` appends to clear the exception globals (ADR 0193).
+pub(crate) fn exc_reset_instrs(gl_exc_active: u32, gl_exc_val: u32) -> Vec<u8> {
+    let mut b = Vec::new();
+    push_i32_const(&mut b, 0);
+    push_global_set(&mut b, gl_exc_active);
+    push_i64_const(&mut b, 0);
+    push_global_set(&mut b, gl_exc_val);
+    b
+}
+
 pub(crate) fn build_rt_heap_in_use(gl_heap_in_use: u32) -> Vec<u8> {
     let mut b = Vec::new();
     write_u32_leb(&mut b, 0);

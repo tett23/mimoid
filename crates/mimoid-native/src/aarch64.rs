@@ -15,11 +15,11 @@ use super::{
     program_has_exact_ops, program_has_exceptions, program_has_mut_ops, program_has_str_ext_prims,
     small_int_imm_native,
 };
+use super::{DATA_OFF_LIB_CALL_DEPTH, NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
 use super::{
     DATA_OFF_RUN_STACK_BASE, DATA_OFF_RUN_STACK_KEY, DATA_OFF_RUN_STACK_KEY_STATE,
     RUN_STACK_BODY_SUFFIX, RUN_STACK_ENTRY_SYM, RUN_STACK_MT_IMPORTS, RunStackPlan,
 };
-use super::{NATIVE_ERR_UNCAUGHT_EXCEPTION, UNCAUGHT_EXCEPTION_MESSAGE};
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{LowerError, PrimOp};
@@ -163,6 +163,14 @@ impl ArmAsm {
 
     fn stlxrw(&mut self, rs: u8, rt: u8, rn: u8) {
         self.emit(0x8800_FC00 | (u32::from(rs) << 16) | (u32::from(rn) << 5) | u32::from(rt));
+    }
+
+    fn ldaxr(&mut self, rt: u8, rn: u8) {
+        self.emit(0xC85F_FC00 | (u32::from(rn) << 5) | u32::from(rt));
+    }
+
+    fn stlxr(&mut self, rs: u8, rt: u8, rn: u8) {
+        self.emit(0xC800_FC00 | (u32::from(rs) << 16) | (u32::from(rn) << 5) | u32::from(rt));
     }
 
     fn ldarw(&mut self, rt: u8, rn: u8) {
@@ -814,6 +822,14 @@ pub fn emit_aarch64_program_with_options(
     if run_stack.bytes != 0 || run_stack.lib {
         emit_run_stack_runtime(&mut asm, &mut symbols, os, &run_stack);
     }
+    if run_stack.exc_exit {
+        symbols.push(NativeSymbol {
+            name: LIB_EXC_EXIT_SYM.to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        emit_lib_exc_exit(&mut asm);
+    }
 
     // Emit user SSA functions.
     let emit_env = ArmEmitEnv {
@@ -841,7 +857,12 @@ pub fn emit_aarch64_program_with_options(
                 offset: asm.pos(),
                 is_global: true,
             });
-            emit_run_stack_switch(&mut asm, func.params.len(), &sname)?;
+            let exit = run_stack.exc_exit.then_some(run_stack.atomic_depth);
+            if run_stack.switches() {
+                emit_run_stack_switch(&mut asm, func.params.len(), &sname, exit)?;
+            } else {
+                emit_lib_exit_wrapper(&mut asm, func.params.len(), &sname, run_stack.atomic_depth)?;
+            }
         }
     }
 
@@ -924,7 +945,7 @@ pub fn emit_aarch64_program_with_options(
                     offset: asm.pos(),
                     is_global: false,
                 });
-                emit_run_stack_switch(&mut asm, 0, body)?;
+                emit_run_stack_switch(&mut asm, 0, body, None)?;
                 Some(RUN_STACK_ENTRY_SYM.to_owned())
             }
             _ => entry_sym,
@@ -2972,6 +2993,11 @@ where
             asm.str_base(T1, T0, DATA_OFF_ARENA_HEAD);
             asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
             asm.str_base(T1, T0, DATA_OFF_ERR);
+            if has_exceptions {
+                // The last guard against an exception flag left behind (ADR 0193).
+                asm.str_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+                asm.str_base(T1, T0, DATA_OFF_EXC_VAL);
+            }
             if is_freelist_lib {
                 for i in 0..NATIVE_FREELIST_BIN_SIZES.len() {
                     asm.str_base(T1, T0, DATA_OFF_FREELIST_BINS + i * 8);
@@ -3013,6 +3039,11 @@ where
             asm.mov_imm64(T1, 0);
             asm.str_base(T1, T0, DATA_OFF_HEAP_USED);
             asm.str_base(T1, T0, DATA_OFF_ERR);
+            if has_exceptions {
+                // The last guard against an exception flag left behind (ADR 0193).
+                asm.str_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+                asm.str_base(T1, T0, DATA_OFF_EXC_VAL);
+            }
             emit_reset_cyclic_state_arm(asm, &rodata.cyclic);
             asm.ret();
         }
@@ -8530,7 +8561,14 @@ fn emit_run_stack_runtime(
 
 /// Emits a switching function that runs `body` on the reserved stack (ADR 0182). It keeps
 /// `x0`..`x7`, copies the arguments past the eighth to the new stack, and returns `x0`.
-fn emit_run_stack_switch(asm: &mut ArmAsm, nparams: usize, body: &str) -> Result<(), LowerError> {
+/// With `exit` (`Some(atomic)`), it also counts the library call depth and, back on the
+/// original stack, reports an exception that leaves the outermost call (ADR 0193).
+fn emit_run_stack_switch(
+    asm: &mut ArmAsm,
+    nparams: usize,
+    body: &str,
+    exit: Option<bool>,
+) -> Result<(), LowerError> {
     let stack_args = nparams.saturating_sub(8);
     let stack_arg_bytes = (stack_args * 8 + 15) & !15;
     if stack_arg_bytes > 0xFFF {
@@ -8543,6 +8581,9 @@ fn emit_run_stack_switch(asm: &mut ArmAsm, nparams: usize, body: &str) -> Result
     asm.sub_sp_imm(80);
     for i in 0..8u8 {
         asm.str_sp_off(i, usize::from(i) * 8);
+    }
+    if let Some(atomic) = exit {
+        emit_lib_depth_add(asm, atomic, true);
     }
     asm.bl_sym("__mimoid_rs_enter");
     asm.str_sp_off(1, 64);
@@ -8564,6 +8605,105 @@ fn emit_run_stack_switch(asm: &mut ArmAsm, nparams: usize, body: &str) -> Result
     asm.ldr_sp_off(0, 64);
     asm.bl_sym("__mimoid_rs_leave");
     asm.ldr_sp_off(0, 72);
+    if let Some(atomic) = exit {
+        emit_lib_exit_check(asm, atomic);
+    }
+    asm.ldp_fp_lr_post();
+    asm.ret();
+    Ok(())
+}
+
+/// Local helper that clears an exception left by the outermost library call and records
+/// `9 = UncaughtException` unless an earlier error is kept (ADR 0193).
+const LIB_EXC_EXIT_SYM: &str = "__mimoid_lib_exc_exit";
+
+/// Adds one to (`inc`) or subtracts one from the library call depth; the new depth is left
+/// in `T1`. Touches only `T0`..`T2` (ADR 0193).
+fn emit_lib_depth_add(asm: &mut ArmAsm, atomic: bool, inc: bool) {
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.add_imm12(T0, T0, DATA_OFF_LIB_CALL_DEPTH as u32);
+    let retry = asm.new_label();
+    asm.bind(retry);
+    if atomic {
+        asm.ldaxr(T1, T0);
+    } else {
+        asm.ldr_base(T1, T0, 0);
+    }
+    if inc {
+        asm.add_imm12(T1, T1, 1);
+    } else {
+        asm.sub_imm12(T1, T1, 1);
+    }
+    if atomic {
+        asm.stlxr(T2, T1, T0);
+        asm.cbnz_label(T2, retry);
+    } else {
+        asm.str_base(T1, T0, 0);
+    }
+}
+
+/// Leaves the library call: subtracts one from the depth and, at the outermost call with the
+/// exception flag set, clears it and returns `0` in `x0`. Otherwise `x0` is kept (ADR 0193).
+/// Needs a frame that saved `lr`.
+fn emit_lib_exit_check(asm: &mut ArmAsm, atomic: bool) {
+    let done = asm.new_label();
+    emit_lib_depth_add(asm, atomic, false);
+    asm.cbnz_label(T1, done);
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.ldr_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+    asm.cbz_label(T1, done);
+    asm.bl_sym(LIB_EXC_EXIT_SYM);
+    asm.mov_imm64(0, 0);
+    asm.bind(done);
+}
+
+/// Emits [`LIB_EXC_EXIT_SYM`]: drops the exception value, clears the flag, and writes
+/// `9` to the error word when it is `0` (ADR 0193).
+fn emit_lib_exc_exit(asm: &mut ArmAsm) {
+    let keep = asm.new_label();
+    asm.stp_fp_lr_pre();
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.ldr_base(0, T0, DATA_OFF_EXC_VAL);
+    asm.mov_imm64(T1, 0);
+    asm.str_base(T1, T0, DATA_OFF_EXC_VAL);
+    asm.bl_sym("__mimoid_drop");
+    asm.adrp_add(T0, RelocTarget::Data(0));
+    asm.mov_imm64(T1, 0);
+    asm.str_base(T1, T0, DATA_OFF_EXC_ACTIVE);
+    asm.ldr_base(T1, T0, DATA_OFF_ERR);
+    asm.cbnz_label(T1, keep);
+    asm.mov_imm64(T1, NATIVE_ERR_UNCAUGHT_EXCEPTION);
+    asm.str_base(T1, T0, DATA_OFF_ERR);
+    asm.bind(keep);
+    asm.ldp_fp_lr_post();
+    asm.ret();
+}
+
+/// Emits the wrapper of an exported function that does not switch stacks: it counts the
+/// library call depth around `body` and reports an exception that leaves the outermost call
+/// (ADR 0193). It keeps `x0`..`x7` and copies the arguments past the eighth.
+fn emit_lib_exit_wrapper(
+    asm: &mut ArmAsm,
+    nparams: usize,
+    body: &str,
+    atomic: bool,
+) -> Result<(), LowerError> {
+    let stack_args = nparams.saturating_sub(8);
+    let stack_arg_bytes = (stack_args * 8 + 15) & !15;
+    if stack_arg_bytes > 0xFFF {
+        return Err(LowerError::new(format!(
+            "exported function `{body}` has too many parameters to wrap ({nparams})"
+        )));
+    }
+    asm.stp_fp_lr_pre();
+    emit_lib_depth_add(asm, atomic, true);
+    asm.sub_sp_imm(stack_arg_bytes as u32);
+    for i in 0..stack_args {
+        asm.ldr_base(17, REG_FRAME, 16 + i * 8);
+        asm.str_sp_off(17, i * 8);
+    }
+    asm.bl_sym(body);
+    emit_lib_exit_check(asm, atomic);
     asm.ldp_fp_lr_post();
     asm.ret();
     Ok(())
