@@ -16,6 +16,7 @@ module Data.ByteString.Builder
   ) where
 
 import Data.Bits (shiftR)
+import qualified Data.ByteString as B
 import qualified Data.ByteString.Internal as S
 import qualified Data.ByteString.Lazy as L
 import Data.Word (Word8, Word16, Word32, Word64)
@@ -55,7 +56,7 @@ bufferFull :: Int -> Ptr Word8 -> (BufferRange -> IO BuildSignal) -> BuildSignal
 bufferFull = BufferFull
 
 hPutBuilder :: Handle -> Builder -> IO ()
-hPutBuilder _ _ = return ()
+hPutBuilder h b = B.hPut h (L.toStrict (toLazyByteString b))
 
 instance Semigroup Builder where
   BEmpty <> b = b

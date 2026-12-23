@@ -355,6 +355,24 @@ pub fn lower_program_with_ffi(
                 vec![force(var("fd")), force(var("buf")), force(var("n"))],
             ),
         ));
+        out.funcs.push(simple_fn(
+            "_hs_io_hput_str",
+            false,
+            p("fd,s,w"),
+            let_in(
+                "_str",
+                app("_hs_list_to_str", vec![str_lit(""), var("s")]),
+                app(
+                    "_hs_io_hput_bytes",
+                    vec![
+                        var("fd"),
+                        var("_str"),
+                        prim(PrimOp::StrLen, vec![var("_str")]),
+                        var("w"),
+                    ],
+                ),
+            ),
+        ));
     }
     let ctors = std::mem::take(&mut out.ctors);
     let mut core = make_module("haskell", ctors, std::mem::take(&mut out.funcs));
@@ -1788,9 +1806,10 @@ fn prim_arity(name: &str) -> Option<usize> {
         | "geInt" | "addDouble" | "subDouble" | "mulDouble" | "divDouble" | "eqDouble"
         | "neDouble" | "ltDouble" | "leDouble" | "gtDouble" | "geDouble" | "eqChar" | "neChar"
         | "ltChar" | "leChar" | "gtChar" | "geChar" | "ioBind" | "ioThen" | "seq"
-        | "writeIORef" | "catch" | "andInt" | "orInt" | "xorInt" | "shiftLInt" | "shiftRInt"
-        | "lshrWord" | "ultWord" | "addInteger" | "subInteger" | "mulInteger" | "eqInteger"
-        | "ltInteger" | "leInteger" | "bytesGet" | "bytesGetU32" | "arrayGet" | "arrayNew" => 2,
+        | "writeIORef" | "catch" | "hPutStr" | "andInt" | "orInt" | "xorInt" | "shiftLInt"
+        | "shiftRInt" | "lshrWord" | "ultWord" | "addInteger" | "subInteger" | "mulInteger"
+        | "eqInteger" | "ltInteger" | "leInteger" | "bytesGet" | "bytesGetU32" | "arrayGet"
+        | "arrayNew" => 2,
         "bytesSet" | "bytesSetU32" | "arraySet" | "readFileInto" | "hGetSomeInto" | "hPutBytes" => {
             3
         }
@@ -1918,6 +1937,7 @@ fn io_helper(name: &str) -> Option<&'static str> {
         "readFileInto" => "_hs_io_read_file_into",
         "hGetSomeInto" => "_hs_io_hget_some_into",
         "hPutBytes" => "_hs_io_hput_bytes",
+        "hPutStr" => "_hs_io_hput_str",
         _ => return None,
     })
 }
@@ -2782,7 +2802,7 @@ impl Lw<'_> {
                 "_hs_io_file_size" => self.out.uses_file_size = true,
                 "_hs_io_read_file_into" => self.out.uses_read_file_into = true,
                 "_hs_io_hget_some_into" => self.out.uses_hget_some_into = true,
-                "_hs_io_hput_bytes" => self.out.uses_hput_bytes = true,
+                "_hs_io_hput_bytes" | "_hs_io_hput_str" => self.out.uses_hput_bytes = true,
                 _ => {}
             }
             let ar = prim_arity(name).unwrap_or(0);

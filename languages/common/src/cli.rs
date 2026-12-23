@@ -4,7 +4,7 @@ use crate::names::{ModuleInterface, NameEnv};
 use crate::peghs::CstNode;
 use mimoid::frontend_ir::FrontendCoreModule;
 use mimoid::{
-    CompileOptions, EmitKind, HostDispatchMode, TargetTriple, compile_frontend_core,
+    CompileOptions, EmitKind, HostDispatchMode, RtHostEffects, TargetTriple, compile_frontend_core,
     link_frontend_modules,
 };
 use std::fs;
@@ -323,7 +323,22 @@ fn link_with_c(
                 dispatch_arms.push_str(&format!(
                     r#"    if (op_id == {idx}) {{
 #ifdef _WIN32
-        return -3;
+        if (argc < 3 || argv[1] == 0) return -1;
+        int64_t fd = argv[0];
+        if (fd >= 3) return -3;
+        if (fd != 1 && fd != 2) return -1;
+        const uint8_t *src = (const uint8_t *)(uintptr_t)argv[1];
+        int64_t len = argv[2];
+        int64_t buf_len = (int64_t)*(const uint32_t *)(src + 8);
+        if (len > buf_len) len = buf_len;
+        fflush(fd == 1 ? stdout : stderr);
+        for (int64_t written = 0; written < len;) {{
+            int64_t rest = len - written;
+            int n = _write((int)fd, src + 16 + written, (unsigned)(rest < 0x40000000 ? rest : 0x40000000));
+            if (n <= 0) return n < 0 && errno == EBADF ? -1 : -3;
+            written += n;
+        }}
+        return 0;
 #else
         if (argc < 3 || argv[1] == 0) return -1;
         int64_t fd = argv[0];
@@ -363,7 +378,7 @@ fn link_with_c(
         }
     }
     let extra_headers = if needs_fs {
-        "#include <errno.h>\n#include <fcntl.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n#ifndef _WIN32\n#include <unistd.h>\n#endif\n"
+        "#include <errno.h>\n#include <fcntl.h>\n#include <stdlib.h>\n#include <string.h>\n#include <sys/stat.h>\n#ifdef _WIN32\n#include <io.h>\n#else\n#include <unistd.h>\n#endif\n"
     } else {
         ""
     };
@@ -1100,6 +1115,14 @@ where
             target,
             emit: mim_emit,
             emit_ir_dumps: dump_mcore || dump_mssa,
+            rt_host_effects: if lang == "haskell"
+                && target == TargetTriple::Wasm32Wasip1
+                && emit == OutputEmit::Exe
+            {
+                RtHostEffects::Wasi
+            } else {
+                RtHostEffects::Import
+            },
             ..CompileOptions::default()
         },
     )

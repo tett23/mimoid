@@ -1,7 +1,7 @@
--- System.IO (ADR 0069, ADR 0135, ADR 0140).
+-- System.IO (ADR 0069, ADR 0135, ADR 0140, ADR 0196).
 module System.IO
   ( IO
-  , Handle (..)
+  , Handle
   , stdin
   , stdout
   , stderr
@@ -12,21 +12,19 @@ module System.IO
   , print
   ) where
 
-import Prelude (Eq, IO, Show, String, print, putStr, putStrLn)
+import Control.Exception (throwIO)
+import GHC.Internal.Handle (Handle, handleNumber, stderr, stdin, stdout)
+import GHC.Internal.IOError (ioErrFromCode)
 
-data Handle = Stdin | Stdout | Stderr deriving (Eq, Show)
-
-stdin :: Handle
-stdin = Stdin
-
-stdout :: Handle
-stdout = Stdout
-
-stderr :: Handle
-stderr = Stderr
+prim'hPutStr :: Int -> String -> IO Int
 
 hPutStr :: Handle -> String -> IO ()
-hPutStr _ s = putStr s
+hPutStr h s = do
+  rc <- prim'hPutStr (handleNumber h) s
+  if rc < 0
+    then throwIO (ioErrFromCode "hPutStr" Nothing rc)
+    else return ()
 
+-- One write: nothing of the line is written if the string fails.
 hPutStrLn :: Handle -> String -> IO ()
-hPutStrLn _ s = putStrLn s
+hPutStrLn h s = hPutStr h (s ++ "\n")
