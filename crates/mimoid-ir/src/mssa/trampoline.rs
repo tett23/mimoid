@@ -72,16 +72,7 @@ pub fn lower_trampolines(
 
     let mut needed_apply_arities: BTreeSet<usize> = BTreeSet::new();
     let mut step_funcs: Vec<SsaFunc> = Vec::new();
-    let has_exc = program.funcs.iter().any(|pf| {
-        pf.blocks.iter().any(|b| {
-            b.insts.iter().any(|i| {
-                matches!(
-                    i,
-                    SsaInst::ExcThrow { .. } | SsaInst::ExcCheck { .. } | SsaInst::ExcTake { .. }
-                )
-            })
-        })
-    });
+    let has_exc = program_has_exceptions(program);
 
     let all_borrowed: Vec<BTreeSet<usize>> = program
         .funcs
@@ -384,6 +375,8 @@ pub fn lower_trampolines(
             } else {
                 bb3_insts.push(SsaInst::UnboxInt { dst: u, src: res_v });
             }
+            // The box was moved out of the finished cell and is not returned (ADR 0238).
+            bb3_insts.push(SsaInst::Drop { src: res_v });
             u
         } else {
             res_v
@@ -420,7 +413,20 @@ pub fn lower_trampolines(
                 )
             };
             un_zero_opt = Some((un_zero, zero_ty));
-            let mut bb5_insts = vec![zero_inst];
+            // The step that threw returned a finished cell with a placeholder. Dropping the cell
+            // does not drop its field, which moves out on the normal path (ADR 0238).
+            let placeholder = next_vreg;
+            next_vreg += 1;
+            let mut bb5_insts = vec![
+                SsaInst::LoadField {
+                    dst: placeholder,
+                    src: loop_b,
+                    index: 0,
+                },
+                SsaInst::Drop { src: loop_b },
+                SsaInst::Drop { src: placeholder },
+                zero_inst,
+            ];
             let bb5_ret = if is_raw_val_type(f.ret_type) {
                 un_zero
             } else {
@@ -489,7 +495,12 @@ pub fn lower_trampolines(
         if let Some((uz, zty)) = un_zero_opt {
             f.vreg_types[uz] = zty;
         }
-        stats.rc_drops_emitted += 2;
+        stats.rc_drops_emitted += f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| matches!(i, SsaInst::Drop { .. }))
+            .count();
         stats.trampolines_lowered += 1;
     }
 

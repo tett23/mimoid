@@ -212,6 +212,7 @@ pub(super) struct FuncBuilder<'a> {
     host_effects: &'a [CoreHostEffect],
     fn_env: &'a SsaFuncEnv,
     exc_analysis: &'a ExceptionAnalysis,
+    returns_float: bool,
     is_reachable_func: bool,
     in_checked_context: bool,
     catch_stack: Vec<BlockId>,
@@ -369,6 +370,7 @@ pub(super) fn lower_func(
         host_effects,
         fn_env,
         exc_analysis,
+        returns_float: func.ret_type == ValType::Float64,
         is_reachable_func,
         in_checked_context,
         catch_stack: Vec::new(),
@@ -2507,9 +2509,7 @@ pub(super) fn lower_tail_expr(
             if let Some(def) = default {
                 lower_tail_expr(b, def, env, reuse_token)?;
             } else {
-                let zero = b.fresh_vreg();
-                b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
-                b.set_term(SsaTerm::Return { val: zero });
+                return_placeholder(b);
             }
             Ok(())
         }
@@ -3950,9 +3950,7 @@ pub(super) fn lower_val_expr(
                         args: Vec::new(),
                     });
                 } else {
-                    let z = b.fresh_vreg();
-                    b.emit(SsaInst::ConstInt { dst: z, val: 0 });
-                    b.set_term(SsaTerm::Return { val: z });
+                    return_placeholder(b);
                 }
             }
             let dead_bb = b.new_block(Vec::new());
@@ -4002,6 +4000,18 @@ pub(super) fn lower_val_expr(
     }
 }
 
+/// Returns zero where the function has no result: while an exception is active, or when no case
+/// alternative matches. Its type must match the declared result (ADR 0238).
+fn return_placeholder(b: &mut FuncBuilder<'_>) {
+    let zero = b.fresh_vreg();
+    b.emit(if b.returns_float {
+        SsaInst::ConstFloat { dst: zero, bits: 0 }
+    } else {
+        SsaInst::ConstInt { dst: zero, val: 0 }
+    });
+    b.set_term(SsaTerm::Return { val: zero });
+}
+
 pub(super) fn emit_exc_unwind_check(b: &mut FuncBuilder<'_>) {
     let flag = b.fresh_vreg();
     b.set_seed_type(flag, ValType::Scalar);
@@ -4022,9 +4032,7 @@ pub(super) fn emit_exc_unwind_check(b: &mut FuncBuilder<'_>) {
             args: Vec::new(),
         });
     } else {
-        let zero = b.fresh_vreg();
-        b.emit(SsaInst::ConstInt { dst: zero, val: 0 });
-        b.set_term(SsaTerm::Return { val: zero });
+        return_placeholder(b);
     }
     b.cur_bb = ok_bb;
 }
