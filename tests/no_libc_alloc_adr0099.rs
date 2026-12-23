@@ -601,10 +601,10 @@ int main(void) {
     __mimoid_drop(p256b);
     if (__mimoid_heap_in_use() != 0) return 7;
 
-    // 3. 264B and 1 MiB dedicated mmap/munmap
+    // 3. 264B in its 320B size class (ADR 0222) and 1 MiB dedicated mmap/munmap
     uint8_t* p264 = __mimoid_alloc(264);
     if (!p264 || ((uintptr_t)p264 & 7) != 0) return 8;
-    if (__mimoid_heap_in_use() < 4096) return 9;
+    if (__mimoid_heap_in_use() != 320) return 9;
     write_rc1(p264);
     __mimoid_drop(p264);
     if (__mimoid_heap_in_use() != 0) return 10;

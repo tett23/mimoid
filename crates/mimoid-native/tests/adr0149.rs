@@ -5,7 +5,8 @@ use mimoid_ir::builtins::ValType;
 use mimoid_ir::mcore::{PrimOp, Purity};
 use mimoid_ir::mssa::{ConcurrencyMode, SsaBlock, SsaFunc, SsaInst, SsaProgram, SsaTerm};
 use mimoid_ir::{AbiManifest, CompileOptions, EmitKind, TargetTriple, TrapMode};
-use mimoid_native::{emit_native_with_options, profile_native_object};
+use mimoid_native::aarch64::emit_aarch64_program_with_options;
+use mimoid_native::{NativeOsKind, emit_native_with_options, profile_native_object};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
@@ -293,27 +294,35 @@ fn adr0149_i5_aarch64_inline_rc_fastpath_matches_runtime_semantics() {
             concurrency: ConcurrencyMode::SingleThread,
             ..CompileOptions::default()
         };
-        let (_bytes, prof_st) = mimoid_native::emit_native_with_options_profiled(
-            &prog,
-            &opts_st,
-            &AbiManifest::default(),
-            true,
-        )
-        .expect("emit staticlib ST");
-        let prof_st = prof_st.expect("profile ST");
         let mut opts_mt = opts_st.clone();
         opts_mt.concurrency = ConcurrencyMode::MultiThread;
-        let (_bytes_mt, prof_mt) = mimoid_native::emit_native_with_options_profiled(
-            &prog,
-            &opts_mt,
-            &AbiManifest::default(),
-            true,
-        )
-        .expect("emit staticlib MT");
-        let prof_mt = prof_mt.expect("profile MT");
-        let _ = profile_native_object;
-        let st_branches = prof_st.aarch64_metrics.expect("ST metrics").branch_insns;
-        let mt_branches = prof_mt.aarch64_metrics.expect("MT metrics").branch_insns;
+        // The allocator and the release of blocks have more branches with a lock (ADR 0222).
+        let branches = |opts: &CompileOptions| {
+            let os = if target == TargetTriple::Aarch64AppleDarwin {
+                NativeOsKind::Darwin
+            } else {
+                NativeOsKind::LinuxGnu
+            };
+            let mut obj = emit_aarch64_program_with_options(&prog, os, opts, false).expect("emit");
+            let mut starts: Vec<usize> = obj.symbols.iter().map(|s| s.offset).collect();
+            starts.sort_unstable();
+            for sym in &obj.symbols {
+                // Mach-O names have one more underscore.
+                if ["mimoid_alloc", "mimoid_drop", "mimoid_free_cell"]
+                    .contains(&sym.name.trim_start_matches('_'))
+                {
+                    let end = starts.iter().copied().find(|&at| at > sym.offset);
+                    let end = end.unwrap_or(obj.text.len());
+                    obj.text[sym.offset..end].fill(0);
+                }
+            }
+            profile_native_object(&obj, target)
+                .aarch64_metrics
+                .expect("metrics")
+                .branch_insns
+        };
+        let st_branches = branches(&opts_st);
+        let mt_branches = branches(&opts_mt);
         assert!(
             st_branches >= mt_branches,
             "ST inline RC fast-path should emit >= conditional branches than MT (st={st_branches}, mt={mt_branches})"

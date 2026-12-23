@@ -1,0 +1,24 @@
+#!/bin/sh
+# Print the instructions of one `__mimoid_alloc` and `__mimoid_drop` of the given size, the median
+# of five runs (ADR 0222 A3). Sizes: 264, 528, 4000, 16000, 64000. Runs on Apple Silicon only.
+# Fails on a machine that does not count instructions, such as a virtual machine.
+set -eu
+
+size=${1:?usage: alloc-insns SIZE}
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_root"
+
+out=$(cargo test --locked -p mimoid-native --test adr0222 adr0222_a3_prints_instructions_of_a_pair -- --nocapture 2>&1) || {
+  printf '%s\n' "$out" >&2
+  exit 1
+}
+if printf '%s\n' "$out" | grep -q 'alloc-insns not measured'; then
+  printf 'alloc-insns: not measured: this machine does not count instructions\n' >&2
+  exit 1
+fi
+val=$(printf '%s\n' "$out" | sed -n "s/.*alloc-insns $size \([0-9][0-9]*\)\$/\1/p" | tail -n 1)
+if [ -z "$val" ]; then
+  printf 'alloc-insns: no value for %s bytes in the test output\n' "$size" >&2
+  exit 1
+fi
+printf '%s\n' "$val"

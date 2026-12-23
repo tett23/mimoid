@@ -1,0 +1,4 @@
+const fs=require('fs');const A={run_sum_loop:5000000n,run_licm_loop:5000000n,run_tree_fbip:50n,run_non_tail:50000n,run_lazy_unused:100000n,run_list_fbip:200n,run_cyclic_ones:10000n};
+(async()=>{const I=[];for(const w of ['b','p'])for(const j of ['workloads','cyclic_ones']){const {instance}=await WebAssembly.instantiate(fs.readFileSync(`${w}.${j}.wasm`));I.push([w,instance.exports])}
+const d={};for(const f in A)for(let k=0;k<41;k++)for(const [w,e] of k%2?I:[...I].reverse())if(e[f]){const n=f=='run_lazy_unused'?2000:f=='run_cyclic_ones'?20:3;const c=process.cpuUsage();for(let i=0;i<n;i++)e[f](A[f]);const u=process.cpuUsage(c);if(k>5)(d[f+' '+w]??=[]).push((u.user+u.system)/1000/n)}
+for(const f in A){const m=w=>d[f+' '+w].sort((x,y)=>x-y)[17];console.log(f,m('b').toFixed(5),m('p').toFixed(5),(m('p')/m('b')).toFixed(3))}})();

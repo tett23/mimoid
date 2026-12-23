@@ -1445,13 +1445,9 @@ fn build_rt_force_iter_cont(
             b.push(0x20);
             write_u32_leb(b, 12);
             b.push(0x6B);
-            b.push(0x40);
-            b.push(0x00); // memory.grow
-            b.push(0x41);
-            write_i32_leb(b, -1);
-            b.push(0x46);
-            b.push(0x04);
-            b.push(BLOCKTYPE_EMPTY);
+            b.push(0x21);
+            write_u32_leb(b, 12);
+            crate::wasm_embed::push_grow_memory(b, 12);
             b.push(0x00); // unreachable (OOM)
             b.push(0x0B);
             b.push(0x0B);

@@ -1122,7 +1122,38 @@ pub(crate) const DATA_OFF_LIB_CALL_DEPTH: usize = 272;
 /// Thread that is inside the library; `0` when no thread is (single-threaded libraries only,
 /// ADR 0194).
 pub(crate) const DATA_OFF_CALL_OWNER: usize = 280;
-pub(crate) const NATIVE_DATA_SIZE: usize = 288;
+/// `u64` x 32: the spans of each size class that have a free block (ADR 0222).
+pub(crate) const DATA_OFF_SPAN_HEADS: usize = 288;
+/// `u64` x 2: empty spans that any class of the same span size may take, small and large.
+pub(crate) const DATA_OFF_SPAN_CACHE: usize = 544;
+/// `u64` x 2: how many spans each cache holds.
+pub(crate) const DATA_OFF_SPAN_COUNT: usize = 560;
+/// Every span, for `__mimoid_reset_heap`.
+pub(crate) const DATA_OFF_SPAN_ALL: usize = 576;
+/// Blocks above `SPAN_MAX_BLOCK`, for `__mimoid_reset_heap`.
+pub(crate) const DATA_OFF_BIG_HEAD: usize = 584;
+/// One empty continuation chunk kept for the next push, or 0.
+pub(crate) const DATA_OFF_FORCE_CONT_SPARE: usize = 592;
+pub(crate) const NATIVE_DATA_SIZE: usize = 600;
+pub(crate) const NATIVE_ALLOC_COOKIE_SPAN: u64 = 0x4D49_4D4F_5350_414E; // "MIMOSPAN"
+/// Largest block of a span. A larger one gets a mapping of its own.
+pub(crate) const SPAN_MAX_BLOCK: u64 = 65536;
+pub(crate) const SPAN_SMALL_BYTES: u64 = 64 * 1024; // classes up to 4096 bytes
+pub(crate) const SPAN_LARGE_BYTES: u64 = 1024 * 1024;
+pub(crate) const SPAN_CACHE_MAX: [u64; 2] = [64, 16]; // small and large spans
+pub(crate) const SPAN_HDR: u32 = 96;
+// Offsets in the header of a span.
+pub(crate) const SP_NEXT: usize = 0;
+pub(crate) const SP_PREV: usize = 8;
+pub(crate) const SP_ALL_NEXT: usize = 16;
+pub(crate) const SP_ALL_PREV: usize = 24;
+pub(crate) const SP_FREE: usize = 32; // a free block holds the next one at payload + 8
+pub(crate) const SP_LIVE: usize = 40;
+pub(crate) const SP_BUMP: usize = 48;
+pub(crate) const SP_END: usize = 56;
+pub(crate) const SP_CLASS: usize = 64; // address of the list head of the class
+pub(crate) const SP_BYTES: usize = 72;
+pub(crate) const SP_DIRTY: usize = 80; // end of the part that has been handed out once
 // The switching code reads `nest` at `base + 8`, as in the per-thread state.
 const _: () = assert!(DATA_OFF_RUN_STACK_NEST == DATA_OFF_RUN_STACK_BASE + 8);
 pub(crate) const NATIVE_ALLOC_COOKIE: u64 = 0x4D49_4D4F_4259_5445; // "MIMOBYTE"
@@ -1234,6 +1265,42 @@ pub(crate) fn program_has_str_ext_prims(program: &SsaProgram) -> bool {
             })
         })
     })
+}
+
+/// The list functions of the runtime that a program calls. The others are left out, because
+/// nothing else refers to them.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ListHelpers {
+    pub append: bool,
+    pub length: bool,
+    pub reverse: bool,
+    pub range: bool,
+}
+
+impl ListHelpers {
+    pub(crate) fn of(program: &SsaProgram) -> Self {
+        let mut used = Self::default();
+        for inst in program
+            .funcs
+            .iter()
+            .flat_map(|f| &f.blocks)
+            .flat_map(|b| &b.insts)
+        {
+            match inst {
+                SsaInst::BinOp {
+                    op: PrimOp::Append, ..
+                } => used.append = true,
+                SsaInst::Builtin { name, .. } => match name.as_str() {
+                    "List.length" | "List.isEmpty" => used.length = true,
+                    "List.reverse" => used.reverse = true,
+                    "List.range" => used.range = true,
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+        used
+    }
 }
 
 pub(crate) fn small_int_imm_native(neg: bool, trimmed_words: &[u64]) -> Option<i64> {
