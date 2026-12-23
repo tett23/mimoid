@@ -1,6 +1,6 @@
 # ADR 0100: Haskell リテラルで Unicode 10 進エスケープを復号する
 
-Status: accepted
+Status: superseded [{"part":"実装すること 1 とアルゴリズムの、サロゲートを除く部分と、結果の型を `String` とする部分","by":["docs/adr/0213-keep-surrogates-in-haskell-literals.md"],"kind":"replace"},{"part":"実装すること 2 の、サロゲートをビルドの誤りにする部分と、`str_lit_text` の結果の型","by":["docs/adr/0213-keep-surrogates-in-haskell-literals.md"],"kind":"replace"},{"part":"不変条件の I1 と I2 の、サロゲートの部分と、表の `\"\\55296\"` の行","by":["docs/adr/0213-keep-surrogates-in-haskell-literals.md"],"kind":"replace"}]
 
 ## 文脈
 

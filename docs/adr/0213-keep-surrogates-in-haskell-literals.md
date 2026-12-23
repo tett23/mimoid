@@ -1,6 +1,6 @@
 # ADR 0213: Haskell の文字と文字列のリテラルに、サロゲートを書けるようにする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

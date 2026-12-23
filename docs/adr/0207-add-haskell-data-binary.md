@@ -1,6 +1,6 @@
 # ADR 0207: Haskell の `Data.Binary` を、binary 0.8.9.3 のソースから作る
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"3 節の、空のインスタンスをいつも誤りにする決定、`binary.patch` の変更のうち、既定の方法を除く項と `MIMOID_REQUIRED` を付ける項","by":["docs/adr/0210-add-functional-dependencies-and-default-signatures.md"],"kind":"replace"},{"part":"「ほかの ADR との関係」の、`Generic` で作った形の条件、「実装しないこと」の `DefaultSignatures`、I6 と、`deriving Generic` と `instance Binary T` を誤りとする境界の入力","by":["docs/adr/0210-add-functional-dependencies-and-default-signatures.md"],"kind":"replace"}]
 
 ## 文脈
 

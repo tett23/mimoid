@@ -1,6 +1,6 @@
 # ADR 0221: GHC2021 の残りの拡張に対応し、クラスの制約の解決を GHC に合わせる
 
-Status: accepted-pending {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0186-erase-haskell-newtype-constructors.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
+Status: superseded-pending {"changes":[{"part":"「多引数のクラスと、引数の無いクラス」の、関数従属を足さないとする文、「実装しないこと」の `FunctionalDependencies` と `DefaultSignatures`、`UndecidableInstances` の分類、受けいれ条件 A1 の例外の `MultiParamTypeClasses fundep` と `generic default`","by":["docs/adr/0210-add-functional-dependencies-and-default-signatures.md"],"kind":"replace"}],"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0186-erase-haskell-newtype-constructors.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
 
 ## 文脈
 

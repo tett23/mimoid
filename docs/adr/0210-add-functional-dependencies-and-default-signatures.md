@@ -1,6 +1,6 @@
 # ADR 0210: Haskell の `FunctionalDependencies` と `DefaultSignatures` を足す
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0207-add-haskell-data-binary.md","docs/adr/0221-support-the-rest-of-ghc2021.md"]}
 
 ## 文脈
 

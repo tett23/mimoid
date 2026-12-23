@@ -1,6 +1,6 @@
 # ADR 0212: Haskell の `System.FilePath` に本物のソースを取り込み、`System.Directory` の残りを足す
 
-Status: proposed {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md"]}
+Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md","docs/adr/0197-complete-the-general-haskell-modules.md"]}
 
 ## 文脈
 
