@@ -34,6 +34,8 @@ memory = exports.memory;
 exports.mimoid_entry();
 ";
 
+/// Needs Node.js 26 or later. The optimizing compiler of Node.js 24 takes more than 1500 MiB
+/// for the same module, and that of Node.js 22 nearly 500 MiB.
 #[test]
 fn adr0228_a3_float_show_uses_little_memory() {
     let src = "import std/num/float64\n\nfun main()\n  println(0.1 + 0.2)\n";
