@@ -10,6 +10,82 @@ esac
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/mimoid-test-release.XXXXXX")
 trap 'rm -rf "$work"' EXIT
+
+# Package stand-in compilers from a copy of the scripts, so that the test needs no build.
+repo="$work/repo"
+mkdir -p "$repo/scripts" "$work/emet-bin" "$work/lang-bin" "$work/peghs/licenses" "$work/packages"
+cp "$script_dir/package-compilers.sh" "$script_dir/fetch-lang-libs.sh" "$repo/scripts/"
+printf 'license\n' | tee "$repo/LICENSE" "$work/peghs/LICENSE" "$work/peghs/licenses/base.LICENSE" \
+  "$work/peg-runtime.LICENSE" > /dev/null
+for file in emetc emet-parse mimoid mimoid.wasm; do echo stub > "$work/emet-bin/$file"; done
+for lang in hs scala3 ocaml fsharp koka idris2; do echo stub > "$work/lang-bin/mimoid-$lang"; done
+for lang in ocaml koka fsharp scala3 haskell; do
+  mkdir -p "$repo/languages/$lang/lib"
+  printf '%s\n' "$lang license" > "$repo/languages/$lang/lib/LICENSE"
+  printf '%s\n' "$lang notice" > "$repo/languages/$lang/lib/NOTICE"
+done
+rm "$repo/languages/haskell/lib/LICENSE"
+for pin in OCAML_REV:ocaml KOKA_REV:koka; do
+  sed -n "s/^${pin%%:*}=\"\(.*\)\"$/\1/p" "$script_dir/fetch-lang-libs.sh" \
+    > "$repo/languages/${pin#*:}/lib/.fetched-rev"
+done
+case "$(uname -s)" in
+  Darwin) package_host=aarch64-apple-darwin ;;
+  *) package_host=x86_64-unknown-linux-gnu ;;
+esac
+package() {
+  PEG_RUNTIME_LICENSE="$work/peg-runtime.LICENSE" sh "$repo/scripts/package-compilers.sh" \
+    v0.0.0-test "$package_host" 0123456789012345678901234567890123456789 "$work/packages" \
+    "$work/emet-bin" "$work/lang-bin" "$work/peghs"
+}
+package_name="mimoid-v0.0.0-test-$package_host"
+
+printf '%s\n' 'ADR 0036: archives contain the licenses of the embedded standard libraries'
+package
+tar -xzf "$work/packages/$package_name.tar.gz" -C "$work"
+for lang in ocaml koka fsharp scala3; do
+  [ "$(cat "$work/$package_name/licenses/$lang.LICENSE")" = "$lang license" ]
+  [ "$(cat "$work/$package_name/licenses/$lang.NOTICE")" = "$lang notice" ]
+done
+[ "$(cat "$work/$package_name/licenses/mimoid-hs-base.NOTICE")" = 'haskell notice' ]
+
+for file in ocaml/lib/LICENSE ocaml/lib/NOTICE ocaml/lib/.fetched-rev koka/lib/LICENSE \
+  koka/lib/NOTICE koka/lib/.fetched-rev fsharp/lib/LICENSE fsharp/lib/NOTICE \
+  scala3/lib/LICENSE scala3/lib/NOTICE haskell/lib/NOTICE; do
+  mv "$repo/languages/$file" "$work/held"
+  if package 2> "$work/package-error"; then
+    echo "packaged the compilers without languages/$file" >&2
+    exit 1
+  fi
+  grep -q 'fetch-lang-libs.sh' "$work/package-error"
+  mv "$work/held" "$repo/languages/$file"
+done
+cp "$repo/languages/ocaml/lib/.fetched-rev" "$work/held"
+echo 0000000000000000000000000000000000000000 > "$repo/languages/ocaml/lib/.fetched-rev"
+if package 2> /dev/null; then
+  echo "packaged an OCaml library of another commit" >&2
+  exit 1
+fi
+mv "$work/held" "$repo/languages/ocaml/lib/.fetched-rev"
+
+case "$(uname -s)/$(uname -m)" in
+  Darwin/arm64|Linux/x86_64)
+    for file in ocaml.LICENSE ocaml.NOTICE koka.LICENSE koka.NOTICE fsharp.LICENSE fsharp.NOTICE \
+      scala3.LICENSE scala3.NOTICE mimoid-hs-base.NOTICE; do
+      mv "$work/$package_name/licenses/$file" "$work/held"
+      tar -C "$work" -czf "$work/packages/$package_name.tar.gz" "$package_name"
+      if sh "$script_dir/check-compiler-archive.sh" "$work/packages/$package_name.tar.gz" \
+        "$package_host" 2> "$work/check-error"; then
+        echo "accepted an archive without licenses/$file" >&2
+        exit 1
+      fi
+      grep -qx "missing or empty in the archive: licenses/$file" "$work/check-error"
+      mv "$work/held" "$work/$package_name/licenses/$file"
+    done
+    ;;
+esac
+rm -rf "$work/$package_name"
+
 release_dir="$work/releases"
 mkdir "$release_dir"
 commit=0123456789012345678901234567890123456789
