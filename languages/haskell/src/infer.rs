@@ -9,9 +9,10 @@ mod exports;
 
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
+use crate::normalize::INFIX_CON;
 use crate::types::*;
 use mimoid_lang_common::peghs::CstNode;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 pub(crate) enum UnboxedKind<'a> {
     Tuple(Vec<&'a CstNode>),
@@ -108,6 +109,8 @@ pub struct CtorInfo {
     pub strict_fields: Vec<bool>,
     pub is_newtype: bool,
     pub arity: usize,
+    /// The declaration is infix, as in `Int :+ Int` (ADR 0223).
+    pub is_infix: bool,
     /// All constructors of the type, in declaration order.
     pub siblings: Vec<String>,
 }
@@ -220,6 +223,9 @@ pub struct TypeInfo {
     pub lit_pats: HashMap<Key, (LitTy, Dict)>,
     /// OverloadedStrings literal patterns: `(IsString dict, Eq dict)`.
     pub str_lit_pats: HashMap<Key, (Dict, Dict)>,
+    /// The pattern bindings (`FunBind`) of a variable with an unlifted type, which are
+    /// matched when they are bound (ADR 0223).
+    pub unlifted_binds: HashSet<Key>,
     /// The `Enum` dictionary of each arithmetic sequence (`ListExpr` with `..`).
     pub enums: HashMap<Key, Dict>,
     /// The type of every expression node (`Expr`, `SimpleExpr`, ...) that was inferred.
@@ -577,6 +583,10 @@ pub struct Infer<'p> {
     lit_raw: Vec<(Key, usize, bool)>,
     litpat_raw: Vec<(Key, usize, usize)>,
     strlitpat_raw: Vec<(Key, usize, usize)>,
+    /// The types of the lazy patterns and of their variables.
+    lazy_raw: Vec<Ty>,
+    /// The types of the variables of each pattern binding.
+    pat_bind_raw: Vec<(Key, Vec<Ty>)>,
     enum_raw: Vec<(Key, usize)>,
     cases_lambdas: BTreeSet<Key>,
     synonym_updates: HashMap<Key, PatSynInfo>,
@@ -1695,6 +1705,12 @@ impl Infer<'_> {
     }
 
     fn simple_atom(&mut self, se: &CstNode) -> R<Ty> {
+        if se.child_rule("LazyPat").is_some() {
+            return Err(format!(
+                "unexpected lazy pattern in expression: '{}'",
+                text(se)
+            ));
+        }
         if se.child_rule("BangPat").is_some() {
             return Err(format!(
                 "unexpected bang pattern in expression: '{}'",
@@ -2373,6 +2389,37 @@ fn mono_binds(binds: Vec<(String, Ty)>) -> BTreeMap<String, LocalVar> {
 // Patterns
 // ---------------------------------------------------------------------------
 
+/// `(,)` and `(,,)` as the head of a pattern: how many components the tuple has.
+pub(crate) fn tuple_con(se: &CstNode) -> Option<usize> {
+    let ts = se.child_rule("BracketedExpr")?.child_rule("TupleSection")?;
+    ts.find_first("Expr")
+        .is_none()
+        .then(|| ts.child_rules("Comma").len() + 1)
+}
+
+pub(crate) fn check_tuple_args(n: usize, given: usize) -> R<()> {
+    if n == given {
+        return Ok(());
+    }
+    Err(format!(
+        "constructor '({})' takes {n} arguments, but the pattern gives {given}",
+        ",".repeat(n - 1)
+    ))
+}
+
+/// The name of an unlifted type.
+fn unlifted_name(t: &Ty) -> Option<String> {
+    if !crate::lower::is_unlifted_ty(t) {
+        return None;
+    }
+    let Ty::Con(c) = t.spine().0 else { return None };
+    Some(if c.starts_with("_U") {
+        "(# #)".to_owned()
+    } else {
+        base_of(c).to_owned()
+    })
+}
+
 type PatRes = (Ty, Vec<(String, Ty)>);
 
 impl Infer<'_> {
@@ -2387,40 +2434,93 @@ impl Infer<'_> {
     }
 
     fn pat_op(&mut self, oe: &CstNode) -> R<PatRes> {
-        let nts = oe.child_rules("NegTerm");
-        let ops: Vec<String> = op_nodes(oe).into_iter().map(op_text).collect();
+        let terms = oe
+            .child_rules("NegTerm")
+            .into_iter()
+            .map(|nt| self.pat_term(nt))
+            .collect::<R<Vec<_>>>()?;
+        self.pat_ops(terms, &op_nodes(oe), oe)
+    }
+
+    fn pat_term(&mut self, nt: &CstNode) -> R<PatRes> {
+        let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
+        let neg = nt
+            .children
+            .iter()
+            .any(|c| c.is_token && c.text.trim() == "-");
+        let r = self.pat_app(ae)?;
+        if neg {
+            self.want(Pred {
+                class: "Prelude.Num".to_owned(),
+                ty: r.0.clone(),
+            });
+        }
+        Ok(r)
+    }
+
+    /// Patterns joined by constructor operators, grouped by their fixities (ADR 0223).
+    fn pat_ops(&mut self, terms: Vec<PatRes>, ops: &[&CstNode], whole: &CstNode) -> R<PatRes> {
+        let mut terms = terms.into_iter();
+        let first = terms.next().ok_or("bad pattern")?;
         if ops.is_empty() {
-            let nt = nts.first().ok_or("bad pattern")?;
-            let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-            let neg = nt
-                .children
-                .iter()
-                .any(|c| c.is_token && c.text.trim() == "-");
-            let r = self.pat_app(ae)?;
-            if neg {
-                self.want(Pred {
-                    class: "Prelude.Num".to_owned(),
-                    ty: r.0.clone(),
-                });
+            return Ok(first);
+        }
+        if ops.iter().any(|o| !is_conname(&op_text(o))) {
+            return Err(format!("unsupported operator pattern '{}'", text(whole)));
+        }
+        let fixities = ops
+            .iter()
+            .map(|o| self.pat_op_fixity(o))
+            .collect::<R<Vec<_>>>()?;
+        let pairs: Vec<(Fixity, PatRes)> = fixities.into_iter().zip(terms).collect();
+        let mut err: Option<String> = None;
+        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
+            let op = op_text(ops[i]);
+            let joined = if op == ":" {
+                self.cons_pat(l, r)
+            } else {
+                self.ctor_pat(ops[i], &op, vec![l, r])
+            };
+            joined.unwrap_or_else(|e| {
+                err.get_or_insert(e);
+                (tcon("()"), Vec::new())
+            })
+        });
+        err.map_or(Ok(res), Err)
+    }
+
+    /// The fixity of the constructor or the pattern synonym that `op` resolves to.
+    fn pat_op_fixity(&mut self, op: &CstNode) -> R<Fixity> {
+        let raw = op_text(op);
+        let (module, name) = if raw == ":" {
+            ("Prelude".to_owned(), raw)
+        } else {
+            match self.lookup_ctor(&raw) {
+                Ok(c) => (c.module, c.name),
+                Err(e) => {
+                    let ps = self.lookup_pat_syn(&raw).ok_or(e)?;
+                    (ps.module, ps.name)
+                }
             }
-            return Ok(r);
-        }
-        if ops.iter().any(|o| o != ":") {
-            return Err(format!("unsupported operator pattern '{}'", text(oe)));
-        }
-        let mut parts = Vec::new();
-        for nt in &nts {
-            let ae = nt.child_rule("AppExpr").ok_or("bad pattern")?;
-            parts.push(self.pat_app(ae)?);
-        }
-        let (last_t, mut binds) = parts.pop().unwrap();
-        let elem = self.fresh();
-        self.unify_at(&list(elem.clone()), &last_t, "a cons pattern")?;
-        for (t, b) in parts {
-            self.unify_at(&elem, &t, "a cons pattern")?;
-            binds.extend(b);
-        }
-        Ok((last_t, binds))
+        };
+        let fixity = fixity_of(&self.prog.fixities, &FixityKey::Global(module, name));
+        self.op_fixities.insert(key(op), fixity);
+        Ok(fixity)
+    }
+
+    fn cons_pat(&mut self, head: PatRes, tail: PatRes) -> R<PatRes> {
+        self.unify_at(&list(head.0), &tail.0, "a cons pattern")?;
+        let mut binds = tail.1;
+        binds.extend(head.1);
+        Ok((tail.0, binds))
+    }
+
+    fn lazy_pat(&mut self, lp: &CstNode) -> R<PatRes> {
+        let inner = lp.child_rule("SimpleExpr").ok_or("bad lazy pattern")?;
+        let (t, binds) = self.pat_simple(inner)?;
+        self.lazy_raw.push(t.clone());
+        self.lazy_raw.extend(binds.iter().map(|(_, t)| t.clone()));
+        Ok((t, binds))
     }
 
     fn pat_app(&mut self, ae: &CstNode) -> R<PatRes> {
@@ -2429,6 +2529,17 @@ impl Infer<'_> {
             return self.pat_simple(ses[0]);
         }
         let head = ses.first().ok_or("bad pattern")?;
+        if let Some(n) = tuple_con(head) {
+            check_tuple_args(n, ses.len() - 1)?;
+            let mut ts = Vec::new();
+            let mut binds = Vec::new();
+            for se in &ses[1..] {
+                let (t, b) = self.pat_simple(se)?;
+                ts.push(t);
+                binds.extend(b);
+            }
+            return Ok((tuple(ts), binds));
+        }
         let c = head
             .child_rule("QName")
             .map(name_of)
@@ -2540,6 +2651,9 @@ impl Infer<'_> {
     }
 
     fn pat_simple(&mut self, se: &CstNode) -> R<PatRes> {
+        if let Some(p) = se.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = se.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return self.pat_simple(inner);
@@ -2710,6 +2824,9 @@ impl Infer<'_> {
     }
 
     fn lam_pat(&mut self, lp: &CstNode) -> R<PatRes> {
+        if let Some(p) = lp.child_rule("LazyPat") {
+            return self.lazy_pat(p);
+        }
         if let Some(bp) = lp.child_rule("BangPat") {
             let inner = bp.child_rule("SimpleExpr").ok_or("bad bang pattern")?;
             return self.pat_simple(inner);
@@ -2767,26 +2884,12 @@ impl Infer<'_> {
 
     /// The pattern of a pattern binding's left-hand side.
     fn lhs_pattern(&mut self, lhs: &CstNode) -> R<PatRes> {
-        let aes = lhs.child_rules("AppExpr");
-        let ops = lhs.child_rules("InfixOp");
-        if !ops.is_empty() {
-            if ops.iter().any(|o| op_text(o) != ":") {
-                return Err(format!("unsupported pattern binding '{}'", text(lhs)));
-            }
-            let mut parts = Vec::new();
-            for ae in &aes {
-                parts.push(self.pat_app(ae)?);
-            }
-            let (last_t, mut binds) = parts.pop().unwrap();
-            let elem = self.fresh();
-            self.unify_at(&list(elem.clone()), &last_t, "a cons pattern")?;
-            for (t, b) in parts {
-                self.unify_at(&elem, &t, "a cons pattern")?;
-                binds.extend(b);
-            }
-            return Ok((last_t, binds));
-        }
-        self.pat_app(aes[0])
+        let terms = lhs
+            .child_rules("AppExpr")
+            .into_iter()
+            .map(|ae| self.pat_app(ae))
+            .collect::<R<Vec<_>>>()?;
+        self.pat_ops(terms, &lhs.child_rules("InfixOp"), lhs)
     }
 }
 
@@ -3014,6 +3117,8 @@ impl Infer<'_> {
         let rhs = fba.child_rule("FunRhs").ok_or("bad binding")?;
         let wc = fba.child_rule("WhereClause");
         let (pt, binds) = self.lhs_pattern(lhs)?;
+        self.pat_bind_raw
+            .push((key(fb), binds.iter().map(|(_, t)| t.clone()).collect()));
         self.with_where(wc, |s| s.fun_rhs(rhs, &pt, "a pattern binding"))?;
         Ok(binds)
     }
@@ -3428,7 +3533,7 @@ pub fn top_decls(root: &CstNode) -> Vec<&CstNode> {
 }
 
 /// The fixity declarations among `decls`: each operator with its fixity.
-fn declared_fixities(decls: &[&CstNode]) -> Vec<(String, Fixity)> {
+pub(crate) fn declared_fixities(decls: &[&CstNode]) -> Vec<(String, Fixity)> {
     let mut out = Vec::new();
     for fd in decls.iter().filter_map(|d| d.child_rule("FixDecl")) {
         let assoc = if fd.has_token("infixl") {
@@ -3558,6 +3663,8 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         lit_raw: Vec::new(),
         litpat_raw: Vec::new(),
         strlitpat_raw: Vec::new(),
+        lazy_raw: Vec::new(),
+        pat_bind_raw: Vec::new(),
         enum_raw: Vec::new(),
         do_raw: Vec::new(),
         types_raw: Vec::new(),
@@ -3590,6 +3697,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
                 strict_fields: vec![true],
                 is_newtype: false,
                 arity: 1,
+                is_infix: false,
                 siblings: vec![cname.to_owned()],
             };
             inf.scope
@@ -3637,6 +3745,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
             strict_fields: vec![true, true],
             is_newtype: false,
             arity: 2,
+            is_infix: false,
             siblings: vec!["BS".to_owned()],
         };
         inf.scope
@@ -3745,6 +3854,7 @@ impl<'p> Infer<'p> {
                 strict_fields: vec![false, false],
                 is_newtype: false,
                 arity: 2,
+                is_infix: true,
                 siblings: vec!["[]".to_owned(), ":".to_owned()],
             },
         );
@@ -4167,6 +4277,7 @@ impl<'p> Infer<'p> {
                 strict_fields,
                 is_newtype: dd.kind == "NewtypeDecl",
                 arity,
+                is_infix: cd.child_rule(INFIX_CON).is_some(),
                 siblings: siblings.clone(),
             };
             self.scope
@@ -4936,6 +5047,18 @@ impl<'p> Infer<'p> {
             info.str_lit_pats
                 .insert(k, (self.finalize(is_string)?, self.finalize(eq)?));
         }
+        for t in std::mem::take(&mut self.lazy_raw) {
+            if let Some(name) = unlifted_name(&self.zonk(&t)) {
+                return Err(format!(
+                    "a lazy pattern cannot bind a variable of the unlifted type {name}"
+                ));
+            }
+        }
+        for (k, ts) in std::mem::take(&mut self.pat_bind_raw) {
+            if ts.iter().any(|t| unlifted_name(&self.zonk(t)).is_some()) {
+                info.unlifted_binds.insert(k);
+            }
+        }
         for (k, id) in std::mem::take(&mut self.enum_raw) {
             info.enums.insert(k, self.finalize(id)?);
         }
@@ -5089,6 +5212,7 @@ pub(crate) fn pattern_binders(fb: &CstNode, out: &mut BTreeSet<String>) {
                     }
                 }
             }
+            "InfixOp" => {}
             _ => {
                 for c in &n.children {
                     go(c, out);

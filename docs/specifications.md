@@ -353,7 +353,7 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 型のエラーがあると、コンパイルはエラーで止まり、出力を書かない。
 入力に無い利用者のモジュールを取り込むと、`unknown module '<名前>'` のエラーになる。
 明示した `import Prelude` や `import qualified Prelude as P` があると、GHC と同じく暗黙の `Prelude` の取り込みは無くなる。
-`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型だけで導出でき、ほかの型ではエラーになる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
+`deriving` の `Eq`、`Ord`、`Show`、`Enum`、`Bounded` は、インスタンスの宣言を生成して検査する。`Enum` と `Bounded` は、構築子が一つ以上あり、どの構築子にも引数が無い型で導出できる。ほかの型ではエラーになる。ほかのクラスの `deriving` はエラーになる。`deriving` に書いた名前もスコープから引き、利用者が宣言した同じ名前のクラスは受けいれない。
 入れ子の `forall` で量化した型変数は、どの型とも一致するものとして扱う。
 
 名前は型の検査で解決し、解決できない名前はコンパイルのエラーにする（[ADR 0049](adr/0049-haskell-base-library-for-peg-runtime.md)）。
@@ -769,10 +769,14 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - 型の位置の `[]` は、リストの型構築子である（`instance Functor []`）。
 - `deriving` のクラス名は、修飾した名前（`P.Eq`）でもよい。
 - 修飾した演算子（`P..`、`P.<*>`、`P.==`）は、中置と区間 `(P.op)` の両方で使える。
-- 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は構築子 IR 名を最後の `.` で分割して `prog.ctors` から `strict_fields` を引き、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
+- 構築子の引数（`ArgType`）とレコードのフィールド（`FieldDecl`）の型は、正格の印 `!` を付けてよい。型推論は子ルール `StrictMark` の有無で `strict_fields` を記録し、下ろし（`build_con`）は、正格フィールドには `delay_strict`（構築時の WHNF 評価、既知 WHNF 変数集合 `whnf_vars` に含まれる変数は冗長な `Force` を省略）、非正格フィールドには `delay`（遅延評価）を適用する。また非空構築子式は `_hcon` の `LetRec` ラッパーを置かずに直接 `MakeCon` として出力し、`let_strict` は `Purity::MutOrHostEffect` ではなく `Purity::PartialPure`（既知の純粋スカラまたは WHNF 変数の正格 `let` は `purity: None`）を付与し、`simplify_core` では `Force` を束縛する明示的 `PartialPure` だけを保護して純粋 DCE と展開を妨げない（[ADR 0143](adr/0143-fix-strict-record-fields-and-dotted-ctor-lookup.md)、[ADR 0146](adr/0146-perceus-ownership-unification-reuse-and-remove-hcon.md)）。
 - 型は `forall s.` で量化してよい。量化は型の検査に使わない。
 - レコードの構築 `C {f = e}`、更新 `e {f = e'}`、パターン `C {f = p}` を読む。
 - as パターン `v@p` を読む。
+- 遅延パターン `~p` と正格のパターン `!p` は、すぐ後が空白でも演算子の文字でもなく、すぐ前が識別子、リテラル、閉じる括弧でないときに読む。`a!i = e` は演算子 `!` の定義になる。すぐ前がそれらの `~` は誤りにし、`~!`、`!~`、`@~` は一つの演算子と読む。重ねるときは `~(!x)`、`p@(~x)` と書く（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。
+- 構築子は、`型 :+ 型`、``型 `C` 型``、`(:+) 型 …`、`(:%) { … }` の形でも宣言できる。両側の型には `!` を付けてよく、`Maybe a :+ [a]` のように型の適用も書ける。フィールドの名前には `(<+>)` のような演算子も書ける。
+- パターンの `a :+ b`、`` a `C` b ``、`x : xs` は、式と同じく、名前を解決した先の構築子の優先順位で組み直す。`(,) a b` は `(a, b)` と同じである。
+- `(x op y) z … = e` は、`op x y z … = e` と同じに、トップレベル、`let`、`where`、クラスの既定のメソッド、インスタンスのメソッドで読む。
 - `case` の選択肢より浅く字下げした `where` は、`case` を含む関数の `where` として読む。
 - 関数の定義と `case` の選択肢の `where` は、その定義か選択肢の行の字下げより深い位置だけで読む。このため、`where` を持つ選択肢の後の、選択肢より浅い `where` は、`case` を含む関数の `where` として読む。
 
@@ -780,6 +784,10 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 
 - 修飾した名前と演算子は、`import` が持ち込んだ修飾（モジュールの名前と `as` の名前）を外した名前に解決する。構築子とレコードのフィールドは、修飾を外した名前で探す。変数と演算子は、修飾が標準のライブラリのモジュールのものなら修飾を外した名前で組み込みの照合を探し、利用者のモジュールのものなら修飾を外した名前の公開の関数を呼ぶ。標準のライブラリの修飾で組み込みの照合に無い名前は、上に書いたとおり `unknown function` のエラーになる。また、下ろしが修飾した名前で照合する `Data.Map`、`Data.Map.Strict`、`Data.Set` の修飾は外さない。
 - レコードの構築は、フィールドを宣言の順に並べた構築子の適用になる。指定しなかったフィールドがあると、構築子の引数は構築の前に評価されるので、構築のときに `ErrorCall` を投げる。更新は、指定したフィールドを全て持つ構築子ごとに値を分解し、そのフィールドだけを差し替えて組み直す。パターンは、指定したフィールドの位置にそのパターンを、他の位置に `_` を置いた構築子のパターンになる。レコードの構文で宣言しなかった構築子には、`C {}` だけを使える。
+- 遅延パターン `~p` の照合は、値を求めずに成功する。`p` の変数は、使ったときに値を `p` と照合して取り出し、元の値は高々一度だけ求める。照合に失敗すると、変数を使った所で、パターンの束縛と同じ例外になる。`p` の変数は一般化しない。`~` の中で `Int#` などの持ち上げられていない型の変数を束縛すると、`a lazy pattern cannot bind a variable of the unlifted type Int#` のエラーになる（[ADR 0223](adr/0223-read-the-rest-of-haskell-2010-patterns.md)）。
+- 先頭の選択肢が遅延パターンの `case` は、調べる値を求めずにその選択肢を選ぶ。
+- `let` と `where` のパターンの束縛が、持ち上げられていない型の変数を束縛するときは、値を先に求める。
+- 記号の構築子の中間表現の名前は、記号を演算子の関数と同じ綴りに置き換えたもの（`M.:+` は `M._cl_pl`）で、綴りの無い文字は `_x<文字コードの 16 進>` にする。`HaskellInterface::data_types` には `:+` のまま書く。`Show` の導出は、中置で宣言した構築子を `1 :+ 2`、前に置いて宣言したものを `(:+) 1 2` の形で示す。
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
 - `Prelude` は 2 要素から 15 要素までのタプルに対する `Eq` と短絡辞書順比較の `Ord` インスタンスを定義し、下ろしの `register_ctors` は `_Tuple2` から `_Tuple15` までを事前登録する（`_Tuple2` から `_Tuple4` の固定タグ `105`、`106`、`107` は不変、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell の文字リテラルと文字列リテラルは、Haskell 2010 第 2.6 節の全 34 種の ASCII 制御名エスケープ（大文字のみ、最長一致）を復号し、未定義または小文字の制御名はエラーとして拒否する（`CharTok` は `( 'DC' [1-4] / [A-Z]+ )` を受理する、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。

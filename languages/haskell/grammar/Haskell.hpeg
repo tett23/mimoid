@@ -137,9 +137,20 @@ NewtypeDecl(i :: Int) :: ()
 NewtypeDecl <- Kw<'newtype'> (Context Sym<'=>'>)? ConId (Cont(i) TyParam)* Sym<'='> ConDef(i) Deriving* AtEnd(i)
 
 ConDef(i :: Int) :: ()
-ConDef <- ConId (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
+ConDef <- InfixConDef(i)
+        / (ConId / LParen ConSym RParen) (LBrace FieldDecl (Comma FieldDecl)* RBrace / (Cont(i) ArgType)*)
 
-FieldDecl <- VarId (Comma VarId)* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0)
+InfixConDef(i :: Int) :: ()
+InfixConDef <- ConArg(i) Cont(i) ConOp Cont(i) ConArg(i)
+
+ConArg(i :: Int) :: ()
+ConArg <- (StrictMark / LazyMark)? TypeApp(i)
+
+ConOp <- ConSym / Backtick ConId Backtick
+
+ConSym <- &':' OperatorTok Sp
+
+FieldDecl <- (VarId / LParen Operator RParen) (Comma (VarId / LParen Operator RParen))* Sym<'::'> (StrictMark / LazyMark)? TypeExpr(0)
 
 TypeDecl(i :: Int) :: ()
 TypeDecl <- Kw<'type'> ConId (Cont(i) TyParam)* Sym<'='> TypeExpr(i) AtEnd(i)
@@ -333,6 +344,7 @@ FirstGuardedRhs(i :: Int) :: ()
 FirstGuardedRhs <- Sym<'|'> GuardList(i) Sym<'->'> Cont(i) Expr(i, 0)
 
 LamPat <- BangPat
+        / LazyPat
         / AsPat(1)
         / Underscore
         / QName
@@ -343,6 +355,7 @@ LamPat <- BangPat
 
 SimpleExpr(p :: Int) :: ()
 SimpleExpr <- ( &{ p == 1 } BangPat
+              / LazyPat
               / AsPat(p)
               / Literal
               / QName
@@ -358,6 +371,8 @@ UnboxedExpr <- LUnboxed ( RUnboxed
 
 BangPat <- '!' !Ws !OpChar Sp SimpleExpr(1)
 
+LazyPat <- '~' !Ws !OpChar Sp SimpleExpr(1)
+
 AsPat(p :: Int) :: ()
 AsPat <- VarId Sym<'@'> SimpleExpr(p)
 
@@ -366,7 +381,7 @@ RecordBraces <- LBrace (FieldBind(p) (Comma FieldBind(p))*)? RBrace
 
 FieldBind(p :: Int) :: ()
 FieldBind <- Sym<'..'>
-           / QVarId (Sym<'='> Expr(0, p))?
+           / (QVarId / LParen Operator RParen) (Sym<'='> Expr(0, p))?
 
 ViewPat <- Expr(0, 0) Sym<'->'> Expr(0, 1)
 

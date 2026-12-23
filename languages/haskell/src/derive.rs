@@ -5,22 +5,40 @@
 //! inference brings into scope in every module, so that it works whatever the module
 //! imports.
 
+use crate::infer::declared_fixities;
 use crate::lower::{CborParserFn, parse_module, parse_module_with_parser};
+use crate::normalize::INFIX_CON;
+use crate::types::Fixity;
 use mimoid_lang_common::peghs::CstNode;
+use std::collections::BTreeMap;
 
 const P: &str = "MimoidDerive.";
 
 struct DataShape {
     name: String,
     params: Vec<String>,
+    /// Each constructor and field as the source writes it before its arguments: an operator
+    /// is in parentheses.
     ctors: Vec<(String, usize, Vec<String>)>,
+    /// The fixity of each constructor that is declared infix.
+    infix: Vec<Option<u8>>,
 }
 
 fn text(n: &CstNode) -> String {
     n.collect_text().trim().to_owned()
 }
 
-fn shape(dd: &CstNode) -> Option<DataShape> {
+/// `:+` as `(:+)`.
+fn prefix_name(n: &CstNode) -> String {
+    let name = text(n);
+    if name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        name
+    } else {
+        format!("({name})")
+    }
+}
+
+fn shape(dd: &CstNode, fixities: &BTreeMap<String, Fixity>) -> Option<DataShape> {
     let name = text(dd.child_rule("ConId")?);
     let params = dd
         .child_rules("TyParam")
@@ -31,7 +49,7 @@ fn shape(dd: &CstNode) -> Option<DataShape> {
         .child_rules("ConDef")
         .iter()
         .filter_map(|cd| {
-            let c = text(cd.child_rule("ConId")?);
+            let c = prefix_name(cd.child_rule("ConId")?);
             let fds = cd.child_rules("FieldDecl");
             if fds.is_empty() {
                 Some((c, cd.child_rules("ArgType").len(), Vec::new()))
@@ -39,16 +57,26 @@ fn shape(dd: &CstNode) -> Option<DataShape> {
                 let fields: Vec<String> = fds
                     .iter()
                     .flat_map(|fd| fd.child_rules("VarId"))
-                    .map(text)
+                    .map(prefix_name)
                     .collect();
                 Some((c, fields.len(), fields))
             }
+        })
+        .collect();
+    let infix = dd
+        .child_rules("ConDef")
+        .iter()
+        .map(|cd| {
+            cd.child_rule(INFIX_CON)?;
+            let fixity = fixities.get(&text(cd.child_rule("ConId")?));
+            Some(fixity.map_or(9, |(prec, _)| *prec))
         })
         .collect();
     Some(DataShape {
         name,
         params,
         ctors,
+        infix,
     })
 }
 
@@ -133,24 +161,39 @@ fn derive_ord(s: &DataShape) -> String {
 
 fn derive_show(s: &DataShape) -> String {
     let mut out = head(s, "Show");
-    for (c, n, fields) in &s.ctors {
+    for ((c, n, fields), infix) in s.ctors.iter().zip(&s.infix) {
+        let shown = c.replace('\\', "\\\\");
         if *n == 0 {
-            out.push_str(&format!("  showsPrec _ {c} = {P}showString \"{c}\"\n"));
+            out.push_str(&format!("  showsPrec _ {c} = {P}showString \"{shown}\"\n"));
+        } else if let Some(prec) = infix {
+            // `(:+)` is written `:+` between its arguments, and `C` in backquotes.
+            let op = shown
+                .strip_prefix('(')
+                .and_then(|o| o.strip_suffix(')'))
+                .map_or_else(|| format!("`{shown}`"), str::to_owned);
+            let inner = prec + 1;
+            out.push_str(&format!(
+                "  showsPrec d {} = {P}showParen (d {P}>= {inner}) ({P}showsPrec {inner} a0 {P}. {P}showString \" {op} \" {P}. {P}showsPrec {inner} a1)\n",
+                pat(c, *n, "a"),
+            ));
         } else if !fields.is_empty() {
             let parts: Vec<String> = fields
                 .iter()
                 .enumerate()
-                .map(|(i, f)| format!("{P}showString \"{f} = \" {P}. {P}showsPrec 0 a{i}"))
+                .map(|(i, f)| {
+                    let f = f.replace('\\', "\\\\");
+                    format!("{P}showString \"{f} = \" {P}. {P}showsPrec 0 a{i}")
+                })
                 .collect();
             out.push_str(&format!(
-                "  showsPrec d {} = {P}showParen (d {P}>= 11) ({P}showString \"{c} {{\" {P}. {} {P}. {P}showChar '}}')\n",
+                "  showsPrec d {} = {P}showParen (d {P}>= 11) ({P}showString \"{shown} {{\" {P}. {} {P}. {P}showChar '}}')\n",
                 pat(c, *n, "a"),
                 parts.join(&format!(" {P}. {P}showString \", \" {P}. "))
             ));
         } else {
             let parts: Vec<String> = (0..*n).map(|i| format!("{P}showsPrec 11 a{i}")).collect();
             out.push_str(&format!(
-                "  showsPrec d {} = {P}showParen (d {P}>= 11) ({P}showString \"{c} \" {P}. {})\n",
+                "  showsPrec d {} = {P}showParen (d {P}>= 11) ({P}showString \"{shown} \" {P}. {})\n",
                 pat(c, *n, "a"),
                 parts.join(&format!(" {P}. {P}showChar ' ' {P}. "))
             ));
@@ -233,6 +276,7 @@ pub fn derived_instances_with(
     parse_fn: &mut dyn FnMut(&str) -> Result<CstNode, String>,
 ) -> Result<CstNode, String> {
     let decls = crate::infer::top_decls(root);
+    let fixities = declared_fixities(&decls).into_iter().collect();
     let mut src = String::new();
     for td in decls {
         let Some(dd) = td
@@ -246,7 +290,7 @@ pub fn derived_instances_with(
         if dvs.is_empty() {
             continue;
         }
-        let s = shape(dd).ok_or("bad data declaration")?;
+        let s = shape(dd, &fixities).ok_or("bad data declaration")?;
         for dv in dvs {
             let strat = dv.child_rule("DerivingStrategy").map(text);
             if strat.as_deref() == Some("anyclass") {

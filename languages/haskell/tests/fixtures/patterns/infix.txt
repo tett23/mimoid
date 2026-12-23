@@ -1,0 +1,81 @@
+@@infix con symbol
+data T = Int :+ Int deriving (Show, Eq, Ord)
+main = print (1 :+ 2) >> print (1 :+ 2 < 1 :+ 3)
+@@infix con with fixity show
+infixr 5 :+
+data T = L Int | T :+ T deriving (Show, Eq)
+main = print (L 1 :+ L 2 :+ L 3) >> print ((L 1 :+ L 2) :+ L 3) >> print (Just (L 1 :+ L (-2)))
+@@infixl con show
+infixl 6 :*
+data T = L Int | T :* T deriving Show
+main = print (L 1 :* L 2 :* L 3)
+@@infix con polymorphic
+infixr 5 :|
+data N a = a :| [a] deriving (Show, Eq, Ord)
+f (x :| xs) = x + sum xs
+main = print (f (1 :| [2, 3])) >> print (1 :| [2]) >> print (compare (1 :| []) (1 :| [2]))
+@@prefix con symbol
+data T = (:+) Int Int deriving Show
+main = print (1 :+ 2) >> print ((:+) 1 2)
+@@backquote con
+data T = Int `C` Int deriving Show
+main = print (C 1 2) >> print (1 `C` 2)
+@@backquote con fixity
+infixr 3 `C`
+data T = L Int | T `C` T deriving Show
+main = print (L 1 `C` L 2 `C` L 3)
+@@infix con strict
+data T = !Int :+ !Int
+f (_ :+ _) = 1
+main = print (f (undefined :+ 2))
+@@infix con lazy
+data T = Int :+ Int
+f (_ :+ _) = 1
+main = print (f (undefined :+ 2))
+@@infix con type application argument
+data T a = Maybe a :+ [a] deriving Show
+main = print (Just 1 :+ [2])
+@@infix con mixed alternatives
+data E = N Int | E :+: E | E :*: E | Neg E deriving Show
+infixl 6 :+:
+infixl 7 :*:
+ev (N n) = n
+ev (a :+: b) = ev a + ev b
+ev (a :*: b) = ev a * ev b
+ev (Neg e) = negate (ev e)
+main = print (ev (N 1 :+: N 2 :*: N 3)) >> print (N 1 :+: N 2 :*: Neg (N 3))
+@@infix con in case nested
+infixr 5 :|
+data N a = a :| [a]
+main = print (case 1 :| [2, 3] of { a :| b : c -> (a, b, c); _ -> (0, 0, []) })
+@@infix con section
+data T = Int :+ Int deriving Show
+main = print (map (1 :+) [2, 3]) >> print (map (:+ 1) [2]) >> print (zipWith (:+) [1] [2])
+@@infix con let pattern
+data T = Int :+ Int
+main = let a :+ b = 1 :+ 2 in print (a + b)
+@@infix con lambda and do
+data T = Int :+ Int
+main = do { a :+ b <- return (1 :+ 2); print ((\(x :+ y) -> x - y) (a :+ b)) }
+@@infix con newtype unary prefix symbol
+newtype T = (:>) Int
+f ((:>) n) = n
+main = print (f ((:>) 3))
+@@record with operator field
+data R = R { (<+>) :: Int, y :: Int } deriving Show
+main = print (R { (<+>) = 1, y = 2 }) >> print ((<+>) (R 1 2))
+@@record con symbol
+data R = (:%) { p :: Int, q :: Int } deriving Show
+main = print (1 :% 2) >> print (p (1 :% 2)) >> print ((1 :% 2) { q = 5 })
+@@infix con unpack pragma
+data T = {-# UNPACK #-} !Int :+ Int deriving Show
+main = print (1 :+ 2)
+@@infix con enum bounded
+data T = Bool :+ Bool deriving (Show, Eq, Ord, Bounded)
+main = print (minBound :: T)
+@@infix con negative argument show
+data T = Int :+ Int deriving Show
+main = print ((-1) :+ (-2)) >> print (Just ((-1) :+ 2))
+@@infix con of function type
+data T = (Int -> Int) :+ Int
+main = case (+ 1) :+ 2 of f :+ x -> print (f x)

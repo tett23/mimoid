@@ -5,6 +5,7 @@ pub mod ffi;
 pub mod fixed;
 pub mod infer;
 pub mod lower;
+mod normalize;
 pub mod program;
 pub mod types;
 

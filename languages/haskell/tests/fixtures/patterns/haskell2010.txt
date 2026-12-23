@@ -1,0 +1,307 @@
+@@lazy var in function argument
+f ~r = 3
+main = print (f undefined)
+@@lazy tuple in function argument
+f ~(a, b) = 3
+main = print (f undefined)
+@@lazy argument second
+f x ~(a, b) = x
+main = print (f 1 undefined)
+@@lazy argument used
+f ~(a, b) = a + b
+main = print (f (1, 2))
+@@lazy in lambda
+main = print ((\ ~(a, b) -> 1) undefined)
+@@lazy in case
+main = print (case undefined of { ~(a, b) -> 1 })
+@@lazy inside tuple
+f (x, ~(a, b)) = x
+main = print (f (1, undefined))
+@@lazy inside constructor
+f (Just ~(a, b)) = 1
+f Nothing = 2
+main = print (f (Just undefined))
+@@lazy inside list
+f [~(a, b), _] = 1
+f _ = 2
+main = print (f [undefined, undefined])
+@@lazy in let
+main = print (let ~(a, b) = undefined in 1)
+@@lazy in do bind
+main = do
+  ~(a, b) <- return undefined
+  print 1
+@@lazy in comprehension
+main = print [1 | ~(a, b) <- [undefined, undefined]]
+@@lazy inside as
+f p@(~(a, b)) = 1
+main = print (f undefined)
+@@as of lazy
+f p@ ~(a, b) = 1
+main = print (f undefined)
+@@lazy in where function
+main = print (g undefined) where g ~[x] = 5
+@@lazy in instance method
+class C a where { m :: a -> (Int, Int) -> Int }
+instance C Int where { m x ~(a, b) = x }
+main = print (m (1 :: Int) undefined)
+@@lazy fails late
+f ~(Just x) = x
+main = print (f (Nothing :: Maybe Int))
+@@lazy in record field
+data R = R { p :: (Int, Int), q :: Int }
+f R { p = ~(a, b), q = y } = y
+main = print (f (R undefined 4))
+@@lazy with infix definition
+(a, b) `op` ~(c, d) = a + b
+main = print ((1, 2) `op` undefined)
+@@lazy operator definition
+~(a, b) <+> x = x
+main = print (undefined <+> 3)
+@@lazy no space before
+f x~(a, b) = x
+main = print (f 1 undefined)
+@@tilde operator defined
+(~>) a b = a + b
+main = print (1 ~> 2)
+@@lazy parenthesised
+f (~x) = 3
+main = print (f undefined)
+@@lazy knot
+trace xs = let { (r, m) = go xs m; go [] ~n = ([], 0); go (y:ys) ~n = let (zs, k) = go ys n in ((y - n) : zs, max y k) } in r
+main = print (trace [1, 5, 3])
+@@irrefutable twice
+f ~(~(a, b)) = 1
+main = print (f undefined)
+@@negative literal
+f (-1) = 1
+f _ = 2
+main = print (f (-1), f 1)
+@@negative float literal
+f (-1.5) = 1
+f _ = 2
+main = print (f (-1.5))
+@@negative literal bare in case
+main = print (case -1 of { -1 -> 1; _ -> 2 })
+@@negative inside constructor
+f (Just (-2)) = 1
+f _ = 2
+main = print (f (Just (-2)))
+@@float literal
+f 1.5 = 1
+f _ = 2
+main = print (f 1.5)
+@@char and string literal
+f 'a' "bc" = 1
+f _ _ = 2
+main = print (f 'a' "bc")
+@@literal at user Num type
+newtype N = N Int deriving (Eq, Show)
+instance Num N where { fromInteger = N . fromInteger; N a + N b = N (a + b); (*) = undefined; abs = id; signum = id; negate (N a) = N (negate a) }
+f 3 = 1
+f (-3) = 2
+f _ = 0
+main = print (f (N 3), f (N (-3)))
+@@infix constructor pattern
+data T = Int :+ Int
+f (a :+ b) = a + b
+main = print (f (1 :+ 2))
+@@infix constructor two levels
+f (a : b : c) = a + b
+f _ = 0
+main = print (f [1, 2, 3])
+@@infix constructor unparenthesised in case
+main = print (case [1, 2] of { a : b : _ -> a + b; _ -> 0 })
+@@backquoted constructor pattern
+data T = C Int Int
+f (a `C` b) = a + b
+main = print (f (C 1 2))
+@@infix fixity in pattern
+infixr 5 :+
+infixl 6 :*
+data T = Int :+ T | T :* Int | E
+f (a :+ b :* c) = a + c
+f _ = 0
+main = print (f (1 :+ (E :* 2)))
+@@qualified constructor pattern
+import qualified Data.Maybe as M
+f (Prelude.Just x) = x
+f Prelude.Nothing = 0
+main = print (f (Just 1))
+@@as pattern
+f all@(x : xs) = length all + x
+main = print (f [1, 2])
+@@nested as
+f a@(Just b@(c, d)) = (a, b, c)
+f _ = undefined
+main = print (f (Just (1, 2)))
+@@unit and nested tuple
+f () ((a, b), c) = a + b + c
+main = print (f () ((1, 2), 3))
+@@parenthesised pattern
+f ((x)) ((Just (y))) = x + y
+main = print (f 1 (Just 2))
+@@record pattern empty braces
+data T = A Int Int | B
+f A {} = 1
+f B {} = 2
+main = print (f (A 1 2), f B)
+@@record pattern as argument without parens
+data R = R { p :: Int, q :: Int }
+f R { p = 1, q = y } = y
+f _ = 0
+main = print (f (R 1 5))
+@@record pattern qualified field
+import qualified Data.Functor.Identity as I
+f I.Identity { I.runIdentity = x } = x
+main = print (f (I.Identity 3))
+@@operator defined with patterns
+Just a <+> Just b = a + b
+_ <+> _ = 0
+main = print (Just 1 <+> Just 2)
+@@infix definition with extra argument
+(f `o` g) x = f (g x)
+main = print ((id `o` id) 3)
+@@backquote definition extra argument
+(a `op` b) c = a + b + c
+main = print ((1 `op` 2) 3)
+@@pattern binding with constructor
+main = print (let { Just x = Just 3; [a, b] = [1, 2]; (y : _) = "ab" } in ((x, a), (b, y)))
+@@pattern binding top level
+(p, q) = (1, 2)
+[r, s] = [3, 4]
+main = print ((p, q), (r, s))
+@@pattern binding infix top level
+x : _ = [7, 8]
+main = print x
+@@pattern binding with guards
+(a, b) | True = (1, 2)
+       | otherwise = (3, 4)
+main = print (a, b)
+@@guard pattern bind
+f x | Just y <- x, let { z = y + 1 }, z > 1 = z
+    | otherwise = 0
+main = print (f (Just 1), f (Just 0))
+@@wildcard in lambda and multiple args
+main = print ((\_ (x, _) [y] -> x + y) 'a' (1, 2) [3])
+@@negative in list and tuple
+f [-1, x] = x
+f _ = 0
+g (-1, y) = y
+g _ = 0
+main = print (f [-1, 5], g (-1, 6))
+@@list of tuples in do
+main = do
+  let f [(a, b), (c, _)] = a + b + c
+      f _ = 0
+  Just z <- return (Just 3)
+  print (f [(1, 2), (3, 4)] + z)
+@@hex and octal literal pattern
+f 0x10 = 1
+f 0o17 = 2
+f _ = 0
+main = print (f 16, f 15)
+@@special constructors
+f [] = 0
+f ((:) x xs) = x
+g ((,) a b) = a
+main = print (f [1], g (2, 3))
+@@char escapes pattern
+f '\n' = 1
+f '\x41' = 2
+f '\'' = 3
+f _ = 0
+main = print (map f "\nA'")
+@@bang and lazy together
+f !x ~(a, b) = x
+main = print (f 1 undefined)
+@@bang operator use
+import qualified Data.Map as M
+main = print (M.fromList [(1, 2)] M.! 1)
+@@type equality still reads
+{-# LANGUAGE TypeFamilies #-}
+f :: (a ~ Int) => a -> a
+f ~x = 1
+main = print (f undefined)
+@@tilde with space after
+f ~ (a, b) = 1
+main = print (f undefined)
+@@lambda tilde without space
+main = print ((\~(a, b) -> 1) undefined)
+@@as tight lazy
+f p@ (Just _) = 1
+main = print (f (Just 1))
+@@as lazy tight
+f p@(Just ~(a, b)) = 1
+main = print (f (Just undefined))
+@@lazy bang nesting
+f ~(!x) = 1
+g !(~x) = 2
+main = print (f undefined, g undefined)
+@@lazy existential
+data E = forall a. Show a => E a
+f ~(E x) = 1
+main = print (f (E 'a'))
+@@lazy failure message
+f ~(Just x) = x
+main = print (f (Nothing :: Maybe Int) + 1)
+@@lazy binds share
+import Debug.Trace
+f ~(a, b) = a + b
+main = print (f (trace "once" (1, 2)))
+@@lazy polymorphic use
+f ~(g, h) = (g 1, h 2)
+main = print (f ((+ 1), (* 2)))
+@@lazy newtype
+newtype N = N Int
+f ~(N x) = 1
+main = print (f undefined)
+@@lazy string and number literal
+f ~"ab" = 1
+g ~3 = 2
+main = print (f undefined, g (undefined :: Int))
+@@tuple section constructor pattern three
+f ((,,) a b c) = a + b + c
+main = print (f (1, 2, 3))
+@@unit constructor and list constructor prefix
+f ((:) 1 ((:) x [])) = x
+f _ = 0
+main = print (f [1, 2])
+@@infix definition three arguments
+(f `on2` g) x y = f (g x) (g y)
+infixl 0 `on2`
+main = print (((+) `on2` (* 2)) 1 2)
+@@operator definition in parens extra argument
+(a <+> b) c = a + b + c
+main = print ((1 <+> 2) 3)
+@@operator definition in class instance extra argument
+newtype F = F (Int -> Int)
+class K a where { (<.>) :: a -> a -> Int -> Int }
+instance K F where { (F f <.> F g) x = f (g x) }
+main = print ((F (+ 1) <.> F (* 2)) 5)
+@@backquoted constructor three levels
+data T = L Int | T `B` T
+infixr 5 `B`
+s (a `B` b) = s a + s b
+s (L n) = n
+main = print (s (L 1 `B` L 2 `B` L 3))
+@@bang operator definition without spaces
+a!i = a + i
+main = print (3!4)
+@@unlifted binding in let
+{-# LANGUAGE MagicHash #-}
+import GHC.Exts
+f v = let (I# x) = v in 1
+main = print (f undefined)
+@@lazy after comment
+f {- c -}~(a, b) = 1
+main = print (f undefined)
+@@strict lazy tuple
+{-# LANGUAGE Strict #-}
+f ~(a, b) = 1
+main = print (f undefined)
+@@strict lazy twice
+{-# LANGUAGE Strict #-}
+f ~(~(a, b)) = 1
+g ~x = 1
+main = print (f undefined, g undefined)
