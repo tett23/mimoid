@@ -37,6 +37,9 @@ import Data.ByteString.Internal (copyBytes, fromBytes, toBytes, unsafeCreate, un
 import qualified Data.ByteString.Internal as BSI
 import Data.Char (chr, isSpace, ord)
 
+infixr 5 `cons`
+infixl 5 `snoc`
+
 empty :: ByteString
 empty = fromBytes []
 

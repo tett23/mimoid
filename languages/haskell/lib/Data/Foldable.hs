@@ -18,6 +18,8 @@ import Prelude hiding (concat, concatMap, and, or, any, all, notElem)
 import Control.Applicative (Alternative (..))
 import Data.Monoid (All (..), Any (..))
 
+infix 4 `notElem`
+
 traverse_ :: (Foldable t, Applicative f) => (a -> f b) -> t a -> f ()
 traverse_ f = foldr (\x acc -> f x *> acc) (pure ())
 

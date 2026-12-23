@@ -3,6 +3,9 @@ module Control.Arrow
   ( Arrow (..)
   ) where
 
+infixr 3 ***
+infixr 3 &&&
+
 chainArrow :: f x y -> f y z -> f x z -> f x z
 chainArrow _ _ r = r
 

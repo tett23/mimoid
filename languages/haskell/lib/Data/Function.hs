@@ -12,6 +12,9 @@ module Data.Function
 
 import Prelude (id, const, (.), ($), flip)
 
+infixl 0 `on`
+infixl 1 &
+
 fix :: (a -> a) -> a
 fix f = let x = f x in x
 

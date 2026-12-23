@@ -150,6 +150,7 @@ pub struct Program {
     pub default_syms: BTreeMap<(String, String), String>,
     /// The symbols of the methods that instances define, by instance and method.
     pub inst_method_syms: BTreeMap<(usize, String), String>,
+    /// The declared fixities of top-level operators and class methods.
     pub fixities: Fixities,
     /// Every constructor of every module, exported or not, by module and name.
     pub ctors: BTreeMap<(String, String), CtorInfo>,
@@ -202,6 +203,8 @@ pub enum LitTy {
 pub struct TypeInfo {
     pub occs: HashMap<Key, Occ>,
     pub lits: HashMap<Key, LitTy>,
+    /// The fixity of each operator between two operands.
+    pub fixities: HashMap<Key, Fixity>,
     /// The `Monad` dictionary of each `do` block.
     pub dos: HashMap<Key, Dict>,
     /// Numeric literal patterns: what the literal becomes and the `Eq` dictionary of the
@@ -560,6 +563,12 @@ pub struct Infer<'p> {
     ev: Vec<Option<Ev>>,
     givens: Vec<Given>,
     locals: Vec<BTreeMap<String, LocalVar>>,
+    /// The number of each binding in scope, one map for each local scope.
+    local_numbers: Vec<BTreeMap<String, u32>>,
+    next_local_number: u32,
+    /// The declared fixities of local bindings.
+    local_fixities: Fixities,
+    op_fixities: HashMap<Key, Fixity>,
     scoped_tvars: BTreeMap<String, Ty>,
     occ_raw: Vec<(Key, String, String, Resolved, Vec<usize>, Ty)>,
     wild_records_raw: Vec<(Key, Vec<FieldOccRaw>)>,
@@ -864,10 +873,22 @@ impl<'p> Infer<'p> {
         binds: BTreeMap<String, LocalVar>,
         f: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
+        self.number_locals(binds.keys().cloned());
         self.locals.push(binds);
         let r = f(self);
         self.locals.pop();
+        self.local_numbers.pop();
         r
+    }
+
+    /// Opens a scope that binds `names`, each with a number of its own.
+    fn number_locals(&mut self, names: impl IntoIterator<Item = String>) {
+        let mut numbers = BTreeMap::new();
+        for n in names {
+            numbers.insert(n, self.next_local_number);
+            self.next_local_number += 1;
+        }
+        self.local_numbers.push(numbers);
     }
 }
 
@@ -1471,24 +1492,23 @@ impl Infer<'_> {
                 .next()
                 .ok_or_else(|| "empty expression".to_owned());
         }
-        let op_tys = ops
-            .iter()
-            .map(|o| {
-                let name = op_text(o);
-                self.var_occ(o, &name)
-            })
-            .collect::<R<Vec<_>>>()?;
+        let mut op_tys = Vec::with_capacity(ops.len());
+        let mut fixities = Vec::with_capacity(ops.len());
+        for o in &ops {
+            let (t, fixity) = self.op_occ(o)?;
+            op_tys.push(t);
+            fixities.push(fixity);
+        }
         let first = terms.remove(0);
-        let pairs: Vec<(String, Ty)> = ops.iter().map(|o| op_text(o)).zip(terms).collect();
-        let fix = self.prog.fixities.clone();
+        let pairs: Vec<(Fixity, Ty)> = fixities.into_iter().zip(terms).collect();
         let mut err: Option<String> = None;
-        let res = fold_by_fixity(first, &pairs, &fix, &mut |l, i, r| {
+        let res = fold_by_fixity(first, &pairs, &mut |l, i, r| {
             let res = self.fresh();
             let want = funs(vec![l, r], res.clone());
             if let Err(e) = self.unify(&op_tys[i], &want)
                 && err.is_none()
             {
-                err = Some(format!("{e} in operator '{}'", pairs[i].0));
+                err = Some(format!("{e} in operator '{}'", op_text(ops[i])));
             }
             res
         });
@@ -1496,6 +1516,28 @@ impl Infer<'_> {
             Some(e) => Err(e),
             None => Ok(res),
         }
+    }
+
+    /// The type and the fixity of an operator between two operands. The fixity is that of
+    /// the definition which the operator resolves to (ADR 0197).
+    fn op_occ(&mut self, op: &CstNode) -> R<(Ty, Fixity)> {
+        let name = op_text(op);
+        let t = self.var_occ(op, &name)?;
+        let (_, name, module, resolved, ..) =
+            self.occ_raw.last().ok_or("internal: no occurrence")?;
+        let fixity = match resolved {
+            Resolved::Local => {
+                let number = self.local_numbers.iter().rev().find_map(|m| m.get(name));
+                let number = number.ok_or_else(|| format!("internal: '{name}' has no number"))?;
+                fixity_of(&self.local_fixities, &FixityKey::Local(*number))
+            }
+            Resolved::Global(_) => fixity_of(
+                &self.prog.fixities,
+                &FixityKey::Global(module.clone(), name.clone()),
+            ),
+        };
+        self.op_fixities.insert(key(op), fixity);
+        Ok((t, fixity))
     }
 
     fn neg_term(&mut self, nt: &CstNode) -> R<Ty> {
@@ -3145,6 +3187,19 @@ impl Infer<'_> {
         decls: &[&CstNode],
         body: impl FnOnce(&mut Self) -> R<T>,
     ) -> R<T> {
+        let g = group_decls(decls);
+        let mut names: BTreeSet<String> = g.funs.into_iter().map(|(n, _)| n).collect();
+        for pb in g.pats {
+            pattern_binders(pb, &mut names);
+        }
+        self.number_locals(names);
+        for (op, fixity) in declared_fixities(decls) {
+            let number = self.local_numbers.last().and_then(|m| m.get(&op));
+            if let Some(number) = number {
+                self.local_fixities
+                    .insert(FixityKey::Local(*number), fixity);
+            }
+        }
         self.locals.push(BTreeMap::new());
         let r = self.binding_group(decls, false);
         let r = r.and_then(|schemes| {
@@ -3156,6 +3211,7 @@ impl Infer<'_> {
             body(self)
         });
         self.locals.pop();
+        self.local_numbers.pop();
         r
     }
 }
@@ -3192,6 +3248,42 @@ pub fn top_decls(root: &CstNode) -> Vec<&CstNode> {
     root.child_rule("Block")
         .map(|b| b.child_rules("TopDecl"))
         .unwrap_or_default()
+}
+
+/// The fixity declarations among `decls`: each operator with its fixity.
+fn declared_fixities(decls: &[&CstNode]) -> Vec<(String, Fixity)> {
+    let mut out = Vec::new();
+    for fd in decls.iter().filter_map(|d| d.child_rule("FixDecl")) {
+        let assoc = if fd.has_token("infixl") {
+            Assoc::Left
+        } else if fd.has_token("infixr") {
+            Assoc::Right
+        } else {
+            Assoc::Non
+        };
+        let prec: u8 = fd
+            .child_rule("IntLit")
+            .and_then(|i| text(i).parse().ok())
+            .unwrap_or(9);
+        let ops = fd.child_rules("Operator").into_iter();
+        let ops = ops.chain(fd.child_rules("VarId")).map(text);
+        out.extend(ops.map(|o| (o, (prec, assoc))));
+    }
+    out
+}
+
+/// The fixities that a module declares, at the top level and in its classes.
+fn module_fixities(module: &str, decls: &[&CstNode]) -> Fixities {
+    let in_classes = decls
+        .iter()
+        .filter_map(|td| td.child_rule("ClassDecl")?.child_rule("ClassBody"))
+        .filter_map(|cb| cb.child_rule("BlockAfter"))
+        .flat_map(|ba| declared_fixities(&ba.child_rules("TopDecl")));
+    declared_fixities(decls)
+        .into_iter()
+        .chain(in_classes)
+        .map(|(op, fixity)| (FixityKey::Global(module.to_owned(), op), fixity))
+        .collect()
 }
 
 /// The symbol of a top-level value, as the lowering names it.
@@ -3259,6 +3351,7 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
 /// what the lowering needs.
 pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> {
     let decls = top_decls(m.root);
+    prog.fixities.extend(module_fixities(&m.name, &decls));
     let mut inf = Infer {
         prog,
         module: m.name.clone(),
@@ -3274,6 +3367,10 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         ev: Vec::new(),
         givens: Vec::new(),
         locals: Vec::new(),
+        local_numbers: Vec::new(),
+        next_local_number: 0,
+        local_fixities: Fixities::new(),
+        op_fixities: HashMap::new(),
         scoped_tvars: BTreeMap::new(),
         occ_raw: Vec::new(),
         wild_records_raw: Vec::new(),
@@ -3583,7 +3680,6 @@ impl<'p> Infer<'p> {
     /// Registers the module's types, constructors, classes, instances and top-level
     /// names.
     fn declare<'a>(&mut self, m: &ModSrc, decls: &[&'a CstNode]) -> R<DeclInfo<'a>> {
-        // Fixities are program-wide.
         // Types first (names only), so that declarations can refer to each other.
         let mut datas = Vec::new();
         for td in decls {
@@ -4613,6 +4709,7 @@ impl<'p> Infer<'p> {
             let lt = self.lit_ty(self.finalize(id)?);
             info.lits.insert(k, lt);
         }
+        info.fixities = std::mem::take(&mut self.op_fixities);
         for (k, id) in std::mem::take(&mut self.do_raw) {
             info.dos.insert(k, self.finalize(id)?);
         }

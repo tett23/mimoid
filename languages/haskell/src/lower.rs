@@ -3156,17 +3156,19 @@ impl Lw<'_> {
             let nt = nts.first().ok_or("empty expression")?;
             return self.neg_term(nt);
         }
-        let pairs: Vec<(String, OpTree)> = ops
+        let pairs = ops
             .iter()
             .enumerate()
-            .map(|(i, o)| (op_text(o), OpTree::Leaf(i + 1)))
-            .collect();
-        let tree = fold_by_fixity(
-            OpTree::Leaf(0),
-            &pairs,
-            &self.prog.fixities,
-            &mut |l, i, r| OpTree::Node(Box::new(l), i, Box::new(r)),
-        );
+            .map(|(i, o)| {
+                let fixity = self.info.fixities.get(&key(o)).copied();
+                let fixity =
+                    fixity.ok_or_else(|| format!("internal: '{}' has no fixity", op_text(o)))?;
+                Ok((fixity, OpTree::Leaf(i + 1)))
+            })
+            .collect::<R<Vec<_>>>()?;
+        let tree = fold_by_fixity(OpTree::Leaf(0), &pairs, &mut |l, i, r| {
+            OpTree::Node(Box::new(l), i, Box::new(r))
+        });
         self.op_tree(&tree, &nts, &ops)
     }
 
