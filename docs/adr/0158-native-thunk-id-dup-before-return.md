@@ -1,6 +1,6 @@
 # ADR 0158: ネイティブ `__mimoid_thunk_id` による子サンク返却前の参照カウント増加
 
-Status: accepted
+Status: superseded [{"part":"`__mimoid_dup` と `__mimoid_drop` が `rc <= 0` のセルに何もしないという前提","by":["docs/adr/0209-reclaim-cyclic-lazy-values.md"],"kind":"replace"}]
 
 ## 文脈
 
