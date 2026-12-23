@@ -753,6 +753,9 @@ Koka のフロントエンドは、下ろしの前に式の型を検査し、多
 `int64`、`int32`、`ssize_t` の固定幅整数演算で型検査の `Plan` が欠落した場合は、`ExactInt` 演算へ黙ってフォールバックせず下ろしエラーを報告する（[ADR 0090](adr/0090-koka-user-extern-and-fixed-int-interop-boundary.md)）。
 型が決まらない二項演算子は `int` に決め打ちせず、[ADR 0061](adr/0061-koka-type-directed-overloads-and-implicit-parameters.md) の `ambiguous name`（または `no overload of`）のエラーにする（[ADR 0066](adr/0066-fix-koka-big-integer-patterns-indexing-and-untyped-operators.md)）。
 `e[i]` の添字は `@index(e, i)` の、添字への代入 `e[i] := v` は `assign/@index`（`std/core/vector` の `local-var` と `ssize_t` では `unsafe-assign/@index`）の多重定義を型で選ぶ。
+16 進の浮動小数点数リテラルは、有限の値なら Koka 3.2.9 と同じビット列になる（[ADR 0227](adr/0227-round-hexadecimal-float-literals-once.md)）。
+桁を集めた整数が `2^63` より小さければ最も近い値に丸め、`2^63` 以上なら 53 ビットより下を切り捨て、`2^e` を掛けた結果が非正規化数なら、もう一度最も近い値に丸める。
+`0x1.8` のように `p` は省ける。範囲を超える値は、エラーにせず無限大にする。
 大きな整数のリテラルのパターン（`BigIntLit`）は、等しい正確な整数にだけ当たるよう等値検査に下ろす。
 `pub alias` 宣言は `%alias:` として `NameEnv` へ書き出し、型検査器は同じモジュールと読み込み先の型エイリアスを上限 32 段まで展開して単一化し、循環時は `cyclic type alias` のエラーにする（[ADR 0074](adr/0074-koka-type-alias-expansion.md)）。
 
@@ -838,6 +841,8 @@ OCaml の `Sys` モジュールは `languages/ocaml/lib/stdlib/sys.ml` として
 `Bigarray`（`Genarray`、`Array0`、`Array1`、`Array2`、`Array3`）は 7 欄の構築子 `_Bigarray` で表し、`Char`、`Int8_signed`、`Int8_unsigned` はバイト列、その他は配列の欄を用いて `sub` と `slice` で同じバッキングストアを共有する。
 `%caml_ba_*`、`caml_ba_*`、`%caml_bigstring_{get,set}{16,32,64}`（`u` 版を含む）は、`languages/ocaml/src/externs.rs` の表で C レイアウトと Fortran レイアウトの添字変換、範囲検査（範囲外では `Invalid_argument`）、リトルエンディアン固定幅アクセスに下ろす。
 
+OCaml の 16 進の浮動小数点数リテラルは、範囲を超えて無限大や `0` になる値と `-0` を含めて、OCaml 5.5.2 と同じビット列になる（[ADR 0227](adr/0227-round-hexadecimal-float-literals-once.md)）。
+先頭の 0 を除いた 15 桁を集め、その先に 0 でない桁があれば最下位のビットを 1 にし、最も近い値に丸めてから `2^e` を掛ける。結果が非正規化数なら、もう一度最も近い値に丸める。
 OCaml のタプルパターン要素はコンマの直前に限り `p as x` を受理し、末尾要素の `as` はタプル全体の別名とする（[ADR 0082](adr/0082-ocaml-grammar-as-tuple-hex-ints-and-recursive-values.md)）。
 整数リテラルは `0x`、`0o`、`0b` の基数接頭辞と `l`、`L`、`n` の接尾辞を読み取り、`l` は 32 ビット符号拡張に、`L` と `n` および無接尾辞は 64 ビット 2 の補数に下ろす。
 局所の `let rec` と関数と値が混在する `let rec ... and ...` は、全束縛名を先にスコープへ入れてから `CycleMode::Blackhole` の `LetRec` として下ろし、値束縛を欠落させない。

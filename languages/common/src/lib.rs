@@ -9,6 +9,7 @@ pub mod busy_exe;
 pub mod cli;
 pub mod exact;
 pub mod harness;
+pub mod hex_float;
 pub mod ir;
 pub mod names;
 pub mod peghs;

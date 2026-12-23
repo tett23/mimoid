@@ -6,6 +6,7 @@ use mimoid::frontend_ir::{
 };
 use mimoid_lang_common::ast_kit::{Pat, PatArm, collect_free_vars, compile_pat_arms, fold_infix};
 use mimoid_lang_common::cli::{ModuleFrontend, SourceText};
+use mimoid_lang_common::hex_float::{ldexp, read_hex_float};
 use mimoid_lang_common::ir::{
     CtorRegistry, Fresh, app, bool_lit, case_expr, clean_sym, ctor_hash, float_lit, handle_expr,
     if_else, int, let_in, make_con, make_mimoid_entry, make_module, perform, prim, resume_expr,
@@ -3159,61 +3160,32 @@ fn combine_koka_op(l: TypedExpr, op: &str, r: TypedExpr) -> TypedExpr {
     }
 }
 
-fn parse_hex_float(s: &str) -> Option<f64> {
-    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
-        (true, r)
-    } else if let Some(r) = s.strip_prefix('+') {
-        (false, r)
-    } else {
-        (false, s)
+/// A hexadecimal floating point literal without `_`, as Koka 3.2.9 rounds it: an integer of
+/// digits below `2^63` goes to the nearest number, a larger one loses the bits below the first
+/// 53, and scaling to a subnormal number rounds again (ADR 0227).
+#[doc(hidden)]
+pub fn parse_hex_float(s: &str) -> Option<f64> {
+    let (neg, rest) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
     };
     let rest = rest
         .strip_prefix("0x")
         .or_else(|| rest.strip_prefix("0X"))?;
-    let p_idx = rest.find(['p', 'P'])?;
-    let mant_str = &rest[..p_idx];
-    let exp_str = &rest[p_idx + 1..];
-    let exp: i32 = exp_str.parse().ok()?;
-    let (int_part, frac_part) = match mant_str.split_once('.') {
-        Some((i, f)) => (i, f),
-        None => (mant_str, ""),
+    let hex = read_hex_float(rest)?;
+    let zeros = hex.digits.iter().take_while(|d| **d == 0).count();
+    let digits = &hex.digits[zeros..];
+    // 16 digits without leading zeros have at least 61 bits, more than the 53 that are kept.
+    let (kept, dropped) = digits.split_at(digits.len().min(16));
+    let m = kept.iter().fold(0_u64, |m, d| (m << 4) | u64::from(*d));
+    let m = if dropped.is_empty() && m < 1 << 63 {
+        m
+    } else {
+        let low = 64 - 53 - m.leading_zeros();
+        m >> low << low
     };
-    if int_part.is_empty() && frac_part.is_empty() {
-        return None;
-    }
-    let mut mant: u64 = 0;
-    let mut frac_bits: i32 = 0;
-    let mut extra_shift: i32 = 0;
-    let mut started = false;
-    let mut digits_taken = 0u32;
-    for (is_frac, ch) in int_part
-        .chars()
-        .map(|c| (false, c))
-        .chain(frac_part.chars().map(|c| (true, c)))
-    {
-        let d = ch.to_digit(16)? as u64;
-        if !started && d == 0 {
-            if is_frac {
-                frac_bits += 4;
-            }
-            continue;
-        }
-        started = true;
-        if digits_taken < 15 {
-            mant = (mant << 4) | d;
-            digits_taken += 1;
-            if is_frac {
-                frac_bits += 4;
-            }
-        } else if !is_frac {
-            extra_shift += 4;
-        }
-    }
-    if mant == 0 {
-        return Some(if neg { -0.0 } else { 0.0 });
-    }
-    let val = (mant as f64) * 2.0_f64.powi(exp - frac_bits + extra_shift);
-    Some(if neg { -val } else { val })
+    let v = ldexp(m as f64, hex.e + 4 * dropped.len() as i64);
+    Some(if neg { -v } else { v })
 }
 
 fn lower_koka_literal(lit: &CstNode) -> Result<TypedExpr, String> {
