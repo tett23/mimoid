@@ -490,9 +490,10 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 | 名前が無い | `module 'M' does not export 'nope' (imported by 'A')` |
 | `T` に添えて公開した名前に無い | `module 'M' does not export 'T(nope)' (imported by 'A')` |
 | 構築子の名前だけを書いた | `'T1' is a constructor of 'T' in module 'M'; import it as 'T(T1)' (imported by 'A')` |
+| パターンシノニムを `pattern` なしで書いた | `'P' is a pattern synonym in module 'M'; import it as 'pattern P' (imported by 'A')` |
 
 `M` が mimoid の持つ標準のモジュールなら、上の二つの括弧の中は `(imported by 'A'; mimoid may not have it yet)` になる。
-`import M (P)` の `P` がパターンシノニムなら受けいれる。
+`import M (pattern P)` は、構築子かパターンシノニムの `P` だけを取り込み、同じ名前の型を取り込まない。どちらも無ければ、`module 'M' does not export pattern 'P'` で始まり、括弧の中が一つ目の行と同じエラーになる。
 `import M (type T)` の `T` は型かクラスだけを指し、値や構築子の名前なら、名前が無いエラーになる。`hiding (type K)` は型 `K` だけを隠す。
 
 ライブラリのどこかに定義がある名前は、GHC 9.10.3 がその名前を公開する全ての標準のモジュールから公開する。

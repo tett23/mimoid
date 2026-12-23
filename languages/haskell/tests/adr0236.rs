@@ -30,6 +30,9 @@ const M4: &str = "module M4 where\ndata K = K | L\n";
 /// A constructor operator.
 const M5: &str = "module M5 where\ninfixr 5 :+\ndata E = Int :+ Int | O\n";
 
+/// A pattern synonym.
+const M6: &str = "{-# LANGUAGE PatternSynonyms #-}\nmodule M6 (pattern P, E(..)) where\npattern P :: Int -> Maybe Int\npattern P x = Just x\ndata E = E | F\n";
+
 const REEXPORT: &str = "module R (module M) where\nimport M (f, T(..))\n";
 
 const SUB2: &str = "module A where\nimport Data.List (sort, nub2)\na :: Int\na = 1\n";
@@ -39,6 +42,7 @@ const MODULES: &[(&str, &str)] = &[
     ("M", M),
     ("M4", M4),
     ("M5", M5),
+    ("M6", M6),
     ("R", REEXPORT),
     ("A", SUB2),
 ];
@@ -65,6 +69,13 @@ fn compile(main: &str) -> Result<(), String> {
 /// `import_line`, with a `main` that does not use what it imports.
 fn unused(import_line: &str) -> String {
     format!("module Main where\n{import_line}\nmain :: IO ()\nmain = print (1 :: Int)\n")
+}
+
+fn unused_pattern(import_line: &str) -> String {
+    format!(
+        "{{-# LANGUAGE PatternSynonyms #-}}\n{}",
+        unused(import_line)
+    )
 }
 
 /// The lines `imports`, with a `main` that uses the expressions `uses`.
@@ -126,6 +137,18 @@ fn adr0236_i1_unknown_import_names_are_errors() {
         &unused("import M (T1)"),
         "'T1' is a constructor of 'T' in module 'M'; import it as 'T(T1)' (imported by 'Main')",
     );
+    for name in ["Nope", "U"] {
+        assert_error(
+            &unused_pattern(&format!("import M (pattern {name})")),
+            &format!("module 'M' does not export pattern '{name}' (imported by 'Main')"),
+        );
+    }
+    for import in ["import M6 (P)", "import qualified M6 as X (E, P)"] {
+        assert_error(
+            &unused(import),
+            "'P' is a pattern synonym in module 'M6'; import it as 'pattern P' (imported by 'Main')",
+        );
+    }
     assert_error(
         &unused("import R (V)"),
         "module 'R' does not export 'V' (imported by 'Main')",
@@ -183,6 +206,38 @@ fn adr0236_i4_unknown_hidden_names_are_ignored() {
             "A7.f 1",
         ],
     ));
+}
+
+#[test]
+fn adr0236_i5_pattern_items_import_constructors_and_synonyms() {
+    let pragma = "{-# LANGUAGE PatternSynonyms #-}\n";
+    assert_ok(&format!(
+        "{pragma}{}",
+        using(
+            &[
+                "import M (pattern T1)",
+                "import M6 (pattern P, pattern E)",
+                "import qualified M6 as X (pattern P)",
+                "import qualified M6 as Y hiding (P)",
+                "type E = Int",
+            ],
+            &[
+                "T1",
+                "P 1",
+                "(case Just 2 of { P n -> n; _ -> 0 })",
+                "X.P 1",
+                "E",
+                "(1 :: E)",
+                "Y.F",
+            ],
+        )
+    ));
+    for import in ["import M6 hiding (P)", "import M6 hiding (pattern P)"] {
+        assert_error(
+            &format!("{pragma}{}", using(&[import], &["P 1"])),
+            "unknown constructor 'P'",
+        );
+    }
 }
 
 #[test]
