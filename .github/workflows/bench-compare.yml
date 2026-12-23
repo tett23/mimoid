@@ -138,7 +138,8 @@ jobs:
 
   report:
     needs: compare
-    if: ${{ !cancelled() && needs.compare.result == 'success' }}
+    # Not on the prototype of ADR 0252, whose results go to a person.
+    if: ${{ !cancelled() && needs.compare.result == 'success' && github.ref_name != 'proto/adr-0252' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -167,3 +168,129 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
         run: sh .dotfiles/bin/report-ci-failure bench "$ADR_NAME" "$RUNNER_TEMP/bench-out/failures.txt"
+
+  # Prototype of ADR 0252: every rule on its own and together, on whole programs.
+  adr0252-rules:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: '0'
+      LIBPEGHS_DIR: ${{ github.workspace }}/head/languages/.libpeghs/b4d5179
+    steps:
+      - name: Check out base commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+      - name: Check out head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Build libpeghs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
+          sh head/scripts/fetch-libpeghs.sh
+      - name: Build the compilers of base and head
+        run: |
+          for tree in base head; do
+            (cd "$tree" && sh scripts/fetch-lang-libs.sh koka && sh scripts/fetch-lang-libs.sh ocaml)
+            export CARGO_TARGET_DIR="$RUNNER_TEMP/target-$tree"
+            cargo build --release --locked --manifest-path "$tree/Cargo.toml"
+            for lang in haskell koka ocaml scala3; do
+              cargo build --release --locked --manifest-path "$tree/languages/$lang/Cargo.toml"
+            done
+          done
+      - name: Measure native executables
+        run: |
+          python3 head/benchmarks/adr-0252/bench.py "$RUNNER_TEMP/target-base/release" \
+            "$RUNNER_TEMP/target-head/release" "$RUNNER_TEMP/rules/native" || echo "::warning::a program failed"
+          cat "$RUNNER_TEMP/rules/native/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Measure Wasm
+        run: |
+          python3 head/benchmarks/adr-0252/bench.py --wasm "$RUNNER_TEMP/target-base/release" \
+            "$RUNNER_TEMP/target-head/release" "$RUNNER_TEMP/rules/wasm" || echo "::warning::a program failed"
+          cat "$RUNNER_TEMP/rules/wasm/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: adr0252-rules-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/rules/*/results.json
+            ${{ runner.temp }}/rules/*/report.md
+          if-no-files-found: error
+
+  # The native code of the prototype has only run on macOS before.
+  adr0252-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      LIBPEGHS_DIR: ${{ github.workspace }}/languages/.libpeghs/b4d5179
+    steps:
+      - name: Check out head commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          persist-credentials: false
+      - name: Set up Rust
+        run: rustup toolchain install stable --profile minimal
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 'lts/*'
+      - name: Set up Haskell for libpeghs source build
+        uses: haskell-actions/setup@0f8e8c99d88aeb3fbfd523f1ef2c6f762d10d64d # v2.12.1
+        with:
+          ghc-version: '9.10.3'
+          cabal-version: '3.16.1.0'
+          cabal-update: true
+      - name: Build libpeghs
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind libgmp-dev libffi-dev patchelf
+          sh scripts/fetch-libpeghs.sh
+      - name: Test the workspace
+        run: |
+          # The sizes and the goldens are those of the base, so they hold with every rule off.
+          cargo test --locked --workspace --no-fail-fast -- \
+            --skip adr0007_i4_ --skip adr0015_i4_ --skip adr0031_i1_ --skip adr0044_i2_i3_
+          MIMOID_0252_OFF=ABCDE cargo test --locked --package mimoid --no-fail-fast \
+            --test regalloc_adr0007 --test closure_and_ctor_unboxing_adr0015 \
+            --test symbol_interning_speed_adr0031
+      - name: Test Koka
+        if: ${{ !cancelled() }}
+        run: |
+          sh scripts/fetch-lang-libs.sh koka
+          cargo test --locked --no-fail-fast --manifest-path languages/koka/Cargo.toml
+      - name: Test Haskell
+        if: ${{ !cancelled() }}
+        env:
+          RUST_TEST_THREADS: '2'
+        run: |
+          cargo test --locked --no-fail-fast --manifest-path languages/haskell/Cargo.toml \
+            --test e2e --test adr0146 --test adr0152 --test adr0160 --test adr0209

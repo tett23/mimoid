@@ -80,6 +80,17 @@ pub fn compile_to_host_native_exe_with_options(
     link_with_c(module, base, &CLink::default(), CArtifact::Exe, out_path)
 }
 
+/// ADR 0252 prototype: an executable exports only its entry and what C calls.
+fn export_only_the_entry(module: &mut FrontendCoreModule) {
+    if mimoid::mssa::exports_entry_only() {
+        for f in &mut module.funcs {
+            f.is_pub &= f.name == "mimoid_entry"
+                || f.name == "main"
+                || f.name.starts_with("mimoid_ffi_export_");
+        }
+    }
+}
+
 /// What [`link_with_c`] makes.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CArtifact {
@@ -96,6 +107,14 @@ fn link_with_c(
     artifact: CArtifact,
     out_path: &Path,
 ) -> Result<(), String> {
+    let mut closed;
+    let module = if matches!(artifact, CArtifact::Exe) {
+        closed = module.clone();
+        export_only_the_entry(&mut closed);
+        &closed
+    } else {
+        module
+    };
     let needs_host = !module.host_effects.is_empty() || *c != CLink::default();
     if !needs_host {
         let out = compile_frontend_core(
@@ -1085,6 +1104,14 @@ where
         return link_with_c(&linked, &options, &c, CArtifact::SharedLib, &out_p);
     }
 
+    let mut linked = linked;
+    let wasi = matches!(
+        target,
+        TargetTriple::Wasm32Wasip1 | TargetTriple::Wasm32Wasip2
+    );
+    if emit == OutputEmit::Exe || (emit == OutputEmit::Auto && (wasi || !is_wasm)) {
+        export_only_the_entry(&mut linked);
+    }
     let mim_emit = match emit {
         OutputEmit::Auto => EmitKind::Auto,
         OutputEmit::Exe => EmitKind::Exe,

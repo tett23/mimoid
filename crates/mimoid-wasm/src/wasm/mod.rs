@@ -7,7 +7,10 @@ mod runtime_emit;
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
 use entry::{UncaughtReport, build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
-use runtime_drop::{build_rt_drop, build_rt_dup};
+use runtime_drop::{
+    build_owning_adapter, build_rt_closure_open, build_rt_drop, build_rt_dup,
+    build_rt_thunk_rethrow, build_rt_thunk_take, emit_keep_exception,
+};
 use runtime_emit::{
     build_bounce_adapter, build_closure_adapter, build_rt_alloc, build_rt_append, build_rt_apply1,
     build_rt_apply1_step, build_rt_array_get, build_rt_array_new, build_rt_array_set,
@@ -114,6 +117,9 @@ pub(super) struct ThunkContGlobals {
 
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ExtraRtFns {
+    closure_open: Option<u32>,
+    pub(super) thunk_take: Option<u32>,
+    thunk_rethrow: Option<u32>,
     reset_heap: Option<u32>,
     heap_in_use: Option<u32>,
     set_limits: Option<u32>,
@@ -152,6 +158,13 @@ pub(super) struct ExtraRtFns {
     last_error_lib: Option<u32>,
     /// `__mimoid_last_error_origin` (ADR 0161).
     last_error_origin: Option<u32>,
+}
+
+/// What `$rt_force` needs to keep an exception in a thunk without captures (ADR 0252).
+#[derive(Clone, Copy)]
+pub(super) struct KeepException {
+    exc_val_gl: u32,
+    rethrow_table_idx: u32,
 }
 
 pub(super) const RT_HELPER_COUNT: u32 = 11;
@@ -524,6 +537,26 @@ fn emit_wasm_with_flavor(
             extra_rt.thunk_id = Some(alloc_extra());
         }
     }
+    let uses = |test: fn(&SsaInst) -> bool| {
+        program
+            .funcs
+            .iter()
+            .any(|f| f.blocks.iter().any(|bb| bb.insts.iter().any(test)))
+    };
+    if mimoid_ir::mssa::closures_consume() && uses(|i| matches!(i, SsaInst::MakeClosure { .. })) {
+        extra_rt.closure_open = Some(alloc_extra());
+    }
+    // An error that is not an exception evaluates the thunk again, so it keeps its captures.
+    if has_thunks
+        && !is_mt
+        && force_trap
+        && uses(|i| matches!(i, SsaInst::Call { func, .. } if func == "__mimoid_thunk_take"))
+    {
+        extra_rt.thunk_take = Some(alloc_extra());
+        if has_exceptions {
+            extra_rt.thunk_rethrow = Some(alloc_extra());
+        }
+    }
     if has_str_ext_prims {
         extra_rt.char_to_str = Some(alloc_extra());
         extra_rt.int_to_str = Some(alloc_extra());
@@ -665,6 +698,15 @@ fn emit_wasm_with_flavor(
             (adapter_funcs.len() + bounce_adapter_funcs.len() + thunk_table_funcs.len()) as u32;
         thunk_table_funcs.push(wasm_idx);
         table_idx
+    });
+    let keep_exception = extra_rt.thunk_rethrow.map(|wasm_idx| {
+        let rethrow_table_idx =
+            (adapter_funcs.len() + bounce_adapter_funcs.len() + thunk_table_funcs.len()) as u32;
+        thunk_table_funcs.push(wasm_idx);
+        KeepException {
+            exc_val_gl: exc_val_gl.expect("exception globals with exceptions"),
+            rethrow_table_idx,
+        }
     });
     for func in &program.funcs {
         if thunk_target_names.contains(func.name.as_str())
@@ -1034,6 +1076,15 @@ fn emit_wasm_with_flavor(
         func_type_indices.push(ty_i64_to_i64);
     }
     if extra_rt.thunk_id.is_some() {
+        func_type_indices.push(ty_i64_to_i64);
+    }
+    if extra_rt.closure_open.is_some() {
+        func_type_indices.push(ty_i64_to_void);
+    }
+    if extra_rt.thunk_take.is_some() {
+        func_type_indices.push(ty_i64_to_void);
+    }
+    if extra_rt.thunk_rethrow.is_some() {
         func_type_indices.push(ty_i64_to_i64);
     }
     if extra_rt.str_slice.is_some() {
@@ -1568,6 +1619,7 @@ fn emit_wasm_with_flavor(
                 .expect("cyclic report helper allocated with force"),
             force_trap,
             exc_active_gl,
+            keep_exception,
             mt_meta_opt,
             gl_tid,
             cont_globals,
@@ -1575,6 +1627,18 @@ fn emit_wasm_with_flavor(
     }
     if extra_rt.thunk_id.is_some() {
         helpers.push(build_rt_thunk_id(rt.dup));
+    }
+    if extra_rt.closure_open.is_some() {
+        helpers.push(build_rt_closure_open(rt));
+    }
+    if extra_rt.thunk_take.is_some() {
+        helpers.push(build_rt_thunk_take(rt));
+    }
+    if extra_rt.thunk_rethrow.is_some() {
+        helpers.push(build_rt_thunk_rethrow(
+            exc_active_gl.expect("exception globals with exceptions"),
+            exc_val_gl.expect("exception globals with exceptions"),
+        ));
     }
     if extra_rt.str_slice.is_some() {
         helpers.push(build_rt_char_to_str(rt));
@@ -1680,7 +1744,10 @@ fn emit_wasm_with_flavor(
 
     for func in &adapter_funcs {
         let target_idx = fn_lookup.get(&func.name).expect("adapter target").wasm_idx;
-        let body = build_closure_adapter(target_idx, func.params.len());
+        let body = match extra_rt.closure_open {
+            Some(open) => build_owning_adapter(target_idx, func, rt, open),
+            None => build_closure_adapter(target_idx, func.params.len()),
+        };
         write_u32_leb(&mut sec_code, body.len() as u32);
         sec_code.extend_from_slice(&body);
     }

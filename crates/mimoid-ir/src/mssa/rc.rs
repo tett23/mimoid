@@ -257,7 +257,10 @@ pub(super) fn expand_non_transferring_tail_calls(
                 }
             }
             SsaTerm::TailApplyClosure { closure, args } => {
-                if tail_apply_loop_blocks[bi] {
+                if ownership::closures_consume() {
+                    // The result of a closure is uniform.
+                    matches!(func.ret_type, ValType::Scalar | ValType::Float64)
+                } else if tail_apply_loop_blocks[bi] {
                     false
                 } else {
                     let is_owned_tracked = |v: VReg| -> bool {
@@ -351,6 +354,12 @@ pub(super) fn perceus_inst_consuming_args(
         SsaInst::StoreField { val, .. } => vec![*val],
         SsaInst::AllocThunk { captures, .. } => captures.clone(),
         SsaInst::ExcThrow { val } => vec![*val],
+        SsaInst::ApplyClosure { closure, args, .. } if ownership::closures_consume() => {
+            let mut out = args.clone();
+            out.push(*closure);
+            out
+        }
+        SsaInst::Call { func, .. } if func == "__mimoid_thunk_take" => Vec::new(),
         SsaInst::Call { func, args, .. } => {
             if let Some(borrowed) = func_borrowed.get(func.as_str()) {
                 args.iter()
@@ -607,6 +616,26 @@ pub(super) fn insert_perceus_rc_in_func(
                 }
                 for v in live_before_term.iter() {
                     if is_tracked(v) && !borrowed_vregs.contains(v) && !moved.contains(&v) {
+                        new_insts.push(SsaInst::Drop { src: v });
+                        stats.rc_drops_emitted += 1;
+                    }
+                }
+            }
+            SsaTerm::TailApplyClosure { closure, args } if ownership::closures_consume() => {
+                let mut counts: BTreeMap<VReg, usize> = BTreeMap::new();
+                for &a in args.iter().chain(std::iter::once(&*closure)) {
+                    if check_tracked(a, stats) {
+                        *counts.entry(a).or_insert(0) += 1;
+                    }
+                }
+                for (&r, &count) in &counts {
+                    let moved = usize::from(!borrowed_vregs.contains(r));
+                    for _ in moved..count {
+                        new_insts.push(SsaInst::Dup { src: r });
+                    }
+                }
+                for v in live_before_term.iter() {
+                    if is_tracked(v) && !borrowed_vregs.contains(v) && !counts.contains_key(&v) {
                         new_insts.push(SsaInst::Drop { src: v });
                         stats.rc_drops_emitted += 1;
                     }

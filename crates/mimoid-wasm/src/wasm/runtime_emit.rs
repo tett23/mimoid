@@ -180,6 +180,7 @@ pub(super) fn build_rt_force(
     cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
+    keep: Option<KeepException>,
     mt_meta_base: Option<i32>,
     gl_tid: Option<u32>,
     cont_globals: Option<ThunkContGlobals>,
@@ -196,6 +197,7 @@ pub(super) fn build_rt_force(
                 cyclic_report_fn,
                 trap_on_error,
                 exc_active_gl,
+                keep,
                 cg,
             );
         }
@@ -208,6 +210,7 @@ pub(super) fn build_rt_force(
             cyclic_report_fn,
             trap_on_error,
             exc_active_gl,
+            keep,
         );
     }
     // param 0: val (i64) -> i64
@@ -811,6 +814,7 @@ fn build_rt_force_iter(
     cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
+    keep: Option<KeepException>,
 ) -> Vec<u8> {
     // param 0: val (i64) -> i64
     // local 1: ptr (i32), local 2: state / cap_idx / res_ptr (i32), local 3: meta (i32),
@@ -995,6 +999,9 @@ fn build_rt_force_iter(
         write_u32_leb(&mut b, ea);
         b.push(0x04);
         b.push(BLOCKTYPE_EMPTY);
+        if let Some(keep) = keep {
+            emit_keep_exception(&mut b, 1, keep, rt.dup);
+        }
         b.push(0x20);
         write_u32_leb(&mut b, 1);
         b.push(0x41);
@@ -1337,6 +1344,7 @@ fn build_rt_force_iter_cont(
     cyclic_report_fn: u32,
     trap_on_error: bool,
     exc_active_gl: Option<u32>,
+    keep: Option<KeepException>,
     cg: ThunkContGlobals,
 ) -> Vec<u8> {
     // Explicit chunked ForceContFrame stack state machine (root ADR 0160).
@@ -1683,6 +1691,9 @@ fn build_rt_force_iter_cont(
             write_u32_leb(b, ea);
             b.push(0x04);
             b.push(BLOCKTYPE_EMPTY);
+            if let Some(keep) = keep {
+                emit_keep_exception(b, 1, keep, rt.dup);
+            }
             b.push(0x20);
             write_u32_leb(b, 1);
             b.push(0x41);
@@ -4349,7 +4360,15 @@ pub(super) fn build_rt_apply1_impl(
     // closure layout: [0: rc, 4: TAG_CLOSURE, 8: cap_count, 12: total_arity, 16: fn_id(i32), 20: step_fn_id(i32), 24+: caps(i64)]
     // locals: 2(ptr:i32), 3(cap_count:i32), 4(total_arity:i32), 5(new_ptr:i32), 6(i:i32), 7(step_or_done:i32), 8(tmp_val:i64)
     let mut b = Vec::new();
-    if is_step {
+    // ADR 0252: `$rt_apply1` consumes the closure and the argument, the step version borrows.
+    let consume = mimoid_ir::mssa::closures_consume();
+    let call_get = |b: &mut Vec<u8>, func: u32, local: u32| {
+        b.push(0x20);
+        write_u32_leb(b, local);
+        b.push(0x10);
+        write_u32_leb(b, func);
+    };
+    if is_step || consume {
         write_u32_leb(&mut b, 2);
         write_u32_leb(&mut b, 6);
         b.push(VALTYPE_I32);
@@ -4433,6 +4452,13 @@ pub(super) fn build_rt_apply1_impl(
         write_u32_leb(&mut b, 0);
         b.push(0x10);
         write_u32_leb(&mut b, force_idx);
+        if consume && !is_step {
+            b.push(0x21);
+            write_u32_leb(&mut b, 8);
+            call_get(&mut b, rt.drop, 0);
+            b.push(0x20);
+            write_u32_leb(&mut b, 8);
+        }
         b.push(0x22);
         write_u32_leb(&mut b, 0);
         b.push(0xA7);
@@ -4511,6 +4537,10 @@ pub(super) fn build_rt_apply1_impl(
         b.push(0x0F);
         b.push(0x0B);
 
+        if consume {
+            call_get(&mut b, rt.dup, 0);
+            call_get(&mut b, rt.dup, 1);
+        }
         b.push(0x20);
         write_u32_leb(&mut b, 2);
         b.push(0x20);
@@ -4690,10 +4720,11 @@ pub(super) fn build_rt_apply1_impl(
     b.push(0x37);
     write_u32_leb(&mut b, 3);
     write_u32_leb(&mut b, 32);
-    b.push(0x20);
-    write_u32_leb(&mut b, 1);
-    b.push(0x10);
-    write_u32_leb(&mut b, rt.dup);
+    if consume && !is_step {
+        call_get(&mut b, rt.drop, 0);
+    } else {
+        call_get(&mut b, rt.dup, 1);
+    }
 
     b.push(0x20);
     write_u32_leb(&mut b, 5);

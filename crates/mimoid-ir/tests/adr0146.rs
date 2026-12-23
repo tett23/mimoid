@@ -141,7 +141,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
         }),
     };
 
-    // An indirect target (passed via Closure) must keep its params borrowed and must NOT mutate them.
+    // An indirect target (passed via Closure) owns its params (ADR 0252) and must NOT mutate shared ones.
     let indirect_fn = make_func(
         "ind_bump",
         false,
@@ -213,14 +213,11 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
     .expect("lower_to_ssa");
 
     let ind = find_func(&ssa, "ind_bump");
+    // ADR 0252: the target of a closure owns its parameters, so it may reuse one that turns out
+    // to be unique at run time. Nothing proves it unique.
     assert!(
-        ind.borrowed_params.contains(&0),
-        "indirect target must keep borrowed param 0"
-    );
-    assert_eq!(
-        count_insts(ind, |i| matches!(i, SsaInst::DropReuse { .. })),
-        0,
-        "borrowed indirect target param must not have DropReuse"
+        ind.borrowed_params.is_empty(),
+        "indirect target must own param 0"
     );
     assert_eq!(
         count_insts(ind, |i| matches!(
@@ -231,7 +228,7 @@ fn adr0146_i1_i2_i3_shared_vs_unique_reuse_soundness() {
             }
         )),
         0,
-        "borrowed indirect target param must not have guaranteed_unique AllocReuse"
+        "indirect target param must not have guaranteed_unique AllocReuse"
     );
 
     let la = find_func(&ssa, "live_after");

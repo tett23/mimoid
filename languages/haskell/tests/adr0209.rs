@@ -484,6 +484,90 @@ outlive n = go n 0
     run_driver(src, &["outlive"], &[Start::Default, Start::Always], driver);
 }
 
+/// ADR 0252 prototype: a body that took the captures out of its thunk, or opened its closure,
+/// runs while a collection starts, and what it took is part of a cycle.
+#[test]
+fn adr0209_i3_cycles_of_thunks_without_captures() {
+    let src = r#"module Main (grown, failed, opened, stored) where
+
+import Control.Exception
+import System.IO.Unsafe (unsafePerformIO)
+
+burn :: Int -> Int -> Int
+burn 0 s = s
+burn n s = let { ys = n : ys; t = s + head (tail ys) } in t `seq` burn (n - 1) t
+{-# NOINLINE burn #-}
+
+-- The thunk of the tail has `xs` as a capture, and makes candidates while it runs.
+grow :: Int -> [Int] -> [Int]
+grow k ys = case burn 5 k of b -> (b + head ys) : ys
+{-# NOINLINE grow #-}
+
+grown :: Int -> Int
+grown k = let xs = k : grow k xs in sum (take 6 xs)
+
+-- The tail fails, is caught, and fails again with the same exception.
+fall :: Int -> [Int] -> [Int]
+fall k ys = if burn 5 k > 0 then throw (ErrorCall (show (k + head ys))) else ys
+{-# NOINLINE fall #-}
+
+failed :: Int -> Int
+failed k = unsafePerformIO (do { a <- go; b <- go; return (a * 1000 + b) })
+  where
+    xs = k : fall k xs
+    go = do
+      r <- try (evaluate (length (take 3 xs)))
+      return (case r of { Left (ErrorCall m) -> length m; Right v -> negate v })
+
+data Fun = Fun (Int -> Int -> Int)
+
+call :: Fun -> Int -> Int -> Int
+call (Fun g) = g
+{-# NOINLINE call #-}
+
+-- A closure that captures the table that holds it, once shared and once not.
+opened :: Int -> Int
+opened k = call (head fs) 4 1 + call (fs !! 1) 3 2
+  where
+    fs =
+      [ Fun (\n a -> if n <= 0 then k + a else burn 2 0 `seq` call (fs !! 1) (n - 1) (a + n)),
+        Fun (\n a -> if n <= 0 then k - a else burn 2 0 `seq` call (head fs) (n - 1) (a * 2))
+      ]
+
+-- The values leave the cycle, which dies before they are evaluated.
+part :: Int -> [Int]
+part k = let xs = k : map (+ 1) (take 4 xs) in tail xs
+{-# NOINLINE part #-}
+
+stored :: Int -> Int
+stored k = let p = part k in burn 5 0 `seq` (sum p + length p)
+"#;
+    // opened: 4 1 -> 3 5 -> 2 10 -> 1 12 -> 0 24 -> k + 24, and 3 2 -> 2 4 -> 1 6 -> 0 12 -> k + 12.
+    let driver = "static int64_t digits(int64_t n) { int64_t d = 1; while (n > 9) { n /= 10; d++; } return d; }\n\
+         int main(void) {\n\
+         int64_t (*const forms[])(int64_t) = {grown, failed, opened, stored};\n\
+         for (int i = 0; i < 4; i++) {\n\
+         forms[i](INT(1));\n\
+         __mimoid_collect_cycles();\n\
+         int64_t before = __mimoid_heap_in_use();\n\
+         for (int64_t k = 1; k < 9; k++) {\n\
+         int64_t b = 15 + k;\n\
+         int64_t want = i == 0 ? 3 * k + 3 * (b + k) : i == 1 ? 1001 * digits(2 * k) : i == 2 ? 2 * k + 36 : 4 * k + 10 + 4;\n\
+         CHECK(forms[i](INT(k)), INT(want));\n\
+         }\n\
+         __mimoid_collect_cycles();\n\
+         CHECK(__mimoid_heap_in_use(), before);\n\
+         }\n\
+         return 0;\n\
+         }\n";
+    run_driver(
+        src,
+        &["grown", "failed", "opened", "stored"],
+        &[Start::Default, Start::After(1), Start::Always],
+        driver,
+    );
+}
+
 /// The arrays of ADR 0205 join this test once they exist.
 #[test]
 fn adr0209_a1_self_referring_tables() {

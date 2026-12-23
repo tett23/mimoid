@@ -921,6 +921,7 @@ pub fn emit_x86_64_program_with_options(
         has_thunk_yield,
         !host_indices.is_empty(),
         cycle,
+        !fn_lookup.adapter_funcs.is_empty(),
         !fn_lookup.bounce_adapter_funcs.is_empty(),
     );
     if has_thunks {
@@ -1003,7 +1004,13 @@ pub fn emit_x86_64_program_with_options(
             offset: asm.pos(),
             is_global: false,
         });
-        emit_closure_adapter(&mut asm, func, &user_sym(&func.name), os);
+        emit_closure_adapter(
+            &mut asm,
+            func,
+            &user_sym(&func.name),
+            os,
+            opts.concurrency == ConcurrencyMode::MultiThread,
+        );
     }
     if !fn_lookup.bounce_adapter_funcs.is_empty() {
         for (idx, func) in fn_lookup.bounce_adapter_funcs.iter().enumerate() {
@@ -1185,6 +1192,7 @@ fn emit_rt_helpers(
     has_thunk_yield: bool,
     has_host_calls: bool,
     cycle: Option<(usize, CycleSettings)>,
+    has_adapters: bool,
     _has_bounces: bool,
 ) {
     let is_mt = opts.concurrency == ConcurrencyMode::MultiThread;
@@ -1859,6 +1867,99 @@ fn emit_rt_helpers(
         asm.rt_ret(is_win);
     }
 
+    // ADR 0252: gives the captures of the closure rdi to the caller and releases rdi.
+    if closures_consume() && has_adapters {
+        symbols.push(NativeSymbol {
+            name: "__mimoid_closure_open".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.rt_enter(is_win);
+        asm.rt_prologue(32, is_win);
+        let shared = asm.new_label();
+        let clear = asm.new_label();
+        let next = asm.new_label();
+        let release = asm.new_label();
+        asm.store_m64(RBP, -8, RDI);
+        asm.load_m32z_to_64(RCX, RDI, 8);
+        asm.add_ri32(RDI, 32);
+        asm.load_m64(RAX, RBP, -8);
+        asm.load_m32s_to_64(RAX, RAX, 0);
+        asm.cmp_ri32(RAX, 1);
+        asm.jcc_label(Cc::Ne, shared);
+        asm.mov_ri64(RAX, 0);
+        asm.bind(clear);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, release);
+        asm.store_m64(RDI, 0, RAX);
+        asm.add_ri32(RDI, 8);
+        asm.sub_ri32(RCX, 1);
+        asm.jmp_label(clear);
+        asm.bind(shared);
+        asm.store_m64(RBP, -16, RCX);
+        asm.store_m64(RBP, -24, RDI);
+        asm.bind(next);
+        asm.load_m64(RCX, RBP, -16);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, release);
+        asm.sub_ri32(RCX, 1);
+        asm.store_m64(RBP, -16, RCX);
+        asm.load_m64(RAX, RBP, -24);
+        asm.load_m64(RDI, RAX, 0);
+        asm.add_ri32(RAX, 8);
+        asm.store_m64(RBP, -24, RAX);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.jmp_label(next);
+        asm.bind(release);
+        asm.load_m64(RDI, RBP, -8);
+        asm.rt_call_sym("__mimoid_drop", is_win);
+        asm.epilogue();
+        asm.rt_ret(is_win);
+    }
+
+    // ADR 0252: drops the captures of the thunk rdi and clears their slots.
+    if has_thunks {
+        symbols.push(NativeSymbol {
+            name: "__mimoid_thunk_take".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.rt_enter(is_win);
+        asm.rt_prologue(32, is_win);
+        let next = asm.new_label();
+        let done = asm.new_label();
+        asm.load_m32z_to_64(RCX, RDI, 12);
+        asm.mov_rr(RAX, RCX);
+        // Bit 30 of the metadata: the captures are gone, so an exception has to be kept.
+        asm.mov_ri64(RDX, 0x8000_0000);
+        asm.and_rr(RAX, RDX);
+        asm.mov_ri64(RDX, 0x4000_0000);
+        asm.add_rr(RAX, RDX);
+        asm.store_m32(RDI, 12, RAX);
+        asm.mov_ri64(RDX, 0x7FFF_FFFF);
+        asm.and_rr(RCX, RDX);
+        asm.store_m64(RBP, -16, RCX);
+        asm.add_ri32(RDI, 24);
+        asm.store_m64(RBP, -24, RDI);
+        asm.bind(next);
+        asm.load_m64(RCX, RBP, -16);
+        asm.test_rr(RCX, RCX);
+        asm.jcc_label(Cc::E, done);
+        asm.sub_ri32(RCX, 1);
+        asm.store_m64(RBP, -16, RCX);
+        asm.load_m64(RAX, RBP, -24);
+        asm.load_m64(RDI, RAX, 0);
+        asm.mov_ri64(RCX, 0);
+        asm.store_m64(RAX, 0, RCX);
+        asm.add_ri32(RAX, 8);
+        asm.store_m64(RBP, -24, RAX);
+        asm.rt_call_sym("__mimoid_drop", is_win);
+        asm.jmp_label(next);
+        asm.bind(done);
+        asm.epilogue();
+        asm.rt_ret(is_win);
+    }
+
     // 3c. __mimoid_drop(src: rdi)
     push_rt(symbols, "__mimoid_drop", asm.pos());
     asm.rt_enter(is_win);
@@ -2234,8 +2335,17 @@ fn emit_rt_helpers(
         let not_thunk = asm.new_label();
         asm.jcc_label(Cc::Ne, not_thunk);
         asm.store_m64(RBP, -8, RSI);
-        asm.rt_call_sym("__mimoid_force", is_win);
-        asm.store_m64(RBP, -48, RAX);
+        if closures_consume() {
+            asm.store_m64(RBP, -16, RDI);
+            asm.rt_call_sym("__mimoid_force", is_win);
+            asm.store_m64(RBP, -24, RAX);
+            asm.load_m64(RDI, RBP, -16);
+            asm.rt_call_sym("__mimoid_drop", is_win);
+            asm.load_m64(RAX, RBP, -24);
+        } else {
+            asm.rt_call_sym("__mimoid_force", is_win);
+            asm.store_m64(RBP, -48, RAX);
+        }
         asm.load_m64(RSI, RBP, -8);
         asm.mov_rr(RDI, RAX);
         asm.test_rr(RDI, RDI);
@@ -2340,8 +2450,13 @@ fn emit_rt_helpers(
     asm.add_rr(R10, RAX);
     asm.load_m64(RCX, RBP, -16);
     asm.store_m64(R10, 0, RCX);
-    asm.mov_rr(RDI, RCX);
-    asm.rt_call_sym("__mimoid_dup", is_win);
+    if closures_consume() {
+        asm.load_m64(RDI, RBP, -8);
+        asm.rt_call_sym("__mimoid_drop", is_win);
+    } else {
+        asm.mov_rr(RDI, RCX);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+    }
     if has_thunks {
         let no_forced_partial = asm.new_label();
         asm.load_m64(RDI, RBP, -48);
@@ -2368,6 +2483,25 @@ fn emit_rt_helpers(
         asm.rt_call_sym("__mimoid_dup", is_win);
         asm.load_m64(RAX, RBP, -8);
         asm.epilogue();
+        asm.rt_ret(is_win);
+
+        // ADR 0252: throws the exception that the thunk rdi keeps.
+        symbols.push(NativeSymbol {
+            name: "__mimoid_thunk_rethrow".to_owned(),
+            offset: asm.pos(),
+            is_global: false,
+        });
+        asm.rt_enter(is_win);
+        asm.load_m64(RCX, RDI, 24);
+        asm.mov_ri64(RAX, 0);
+        asm.store_m64(RDI, 24, RAX);
+        asm.mov_ri64(RAX, 0xC000_0000);
+        asm.store_m32(RDI, 12, RAX);
+        asm.lea_rip(R8, RelocTarget::Data(0));
+        asm.store_m64(R8, DATA_OFF_EXC_VAL as i32, RCX);
+        asm.mov_ri64(RAX, 1);
+        asm.store_m64(R8, DATA_OFF_EXC_ACTIVE as i32, RAX);
+        asm.mov_ri64(RAX, 0);
         asm.rt_ret(is_win);
 
         // 6b. __mimoid_force(val: rdi) -> rax
@@ -2908,6 +3042,25 @@ fn emit_rt_helpers(
 
             asm.bind(unwind_error_cur);
             asm.load_m64(RDI, RBP, -8);
+            if has_exceptions {
+                let kept = asm.new_label();
+                asm.load_m32z_to_64(RCX, RDI, 12);
+                asm.mov_ri64(RAX, 0x4000_0000);
+                asm.and_rr(RCX, RAX);
+                asm.test_rr(RCX, RCX);
+                asm.jcc_label(Cc::E, kept);
+                asm.lea_rip(R8, RelocTarget::Data(0));
+                asm.load_m64(RCX, R8, DATA_OFF_EXC_VAL as i32);
+                asm.store_m64(RDI, 24, RCX);
+                asm.mov_ri64(RAX, 0x8000_0001);
+                asm.store_m32(RDI, 12, RAX);
+                asm.lea_rip(RAX, RelocTarget::Func("__mimoid_thunk_rethrow".to_owned()));
+                asm.store_m64(RDI, 16, RAX);
+                asm.mov_rr(RDI, RCX);
+                asm.rt_call_sym("__mimoid_dup", is_win);
+                asm.load_m64(RDI, RBP, -8);
+                asm.bind(kept);
+            }
             asm.mov_ri64(RCX, i64::from(THUNK_STATE_UNFORCED));
             asm.store_m32(RDI, 8, RCX); // captures, meta, and code_ptr untouched
             asm.bind(unwind_error_pending);
@@ -3019,6 +3172,16 @@ fn emit_rt_helpers(
     asm.epilogue();
     asm.jmp_r(RAX);
     asm.bind(step_val_call);
+    if closures_consume() {
+        // The caller keeps what it passes; the callee consumes.
+        asm.store_m64(RBP, -8, RDI);
+        asm.store_m64(RBP, -16, RSI);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.load_m64(RDI, RBP, -16);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.load_m64(RDI, RBP, -8);
+        asm.load_m64(RSI, RBP, -16);
+    }
     asm.load_m64(RAX, RDI, 16); // adapter_ptr
     if is_win {
         asm.mov_rr(RCX, RDI);
@@ -3029,6 +3192,16 @@ fn emit_rt_helpers(
     asm.epilogue();
     asm.rt_jmp_sym("__mimoid_wrap_tramp_done", true, is_win);
     asm.bind(step_partial);
+    if closures_consume() {
+        // The caller keeps what it passes; the callee consumes.
+        asm.store_m64(RBP, -8, RDI);
+        asm.store_m64(RBP, -16, RSI);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.load_m64(RDI, RBP, -16);
+        asm.rt_call_sym("__mimoid_dup", is_win);
+        asm.load_m64(RDI, RBP, -8);
+        asm.load_m64(RSI, RBP, -16);
+    }
     asm.rt_call_sym("__mimoid_apply1", is_win);
     asm.mov_rr(RDI, RAX);
     asm.epilogue();
@@ -5593,7 +5766,108 @@ fn emit_exact_int_x64_helpers(
     asm.rt_ret(is_win);
 }
 
-fn emit_closure_adapter(asm: &mut X64Asm, target: &SsaFunc, target_sym: &str, os: NativeOsKind) {
+fn closures_consume() -> bool {
+    mimoid_ir::mssa::closures_consume()
+}
+
+/// ADR 0252. The adapter of a step function borrows the closure and the argument, any other
+/// one consumes them; the target gets a reference for each parameter that it owns.
+fn emit_owning_adapter(
+    asm: &mut X64Asm,
+    target: &SsaFunc,
+    target_sym: &str,
+    os: NativeOsKind,
+    in_place: bool,
+) {
+    let regs = arg_regs(os);
+    let limit = regs.len();
+    let arity = target.params.len();
+    let step = target.returns_bounce;
+    let consume = target.borrowed_params.is_empty() && !step;
+    let extra = arity.saturating_sub(limit);
+    let shadow = if os.is_windows() { 32 } else { 0 };
+    let args_at = shadow + extra * 8;
+    let clo_at = args_at + arity * 8;
+    let arg = |i: usize| (args_at + i * 8) as i32;
+    let clo = clo_at as i32;
+    asm.prologue(((clo_at + 24 + 15) & !15) as u32);
+    asm.store_m64(RSP, clo, regs[0]);
+    asm.store_m64(RSP, clo + 8, regs[1]);
+    asm.mov_rr(R10, regs[0]);
+    for i in 0..arity {
+        if i + 1 == arity {
+            asm.store_m64(RSP, arg(i), regs[1]);
+        } else {
+            asm.load_m64(RAX, R10, (32 + i * 8) as i32);
+            asm.store_m64(RSP, arg(i), RAX);
+        }
+    }
+    if consume && in_place {
+        // Only a plain count above 1 is handled here: the closure stays alive for its owner.
+        let open = asm.new_label();
+        let opened = asm.new_label();
+        let kept = asm.new_label();
+        asm.load_m32s_to_64(RAX, regs[0], 0);
+        asm.cmp_ri32(RAX, 1);
+        asm.jcc_label(Cc::Le, open);
+        asm.cmp_ri32(RAX, i32::MAX);
+        asm.jcc_label(Cc::E, kept);
+        asm.sub_ri32(RAX, 1);
+        asm.store_m32(regs[0], 0, RAX);
+        asm.bind(kept);
+        for i in crate::aarch64::captured_pointers(target) {
+            asm.load_m64(regs[0], RSP, arg(i));
+            asm.call_sym("__mimoid_dup");
+        }
+        asm.jmp_label(opened);
+        asm.bind(open);
+        asm.call_sym("__mimoid_closure_open");
+        asm.bind(opened);
+    } else if consume {
+        asm.call_sym("__mimoid_closure_open");
+    } else {
+        for i in (0..arity).filter(|i| !target.borrowed_params.contains(i)) {
+            asm.load_m64(regs[0], RSP, arg(i));
+            asm.call_sym("__mimoid_dup");
+        }
+    }
+    for i in limit..arity {
+        asm.load_m64(RAX, RSP, arg(i));
+        asm.store_m64(RSP, (shadow + (i - limit) * 8) as i32, RAX);
+    }
+    for (i, &reg) in regs.iter().enumerate().take(arity) {
+        asm.load_m64(reg, RSP, arg(i));
+    }
+    if (consume || step) && extra == 0 {
+        asm.epilogue();
+        asm.jmp_sym(target_sym);
+        return;
+    }
+    asm.call_sym(target_sym);
+    if !consume && !step {
+        asm.store_m64(RSP, clo + 16, RAX);
+        asm.load_m64(regs[0], RSP, clo);
+        asm.call_sym("__mimoid_drop");
+        asm.load_m64(regs[0], RSP, clo + 8);
+        asm.call_sym("__mimoid_drop");
+        asm.load_m64(RAX, RSP, clo + 16);
+    }
+    asm.epilogue();
+    asm.ret();
+}
+
+fn emit_closure_adapter(
+    asm: &mut X64Asm,
+    target: &SsaFunc,
+    target_sym: &str,
+    os: NativeOsKind,
+    is_mt: bool,
+) {
+    if closures_consume() {
+        let in_place = !is_mt && mimoid_ir::mssa::closures_open_in_place();
+        emit_owning_adapter(asm, target, target_sym, os, in_place);
+        return;
+    }
     // fn(clo: a0, arg: a1) -> rax
     let regs = arg_regs(os);
     let reg_limit = regs.len();
@@ -7878,6 +8152,15 @@ where
             asm.mov_ri64(RCX, i64::from(i32::MAX));
             asm.store_m32(ro, 0, RCX);
         }
+        SsaInst::Call { func, args, .. } if func == "__mimoid_thunk_take" => {
+            // An error that is not an exception evaluates the thunk again, so it keeps them.
+            if env.opts.limits.trap_mode != TrapMode::StructuredError
+                && env.opts.concurrency != ConcurrencyMode::MultiThread
+            {
+                emit_call_args(asm, args, loc_of, slot_disp, tmp_disp, env.os);
+                asm.call_sym("__mimoid_thunk_take");
+            }
+        }
         SsaInst::Call { dst, func, args } => {
             if !env.fn_lookup.contains(func) {
                 return Err(LowerError::new(format!("unknown function '{func}'")));
@@ -8116,7 +8399,11 @@ where
                     asm.jcc_label(Cc::Ne, bail);
                 }
             }
-            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_disp, false, env.os);
+            // The trampoline driver keeps what it passes.
+            let borrows = func.name.starts_with("__tramp_apply_step_");
+            emit_apply_closure_seq(
+                asm, *dst, *closure, args, loc_of, slot_disp, false, borrows, env.os,
+            );
             if env.metering_active {
                 asm.call_sym("__mimoid_leave_depth");
                 emit_err_check(asm);
@@ -8130,7 +8417,9 @@ where
                     asm.jcc_label(Cc::Ne, bail);
                 }
             }
-            emit_apply_closure_seq(asm, *dst, *closure, args, loc_of, slot_disp, true, env.os);
+            emit_apply_closure_seq(
+                asm, *dst, *closure, args, loc_of, slot_disp, true, true, env.os,
+            );
             if env.metering_active {
                 asm.call_sym("__mimoid_leave_depth");
                 emit_err_check(asm);
@@ -8959,7 +9248,9 @@ where
                         asm.mov_rr(a1, ra);
                     }
                     asm.call_sym("__mimoid_apply1");
-                    if idx > 0 {
+                    if idx > 0 && closures_consume() {
+                        asm.add_ri32(RSP, stack_save);
+                    } else if idx > 0 {
                         asm.store_m64(RSP, save_off + 8, RAX);
                         asm.load_m64(a0, RSP, save_off);
                         asm.call_sym("__mimoid_drop");
@@ -9072,6 +9363,7 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
     loc_of: &L,
     slot_disp: &impl Fn(usize) -> i32,
     last_is_step: bool,
+    borrows: bool,
     os: NativeOsKind,
 ) {
     let regs = arg_regs(os);
@@ -9098,8 +9390,25 @@ fn emit_apply_closure_seq<L: Fn(VReg) -> RegLoc>(
         } else {
             "__mimoid_apply1"
         };
+        let step = last_is_step && idx == last;
+        if closures_consume() && borrows && !step {
+            // Give `__mimoid_apply1` its own references. A partial application is ours already.
+            asm.sub_ri32(RSP, stack_save);
+            asm.store_m64(RSP, save_off, a0);
+            asm.store_m64(RSP, save_off + 8, a1);
+            if idx == 0 {
+                asm.call_sym("__mimoid_dup");
+            }
+            asm.load_m64(a0, RSP, save_off + 8);
+            asm.call_sym("__mimoid_dup");
+            asm.load_m64(a0, RSP, save_off);
+            asm.load_m64(a1, RSP, save_off + 8);
+            asm.add_ri32(RSP, stack_save);
+        }
         asm.call_sym(helper);
-        if idx > 0 {
+        if idx > 0 && closures_consume() && !step {
+            asm.add_ri32(RSP, stack_save);
+        } else if idx > 0 {
             asm.store_m64(RSP, save_off + 8, RAX);
             asm.load_m64(a0, RSP, save_off);
             asm.call_sym("__mimoid_drop");

@@ -425,6 +425,7 @@ impl<'a> FuncCheck<'a> {
                     .map(|(_, &a)| a)
                     .collect()
             }
+            SsaTerm::TailApplyClosure { .. } if ownership::closures_consume() => term_inputs(term),
             // The trampoline driver releases what a CPS function hands to its continuation.
             SsaTerm::TailApplyClosure { .. } if is_trampoline_candidate_func(self.func) => {
                 term_inputs(term)

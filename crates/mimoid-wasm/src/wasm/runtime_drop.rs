@@ -97,6 +97,225 @@ fn mov(b: &mut Vec<u8>, dst: u32, src: u32) {
     set(b, dst);
 }
 
+/// Emits `local.get ptr; i32.add off`, and the end of `count` (on the stack) i64 slots there.
+fn emit_slot_range(b: &mut Vec<u8>, ptr: u32, off: i32, p: u32, end: u32) {
+    i32c(b, 3);
+    b.push(0x74); // i32.shl
+    get(b, ptr);
+    i32c(b, off);
+    b.push(0x6A);
+    tee(b, p);
+    b.push(0x6A);
+    set(b, end);
+}
+
+/// `while p < end { body; p += 8 }`.
+fn emit_slot_loop(b: &mut Vec<u8>, p: u32, end: u32, body: impl Fn(&mut Vec<u8>)) {
+    open(b, BLOCK);
+    open(b, LOOP);
+    get(b, p);
+    get(b, end);
+    b.push(0x4F); // i32.ge_u
+    br_if(b, 1);
+    body(b);
+    get(b, p);
+    i32c(b, 8);
+    b.push(0x6A);
+    set(b, p);
+    br(b, 0);
+    b.push(END);
+    b.push(END);
+}
+
+/// ADR 0252: gives the captures of a closure to the caller and releases the closure.
+pub(super) fn build_rt_closure_open(rt: RtFns) -> Vec<u8> {
+    // param 0: closure (i64) -> (); 1: ptr, 2: p, 3: end
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 3);
+    b.push(VALTYPE_I32);
+    get(&mut b, 0);
+    b.push(0xA7);
+    tee(&mut b, 1);
+    load32(&mut b, 8);
+    emit_slot_range(&mut b, 1, 32, 2, 3);
+    get(&mut b, 1);
+    load32(&mut b, 0);
+    i32c(&mut b, 1);
+    b.push(0x46); // i32.eq
+    open(&mut b, IF);
+    emit_slot_loop(&mut b, 2, 3, |b| {
+        get(b, 2);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        store64(b, 0);
+    });
+    b.push(ELSE);
+    emit_slot_loop(&mut b, 2, 3, |b| {
+        get(b, 2);
+        load64(b, 0);
+        b.push(0x10);
+        write_u32_leb(b, rt.dup);
+    });
+    b.push(END);
+    get(&mut b, 0);
+    b.push(0x10);
+    write_u32_leb(&mut b, rt.drop);
+    b.push(END);
+    b
+}
+
+/// ADR 0252: drops the captures of a thunk and clears their slots. Bit 30 of the metadata
+/// records that they are gone, so that `$rt_force` keeps an exception.
+pub(super) fn build_rt_thunk_take(rt: RtFns) -> Vec<u8> {
+    // param 0: thunk (i64) -> (); 1: ptr, 2: p, 3: end, 4: meta
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 4);
+    b.push(VALTYPE_I32);
+    get(&mut b, 0);
+    b.push(0xA7);
+    tee(&mut b, 1);
+    load32(&mut b, 12);
+    set(&mut b, 4);
+    get(&mut b, 1);
+    get(&mut b, 4);
+    i32c(&mut b, 0x8000_0000_u32 as i32);
+    b.push(0x71);
+    i32c(&mut b, THUNK_TAKEN);
+    b.push(0x72);
+    store32(&mut b, 12);
+    get(&mut b, 4);
+    i32c(&mut b, 0x7FFF_FFFF);
+    b.push(0x71);
+    emit_slot_range(&mut b, 1, 24, 2, 3);
+    emit_slot_loop(&mut b, 2, 3, |b| {
+        get(b, 2);
+        load64(b, 0);
+        get(b, 2);
+        b.push(0x42);
+        write_i64_leb(b, 0);
+        store64(b, 0);
+        b.push(0x10);
+        write_u32_leb(b, rt.drop);
+    });
+    b.push(END);
+    b
+}
+
+const THUNK_TAKEN: i32 = 0x4000_0000;
+
+/// ADR 0252: the code of a thunk that keeps the exception that its evaluation threw.
+pub(super) fn build_rt_thunk_rethrow(exc_active_gl: u32, exc_val_gl: u32) -> Vec<u8> {
+    // param 0: thunk (i64) -> i64; 1: ptr
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I32);
+    get(&mut b, 0);
+    b.push(0xA7);
+    tee(&mut b, 1);
+    load64(&mut b, 24);
+    b.push(0x24);
+    write_u32_leb(&mut b, exc_val_gl);
+    i32c(&mut b, 1);
+    b.push(0x24);
+    write_u32_leb(&mut b, exc_active_gl);
+    get(&mut b, 1);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    store64(&mut b, 24);
+    get(&mut b, 1);
+    i32c(&mut b, 0xC000_0000_u32 as i32);
+    store32(&mut b, 12);
+    b.push(0x42);
+    write_i64_leb(&mut b, 0);
+    b.push(END);
+    b
+}
+
+/// ADR 0252: when the thunk in the local `ptr` gave its captures away, it keeps the exception.
+pub(super) fn emit_keep_exception(b: &mut Vec<u8>, ptr: u32, keep: KeepException, dup: u32) {
+    get(b, ptr);
+    load32(b, 12);
+    i32c(b, THUNK_TAKEN);
+    b.push(0x71);
+    open(b, IF);
+    get(b, ptr);
+    b.push(0x23);
+    write_u32_leb(b, keep.exc_val_gl);
+    store64(b, 24);
+    b.push(0x23);
+    write_u32_leb(b, keep.exc_val_gl);
+    b.push(0x10);
+    write_u32_leb(b, dup);
+    get(b, ptr);
+    i32c(b, 0x8000_0001_u32 as i32);
+    store32(b, 12);
+    get(b, ptr);
+    b.push(0x42);
+    write_i64_leb(b, i64::from(keep.rethrow_table_idx));
+    store64(b, 16);
+    b.push(END);
+}
+
+/// ADR 0252: the adapter of a step function borrows the closure and the argument, any other
+/// one consumes them; the target gets a reference for each parameter that it owns.
+pub(super) fn build_owning_adapter(
+    target_fn_idx: u32,
+    target: &SsaFunc,
+    rt: RtFns,
+    closure_open: u32,
+) -> Vec<u8> {
+    // param 0: closure (i32), param 1: last argument (i64) -> i64; 2: result
+    let arity = target.params.len();
+    let step = target.returns_bounce;
+    let consume = target.borrowed_params.is_empty() && !step;
+    let param = |b: &mut Vec<u8>, i: usize| {
+        if i + 1 == arity {
+            get(b, 1);
+        } else {
+            get(b, 0);
+            load64(b, (32 + i * 8) as u32);
+        }
+    };
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, 1);
+    b.push(VALTYPE_I64);
+    if !consume {
+        for i in (0..arity).filter(|i| !target.borrowed_params.contains(i)) {
+            param(&mut b, i);
+            b.push(0x10);
+            write_u32_leb(&mut b, rt.dup);
+        }
+    }
+    for i in 0..arity {
+        param(&mut b, i);
+    }
+    if consume {
+        get(&mut b, 0);
+        b.push(0xAD); // i64.extend_i32_u
+        b.push(0x10);
+        write_u32_leb(&mut b, closure_open);
+    }
+    b.push(0x10);
+    write_u32_leb(&mut b, target_fn_idx);
+    if !consume && !step {
+        set(&mut b, 2);
+        get(&mut b, 0);
+        b.push(0xAD);
+        b.push(0x10);
+        write_u32_leb(&mut b, rt.drop);
+        get(&mut b, 1);
+        b.push(0x10);
+        write_u32_leb(&mut b, rt.drop);
+        get(&mut b, 2);
+    }
+    b.push(END);
+    b
+}
+
 pub(super) fn build_rt_dup(heap_init: i32, mt_meta_base: Option<i32>) -> Vec<u8> {
     // param 0: src (i64) -> (); local 1: ptr (i32), local 2: rc (i32), local 3: unused (i32)
     let mut b = Vec::new();

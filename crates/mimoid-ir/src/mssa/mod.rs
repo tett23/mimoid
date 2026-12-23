@@ -35,7 +35,9 @@ pub use llir::{
 };
 pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
-pub use ownership::analyze_ownership_and_borrowing;
+pub use ownership::{
+    analyze_ownership_and_borrowing, closures_consume, closures_open_in_place, exports_entry_only,
+};
 pub use rc_check::{RcBalance, check_rc_balance, check_reuse_windows};
 pub use simd::vectorize_loops_ssa;
 pub use trampoline::lower_trampolines;
@@ -378,6 +380,10 @@ pub fn lower_to_ssa_with_options(
         },
     );
     debug_assert_eq!(type_analysis.closed_ctor_analysis_runs, 1);
+    let take = ownership::thunks_give_captures();
+    if take {
+        hoist_thunk_captures(&mut program);
+    }
     let ownership = measure_slot_us(
         timings.as_deref_mut().map(|t| &mut t.insert_shared_dups_us),
         || analyze_ownership_and_borrowing(&mut program),
@@ -391,6 +397,9 @@ pub fn lower_to_ssa_with_options(
         || plan_reuse_and_uniqueness(&mut program, &ownership, optimize, stats),
     );
     insert_perceus_rc(&mut program, &ownership, reuse_plans, stats);
+    if take {
+        release_thunk_captures(&mut program);
+    }
     debug_assert!(
         verify_uniform_representation(&program).is_ok(),
         "ADR 0053/0067 mSSA verification failed after boxing: {:?}",
@@ -402,6 +411,65 @@ pub fn lower_to_ssa_with_options(
         check_reuse_windows(&program)
     );
     Ok(program)
+}
+
+/// Prototype C: a thunk body that does not yield, whose parameter 0 is the thunk itself.
+fn takes_captures(f: &SsaFunc) -> bool {
+    f.name.starts_with("__mimoid_thunk_")
+        && !f.name.starts_with("__mimoid_thunk_wrap_")
+        && !f.params.is_empty()
+        && f.purity <= Purity::PartialPure
+        && !f.blocks.iter().flat_map(|b| &b.insts).any(|i| {
+            matches!(i, SsaInst::ThunkYield { .. })
+                || matches!(i, SsaInst::StoreField { obj, .. } if *obj == f.params[0])
+        })
+}
+
+fn hoist_thunk_captures(program: &mut SsaProgram) {
+    for f in program.funcs.iter_mut().filter(|f| takes_captures(f)) {
+        let me = f.params[0];
+        let mut loads = Vec::new();
+        for b in &mut f.blocks {
+            b.insts.retain(|i| {
+                let hit = matches!(i, SsaInst::LoadField { src, .. } if *src == me);
+                if hit {
+                    loads.push(i.clone());
+                }
+                !hit
+            });
+        }
+        loads.append(&mut f.blocks[0].insts);
+        f.blocks[0].insts = loads;
+    }
+}
+
+fn release_thunk_captures(program: &mut SsaProgram) {
+    for f in program.funcs.iter_mut().filter(|f| takes_captures(f)) {
+        let me = f.params[0];
+        let insts = &mut f.blocks[0].insts;
+        let last = insts
+            .iter()
+            .rposition(|i| matches!(i, SsaInst::LoadField { src, .. } if *src == me));
+        let Some(last) = last else { continue };
+        // Past the `Dup`s that belong to the loads.
+        let mut at = last + 1;
+        while matches!(insts.get(at), Some(SsaInst::Dup { .. }))
+            || matches!(insts.get(at), Some(SsaInst::Drop { src }) if *src != me)
+        {
+            at += 1;
+        }
+        let dst = f.num_vregs;
+        f.num_vregs += 1;
+        f.vreg_types.push(ValType::Scalar);
+        insts.insert(
+            at,
+            SsaInst::Call {
+                dst,
+                func: "__mimoid_thunk_take".to_owned(),
+                args: vec![me],
+            },
+        );
+    }
 }
 
 fn optimize_ssa_func(

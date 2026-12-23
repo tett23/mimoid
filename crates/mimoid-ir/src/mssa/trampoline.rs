@@ -240,7 +240,9 @@ pub fn lower_trampolines(
                         captures.extend(args);
                         let mut seen_in_cap = BTreeSet::new();
                         for &c in &captures {
-                            if (borrowed_vregs.contains(&c) || !seen_in_cap.insert(c))
+                            // With ADR 0252 the terminator already owns each operand.
+                            if !ownership::closures_consume()
+                                && (borrowed_vregs.contains(&c) || !seen_in_cap.insert(c))
                                 && step
                                     .vreg_types
                                     .get(c)

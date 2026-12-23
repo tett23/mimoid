@@ -79,6 +79,8 @@ struct EmitCtx<'a> {
     heap_init: i32,
     /// Whether `Dup` and `Drop` of a `SmallInt` test for an immediate before the call.
     inline_small_int_test: bool,
+    /// Whether the function runs under the trampoline driver, which keeps what it passes.
+    keeps_operands: bool,
 }
 
 /// The most locals times inline tests of `SmallInt` `Dup` and `Drop` in one function. Both
@@ -264,6 +266,7 @@ pub(super) fn build_ssa_func_body(
         heap_init: env.heap_init,
         inline_small_int_test: small_int_rc_count(func).saturating_mul(next_local as usize)
             <= MAX_LOCALS_TIMES_SMALL_INT_TESTS,
+        keeps_operands: func.name.starts_with("__tramp_apply_step_"),
     };
 
     let mut b = Vec::new();
@@ -503,6 +506,7 @@ fn emit_apply_closure_seq(
     closure: VReg,
     args: &[VReg],
     last_is_step: bool,
+    borrows: bool,
 ) {
     if args.is_empty() {
         b.push(0x20);
@@ -514,6 +518,16 @@ fn emit_apply_closure_seq(
     b.push(0x20);
     write_u32_leb(b, ctx.local_of(closure));
     let last = args.len() - 1;
+    let consume = mimoid_ir::mssa::closures_consume();
+    if consume && borrows && !(last_is_step && last == 0) {
+        // Give `$rt_apply1` its own references (ADR 0252).
+        for &v in std::iter::once(&closure).chain(&args[..args.len() - usize::from(last_is_step)]) {
+            b.push(0x20);
+            write_u32_leb(b, ctx.local_of(v));
+            b.push(0x10);
+            write_u32_leb(b, ctx.rt.dup);
+        }
+    }
     for (idx, a) in args.iter().enumerate() {
         if idx > 0 {
             b.push(0x22); // local.tee dst (save prev closure)
@@ -530,7 +544,7 @@ fn emit_apply_closure_seq(
                 ctx.rt.apply1
             },
         );
-        if idx > 0 {
+        if idx > 0 && (!consume || (last_is_step && idx == last)) {
             b.push(0x20); // local.get dst (prev closure)
             write_u32_leb(b, ctx.local_of(dst));
             b.push(0x10);
@@ -1488,6 +1502,14 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 write_u32_leb(b, 0);
             }
         }
+        SsaInst::Call { func, args, .. } if func == "__mimoid_thunk_take" => {
+            if let Some(take) = ctx.extra_rt.thunk_take {
+                b.push(0x20);
+                write_u32_leb(b, ctx.local_of(args[0]));
+                b.push(0x10);
+                write_u32_leb(b, take);
+            }
+        }
         SsaInst::Call { dst, func, args } => {
             let idx = ctx
                 .fn_lookup
@@ -1939,7 +1961,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 b.push(0x10);
                 write_u32_leb(b, enter_fn);
             }
-            emit_apply_closure_seq(ctx, b, *dst, *closure, args, false);
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, false, ctx.keeps_operands);
             if let Some(exit_fn) = ctx.extra_rt.exit_call {
                 b.push(0x10);
                 write_u32_leb(b, exit_fn);
@@ -1952,7 +1974,7 @@ fn emit_inst(ctx: &EmitCtx<'_>, b: &mut Vec<u8>, inst: &SsaInst) -> Result<(), L
                 b.push(0x10);
                 write_u32_leb(b, enter_fn);
             }
-            emit_apply_closure_seq(ctx, b, *dst, *closure, args, true);
+            emit_apply_closure_seq(ctx, b, *dst, *closure, args, true, true);
             if let Some(exit_fn) = ctx.extra_rt.exit_call {
                 b.push(0x10);
                 write_u32_leb(b, exit_fn);

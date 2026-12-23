@@ -1112,7 +1112,9 @@ fn adr0174_i4_rc_operations_balance_on_every_path() {
             let ssa = counted_ssa(module, optimize);
             let known = assert_balanced(&ssa, &format!("{what}, optimize={optimize}")).known_leaks;
             if what == "SmallInt forms" {
-                assert!(known > 0, "the closure tail call leaves its argument");
+                // ADR 0252: a closure takes its argument over. Without the optimizer, a direct
+                // tail call still leaves one.
+                assert_eq!(known, usize::from(!optimize), "{what}, optimize={optimize}");
             }
             if optimize {
                 let after = assert_balanced(

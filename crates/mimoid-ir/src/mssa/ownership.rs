@@ -21,13 +21,17 @@ pub fn analyze_ownership_and_borrowing(
         .collect();
     let mut indirect_targets: BTreeSet<String> = BTreeSet::new();
     let mut thunk_abi_targets: BTreeSet<String> = BTreeSet::new();
+    let mut bounce_targets: BTreeSet<String> = BTreeSet::new();
     for func in &program.funcs {
         for b in &func.blocks {
             for inst in &b.insts {
                 match inst {
-                    SsaInst::MakeClosure { func: target, .. }
-                    | SsaInst::MakeBounceClosure { func: target, .. } => {
+                    SsaInst::MakeClosure { func: target, .. } => {
                         indirect_targets.insert(target.clone());
+                    }
+                    SsaInst::MakeBounceClosure { func: target, .. } => {
+                        indirect_targets.insert(target.clone());
+                        bounce_targets.insert(target.clone());
                     }
                     SsaInst::AllocThunk { func: target, .. }
                     | SsaInst::ThunkYield {
@@ -40,9 +44,17 @@ pub fn analyze_ownership_and_borrowing(
             }
         }
     }
+    // Prototype D: what closures run owns its captures and arguments.
+    let closure_owned: BTreeSet<String> = indirect_targets
+        .iter()
+        .filter(|n| !thunk_abi_targets.contains(*n) && !bounce_targets.contains(*n))
+        .cloned()
+        .collect();
     // Initialize borrowed_params cleanly from reuse + ABI boundary rules.
     for func in &mut program.funcs {
-        if indirect_targets.contains(&func.name) {
+        if closures_consume() && closure_owned.contains(&func.name) {
+            func.borrowed_params = BTreeSet::new();
+        } else if indirect_targets.contains(&func.name) {
             func.borrowed_params = (0..func.params.len()).collect();
         } else if thunk_abi_targets.contains(&func.name) {
             // `__mimoid_force` borrows `cur` (param 0) and passes `forced_child` (param 1) owned (root ADR 0160).
@@ -101,6 +113,7 @@ pub fn analyze_ownership_and_borrowing(
         }
     }
 
+    let own_dead = owns_dead_arguments();
     let mut positions = BorrowedPositions::new(&program.funcs);
     for (fi, func) in program.funcs.iter().enumerate() {
         if !indirect_targets.contains(&func.name)
@@ -110,6 +123,14 @@ pub fn analyze_ownership_and_borrowing(
             for &pi in &func.borrowed_params {
                 if let Some(&param) = func.params.get(pi) {
                     add_escapes(&mut positions, &index, func, (fi, pi), param);
+                    // `__mimoid_force` keeps the thunk that it passes as parameter 0.
+                    // A body with an unboxed result gets it from the wrapper that is passed it.
+                    let forced = pi == 0
+                        && (thunk_abi_targets.contains(&func.name)
+                            || func.name.starts_with("__mimoid_thunk_"));
+                    if own_dead && !forced && dead_during_call(func, param) {
+                        positions.remove((fi, pi));
+                    }
                 }
             }
         }
@@ -183,6 +204,41 @@ pub fn analyze_ownership_and_borrowing(
 /// A parameter: the index of the function and the position.
 type Position = (usize, usize);
 
+/// ADR 0252 prototype. `MIMOID_0252_OFF` lists the rules to turn off, to measure each: `A`
+/// (exports), `B` (arguments), `C` (thunks), `D` (closures), and `E`
+/// (closures opened in place).
+fn rule_is_on(rule: char) -> bool {
+    static OFF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    !OFF.get_or_init(|| std::env::var("MIMOID_0252_OFF").unwrap_or_default())
+        .contains(rule)
+}
+
+/// Rule A: an executable exports its entry only.
+pub fn exports_entry_only() -> bool {
+    rule_is_on('A')
+}
+
+/// Rule B: a function owns an argument that is dead before one of its calls ends.
+fn owns_dead_arguments() -> bool {
+    rule_is_on('B')
+}
+
+/// Rule C: the body of a thunk takes the captures out of it.
+pub(super) fn thunks_give_captures() -> bool {
+    rule_is_on('C')
+}
+
+/// Rule D: what a closure runs owns the captures and the arguments.
+pub fn closures_consume() -> bool {
+    rule_is_on('D')
+}
+
+/// Rule E, with rule D: an adapter opens a shared closure itself, and leaves alone the captures
+/// that cannot be pointers.
+pub fn closures_open_in_place() -> bool {
+    rule_is_on('E')
+}
+
 /// The borrowed positions of all functions, and which of them stop being borrowed with which.
 struct BorrowedPositions {
     borrowed: Vec<BTreeSet<usize>>,
@@ -226,6 +282,121 @@ impl BorrowedPositions {
         }
         self.removed
     }
+}
+
+/// Prototype B: whether some call or `Force` runs after the last use of `param`, so that
+/// borrowing it would keep it alive for the whole call.
+fn dead_during_call(func: &SsaFunc, param: VReg) -> bool {
+    if !func
+        .vreg_types
+        .get(param)
+        .copied()
+        .is_some_and(is_rc_managed_type)
+    {
+        return false;
+    }
+    let (live_in, live_out) = compute_liveness_bitset(func);
+    let nbits = func.num_vregs;
+    // The registers that hold the parameter at each block entry are found by following the
+    // edges, so a loop variable stops counting once it is given another value.
+    let mut holds: Vec<Option<BTreeSet<VReg>>> = vec![None; func.blocks.len()];
+    let mut work = vec![(0, BTreeSet::from([param]))];
+    let mut visits = vec![0_u8; func.blocks.len()];
+    while let Some((bi, entry)) = work.pop() {
+        visits[bi] += 1;
+        if visits[bi] > 8 {
+            continue;
+        }
+        let bb = &func.blocks[bi];
+        let entry: BTreeSet<VReg> = entry
+            .into_iter()
+            .filter(|&v| {
+                bb.params.contains(&v) || live_in[bi].contains(v) || (bi == 0 && v == param)
+            })
+            .collect();
+        match &holds[bi] {
+            Some(old) if *old == entry => continue,
+            // Two paths with different holders: only a real difference matters, keep the first.
+            Some(old) if old.is_superset(&entry) && !entry.is_empty() => continue,
+            _ => {}
+        }
+        if holds[bi].as_ref().is_some_and(BTreeSet::is_empty) {
+            continue;
+        }
+        holds[bi] = Some(entry.clone());
+        let mut cur = entry;
+        let (_, after) = live_after_inst_bitset(bb, &live_out[bi], nbits);
+        for (i, inst) in bb.insts.iter().enumerate() {
+            if let SsaInst::Copy { dst, src } = inst
+                && cur.contains(src)
+            {
+                cur.insert(*dst);
+            }
+            if matches!(
+                inst,
+                SsaInst::Call { .. } | SsaInst::ApplyClosure { .. } | SsaInst::Force { .. }
+            ) && !cur.iter().any(|&v| after[i].contains(v))
+                && !uses_any(inst, &cur)
+            {
+                return true;
+            }
+        }
+        let inputs = term_inputs(&bb.term);
+        match &bb.term {
+            SsaTerm::TailCall { .. } | SsaTerm::TailApplyClosure { .. } => {
+                if !inputs.iter().any(|v| cur.contains(v)) {
+                    return true;
+                }
+            }
+            SsaTerm::Br { target, args } => {
+                work.push((*target, forward_holders(func, &cur, *target, args)));
+            }
+            SsaTerm::CondBr {
+                then_target,
+                then_args,
+                else_target,
+                else_args,
+                ..
+            } => {
+                work.push((
+                    *then_target,
+                    forward_holders(func, &cur, *then_target, then_args),
+                ));
+                work.push((
+                    *else_target,
+                    forward_holders(func, &cur, *else_target, else_args),
+                ));
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn uses_any(inst: &SsaInst, regs: &BTreeSet<VReg>) -> bool {
+    let mut found = false;
+    for_each_inst_input(inst, |r| found |= regs.contains(&r));
+    found
+}
+
+fn forward_holders(
+    func: &SsaFunc,
+    cur: &BTreeSet<VReg>,
+    target: BlockId,
+    args: &[VReg],
+) -> BTreeSet<VReg> {
+    let params = &func.blocks[target].params;
+    let mut out: BTreeSet<VReg> = cur
+        .iter()
+        .copied()
+        .filter(|v| !params.contains(v))
+        .collect();
+    for (p, a) in params.iter().zip(args) {
+        if cur.contains(a) {
+            out.insert(*p);
+        }
+    }
+    out
 }
 
 /// Takes the parameter `at` out when it, or an alias of it, is stored, returned, reused, or
