@@ -3413,7 +3413,7 @@ impl Lw<'_> {
         {
             let o = self.occ(qn)?;
             if matches!(o.resolved, Resolved::Global(ValKind::Fn { .. }))
-                && o.module == "Data.Text"
+                && o.module == "Data.Text.Internal"
                 && o.name == "pack"
                 && let Some(s) = extract_str_lit_from_simple_expr(rest[0])?
             {

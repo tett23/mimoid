@@ -1980,3 +1980,6 @@ bnQuotRemSmall xs ys = bnQuotRemGo 0 xs ys
 bnQuotRemGo :: Int -> [Int] -> [Int] -> (Int, [Int])
 bnQuotRemGo q xs ys =
   if bnCompare xs ys == LT then (q, xs) else bnQuotRemGo (q + 1) (bnSub xs ys) ys
+
+liftA2 :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
+liftA2 f a b = fmap f a <*> b

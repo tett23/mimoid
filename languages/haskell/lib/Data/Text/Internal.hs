@@ -3,6 +3,8 @@
 module Data.Text.Internal
   ( Text (..)
   , empty
+  , append
+  , pack
   , fromUtf8Bytes
   , utf8Bytes
   , encodeChar
@@ -133,3 +135,9 @@ copyRestSep d sepBytes sepOff sepLen at (Text src off len : rest) =
          (prim'seq (prim'runIO (B.copyBytes d at sepBytes sepOff sepLen))
            (prim'seq (prim'runIO (B.copyBytes d at1 (toByteString src) off len))
              (copyRestSep d sepBytes sepOff sepLen at2 rest))))
+
+append :: Text -> Text -> Text
+append a b = concatTexts [a, b]
+
+pack :: String -> Text
+pack s = fromUtf8Bytes (foldr encodeChar [] s)

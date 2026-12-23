@@ -25,6 +25,9 @@ module Data.Map.Strict
   , null
   , toAscList
   , toList
+  , notMember
+  , size
+  , foldlWithKey
   ) where
 
 import Prelude hiding (filter, lookup, map, null, toList)

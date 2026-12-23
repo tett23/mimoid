@@ -22,6 +22,7 @@ module Data.Set.Internal
   , elems
   , fromList
   , foldl'
+  , bin
   ) where
 
 import Prelude hiding (null, foldl', map, filter, toList)

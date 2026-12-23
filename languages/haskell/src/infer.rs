@@ -487,10 +487,25 @@ pub(crate) fn is_conname(raw: &str) -> bool {
 type ImportSpec = (bool, Vec<ImportItemSpec>);
 
 enum ImportItemSpec {
-    /// A name with its listed constructors.
-    Entity(String, Option<Vec<String>>),
-    /// `pattern P` (ADR 0202).
+    Entity {
+        name: String,
+        /// `type T`
+        is_type: bool,
+        subs: ImportSubs,
+    },
+    /// `pattern P`
     Pattern(String),
+}
+
+/// The part in parentheses of an item of an import list.
+#[derive(Clone)]
+enum ImportSubs {
+    /// `T`
+    Absent,
+    /// `T(..)`
+    All,
+    /// `T()` and `T(A, b)`
+    Listed(Vec<String>),
 }
 
 fn rules(n: &CstNode) -> impl Iterator<Item = &CstNode> {
@@ -4313,17 +4328,16 @@ impl<'p> Infer<'p> {
             // Match GHC base's Prelude export list: Foldable's `fold` and `toList` are
             // re-exported from Data.Foldable, not brought into scope implicitly by Prelude,
             // so `GHC.Exts.toList` / `Data.Map.toList` / `Data.Set.toList` do not collide.
+            let hidden = |name: &str| ImportItemSpec::Entity {
+                name: name.to_owned(),
+                is_type: false,
+                subs: ImportSubs::Absent,
+            };
             self.import_one(
                 "Prelude",
                 false,
                 None,
-                Some((
-                    true,
-                    vec![
-                        ImportItemSpec::Entity("fold".to_owned(), None),
-                        ImportItemSpec::Entity("toList".to_owned(), None),
-                    ],
-                )),
+                Some((true, vec![hidden("fold"), hidden("toList")])),
             )?;
         }
         if self.module != "Prelude" && self.module != "GHC.Prim" {
@@ -4366,22 +4380,30 @@ impl<'p> Infer<'p> {
                         if let Some(c) = it.child_rule("ConId") {
                             return Some(ImportItemSpec::Pattern(text(c)));
                         }
-                        let n = name_of(it.child_rule("Name")?);
+                        let name = name_of(it.child_rule("Name")?);
                         let subs = if it
                             .children
                             .iter()
                             .any(|c| c.is_token && c.text.trim() == "..")
                         {
-                            Some(Vec::new())
+                            ImportSubs::All
                         } else {
-                            let s: Vec<String> = it
+                            let listed: Vec<String> = it
                                 .child_rules("ImportSub")
                                 .iter()
                                 .map(|s| name_of(s))
                                 .collect();
-                            if s.is_empty() { None } else { Some(s) }
+                            if it.child_rule("LParen").is_some() {
+                                ImportSubs::Listed(listed)
+                            } else {
+                                ImportSubs::Absent
+                            }
                         };
-                        Some(ImportItemSpec::Entity(n, subs))
+                        Some(ImportItemSpec::Entity {
+                            name,
+                            is_type: it.has_token("type"),
+                            subs,
+                        })
                     })
                     .collect();
                 (hiding, items)
@@ -4410,35 +4432,90 @@ impl<'p> Infer<'p> {
         }
         // Which names are imported: listed ones (with their constructors and fields) or
         // all but hidden ones.
-        let sub_of = |t: &str, subs: &Option<Vec<String>>| -> Vec<String> {
-            match subs {
-                Some(s) if s.is_empty() => iface.type_subs.get(t).cloned().unwrap_or_default(),
-                Some(s) => s.clone(),
-                None => Vec::new(),
-            }
-        };
-        // `pattern P` names a constructor or a pattern synonym, but not a type.
-        let mut names: BTreeSet<String> = BTreeSet::new();
-        let mut patterns: BTreeSet<String> = BTreeSet::new();
-        let hiding = spec.as_ref().is_none_or(|(hiding, _)| *hiding);
-        for item in spec.iter().flat_map(|(_, items)| items) {
-            match item {
-                ImportItemSpec::Entity(n, subs) => {
-                    names.insert(n.clone());
-                    names.extend(sub_of(n, subs));
-                }
-                ImportItemSpec::Pattern(n) => {
-                    if !hiding && !iface.ctors.contains_key(n) && !iface.pat_syns.contains_key(n) {
-                        return Err(format!("module '{module}' does not export pattern '{n}'"));
+        // ADR 0236: resolve each listed name by kind.
+        let mut vals: BTreeSet<String> = BTreeSet::new();
+        let mut cons: BTreeSet<String> = BTreeSet::new();
+        let mut tys: BTreeSet<String> = BTreeSet::new();
+        let hiding = spec.as_ref().is_none_or(|s| s.0);
+        if let Some((_, items)) = &spec {
+            let by = format!("imported by '{}'", self.module);
+            let note = if is_library(module) {
+                format!(" ({by}; mimoid may not have it yet)")
+            } else {
+                format!(" ({by})")
+            };
+            for item in items {
+                let (n, is_type, subs) = match item {
+                    ImportItemSpec::Entity {
+                        name: n,
+                        is_type,
+                        subs,
+                    } => (n, *is_type, subs),
+                    ImportItemSpec::Pattern(n) => {
+                        if !hiding
+                            && !iface.ctors.contains_key(n)
+                            && !iface.pat_syns.contains_key(n)
+                        {
+                            return Err(format!(
+                                "module '{module}' does not export pattern '{n}'{note}"
+                            ));
+                        }
+                        cons.insert(n.clone());
+                        continue;
                     }
-                    patterns.insert(n.clone());
+                };
+                if is_type && !iface.types.contains_key(n) {
+                    if hiding {
+                        continue;
+                    }
+                    return Err(format!("module '{module}' does not export '{n}'{note}"));
+                }
+                if !is_conname(n) && !n.starts_with(':') && iface.values.contains_key(n) {
+                    vals.insert(n.clone());
+                } else if iface.types.contains_key(n) {
+                    tys.insert(n.clone());
+                    if hiding && !is_type && matches!(subs, ImportSubs::Absent) {
+                        cons.insert(n.clone());
+                    }
+                } else if hiding || iface.pat_syns.contains_key(n) {
+                    // GHC requires `pattern P`; `P` alone still imports the synonym.
+                    cons.insert(n.clone());
+                } else if let Some(c) = iface.ctors.get(n) {
+                    let t = c.type_name.rsplit('.').next().unwrap_or_default();
+                    return Err(format!(
+                        "'{n}' is a constructor of '{t}' in module '{module}'; import it as '{t}({n})' ({by})"
+                    ));
+                } else {
+                    return Err(format!("module '{module}' does not export '{n}'{note}"));
+                }
+                let have = iface.type_subs.get(n).cloned().unwrap_or_default();
+                let subs = match subs {
+                    ImportSubs::Absent => Vec::new(),
+                    ImportSubs::All => have.clone(),
+                    ImportSubs::Listed(names) => names.clone(),
+                };
+                for s in subs {
+                    if !have.contains(&s) {
+                        if hiding {
+                            continue;
+                        }
+                        return Err(format!(
+                            "module '{module}' does not export '{n}({s})'{note}"
+                        ));
+                    }
+                    if is_conname(&s) || s.starts_with(':') {
+                        cons.insert(s);
+                    } else {
+                        vals.insert(s);
+                    }
                 }
             }
         }
-        let selected_type = |n: &str| names.contains(n) != hiding;
-        let selected = |n: &str| (names.contains(n) || patterns.contains(n)) != hiding;
+        let has_spec = spec.is_some();
+        let pick = |set: &BTreeSet<String>, n: &str| !has_spec || set.contains(n) != hiding;
         for (n, v) in &iface.values {
-            let unq_ok = selected(n);
+            // The builder of a pattern synonym goes with the synonym.
+            let unq_ok = pick(if is_conname(n) { &cons } else { &vals }, n);
             if !qualified && unq_ok {
                 self.scope.add_value(n.clone(), v.clone());
             }
@@ -4447,7 +4524,7 @@ impl<'p> Infer<'p> {
             }
         }
         for (n, c) in &iface.ctors {
-            let ok = selected(n);
+            let ok = pick(&cons, n);
             if !qualified && ok {
                 self.scope.add_ctor(n.clone(), c.clone());
             }
@@ -4456,7 +4533,7 @@ impl<'p> Infer<'p> {
             }
         }
         for (n, ps) in &iface.pat_syns {
-            let ok = selected(n);
+            let ok = pick(&cons, n);
             if !qualified && ok {
                 self.scope.add_pat_syn(n.clone(), ps.clone());
             }
@@ -4479,7 +4556,7 @@ impl<'p> Infer<'p> {
             }
         }
         for (n, t) in &iface.types {
-            let ok = selected_type(n);
+            let ok = pick(&tys, n);
             if !qualified && ok {
                 self.scope.add_type(n.clone(), t.clone());
             }
@@ -5746,4 +5823,8 @@ fn prim_alias(fb: &CstNode) -> Option<String> {
     }
     let n = name_of(ses[0].child_rule("QName")?);
     n.starts_with("prim'").then_some(n)
+}
+
+fn is_library(m: &str) -> bool {
+    crate::program::BASE_LIBRARY.iter().any(|(n, _)| *n == m)
 }

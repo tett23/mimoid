@@ -30,8 +30,17 @@ module Data.Map.Internal
   , fromList
   , fromListWith
   , fromSet
+  , Identity (..)
+  , foldlWithKey
+  , balance
+  , bin
+  , glue
+  , insertMax
+  , link
+  , link2
   ) where
 
+import Data.Functor.Identity (Identity (..))
 import Prelude hiding (filter, lookup, map, null, toList)
 import qualified Prelude as P
 import qualified Data.Set.Internal as S

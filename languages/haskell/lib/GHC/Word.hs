@@ -6,6 +6,7 @@ module GHC.Word
   , Word16
   , Word32
   , Word64
+  , Word
   ) where
 
 data Word8

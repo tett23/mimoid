@@ -1077,11 +1077,12 @@ fn shape(core: &FrontendCoreModule) -> (usize, u64, u64) {
 }
 
 /// The output contains the base library, so the expected values change with it. ADR 0180 kept
-/// those of the commit before it; the present ones are of root ADR 0185, which computes
-/// `Integer` with the shared builtins, on top of ADR 0183, which matches consecutive
-/// `let !p = e` in order, ADR 0220, which evaluates the top-level values once,
-/// ADR 0175, ADR 0173, ADR 0187, which lifts the local functions, and ADR 0178, which drops the
-/// base library functions that the program does not reach.
+/// those of the commit before it; the present ones are of ADR 0236, whose library modules import
+/// more of each other, on top of root ADR 0185, which computes `Integer` with the shared
+/// builtins, ADR 0183, which matches consecutive `let !p = e` in order, ADR 0220, which
+/// evaluates the top-level values once, ADR 0175, ADR 0173, ADR 0187, which lifts the local
+/// functions, and ADR 0178, which drops the base library functions that the program does not
+/// reach.
 #[test]
 fn adr0180_i7_output_is_unchanged_up_to_renaming() {
     let classes = r#"module Main where
@@ -1152,11 +1153,11 @@ main = do
     for (main, expected) in [
         (
             classes,
-            (288, 16_041_380_141_553_862_837, 7_677_357_257_583_599_092),
+            (288, 9_038_490_898_270_971_527, 7_677_357_257_583_599_092),
         ),
         (
             monads,
-            (217, 13_346_578_588_518_247_360, 4_402_244_013_739_141_415),
+            (217, 156_105_657_500_374_787, 8_786_186_620_347_824_744),
         ),
     ] {
         assert_eq!(shape(&compile(main, &[]).core), expected);

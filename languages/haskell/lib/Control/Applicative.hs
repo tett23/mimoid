@@ -1,18 +1,19 @@
 -- Control.Applicative (ADR 0069).
 module Control.Applicative
-  ( Applicative (..)
+  ( Applicative (pure, (<*>), (*>), (<*), liftA2)
   , Alternative (..)
   , Const (..)
   , ZipList (..)
   , (<$>)
   , (<$)
+  , asum
   , liftA
   , liftA2
   , liftA3
   , optional
   ) where
 
-import Prelude (Applicative (..), (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Eq, Ord, Show, (++), zipWith, repeat)
+import Prelude (Applicative (..), Foldable (foldr), liftA2, (<$>), (<$), ($), Maybe (..), Monoid (..), Semigroup (..), Functor (..), Eq, Ord, Show, (++), zipWith, repeat)
 
 class Applicative f => Alternative f where
   empty :: f a
@@ -62,11 +63,11 @@ instance Applicative ZipList where
 liftA :: Applicative f => (a -> b) -> f a -> f b
 liftA f a = pure f <*> a
 
-liftA2 :: Applicative f => (a -> b -> c) -> f a -> f b -> f c
-liftA2 f a b = fmap f a <*> b
-
 liftA3 :: Applicative f => (a -> b -> c -> d) -> f a -> f b -> f c -> f d
 liftA3 f a b c = fmap f a <*> b <*> c
 
 optional :: Alternative f => f a -> f (Maybe a)
 optional v = Just <$> v <|> pure Nothing
+
+asum :: (Foldable t, Alternative f) => t (f a) -> f a
+asum = foldr (<|>) empty

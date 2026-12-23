@@ -4,11 +4,17 @@ module Data.ByteString.Builder.Internal
   , BuildSignal (..)
   , builder
   , bufferFull
+  , Builder
+  , byteString
+  , toLazyByteString
   ) where
 
 import Data.ByteString.Builder
   ( BuildSignal (..)
+  , Builder
   , BufferRange (..)
   , bufferFull
   , builder
+  , byteString
+  , toLazyByteString
   )

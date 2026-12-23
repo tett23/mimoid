@@ -478,7 +478,29 @@ Haskell のフロントエンド（`mimoid-hs`）は、下ろしの前に、入�
 
 利用者のモジュールから取り込んだ名前は、`import` の形に応じて解決する。
 `import M (f)` は列挙した名前だけを、`import M` と `import M hiding (...)` は全ての修飾しない名前を、そのモジュールの公開の名前として扱う。
+一覧の名前は、値、型とクラス、構築子を区別して引く（[ADR 0236](adr/0236-reject-unknown-names-in-haskell-import-lists.md)）。
+`import M (T)` は型かクラスの `T` だけを取り込み、同じ名前の構築子を取り込まない。構築子、フィールド、メソッドは、`T(A, b)` か `T(..)` で取り込む。
 `import qualified M as L` や `import M qualified as L` の後の `L.f` は、修飾を外した `f` の公開の名前を指す。
+
+一覧に、`M` が公開していない名前があれば、その名前を使わなくても、次のエラーになる。
+`A` は、その `import` を書いたモジュールの名前である。
+
+| 条件 | 文面 |
+| --- | --- |
+| 名前が無い | `module 'M' does not export 'nope' (imported by 'A')` |
+| `T` に添えて公開した名前に無い | `module 'M' does not export 'T(nope)' (imported by 'A')` |
+| 構築子の名前だけを書いた | `'T1' is a constructor of 'T' in module 'M'; import it as 'T(T1)' (imported by 'A')` |
+
+`M` が mimoid の持つ標準のモジュールなら、上の二つの括弧の中は `(imported by 'A'; mimoid may not have it yet)` になる。
+`import M (P)` の `P` がパターンシノニムなら受けいれる。
+`import M (type T)` の `T` は型かクラスだけを指し、値や構築子の名前なら、名前が無いエラーになる。`hiding (type K)` は型 `K` だけを隠す。
+
+ライブラリのどこかに定義がある名前は、GHC 9.10.3 がその名前を公開する全ての標準のモジュールから公開する。
+例外は、`Prelude` の `IOError`、`ioError`、`Applicative(liftA2)`、`GHC.Word` の `byteSwap16`、`byteSwap32`、`byteSwap64`、`W#`、`GHC.Int` の `I#`、`Data.Text.Array` の構築子 `ByteArray`、`Unsafe.Coerce` の `unsafeCoerce#`、`Data.ByteString.Internal` の `plusForeignPtr` と、`GHC.ForeignPtr` が公開する `Foreign.ForeignPtr` の関数である。
+
+`hiding` の一覧の無い名前は、警告も出さずに無視する。
+`hiding (K)` は型 `K` と構築子 `K` を、`hiding (K())` は型だけを、`hiding (K(L))` は型 `K` と構築子 `L` を、`hiding (K(..))` は型と、`K` に添えて公開された全ての名前を隠す。
+`T` に添えて公開されていない名前は、`hiding (T(A))` に書いても隠さない。
 
 呼び出し元は、GHC の拡張の指定をソースの外から渡せる（[ADR 0189](adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md)）。
 `mimoid-hs` は cabal ファイルを読まない。

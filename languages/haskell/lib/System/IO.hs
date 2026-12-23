@@ -10,9 +10,13 @@ module System.IO
   , hPutStr
   , hPutStrLn
   , print
+  , FilePath
+  , TextEncoding
+  , utf8
   ) where
 
 import Control.Exception (throwIO)
+import GHC.IO.Encoding (TextEncoding, utf8)
 import GHC.Internal.Handle (Handle, handleNumber, stderr, stdin, stdout)
 import GHC.Internal.IOError (ioErrFromCode)
 

@@ -5,6 +5,7 @@
 module GHC.ST
   ( ST (..)
   , runST
+  , unsafeInterleaveST
   ) where
 
 import GHC.Exts (State#, realWorld#)
@@ -31,3 +32,6 @@ instance Monad (ST s) where
 {-# INLINE runST #-}
 runST :: (forall s. ST s a) -> a
 runST (ST f) = case f realWorld# of (# _, a #) -> a
+
+unsafeInterleaveST :: ST s a -> ST s a
+unsafeInterleaveST st = return (runST st)

@@ -8,6 +8,7 @@ module Data.ByteString
   , unpack
   , length
   , null
+  , tail
   , take
   , drop
   , splitAt
@@ -23,9 +24,12 @@ module Data.ByteString
   , useAsCString
   , useAsCStringLen
 #endif
+  , fromStrict
+  , toStrict
   ) where
 
-import Prelude hiding (drop, length, null, readFile, splitAt, take)
+import Data.ByteString.Lazy (fromStrict, toStrict)
+import Prelude hiding (drop, length, null, readFile, splitAt, tail, take)
 import Control.Exception (throwIO)
 #ifdef MIMOID_FFI
 import Data.ByteString.CString (packCString, packCStringLen, useAsCString, useAsCStringLen)
@@ -44,9 +48,6 @@ prim'hPutBytes :: Int -> ByteString -> Int -> IO Int
 
 -- A list of Word8 is the same data as the list of its bytes as Ints.
 prim'unsafeCoerce :: a -> b
-
-empty :: ByteString
-empty = pack []
 
 pack :: [Word8] -> ByteString
 pack xs = fromBytes (prim'unsafeCoerce xs)
@@ -173,3 +174,10 @@ instance Monoid ByteString where
 
 instance IsString ByteString where
   fromString s = fromBytes (map prim'ord s)
+
+tail :: ByteString -> ByteString
+tail b =
+  let n = length b
+  in if n <= 0
+       then error "Data.ByteString.tail: empty ByteString"
+       else slice 1 (n - 1) b

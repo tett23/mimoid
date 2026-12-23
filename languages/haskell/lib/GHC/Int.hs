@@ -6,6 +6,7 @@ module GHC.Int
   , Int16
   , Int32
   , Int64
+  , Int
   ) where
 
 data Int8

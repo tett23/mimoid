@@ -4,6 +4,7 @@
 -- them the type Word8 (ADR 0173).
 module Data.ByteString.Internal
   ( ByteString (..)
+  , empty
   , unsafeCreate
   , unsafeIndex
   , pokeByte
@@ -59,3 +60,6 @@ toBytes b = go 0
   where
     n = length b
     go i = if i >= n then [] else unsafeIndex b i : go (i + 1)
+
+empty :: ByteString
+empty = fromBytes []

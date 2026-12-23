@@ -1,7 +1,15 @@
 -- Functions on the bytes of Text (ADR 0049). Offsets and lengths count bytes from the
 -- start of the text, and must fall on character boundaries.
-module Data.Text.Unsafe (Iter (..), iter, lengthWord8, takeWord8, dropWord8) where
+module Data.Text.Unsafe
+  ( Iter (..)
+  , iter
+  , lengthWord8
+  , takeWord8
+  , dropWord8
+  , unsafeDupablePerformIO
+  ) where
 
+import System.IO.Unsafe (unsafeDupablePerformIO)
 import Data.Text.Internal
 
 data Iter = Iter !Char !Int

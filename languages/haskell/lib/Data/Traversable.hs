@@ -5,8 +5,10 @@ module Data.Traversable
   , forM
   , mapM
   , sequence
+  , mapAccumL
   ) where
 
+import Data.List (mapAccumL)
 import Prelude (Traversable (..), Applicative, Monad, flip)
 
 for :: (Traversable t, Applicative f) => t a -> (a -> f b) -> f (t b)

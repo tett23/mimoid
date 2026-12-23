@@ -2,7 +2,7 @@
 
 use super::{
     CtorInfo, Infer, ModIface, ModSrc, PatSynInfo, R, TypeEntity, ValInfo, ValKind, export_set,
-    is_class, same_val, split_fun, type_entity_id,
+    is_class, is_library, same_val, split_fun, type_entity_id,
 };
 use super::{ExportItemSpec, SubSpec, is_conname};
 use crate::types::{base_of, split_qual};
@@ -514,6 +514,14 @@ impl Infer<'_> {
             TypeEntity::Synonym { .. } => false,
         });
         if let Some(v) = own {
+            self.export_value(iface, name, v)?;
+            return Ok(true);
+        }
+        // `stimes` and `liftA2` are methods in GHC and functions in the library until ADR 0197.
+        if is_library(&self.module)
+            && matches!(t, TypeEntity::Class { .. })
+            && let Some(v) = values.first()
+        {
             self.export_value(iface, name, v)?;
             return Ok(true);
         }

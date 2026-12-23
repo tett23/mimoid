@@ -1,7 +1,7 @@
 -- Showing and reading numbers (ADR 0049).
-module Numeric (Floating (..), readHex, showHex) where
+module Numeric (Floating (..), intToDigit, readHex, showHex) where
 
-import Data.Char (digitToInt, isHexDigit)
+import Data.Char (digitToInt, intToDigit, isHexDigit)
 
 -- The hexadecimal digits of a non-negative number, in lower case, as GHC's showHex.
 showHex :: Integral a => a -> ShowS

@@ -70,12 +70,6 @@ infixr 5 `cons`
 null :: Text -> Bool
 null (Text _ _ len) = len <= 0
 
-append :: Text -> Text -> Text
-append a b = concatTexts [a, b]
-
-pack :: String -> Text
-pack s = fromUtf8Bytes (P.foldr encodeChar [] s)
-
 unpack :: Text -> String
 unpack (Text a off len) = go off
   where

@@ -22,6 +22,12 @@ module Data.Map
   , toList
   , toAscList
   , fromList
+  , filter
+  , fromListWith
+  , fromSet
+  , keysSet
+  , mapWithKey
+  , foldlWithKey
   ) where
 
 import Prelude hiding (lookup, map, null, toList)

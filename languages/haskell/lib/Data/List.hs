@@ -25,6 +25,47 @@ module Data.List
   , unzip
   , inits
   , mapAccumL
+  , (!!)
+  , (++)
+  , all
+  , and
+  , any
+  , concat
+  , concatMap
+  , drop
+  , elem
+  , filter
+  , foldl
+  , foldr
+  , head
+  , init
+  , iterate
+  , last
+  , length
+  , lines
+  , map
+  , maximum
+  , minimum
+  , notElem
+  , null
+  , or
+  , product
+  , repeat
+  , replicate
+  , reverse
+  , scanl
+  , scanl1
+  , scanr
+  , scanr1
+  , sum
+  , tail
+  , take
+  , unlines
+  , unwords
+  , words
+  , zip
+  , zip3
+  , zipWith
   ) where
 
 import Prelude

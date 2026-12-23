@@ -22,6 +22,7 @@ module Data.Char
   , intToDigit
   , GeneralCategory (..)
   , generalCategory
+  , Char
   ) where
 
 data GeneralCategory
