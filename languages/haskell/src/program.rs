@@ -1244,7 +1244,9 @@ fn build_haskell_interface(prog: &Program, module_name: &str) -> HaskellInterfac
                 let constructors = ctors
                     .iter()
                     .filter_map(|cname| {
-                        iface.ctors.get(cname).map(|c| HaskellCtorSig {
+                        // Another type can have an exported constructor of the same name.
+                        let c = iface.ctors.get(cname).filter(|c| c.type_name == *qual)?;
+                        Some(HaskellCtorSig {
                             name: c.name.clone(),
                             arity: c.arity,
                             fields: c.fields.clone(),

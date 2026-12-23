@@ -5,6 +5,8 @@
 //! records, for the lowering, how every name is resolved and which dictionaries its
 //! class predicates need.
 
+mod exports;
+
 use crate::extensions::ExtensionSet;
 use crate::fixed::FixedInt;
 use crate::types::*;
@@ -119,6 +121,8 @@ pub enum TypeEntity {
         ctors: Vec<String>,
     },
     Synonym {
+        /// The name qualified by the declaring module.
+        qual: String,
         params: usize,
         rhs: Ty,
     },
@@ -136,6 +140,9 @@ pub struct ModIface {
     pub types: BTreeMap<String, TypeEntity>,
     /// Constructors and fields exported with each type: `T(..)`.
     pub type_subs: BTreeMap<String, Vec<String>>,
+    /// The names of `type_subs` that belong to pattern synonyms that the export list puts
+    /// with the type: `T(.., P)`.
+    pub bundled: BTreeMap<String, Vec<String>>,
     pub ctors: BTreeMap<String, CtorInfo>,
     pub pat_syns: BTreeMap<String, PatSynInfo>,
 }
@@ -428,21 +435,10 @@ fn is_class(t: &TypeEntity) -> bool {
     matches!(t, TypeEntity::Class { .. })
 }
 
-/// Whether `v`, found by the name of a method or field of `t`, belongs to `t`. Another class
-/// can have a method of the same name.
-fn is_sub_of(v: &ValInfo, t: &TypeEntity) -> bool {
-    match t {
-        TypeEntity::Class { qual } => {
-            matches!(&v.kind, ValKind::Method { class } if class == qual)
-        }
-        _ => true,
-    }
-}
-
 fn type_entity_id(t: &TypeEntity) -> String {
     match t {
         TypeEntity::Data { qual, .. } => qual.clone(),
-        TypeEntity::Synonym { rhs, params } => format!("syn {params} {rhs}"),
+        TypeEntity::Synonym { qual, .. } => format!("syn {qual}"),
         TypeEntity::Class { qual } => format!("class {qual}"),
     }
 }
@@ -559,7 +555,6 @@ pub struct Infer<'p> {
     prog: &'p Program,
     module: String,
     module_sym: String,
-    is_lib: bool,
     scope: Scope,
     own_top: BTreeMap<String, ValInfo>,
     subst: Vec<Option<Ty>>,
@@ -598,6 +593,8 @@ pub struct Infer<'p> {
     own_pat_syns: Vec<PatSynInfo>,
     /// See [`TypeInfo::foreign`].
     foreign_types: BTreeMap<String, Ty>,
+    /// Per type, the names and modules of what an import's export list put with it.
+    bundled: BTreeMap<String, BTreeSet<(String, String)>>,
 }
 
 struct PatSynDecl {
@@ -777,10 +774,10 @@ impl<'p> Infer<'p> {
         {
             return Ok(v.clone());
         }
-        match self.scope.values.get(raw).map(Vec::as_slice) {
-            Some([v]) => Ok(v.clone()),
-            Some([]) | None => Err(format!("unknown function '{raw}'")),
-            Some(vs) => Err(format!(
+        match self.values_named(raw).as_slice() {
+            [v] => Ok((*v).clone()),
+            [] => Err(format!("unknown function '{raw}'")),
+            vs => Err(format!(
                 "ambiguous name '{raw}': defined in {}",
                 vs.iter()
                     .map(|v| v.module.clone())
@@ -791,11 +788,17 @@ impl<'p> Infer<'p> {
     }
 
     fn lookup_ctor(&self, raw: &str) -> R<CtorInfo> {
+        let qualified = split_qual(raw).is_some();
+        let pat_syns = self.scope.pat_syns.get(raw).map_or(0, Vec::len);
         match self.scope.ctors.get(raw).map(Vec::as_slice) {
+            Some([_]) if qualified && pat_syns > 0 => Err(format!("ambiguous constructor '{raw}'")),
             Some([c]) => Ok(c.clone()),
+            Some([]) | None if qualified && pat_syns > 1 => {
+                Err(format!("ambiguous constructor '{raw}'"))
+            }
             Some([]) | None => Err(format!("unknown constructor '{raw}'")),
             Some(cs) => {
-                if let Some(c) = cs.iter().find(|c| c.module == self.module) {
+                if !qualified && let Some(c) = cs.iter().find(|c| c.module == self.module) {
                     return Ok(c.clone());
                 }
                 Err(format!("ambiguous constructor '{raw}'"))
@@ -805,7 +808,9 @@ impl<'p> Infer<'p> {
 
     fn lookup_pat_syn(&self, raw: &str) -> Option<PatSynInfo> {
         match self.scope.pat_syns.get(raw).map(Vec::as_slice) {
+            _ if split_qual(raw).is_some() && self.scope.ctors.contains_key(raw) => None,
             Some([p]) => Some(p.clone()),
+            Some(_) if split_qual(raw).is_some() => None,
             Some(ps) => ps.iter().find(|p| p.module == self.module).cloned(),
             None => None,
         }
@@ -822,7 +827,8 @@ impl<'p> Infer<'p> {
                     }
                     _ => false,
                 });
-                own.cloned()
+                own.filter(|_| split_qual(raw).is_none())
+                    .cloned()
                     .ok_or_else(|| format!("ambiguous type '{raw}'"))
             }
         }
@@ -839,8 +845,9 @@ impl<'p> Infer<'p> {
                 let names: Vec<&str> = ts
                     .iter()
                     .map(|t| match t {
-                        TypeEntity::Data { qual, .. } | TypeEntity::Class { qual } => qual.as_str(),
-                        TypeEntity::Synonym { .. } => raw,
+                        TypeEntity::Data { qual, .. }
+                        | TypeEntity::Synonym { qual, .. }
+                        | TypeEntity::Class { qual } => qual.as_str(),
                     })
                     .collect();
                 Err(format!("ambiguous class '{raw}': {}", names.join(", ")))
@@ -1069,7 +1076,7 @@ impl TyConv<'_, '_> {
     fn con_app(&mut self, raw: &str, args: Vec<Ty>) -> R<Ty> {
         match self.inf.lookup_type(raw)? {
             TypeEntity::Data { qual, .. } => Ok(tapps(Ty::Con(qual), args)),
-            TypeEntity::Synonym { params, rhs } => {
+            TypeEntity::Synonym { params, rhs, .. } => {
                 if args.len() < params {
                     return Err(format!("type synonym '{raw}' needs {params} arguments"));
                 }
@@ -1652,7 +1659,7 @@ impl Infer<'_> {
                 ));
                 return Ok(t);
             }
-            return Err(format!("unknown constructor '{raw}'"));
+            return Err(self.lookup_ctor(raw).unwrap_err());
         }
         let v = self.lookup_value(raw)?;
         let (t, preds) = match &v.kind {
@@ -2212,7 +2219,7 @@ impl Infer<'_> {
                         format!("pattern synonym '{c}'"),
                     )
                 } else {
-                    return Err(format!("unknown constructor '{c}'"));
+                    return Err(self.lookup_ctor(&c).unwrap_err());
                 };
                 self.occ_raw.push((
                     key(qn),
@@ -2458,7 +2465,7 @@ impl Infer<'_> {
                 "pattern synonym",
             )
         } else {
-            return Err(format!("unknown constructor '{c}'"));
+            return Err(self.lookup_ctor(c).unwrap_err());
         };
         if arity != args.len() {
             return Err(format!(
@@ -2576,7 +2583,7 @@ impl Infer<'_> {
                         "pattern synonym",
                     )
                 } else {
-                    return Err(format!("unknown constructor '{c}'"));
+                    return Err(self.lookup_ctor(&c).unwrap_err());
                 };
             let (ct, _) = self.instantiate(&scheme);
             let (fts, res) = split_fun(&ct, arity);
@@ -3172,6 +3179,16 @@ impl Infer<'_> {
             for c in cl {
                 refs_in(c, &mut r);
             }
+            if top {
+                // `R.f` in `R` is `f`.
+                let own: Vec<String> = r
+                    .iter()
+                    .filter_map(|x| split_qual(x))
+                    .filter(|(q, _)| *q == self.module)
+                    .map(|(_, base)| base.to_owned())
+                    .collect();
+                r.extend(own);
+            }
             deps.insert(
                 n.clone(),
                 r.into_iter().filter(|x| unsig.contains(x)).collect(),
@@ -3456,8 +3473,15 @@ pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
 }
 
 enum ExportItemSpec {
-    Entity(String, Option<Vec<String>>),
+    Entity(String, Option<SubSpec>),
     Module(String),
+}
+
+/// The names in the parentheses of `T(.., a, b)`.
+struct SubSpec {
+    /// Whether `..` is there.
+    all: bool,
+    names: Vec<String>,
 }
 
 fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
@@ -3471,21 +3495,19 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
                 }
                 let qn = ei.child_rule("QName")?;
                 let n = name_of(qn);
-                let subs = if ei
-                    .children
-                    .iter()
-                    .any(|c| c.is_token && c.text.trim() == "..")
-                {
-                    Some(Vec::new())
-                } else {
-                    let s: Vec<String> = ei
+                let subs = SubSpec {
+                    all: ei
+                        .children
+                        .iter()
+                        .any(|c| c.is_token && c.text.trim() == ".."),
+                    names: ei
                         .child_rules("ExportSub")
                         .iter()
                         .map(|s| name_of(s))
-                        .collect();
-                    if s.is_empty() { None } else { Some(s) }
+                        .collect(),
                 };
-                Some(ExportItemSpec::Entity(n, subs))
+                let listed = subs.all || !subs.names.is_empty();
+                Some(ExportItemSpec::Entity(n, listed.then_some(subs)))
             })
             .collect(),
     )
@@ -3516,7 +3538,6 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         prog,
         module: m.name.clone(),
         module_sym: m.sym.clone(),
-        is_lib: m.is_lib,
         scope: Scope::default(),
         own_top: BTreeMap::new(),
         subst: Vec::new(),
@@ -3551,6 +3572,7 @@ pub fn infer_module(prog: &mut Program, m: &ModSrc) -> Result<TypeInfo, String> 
         foreign_types: BTreeMap::new(),
         cases_lambdas: BTreeSet::new(),
         synonym_updates: HashMap::new(),
+        bundled: BTreeMap::new(),
     };
     inf.import_scope(&decls)?;
     if m.name == "GHC.Exts" {
@@ -3827,6 +3849,20 @@ impl<'p> Infer<'p> {
                 self.scope.add_pat_syn(format!("{q}.{n}"), ps.clone());
             }
         }
+        for (n, names) in &iface.bundled {
+            let entry = self
+                .bundled
+                .entry(type_entity_id(&iface.types[n]))
+                .or_default();
+            for s in names {
+                let module = if is_conname(s) {
+                    iface.pat_syns.get(s).map(|p| p.module.clone())
+                } else {
+                    iface.values.get(s).map(|v| v.module.clone())
+                };
+                entry.extend(module.map(|m| (s.clone(), m)));
+            }
+        }
         for (n, t) in &iface.types {
             let ok = selected(n);
             if !qualified && ok {
@@ -3857,8 +3893,13 @@ impl<'p> Infer<'p> {
                     .filter_map(|cd| cd.child_rule("ConId").map(text))
                     .collect();
                 let qual = format!("{}.{name}", self.module);
-                self.scope
-                    .add_type(name.clone(), TypeEntity::Data { qual, arity, ctors });
+                let data = TypeEntity::Data {
+                    qual: qual.clone(),
+                    arity,
+                    ctors,
+                };
+                self.scope.add_type(qual, data.clone());
+                self.scope.add_type(name.clone(), data);
                 datas.push(dd);
             } else if let Some(cd) = td.child_rule("ClassDecl") {
                 let cb = cd.child_rule("ClassBody").ok_or("bad class")?;
@@ -3892,13 +3933,14 @@ impl<'p> Infer<'p> {
                 next: Box::new(|| tcon("?")),
             }
             .type_expr(te)?;
-            self.scope.add_type(
-                name,
-                TypeEntity::Synonym {
-                    params: params.len(),
-                    rhs,
-                },
-            );
+            let qual = format!("{}.{name}", self.module);
+            let synonym = TypeEntity::Synonym {
+                qual: qual.clone(),
+                params: params.len(),
+                rhs,
+            };
+            self.scope.add_type(qual, synonym.clone());
+            self.scope.add_type(name, synonym);
         }
         // Constructors and fields.
         for dd in datas {
@@ -4116,20 +4158,20 @@ impl<'p> Infer<'p> {
                     },
                 );
             }
-            self.scope.add_ctor(
-                cname.clone(),
-                CtorInfo {
-                    name: cname,
-                    module: self.module.clone(),
-                    type_name: qual.clone(),
-                    scheme,
-                    fields,
-                    strict_fields,
-                    is_newtype: dd.kind == "NewtypeDecl",
-                    arity,
-                    siblings: siblings.clone(),
-                },
-            );
+            let ctor = CtorInfo {
+                name: cname.clone(),
+                module: self.module.clone(),
+                type_name: qual.clone(),
+                scheme,
+                fields,
+                strict_fields,
+                is_newtype: dd.kind == "NewtypeDecl",
+                arity,
+                siblings: siblings.clone(),
+            };
+            self.scope
+                .add_ctor(format!("{}.{cname}", self.module), ctor.clone());
+            self.scope.add_ctor(cname, ctor);
         }
         Ok(())
     }
@@ -4965,283 +5007,6 @@ impl<'p> Infer<'p> {
                 .unwrap_or_default(),
             TypeEntity::Synonym { .. } => Vec::new(),
         }
-    }
-
-    fn reexport_module(
-        &self,
-        target: &str,
-        own_types: &[(String, TypeEntity)],
-        own_ctors: &[CtorInfo],
-        subs_of: &dyn Fn(&str) -> Vec<String>,
-        iface: &mut ModIface,
-    ) -> R<()> {
-        if target != self.module && !self.imported_quals.contains(target) {
-            return Err(format!("unknown exported module '{target}'"));
-        }
-        if target == self.module {
-            for (n, v) in &self.own_top {
-                if n != "main" {
-                    iface.values.insert(n.clone(), v.clone());
-                }
-            }
-            for (n, t) in own_types {
-                iface.type_subs.insert(n.clone(), subs_of(n));
-                iface.types.insert(n.clone(), t.clone());
-            }
-            for c in own_ctors {
-                iface.ctors.insert(c.name.clone(), c.clone());
-            }
-            for ps in &self.own_pat_syns {
-                iface.pat_syns.insert(ps.name.clone(), ps.clone());
-            }
-        }
-        let prefix = format!("{target}.");
-        for (k, qvs) in &self.scope.values {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(uvs) = self.scope.values.get(unq) else {
-                continue;
-            };
-            if let Some(v) = qvs.iter().find(|qv| uvs.iter().any(|uv| same_val(qv, uv))) {
-                iface.values.insert(unq.to_owned(), v.clone());
-            }
-        }
-        for (k, qcs) in &self.scope.ctors {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(ucs) = self.scope.ctors.get(unq) else {
-                continue;
-            };
-            if let Some(c) = qcs.iter().find(|qc| {
-                ucs.iter()
-                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
-            }) {
-                iface.ctors.insert(unq.to_owned(), c.clone());
-            }
-        }
-        for (k, qts) in &self.scope.types {
-            let Some(unq) = k.strip_prefix(&prefix) else {
-                continue;
-            };
-            if split_qual(unq).is_some() {
-                continue;
-            }
-            let Some(uts) = self.scope.types.get(unq) else {
-                continue;
-            };
-            let Some(t) = qts.iter().find(|qt| {
-                uts.iter()
-                    .any(|ut| type_entity_id(qt) == type_entity_id(ut))
-            }) else {
-                continue;
-            };
-            let all_subs = self.type_all_subs(t);
-            let mut chosen = Vec::new();
-            for s in all_subs {
-                let qsub = format!("{target}.{s}");
-                if is_conname(&s) {
-                    let in_scope = self.scope.ctors.get(&qsub).is_some_and(|qcs| {
-                        self.scope.ctors.get(&s).is_some_and(|ucs| {
-                            qcs.iter().any(|qc| {
-                                ucs.iter()
-                                    .any(|uc| qc.name == uc.name && qc.module == uc.module)
-                            })
-                        })
-                    });
-                    if in_scope {
-                        chosen.push(s);
-                    }
-                } else {
-                    let in_scope = self.scope.values.get(&qsub).is_some_and(|qvs| {
-                        self.scope.values.get(&s).is_some_and(|uvs| {
-                            qvs.iter().any(|qv| uvs.iter().any(|uv| same_val(qv, uv)))
-                        })
-                    });
-                    if in_scope {
-                        chosen.push(s);
-                    }
-                }
-            }
-            let entry = iface.type_subs.entry(unq.to_owned()).or_default();
-            for s in chosen {
-                if !entry.contains(&s) {
-                    entry.push(s);
-                }
-            }
-            iface.types.insert(unq.to_owned(), t.clone());
-        }
-        Ok(())
-    }
-
-    fn interface(&self, m: &ModSrc) -> R<ModIface> {
-        let mut iface = ModIface {
-            name: self.module.clone(),
-            ..ModIface::default()
-        };
-        let own_types: Vec<(String, TypeEntity)> = self
-            .scope
-            .types
-            .iter()
-            .filter_map(|(n, ts)| {
-                ts.iter()
-                    .find(|t| match t {
-                        TypeEntity::Data { qual, .. } => *qual == format!("{}.{n}", self.module),
-                        TypeEntity::Class { qual } => self.new_classes.contains_key(qual),
-                        TypeEntity::Synonym { .. } => split_qual(n).is_none(),
-                    })
-                    .map(|t| (n.clone(), t.clone()))
-            })
-            .filter(|(n, _)| split_qual(n).is_none())
-            .collect();
-        let own_ctors: Vec<CtorInfo> = self
-            .scope
-            .ctors
-            .values()
-            .flatten()
-            .filter(|c| c.module == self.module)
-            .cloned()
-            .collect();
-        let own_pat_syns: Vec<PatSynInfo> = self.own_pat_syns.clone();
-        let subs_of = |tname: &str| -> Vec<String> {
-            let mut out = Vec::new();
-            for c in &own_ctors {
-                if base_of(&c.type_name) == tname {
-                    out.push(c.name.clone());
-                    out.extend(c.fields.clone());
-                }
-            }
-            for ps in &own_pat_syns {
-                let (_, res) = split_fun(&ps.scheme.ty, ps.params.len());
-                if res.head_con().map(base_of) == Some(tname) {
-                    out.push(ps.name.clone());
-                    if ps.is_record {
-                        out.extend(ps.params.clone());
-                    }
-                }
-            }
-            if let Some(ci) = self.new_classes.get(&format!("{}.{tname}", self.module)) {
-                out.extend(ci.methods.iter().map(|(n, _)| n.clone()));
-            }
-            out
-        };
-        match export_set(m.root) {
-            None => {
-                for (n, v) in &self.own_top {
-                    if n != "main" {
-                        iface.values.insert(n.clone(), v.clone());
-                    }
-                }
-                for (n, t) in own_types {
-                    iface.type_subs.insert(n.clone(), subs_of(&n));
-                    iface.types.insert(n, t);
-                }
-                for c in own_ctors {
-                    iface.ctors.insert(c.name.clone(), c);
-                }
-                for ps in own_pat_syns {
-                    iface.pat_syns.insert(ps.name.clone(), ps);
-                }
-            }
-            Some(items) => {
-                for item in items {
-                    let (n, subs) = match item {
-                        ExportItemSpec::Module(target) => {
-                            self.reexport_module(
-                                &target, &own_types, &own_ctors, &subs_of, &mut iface,
-                            )?;
-                            continue;
-                        }
-                        ExportItemSpec::Entity(n, subs) => (n, subs),
-                    };
-                    if let Some(v) =
-                        self.own_top.get(&n).cloned().or_else(|| {
-                            self.scope.values.get(&n).and_then(|vs| vs.first().cloned())
-                        })
-                        && !is_conname(&n)
-                    {
-                        iface.values.insert(n.clone(), v);
-                        continue;
-                    }
-                    if subs.is_none()
-                        && let Some(ps) = self.lookup_pat_syn(&n)
-                    {
-                        if let Some(v) = self.own_top.get(&n).cloned() {
-                            iface.values.insert(n.clone(), v);
-                        }
-                        iface.pat_syns.insert(n.clone(), ps);
-                        continue;
-                    }
-                    let t = match self.scope.types.get(&n).map(Vec::as_slice) {
-                        None | Some([]) => {
-                            return Err(format!("exported name '{n}' is not in scope"));
-                        }
-                        Some(ts) if ts.len() > 1 && ts.iter().any(is_class) => {
-                            return Err(self.lookup_class(&n).unwrap_err());
-                        }
-                        Some([t, ..]) => t.clone(),
-                    };
-                    let all_subs = if self.module == "GHC.Exts" && n == "Int" {
-                        vec!["I#".to_owned()]
-                    } else if self.module == "GHC.Exts" && n == "Word" {
-                        vec!["W#".to_owned()]
-                    } else if self.module == "Data.ByteString.Internal" && n == "ByteString" {
-                        vec!["BS".to_owned()]
-                    } else {
-                        self.type_all_subs(&t)
-                    };
-                    let chosen = match subs {
-                        Some(s) if s.is_empty() => all_subs,
-                        Some(s) => s,
-                        None => Vec::new(),
-                    };
-                    for s in &chosen {
-                        if is_conname(s) {
-                            if let TypeEntity::Data { qual, .. } = &t
-                                && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
-                                    cs.iter().find(|ci| ci.type_name == *qual).cloned()
-                                })
-                            {
-                                iface.ctors.insert(s.clone(), ci);
-                            } else if self.module == "GHC.Exts"
-                                && (s == "I#" || s == "W#")
-                                && let Some(ci) = self.scope.ctors.get(s).and_then(|cs| {
-                                    cs.iter().find(|ci| ci.module == "GHC.Exts").cloned()
-                                })
-                            {
-                                iface.ctors.insert(s.clone(), ci);
-                            } else if let Some(ps) = self.lookup_pat_syn(s) {
-                                if let Some(v) = self.own_top.get(s).cloned() {
-                                    iface.values.insert(s.clone(), v);
-                                }
-                                iface.pat_syns.insert(s.clone(), ps);
-                            }
-                        } else if let Some(v) = self
-                            .own_top
-                            .get(s)
-                            .into_iter()
-                            .chain(self.scope.values.get(s).into_iter().flatten())
-                            .find(|v| is_sub_of(v, &t))
-                            .cloned()
-                        {
-                            iface.values.insert(s.clone(), v);
-                        }
-                    }
-                    iface.type_subs.insert(n.clone(), chosen);
-                    iface.types.insert(n, t);
-                }
-            }
-        }
-        let _ = self.is_lib;
-        let _ = &self.module_sym;
-        Ok(iface)
     }
 }
 

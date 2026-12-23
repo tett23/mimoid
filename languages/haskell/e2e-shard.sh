@@ -24,6 +24,7 @@ adr0184::adr0184_i8_unsupported_declarations_are_errors 85
 adr0180::adr0180_i3_class_names_resolve_in_scope 69
 adr0166::adr0166_i2_external_call_into_a_later_module_matches_haskell 60
 adr0189::adr0189_i7_unsupported_syntax_is_an_error 60
+adr0226::adr0226_i3_invalid_export_lists_are_errors 35
 adr0230::adr0230_i1_order_of_synonyms_has_no_meaning 30
 adr0189::adr0189_i1_flag_api_and_pragma_agree 59
 adr0173::adr0173_i8_types_are_distinct 58

@@ -35,7 +35,7 @@ Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
 ExportList <- LParen (ExportItem (Comma ExportItem)* Comma?)? RParen
 
 ExportItem <- Kw<'module'> ModId
-            / Kw<'type'>? QName (LParen (Sym<'..'> / ExportSub (Comma ExportSub)*)? RParen)?
+            / Kw<'type'>? QName (LParen ((Sym<'..'> / ExportSub) (Comma (Sym<'..'> / ExportSub))*)? RParen)?
 
 ExportSub <- QVarId / QConId / LParen Operator RParen
 
