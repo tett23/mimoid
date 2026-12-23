@@ -3939,7 +3939,11 @@ impl Infer<'_> {
                     binds.extend(b);
                 }
                 let res = s.fresh();
-                let name = funbind_head(fb).map(|h| h.0).unwrap_or_default();
+                // `funbind_head` has no name for the equations of a builder.
+                let name = match funbind_head(fb) {
+                    Some((name, _)) => name,
+                    None => builder_head(lhs)?.0,
+                };
                 s.unify_at(
                     t,
                     &funs(args, res.clone()),
