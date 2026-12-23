@@ -548,6 +548,18 @@ impl Infer<'_> {
         }
     }
 
+    /// `pattern P`: a pattern synonym or a constructor, without its type (ADR 0202).
+    fn export_pattern(&self, raw: &str, iface: &mut ModIface) -> R<()> {
+        let name = base_of(raw);
+        if let Some(p) = self.lookup_pat_syn(raw) {
+            self.export_pat_syn(iface, name, &p)
+        } else if let Some(c) = self.scope.ctors.get(raw).and_then(|cs| cs.first()) {
+            Self::export_ctor(iface, name, c)
+        } else {
+            Err(format!("exported name '{raw}' is not in scope"))
+        }
+    }
+
     pub(super) fn interface(&self, m: &ModSrc) -> R<ModIface> {
         let mut iface = ModIface {
             name: self.module.clone(),
@@ -561,6 +573,7 @@ impl Infer<'_> {
         for item in items {
             match item {
                 ExportItemSpec::Module(target) => self.export_module(&target, &mut iface)?,
+                ExportItemSpec::Pattern(n) => self.export_pattern(&n, &mut iface)?,
                 ExportItemSpec::Entity(n, subs) => {
                     self.export_entity(&scope, &n, subs, &mut iface)?;
                 }

@@ -259,6 +259,62 @@ fn derive_bounded(s: &DataShape) -> Result<String, String> {
     ))
 }
 
+/// The instance of `Ix` for an enumeration or a type with one constructor, as in chapter 11 of
+/// the Haskell 2010 report. The inference brings the names of `Data.Ix` into scope for it.
+fn derive_ix(s: &DataShape) -> Result<String, String> {
+    let is_enum = !s.ctors.is_empty() && s.ctors.iter().all(|(_, n, _)| *n == 0);
+    let mut out = head(s, "Ix");
+    if is_enum {
+        let mut positions = String::from("    where\n");
+        for (i, (c, _, _)) in s.ctors.iter().enumerate() {
+            positions.push_str(&format!("      mimoidConIndex {c} = {i} :: {P}Int\n"));
+        }
+        let all: Vec<&str> = s.ctors.iter().map(|(c, _, _)| c.as_str()).collect();
+        out.push_str(&format!(
+            "  range b = {P}filter ({P}inRange b) [{}]\n",
+            all.join(", ")
+        ));
+        out.push_str(&format!(
+            "  unsafeIndex (l, _) i = mimoidConIndex i {P}- mimoidConIndex l\n{positions}"
+        ));
+        out.push_str(&format!(
+            "  inRange (l, u) i = mimoidConIndex l {P}<= mimoidConIndex i {P}&& mimoidConIndex i {P}<= mimoidConIndex u\n{positions}"
+        ));
+    } else if let [(c, n, _)] = s.ctors.as_slice() {
+        let bounds = format!("({}, {})", pat(c, *n, "l"), pat(c, *n, "u"));
+        let is = pat(c, *n, "i");
+        let gens: Vec<String> = (0..*n)
+            .map(|k| format!("i{k} <- {P}range (l{k}, u{k})"))
+            .collect();
+        out.push_str(&format!(
+            "  range {bounds} = [{is} | {}]\n",
+            gens.join(", ")
+        ));
+        let index = (1..*n).fold(format!("{P}unsafeIndex (l0, u0) i0"), |acc, k| {
+            format!(
+                "{P}unsafeIndex (l{k}, u{k}) i{k} {P}+ {P}unsafeRangeSize (l{k}, u{k}) {P}* ({acc})"
+            )
+        });
+        out.push_str(&format!("  unsafeIndex {bounds} {is} = {index}\n"));
+        let within: Vec<String> = (0..*n)
+            .map(|k| format!("{P}inRange (l{k}, u{k}) i{k}"))
+            .collect();
+        out.push_str(&format!(
+            "  inRange {bounds} {is} = {}\n",
+            within.join(&format!(" {P}&& "))
+        ));
+    } else {
+        return Err(format!(
+            "deriving Ix for '{}' needs an enumeration or a single constructor",
+            s.name
+        ));
+    }
+    out.push_str(&format!(
+        "  index b i = if {P}inRange b i then {P}unsafeIndex b i else {P}error \"Error in array index\"\n"
+    ));
+    Ok(out)
+}
+
 fn shift(n: &mut CstNode, by: usize) {
     n.span.start.offset += by;
     n.span.end.offset += by;
@@ -327,6 +383,7 @@ pub fn derived_instances_with(
                     "Show" => derive_show(&s),
                     "Enum" => derive_enum(&s)?,
                     "Bounded" => derive_bounded(&s)?,
+                    "Ix" => derive_ix(&s)?,
                     other => {
                         return Err(format!(
                             "deriving {other} for '{}' is not supported (ADR 0049)",

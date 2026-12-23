@@ -24,10 +24,10 @@
 use crate::fixed::{FixedInt, FixedOp, IntConst, fixed_prim};
 use crate::infer::Program;
 use crate::infer::{
-    Group, LitTy, Occ, PatSynInfo, Resolved, TypeInfo, UnboxedKind, ValKind, cases_alts,
-    check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls, guarded_alts,
-    is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr, pattern_binders, text,
-    top_decls, tuple_con,
+    Group, LitTy, Occ, PatSynBuilder, PatSynInfo, Resolved, TypeInfo, UnboxedKind, ValKind,
+    cases_alts, check_tuple_args, dict_ctor_name, field_name, funbind_head, group_decls,
+    guarded_alts, is_conname, key, name_of, op_nodes, op_text, parse_unboxed_expr, pattern_binders,
+    text, top_decls, tuple_con,
 };
 use crate::normalize::normalize_tree;
 use crate::types::{Dict, Fixity, InstInfo, Ty, base_of, fold_by_fixity};
@@ -5273,6 +5273,29 @@ impl Lw<'_> {
         }
     }
 
+    /// The builder of a pattern synonym with `params` arguments, whose equations take `arity`
+    /// arguments (ADR 0202). The result of the equations takes the other arguments, or is a
+    /// function of the other arguments of the equations.
+    fn pat_syn_clauses(
+        &mut self,
+        name: &str,
+        params: usize,
+        arity: usize,
+        clauses: &[CstNode],
+    ) -> R<(Vec<String>, E)> {
+        let mut xs: Vec<String> = (0..params.max(arity)).map(|_| self.fresh("_a")).collect();
+        let clauses: Vec<&CstNode> = clauses.iter().collect();
+        let body = self.with_scope(|s| s.fun_body(name, &clauses, &xs[..arity]))?;
+        if arity <= params {
+            let rest = xs[arity..].iter().map(var).collect();
+            let body = self.call_value(body, rest);
+            return Ok((xs, body));
+        }
+        let more = xs.split_off(params);
+        let body = self.make_lambda(more, body);
+        Ok((xs, body))
+    }
+
     fn lower_pat_syns(&mut self) -> R<()> {
         let syns = self.info.pat_syns.clone();
         for ps in syns {
@@ -5310,23 +5333,29 @@ impl Lw<'_> {
             self.push_fn(ps.match_sym.clone(), vec![scrut_var], match_body);
 
             if let Some(builder_sym) = &ps.builder_sym {
-                let (b_params, body) = if let Some((bp, be)) = &ps.builder_expr {
-                    let body = self.with_scope(|s| {
-                        for p in bp {
-                            s.bind_local(p, p);
-                        }
-                        s.expr(be)
-                    })?;
-                    (bp.clone(), body)
-                } else {
-                    let bp = ps.params.clone();
-                    let body = self.with_scope(|s| {
-                        for p in &bp {
-                            s.bind_local(p, p);
-                        }
-                        s.pat_to_expr(&rhs_pat)
-                    })?;
-                    (bp, body)
+                let (b_params, body) = match &ps.builder {
+                    Some(PatSynBuilder::Expr(bp, be)) => {
+                        let body = self.with_scope(|s| {
+                            for p in bp {
+                                s.bind_local(p, p);
+                            }
+                            s.expr(be)
+                        })?;
+                        (bp.clone(), body)
+                    }
+                    Some(PatSynBuilder::Clauses { arity, clauses }) => {
+                        self.pat_syn_clauses(&ps.name, ps.params.len(), *arity, clauses)?
+                    }
+                    None => {
+                        let bp = ps.params.clone();
+                        let body = self.with_scope(|s| {
+                            for p in &bp {
+                                s.bind_local(p, p);
+                            }
+                            s.pat_to_expr(&rhs_pat)
+                        })?;
+                        (bp, body)
+                    }
                 };
                 self.push_fn(builder_sym.clone(), b_params, body);
             }

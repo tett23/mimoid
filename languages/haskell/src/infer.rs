@@ -85,6 +85,15 @@ pub struct ValInfo {
     pub kind: ValKind,
 }
 
+/// The builder in the `where` clause of a pattern synonym.
+#[derive(Clone, Debug)]
+pub enum PatSynBuilder {
+    /// One equation with a variable for each argument of the pattern synonym.
+    Expr(Vec<String>, CstNode),
+    /// Any other equations (`FunBind`), which all take `arity` arguments (ADR 0202).
+    Clauses { arity: usize, clauses: Vec<CstNode> },
+}
+
 #[derive(Clone, Debug)]
 pub struct PatSynInfo {
     pub name: String,
@@ -94,7 +103,7 @@ pub struct PatSynInfo {
     pub match_sym: String,
     pub builder_sym: Option<String>,
     pub pat_rhs: CstNode,
-    pub builder_expr: Option<(Vec<String>, CstNode)>,
+    pub builder: Option<PatSynBuilder>,
     pub bidirectional: bool,
     pub scheme: Scheme,
 }
@@ -474,8 +483,15 @@ pub(crate) fn is_conname(raw: &str) -> bool {
     b.starts_with(|c: char| c.is_ascii_uppercase()) || b.starts_with(':')
 }
 
-/// An import list: whether it hides, and each name with its listed constructors.
-type ImportSpec = (bool, Vec<(String, Option<Vec<String>>)>);
+/// An import list: whether it hides, and its items.
+type ImportSpec = (bool, Vec<ImportItemSpec>);
+
+enum ImportItemSpec {
+    /// A name with its listed constructors.
+    Entity(String, Option<Vec<String>>),
+    /// `pattern P` (ADR 0202).
+    Pattern(String),
+}
 
 fn rules(n: &CstNode) -> impl Iterator<Item = &CstNode> {
     n.children.iter().filter(|c| !c.is_token)
@@ -619,7 +635,7 @@ struct PatSynDecl {
     match_sym: String,
     builder_sym: Option<String>,
     pat_rhs: CstNode,
-    builder_expr: Option<(Vec<String>, CstNode)>,
+    builder: Option<PatSynBuilder>,
     bidirectional: bool,
     scheme: Scheme,
     checked: bool,
@@ -3054,6 +3070,89 @@ fn sccs(names: &[String], deps: &BTreeMap<String, BTreeSet<String>>) -> Vec<Vec<
     st.out
 }
 
+/// The equations in the `where` clause of the pattern synonym `name`, which has `params`
+/// arguments. They may take another number of arguments, but all the same one (ADR 0202).
+fn pat_syn_builder(name: &str, params: usize, block: &CstNode) -> R<PatSynBuilder> {
+    let clauses: Vec<CstNode> = block
+        .child_rules("TopDecl")
+        .into_iter()
+        .filter_map(|t| t.child_rule("FunBind").cloned())
+        .collect();
+    let mut arity = None;
+    for fb in &clauses {
+        let lhs = fb
+            .child_rule("FunBindAt")
+            .and_then(|f| f.child_rule("LhsExpr"))
+            .ok_or("bad builder binding")?;
+        let (head, n) = builder_head(lhs)?;
+        if head != name {
+            return Err(format!(
+                "the builder for pattern synonym '{name}' defines '{head}'"
+            ));
+        }
+        if *arity.get_or_insert(n) != n {
+            return Err(format!(
+                "the equations of the builder for pattern synonym '{name}' have different numbers of arguments"
+            ));
+        }
+    }
+    let arity = arity
+        .ok_or_else(|| format!("pattern synonym '{name}' where clause needs a builder equation"))?;
+    if arity == params
+        && let [fb] = clauses.as_slice()
+        && let Some((vars, body)) = simple_equation(fb)
+    {
+        return Ok(PatSynBuilder::Expr(vars, body));
+    }
+    Ok(PatSynBuilder::Clauses { arity, clauses })
+}
+
+/// The constructor that an equation of a builder defines, and the number of its arguments.
+fn builder_head(lhs: &CstNode) -> R<(String, usize)> {
+    match lhs.child_rules("InfixOp").as_slice() {
+        [] => {
+            let app = lhs.child_rule("AppExpr").ok_or("bad builder lhs")?;
+            let ses = app.child_rules("SimpleExpr");
+            let head = ses.first().ok_or("bad builder lhs")?;
+            Ok((text(head), ses.len() - 1))
+        }
+        [op] => Ok((op_text(op), 2)),
+        _ => Err("bad builder lhs".to_owned()),
+    }
+}
+
+/// The arguments and the body of an equation without other patterns than variables, guards and
+/// a `where` clause.
+fn simple_equation(fb: &CstNode) -> Option<(Vec<String>, CstNode)> {
+    let fba = fb.child_rule("FunBindAt")?;
+    let lhs = fba.child_rule("LhsExpr")?;
+    if fba.child_rule("WhereClause").is_some() || lhs.child_rule("InfixOp").is_some() {
+        return None;
+    }
+    let ses = lhs.child_rule("AppExpr")?.child_rules("SimpleExpr");
+    let vars = ses[1..]
+        .iter()
+        .map(|se| {
+            let n = name_of(se.child_rule("QName")?);
+            (n == text(se) && !is_conname(&n)).then_some(n)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some((vars, fba.child_rule("FunRhs")?.child_rule("Expr")?.clone()))
+}
+
+/// Whether a declaration has `deriving Ix`.
+fn derives_ix(decls: &[&CstNode]) -> bool {
+    decls
+        .iter()
+        .filter_map(|td| {
+            td.child_rule("DataDecl")
+                .or_else(|| td.child_rule("NewtypeDecl"))
+        })
+        .flat_map(|dd| dd.child_rules("Deriving"))
+        .flat_map(|dv| dv.child_rules("QConId"))
+        .any(|c| base_of(&text(c)) == "Ix")
+}
+
 impl Infer<'_> {
     /// Infers the clauses of one function binding against `t`.
     fn clauses(&mut self, clauses: &[&CstNode], t: &Ty) -> R<()> {
@@ -3070,7 +3169,10 @@ impl Infer<'_> {
                 binds.extend(b);
             }
             let res = self.fresh();
-            let name = funbind_head(fb).map(|h| h.0).unwrap_or_default();
+            let name = match funbind_head(fb) {
+                Some(h) => h.0,
+                None => builder_head(lhs)?.0,
+            };
             self.unify_at(
                 t,
                 &funs(args, res.clone()),
@@ -3567,6 +3669,8 @@ pub(crate) fn qualify_fn_symbol(mod_sym: &str, raw: &str) -> String {
 
 enum ExportItemSpec {
     Entity(String, Option<SubSpec>),
+    /// `pattern P` (ADR 0202).
+    Pattern(String),
     Module(String),
 }
 
@@ -3585,6 +3689,9 @@ fn export_set(root: &CstNode) -> Option<Vec<ExportItemSpec>> {
             .filter_map(|ei| {
                 if let Some(mid) = ei.child_rule("ModId") {
                     return Some(ExportItemSpec::Module(text(mid)));
+                }
+                if let Some(c) = ei.child_rule("QConId") {
+                    return Some(ExportItemSpec::Pattern(text(c)));
                 }
                 let qn = ei.child_rule("QName")?;
                 let n = name_of(qn);
@@ -3615,7 +3722,7 @@ pub fn is_exported(root: &CstNode, raw: &str) -> bool {
                 .map(text)
                 .unwrap_or_else(|| "Main".to_owned());
             ex.iter().any(|item| match item {
-                ExportItemSpec::Entity(n, _) => n == raw,
+                ExportItemSpec::Entity(n, _) | ExportItemSpec::Pattern(n) => n == raw,
                 ExportItemSpec::Module(m) => m == &self_mod && raw != "main",
             })
         }
@@ -3820,13 +3927,19 @@ impl<'p> Infer<'p> {
                 None,
                 Some((
                     true,
-                    vec![("fold".to_owned(), None), ("toList".to_owned(), None)],
+                    vec![
+                        ImportItemSpec::Entity("fold".to_owned(), None),
+                        ImportItemSpec::Entity("toList".to_owned(), None),
+                    ],
                 )),
             )?;
         }
         if self.module != "Prelude" && self.module != "GHC.Prim" {
             // For derived instances (crate::derive).
             self.import_one("Prelude", true, Some("MimoidDerive"), None)?;
+            if derives_ix(decls) && self.prog.ifaces.contains_key("Data.Ix") {
+                self.import_one("Data.Ix", true, Some("MimoidDerive"), None)?;
+            }
         }
         self.scope.add_ctor(
             ":".to_owned(),
@@ -3854,10 +3967,13 @@ impl<'p> Infer<'p> {
             let qualified = imp.has_token("qualified");
             let spec = imp.child_rule("ImportSpec").map(|s| {
                 let hiding = s.has_token("hiding");
-                let items: Vec<(String, Option<Vec<String>>)> = s
+                let items: Vec<ImportItemSpec> = s
                     .child_rules("ImportItem")
                     .iter()
                     .filter_map(|it| {
+                        if let Some(c) = it.child_rule("ConId") {
+                            return Some(ImportItemSpec::Pattern(text(c)));
+                        }
                         let n = name_of(it.child_rule("Name")?);
                         let subs = if it
                             .children
@@ -3873,7 +3989,7 @@ impl<'p> Infer<'p> {
                                 .collect();
                             if s.is_empty() { None } else { Some(s) }
                         };
-                        Some((n, subs))
+                        Some(ImportItemSpec::Entity(n, subs))
                     })
                     .collect();
                 (hiding, items)
@@ -3909,18 +4025,26 @@ impl<'p> Infer<'p> {
                 None => Vec::new(),
             }
         };
-        let selected: Box<dyn Fn(&str) -> bool> = match &spec {
-            None => Box::new(|_| true),
-            Some((hiding, items)) => {
-                let mut names: BTreeSet<String> = BTreeSet::new();
-                for (n, subs) in items {
+        // `pattern P` names a constructor or a pattern synonym, but not a type.
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        let mut patterns: BTreeSet<String> = BTreeSet::new();
+        let hiding = spec.as_ref().is_none_or(|(hiding, _)| *hiding);
+        for item in spec.iter().flat_map(|(_, items)| items) {
+            match item {
+                ImportItemSpec::Entity(n, subs) => {
                     names.insert(n.clone());
                     names.extend(sub_of(n, subs));
                 }
-                let hiding = *hiding;
-                Box::new(move |n: &str| names.contains(n) != hiding)
+                ImportItemSpec::Pattern(n) => {
+                    if !hiding && !iface.ctors.contains_key(n) && !iface.pat_syns.contains_key(n) {
+                        return Err(format!("module '{module}' does not export pattern '{n}'"));
+                    }
+                    patterns.insert(n.clone());
+                }
             }
-        };
+        }
+        let selected_type = |n: &str| names.contains(n) != hiding;
+        let selected = |n: &str| (names.contains(n) || patterns.contains(n)) != hiding;
         for (n, v) in &iface.values {
             let unq_ok = selected(n);
             if !qualified && unq_ok {
@@ -3963,7 +4087,7 @@ impl<'p> Infer<'p> {
             }
         }
         for (n, t) in &iface.types {
-            let ok = selected(n);
+            let ok = selected_type(n);
             if !qualified && ok {
                 self.scope.add_type(n.clone(), t.clone());
             }
@@ -4326,42 +4450,16 @@ impl<'p> Infer<'p> {
                 .ok_or("bad pattern synonym RHS")?
                 .clone();
             let wc = psa.child_rule("WhereClause");
-            let builder_expr = match wc.and_then(|w| w.child_rule("BlockAfter")) {
-                Some(ba) => {
-                    let fb = ba
-                        .child_rules("TopDecl")
-                        .into_iter()
-                        .find_map(|t| t.child_rule("FunBind"))
-                        .ok_or_else(|| {
-                            format!(
-                                "pattern synonym '{name}' where clause needs a builder equation"
-                            )
-                        })?;
-                    let fba = fb.child_rule("FunBindAt").ok_or("bad builder binding")?;
-                    let lhs = fba.child_rule("LhsExpr").ok_or("bad builder lhs")?;
-                    let rhs = fba.child_rule("FunRhs").ok_or("bad builder rhs")?;
-                    let b_params: Vec<String> = lhs
-                        .child_rules("AppExpr")
-                        .first()
-                        .map(|ae| {
-                            ae.child_rules("SimpleExpr")
-                                .into_iter()
-                                .skip(1)
-                                .filter_map(|se| se.child_rule("QName").map(name_of))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    let b_body = rhs.child_rule("Expr").ok_or("bad builder body")?.clone();
-                    Some((b_params, b_body))
-                }
+            let builder = match wc.and_then(|w| w.child_rule("BlockAfter")) {
+                Some(ba) => Some(pat_syn_builder(&name, params.len(), ba)?),
                 None => None,
             };
-            let bidirectional = psa.has_token("=") || builder_expr.is_some();
-            if !bidirectional && builder_expr.is_none() && wc.is_some() {
+            let bidirectional = psa.has_token("=") || builder.is_some();
+            if !bidirectional && builder.is_none() && wc.is_some() {
                 return Err(format!("bad where clause on pattern synonym '{name}'"));
             }
             let has_view = contains_view_pat(&pat_rhs);
-            if bidirectional && builder_expr.is_none() && has_view {
+            if bidirectional && builder.is_none() && has_view {
                 return Err(format!(
                     "implicitly bidirectional pattern synonym '{name}' cannot contain a view pattern; use '<- ... where ...'"
                 ));
@@ -4386,7 +4484,7 @@ impl<'p> Infer<'p> {
                 match_sym: match_sym.clone(),
                 builder_sym: builder_sym.clone(),
                 pat_rhs: pat_rhs.clone(),
-                builder_expr: builder_expr.clone(),
+                builder: builder.clone(),
                 bidirectional,
                 scheme: scheme.clone(),
             };
@@ -4438,7 +4536,7 @@ impl<'p> Infer<'p> {
                 match_sym,
                 builder_sym,
                 pat_rhs,
-                builder_expr,
+                builder,
                 bidirectional,
                 scheme,
                 checked: false,
@@ -4455,7 +4553,7 @@ impl<'p> Infer<'p> {
             .filter(|(_, d)| {
                 !d.checked
                     && if early {
-                        !d.has_sig && !d.has_view && d.builder_expr.is_none()
+                        !d.has_sig && !d.has_view && d.builder.is_none()
                     } else {
                         true
                     }
@@ -4471,7 +4569,7 @@ impl<'p> Infer<'p> {
                 match_sym,
                 builder_sym,
                 pat_rhs,
-                builder_expr,
+                builder,
                 bidirectional,
                 sig_scheme,
             ) = {
@@ -4485,7 +4583,7 @@ impl<'p> Infer<'p> {
                     d.match_sym.clone(),
                     d.builder_sym.clone(),
                     d.pat_rhs.clone(),
-                    d.builder_expr.clone(),
+                    d.builder.clone(),
                     d.bidirectional,
                     d.scheme.clone(),
                 )
@@ -4504,25 +4602,25 @@ impl<'p> Infer<'p> {
                     &format!("parameter '{p}' of pattern synonym '{name}'"),
                 )?;
             }
-            if let Some((b_params, b_body)) = &builder_expr {
-                if b_params.len() != params.len() {
-                    return Err(format!(
-                        "builder for pattern synonym '{name}' takes {} arguments, expected {}",
-                        b_params.len(),
-                        params.len()
-                    ));
+            match &builder {
+                Some(PatSynBuilder::Expr(b_params, b_body)) => {
+                    let binds: Vec<(String, Ty)> = b_params
+                        .iter()
+                        .cloned()
+                        .zip(arg_tys.iter().cloned())
+                        .collect();
+                    let bt = self.with_scope(mono_binds(binds), |s| s.expr(b_body))?;
+                    self.unify_at(
+                        &res_ty,
+                        &bt,
+                        &format!("builder of pattern synonym '{name}'"),
+                    )?;
                 }
-                let binds: Vec<(String, Ty)> = b_params
-                    .iter()
-                    .cloned()
-                    .zip(arg_tys.iter().cloned())
-                    .collect();
-                let bt = self.with_scope(mono_binds(binds), |s| s.expr(b_body))?;
-                self.unify_at(
-                    &res_ty,
-                    &bt,
-                    &format!("builder of pattern synonym '{name}'"),
-                )?;
+                Some(PatSynBuilder::Clauses { clauses, .. }) => {
+                    let clauses: Vec<&CstNode> = clauses.iter().collect();
+                    self.clauses(&clauses, &funs(arg_tys.clone(), res_ty.clone()))?;
+                }
+                None => {}
             }
             let final_scheme = if has_sig {
                 sig_scheme
@@ -4537,7 +4635,7 @@ impl<'p> Infer<'p> {
                 match_sym,
                 builder_sym: builder_sym.clone(),
                 pat_rhs,
-                builder_expr,
+                builder,
                 bidirectional,
                 scheme: final_scheme.clone(),
             };
@@ -4587,7 +4685,7 @@ impl<'p> Infer<'p> {
             {
                 let raw = text(c);
                 let class = self.lookup_class(&raw)?;
-                if class != format!("Prelude.{}", base_of(&raw)) {
+                if class != format!("Prelude.{}", base_of(&raw)) && class != "Data.Ix.Ix" {
                     return Err(format!(
                         "deriving {} for '{}' is not supported (ADR 0049)",
                         class_display(&class),

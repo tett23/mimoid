@@ -35,6 +35,7 @@ Module <- Sp (Kw<'module'> ModId ExportList? Kw<'where'>)? Block(0) EOI
 ExportList <- LParen (ExportItem (Comma ExportItem)* Comma?)? RParen
 
 ExportItem <- Kw<'module'> ModId
+            / Kw<'pattern'> QConId
             / Kw<'type'>? QName (LParen ((Sym<'..'> / ExportSub) (Comma (Sym<'..'> / ExportSub))*)? RParen)?
 
 ExportSub <- QVarId / QConId / LParen Operator RParen
@@ -126,7 +127,8 @@ Safety <- Kw<'safe'> / Kw<'unsafe'> / Kw<'interruptible'>
 
 ImportSpec <- Kw<'hiding'>? LParen (ImportItem (Comma ImportItem)* Comma?)? RParen
 
-ImportItem <- Kw<'type'>? Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*)? RParen)?
+ImportItem <- Kw<'pattern'> ConId
+            / Kw<'type'>? Name (LParen (Sym<'..'> / ImportSub (Comma ImportSub)*)? RParen)?
 
 ImportSub <- VarId / ConId / LParen Operator RParen
 
