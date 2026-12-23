@@ -1220,50 +1220,50 @@ fn adr0232_i4_i5_unchanged_lowering() {
         assert!(dump.contains("__EvidenceVec"), "{dump}");
     }
 
-    // The lengths and hashes are those of the compiler before this ADR (main at 8b6513d3).
+    // The lengths and hashes are those of the compiler before this ADR (main at aab83c97).
     // A change to the code generators changes them; the numbers of joins must stay.
     let golden = [
         (
             TargetTriple::Aarch64AppleDarwin,
             true,
             0,
-            49_991,
-            1_202_772_829_979_918_506,
+            11_586,
+            8_537_352_815_385_603_039,
         ),
         (
             TargetTriple::Aarch64AppleDarwin,
             false,
             0,
-            49_991,
-            1_078_845_153_469_617_873,
+            12_178,
+            11_747_952_881_282_290_717,
         ),
         (
             TargetTriple::X86_64UnknownLinuxGnu,
             true,
             0,
-            66_888,
-            140_433_907_304_675_818,
+            13_952,
+            5_624_038_774_096_308_227,
         ),
         (
             TargetTriple::X86_64UnknownLinuxGnu,
             false,
             0,
-            66_888,
-            15_062_034_397_408_113_579,
+            14_560,
+            7_855_938_774_381_551_004,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             true,
             0,
-            6_285,
-            8_900_118_172_967_505_603,
+            6_613,
+            14_889_324_767_486_814_231,
         ),
         (
             TargetTriple::Wasm32Wasip1,
             false,
             0,
-            6_972,
-            10_111_903_421_341_192_061,
+            7_300,
+            3_961_266_788_793_708_838,
         ),
     ];
     let mut got = Vec::new();
@@ -1276,7 +1276,8 @@ fn adr0232_i4_i5_unchanged_lowering() {
             let opts = CompileOptions {
                 target,
                 optimize,
-                emit: EmitKind::Exe,
+                // An executable also holds the size of its first arena, which a test build can change.
+                emit: EmitKind::Obj,
                 emit_ir_dumps: true,
                 ..CompileOptions::default()
             };

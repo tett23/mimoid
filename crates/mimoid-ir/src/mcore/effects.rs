@@ -5557,7 +5557,8 @@ pub(super) fn ensure_eff_runtime_helpers(
         });
     }
 
-    if !lifted.iter().any(|f| f.name == "__eff_unwrap") {
+    // `mark_effect_calls` made the name if a call needs it.
+    if syms.get("__eff_unwrap").is_some() && !lifted.iter().any(|f| f.name == "__eff_unwrap") {
         let eff_b = syms.intern("__eff_b");
         let eff_v = syms.intern("__eff_v");
         lifted.push(CoreFunc {
