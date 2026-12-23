@@ -387,7 +387,7 @@ Show	Show (a -> b)	excluded Text.Show.Functions only
 - A4: 段 3 の後、peg-hs の `WorkDir.hs` の誤りから `GHC.Clock` が無くなる。
 - A5: 段 3 の後、`shim.c`、`EmitKind::Exe`、wasm の `Import` の三つで `getMonotonicTimeNSec` が動く。
 
-- A6: `main = print 1` の mcor の大きさは、mimoid ADR 0178 を入れた後で、各段の前後で変わらない。
+- A6: `main = print 1` の mcor の大きさは、mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md) を入れた後で、各段の前後で変わらない。
   コンパイルの CPU 時間は、0197 の A4 の上限を超えない。
 
 A3 と A6 は、結果を待たずに issue に記録する仕組みにつなぐ。
@@ -438,7 +438,7 @@ CI では GHC を動かさない。
 
 足したほうが短いので、時間の差は、測定のばらつきに隠れる大きさである。
 mcor は 1.6% 増えた。
-今の main は、使わない基本ライブラリの関数を出力から落とさないためで、mimoid ADR 0178 が入れば落ちる見込みである（推測）。
+今の main は、使わない基本ライブラリの関数を出力から落とさないためで、mimoid [ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md) が入れば落ちる見込みである（推測）。
 `Ix` の大きい組や `Kleisli` などは、`Prelude` ではないモジュールに置くので、そのモジュールを読み込まないプログラムには関わらない。
 
 ### `rt_clock_now` に時計の番号を渡す案

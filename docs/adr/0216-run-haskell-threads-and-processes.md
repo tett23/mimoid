@@ -56,7 +56,7 @@ golem の残りのうち、`golem-lsp` は `STM` も使うので、この ADR �
 ### 譲る方式の試作
 
 Haskell の側は main のままで、今あるホスト効果を C の側で読み替えて、この ADR の方式を試した。
-使った `mimoid-hs` は、`7223089`（main より前の、ADR 0178 の枝）の `languages/haskell/target/release` にあったバイナリである。
+使った `mimoid-hs` は、`7223089`（main より前の、[ADR 0178](0178-drop-unreachable-haskell-base-library-functions.md) の枝）の `languages/haskell/target/release` にあったバイナリである。
 
 C の側は、錠を一つ持ち、錠を持つスレッドだけが mimoid のコードを動かす。
 読む前に錠を放し、読んだ後に取り直す。
