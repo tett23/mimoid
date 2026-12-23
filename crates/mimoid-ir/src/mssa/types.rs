@@ -907,15 +907,29 @@ pub(super) fn infer_vreg_types_impl(
         .iter()
         .map(|f| compute_reachable_blocks(&f.blocks))
         .collect();
-    let mut incoming_set = BitSet::with_bits(fn_count);
-    let mut incoming_args: Vec<Vec<Option<ValType>>> = vec![Vec::new(); fn_count];
+    let flow = TypeFlow::new(
+        program,
+        &fn_syms,
+        &reachable_per_func,
+        &all_closure_origins,
+        &closure_escapes,
+    );
 
+    // Only what can change is done again: a function whose own types, parameter types, or
+    // callees' return types differ from what its last inference read, and the parameters of a
+    // function when the types in one of its callers changed. The order and the number of the
+    // rounds are those of a pass over all functions.
+    let mut pending: BTreeSet<usize> = (0..program.funcs.len()).collect();
+    let mut stale_calls: BTreeSet<usize> = (0..fn_count).collect();
     let max_iters = program.funcs.len() * 2 + 4;
     for _ in 0..max_iters {
         let mut changed = false;
-        for (fi, func) in program.funcs.iter_mut().enumerate() {
+        let mut next_round = BTreeSet::new();
+        while let Some(fi) = pending.pop_first() {
+            let func = &mut program.funcs[fi];
             let fid = func_ids[fi];
             let pts = &func_param_types[fid];
+            let before = func.vreg_types.clone();
             for (idx, &r) in func.params.iter().enumerate() {
                 if r < func.vreg_types.len()
                     && func.vreg_types[r] == ValType::Unknown
@@ -925,6 +939,7 @@ pub(super) fn infer_vreg_types_impl(
                     func.vreg_types[r] = pt;
                 }
             }
+            let input = func.vreg_types.clone();
             infer_func_vreg_types(
                 func,
                 &fn_syms,
@@ -932,6 +947,12 @@ pub(super) fn infer_vreg_types_impl(
                 use_ctor_layout.then_some(&ctor_layouts[fi]),
                 alloc_ctor_fields,
             );
+            if func.vreg_types != input {
+                next_round.insert(fi);
+            }
+            if func.vreg_types != before {
+                stale_calls.extend(&flow.callees[fi]);
+            }
 
             if !func.is_pub && func.ret_type == ValType::Unknown {
                 let reachable = &reachable_per_func[fi];
@@ -984,70 +1005,23 @@ pub(super) fn infer_vreg_types_impl(
                 {
                     func_ret_types[fid] = inferred_ret;
                     changed = true;
+                    for &reader in &flow.return_readers[fid] {
+                        if reader > fi {
+                            pending.insert(reader);
+                        } else {
+                            next_round.insert(reader);
+                        }
+                    }
                 }
             }
         }
 
         // Propagate direct Call / TailCall and locally-closed ApplyClosure argument types.
-        incoming_set.clear();
-        for (fi, func) in program.funcs.iter().enumerate() {
-            let reachable = &reachable_per_func[fi];
-            let origins = &all_closure_origins[fi];
-            for (bi, bb) in func.blocks.iter().enumerate() {
-                if !reachable[bi] {
-                    continue;
-                }
-                let mut record_call_id = |idx: usize, args: &[VReg]| {
-                    if incoming_set.insert(idx) {
-                        incoming_args[idx].clear();
-                        incoming_args[idx].resize(args.len(), None);
-                    } else if incoming_args[idx].len() != args.len() {
-                        return;
-                    }
-                    let entry = &mut incoming_args[idx];
-                    for (i, &a) in args.iter().enumerate() {
-                        let ty = func.vreg_types.get(a).copied().unwrap_or(ValType::Unknown);
-                        entry[i] = join_val_type(entry[i], Some(ty));
-                    }
-                };
-                for inst in &bb.insts {
-                    match inst {
-                        SsaInst::Call {
-                            func: callee, args, ..
-                        } => {
-                            if let Some(cid) = fn_syms.get(callee) {
-                                record_call_id(cid.as_usize(), args);
-                            }
-                        }
-                        SsaInst::ApplyClosure { closure, args, .. } => {
-                            if let Some(ValOrigin::One(cid)) = origins.get(*closure).copied()
-                                && !closure_escapes.contains(cid)
-                            {
-                                record_call_id(cid, args);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                match &bb.term {
-                    SsaTerm::TailCall { func: callee, args } => {
-                        if let Some(cid) = fn_syms.get(callee) {
-                            record_call_id(cid.as_usize(), args);
-                        }
-                    }
-                    SsaTerm::TailApplyClosure { closure, args } => {
-                        if let Some(ValOrigin::One(cid)) = origins.get(*closure).copied()
-                            && !closure_escapes.contains(cid)
-                        {
-                            record_call_id(cid, args);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        for (fi, func) in program.funcs.iter().enumerate() {
-            let fid = func_ids[fi];
+        for fid in std::mem::take(&mut stale_calls) {
+            let Some(fi) = flow.function_of[fid] else {
+                continue;
+            };
+            let func = &program.funcs[fi];
             let is_locally_closed_closure = closure_captured.contains(fid)
                 && !closure_escapes.contains(fid)
                 && !thunk_target_fns.contains(fid);
@@ -1057,18 +1031,16 @@ pub(super) fn infer_vreg_types_impl(
             {
                 continue;
             }
-            if incoming_set.contains(fid) {
-                let callees_args = &incoming_args[fid];
-                let pts = &mut func_param_types[fid];
-                for (i, &inc) in callees_args.iter().enumerate() {
-                    if let Some(ty) = inc
-                        && ty != ValType::Unknown
-                        && (!is_locally_closed_closure || !is_raw_val_type(ty))
-                        && pts.get(i).copied() == Some(ValType::Unknown)
-                    {
-                        pts[i] = ty;
-                        changed = true;
-                    }
+            let pts = &mut func_param_types[fid];
+            for (i, inc) in flow.argument_types(program, fid).into_iter().enumerate() {
+                if let Some(ty) = inc
+                    && ty != ValType::Unknown
+                    && (!is_locally_closed_closure || !is_raw_val_type(ty))
+                    && pts.get(i).copied() == Some(ValType::Unknown)
+                {
+                    pts[i] = ty;
+                    changed = true;
+                    next_round.insert(fi);
                 }
             }
         }
@@ -1076,6 +1048,7 @@ pub(super) fn infer_vreg_types_impl(
         if !changed {
             break;
         }
+        pending = next_round;
     }
 
     for (fi, func) in program.funcs.iter_mut().enumerate() {
@@ -1129,6 +1102,105 @@ pub(super) fn infer_vreg_types_impl(
     HlirTypeAnalysis {
         ctor_layouts,
         closed_ctor_analysis_runs,
+    }
+}
+
+/// Which functions read the types of which others. Function ids are those of `fn_syms`.
+struct TypeFlow {
+    /// The position in the program of the function with this id.
+    function_of: Vec<Option<usize>>,
+    /// The reachable calls of this id: the calling function and the arguments.
+    calls: Vec<Vec<(usize, Vec<VReg>)>>,
+    /// The ids that the function at this position calls.
+    callees: Vec<BTreeSet<usize>>,
+    /// The positions of the functions whose inference may read the return type of this id.
+    return_readers: Vec<BTreeSet<usize>>,
+}
+
+impl TypeFlow {
+    fn new(
+        program: &SsaProgram,
+        fn_syms: &SymTable,
+        reachable: &[Vec<bool>],
+        closure_origins: &[Vec<ValOrigin>],
+        closure_escapes: &BitSet,
+    ) -> Self {
+        let mut flow = Self {
+            function_of: vec![None; fn_syms.len()],
+            calls: vec![Vec::new(); fn_syms.len()],
+            callees: vec![BTreeSet::new(); program.funcs.len()],
+            return_readers: vec![BTreeSet::new(); fn_syms.len()],
+        };
+        let id_of = |name: &str| fn_syms.get(name).map(|id| id.as_usize());
+        for (fi, func) in program.funcs.iter().enumerate() {
+            if let Some(id) = id_of(&func.name) {
+                flow.function_of[id] = Some(fi);
+            }
+            let closed_closure = |closure: VReg| match closure_origins[fi].get(closure) {
+                Some(&ValOrigin::One(id)) if !closure_escapes.contains(id) => Some(id),
+                _ => None,
+            };
+            for (bi, bb) in func.blocks.iter().enumerate() {
+                let mut call = |id: Option<usize>, args: &[VReg]| {
+                    if let Some(id) = id
+                        && reachable[fi][bi]
+                    {
+                        flow.calls[id].push((fi, args.to_vec()));
+                        flow.callees[fi].insert(id);
+                    }
+                };
+                let mut named = Vec::new();
+                for inst in &bb.insts {
+                    match inst {
+                        SsaInst::Call { func, args, .. } => {
+                            call(id_of(func), args);
+                            named.push(id_of(func));
+                        }
+                        SsaInst::ApplyClosure { closure, args, .. } => {
+                            call(closed_closure(*closure), args);
+                        }
+                        SsaInst::MakeClosure { func, .. }
+                        | SsaInst::MakeBounceClosure { func, .. }
+                        | SsaInst::AllocThunk { func, .. } => named.push(id_of(func)),
+                        SsaInst::CafRef { caf, .. } => {
+                            named.push(id_of(&super::caf_entry_name(caf)));
+                        }
+                        _ => {}
+                    }
+                }
+                match &bb.term {
+                    SsaTerm::TailCall { func, args } => {
+                        call(id_of(func), args);
+                        named.push(id_of(func));
+                    }
+                    SsaTerm::TailApplyClosure { closure, args } => {
+                        call(closed_closure(*closure), args);
+                    }
+                    _ => {}
+                }
+                for id in named.into_iter().flatten() {
+                    flow.return_readers[id].insert(fi);
+                }
+            }
+        }
+        flow
+    }
+
+    /// The joined types of the arguments in all calls of `id`. Calls with another number of
+    /// arguments than the first are left out.
+    fn argument_types(&self, program: &SsaProgram, id: usize) -> Vec<Option<ValType>> {
+        let calls = &self.calls[id];
+        let mut types = vec![None; calls.first().map_or(0, |(_, args)| args.len())];
+        for (caller, args) in calls {
+            if args.len() != types.len() {
+                continue;
+            }
+            for (ty, &a) in types.iter_mut().zip(args) {
+                let incoming = program.funcs[*caller].vreg_types.get(a).copied();
+                *ty = join_val_type(*ty, Some(incoming.unwrap_or(ValType::Unknown)));
+            }
+        }
+        types
     }
 }
 
@@ -1675,4 +1747,67 @@ pub(super) fn infer_func_vreg_types(
         .into_iter()
         .map(|t| t.unwrap_or(ValType::Unknown))
         .collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The type of the argument moves down the whole chain, and the return type comes back up.
+    #[test]
+    fn types_cross_a_long_call_chain() {
+        const STEPS: usize = 3000;
+        let funcs = (0..STEPS)
+            .map(|i| {
+                let mut insts = Vec::new();
+                if i == 0 {
+                    insts.push(SsaInst::ConstInt { dst: 1, val: 7 });
+                }
+                let term = if i + 1 < STEPS {
+                    insts.push(SsaInst::Call {
+                        dst: 2,
+                        func: format!("f{}", i + 1),
+                        args: vec![usize::from(i == 0)],
+                    });
+                    SsaTerm::Return { val: 2 }
+                } else {
+                    SsaTerm::Return { val: 0 }
+                };
+                SsaFunc {
+                    name: format!("f{i}"),
+                    is_pub: i == 0,
+                    params: vec![0],
+                    borrowed_params: BTreeSet::new(),
+                    unique_params: BTreeSet::new(),
+                    returns_bounce: false,
+                    step_func: None,
+                    blocks: vec![SsaBlock {
+                        id: 0,
+                        params: Vec::new(),
+                        insts,
+                        term,
+                    }],
+                    num_vregs: 3,
+                    vreg_types: vec![ValType::Unknown; 3],
+                    ret_type: ValType::Unknown,
+                    purity: Purity::TotalPure,
+                }
+            })
+            .collect();
+        let mut program = SsaProgram {
+            funcs,
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+            reachable_ctors: None,
+            origins: Vec::new(),
+            thunk_origins: BTreeMap::new(),
+            cafs: Vec::new(),
+        };
+        infer_vreg_types(&mut program, &mut OptimizationStats::default());
+        assert_eq!(program.funcs[0].vreg_types[2], ValType::Scalar);
+        for f in &program.funcs[1..] {
+            assert_eq!(f.vreg_types[0], ValType::Scalar, "{}", f.name);
+            assert_eq!(f.ret_type, ValType::Scalar, "{}", f.name);
+        }
+    }
 }

@@ -40,27 +40,6 @@ pub fn analyze_ownership_and_borrowing(
             }
         }
     }
-    let tail_call_graph: BTreeMap<String, BTreeSet<String>> = program
-        .funcs
-        .iter()
-        .map(|f| {
-            let callees = f
-                .blocks
-                .iter()
-                .filter_map(|bb| match &bb.term {
-                    SsaTerm::TailCall { func, .. } => Some(func.clone()),
-                    _ => None,
-                })
-                .collect();
-            (f.name.clone(), callees)
-        })
-        .collect();
-    let immortal_map: BTreeMap<String, BTreeSet<VReg>> = program
-        .funcs
-        .iter()
-        .map(|f| (f.name.clone(), collect_immortal_vregs(f)))
-        .collect();
-
     // Initialize borrowed_params cleanly from reuse + ABI boundary rules.
     for func in &mut program.funcs {
         if indirect_targets.contains(&func.name) {
@@ -92,176 +71,87 @@ pub fn analyze_ownership_and_borrowing(
         }
     }
 
-    let mut borrowed_map: BTreeMap<String, BTreeSet<usize>> = program
+    // Every rule only takes a position out of `borrowed_params`, and none stops applying when
+    // others are taken out. The result is therefore the same in any order, so each rule is read
+    // once and a work list follows the positions it depends on.
+    let index: BTreeMap<&str, usize> = program
         .funcs
         .iter()
-        .map(|f| (f.name.clone(), f.borrowed_params.clone()))
+        .enumerate()
+        .map(|(i, f)| (f.name.as_str(), i))
         .collect();
-
-    let reaches = |from: &str, target: &str| -> bool {
-        let mut visited = BTreeSet::new();
-        let mut stack = vec![from.to_owned()];
-        while let Some(cur) = stack.pop() {
-            if cur == target {
-                return true;
-            }
-            if visited.insert(cur.clone())
-                && let Some(nexts) = tail_call_graph.get(&cur)
-            {
-                for n in nexts {
-                    stack.push(n.clone());
-                }
-            }
-        }
-        false
-    };
-
-    // Single monotonic fixpoint: escape propagation + non-expanded TailCall ownership transfer.
-    let mut changed = true;
-    while changed {
-        changed = false;
-        let mut remove_borrowed: Vec<(String, usize)> = Vec::new();
-        for func in &program.funcs {
-            let is_ind = indirect_targets.contains(&func.name);
-            let is_pub_entry = pub_fns.contains(&func.name);
-
-            if !is_ind && !is_pub_entry && !thunk_abi_targets.contains(&func.name) {
-                for &pi in &func.borrowed_params {
-                    let Some(&param_vreg) = func.params.get(pi) else {
-                        continue;
-                    };
-                    let aliases = vreg_aliases(&func.blocks, param_vreg);
-                    let mut escapes = false;
-                    'blocks: for b in &func.blocks {
-                        for inst in &b.insts {
-                            match inst {
-                                SsaInst::AllocCon { fields, .. }
-                                | SsaInst::MakeClosure {
-                                    captures: fields, ..
-                                }
-                                | SsaInst::MakeBounceClosure {
-                                    captures: fields, ..
-                                } => {
-                                    if fields.iter().any(|f| aliases.contains(f)) {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                                SsaInst::AllocReuse { token, fields, .. } => {
-                                    if aliases.contains(token)
-                                        || fields.iter().any(|f| aliases.contains(f))
-                                    {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                                SsaInst::DropReuse { src, .. } => {
-                                    if aliases.contains(src) {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                                SsaInst::AllocThunk { captures, .. } => {
-                                    if captures.iter().any(|c| aliases.contains(c)) {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                                SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
-                                    if aliases.contains(val) {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                                SsaInst::Call {
-                                    func: callee, args, ..
-                                } => {
-                                    let cb = borrowed_map.get(callee.as_str());
-                                    for (ai, a) in args.iter().enumerate() {
-                                        if aliases.contains(a)
-                                            && cb.is_none_or(|b| !b.contains(&ai))
-                                        {
-                                            escapes = true;
-                                            break 'blocks;
-                                        }
-                                    }
-                                }
-                                _ => {}
-                            }
-                        }
-                        match &b.term {
-                            SsaTerm::Return { val } => {
-                                if aliases.contains(val) {
-                                    escapes = true;
-                                    break 'blocks;
-                                }
-                            }
-                            SsaTerm::TailCall { func: callee, args } => {
-                                let cb = borrowed_map.get(callee.as_str());
-                                for (ai, a) in args.iter().enumerate() {
-                                    if aliases.contains(a) && cb.is_none_or(|b| !b.contains(&ai)) {
-                                        escapes = true;
-                                        break 'blocks;
-                                    }
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    if escapes {
-                        remove_borrowed.push((func.name.clone(), pi));
-                    }
-                }
-            }
-
-            // Non-expanded TailCall cannot drop owned arguments in the caller after the call,
-            // so the callee must accept those positions as owned (unless indirect closure target).
-            let immortal = immortal_map.get(&func.name);
-            let caller_borrowed_vregs: BTreeSet<VReg> = func
-                .borrowed_params
+    let tail_calls: Vec<Vec<usize>> = program
+        .funcs
+        .iter()
+        .map(|f| {
+            f.blocks
                 .iter()
-                .filter_map(|&pi| func.params.get(pi).copied())
-                .collect();
-            for bb in &func.blocks {
-                if let SsaTerm::TailCall { func: callee, args } = &bb.term {
-                    if indirect_targets.contains(callee.as_str()) {
-                        continue;
-                    }
-                    let will_expand = !pub_fns.contains(callee.as_str())
-                        && callee != &func.name
-                        && !trampoline_candidates.contains(func.name.as_str())
-                        && !trampoline_candidates.contains(callee.as_str())
-                        && !reaches(callee, &func.name);
-                    // `SmallInt` arguments never expand the call, and an exported function
-                    // keeps borrowing them so that C callers see no early release.
-                    let callee_pub = pub_fns.contains(callee.as_str());
-                    for (idx, &a) in args.iter().enumerate() {
-                        let ty = func.vreg_types.get(a).copied();
-                        let transfers = if ty == Some(ValType::SmallInt) {
-                            !callee_pub
-                        } else {
-                            !will_expand
-                        };
-                        if transfers
-                            && ty.is_some_and(is_rc_managed_type)
-                            && immortal.is_none_or(|im| !im.contains(&a))
-                            && !caller_borrowed_vregs.contains(&a)
-                        {
-                            remove_borrowed.push((callee.clone(), idx));
-                        }
-                    }
+                .filter_map(|bb| match &bb.term {
+                    SsaTerm::TailCall { func, .. } => index.get(func.as_str()).copied(),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
+    // The callee of a tail call reaches the caller iff both are in one component.
+    let mut component = vec![0; program.funcs.len()];
+    for (id, members) in tarjan_sccs(&tail_calls).into_iter().enumerate() {
+        for f in members {
+            component[f] = id;
+        }
+    }
+
+    let mut positions = BorrowedPositions::new(&program.funcs);
+    for (fi, func) in program.funcs.iter().enumerate() {
+        if !indirect_targets.contains(&func.name)
+            && !pub_fns.contains(&func.name)
+            && !thunk_abi_targets.contains(&func.name)
+        {
+            for &pi in &func.borrowed_params {
+                if let Some(&param) = func.params.get(pi) {
+                    add_escapes(&mut positions, &index, func, (fi, pi), param);
                 }
             }
         }
 
-        for (target_name, idx) in remove_borrowed {
-            if let Some(target_fn) = program.funcs.iter_mut().find(|f| f.name == target_name)
-                && target_fn.borrowed_params.remove(&idx)
-            {
-                borrowed_map.insert(target_name, target_fn.borrowed_params.clone());
-                changed = true;
+        // Non-expanded TailCall cannot drop owned arguments in the caller after the call,
+        // so the callee must accept those positions as owned (unless indirect closure target).
+        let immortal = collect_immortal_vregs(func);
+        for bb in &func.blocks {
+            let SsaTerm::TailCall { func: callee, args } = &bb.term else {
+                continue;
+            };
+            let Some(&ci) = index.get(callee.as_str()) else {
+                continue;
+            };
+            if indirect_targets.contains(callee.as_str()) {
+                continue;
+            }
+            let will_expand = !pub_fns.contains(callee.as_str())
+                && !trampoline_candidates.contains(func.name.as_str())
+                && !trampoline_candidates.contains(callee.as_str())
+                && component[ci] != component[fi];
+            // `SmallInt` arguments never expand the call, and an exported function
+            // keeps borrowing them so that C callers see no early release.
+            let callee_pub = pub_fns.contains(callee.as_str());
+            for (idx, &a) in args.iter().enumerate() {
+                let ty = func.vreg_types.get(a).copied();
+                let transfers = if ty == Some(ValType::SmallInt) {
+                    !callee_pub
+                } else {
+                    !will_expand
+                };
+                if transfers && ty.is_some_and(is_rc_managed_type) && !immortal.contains(&a) {
+                    match func.params.iter().position(|&p| p == a) {
+                        Some(pi) => positions.remove_after((ci, idx), (fi, pi)),
+                        None => positions.remove((ci, idx)),
+                    }
+                }
             }
         }
+    }
+    for (fi, pi) in positions.finish() {
+        program.funcs[fi].borrowed_params.remove(&pi);
     }
 
     program
@@ -288,4 +178,209 @@ pub fn analyze_ownership_and_borrowing(
             )
         })
         .collect()
+}
+
+/// A parameter: the index of the function and the position.
+type Position = (usize, usize);
+
+/// The borrowed positions of all functions, and which of them stop being borrowed with which.
+struct BorrowedPositions {
+    borrowed: Vec<BTreeSet<usize>>,
+    /// The positions to take out once the key is out.
+    dependents: BTreeMap<Position, Vec<Position>>,
+    removed: Vec<Position>,
+}
+
+impl BorrowedPositions {
+    fn new(funcs: &[SsaFunc]) -> Self {
+        Self {
+            borrowed: funcs.iter().map(|f| f.borrowed_params.clone()).collect(),
+            dependents: BTreeMap::new(),
+            removed: Vec::new(),
+        }
+    }
+
+    fn remove(&mut self, at: Position) {
+        if self.borrowed[at.0].remove(&at.1) {
+            self.removed.push(at);
+        }
+    }
+
+    /// Takes `at` out once `cause` is not borrowed.
+    fn remove_after(&mut self, at: Position, cause: Position) {
+        if self.borrowed[cause.0].contains(&cause.1) {
+            self.dependents.entry(cause).or_default().push(at);
+        } else {
+            self.remove(at);
+        }
+    }
+
+    /// Follows the dependents and returns every position taken out.
+    fn finish(mut self) -> Vec<Position> {
+        let mut next = 0;
+        while let Some(&at) = self.removed.get(next) {
+            next += 1;
+            for dependent in self.dependents.remove(&at).unwrap_or_default() {
+                self.remove(dependent);
+            }
+        }
+        self.removed
+    }
+}
+
+/// Takes the parameter `at` out when it, or an alias of it, is stored, returned, reused, or
+/// passed to a position that is not borrowed.
+fn add_escapes(
+    positions: &mut BorrowedPositions,
+    index: &BTreeMap<&str, usize>,
+    func: &SsaFunc,
+    at: Position,
+    param: VReg,
+) {
+    let aliases = vreg_aliases(&func.blocks, param);
+    let any = |regs: &[VReg]| regs.iter().any(|r| aliases.contains(r));
+    let mut pass = |callee: &str, args: &[VReg]| {
+        for (ai, _) in args.iter().enumerate().filter(|(_, a)| aliases.contains(a)) {
+            match index.get(callee) {
+                Some(&ci) => positions.remove_after(at, (ci, ai)),
+                None => positions.remove(at),
+            }
+        }
+    };
+    let mut escapes = false;
+    for b in &func.blocks {
+        for inst in &b.insts {
+            escapes |= match inst {
+                SsaInst::AllocCon { fields, .. }
+                | SsaInst::MakeClosure {
+                    captures: fields, ..
+                }
+                | SsaInst::MakeBounceClosure {
+                    captures: fields, ..
+                }
+                | SsaInst::AllocThunk {
+                    captures: fields, ..
+                } => any(fields),
+                SsaInst::AllocReuse { token, fields, .. } => aliases.contains(token) || any(fields),
+                SsaInst::DropReuse { src, .. } => aliases.contains(src),
+                SsaInst::StoreField { val, .. } | SsaInst::ExcThrow { val } => {
+                    aliases.contains(val)
+                }
+                SsaInst::Call { func, args, .. } => {
+                    pass(func, args);
+                    false
+                }
+                _ => false,
+            };
+        }
+        match &b.term {
+            SsaTerm::Return { val } => escapes |= aliases.contains(val),
+            SsaTerm::TailCall { func, args } => pass(func, args),
+            _ => {}
+        }
+    }
+    if escapes {
+        positions.remove(at);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn func(name: String, arity: usize, insts: Vec<SsaInst>, term: SsaTerm) -> SsaFunc {
+        SsaFunc {
+            name,
+            is_pub: false,
+            params: (0..arity).collect(),
+            borrowed_params: BTreeSet::new(),
+            unique_params: BTreeSet::new(),
+            returns_bounce: false,
+            step_func: None,
+            blocks: vec![SsaBlock {
+                id: 0,
+                params: Vec::new(),
+                insts,
+                term,
+            }],
+            num_vregs: 8,
+            vreg_types: vec![ValType::HeapPtr; 8],
+            ret_type: ValType::HeapPtr,
+            purity: Purity::TotalPure,
+        }
+    }
+
+    fn program(funcs: Vec<SsaFunc>) -> SsaProgram {
+        SsaProgram {
+            funcs,
+            ctors: BTreeMap::new(),
+            host_effects: Vec::new(),
+            reachable_ctors: None,
+            origins: Vec::new(),
+            thunk_origins: BTreeMap::new(),
+            cafs: Vec::new(),
+        }
+    }
+
+    /// `f0` calls `f1` and so on. The last function returns its first parameter and reads the
+    /// second.
+    fn chain(steps: usize, ring: bool) -> Vec<SsaFunc> {
+        (0..steps)
+            .map(|i| {
+                let term = if i + 1 < steps || ring {
+                    SsaTerm::TailCall {
+                        func: format!("f{}", (i + 1) % steps),
+                        args: vec![0, 1],
+                    }
+                } else {
+                    SsaTerm::Return { val: 0 }
+                };
+                func(format!("f{i}"), 2, Vec::new(), term)
+            })
+            .collect()
+    }
+
+    fn borrowed(funcs: Vec<SsaFunc>) -> Vec<BTreeSet<usize>> {
+        let mut program = program(funcs);
+        let summary = analyze_ownership_and_borrowing(&mut program);
+        program
+            .funcs
+            .iter()
+            .map(|f| {
+                assert_eq!(f.borrowed_params, summary[&f.name].borrowed_params);
+                f.borrowed_params.clone()
+            })
+            .collect()
+    }
+
+    /// The result of the last function goes through the whole chain. With a pass over all
+    /// functions for each step, this takes hours.
+    #[test]
+    fn long_tail_call_chain_is_linear() {
+        const STEPS: usize = 5000;
+        let only_second = vec![BTreeSet::from([1]); STEPS];
+        assert_eq!(borrowed(chain(STEPS, false)), only_second);
+        let mut backward = chain(STEPS, false);
+        backward.reverse();
+        assert_eq!(borrowed(backward), only_second);
+    }
+
+    #[test]
+    fn ring_of_tail_calls_owns_what_it_is_given() {
+        // Nothing owned goes in, so both parameters stay borrowed.
+        let mut funcs = chain(4, true);
+        assert_eq!(borrowed(funcs.clone()), vec![BTreeSet::from([0, 1]); 4]);
+        // One function passes a new value as the second argument.
+        funcs[2].blocks[0].insts.push(SsaInst::AllocCon {
+            dst: 5,
+            tag: 0,
+            fields: Vec::new(),
+            is_local: false,
+        });
+        funcs[2].blocks[0].term = SsaTerm::TailCall {
+            func: "f3".to_owned(),
+            args: vec![0, 5],
+        };
+        assert_eq!(borrowed(funcs), vec![BTreeSet::from([0]); 4]);
+    }
 }
