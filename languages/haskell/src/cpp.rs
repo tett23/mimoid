@@ -1,5 +1,7 @@
 //! Built-in CPP preprocessor for Haskell sources with `{-# LANGUAGE CPP #-}` (ADR 0068).
 
+use mimoid::TargetTriple;
+use mimoid_lang_common::cli::host_target;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -22,8 +24,37 @@ struct CppEnv {
     include_depth: usize,
 }
 
+/// The name GHC defines for the operating system of `target` (ADR 0183).
+const fn host_os(target: TargetTriple) -> &'static str {
+    match target {
+        TargetTriple::Wasm32UnknownUnknown
+        | TargetTriple::Wasm32Wasip1
+        | TargetTriple::Wasm32Wasip2 => "wasi_HOST_OS",
+        TargetTriple::Aarch64AppleDarwin => "darwin_HOST_OS",
+        TargetTriple::Aarch64UnknownLinuxGnu
+        | TargetTriple::X86_64UnknownLinuxGnu
+        | TargetTriple::X86_64UnknownLinuxMusl => "linux_HOST_OS",
+        TargetTriple::X86_64PcWindowsGnu | TargetTriple::X86_64PcWindowsMsvc => "mingw32_HOST_OS",
+    }
+}
+
+const fn host_arch(target: TargetTriple) -> &'static str {
+    match target {
+        TargetTriple::Wasm32UnknownUnknown
+        | TargetTriple::Wasm32Wasip1
+        | TargetTriple::Wasm32Wasip2 => "wasm32_HOST_ARCH",
+        TargetTriple::Aarch64AppleDarwin | TargetTriple::Aarch64UnknownLinuxGnu => {
+            "aarch64_HOST_ARCH"
+        }
+        TargetTriple::X86_64UnknownLinuxGnu
+        | TargetTriple::X86_64UnknownLinuxMusl
+        | TargetTriple::X86_64PcWindowsGnu
+        | TargetTriple::X86_64PcWindowsMsvc => "x86_64_HOST_ARCH",
+    }
+}
+
 impl CppEnv {
-    fn standard() -> Self {
+    fn for_target(target: TargetTriple) -> Self {
         let mut macros = BTreeMap::new();
         for (k, v) in [
             ("__GLASGOW_HASKELL__", "910"),
@@ -44,8 +75,8 @@ impl CppEnv {
             ("ALIGNMENT_HSFLOAT", "4"),
             ("ALIGNMENT_HSCHAR", "4"),
             ("ALIGNMENT_HSPTR", "8"),
-            ("aarch64_HOST_ARCH", "1"),
-            ("darwin_HOST_OS", "1"),
+            (host_os(target), "1"),
+            (host_arch(target), "1"),
             ("MACHDEPS_H", "1"),
         ] {
             macros.insert(k.to_owned(), MacroDef::Object(v.to_owned()));
@@ -53,6 +84,20 @@ impl CppEnv {
         Self {
             macros,
             include_depth: 0,
+        }
+    }
+
+    /// Sets `__LINE__` and `__FILE__` for a line of a file.
+    fn set_position(&mut self, path: Option<&Path>, line: usize) {
+        self.macros
+            .insert("__LINE__".to_owned(), MacroDef::Object(line.to_string()));
+        if let Some(path) = path {
+            let name = path.display().to_string();
+            let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
+            self.macros.insert(
+                "__FILE__".to_owned(),
+                MacroDef::Object(format!("\"{quoted}\"")),
+            );
         }
     }
 
@@ -105,17 +150,18 @@ pub fn preprocess(source: &str, source_path: Option<&Path>) -> Result<String, St
     if !crate::extensions::pragmas_enable_cpp(source) {
         return Ok(source.to_owned());
     }
-    preprocess_with_defines(source, source_path, &[])
+    preprocess_with_defines(source, source_path, &[], host_target())
 }
 
 /// Applies CPP preprocessing, with `defines` after the names that the target decides
-/// (ADR 0189). Of two definitions of one name, the later one counts.
+/// (ADR 0189, ADR 0183). Of two definitions of one name, the later one counts.
 pub fn preprocess_with_defines(
     source: &str,
     source_path: Option<&Path>,
     defines: &[(String, String)],
+    target: TargetTriple,
 ) -> Result<String, String> {
-    let mut env = CppEnv::standard();
+    let mut env = CppEnv::for_target(target);
     for (name, value) in defines {
         env.macros
             .insert(name.clone(), MacroDef::Object(value.clone()));
@@ -146,6 +192,7 @@ fn preprocess_with_env(
     while i < line_limit {
         let (joined, extra_lines) = join_continuations(&raw_lines[..line_limit], i);
         let active = stack.last().is_none_or(|f| f.cur_active);
+        env.set_position(source_path, i + 1);
 
         if comment_depth == 0
             && let Some(dir) = parse_directive(&joined)

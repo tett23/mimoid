@@ -1,0 +1,500 @@
+# Programs of ADR 0183 and what GHC 9.10.3 does with them.
+# "=== name", the source, then "--- output" with what the program prints, or "--- error" with
+# a part of the message of mimoid for a program that GHC rejects.
+=== i1 constructor field
+import Control.Exception
+f :: Maybe Int -> Int
+f (Just !a) = 1
+f Nothing = 0
+main = do
+  print (f Nothing)
+  print (f (Just 5))
+  r <- try (evaluate (f (Just (error "forced")))) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "exception") show r)
+--- output
+0
+1
+exception
+=== i1 tuple left to right
+import Control.Exception
+f :: (Int, Int) -> Int
+f (0, !a) = 1
+f _ = 2
+main = do
+  print (f (1, error "x"))
+  r <- try (evaluate (f (0, error "x"))) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "exception") show r)
+--- output
+2
+exception
+=== i1 second bang of two
+import Control.Exception
+data P = P Int Int
+f :: P -> Int
+f (P !a !_) = 7
+main = do
+  print (f (P 1 2))
+  r <- try (evaluate (f (P 1 (error "second")))) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "exception") show r)
+  s <- try (evaluate (f (P (error "first") (error "second")))) :: IO (Either ErrorCall Int)
+  putStrLn (either (\(ErrorCall m) -> m) show s)
+--- output
+7
+exception
+first
+=== i1 list elements
+import Control.Exception
+f :: [Int] -> Int
+f [!a, b] = 1
+f (!a : _) = 2
+f [] = 3
+main = do
+  let go x = do { r <- try (evaluate (f x)) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+  go []
+  go [1, error "x"]
+  go [error "x", 1]
+  go [1, 2, error "x"]
+  go [error "x"]
+--- output
+3
+1
+exception
+2
+exception
+=== i1 record fields
+import Control.Exception
+data R = R { ra :: Int, rb :: Int }
+f :: R -> Int
+f R { rb = !b } = 1
+g :: R -> Int
+g R { ra = 0, rb = !b } = 1
+g R {} = 2
+main = do
+  let go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+  go (f (R (error "a") 1))
+  go (f (R 1 (error "b")))
+  go (g (R 1 (error "b")))
+  go (g (R 0 (error "b")))
+--- output
+1
+exception
+2
+exception
+=== i1 view pattern
+{-# LANGUAGE ViewPatterns #-}
+import Control.Exception
+f :: Int -> Int
+f ((\x -> if x == 0 then error "view" else x) -> !y) = 1
+main = do
+  let go x = do { r <- try (evaluate (f x)) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+  go 1
+  go 0
+--- output
+1
+exception
+=== i1 case lambda do and guards
+import Control.Exception
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+bad :: Maybe Int
+bad = Just (error "x")
+main = do
+  go (case bad of { Just !a -> 1; _ -> 2 })
+  go ((\(Just !a) -> 1) bad)
+  go (if bad `seq` True then 3 else 4)
+  r <- try (do { (Just !a) <- return bad; return 5 }) :: IO (Either ErrorCall Int)
+  putStrLn (either (const "exception") show r)
+  go (h bad)
+  where h m | Just !a <- m = 1
+            | otherwise = 2
+--- output
+exception
+exception
+3
+exception
+exception
+=== i1 nested deeper and as pattern
+import Control.Exception
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+f :: Maybe (Int, Maybe Int) -> Int
+f (Just (a, Just !b)) = 1
+f (Just w@(!a, _)) = 2
+f _ = 3
+main = do
+  go (f (Just (error "a", Just 1)))
+  go (f (Just (error "a", Just (error "b"))))
+  go (f (Just (error "a", Nothing)))
+  go (f (Just (1, Nothing)))
+  go (f Nothing)
+--- output
+1
+exception
+exception
+2
+3
+=== i1 let stays lazy inside
+import Control.Exception
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+main = do
+  go (let (a, !b) = (1, error "b") in 1)
+  go (let (a, !b) = (1, error "b") in a)
+  go (let !(a, b) = (1, error "b") in a)
+  go (let !(a, !b) = (1, error "b") in 1)
+  go (let !x = error "x" in 1)
+  go w
+  where w = let { (Just !c) = Just (error "c" :: Int) } in 2
+--- output
+1
+exception
+1
+exception
+exception
+2
+=== i1 bang on constructor pattern
+import Control.Exception
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (const "exception") show r) }
+f :: (Maybe Int, Int) -> Int
+f (!(Just a), 0) = a
+f (!m, _) = 9
+main = do
+  go (f (Just 4, 0))
+  go (f (Nothing, 0))
+  go (f (Nothing, error "never"))
+  go (f (error "m", 1))
+--- output
+4
+9
+9
+exception
+=== i10 underscores
+main = do
+  print (1_000_000 :: Int)
+  print (1__0 :: Int)
+  print [0x_ff, 0x__ff, 0xf_f, 0o_1_7 :: Int]
+  print (1_0.0_1 :: Double)
+  print (1_e3 :: Double, 1_0e+1_0 :: Double, 1.5_e-2 :: Double)
+  print (f 1_0)
+  where f 10 = "ten"
+        f _ = "other"
+--- output
+1000000
+10
+[255,255,255,15]
+10.01
+(1000.0,1.0e11,1.5e-2)
+"ten"
+=== i10 trailing underscore
+main = print (1_ :: Int)
+--- error
+_
+=== i10 leading underscore
+main = print (_1 :: Int)
+--- error
+_1
+=== i10 underscore before dot
+main = print (1_.0 :: Double)
+--- error
+_
+=== i10 underscore after e
+main = print (1e_3 :: Double)
+--- error
+e_3
+=== i10 underscore before hex prefix
+main = print (0_x1 :: Int)
+--- error
+_x1
+=== i10 exponent without fraction
+main = print (1e3 :: Double, 2E-1 :: Double, 12e+2 :: Double)
+--- output
+(1000.0,0.2,1200.0)
+=== i10 names after numbers
+main = print (map (subtract 1_0) [x_1, x_2])
+  where { x_1 = 11; x_2 = 12_0 }
+--- output
+[1,110]
+=== a2 cases two arguments
+{-# LANGUAGE LambdaCase #-}
+f :: Int -> String -> String
+f = \cases
+  0 s -> "zero " ++ s
+  n "x" | n > 5 -> "big x"
+        | n > 3 -> "mid x"
+  (-1) _ -> "minus"
+  _ (c : _) -> [c]
+  _ _ -> "none"
+main = mapM_ putStrLn [f 0 "a", f 6 "x", f 4 "x", f 1 "x", f (-1) "", f 2 "qq", f 2 ""]
+--- output
+zero a
+big x
+mid x
+x
+minus
+q
+none
+=== a2 cases strictness order
+{-# LANGUAGE LambdaCase #-}
+import Control.Exception
+f :: Bool -> Bool -> Int
+f = \cases
+  True _ -> 1
+  _ True -> 2
+  _ _ -> 3
+main = do
+  print (f True undefined)
+  print (f False True, f False False)
+  r <- try (evaluate (f undefined True)) :: IO (Either SomeException Int)
+  putStrLn (either (const "exception") show r)
+--- output
+1
+(2,3)
+exception
+=== a2 cases zero arguments
+{-# LANGUAGE LambdaCase #-}
+x :: Int
+x = \cases
+  | False -> 1
+  | otherwise -> 2
+main = print x
+--- output
+2
+=== a2 cases patterns and where
+{-# LANGUAGE LambdaCase #-}
+main = do
+  print (zipWith (\cases { (Just a) (Left b) -> a + b; Nothing _ -> 0; _ (Right _) -> w where w = 9 }) [Just 1, Nothing, Just 3] [Left 10, Left 20, Right 'c'])
+  print (foldr (\cases x acc | even x -> x : acc
+                             | otherwise -> acc) [] [1 .. 10 :: Int])
+--- output
+[11,0,9]
+[2,4,6,8,10]
+=== a2 cases different arity
+{-# LANGUAGE LambdaCase #-}
+f = \cases
+  1 2 -> 'a'
+  _ -> 'b'
+main = print 1
+--- error
+different numbers of arguments
+=== a2 cases no match
+{-# LANGUAGE LambdaCase #-}
+import Control.Exception
+f :: Int -> Int -> Int
+f = \cases 1 2 -> 3
+main = do
+  print (f 1 2)
+  r <- try (evaluate (f 1 1)) :: IO (Either SomeException Int)
+  putStrLn (either (const "exception") show r)
+--- output
+3
+exception
+=== a2 cases is a name elsewhere
+cases :: Int -> Int
+cases x = x + 1
+main = print ((\y -> cases y) 1)
+--- output
+2
+=== a2 record synonym update
+{-# LANGUAGE PatternSynonyms #-}
+data P = MkP Int Int deriving Show
+pattern T :: Int -> Int -> P
+pattern T { ra, rb } = MkP ra rb
+main = do
+  print ((T 1 2) { rb = 9 })
+  print ((MkP 1 2) { ra = 7, rb = 8 })
+  let p = T { ra = 3, rb = 4 }
+  print (p { ra = ra p + 10 })
+  print (map (\q -> q { rb = 0 }) [p, p])
+--- output
+MkP 1 9
+MkP 7 8
+MkP 13 4
+[MkP 3 0,MkP 3 0]
+=== a2 record synonym update explicit
+{-# LANGUAGE PatternSynonyms, ViewPatterns #-}
+data S = S [Int] deriving Show
+pattern H :: Int -> [Int] -> S
+pattern H { hd, tl } <- S (split -> Just (hd, tl)) where H a as = S (a : as)
+split [] = Nothing
+split (x : xs) = Just (x, xs)
+main = do
+  print ((S [1, 2, 3]) { hd = 10 })
+  print ((S [1, 2, 3]) { tl = [] })
+--- output
+S [10,2,3]
+S [1]
+=== a2 record synonym update one way
+{-# LANGUAGE PatternSynonyms #-}
+data P = MkP Int Int deriving Show
+pattern T { ra, rb } <- MkP ra rb
+main = print ((MkP 1 2) { rb = 9 })
+--- error
+unidirectional pattern synonym 'T'
+=== a2 record synonym update changes type
+{-# LANGUAGE PatternSynonyms #-}
+pattern T { ra, rb } = (ra, rb)
+main = print ((1 :: Int, 'c') { rb = "s" })
+--- output
+(1,"s")
+=== i3 strictdata fields
+{-# LANGUAGE StrictData #-}
+import Control.Exception
+data P = P Int Int
+data Q = Q { qa :: Int, qb :: ~Int }
+data L = L ~Int !Int
+newtype N = N Int
+go :: a -> IO ()
+go x = do { r <- try (evaluate (x `seq` ())) :: IO (Either ErrorCall ()); putStrLn (either (const "exception") show r) }
+main = do
+  go (P 1 (error "x"))
+  go (Q 1 (error "x"))
+  go (Q (error "x") 1)
+  go (L (error "x") 1)
+  go (L 1 (error "x"))
+  go (case N (error "x") of { N _ -> () })
+  go (map (P 1) [error "x"])
+--- output
+exception
+()
+exception
+()
+exception
+()
+()
+=== i3 strictdata off
+import Control.Exception
+data P = P Int Int
+main = do
+  r <- try (evaluate (P 1 (error "x") `seq` ())) :: IO (Either ErrorCall ())
+  putStrLn (either (const "exception") show r)
+--- output
+()
+=== i3 tilde without strictdata
+data P = P ~Int
+main = print 1
+--- error
+needs StrictData
+=== i3 strictdata record update and construction
+{-# LANGUAGE StrictData #-}
+import Control.Exception
+data Q a = Q { qa :: a, qb :: Maybe a } | E deriving (Show, Eq)
+go :: IO () -> IO ()
+go x = do { r <- try x :: IO (Either ErrorCall ()); putStrLn (either (const "exception") show r) }
+main = do
+  let q = Q { qa = 1 :: Int, qb = Just 2 }
+  print q
+  go (print (q { qa = 5 }))
+  go (evaluate (q { qb = error "x" }) >> return ())
+  go (evaluate (q { qb = Just (error "x") }) >> return ())
+--- output
+Q {qa = 1, qb = Just 2}
+Q {qa = 5, qb = Just 2}
+()
+exception
+()
+=== i4 line and file
+{-# LANGUAGE CPP #-}
+main = do
+  print (__LINE__ :: Int)
+#if 1
+  print (__LINE__ :: Int)
+#endif
+  putStrLn (reverse (takeWhile (/= '/') (reverse __FILE__)))
+--- output
+3
+5
+A.hs
+=== i4 line in macros and strings
+{-# LANGUAGE CPP #-}
+#define HERE (__LINE__ :: Int)
+main = do
+  print HERE
+  putStrLn "__LINE__ stays"
+  print HERE
+--- output
+4
+__LINE__ stays
+6
+=== i1 let outer bang
+import Control.Exception
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either SomeException Int); putStrLn (either (const "exception") show r) }
+main = do
+  go (let !(a, b) = (1, error "b") in a)
+  go (let !(Just x) = Nothing :: Maybe Int in 1)
+  go (let !(a, Just !b) = (1, Just (error "b" :: Int)) in a)
+  go (let { !(a, b) = (1, 2 : b); c = a } in c + head b)
+  go (let { !(a, b) = (1, error "b"); c = a + 1 } in c)
+  go (let { !p@(a, _) = error "p" :: (Int, Int) } in 1)
+  go (f 5)
+  where f n = y + z where { !(y, z) = (n, n * 2) }
+--- output
+1
+exception
+exception
+3
+2
+exception
+15
+=== a2 cases as a parameter name
+main = do
+  print ((\cases -> cases + 1) (1 :: Int))
+  print ((\cases x -> cases + x) (1 :: Int) 5)
+--- output
+2
+6
+=== a2 cases nested and in arguments
+{-# LANGUAGE LambdaCase #-}
+main = do
+  let k = flip $ \cases
+        1 'a' -> "one"
+        n c | n > 1, let m = n * 2, m > 5 -> show (m :: Int)
+            | c == 'z' -> "z"
+        _ _ -> "other"
+  putStrLn (concatMap (\c -> k c 1 ++ k c 3 ++ k c 2) "az")
+  mapM_ (\(c, n) -> putStrLn (pick n c 'p' 'q')) [('a', 1), ('b', 2)]
+  print (map (\cases { x | x > 2 -> x * 2; x -> x }) [1, 2, 3 :: Int])
+ where
+  pick = \cases
+    1 b -> \cases
+      x y -> [b, x, y]
+    _ b -> \cases _ _ -> [b :: Char]
+--- output
+one6otherz6z
+apq
+b
+[1,2,6]
+=== i1 let several bangs in order
+{-# LANGUAGE MagicHash, UnboxedTuples #-}
+import Control.Exception
+import GHC.Exts
+go :: Int -> IO ()
+go x = do { r <- try (evaluate x) :: IO (Either ErrorCall Int); putStrLn (either (\(ErrorCall m) -> m) show r) }
+step :: Int# -> (# Int#, Int #)
+step n = (# n +# 1#, I# (n *# 2#) #)
+{-# NOINLINE step #-}
+f :: Int -> Int
+f (I# n) = let { !(# a, x #) = step n; !(# b, y #) = step a; !(I# c) = x + y } in I# (a +# b +# c)
+g :: Int -> Int
+g n = a + d
+  where
+    !(a, b) = (n, n + 1)
+    !(Just c) = if b > 3 then Just b else error "first"
+    !d = if c > 5 then error "second" else c
+main = do
+  go (f 3)
+  go (g 1)
+  go (g 3)
+  go (g 7)
+  go (let { !x = 1; !y = error "y" :: Int; !z = 3 :: Int } in x)
+  go (let { !y = z + 1; !z = 2 } in y)
+  go (let { !(a, b) = (b, 5); !c = a } in c)
+--- output
+23
+first
+7
+second
+y
+3
+5

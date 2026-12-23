@@ -6,13 +6,15 @@
 //! modules it imports.
 
 use crate::extensions::{
-    HaskellExtensionScope, check_scopes, prepare_library, prepare_source, syntax_error_hint,
+    ExtensionSet, HaskellExtensionScope, check_scopes, prepare_library, prepare_source_for,
+    syntax_error_hint,
 };
 use crate::ffi::HaskellFfi;
 use crate::infer::{ModIface, TypeEntity, TypeInfo, ValInfo, ValKind};
 use crate::infer::{ModSrc, Program, imports_of, infer_module, match_instance};
 use crate::lower::{clean_hs_sym, parse_preprocessed, parse_preprocessed_with_parser};
 use crate::types::{Pred, Scheme, Ty};
+use mimoid::TargetTriple;
 use mimoid::frontend_ir::{FrontendCoreModule, InlineHint};
 use mimoid_lang_common::cli::{SourceText, ToSourceText, with_compile_stack, with_source_path};
 use mimoid_lang_common::peghs::CstNode;
@@ -240,6 +242,8 @@ pub struct HaskellCompileOptions {
     /// Keep the dictionary of every instance, even in a build whose entry defines `main`
     /// (ADR 0240).
     pub keep_all_instances: bool,
+    /// The target whose names CPP defines. `None` is this computer (ADR 0183).
+    pub target: Option<TargetTriple>,
 }
 
 /// The base library: module name and source.
@@ -797,7 +801,7 @@ fn inject_external_symbols(
 
 struct LoadedProgram {
     loaded: Vec<Loaded>,
-    ext: BTreeMap<String, bool>,
+    ext: BTreeMap<String, ExtensionSet>,
     external_modules: BTreeSet<String>,
 }
 
@@ -820,7 +824,7 @@ const FFI_LIBRARY: &[&str] = &[
 
 fn load_transitive_library_imports(
     loaded: &mut Vec<Loaded>,
-    ext: &mut BTreeMap<String, bool>,
+    ext: &mut BTreeMap<String, ExtensionSet>,
     external_modules: &BTreeSet<String>,
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<(), String> {
@@ -829,7 +833,7 @@ fn load_transitive_library_imports(
         .iter()
         .any(|l| crate::ffi::has_foreign_decls(&l.root))
         || queue.iter().any(|m| FFI_LIBRARY.contains(&m.as_str()));
-    if ext.values().any(|b| *b) {
+    if ext.values().any(|e| e.is_on("OverloadedStrings")) {
         queue.push("Data.String".to_owned());
     }
     if ffi {
@@ -846,7 +850,7 @@ fn load_transitive_library_imports(
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
             let root = crate::derive::derived_instances_with(&root, parse_fn)
                 .map_err(|e| format!("in the base library module {m}: {e}"))?;
-            ext.insert(m.clone(), prepared.extensions.is_on("OverloadedStrings"));
+            ext.insert(m.clone(), prepared.extensions);
             let inline_hints = collect_inline_pragmas(src);
             queue.extend(imports_of(&root));
             loaded.push(Loaded {
@@ -879,11 +883,8 @@ fn load_base_library_module(
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
     let root = crate::derive::derived_instances_with(&root, parse_fn)
         .map_err(|e| format!("in the base library module {module_name}: {e}"))?;
-    let mut ext: BTreeMap<String, bool> = BTreeMap::new();
-    ext.insert(
-        module_name.to_owned(),
-        prepared.extensions.is_on("OverloadedStrings"),
-    );
+    let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
+    ext.insert(module_name.to_owned(), prepared.extensions);
     let inline_hints = collect_inline_pragmas(src);
     let mut loaded = vec![Loaded {
         name: module_name.to_owned(),
@@ -917,7 +918,7 @@ fn load_sources(
     parse_fn: &mut ParseModuleFn<'_>,
 ) -> Result<LoadedProgram, String> {
     let mut loaded: Vec<Loaded> = Vec::new();
-    let mut ext: BTreeMap<String, bool> = BTreeMap::new();
+    let mut ext: BTreeMap<String, ExtensionSet> = BTreeMap::new();
     if options.policy == HaskellSubsetPolicy::StrictHaskell2010 && !options.extensions.is_empty() {
         return Err("StrictHaskell2010 rejects GHC extensions given by the caller".to_owned());
     }
@@ -926,8 +927,13 @@ fn load_sources(
         if options.policy == HaskellSubsetPolicy::StrictHaskell2010 {
             validate_strict_haskell2010(&src.text).map_err(|e| with_source_path(&src.path, &e))?;
         }
-        let prepared = prepare_source(src, &options.extensions, &options.cpp_defines)
-            .map_err(|e| with_source_path(&src.path, &e))?;
+        let prepared = prepare_source_for(
+            src,
+            &options.extensions,
+            &options.cpp_defines,
+            options.target,
+        )
+        .map_err(|e| with_source_path(&src.path, &e))?;
         let root = parse_fn(&prepared.text).map_err(|e| {
             let hint = syntax_error_hint(&prepared.extensions);
             with_source_path(&src.path, &format!("{e}{hint}"))
@@ -945,7 +951,7 @@ fn load_sources(
         if loaded.iter().any(|l| l.name == name) {
             return Err(format!("module '{name}' is given twice"));
         }
-        ext.insert(name.clone(), prepared.extensions.is_on("OverloadedStrings"));
+        ext.insert(name.clone(), prepared.extensions);
         let inline_hints = collect_inline_pragmas(&src.text);
         loaded.push(Loaded {
             name,
@@ -1007,7 +1013,7 @@ fn analyze_loaded(
             sym: sym.clone(),
             root: &l.root,
             is_lib: l.is_lib,
-            overloaded_strings: ext.get(&l.name).copied().unwrap_or(false),
+            extensions: ext.get(&l.name).cloned().unwrap_or_default(),
         };
         let ti = infer_module(&mut prog, &m).map_err(|e| {
             if l.is_lib {
@@ -1039,9 +1045,13 @@ fn analyze_loaded(
 
 /// The modules `l` needs before it. A string literal under `OverloadedStrings` uses the
 /// instances of `IsString`, which are visible whatever the module imports.
-fn dependencies(l: &Loaded, ext: &BTreeMap<String, bool>) -> Vec<String> {
+fn dependencies(l: &Loaded, ext: &BTreeMap<String, ExtensionSet>) -> Vec<String> {
     let mut out = imports_of(&l.root);
-    if !l.is_lib && ext.get(&l.name) == Some(&true) {
+    if !l.is_lib
+        && ext
+            .get(&l.name)
+            .is_some_and(|e| e.is_on("OverloadedStrings"))
+    {
         out.push("Data.String".to_owned());
     }
     out
@@ -1049,7 +1059,7 @@ fn dependencies(l: &Loaded, ext: &BTreeMap<String, bool>) -> Vec<String> {
 
 fn topo_order(
     loaded: &[Loaded],
-    ext: &BTreeMap<String, bool>,
+    ext: &BTreeMap<String, ExtensionSet>,
     external_modules: &BTreeSet<String>,
 ) -> Result<Vec<usize>, String> {
     let index: BTreeMap<&str, usize> = loaded
