@@ -1,6 +1,6 @@
 # ADR 0257: Haskell の基本ライブラリの構文木を、CPP を通した後の文から作り、小さい形式で書く
 
-Status: accepted-pending {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"]}
+Status: accepted {"depends":["docs/adr/0197-complete-the-general-haskell-modules.md"]}
 
 ## 文脈
 
