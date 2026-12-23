@@ -1,6 +1,6 @@
 # ADR 0206: Haskell の `Data.Vector` と `Data.Vector.Unboxed` を、mimoid のライブラリに書く
 
-Status: accepted-pending
+Status: superseded-pending [{"part":"1 節の、`NFData` と `NFData1` のインスタンスを除く文","by":["docs/adr/0211-add-mtl-classes-and-control-deepseq.md"],"kind":"replace"}]
 
 ## 文脈
 
