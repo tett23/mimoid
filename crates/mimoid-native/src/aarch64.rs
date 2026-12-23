@@ -1026,6 +1026,7 @@ pub fn emit_aarch64_program_with_options(
     asm.resolve_fixups()?;
 
     Ok(NativeObject {
+        text_align: 16,
         text: asm.code,
         data_size: rodata.data_size(),
         rodata: rodata.bytes,

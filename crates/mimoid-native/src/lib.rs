@@ -854,6 +854,8 @@ pub struct NativeSymbol {
 #[derive(Debug, Clone)]
 pub struct NativeObject {
     pub text: Vec<u8>,
+    /// Alignment that the code relies on, in bytes. At least 16.
+    pub text_align: usize,
     pub rodata: Vec<u8>,
     pub data_size: usize,
     pub symbols: Vec<NativeSymbol>,
@@ -2058,6 +2060,7 @@ mod tests {
     fn adr0018_i5_darwin_archive_has_aligned_members_and_symbol_offsets() {
         let obj = NativeObject {
             text: vec![],
+            text_align: 16,
             rodata: vec![],
             data_size: 0,
             symbols: vec![NativeSymbol {

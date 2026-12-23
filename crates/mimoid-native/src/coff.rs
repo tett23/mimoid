@@ -8,6 +8,7 @@ const IMAGE_SCN_CNT_CODE: u32 = 0x0000_0020;
 const IMAGE_SCN_CNT_INITIALIZED_DATA: u32 = 0x0000_0040;
 const IMAGE_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x0000_0080;
 const IMAGE_SCN_ALIGN_16BYTES: u32 = 0x0050_0000;
+const IMAGE_SCN_ALIGN_64BYTES: u32 = 0x0070_0000;
 const IMAGE_SCN_MEM_EXECUTE: u32 = 0x2000_0000;
 const IMAGE_SCN_MEM_READ: u32 = 0x4000_0000;
 const IMAGE_SCN_MEM_WRITE: u32 = 0x8000_0000;
@@ -256,6 +257,11 @@ pub fn emit_coff_obj(obj: &NativeObject, _os: NativeOsKind) -> Vec<u8> {
     out[12..16].copy_from_slice(&(syms.len() as u32).to_le_bytes());
     // SizeOfOptionalHeader = 0 (bytes 16..18), Characteristics = 0 (bytes 18..20)
 
+    let text_align = if obj.text_align > 16 {
+        IMAGE_SCN_ALIGN_64BYTES
+    } else {
+        IMAGE_SCN_ALIGN_16BYTES
+    };
     // Section 1: .text
     write_section_header(
         &mut out[COFF_HEADER_SIZE..],
@@ -264,7 +270,7 @@ pub fn emit_coff_obj(obj: &NativeObject, _os: NativeOsKind) -> Vec<u8> {
         text_raw_ptr as u32,
         text_reloc_ptr as u32,
         relocs.len() as u16,
-        IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | IMAGE_SCN_ALIGN_16BYTES,
+        IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_MEM_READ | text_align,
     );
 
     // Section 2: .rdata

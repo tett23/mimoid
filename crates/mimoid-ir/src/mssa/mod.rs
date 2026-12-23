@@ -38,7 +38,8 @@ pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
 pub use rc_check::{RcBalance, check_rc_balance};
 pub use simd::{
-    SimdOptions, Unroll, assign_simd_regs, plan_simd_moves, simd_reg_count, vectorize_loops_ssa,
+    SimdOptions, Split, Unroll, VECTOR_LOOP_PREFIX, assign_simd_regs, plan_simd_moves,
+    simd_reg_count, vectorize_loops_ssa,
 };
 pub use trampoline::lower_trampolines;
 pub use types::{

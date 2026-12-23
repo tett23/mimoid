@@ -115,7 +115,11 @@ struct X64Asm {
     labels: BTreeMap<usize, usize>,
     fixups: Vec<(usize, usize)>,
     next_label: usize,
+    /// Whether `align_to_cache_line` ran.
+    aligned: bool,
 }
+
+const CACHE_LINE: usize = 64;
 
 impl X64Asm {
     fn pos(&self) -> usize {
@@ -126,6 +130,29 @@ impl X64Asm {
         let id = self.next_label;
         self.next_label += 1;
         id
+    }
+
+    /// Starts the next instruction at a cache line, with as few instructions in front as possible.
+    fn align_to_cache_line(&mut self) {
+        // The multi-byte forms of `nop` that Intel and AMD recommend.
+        const NOPS: [&[u8]; 9] = [
+            &[0x90],
+            &[0x66, 0x90],
+            &[0x0F, 0x1F, 0x00],
+            &[0x0F, 0x1F, 0x40, 0x00],
+            &[0x0F, 0x1F, 0x44, 0x00, 0x00],
+            &[0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00],
+            &[0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00],
+            &[0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+            &[0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00],
+        ];
+        self.aligned = true;
+        let mut pad = self.pos().next_multiple_of(CACHE_LINE) - self.pos();
+        while pad > 0 {
+            let len = pad.min(NOPS.len());
+            self.code.extend_from_slice(NOPS[len - 1]);
+            pad -= len;
+        }
     }
 
     fn bind(&mut self, label: usize) {
@@ -1120,6 +1147,7 @@ pub fn emit_x86_64_program_with_options(
     asm.resolve_fixups()?;
 
     Ok(NativeObject {
+        text_align: if asm.aligned { CACHE_LINE } else { 16 },
         text: asm.code,
         data_size: rodata.data_size(),
         rodata: rodata.bytes,
@@ -6367,6 +6395,9 @@ where
     let edge_fuel = mimoid_ir::mssa::block_edge_fuel(func, env.opts.limits.metering);
     let mut cold_edges = Vec::new();
     for (bb_idx, bb) in func.blocks.iter().enumerate() {
+        if simd.has_scalar_loop_at(func, bb_idx) {
+            asm.align_to_cache_line();
+        }
         asm.bind(block_labels[bb_idx]);
         let enters_simd = matches!(bb.term, SsaTerm::CondBr { then_target, .. }
             if simd.region[then_target]);
@@ -8767,6 +8798,22 @@ impl SimdFrame {
             saved,
             bail: asm.new_label(),
         }
+    }
+
+    /// Whether `header` starts the scalar loop behind a vector loop. The vector loop moves that
+    /// loop, and the time of a short one depends on where in a cache line it starts.
+    fn has_scalar_loop_at(&self, func: &SsaFunc, header: BlockId) -> bool {
+        self.region.contains(&true)
+            && !self.region[header]
+            && func.blocks[header..].iter().any(|bb| match &bb.term {
+                SsaTerm::Br { target, .. } => *target == header,
+                SsaTerm::CondBr {
+                    then_target,
+                    else_target,
+                    ..
+                } => [*then_target, *else_target].contains(&header),
+                _ => false,
+            })
     }
 
     fn save(&self, asm: &mut X64Asm) {

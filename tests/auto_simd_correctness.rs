@@ -1752,6 +1752,59 @@ fn adr0171_i5_loop_without_splats_checks_avx2() {
     assert!(out.artifact.windows(2).any(|w| w == [0x0F, 0xA2]), "cpuid");
 }
 
+/// What keeps a short loop as fast as without the vector loop: a small function for WebAssembly
+/// engines to inline, with a hint, and a scalar loop that starts a cache line on x86_64.
+#[test]
+fn adr0171_short_loops_keep_their_speed() {
+    let mut fs = support();
+    fs.extend([
+        down("sum", false, T::Scalar, add(v("acc"), v("n"))),
+        mem_loop("bytes_sum", true, None, add(v("acc"), v("x"))),
+        mem_loop("copy", true, Some(v("x")), v("acc")),
+        entry("e_sum", &["n"], app("sum", vec![v("n"), int(0)])),
+    ]);
+    for name in ["bytes_sum", "copy"] {
+        fs.push(entry(
+            &format!("e_{name}"),
+            &["n"],
+            with_buffer(
+                true,
+                "a",
+                v("n"),
+                [int(1), int(1), int(-1), int(0)],
+                app(name, vec![v("a"), v("a"), int(0), v("n"), int(0), int(0)]),
+            ),
+        ));
+    }
+    let m = module(fs);
+
+    let hints = |wasm: &[u8]| {
+        let name = b"metadata.code.branch_hint";
+        let at = wasm.windows(name.len()).position(|w| w == name)?;
+        Some(wasm[at + name.len()])
+    };
+    let target = TargetTriple::Wasm32UnknownUnknown;
+    let wasm = compile(&m, target, Mode::Simd);
+    assert_eq!(wasm.stats.vectorized_loops, 3);
+    // `copy` writes, so it stays one function.
+    assert_eq!(hints(&wasm.wasm), Some(2));
+    for name in ["sum", "bytes_sum"] {
+        assert!(wasm.mssa_ir.contains(&format!("__mimoid_simd_{name}(")));
+    }
+    assert!(!wasm.mssa_ir.contains("__mimoid_simd_copy("));
+    assert_eq!(hints(&compile(&m, target, Mode::Scalar).wasm), None);
+
+    let text_align = |object: &[u8]| {
+        let word = |at: usize| u64::from_le_bytes(object[at..at + 8].try_into().expect("8 bytes"));
+        word(word(40) as usize + 64 + 48)
+    };
+    let target = TargetTriple::X86_64UnknownLinuxGnu;
+    let simd = compile(&m, target, Mode::Simd);
+    assert_eq!(text_align(object(&simd.artifact)), 64);
+    let scalar = compile(&m, target, Mode::Scalar);
+    assert_eq!(text_align(object(&scalar.artifact)), 16);
+}
+
 /// Calls a function with the Win64 convention and reports xmm6-xmm15 before and after.
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 const WIN64_PROBE: &str = r#"

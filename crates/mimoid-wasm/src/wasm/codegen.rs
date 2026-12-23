@@ -116,9 +116,11 @@ impl<'a> EmitCtx<'a> {
     }
 }
 
+/// `likely_if` receives the offset in the body of an `if` that is nearly always taken.
 pub(super) fn build_ssa_func_body(
     func: &SsaFunc,
     env: &WasmEmitEnv<'_>,
+    likely_if: &mut Option<usize>,
 ) -> Result<Vec<u8>, LowerError> {
     let mut vreg_to_local = vec![u32::MAX; func.num_vregs];
     let mut next_local = 0u32;
@@ -290,7 +292,7 @@ pub(super) fn build_ssa_func_body(
         return Ok(b);
     }
 
-    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func)? {
+    if env.direct_control_flow && emit_structured_control_flow(&ctx, &mut b, func, likely_if)? {
         b.push(0x0B);
         return Ok(b);
     }
@@ -335,6 +337,7 @@ fn emit_structured_control_flow(
     ctx: &EmitCtx<'_>,
     bytes: &mut Vec<u8>,
     func: &SsaFunc,
+    likely_if: &mut Option<usize>,
 ) -> Result<bool, LowerError> {
     let blocks = &func.blocks;
     let terminal =
@@ -357,6 +360,38 @@ fn emit_structured_control_flow(
     };
     if let Some(vector) = VectorLoopShape::of(func) {
         return emit_vector_loop(ctx, bytes, func, &vector);
+    }
+    // A loop whose vector form is a function of its own: a long loop calls it.
+    if blocks.len() == 6
+        && let SsaTerm::CondBr {
+            then_target: long,
+            else_target: short,
+            ..
+        } = &blocks[0].term
+        && *long != 0
+        && *short != 0
+        && calls_vector_loop(&blocks[*long])
+        && let SsaTerm::Br {
+            target: header,
+            args: enter_args,
+        } = &blocks[*short].term
+        && let Some(scalar) = ScalarLoopShape::of(func, *header)
+        && BTreeSet::from([0, *long, *short, scalar.header, scalar.body, scalar.exit]).len() == 6
+    {
+        emit_block(bytes, 0)?;
+        emit_goes_to_directly(ctx, bytes, func, 0, *short);
+        // Without the hint, V8 spills what the caller keeps in registers on the short path too.
+        *likely_if = Some(bytes.len());
+        bytes.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
+        emit_edge_args(ctx, bytes, func, *short, args_to(func, 0, *short));
+        emit_block(bytes, *short)?;
+        emit_edge_args(ctx, bytes, func, *header, enter_args);
+        emit_scalar_loop(ctx, bytes, func, &scalar, emit_goes_to_directly)?;
+        bytes.push(0x0B);
+        emit_edge_args(ctx, bytes, func, *long, args_to(func, 0, *long));
+        emit_block(bytes, *long)?;
+        emit_terminal(bytes, *long)?;
+        return Ok(true);
     }
     if let SsaTerm::CondBr {
         cond,
@@ -416,13 +451,22 @@ fn emit_structured_control_flow(
     {
         emit_block(bytes, 0)?;
         emit_edge_args(ctx, bytes, func, *header, enter_args);
-        emit_scalar_loop(ctx, bytes, func, &scalar)?;
+        emit_scalar_loop(ctx, bytes, func, &scalar, emit_goes_to)?;
         return Ok(true);
     }
     Ok(false)
 }
 
 /// Blocks `header -> body -> header` that leave through a terminal `exit`.
+fn calls_vector_loop(bb: &mimoid_ir::mssa::SsaBlock) -> bool {
+    let callee = match (bb.insts.as_slice(), &bb.term) {
+        ([], SsaTerm::TailCall { func, .. }) => func,
+        ([SsaInst::Call { func, .. }, ..], SsaTerm::Return { .. }) => func,
+        _ => return false,
+    };
+    callee.starts_with(mimoid_ir::mssa::VECTOR_LOOP_PREFIX)
+}
+
 struct ScalarLoopShape {
     header: BlockId,
     body: BlockId,
@@ -495,6 +539,45 @@ fn emit_goes_to(
     }
 }
 
+/// `emit_goes_to` right after the instructions of `id`. A comparison that ends them is tested as
+/// it is, without going through its 64-bit local, which engines do not fold.
+fn emit_goes_to_directly(
+    ctx: &EmitCtx<'_>,
+    out: &mut Vec<u8>,
+    func: &SsaFunc,
+    id: BlockId,
+    target: BlockId,
+) {
+    let SsaTerm::CondBr {
+        cond, then_target, ..
+    } = &func.blocks[id].term
+    else {
+        unreachable!("checked by the shape")
+    };
+    let mut keep = vec![0xAC, 0x21]; // i64.extend_i32_s; local.set
+    write_u32_leb(&mut keep, ctx.local_of(*cond));
+    let compares = matches!(
+        func.blocks[id].insts.last(),
+        Some(SsaInst::BinOp {
+            dst,
+            op: PrimOp::Eq | PrimOp::Ne | PrimOp::Lt | PrimOp::Le | PrimOp::Gt | PrimOp::Ge,
+            ..
+        }) if dst == cond
+    );
+    if !compares || !out.ends_with(&keep) {
+        return emit_goes_to(ctx, out, func, id, target);
+    }
+    out.truncate(out.len() - keep.len());
+    out.push(0x22); // local.tee
+    write_u32_leb(out, ctx.tmp_i32_local);
+    out.extend_from_slice(&keep);
+    out.push(0x20); // local.get
+    write_u32_leb(out, ctx.tmp_i32_local);
+    if *then_target != target {
+        out.push(0x45); // i32.eqz
+    }
+}
+
 fn args_to(func: &SsaFunc, id: BlockId, to: BlockId) -> &[VReg] {
     match &func.blocks[id].term {
         SsaTerm::Br { args, .. } => args,
@@ -520,11 +603,12 @@ fn emit_scalar_loop(
     out: &mut Vec<u8>,
     func: &SsaFunc,
     shape: &ScalarLoopShape,
+    goes_to: fn(&EmitCtx<'_>, &mut Vec<u8>, &SsaFunc, BlockId, BlockId),
 ) -> Result<(), LowerError> {
     let &ScalarLoopShape { header, body, exit } = shape;
     out.extend_from_slice(&[0x02, BLOCKTYPE_EMPTY, 0x03, BLOCKTYPE_EMPTY]); // block; loop
     emit_structured_insts(ctx, out, func, header)?;
-    emit_goes_to(ctx, out, func, header, exit);
+    goes_to(ctx, out, func, header, exit);
     out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
     emit_edge_args(ctx, out, func, exit, args_to(func, header, exit));
     out.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
@@ -634,7 +718,7 @@ fn emit_vector_loop(
     let second = guards.map(|guards| (guards, pre));
     for (id, next) in std::iter::once(first).chain(second) {
         emit_structured_insts(ctx, out, func, id)?;
-        emit_goes_to(ctx, out, func, id, skip);
+        emit_goes_to_directly(ctx, out, func, id, skip);
         out.extend_from_slice(&[0x0D, 0x00]); // br_if skip
         emit_edge_args(ctx, out, func, next, args_to(func, id, next));
     }
@@ -644,14 +728,14 @@ fn emit_vector_loop(
     emit_structured_insts(ctx, out, func, vector)?;
     let latch = store.unwrap_or(vector);
     if let Some(store) = store {
-        emit_goes_to(ctx, out, func, vector, leave);
+        emit_goes_to_directly(ctx, out, func, vector, leave);
         out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
         emit_edge_args(ctx, out, func, leave, args_to(func, vector, leave));
         out.extend_from_slice(&[0x0C, 0x02, 0x0B]); // br outer block; end if
         emit_edge_args(ctx, out, func, store, args_to(func, vector, store));
         emit_structured_insts(ctx, out, func, store)?;
     }
-    emit_goes_to(ctx, out, func, latch, vector);
+    emit_goes_to_directly(ctx, out, func, latch, vector);
     out.extend_from_slice(&[0x04, BLOCKTYPE_EMPTY]); // if
     emit_edge_args(ctx, out, func, vector, args_to(func, latch, vector));
     out.extend_from_slice(&[0x0C, 0x01, 0x0B]); // br loop; end if
@@ -667,7 +751,7 @@ fn emit_vector_loop(
     let args = args_to(func, skip, scalar.header);
     emit_edge_args(ctx, out, func, scalar.header, args);
     out.push(0x0B); // end done
-    emit_scalar_loop(ctx, out, func, scalar)?;
+    emit_scalar_loop(ctx, out, func, scalar, emit_goes_to_directly)?;
     Ok(true)
 }
 

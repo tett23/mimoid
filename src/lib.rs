@@ -520,8 +520,13 @@ fn compile_core_program_with_profile(
             mssa::Unroll::Always
         },
         in_front: opts.limits.metering == MeteringMode::Disabled,
-        split: opts.limits.metering == MeteringMode::Disabled
-            && opts.target != TargetTriple::Wasm32UnknownUnknown,
+        split: if opts.limits.metering != MeteringMode::Disabled {
+            mssa::Split::Never
+        } else if opts.target == TargetTriple::Wasm32UnknownUnknown {
+            mssa::Split::Arrays
+        } else {
+            mssa::Split::Integers
+        },
         min_cheap: match opts.target {
             TargetTriple::Wasm32UnknownUnknown => 8,
             TargetTriple::X86_64UnknownLinuxGnu

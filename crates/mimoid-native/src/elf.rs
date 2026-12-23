@@ -46,7 +46,7 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
 
     let phnum: u16 = 3; // PT_LOAD(RX), PT_LOAD(RW), PT_NOTE
     let hdr_end = 64 + usize::from(phnum) * 56;
-    let text_off = align_up(hdr_end, 16);
+    let text_off = align_up(hdr_end, obj.text_align);
     let rodata_off = align_up(text_off + text.len(), 16);
     let note_off = align_up(rodata_off + obj.rodata.len(), 4);
     let rx_end = note_off + note.len();
@@ -156,7 +156,7 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
         text.len() as u64,
         0,
         0,
-        16,
+        obj.text_align as u64,
         0,
     );
     write_shdr(
@@ -226,7 +226,7 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
 
     let phnum: u16 = 4; // PT_LOAD(RX), PT_LOAD(RW), PT_DYNAMIC, PT_NOTE
     let hdr_end = 64 + usize::from(phnum) * 56;
-    let text_off = align_up(hdr_end, 16);
+    let text_off = align_up(hdr_end, obj.text_align);
     let rodata_off = align_up(text_off + text.len(), 16);
     let note_off = align_up(rodata_off + obj.rodata.len(), 4);
 
@@ -416,7 +416,7 @@ pub fn emit_elf_dylib(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind)
         text.len() as u64,
         0,
         0,
-        16,
+        obj.text_align as u64,
         0,
     );
     write_shdr(
@@ -786,7 +786,7 @@ pub fn emit_elf_obj(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
         text.len() as u64,
         0,
         0,
-        16,
+        obj.text_align as u64,
         0,
     );
     write_shdr(

@@ -57,6 +57,21 @@ pub enum Unroll {
     Always,
 }
 
+/// Starts the name of a function that holds the vector loop of another one.
+pub const VECTOR_LOOP_PREFIX: &str = "__mimoid_simd_";
+
+/// Which vector loops to move to a function of their own, so that a short loop pays for one
+/// comparison only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Split {
+    Never,
+    /// Loops of functions that only take untagged integers, which a tail call can pass on.
+    Integers,
+    /// Also loops that only read arrays. WebAssembly engines inline a small function
+    /// into its callers, and a vector loop would make it too large for that.
+    Arrays,
+}
+
 /// How to vectorize for one target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimdOptions {
@@ -67,9 +82,7 @@ pub struct SimdOptions {
     /// registers of the scalar loop. Fuel accounting charges backward branches and needs the
     /// other order.
     pub in_front: bool,
-    /// Move the vector loop of a loop over untagged integers alone to another function, which a
-    /// tail call enters, so that a short loop pays for one comparison only.
-    pub split: bool,
+    pub split: Split,
     /// Iterations below which a loop over untagged integers alone stays scalar.
     pub min_cheap: i64,
 }
@@ -80,7 +93,7 @@ impl From<SimdWidth> for SimdOptions {
             width,
             unroll: Unroll::Never,
             in_front: false,
-            split: false,
+            split: Split::Never,
             min_cheap: 8,
         }
     }
@@ -127,7 +140,7 @@ pub(super) fn vectorize_program(
     names: &mut SymTable,
 ) -> Vec<usize> {
     let mut name_for = |name: &str| {
-        let mut cand = format!("__mimoid_simd_{name}");
+        let mut cand = format!("{VECTOR_LOOP_PREFIX}{name}");
         while names.get(&cand).is_some() {
             cand.push('_');
         }
@@ -153,14 +166,14 @@ fn vectorize_or_split(
     name_for: &mut dyn FnMut(&str) -> String,
 ) -> Option<SsaFunc> {
     let lp = match_counted_loop(func)?;
-    // An array argument of the tail call would no longer be borrowed.
-    options.split &= is_untagged(func, &lp)
-        && func
-            .params
-            .iter()
-            .all(|&p| type_of(func, p) == ValType::Scalar)
+    let can_split = is_untagged(func, &lp)
+        && (takes_integers(func)
+            || options.split == Split::Arrays && !writes_memory(&func.blocks[lp.body_bb]))
         && !func.returns_bounce
         && func.step_func.is_none();
+    if !can_split {
+        options.split = Split::Never;
+    }
     if func.vreg_types.len() < func.num_vregs {
         func.vreg_types.resize(func.num_vregs, ValType::Unknown);
     }
@@ -180,7 +193,7 @@ fn vectorize_or_split(
         if assign_simd_regs(&candidate, simd_reg_count(options.width)).is_some() {
             debug_assert_eq!(verify_ssa_dominance(&candidate), Ok(()));
             stats.vectorized_loops += 1;
-            if !options.split {
+            if options.split == Split::Never {
                 *func = candidate;
                 return None;
             }
@@ -188,12 +201,14 @@ fn vectorize_or_split(
             candidate.is_pub = false;
             call_when_long(func, &candidate);
             // The two blocks of the call are in front of the loop now.
-            let copies = match options.width {
-                SimdWidth::W128 => 2,
-                // x86_64 would spill the accumulator between two iterations.
-                SimdWidth::W256 => 1,
-            };
-            unroll_scalar(func, &lp, 3, lp.body_bb + 2, copies);
+            if options.split == Split::Integers {
+                let copies = match options.width {
+                    SimdWidth::W128 => 2,
+                    // x86_64 would spill the accumulator between two iterations.
+                    SimdWidth::W256 => 1,
+                };
+                unroll_scalar(func, &lp, 3, lp.body_bb + 2, copies);
+            }
             debug_assert_eq!(verify_ssa_dominance(func), Ok(()));
             return Some(candidate);
         }
@@ -385,6 +400,28 @@ fn call_when_long(func: &mut SsaFunc, vector: &SsaFunc) {
         .filter_map(inst_dst)
         .fold(func.num_vregs, |n, v| n.max(v + 1));
     func.vreg_types = vector.vreg_types[..func.num_vregs].to_vec();
+    let mut insts = Vec::new();
+    let call = if takes_integers(func) {
+        SsaTerm::TailCall {
+            func: vector.name.clone(),
+            args: func.params.clone(),
+        }
+    } else {
+        // An array argument of a tail call would no longer be borrowed.
+        let dst = func.num_vregs;
+        func.num_vregs += 1;
+        let returned = func.blocks.iter().find_map(|bb| match bb.term {
+            SsaTerm::Return { val } => Some(type_of(func, val)),
+            _ => None,
+        });
+        func.vreg_types.push(returned.unwrap_or(ValType::Unknown));
+        insts.push(SsaInst::Call {
+            dst,
+            func: vector.name.clone(),
+            args: func.params.clone(),
+        });
+        SsaTerm::Return { val: dst }
+    };
     let call_id = func.blocks.len();
     let short = SsaTerm::CondBr {
         cond,
@@ -394,15 +431,11 @@ fn call_when_long(func: &mut SsaFunc, vector: &SsaFunc) {
         else_args: Vec::new(),
     };
     let enter = std::mem::replace(&mut func.blocks[0].term, short);
-    let call = SsaTerm::TailCall {
-        func: vector.name.clone(),
-        args: func.params.clone(),
-    };
-    for (id, term) in [(call_id, call), (call_id + 1, enter)] {
+    for (id, insts, term) in [(call_id, insts, call), (call_id + 1, Vec::new(), enter)] {
         func.blocks.push(SsaBlock {
             id,
             params: Vec::new(),
-            insts: Vec::new(),
+            insts,
             term,
         });
     }
@@ -411,6 +444,24 @@ fn call_when_long(func: &mut SsaFunc, vector: &SsaFunc) {
 
 fn type_of(func: &SsaFunc, v: VReg) -> ValType {
     func.vreg_types.get(v).copied().unwrap_or(ValType::Unknown)
+}
+
+fn writes_memory(bb: &SsaBlock) -> bool {
+    bb.insts.iter().any(|inst| {
+        matches!(
+            inst,
+            SsaInst::TriOp {
+                op: PrimOp::ArraySet | PrimOp::BytesSet,
+                ..
+            }
+        )
+    })
+}
+
+fn takes_integers(func: &SsaFunc) -> bool {
+    func.params
+        .iter()
+        .all(|&p| type_of(func, p) == ValType::Scalar)
 }
 
 /// Whether the loop only carries untagged integers.
