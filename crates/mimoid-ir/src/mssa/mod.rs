@@ -5,6 +5,7 @@ mod dce;
 mod escape;
 mod hlir;
 mod llir;
+mod locals;
 mod lower;
 mod ownership;
 mod rc;
@@ -32,6 +33,7 @@ pub use llir::{
     RuntimeFailure, SimdBinOpKind, SimdElem, SimdReduceKind, SimdWidth, SsaBlock, SsaFunc, SsaInst,
     SsaProgram, SsaTerm, max_block_arg_count, simd_block_lane_cost,
 };
+pub use locals::{share_locals, undefined_reads};
 pub use lower::{ExceptionAnalysis, analyze_exceptions};
 pub use ownership::analyze_ownership_and_borrowing;
 pub use rc_check::{RcBalance, check_rc_balance};
