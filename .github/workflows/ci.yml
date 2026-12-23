@@ -443,7 +443,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 5
     env:
@@ -499,7 +499,7 @@ jobs:
                 | sed -n 's/: test$//p'
             )
           done
-          selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" 12)
+          selected=$(printf '%s\n' "${items[@]}" | sh languages/haskell/e2e-shard.sh "${{ matrix.shard }}" 16)
           if [ -z "$selected" ]; then
             echo "error: empty haskell-e2e shard ${{ matrix.shard }}" >&2
             exit 1
