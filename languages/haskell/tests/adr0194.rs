@@ -48,6 +48,16 @@ extern int64_t Lib__nested(int64_t);
 extern int64_t __mimoid_last_error(void);
 extern void __mimoid_reset_heap(void);
 extern void __mimoid_set_host_ctx(void *, void *);
+/* Threads get 64 MiB stacks, so that deep calls fit when the library does not switch. */
+static pthread_t spawn(void *(*fn)(void *), void *arg) {
+    pthread_t th;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) exit(4);
+    if (pthread_attr_setstacksize(&attr, (size_t)64 << 20) != 0) exit(4);
+    if (pthread_create(&th, &attr, fn, arg) != 0) exit(4);
+    pthread_attr_destroy(&attr);
+    return th;
+}
 static int64_t sum_to(int64_t n) {
     int64_t acc = 0;
     for (int64_t i = 1; i <= n; i++) acc = (i + acc) % 1000003;
@@ -68,7 +78,7 @@ static void *worker(void *arg) {
 }
 int main(void) {
     pthread_t th[2];
-    for (int i = 0; i < 2; i++) pthread_create(&th[i], NULL, worker, NULL);
+    for (int i = 0; i < 2; i++) th[i] = spawn(worker, NULL);
     __atomic_store_n(&go, 1, __ATOMIC_RELEASE);
     for (int i = 0; i < 2; i++) pthread_join(th[i], NULL);
     printf("both finished\n");
@@ -86,8 +96,7 @@ static void *run(void *p) {
 }
 static Call on_new_thread(int64_t (*f)(int64_t), int64_t arg) {
     Call c = { f, arg, 0, 0 };
-    pthread_t th;
-    if (pthread_create(&th, NULL, run, &c) != 0) exit(4);
+    pthread_t th = spawn(run, &c);
     if (pthread_join(th, NULL) != 0) exit(4);
     return c;
 }
