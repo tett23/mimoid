@@ -248,7 +248,7 @@ mimoid はその値を表せないので、どの言語でも失敗 `6` で止�
 | `x86_64-pc-windows-gnu` | PE+ 実行ファイル（`.exe`、COFF + MinGW `gcc`/`lld` リンク） | COFF x86_64（`.obj`）、GNU `ar`（`.a`）、PE+ DLL（`.dll`） | Win64 ABI（`RCX/RDX/R8/R9`、32B shadow space）、`VirtualAlloc`/`VirtualFree`、Win32 API（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)） |
 | `x86_64-pc-windows-msvc` | PE+ 実行ファイル（`.exe`、COFF + `link.exe`/`lld-link` リンク） | COFF x86_64（`.obj`）、GNU `ar`（`.lib`）、PE+ DLL（`.dll`） | Win64 ABI（`RCX/RDX/R8/R9`、32B shadow space）、`VirtualAlloc`/`VirtualFree`、Win32 API（[ADR 0122](adr/0122-windows-target-ci-release-and-nightly.md)） |
 
-Wasm の割り当てと継続スタックのチャンクは、線形メモリが足りないとき、足りないページ数と 16 ページの大きいほうを `memory.grow` で足す。失敗したら足りないページ数だけで試し直し、それも失敗したらメモリの不足として止まる（[ADR 0222](adr/0222-allocate-large-blocks-from-spans.md)）。
+Wasm の割り当てと継続スタックのチャンクは、線形メモリが足りないとき、足りないページ数と 16 ページの大きいほうを `memory.grow` で足す。失敗したら足りないページ数だけで試し直し、それも失敗したらメモリの不足として止まる。2 GiB 以上の大きさと、端が 4 GiB を超える割り当ても、同じように止まる（[ADR 0222](adr/0222-allocate-large-blocks-from-spans.md)）。
 
 Wasm の通常最適化では、燃料計量を無効にしている場合に、単純なダイヤ形と単一入口・単一ラッチの単純なループを直接構造化する。
 ダイヤ形は `if`、ループは `block` と `loop` で出力し、分岐先のブロック引数は並列代入する。
@@ -282,7 +282,7 @@ AArch64 は `x13` と `x14`（caller-saved）および `x19`–`x28`（callee-sa
 
 全ての塊が空いた区画は、区分によらず使い回せる置き場に、64 KiB の区画を 64 個、1 MiB の区画を 16 個まで残し、残りは `munmap` で返す。区分の中で空きのある区画が一つだけのときは、空でも置き場に移さない。このため、全ての値を解放した後に残る区画は、合計 37 MiB 以下である。`__mimoid_reset_heap` は、アリーナ、区画、1 個ごとに確保した塊、継続スタックのチャンクを全て返す。
 
-マルチスレッドモードでは、使用量、リスト、置き場、新しい区画の確保をヒープのロックの中で行い、`0` で埋めること、区画の返却、64 KiB を超える塊の確保と返却はロックを放して行う。Windows のライブラリは `calloc` と `free` を使い、区画を持たない。
+マルチスレッドモードでは、使用量、リスト、置き場、新しい区画の確保をヒープのロックの中で行い、`0` で埋めること、区画の返却、64 KiB を超える塊の確保と返却はロックを放して行う。Windows のライブラリは `calloc` と `free` を使い、区画を持たない。大きさの切り上げが 2^64 を超える要求は、小さい塊を返さず、どの構成でも割り当ての失敗になる。
 また、`CompileOptions::enable_simd` 有効時は `mSSA` 上の純粋な単一ヘッダ配列・バイト配列ループおよび純粋スカラー数値還元ループ（`vectorize_loops_ssa`）を境界検証・非重複検査・余り要素スカラーエピローグ・燃料計量スケーリング付きで固定幅 SIMD IR（`Simd128` / `Simd256`、`SimdSplat` / `SimdIota` / `SimdLoad` / `SimdStore` / `SimdBinOp` / `SimdReduce` / `SimdExtractLane`）へ変換し、Wasm SIMD（`v128` / `0xFD`）、AArch64 NEON（`v0`–`v5`）、および x86_64 AVX2（`ymm0`–`ymm5`、`cpuid` 実行時分岐および `vzeroupper` 付き）として出力する（[ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md)、[ADR 0106](adr/0106-runtime-freelist-unboxing-and-simd-expansion.md)）。
 `enable_simd` の既定は、ループの計算結果を誤る不具合（[issue 123](https://github.com/tett23/mimoid/issues/123)）の修正を検証する間だけ `false` とし、修正が入ったら [ADR 0098](adr/0098-general-loop-auto-simd-vectorization.md) の `true` に戻す。
 

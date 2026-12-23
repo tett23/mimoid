@@ -352,6 +352,16 @@ fn adr0222_i7_heap_limit_is_reported() {
 }
 
 #[test]
+fn adr0222_i7_sizes_near_2_pow_64_are_refused() {
+    for mode in [ConcurrencyMode::SingleThread, ConcurrencyMode::MultiThread] {
+        // The second limit lets every size through to the operating system.
+        for limit in [1 << 20, u64::MAX] {
+            check(&library(mode, Some(limit)), "test_huge");
+        }
+    }
+}
+
+#[test]
 fn adr0222_i8_one_spare_continuation_chunk() {
     let lib = library(ConcurrencyMode::SingleThread, None);
     check(&lib, "test_continuation");

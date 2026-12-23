@@ -1141,12 +1141,15 @@ where
             [("__mimoid_alloc", true), ("__mimoid_alloc_uninit", false)]
         {
             push_rt(symbols, sym_name, asm.pos());
-            asm.add_imm12(0, 0, 7);
-            asm.lsr_imm(0, 0, 3);
+            let too_big = asm.new_label();
+            asm.add_imm12(T1, 0, 7);
+            asm.lsr_imm(0, T1, 3);
             asm.lsl_imm(0, 0, 3);
             asm.cmp_imm12(0, 16);
             let size_ge_16 = asm.new_label();
             asm.b_cond_label(Cond::Cs, size_ge_16);
+            asm.cmp_imm12(T1, 7);
+            asm.b_cond_label(Cond::Cc, too_big); // size + 7 wrapped around
             asm.mov_imm64(0, 16);
             asm.bind(size_ge_16);
 
@@ -1192,6 +1195,14 @@ where
             asm.add_imm12(T5, T5, 4095);
             asm.lsr_imm(T5, T5, 12);
             asm.lsl_imm(T5, T5, 12);
+            // The mapped size wraps around for a size near 2^64. Ask for a size that cannot be
+            // mapped, which fails like any other block that does not fit.
+            let fits = asm.new_label();
+            asm.cmp_reg(T5, 0);
+            asm.b_cond_label(Cond::Cs, fits);
+            asm.bind(too_big);
+            asm.mov_imm64(T5, 1 << 63);
+            asm.bind(fits);
             asm.mov_imm64(T4, 8);
             asm.bind(bin_done);
 
@@ -1430,6 +1441,14 @@ where
         let alloc_pos = asm.pos();
         push_rt(symbols, "__mimoid_alloc", alloc_pos);
         push_rt(symbols, "__mimoid_alloc_uninit", alloc_pos);
+        if is_library {
+            // The sums below wrap around for a size near 2^64.
+            let fits = asm.new_label();
+            asm.cmp_imm12(0, 0);
+            asm.b_cond_label(Cond::Ge, fits);
+            asm.mov_imm64(0, 1 << 63);
+            asm.bind(fits);
+        }
         asm.add_imm12(0, 0, 7);
         asm.lsr_imm(0, 0, 3);
         asm.lsl_imm(0, 0, 3);

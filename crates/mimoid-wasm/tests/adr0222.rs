@@ -121,3 +121,45 @@ assert.equal(pages(), 42);
         "single",
     );
 }
+
+#[test]
+fn adr0222_i7_wasm_refuses_sizes_that_wrap_around() {
+    let script = r"
+const alloc = instance.exports.__mimoid_alloc;
+const refused = (n) => assert.throws(() => alloc(n), WebAssembly.RuntimeError, `${n}`);
+for (const n of [-1, -7, -8, -9, -16, -17, -65536, -(2 ** 31)]) refused(n);
+const p = alloc(1000);
+assert.ok(p > 0);
+";
+    let near_4_gib = r"
+// Two of these do not fit in 4 GiB.
+assert.ok(alloc(2 ** 31 - 65536) > p);
+refused(2 ** 31 - 1);
+refused(2 ** 31 - 8);
+";
+    // The shared heap pointer does not come back to blocks in use, however often it fails.
+    let failures = r"
+for (let i = 0; i < 9; i++) refused(2 ** 30);
+refused(1000);
+";
+    let mut opts = CompileOptions {
+        emit: EmitKind::StaticLib,
+        ..CompileOptions::default()
+    };
+    let wasm =
+        emit_wasm_with_options(&library(), &opts, &AbiManifest::default()).expect("emit wasm");
+    let single = "const { instance } = await WebAssembly.instantiate(bytes, {});\n\
+                  const { memory } = instance.exports;";
+    run_node(
+        &wasm,
+        &format!("{single}{script}{near_4_gib}"),
+        "wrap_single",
+    );
+
+    opts.concurrency = ConcurrencyMode::MultiThread;
+    let wasm = emit_wasm_with_shared_memory_import(&library(), &opts, &AbiManifest::default())
+        .expect("emit wasm");
+    let shared = "const memory = new WebAssembly.Memory({ initial: 1, maximum: 20, shared: true });\n\
+                  const { instance } = await WebAssembly.instantiate(bytes, { env: { memory } });";
+    run_node(&wasm, &format!("{shared}{script}{failures}"), "wrap_shared");
+}

@@ -398,6 +398,18 @@ pub(crate) fn build_rt_list_range_precheck(alloc_fn: u32, consume_fn: u32) -> Ve
 
 const FREELIST_BIN_SIZES: [i32; 8] = [16, 24, 32, 48, 64, 96, 128, 256];
 
+/// Fails the allocation when the condition on the stack holds.
+fn push_fail_if(b: &mut Vec<u8>, metering_active: bool) {
+    b.push(0x04);
+    b.push(BLOCKTYPE_EMPTY);
+    if metering_active {
+        push_i32_const(b, ERR_HEAP_LIMIT);
+        push_global_set(b, GL_ERROR);
+    }
+    b.push(0x00); // unreachable
+    b.push(0x0B);
+}
+
 /// Allocates a heap block from an 8-size-class freelist or bumps `$heap_ptr` (with optional metering/heap-limit checks).
 pub(crate) fn build_rt_alloc_impl(
     metering_active: bool,
@@ -414,15 +426,11 @@ pub(crate) fn build_rt_alloc_impl(
     write_u32_leb(&mut b, 1);
     b.push(VALTYPE_I64);
 
-    // Clamp negative size to 0 and compute 8-byte aligned payload.
+    // Refuse a size of 2 GiB or more and compute 8-byte aligned payload.
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 0);
     b.push(0x48); // i32.lt_s
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
-    push_i32_const(&mut b, 0);
-    push_local_set(&mut b, 0);
-    b.push(0x0B);
+    push_fail_if(&mut b, metering_active);
 
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 7);
@@ -565,6 +573,14 @@ pub(crate) fn build_rt_alloc_impl(
     push_local_get(&mut b, 6);
     b.push(0x6A);
     push_local_set(&mut b, 2);
+
+    // The end of the block, rounded up to a page, wraps around near 4 GiB.
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 65535);
+    b.push(0x6A);
+    push_local_get(&mut b, 1);
+    b.push(0x49); // i32.lt_u
+    push_fail_if(&mut b, metering_active);
 
     if metering_active {
         // if heap_limit > 0 && (next - heap_base) as u64 > heap_limit -> HeapLimitExceeded
@@ -829,15 +845,11 @@ pub(crate) fn build_rt_alloc_mt(
     write_u32_leb(&mut b, 1);
     b.push(VALTYPE_I64);
 
-    // Clamp negative size to 0 and compute 8-byte aligned payload.
+    // Refuse a size of 2 GiB or more and compute 8-byte aligned payload.
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 0);
     b.push(0x48); // i32.lt_s
-    b.push(0x04);
-    b.push(BLOCKTYPE_EMPTY);
-    push_i32_const(&mut b, 0);
-    push_local_set(&mut b, 0);
-    b.push(0x0B);
+    push_fail_if(&mut b, metering_active);
 
     push_local_get(&mut b, 0);
     push_i32_const(&mut b, 7);
@@ -991,14 +1003,34 @@ pub(crate) fn build_rt_alloc_mt(
     b.push(0x6A);
     push_local_set(&mut b, 6);
 
-    // cur = atomic_add(mt_meta_base + 0, chunk_size); next = cur + chunk_size
+    // Move the shared heap pointer from cur to next = cur + chunk_size. A failure leaves it alone,
+    // so that it never wraps around.
+    b.push(0x03);
+    b.push(BLOCKTYPE_EMPTY);
     push_i32_const(&mut b, mt_meta_base);
-    push_local_get(&mut b, 6);
-    push_atomic_rmw_add_i32(&mut b, 0);
+    push_atomic_load_i32(&mut b, 0);
     push_local_tee(&mut b, 1);
     push_local_get(&mut b, 6);
     b.push(0x6A);
     push_local_set(&mut b, 2);
+
+    // The end of the block, rounded up to a page, wraps around near 4 GiB.
+    push_local_get(&mut b, 2);
+    push_i32_const(&mut b, 65535);
+    b.push(0x6A);
+    push_local_get(&mut b, 1);
+    b.push(0x49); // i32.lt_u
+    push_fail_if(&mut b, metering_active);
+
+    push_i32_const(&mut b, mt_meta_base);
+    push_local_get(&mut b, 1);
+    push_local_get(&mut b, 2);
+    push_atomic_rmw_cmpxchg_i32(&mut b, 0);
+    push_local_get(&mut b, 1);
+    b.push(0x47); // i32.ne
+    b.push(0x0D);
+    write_u32_leb(&mut b, 0);
+    b.push(0x0B);
 
     if metering_active {
         push_global_get(&mut b, GL_HEAP_LIMIT);

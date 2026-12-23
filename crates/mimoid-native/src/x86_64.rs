@@ -209,6 +209,12 @@ impl X64Asm {
         self.alu_rr(0x21, dst, src);
     }
 
+    fn and_ri8(&mut self, dst: u8, imm: i8) {
+        self.rex_w(0, dst);
+        self.code
+            .extend_from_slice(&[0x83, 0xE0 | (dst & 7), imm as u8]);
+    }
+
     fn add_ri32(&mut self, dst: u8, imm: i32) {
         self.rex_w(0, dst);
         self.code.push(0x81);
@@ -1206,9 +1212,10 @@ fn emit_rt_helpers(
         {
             push_rt(symbols, sym_name, asm.pos());
             asm.rt_enter(is_win);
+            let too_big = asm.new_label();
             asm.add_ri32(RDI, 7);
-            asm.shr_ri(RDI, 3);
-            asm.shl_ri(RDI, 3);
+            asm.jcc_label(Cc::B, too_big); // size + 7 wrapped around
+            asm.and_ri8(RDI, -8);
             asm.cmp_ri32(RDI, 16);
             let size_ge_16 = asm.new_label();
             asm.jcc_label(Cc::Ae, size_ge_16);
@@ -1257,6 +1264,14 @@ fn emit_rt_helpers(
             asm.add_ri32(R10, 32 + 4095);
             asm.shr_ri(R10, 12);
             asm.shl_ri(R10, 12);
+            // The mapped size wraps around for a size near 2^64. Ask for a size that cannot be
+            // mapped, which fails like any other block that does not fit.
+            let fits = asm.new_label();
+            asm.cmp_rr(R10, RDI);
+            asm.jcc_label(Cc::Ae, fits);
+            asm.bind(too_big);
+            asm.mov_ri64(R10, i64::MIN);
+            asm.bind(fits);
             asm.mov_ri64(R11, 8);
             asm.bind(bin_done);
 
@@ -1458,6 +1473,14 @@ fn emit_rt_helpers(
         push_rt(symbols, "__mimoid_alloc", alloc_pos);
         push_rt(symbols, "__mimoid_alloc_uninit", alloc_pos);
         asm.rt_enter(is_win);
+        if is_library {
+            // The sums below wrap around for a size near 2^64.
+            let fits = asm.new_label();
+            asm.test_rr(RDI, RDI);
+            asm.jcc_label(Cc::Ge, fits);
+            asm.mov_ri64(RDI, i64::MIN);
+            asm.bind(fits);
+        }
         asm.add_ri32(RDI, 7);
         asm.shr_ri(RDI, 3);
         asm.shl_ri(RDI, 3);

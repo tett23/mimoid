@@ -17,6 +17,7 @@
 
 typedef int64_t i64;
 extern void *__mimoid_alloc(i64);
+extern void *__mimoid_alloc_uninit(i64);
 extern void __mimoid_drop(void *);
 extern i64 __mimoid_heap_in_use(void);
 extern void __mimoid_reset_heap(void);
@@ -348,6 +349,29 @@ static void test_limit(void) {
     CHECK(k == 3276, "%d values", k);
     CHECK(__mimoid_last_error() == 4, "error %lld", (long long)__mimoid_last_error());
     CHECK(__mimoid_heap_in_use() == 1048320, "use %lld", (long long)__mimoid_heap_in_use());
+}
+
+/* Sizes near 2^64, for which the rounding of the size wraps around. */
+static void test_huge(void) {
+    static const uint64_t below[] = {1, 2, 7, 8, 9, 16, 17, 32, 33, 4095, 4096, 4097, 4119,
+                                     4120, 4127, 4128, 8192, 65536, (uint64_t)1 << 62,
+                                     ((uint64_t)1 << 63) - 1, (uint64_t)1 << 63};
+    void *(*const allocs[])(i64) = {__mimoid_alloc, __mimoid_alloc_uninit};
+    for (int f = 0; f < 2; f++) {
+        for (size_t k = 0; k < sizeof below / sizeof *below; k++) {
+            void *kept = make(1000);
+            i64 use = __mimoid_heap_in_use();
+            void *p = allocs[f]((i64)(0 - below[k]));
+            CHECK(!p, "2^64 - %llu: %p", (unsigned long long)below[k], p);
+            CHECK(__mimoid_last_error() == 4, "error %lld", (long long)__mimoid_last_error());
+            CHECK(__mimoid_heap_in_use() == use, "use %lld", (long long)__mimoid_heap_in_use());
+            __mimoid_drop(kept);
+            __mimoid_reset_heap();
+            p = allocs[f](0);
+            CHECK(p, "no block of 0 bytes");
+            __mimoid_reset_heap();
+        }
+    }
 }
 
 static void test_continuation(void) {
