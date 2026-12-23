@@ -1,6 +1,6 @@
 # ADR 0159: ネイティブ `__mimoid_is_string` の複数アリーナ所属判定
 
-Status: superseded [{"part":"ライブラリの割り当てを使う実行形式で、アリーナだけをたどること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"}]
+Status: superseded [{"part":"ライブラリの割り当てを使う実行形式で、アリーナだけをたどること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"},{"part":"実行形式の文字列の判定で、アリーナだけをたどること","by":["docs/adr/0239-reclaim-values-in-native-executables.md"],"kind":"replace"}]
 
 ## 文脈
 

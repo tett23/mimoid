@@ -1,6 +1,6 @@
 # ADR 0216: Haskell の `forkIO` と `MVar` を一つずつ動く OS のスレッドで動かし、`System.Process` を足す
 
-Status: accepted-pending {"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md"]}
+Status: superseded-pending {"changes":[{"part":"「順番を持つスレッドだけが動く」の表に安全点を足し、「読んでから書く関数」の条件を変えること。「GHC と違う所」の、計算だけを続けるスレッドの行を消し、`callProcess` などの間の Ctrl-C の行を変えること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"},{"part":"「スレッドごとの状態」に四つの語を足し、「評価中のサンクに出会ったとき」の登録した関数が「例外が届いた」を返せるようにすること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"},{"part":"「実装しないこと」のうち、非同期の例外、`forkOS`、`forkOn`、`threadStatus`、スレッドの弱い参照を実装すること","by":["docs/adr/0250-stop-haskell-computation-at-safepoints.md"],"kind":"supplement"},{"part":"「子スレッドの入口」の表の、何も書かずに終わる例外に `BlockedIndefinitelyOnSTM` を足し、「全てのスレッドが待つとき」の判定に `retry` で待つスレッドを足すこと","by":["docs/adr/0251-add-haskell-stm.md"],"kind":"supplement"},{"part":"「実装しないこと」のうち、`STM` を実装すること","by":["docs/adr/0251-add-haskell-stm.md"],"kind":"supplement"}],"depends":["docs/adr/0190-check-the-type-of-haskell-exceptions.md","docs/adr/0196-write-haskell-handles-to-their-own-files.md"]}
 
 ## 文脈
 
