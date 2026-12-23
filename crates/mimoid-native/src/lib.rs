@@ -11,7 +11,8 @@ pub use mimoid_ir::cycle_rt::{CYCLE_STATE_BYTES, CycleWord};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SsaFunc, SsaInst, SsaProgram,
-    SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_exceptions, program_has_mut_ops,
+    SsaTerm, TAG_BIGINT, VReg, caf_entry_name, program_has_candidates, program_has_exceptions,
+    program_has_mut_ops,
 };
 use mimoid_ir::profiler::{NativeArtifactProfile, NativeSymbolCategories};
 use mimoid_ir::sym::{BitSet, RefSymTable, SymMap};
@@ -1300,16 +1301,6 @@ pub(crate) fn collect_host_indices(
         }
     }
     map
-}
-
-/// Whether some cell takes part in the cycle collection (ADR 0209).
-pub(crate) fn program_has_candidates(program: &SsaProgram) -> bool {
-    program
-        .funcs
-        .iter()
-        .flat_map(|f| &f.blocks)
-        .flat_map(|b| &b.insts)
-        .any(|i| matches!(i, SsaInst::MakeCyclic { .. }))
 }
 
 /// Whether `func` looks at the error value itself, so that it can free its scratch boxes before

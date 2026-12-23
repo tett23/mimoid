@@ -26,70 +26,70 @@ const DROP_I32_LOCALS: u32 = 14;
 
 const SCAN_MARK: i32 = 0x8000_0000_u32 as i32;
 
-fn get(b: &mut Vec<u8>, l: u32) {
+pub(super) fn get(b: &mut Vec<u8>, l: u32) {
     b.push(0x20);
     write_u32_leb(b, l);
 }
 
-fn set(b: &mut Vec<u8>, l: u32) {
+pub(super) fn set(b: &mut Vec<u8>, l: u32) {
     b.push(0x21);
     write_u32_leb(b, l);
 }
 
-fn tee(b: &mut Vec<u8>, l: u32) {
+pub(super) fn tee(b: &mut Vec<u8>, l: u32) {
     b.push(0x22);
     write_u32_leb(b, l);
 }
 
-fn i32c(b: &mut Vec<u8>, v: i32) {
+pub(super) fn i32c(b: &mut Vec<u8>, v: i32) {
     b.push(0x41);
     write_i32_leb(b, v);
 }
 
-fn load32(b: &mut Vec<u8>, off: u32) {
+pub(super) fn load32(b: &mut Vec<u8>, off: u32) {
     b.push(0x28);
     write_u32_leb(b, 2);
     write_u32_leb(b, off);
 }
 
-fn store32(b: &mut Vec<u8>, off: u32) {
+pub(super) fn store32(b: &mut Vec<u8>, off: u32) {
     b.push(0x36);
     write_u32_leb(b, 2);
     write_u32_leb(b, off);
 }
 
-fn load64(b: &mut Vec<u8>, off: u32) {
+pub(super) fn load64(b: &mut Vec<u8>, off: u32) {
     b.push(0x29);
     write_u32_leb(b, 3);
     write_u32_leb(b, off);
 }
 
-fn store64(b: &mut Vec<u8>, off: u32) {
+pub(super) fn store64(b: &mut Vec<u8>, off: u32) {
     b.push(0x37);
     write_u32_leb(b, 3);
     write_u32_leb(b, off);
 }
 
-fn br(b: &mut Vec<u8>, depth: u32) {
+pub(super) fn br(b: &mut Vec<u8>, depth: u32) {
     b.push(0x0C);
     write_u32_leb(b, depth);
 }
 
-fn br_if(b: &mut Vec<u8>, depth: u32) {
+pub(super) fn br_if(b: &mut Vec<u8>, depth: u32) {
     b.push(0x0D);
     write_u32_leb(b, depth);
 }
 
-fn open(b: &mut Vec<u8>, op: u8) {
+pub(super) fn open(b: &mut Vec<u8>, op: u8) {
     b.push(op);
     b.push(BLOCKTYPE_EMPTY);
 }
 
-const BLOCK: u8 = 0x02;
-const LOOP: u8 = 0x03;
-const IF: u8 = 0x04;
-const ELSE: u8 = 0x05;
-const END: u8 = 0x0B;
+pub(super) const BLOCK: u8 = 0x02;
+pub(super) const LOOP: u8 = 0x03;
+pub(super) const IF: u8 = 0x04;
+pub(super) const ELSE: u8 = 0x05;
+pub(super) const END: u8 = 0x0B;
 
 /// `local.set dst (local.get src)`.
 fn mov(b: &mut Vec<u8>, dst: u32, src: u32) {
@@ -97,7 +97,12 @@ fn mov(b: &mut Vec<u8>, dst: u32, src: u32) {
     set(b, dst);
 }
 
-pub(super) fn build_rt_dup(heap_init: i32, mt_meta_base: Option<i32>) -> Vec<u8> {
+/// With `counts_cycles`, a negative `rc` is the count of a candidate (ADR 0209).
+pub(super) fn build_rt_dup(
+    heap_init: i32,
+    mt_meta_base: Option<i32>,
+    counts_cycles: bool,
+) -> Vec<u8> {
     // param 0: src (i64) -> (); local 1: ptr (i32), local 2: rc (i32), local 3: unused (i32)
     let mut b = Vec::new();
     write_u32_leb(&mut b, 1);
@@ -160,8 +165,12 @@ pub(super) fn build_rt_dup(heap_init: i32, mt_meta_base: Option<i32>) -> Vec<u8>
     get(&mut b, 1);
     load32(&mut b, 0);
     tee(&mut b, 2);
-    i32c(&mut b, 0);
-    b.push(0x4C); // i32.le_s
+    if counts_cycles {
+        b.push(0x45); // i32.eqz
+    } else {
+        i32c(&mut b, 0);
+        b.push(0x4C); // i32.le_s
+    }
     open(&mut b, IF);
     b.push(0x0F);
     b.push(END);
@@ -182,8 +191,15 @@ pub(super) fn build_rt_dup(heap_init: i32, mt_meta_base: Option<i32>) -> Vec<u8>
 
 /// `dec_to_zero(local 0)`: decrements the reference count of the heap cell named by the
 /// `i64` in local 0 and sets `out` to the cell address when the count reached zero, and to
-/// `0` otherwise (not a heap pointer, `rc <= 0`, or immortal). Calls no function.
-fn emit_dec_to_zero(b: &mut Vec<u8>, heap_init: i32, is_mt: bool, out: u32) {
+/// `0` otherwise (not a heap pointer, `rc <= 0`, or immortal). Calls no function. With `cycle`,
+/// it decrements a candidate too, which only a collection reclaims (ADR 0209).
+fn emit_dec_to_zero(
+    b: &mut Vec<u8>,
+    heap_init: i32,
+    is_mt: bool,
+    cycle: Option<CycleSettings>,
+    out: u32,
+) {
     i32c(b, 0);
     set(b, out);
     open(b, BLOCK);
@@ -235,7 +251,29 @@ fn emit_dec_to_zero(b: &mut Vec<u8>, heap_init: i32, is_mt: bool, out: u32) {
         tee(b, L_RC);
         i32c(b, 0);
         b.push(0x4C); // i32.le_s
-        br_if(b, 0);
+        if let Some(settings) = cycle {
+            open(b, IF);
+            get(b, L_RC);
+            b.push(0x45); // i32.eqz
+            br_if(b, 1);
+            if settings.check {
+                get(b, L_RC);
+                i32c(b, i32::MIN);
+                b.push(0x46); // i32.eq
+                open(b, IF);
+                b.push(0x00); // unreachable
+                b.push(END);
+            }
+            get(b, L_T);
+            get(b, L_RC);
+            i32c(b, 1);
+            b.push(0x6B); // i32.sub
+            store32(b, 0);
+            br(b, 1);
+            b.push(END);
+        } else {
+            br_if(b, 0);
+        }
         get(b, L_RC);
         i32c(b, i32::MAX);
         b.push(0x46); // i32.eq
@@ -575,11 +613,26 @@ fn emit_slot_addr(b: &mut Vec<u8>, cell: u32, base: u32, idx: u32) {
     b.push(0x6A);
 }
 
+/// `free_cell(cell)`: returns one cell to the allocator without looking at its fields.
+pub(super) fn build_rt_free_cell(freelist_base: i32, gl_heap_in_use: Option<u32>) -> Vec<u8> {
+    let mut b = Vec::new();
+    write_u32_leb(&mut b, 1);
+    write_u32_leb(&mut b, DROP_I32_LOCALS);
+    b.push(VALTYPE_I32);
+    get(&mut b, 0);
+    b.push(0xA7); // i32.wrap_i64
+    set(&mut b, L_B);
+    emit_free(&mut b, L_B, freelist_base, gl_heap_in_use, None);
+    b.push(END);
+    b
+}
+
 pub(super) fn build_rt_drop(
     heap_init: i32,
     freelist_base: i32,
     gl_heap_in_use: Option<u32>,
     mt_meta_base: Option<i32>,
+    cycle: Option<CycleSettings>,
 ) -> Vec<u8> {
     let is_mt = mt_meta_base.is_some();
     let free = |b: &mut Vec<u8>, cell: u32| {
@@ -590,7 +643,7 @@ pub(super) fn build_rt_drop(
     write_u32_leb(&mut b, DROP_I32_LOCALS);
     b.push(VALTYPE_I32);
 
-    emit_dec_to_zero(&mut b, heap_init, is_mt, L_B);
+    emit_dec_to_zero(&mut b, heap_init, is_mt, cycle, L_B);
     get(&mut b, L_B);
     b.push(0x45); // i32.eqz
     open(&mut b, IF);
@@ -642,7 +695,7 @@ pub(super) fn build_rt_drop(
     emit_slot_addr(&mut b, L_B, L_BASE, L_I);
     load64(&mut b, 0);
     set(&mut b, 0);
-    emit_dec_to_zero(&mut b, heap_init, is_mt, L_C);
+    emit_dec_to_zero(&mut b, heap_init, is_mt, cycle, L_C);
     get(&mut b, L_C);
     open(&mut b, IF);
     emit_shape(&mut b, L_C, L_CBASE, L_CN, L_CMASK, gl_heap_in_use);

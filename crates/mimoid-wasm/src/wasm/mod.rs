@@ -1,4 +1,5 @@
 mod codegen;
+mod cycles;
 mod entry;
 mod inspect;
 mod runtime_drop;
@@ -6,9 +7,10 @@ mod runtime_emit;
 mod wasi_host;
 
 use codegen::{WasmEmitEnv, WasmFuncLookup, WasmFuncMeta, build_ssa_func_body};
+use cycles::{CYCLE_DATA_BYTES, CycleFns};
 use entry::{EntryTarget, UncaughtReport, build_wasip1_start, build_wasip2_run};
 pub use inspect::inspect_wasm_sizes;
-use runtime_drop::{build_rt_drop, build_rt_dup};
+use runtime_drop::{build_rt_drop, build_rt_dup, build_rt_free_cell};
 use runtime_emit::{
     build_bounce_adapter, build_closure_adapter, build_rt_append, build_rt_apply1,
     build_rt_apply1_step, build_rt_array_get, build_rt_array_new, build_rt_array_set,
@@ -38,13 +40,15 @@ use crate::wasm_embed::{
 };
 pub use mimoid_ir::TailCallMode;
 use mimoid_ir::builtins::ValType;
+use mimoid_ir::cycle_rt::{CellRange, CycleSettings, collect_routine, new_candidate_routine};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
     SimdReduceKind, SsaFunc, SsaInst, SsaProgram, SsaTerm, TAG_BIGINT, TAG_BOXED_F64,
     TAG_BOXED_I64, TAG_HOST_OPAQUE, TAG_THUNK, TAG_TRAMP_DONE, TAG_TRAMP_MORE,
     THUNK_STATE_BLACKHOLE, THUNK_STATE_EVALUATED, THUNK_STATE_EVALUATING, THUNK_STATE_UNFORCED,
-    VReg, caf_entry_name, const_int_regs, program_has_exceptions, program_has_mut_ops,
+    VReg, caf_entry_name, const_int_regs, program_has_candidates, program_has_exceptions,
+    program_has_mut_ops,
 };
 use mimoid_ir::profiler::{WasmFuncSize, WasmSectionSize, WasmSizeSummary};
 use mimoid_ir::sym::{RefSymTable, SymMap};
@@ -163,6 +167,11 @@ pub(super) struct ExtraRtFns {
     last_error_lib: Option<u32>,
     /// `__mimoid_last_error_origin` (ADR 0161).
     last_error_origin: Option<u32>,
+    /// `__mimoid_collect_cycles` of a library, and what the collection needs when the program
+    /// makes candidates (ADR 0209).
+    collect_cycles: Option<u32>,
+    pub(super) cycle: Option<CycleFns>,
+    cycle_state: Option<u32>,
 }
 
 pub(super) const RT_HELPER_COUNT: u32 = 11;
@@ -421,13 +430,19 @@ fn emit_wasm_with_flavor(
     });
     let has_mut_ops = program_has_mut_ops(program);
     let has_exceptions = program_has_exceptions(program);
+    let has_candidates = program_has_candidates(program);
+    if has_candidates && is_mt {
+        return Err(LowerError::new("this output has no cycle collection"));
+    }
+    let cycle_settings = has_candidates.then_some(opts.cycle_settings);
     let base_after_heap = if needs_heap_check { 7 } else { 1 };
     let (exc_active_gl, exc_val_gl) = if has_exceptions {
         (Some(base_after_heap), Some(base_after_heap + 1))
     } else {
         (None, None)
     };
-    let gl_heap_in_use = if lib_mode {
+    // The collection of an executable starts by the bytes in use, too.
+    let gl_heap_in_use = if lib_mode || has_candidates {
         Some(base_after_heap + if has_exceptions { 2 } else { 0 })
     } else {
         None
@@ -581,6 +596,21 @@ fn emit_wasm_with_flavor(
             extra_rt.last_error_lib = Some(alloc_extra());
         }
         extra_rt.last_error_origin = Some(alloc_extra());
+    }
+    if has_candidates || (lib_mode && !is_mt && !opts.cycle_settings.off) {
+        extra_rt.collect_cycles = Some(alloc_extra());
+    }
+    if has_candidates {
+        extra_rt.cycle = Some(CycleFns {
+            collect: extra_rt.collect_cycles.expect("allocated with candidates"),
+            new: alloc_extra(),
+            blocks_new: alloc_extra(),
+            blocks_free: alloc_extra(),
+            free_cell: alloc_extra(),
+        });
+        if opts.cycle_settings.check {
+            extra_rt.cycle_state = Some(alloc_extra());
+        }
     }
     let user_fn_base = next_rt;
 
@@ -931,6 +961,10 @@ fn emit_wasm_with_flavor(
         static_data.extend(std::iter::repeat_n(0u8, size));
         mt_meta_base += size as i32;
     }
+    let cycle_base = DATA_BASE + static_data.len() as i32;
+    if has_candidates {
+        static_data.extend_from_slice(&[0u8; CYCLE_DATA_BYTES]);
+    }
     let mt_caf_base = mt_meta_base + 16;
     if is_mt {
         for (i, (_, cell)) in caf_cells.iter_mut().enumerate() {
@@ -940,7 +974,7 @@ fn emit_wasm_with_flavor(
     let heap_init = if is_mt {
         mt_caf_base + (caf_cells.len() * CAF_CELL_BYTES) as i32
     } else {
-        mt_meta_base
+        DATA_BASE + static_data.len() as i32
     };
     let caf_addrs: SymMap<WasmCafCell> =
         caf_cells
@@ -1091,6 +1125,20 @@ fn emit_wasm_with_flavor(
     }
     if extra_rt.last_error_origin.is_some() {
         func_type_indices.push(ty_empty_to_i32); // last_error_origin (ADR 0161)
+    }
+    // The functions of ADR 0209.
+    if extra_rt.collect_cycles.is_some() {
+        func_type_indices.push(ty_void);
+    }
+    if extra_rt.cycle.is_some() {
+        func_type_indices.push(ty_i64_to_void); // new
+        func_type_indices.push(ty_i64_to_i64); // blocks_new
+        let ty_i64_i64_to_void = intern_type(&mut types, vec![VALTYPE_I64, VALTYPE_I64], vec![]);
+        func_type_indices.push(ty_i64_i64_to_void); // blocks_free
+        func_type_indices.push(ty_i64_to_void); // free_cell
+    }
+    if extra_rt.cycle_state.is_some() {
+        func_type_indices.push(ty_empty_to_i32);
     }
     for func in &program.funcs {
         let params = vec![VALTYPE_I64; func.params.len()];
@@ -1435,6 +1483,12 @@ fn emit_wasm_with_flavor(
         if let Some(hu) = extra_rt.heap_in_use {
             exports.push(("__mimoid_heap_in_use".to_owned(), 0x00, hu));
         }
+        if let Some(cc) = extra_rt.collect_cycles {
+            exports.push(("__mimoid_collect_cycles".to_owned(), 0x00, cc));
+        }
+    }
+    if let Some(cs) = extra_rt.cycle_state {
+        exports.push(("__mimoid_test_cycle_state".to_owned(), 0x00, cs));
     }
     if metering_active {
         if let Some(sl) = extra_rt.set_limits {
@@ -1520,7 +1574,7 @@ fn emit_wasm_with_flavor(
     };
     let mut helpers: Vec<Vec<u8>> = vec![
         alloc_body(OnAllocFailure::Trap),
-        build_rt_drop_reuse(mt_meta_opt),
+        build_rt_drop_reuse(mt_meta_opt, has_candidates),
         build_rt_append(rt),
         build_rt_str_eq(),
         build_rt_apply1(!adapter_funcs.is_empty(), ty_adapter, rt, extra_rt.force),
@@ -1538,8 +1592,14 @@ fn emit_wasm_with_flavor(
             rt,
             extra_rt.force,
         ),
-        build_rt_dup(heap_init, mt_meta_opt),
-        build_rt_drop(heap_init, freelist_base, gl_heap_in_use, mt_meta_opt),
+        build_rt_dup(heap_init, mt_meta_opt, has_candidates),
+        build_rt_drop(
+            heap_init,
+            freelist_base,
+            gl_heap_in_use,
+            mt_meta_opt,
+            cycle_settings,
+        ),
     ];
     if extra_rt.reset_heap.is_some() {
         let reset = build_rt_reset_heap(
@@ -1561,6 +1621,11 @@ fn emit_wasm_with_flavor(
         let reset = match (exc_active_gl, exc_val_gl) {
             (Some(ea), Some(ev)) => append_before_end(reset, &exc_reset_instrs(ea, ev)),
             _ => reset,
+        };
+        let reset = if has_candidates {
+            append_before_end(reset, &cycles::reset_instrs(cycle_base))
+        } else {
+            reset
         };
         helpers.push(match gl_error_origin {
             Some(g) => {
@@ -1666,6 +1731,32 @@ fn emit_wasm_with_flavor(
         helpers.push(build_rt_global_get_i32(
             gl_error_origin.expect("error origin global allocated in library mode"),
         ));
+    }
+    if let (Some(fns), Some(settings), Some(in_use)) =
+        (extra_rt.cycle, cycle_settings, gl_heap_in_use)
+    {
+        // Static cells lie below the heap, and other words can lie above 4 GiB.
+        let cells = CellRange {
+            first: i64::from(heap_init) + 8,
+            end: Some(1 << 32),
+        };
+        let collect = collect_routine(&settings, cells);
+        let new = new_candidate_routine(&settings);
+        helpers.push(cycles::build_routine(
+            &collect, 0, fns, rt.drop, in_use, cycle_base,
+        ));
+        helpers.push(cycles::build_routine(
+            &new, 1, fns, rt.drop, in_use, cycle_base,
+        ));
+        helpers.push(cycles::build_blocks_new(cycle_base, metering_active));
+        helpers.push(cycles::build_blocks_free(cycle_base));
+        helpers.push(build_rt_free_cell(freelist_base, gl_heap_in_use));
+        if extra_rt.cycle_state.is_some() {
+            helpers.push(cycles::build_state_address(cycle_base));
+        }
+    } else if extra_rt.collect_cycles.is_some() {
+        // No candidate, no cycle: the public function has nothing to do.
+        helpers.push(vec![0x00, 0x0B]);
     }
 
     let total_funcs = helpers.len()

@@ -166,7 +166,7 @@ impl Machine {
                 RtOp::FreeCell(c) => self.free(vars[*c]),
                 RtOp::Drop(v) => self.drop_ref(vars[*v]),
                 RtOp::Collect => {
-                    let f = collect_routine(&self.settings);
+                    let f = collect_routine(&self.settings, CellRange::NATIVE);
                     self.call(&f, 0);
                 }
                 RtOp::Trap => panic!("a count is smaller than its edges"),
@@ -385,7 +385,7 @@ fn adr0209_i2_random_heaps_keep_what_is_held_and_free_the_rest() {
         check: true,
         ..CycleSettings::DEFAULT
     };
-    let collect = collect_routine(&settings);
+    let collect = collect_routine(&settings, CellRange::NATIVE);
     let (mut runs, mut freed, mut promoted) = (0, 0, 0);
     while runs < 20_000 {
         let mut m = Machine::new(settings);
@@ -439,7 +439,7 @@ fn adr0209_i2_random_heaps_keep_what_is_held_and_free_the_rest() {
 #[test]
 fn adr0209_i2_running_out_of_memory_frees_nothing() {
     let mut rng = Rng(77);
-    let collect = collect_routine(&CycleSettings::DEFAULT);
+    let collect = collect_routine(&CycleSettings::DEFAULT, CellRange::NATIVE);
     let mut m = Machine::new(CycleSettings::DEFAULT);
     let push = new_candidate_routine(&CycleSettings {
         min_made: 1_000_000,

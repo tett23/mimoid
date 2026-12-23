@@ -31,7 +31,7 @@ use super::{
 };
 use mimoid_ir::RUN_STACK_GUARD_BYTES;
 use mimoid_ir::builtins::ValType;
-use mimoid_ir::cycle_rt::{CycleSettings, collect_routine, new_candidate_routine};
+use mimoid_ir::cycle_rt::{CellRange, CycleSettings, collect_routine, new_candidate_routine};
 use mimoid_ir::mcore::{LowerError, PrimOp};
 use mimoid_ir::mssa::{
     BlockId, CAF_CELL_BYTES, ConcurrencyMode, RuntimeFailure, SimdBinOpKind, SimdElem,
@@ -1591,7 +1591,12 @@ where
         });
         cycles::emit_routine(asm, &new_candidate_routine(&settings), state, os);
         push_rt(symbols, CYCLE_COLLECT_SYM, asm.pos());
-        cycles::emit_routine(asm, &collect_routine(&settings), state, os);
+        cycles::emit_routine(
+            asm,
+            &collect_routine(&settings, CellRange::NATIVE),
+            state,
+            os,
+        );
         if settings.check {
             push_rt(symbols, CYCLE_STATE_SYM, asm.pos());
             asm.adrp_add(0, RelocTarget::Data(state));
