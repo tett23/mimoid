@@ -68,6 +68,8 @@ Wasm の通常最適化では、燃料計量を無効にしている場合に、
 
 Haskell のフロントエンドでは、`Float` は `Double` の別名でなく、結果を binary32 に丸める独立した型である。`Rational` は `Double` の別名のままである（[ADR 0169](docs/adr/0169-make-haskell-float-binary32.md)）。
 
+Haskell の文字と文字列のリテラルは、GHC と同じく、サロゲートを含む `0` から `0x10FFFF` までの番号を受け付ける。`Text` のリテラルはサロゲートを `U+FFFD` に変え、`0xFF` を超える文字を書いた `"…"#` はビルドの誤りになる（[ADR 0213](docs/adr/0213-keep-surrogates-in-haskell-literals.md)）。
+
 ## 開発
 
 クローン後、Git のフックを有効化する。

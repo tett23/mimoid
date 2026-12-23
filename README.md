@@ -70,6 +70,8 @@ The fixed-width integers (`Word8` to `Word64`, `Word`, and `Int8` to `Int64`) ar
 
 Haskell type classes are told apart by the module that declares them, so two modules can declare classes of the same name. Class names in the source must be in scope and unambiguous. Callers of `HaskellInterface::resolve_instance` pass qualified class names, such as `Prelude.Eq`. See [ADR 0180](docs/adr/0180-identify-haskell-classes-by-qualified-name.md).
 
+Haskell character and string literals accept every number from `0` to `0x10FFFF`, including surrogates, as GHC does. A `Text` literal replaces a surrogate with `U+FFFD`, and a primitive string literal (`"…"#`) with a character above `0xFF` fails the build. See [ADR 0213](docs/adr/0213-keep-surrogates-in-haskell-literals.md).
+
 ## Development
 
 After cloning the repository, enable the Git hooks.

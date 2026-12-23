@@ -621,7 +621,7 @@ fn decode_haskell_radix(
     radix: u32,
     first: Option<char>,
     label: &str,
-) -> Result<char, String> {
+) -> Result<u32, String> {
     let mut acc = match first {
         Some(c) => c.to_digit(radix),
         None => Some(0),
@@ -642,7 +642,7 @@ fn decode_haskell_radix(
             "invalid Haskell escape sequence: missing {label} digits"
         ));
     }
-    acc.and_then(char::from_u32)
+    acc.filter(|&n| n <= u32::from(char::MAX))
         .ok_or_else(|| format!("invalid Unicode code point in Haskell escape ({label})"))
 }
 
@@ -716,29 +716,31 @@ fn match_haskell_ascii_escape(
 
 /// Unescape Haskell 98/2010 string/character escape sequences inside quotes.
 ///
+/// The result is the code points of the text. A surrogate is kept as it is (ADR 0213).
+///
 /// # Errors
 ///
 /// Returns an `Err` when an unknown escape sequence, unclosed string gap, or
-/// invalid Unicode scalar value is encountered.
-pub fn unescape_haskell_string(inner: &str) -> Result<String, String> {
-    let mut out = String::with_capacity(inner.len());
+/// a number above `0x10FFFF` is encountered.
+pub fn unescape_haskell_string(inner: &str) -> Result<Vec<u32>, String> {
+    let mut out = Vec::with_capacity(inner.len());
     let mut chars = inner.chars().peekable();
     while let Some(c) = chars.next() {
         if c != '\\' {
-            out.push(c);
+            out.push(u32::from(c));
             continue;
         }
         match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('r') => out.push('\r'),
-            Some('t') => out.push('\t'),
-            Some('a') => out.push('\x07'),
-            Some('b') => out.push('\x08'),
-            Some('f') => out.push('\x0C'),
-            Some('v') => out.push('\x0B'),
-            Some('\\') => out.push('\\'),
-            Some('"') => out.push('"'),
-            Some('\'') => out.push('\''),
+            Some('n') => out.push(u32::from('\n')),
+            Some('r') => out.push(u32::from('\r')),
+            Some('t') => out.push(u32::from('\t')),
+            Some('a') => out.push(u32::from('\x07')),
+            Some('b') => out.push(u32::from('\x08')),
+            Some('f') => out.push(u32::from('\x0C')),
+            Some('v') => out.push(u32::from('\x0B')),
+            Some('\\') => out.push(u32::from('\\')),
+            Some('"') => out.push(u32::from('"')),
+            Some('\'') => out.push(u32::from('\'')),
             Some('&') => {}
             Some(' ' | '\t' | '\r' | '\n') => {
                 while matches!(chars.peek(), Some(' ' | '\t' | '\r' | '\n')) {
@@ -759,7 +761,7 @@ pub fn unescape_haskell_string(inner: &str) -> Result<String, String> {
             }
             Some(other) => {
                 if let Some(ch) = match_haskell_ascii_escape(other, &mut chars) {
-                    out.push(ch);
+                    out.push(u32::from(ch));
                 } else {
                     return Err(format!("invalid Haskell escape sequence '\\{other}'"));
                 }
@@ -893,28 +895,32 @@ pub fn make_list_len_fn(
 mod tests {
     use super::*;
 
+    fn code_points(s: &str) -> Vec<u32> {
+        s.chars().map(u32::from).collect()
+    }
+
     #[test]
     fn adr0100_i1_decode_haskell_variable_decimal_escapes() {
-        assert_eq!(unescape_haskell_string(""), Ok(String::new()));
-        assert_eq!(unescape_haskell_string(r"\0"), Ok("\u{0}".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\255"), Ok("\u{ff}".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\256"), Ok("\u{100}".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\969"), Ok("\u{3c9}".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\969\&1"), Ok("ω1".to_owned()));
+        assert_eq!(unescape_haskell_string(""), Ok(Vec::new()));
+        assert_eq!(unescape_haskell_string(r"\0"), Ok(code_points("\u{0}")));
+        assert_eq!(unescape_haskell_string(r"\255"), Ok(code_points("\u{ff}")));
+        assert_eq!(unescape_haskell_string(r"\256"), Ok(code_points("\u{100}")));
+        assert_eq!(unescape_haskell_string(r"\969"), Ok(code_points("\u{3c9}")));
+        assert_eq!(unescape_haskell_string(r"\969\&1"), Ok(code_points("ω1")));
         assert_eq!(
             unescape_haskell_string(r"\1114111"),
-            Ok("\u{10ffff}".to_owned())
+            Ok(code_points("\u{10ffff}"))
         );
         assert_eq!(
             unescape_haskell_string(r#"\a\b\f\n\r\t\v\\\""#),
-            Ok("\x07\x08\x0c\n\r\t\x0b\\\"".to_owned())
+            Ok(code_points("\x07\x08\x0c\n\r\t\x0b\\\""))
         );
-        assert_eq!(unescape_haskell_string(r"\'"), Ok("'".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\x03c9"), Ok("ω".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\o1711"), Ok("ω".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\'"), Ok(code_points("'")));
+        assert_eq!(unescape_haskell_string(r"\x03c9"), Ok(code_points("ω")));
+        assert_eq!(unescape_haskell_string(r"\o1711"), Ok(code_points("ω")));
         assert_eq!(
             unescape_haskell_string("a\\ \t\n\r \\b"),
-            Ok("ab".to_owned())
+            Ok(code_points("ab"))
         );
     }
 
@@ -924,11 +930,6 @@ mod tests {
         assert!(
             over_max.starts_with("invalid Unicode code point in Haskell escape"),
             "unexpected error: {over_max}"
-        );
-        let surrogate = unescape_haskell_string(r"\55296").unwrap_err();
-        assert!(
-            surrogate.starts_with("invalid Unicode code point in Haskell escape"),
-            "unexpected error: {surrogate}"
         );
         let overflow = unescape_haskell_string(r"\9999999999999").unwrap_err();
         assert!(
@@ -1016,20 +1017,26 @@ mod tests {
         for &(input, expected) in cases {
             assert_eq!(
                 unescape_haskell_string(input),
-                Ok(expected.to_string()),
+                Ok(vec![u32::from(expected)]),
                 "failed to decode {input}"
             );
         }
 
         // Longest match and trailing-character preservation.
-        assert_eq!(unescape_haskell_string(r"\SOH"), Ok("\u{01}".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\SOX"), Ok("\u{0E}X".to_owned()));
-        assert_eq!(unescape_haskell_string(r"\SO\&H"), Ok("\u{0E}H".to_owned()));
+        assert_eq!(unescape_haskell_string(r"\SOH"), Ok(code_points("\u{01}")));
+        assert_eq!(unescape_haskell_string(r"\SOX"), Ok(code_points("\u{0E}X")));
+        assert_eq!(
+            unescape_haskell_string(r"\SO\&H"),
+            Ok(code_points("\u{0E}H"))
+        );
         assert_eq!(
             unescape_haskell_string(r"\SOHあ"),
-            Ok("\u{01}あ".to_owned())
+            Ok(code_points("\u{01}あ"))
         );
-        assert_eq!(unescape_haskell_string(r"\DC12"), Ok("\u{11}2".to_owned()));
+        assert_eq!(
+            unescape_haskell_string(r"\DC12"),
+            Ok(code_points("\u{11}2"))
+        );
     }
 
     #[test]

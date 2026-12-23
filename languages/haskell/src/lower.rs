@@ -1258,19 +1258,22 @@ fn cons(h: E, t: E) -> E {
     con(TAG_CONS, CONS, vec![h, t])
 }
 
-/// A string as a list of characters, built at compile time. Only the outer cell needs
+/// The code points of a compiler-made message.
+fn code_points(s: &str) -> Vec<u32> {
+    s.chars().map(u32::from).collect()
+}
+
+/// Code points as a list of characters, built at compile time. Only the outer cell needs
 /// the `con` wrapper: the inner cells are fields, never the result of an alternative.
-fn str_list(s: &str) -> E {
-    let ch = |c: char| int(i64::from(u32::from(c)));
-    let mut cs = s.chars();
-    match cs.next() {
+fn str_list(s: &[u32]) -> E {
+    let ch = |c: u32| int(i64::from(c));
+    match s.split_first() {
         None => nil(),
-        Some(first) => {
-            let rest: Vec<char> = cs.collect();
+        Some((&first, rest)) => {
             let tail = rest
-                .into_iter()
+                .iter()
                 .rev()
-                .fold(nil(), |acc, c| make_con(TAG_CONS, CONS, vec![ch(c), acc]));
+                .fold(nil(), |acc, &c| make_con(TAG_CONS, CONS, vec![ch(c), acc]));
             cons(ch(first), tail)
         }
     }
@@ -1291,7 +1294,11 @@ fn abort_program() -> E {
 
 /// A runtime error, raised as an `ErrorCall` exception.
 fn hs_error(msg: &str) -> E {
-    throw_expr(con(ctor_hash(ERROR_CALL), ERROR_CALL, vec![str_list(msg)]))
+    throw_expr(con(
+        ctor_hash(ERROR_CALL),
+        ERROR_CALL,
+        vec![str_list(&code_points(msg))],
+    ))
 }
 
 /// The value of an unboxed integer literal, which has the suffix `#` or `##`.
@@ -1333,17 +1340,32 @@ fn parse_float_lit(s: &str) -> R<NumLit> {
     })
 }
 
-fn str_lit_text(lit: &CstNode) -> R<String> {
+/// The code points of a string literal. A primitive literal (`"…"#`) holds bytes, so its
+/// characters stop at `'\xFF'` (ADR 0213).
+fn str_lit_text(lit: &CstNode) -> R<Vec<u32>> {
     let raw = text(lit);
-    let raw = raw.trim_end().strip_suffix('#').unwrap_or(&raw);
+    let primitive = raw.trim_end().strip_suffix('#');
+    let raw = primitive.unwrap_or(&raw);
     let inner = raw
         .strip_prefix('"')
         .and_then(|x| x.strip_suffix('"'))
         .unwrap_or("");
-    unescape_haskell_string(inner)
+    let decoded = unescape_haskell_string(inner)?;
+    if primitive.is_some() && decoded.iter().any(|&c| c > 0xFF) {
+        return Err("primitive string literal must contain only characters <= '\\xFF'".to_owned());
+    }
+    Ok(decoded)
 }
 
-fn extract_str_lit_from_simple_expr(se: &CstNode) -> R<Option<String>> {
+/// The code points as Rust text, with each surrogate replaced by `U+FFFD`, as
+/// `Data.Text.pack` does.
+fn scalar_text(s: &[u32]) -> String {
+    s.iter()
+        .map(|&c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
+fn extract_str_lit_from_simple_expr(se: &CstNode) -> R<Option<Vec<u32>>> {
     if !se.child_rules("RecordBraces").is_empty() {
         return Ok(None);
     }
@@ -1462,8 +1484,8 @@ enum Pat {
     UnboxedInt(i64),
     /// A numeric literal: its value and the key of its `Literal` node.
     Num(NumLit, crate::infer::Key),
-    /// An overloaded string literal pattern: its decoded text and the key of its `Literal` node.
-    Str(String, crate::infer::Key),
+    /// An overloaded string literal pattern: its code points and the key of its `Literal` node.
+    Str(Vec<u32>, crate::infer::Key),
     /// Erased `State#` pattern variables alongside the remaining inner pattern.
     ErasedStateVars(Vec<String>, Box<Pat>),
     /// View pattern `(expr -> pat)` (ADR 0136).
@@ -1531,11 +1553,11 @@ impl NumLit {
     }
 }
 
-fn str_pat(s: &str) -> Pat {
-    s.chars()
+fn str_pat(s: &[u32]) -> Pat {
+    s.iter()
         .rev()
-        .fold(Pat::Con(Ctor::Nil, Vec::new()), |acc, c| {
-            Pat::Con(Ctor::Cons, vec![Pat::Char(i64::from(u32::from(c))), acc])
+        .fold(Pat::Con(Ctor::Nil, Vec::new()), |acc, &c| {
+            Pat::Con(Ctor::Cons, vec![Pat::Char(i64::from(c)), acc])
         })
 }
 
@@ -3191,8 +3213,9 @@ impl Lw<'_> {
         false
     }
 
-    fn static_text_lit(&mut self, s: &str) -> R<E> {
-        let key = (self.msym.to_owned(), s.to_owned());
+    fn static_text_lit(&mut self, s: &[u32]) -> R<E> {
+        let s = scalar_text(s);
+        let key = (self.msym.to_owned(), s.clone());
         if let Some(fn_name) = self.out.text_lits.get(&key) {
             return Ok(app(fn_name.clone(), Vec::new()));
         }
@@ -3201,14 +3224,14 @@ impl Lw<'_> {
         self.out.text_lits.insert(key, fn_name.clone());
         let text_ctor = self.ctor("Data.Text.Internal", "Text")?;
         let byte_len = s.len() as i64;
-        let body = self.build_con(&text_ctor, vec![str_lit(s), int(0), int(byte_len)]);
+        let body = self.build_con(&text_ctor, vec![str_lit(&s), int(0), int(byte_len)]);
         self.out
             .funcs
             .push(simple_fn(fn_name.clone(), false, Vec::new(), body));
         Ok(app(fn_name, Vec::new()))
     }
 
-    fn str_lit_expr(&mut self, s: &str, is_string: &Dict) -> R<E> {
+    fn str_lit_expr(&mut self, s: &[u32], is_string: &Dict) -> R<E> {
         if self.is_text_isstring_dict(is_string) {
             self.static_text_lit(s)
         } else {
@@ -3264,7 +3287,10 @@ impl Lw<'_> {
             let text_val = str_lit_text(s)?;
             if is_addr {
                 let addr_ctor = self.ctor("GHC.Exts", "Addr#")?;
-                return Ok(self.build_con(&addr_ctor, vec![str_lit(&text_val), unit(), int(0)]));
+                return Ok(self.build_con(
+                    &addr_ctor,
+                    vec![str_lit(scalar_text(&text_val)), unit(), int(0)],
+                ));
             }
             if let Some(LitTy::Dict(d)) = self.info.lits.get(&key(lit)).cloned()
                 && self.is_text_isstring_dict(&d)
@@ -3805,7 +3831,7 @@ impl Lw<'_> {
                     inst: j,
                     args: Vec::new(),
                 },
-                vec![str_list(msg)],
+                vec![str_list(&code_points(msg))],
             ),
             None => Ok(hs_error(msg)),
         }
@@ -5037,9 +5063,8 @@ fn parse_hs_char(raw: &str) -> R<i64> {
         .and_then(|s| s.strip_suffix('\''))
         .ok_or_else(|| format!("invalid Haskell character literal '{raw}'"))?;
     let decoded = unescape_haskell_string(inner)?;
-    let mut chars = decoded.chars();
-    match (chars.next(), chars.next()) {
-        (Some(ch), None) => Ok(i64::from(u32::from(ch))),
+    match decoded.as_slice() {
+        &[c] => Ok(i64::from(c)),
         _ => Err(format!("invalid Haskell character literal '{raw}'")),
     }
 }

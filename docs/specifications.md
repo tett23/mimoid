@@ -608,6 +608,17 @@ Haskell のフロントエンド（`mimoid-hs`）は、peg-hs が生成するパ
 - `do` の中の `p <- e` で `p` が変数の他のパターン（タプル、構築子、`_`）のときは、受け取った値を `p` と照合し、`p` の変数を後の文に束縛する。照合に失敗したときは `ErrorCall` を投げて止まる。
 - `Prelude` は 2 要素から 15 要素までのタプルに対する `Eq` と短絡辞書順比較の `Ord` インスタンスを定義し、下ろしの `register_ctors` は `_Tuple2` から `_Tuple15` までを事前登録する（`_Tuple2` から `_Tuple4` の固定タグ `105`、`106`、`107` は不変、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
 - Haskell の文字リテラルと文字列リテラルは、Haskell 2010 第 2.6 節の全 34 種の ASCII 制御名エスケープ（大文字のみ、最長一致）を復号し、未定義または小文字の制御名はエラーとして拒否する（`CharTok` は `( 'DC' [1-4] / [A-Z]+ )` を受理する、[ADR 0152](adr/0152-haskell-tuple-ord-eq-and-ascii-mnemonic-escapes.md)）。
+- Haskell のリテラルの数のエスケープは、`0` から `0x10FFFF` までの番号を受け付け、それを超える番号をビルドの誤りにする。
+  サロゲート（`0xD800` から `0xDFFF`）は、リテラルの種類ごとに次のとおり扱う。`"…"#` のほかの行は、式とパターンの両方に当てはまる（[ADR 0213](adr/0213-keep-surrogates-in-haskell-literals.md)）。
+
+  | リテラル | サロゲートの扱い |
+  | --- | --- |
+  | `Char` | その番号の値 |
+  | `String` | その番号の要素。続けて書いた二つのサロゲートも、一つの文字にまとめない |
+  | `Text` | `U+FFFD` に変える。`Data.Text.pack` を実行した値と同じになる |
+  | ほかの `IsString` の型 | `String` を `fromString` に渡す |
+  | `"…"#` | ビルドの誤り。`0xFF` を超えるほかの文字も同じである |
+
 - `Prelude` は `Foldable` と `Traversable` 型クラスおよび `[]`、`Maybe`、`Either a` の各インスタンス（デフォルトメソッドは `Data.Monoid` のラッパー型に非依存）と `Functor ((,) a)`（第 1 要素に非正格）を直接定義・エクスポートし、`Data.Foldable` と `Data.Traversable` はこれらを再エクスポートする。暗黙の `Prelude` インポートは GHC `base` と同様に `Foldable` の `fold` と `toList` を除いて取り込み、`GHC.Exts.IsList` や `Data.Map` 等の `toList` と衝突しない。`Data.Map.Internal` は `Functor (Map k)`、`Foldable (Map k)`、`Traversable (Map k)`（キー昇順走査、値は `prim'seq` で正格評価）と `mapMaybe`（`link`/`link2` で平衡条件と `size` を維持）を提供し、`Data.Map` と `Data.Map.Strict` は `mapMaybe` を、`Data.Map.Strict` は加えて `(!)` を再エクスポートする。`Data.Text` は `map :: (Char -> Char) -> Text -> Text`（`pack (P.map f (unpack t))`）を公開する（[ADR 0153](adr/0153-prelude-traverse-pair-functor-and-map-helpers.md)）。
 
 peg-hs `6643a41` の `peg-hs gen` が Emet の文法から作るモジュールと、同じ版の peg-runtime の `Peg/Runtime/Internal.hs` を `mimoid-hs` が構文エラーなしに読むかは、`sh scripts/check-peg-hs-syntax.sh <peg-hs のクローン> <Emet.hpeg> [<peg-hs の CLI>]` で確かめる。
