@@ -69,7 +69,10 @@ pub fn emit_elf_exe(obj: &NativeObject, machine: ElfMachine, os: NativeOsKind) -
         let target_vm = match &r.target {
             RelocTarget::Rodata(off) => rodata_vm + *off as u64,
             RelocTarget::Data(off) => data_vm + *off as u64,
-            RelocTarget::Func(name) => sym_vm.get(name).copied().unwrap_or(text_vm),
+            RelocTarget::Func(name) => sym_vm
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| panic!("the executable calls the undefined function '{name}'")),
         };
         patch_exec_reloc(machine, &mut text, r.offset, r.kind, insn_vm, target_vm);
     }
