@@ -1,6 +1,6 @@
 # ADR 0200: Haskell の `NonEmpty`、`Data.List.NonEmpty`、`Data.Foldable1`、`sconcat` を足す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

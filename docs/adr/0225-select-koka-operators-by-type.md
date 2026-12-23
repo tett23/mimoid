@@ -1,6 +1,6 @@
 # ADR 0225: Koka の前置の演算子と、残りの中置の演算子を、型で選んだ定義で計算する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0136: Haskell フロントエンドにおける PatternGuards、PatternSynonyms、ViewPatterns の対応
 
-Status: accepted
+Status: superseded [{"part":"パターンシノニムの組み立ての定義の、引数の数の検査","by":["docs/adr/0202-add-haskell-data-time-and-data-fixed.md"],"kind":"replace"}]
 
 ## 文脈
 

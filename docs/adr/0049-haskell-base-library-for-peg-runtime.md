@@ -1,6 +1,6 @@
 # ADR 0049: Haskell のフロントエンドに、peg-runtime が使う標準のライブラリと型クラスの意味を足す
 
-Status: accepted
+Status: superseded [{"part":"「モジュールごとの作り」のうち、`Data.ByteString` が位置を持たないことと、`Text` と `ByteString` の遅延の型が正格の型と同じ表現であること","by":["docs/adr/0198-complete-haskell-text-and-bytestring.md"],"kind":"replace"},{"part":"「モジュールごとの作り」のうち、平衡木を自分で書き、表の関数だけを置くこと","by":["docs/adr/0199-complete-haskell-containers.md"],"kind":"replace"},{"part":"`Control.Monad.State.Strict` の中身","by":["docs/adr/0201-add-haskell-monad-transformers.md"],"kind":"replace"},{"part":"`Data.Array.Unboxed` を配列の組み込みの演算で作ること","by":["docs/adr/0205-add-haskell-arrays.md"],"kind":"replace"}]
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0196: Haskell の `Handle` への入出力を、その `Handle` のファイルで行う
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

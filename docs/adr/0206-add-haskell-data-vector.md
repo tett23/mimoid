@@ -1,6 +1,6 @@
 # ADR 0206: Haskell の `Data.Vector` と `Data.Vector.Unboxed` を、mimoid のライブラリに書く
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

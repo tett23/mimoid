@@ -1,6 +1,6 @@
 # ADR 0199: Haskell の `Data.Map`、`Data.Set`、`Data.IntMap`、`Data.Sequence` などを、containers 0.7 のソースから作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

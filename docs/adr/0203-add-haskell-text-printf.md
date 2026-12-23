@@ -1,6 +1,6 @@
 # ADR 0203: Haskell の `Text.Printf` を、base のソースから作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

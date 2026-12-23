@@ -1,6 +1,6 @@
 # ADR 0204: alex と happy が作る Haskell のファイルを、そのまま通す
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

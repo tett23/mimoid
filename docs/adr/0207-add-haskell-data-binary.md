@@ -1,6 +1,6 @@
 # ADR 0207: Haskell の `Data.Binary` を、binary 0.8.9.3 のソースから作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

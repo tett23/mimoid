@@ -1,6 +1,6 @@
 # ADR 0190: Haskell の例外の型を調べ、組み込みの失敗を GHC と同じ型の例外にする
 
-Status: accepted-pending {"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0183-support-the-ghc-extensions-of-golem-and-peg-hs.md"]}
+Status: superseded-pending {"changes":[{"part":"「捕まえない例外」の表に、標準出力への `SIGPIPE` の行を足し、`IOErrorType` に構築子を足すこと","by":["docs/adr/0196-write-haskell-handles-to-their-own-files.md"],"kind":"supplement"}],"depends":["docs/adr/0173-make-haskell-fixed-width-integers-distinct-types.md","docs/adr/0180-identify-haskell-classes-by-qualified-name.md"]}
 
 ## 文脈
 

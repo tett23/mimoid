@@ -1,6 +1,6 @@
 # ADR 0224: 即値と分かる整数の `Dup` と `Drop` を出さない
 
-Status: proposed {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
+Status: accepted-pending {"depends":["docs/adr/0174-keep-local-constructor-fields-alive.md","docs/adr/0185-remove-the-4096-bit-limit-of-exact-integers.md"]}
 
 ## 文脈
 

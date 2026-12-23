@@ -1,6 +1,6 @@
 # ADR 0198: Haskell の `Data.Text` と `Data.ByteString` を、遅延の型も含めて GHC に合わせる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

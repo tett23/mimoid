@@ -1,6 +1,6 @@
 # ADR 0222: ネイティブの 256 バイトを超える値を、大きさごとの区画から割り当てる
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

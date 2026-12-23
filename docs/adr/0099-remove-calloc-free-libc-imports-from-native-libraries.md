@@ -1,6 +1,6 @@
 # ADR 0099: ネイティブのライブラリ出力（.o と .a）から calloc と free の libc 依存を除く
 
-Status: accepted
+Status: superseded [{"part":"macOS と Linux のライブラリの割り当てのうち、256 バイトを超え 64 KiB 以下の塊を、1 個ごとに `mmap` すること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"}]
 
 ## 文脈
 

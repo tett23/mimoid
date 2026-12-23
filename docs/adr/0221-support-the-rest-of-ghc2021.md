@@ -1,6 +1,6 @@
 # ADR 0221: GHC2021 の残りの拡張に対応し、クラスの制約の解決を GHC に合わせる
 
-Status: proposed
+Status: accepted-pending {"depends":["docs/adr/0180-identify-haskell-classes-by-qualified-name.md","docs/adr/0186-erase-haskell-newtype-constructors.md","docs/adr/0189-tell-the-haskell-frontend-which-extensions-are-on.md"]}
 
 ## 文脈
 

@@ -1,6 +1,6 @@
 # ADR 0201: Haskell のモナド変換子を、transformers 0.6.1.1 のソースから作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

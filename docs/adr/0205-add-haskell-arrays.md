@@ -1,6 +1,6 @@
 # ADR 0205: Haskell の配列を、base と array のソースから作る
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

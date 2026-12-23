@@ -1,6 +1,6 @@
 # ADR 0106: Darwin !as_exe 向けフリーリスト、閉じた単型データ型のアンボクシング伝播、および純粋数値ループへの自動 SIMD 拡張
 
-Status: accepted
+Status: superseded [{"part":"macOS と Linux のライブラリの割り当てのうち、256 バイトを超え 64 KiB 以下の塊を、1 個ごとに `mmap` すること","by":["docs/adr/0222-allocate-large-blocks-from-spans.md"],"kind":"replace"}]
 
 ## 文脈
 

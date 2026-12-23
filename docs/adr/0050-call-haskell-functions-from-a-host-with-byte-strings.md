@@ -1,6 +1,6 @@
 # ADR 0050: ホストから、バイト列を受け取りバイト列を返す Haskell の関数を呼ぶ
 
-Status: accepted
+Status: superseded [{"part":"「Haskell の `ByteString`」のうち、中の表現をそのまま渡すこと","by":["docs/adr/0198-complete-haskell-text-and-bytestring.md"],"kind":"replace"},{"part":"不変条件 I2 のうち、後の ADR の 2 節の一覧に無い場所の `ByteString`","by":["docs/adr/0198-complete-haskell-text-and-bytestring.md"],"kind":"replace"},{"part":"不変条件 I4 のうち、Haskell の関数が返す構築子のフィールドを、`AbiManifest` にバイト列の型として書くこと","by":["docs/adr/0198-complete-haskell-text-and-bytestring.md"],"kind":"replace"}]
 
 ## 文脈
 

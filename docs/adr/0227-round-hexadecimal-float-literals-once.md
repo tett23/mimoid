@@ -1,6 +1,6 @@
 # ADR 0227: Koka と OCaml の 16 進の浮動小数点数リテラルを、それぞれのコンパイラと同じ値にする
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 

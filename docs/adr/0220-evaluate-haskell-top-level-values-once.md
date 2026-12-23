@@ -1,6 +1,6 @@
 # ADR 0220: Haskell の一番上の値を、一度だけ評価する
 
-Status: proposed
+Status: accepted-pending
 
 ## 文脈
 
